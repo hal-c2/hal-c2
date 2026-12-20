@@ -1554,6 +1554,67 @@ defmodule HalC2.OrchestrationTest do
       await_thread(thread_id, &(&1["titleRegeneration"] == nil))
     end
 
+    # hal-c2#3132: the generated title landed unguarded, over the user's rename.
+    test "a rename while a title is generating keeps the user's title", %{tmp_dir: dir} do
+      thread_id = launch("list the files")
+      _ = await_run(thread_id, "completed")
+      Application.put_env(:hal_c2, :text_codex_command, titling_codex(dir, "Generated"))
+      hold_titles()
+
+      {:ok, _} = regenerate(thread_id, "cmd-regen")
+      assert_receive {:title_held, held}, 5_000
+      {:ok, _} = rename(thread_id, "Mine")
+      ref = Process.monitor(held)
+      send(held, :release)
+      assert_receive {:DOWN, ^ref, _, _, _}, 10_000
+
+      assert %{"title" => "Mine", "titleRegeneration" => nil} = thread(thread_id)
+    end
+
+    test "a client cannot send the MC's own title settle" do
+      thread_id = launch("list the files")
+      _ = await_run(thread_id, "completed")
+      hold_titles()
+
+      {:ok, _} = regenerate(thread_id, "cmd-regen")
+      assert_receive {:title_held, held}, 5_000
+
+      assert {:error, "thread.title.regeneration.complete is not supported by this MC yet"} =
+               Orchestration.handle("orchestration.dispatchCommand", %{
+                 "type" => "thread.title.regeneration.complete",
+                 "threadId" => thread_id,
+                 "requestId" => "cmd-regen",
+                 "title" => "Forged"
+               })
+
+      assert %{"titleRegeneration" => %{"requestId" => "cmd-regen"}} = thread = thread(thread_id)
+      refute thread["title"] == "Forged"
+      ref = Process.monitor(held)
+      send(held, :release)
+      assert_receive {:DOWN, ^ref, _, _, _}, 10_000
+      await_thread(thread_id, &(&1["titleRegeneration"] == nil))
+    end
+
+    test "a stale title failure leaves a newer request in flight" do
+      thread_id = launch("list the files")
+      _ = await_run(thread_id, "completed")
+      hold_titles()
+
+      {:ok, _} = regenerate(thread_id, "cmd-first")
+      assert_receive {:title_held, first}, 5_000
+      {:ok, _} = regenerate(thread_id, "cmd-second")
+      assert_receive {:title_held, second}, 5_000
+
+      # No text generator is installed in tests, so the first attempt fails.
+      ref = Process.monitor(first)
+      send(first, :release)
+      assert_receive {:DOWN, ^ref, _, _, _}, 10_000
+
+      assert %{"titleRegeneration" => %{"requestId" => "cmd-second"}} = thread(thread_id)
+      send(second, :release)
+      await_thread(thread_id, &(&1["titleRegeneration"] == nil))
+    end
+
     test "codex in plan mode proposes a plan and keeps a todo list; implementing completes it" do
       thread_id = launch("make a plan", "codex", "full-access", "plan")
       state = await_run(thread_id, "completed")
@@ -6565,6 +6626,68 @@ defmodule HalC2.OrchestrationTest do
     end
   end
 
+  defp thread(thread_id), do: StreamState.get(current(thread_id), "thread")[thread_id]
+
+  defp regenerate(thread_id, command_id),
+    do:
+      Orchestration.dispatch(%{
+        "type" => "thread.metadata.update",
+        "commandId" => command_id,
+        "threadId" => thread_id,
+        "regenerateTitle" => true
+      })
+
+  defp rename(thread_id, title),
+    do:
+      Orchestration.dispatch(%{
+        "type" => "thread.metadata.update",
+        "threadId" => thread_id,
+        "title" => title
+      })
+
+  # Holds each title effect before it runs until it is sent `:release`.
+  defp hold_titles do
+    Application.put_env(:hal_c2, :effects_hook, {__MODULE__, :hold_title, [self()]})
+
+    on_exit(fn ->
+      Application.delete_env(:hal_c2, :effects_hook)
+      Application.delete_env(:hal_c2, :text_codex_command)
+    end)
+  end
+
+  # Holds a title effect before it runs until it is sent `:release`, or a minute passes.
+  def hold_title(test, :execute, %{"type" => "thread-title.generate"}) do
+    send(test, {:title_held, self()})
+
+    receive do
+      :release -> :ok
+    after
+      60_000 -> :ok
+    end
+  end
+
+  def hold_title(_test, _stage, _record), do: :ok
+
+  # A `codex exec` for text generation that titles every thread `title`.
+  defp titling_codex(dir, title) do
+    script = Path.join(dir, "text-codex")
+
+    File.write!(script, """
+    #!/usr/bin/env python3
+    import json, sys
+    args = sys.argv[1:]
+    if args[:2] == ["mcp", "list"]:
+        print("[]")
+        sys.exit(0)
+    sys.stdin.read()
+    with open(args[args.index("--output-last-message") + 1], "w") as f:
+        f.write(json.dumps({"title": #{inspect(title)}, "needsRefinement": False}))
+    """)
+
+    File.chmod!(script, 0o755)
+    script
+  end
+
   defp await_runs(thread_id, count) do
     receive do
       {:hal_c2_stream, ^thread_id, _} ->
@@ -6791,6 +6914,61 @@ defmodule HalC2.OrchestrationTest do
 
     assert %{"status" => "cancelled"} =
              StreamState.get(current(thread_id), "turn-item")["turn-item:q1"]
+  end
+
+  # Context an answer links to (a preview annotation, say) goes with the message that
+  # answers a question asked in the background, which hands it to the provider as any
+  # message's context; the recorded answer keeps it beside the typed text.
+  test "a question answered with a message keeps the answer's context" do
+    thread_id = launch("hello")
+    _ = await_run(thread_id, "completed")
+
+    {:ok, _} =
+      HalC2.Streams.commit(thread_id, :thread, [
+        {"runtime-request", "q1",
+         %{
+           "s" => %{
+             "id" => "q1",
+             "status" => "pending",
+             "kind" => "user-input",
+             "nodeId" => "node:q1",
+             "createdAt" => HalC2.Orchestration.Entities.now(),
+             "responseCapability" => %{"type" => "message"}
+           }
+         }},
+        {"turn-item", "turn-item:q1",
+         %{
+           "s" => %{
+             "id" => "turn-item:q1",
+             "type" => "user_input_request",
+             "status" => "waiting",
+             "ordinal" => 100,
+             "questions" => [%{"id" => "0", "question" => "Which button?"}]
+           }
+         }}
+      ])
+
+    text = "This one [Pay](hal-c2-context://v1/preview-annotation/a1)"
+    record = %{"contextId" => "a1", "kind" => "preview-annotation", "comment" => "Too small"}
+    context = %{"version" => 1, "records" => [record]}
+
+    assert {:ok, _} =
+             Orchestration.dispatch(%{
+               "type" => "runtime-request.respond",
+               "commandId" => "cmd-#{System.unique_integer([:positive])}",
+               "threadId" => thread_id,
+               "requestId" => "q1",
+               "answers" => %{"0" => text},
+               "context" => context
+             })
+
+    state = current(thread_id)
+
+    assert %{"text" => "Which button?\n" <> ^text, "context" => ^context} =
+             StreamState.get(state, "message")["async-answer:q1"]
+
+    assert %{"answers" => %{"0" => ^text}, "context" => ^context} =
+             StreamState.get(state, "turn-item")["turn-item:q1"]["questionAnswer"]
   end
 
   # A run whose turn start cannot read the thread's state on any try fails before its

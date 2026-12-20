@@ -312,6 +312,57 @@ defmodule HalC2.StoreTest do
     assert {:ok, 2} = Store.append([{:thread, "t2", [change("t2")]}])
   end
 
+  # Upstream #36898: one stored patch that cannot be read stopped its stream from
+  # loading, and the MC from starting when that thread had a queued message.
+  test "a stored patch that cannot be read is read as changing nothing, and logged", %{
+    path: path
+  } do
+    {:ok, 3} =
+      Store.append([
+        {:thread, "t1",
+         [
+           change("t1"),
+           {"message", "m-bad", %{"s" => %{"id" => "m-bad", "text" => "lost"}}},
+           {"message", "m-ok", %{"s" => %{"id" => "m-ok", "text" => "kept"}}}
+         ]}
+      ])
+
+    {:ok, db} = Sqlite3.open(path)
+    :ok = Sqlite3.execute(db, ~s|UPDATE events SET patch = '{"s":{"id":"m-' WHERE seq = 2|)
+    :ok = Sqlite3.close(db)
+
+    {state, log} = ExUnit.CaptureLog.with_log(fn -> HalC2.StreamState.load(path, "t1") end)
+
+    assert log =~ "unreadable patch at seq 2 of stream t1 (message m-bad)"
+    assert state.seq == 3
+    assert HalC2.StreamState.get(state, "message") |> Map.keys() == ["m-ok"]
+
+    assert [_, %{seq: 2, patch: %{"s" => nil}}, _] =
+             ExUnit.CaptureLog.with_log(fn ->
+               Store.reduce_stream(path, "t1", 0, [], &[&1 | &2]) |> Enum.reverse()
+             end)
+             |> elem(0)
+  end
+
+  # Every replay across a damaged row reads it again: one error for it, not one per read.
+  test "a stored patch that cannot be read is logged once however often it is read", %{
+    path: path
+  } do
+    {:ok, 2} = Store.append([{:thread, "t1", [change("t1"), change("t1")]}])
+
+    {:ok, db} = Sqlite3.open(path)
+    :ok = Sqlite3.execute(db, "UPDATE events SET patch = '[1]' WHERE seq = 2")
+    :ok = Sqlite3.close(db)
+
+    log =
+      ExUnit.CaptureLog.capture_log([level: :error], fn ->
+        for _ <- 1..2, do: Store.reduce_stream(path, "t1", 0, [], &[&1 | &2])
+        Store.stream_tail(path, "t1")
+      end)
+
+    assert [_] = Regex.scan(~r/unreadable patch at seq 2 of stream t1 /, log)
+  end
+
   test "a batch of messages is indexed whole or not at all", %{path: path} do
     {:ok, _} = Store.append([{:thread, "t1", [change("t1")]}])
     messages = [{"m1", "user", "one", "a", true}, {"m2", "user", "two", "b", true}]

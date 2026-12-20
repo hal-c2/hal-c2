@@ -578,6 +578,8 @@ defmodule HalC2.Steps.Platform.HostIntegration do
   # A codex that notes each run in `codex_log`, then hangs.
   defp hung_codex(context) do
     World.put_app_env(:codex_version_timeout_ms, 300)
+    # Tests run no Codex by default; this one runs the host's, the fake on the PATH.
+    World.put_app_env(:codex_command, ["codex", "app-server"])
     context = bin(context)
     log = Path.join(context.bin, "codex.log")
     install_script(context, "codex", ~s(echo "$*" >> #{sh(log)}\nexec sleep 30))
@@ -602,8 +604,12 @@ defmodule HalC2.Steps.Platform.HostIntegration do
     context
   end
 
-  defp codex_entry(context),
-    do: Enum.find(context.server_config["providers"], &(&1["instanceId"] == "codex"))
+  defp codex_entry(context) do
+    providers = context.server_config["providers"]
+
+    Enum.find(providers, &(&1["instanceId"] == "codex")) ||
+      flunk("Codex is not listed: #{inspect(Enum.map(providers, & &1["instanceId"]))}")
+  end
 
   step "the default editor is listed first", context do
     assert hd(context.server_config["availableEditors"]) == "default"

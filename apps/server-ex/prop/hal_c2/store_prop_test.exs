@@ -8,8 +8,10 @@ defmodule HalC2.StorePropTest do
   trace), read streams back in every way the MC reads them, put the derived rows,
   search the indexed messages, hold an append up at a store too slow to take it (it
   waits, however long, and lands once), store a thread with no stream to index it
-  (`HalC2.Search.storing_thread/2`, whose write may fail), and restart the store, which
-  must lose nothing it acknowledged. The time the store reports busy (`Store.busy_ms/0`)
+  (`HalC2.Search.storing_thread/2`, whose write may fail), damage a stored event's patch
+  behind the store's back (it reads back as the void patch, changing nothing, and the
+  rest of its stream as it was), and restart the store, which must lose nothing it
+  acknowledged. The time the store reports busy (`Store.busy_ms/0`)
   never goes back, never grows faster than the clock, and counts a write the store is
   still in, read while a write is held in it. `HalC2.StoreParallelPropTest` runs the same model with concurrent
   appenders and readers, and `HalC2.StoreRestartPropTest` with concurrent writers and
@@ -147,7 +149,8 @@ defmodule HalC2.StorePropTest do
              {:call, __MODULE__, :storing_thread,
               [imported_id(), message_ids(), text(), oneof([:ok, :before, :after]), state.clock]}},
             {1, {:call, __MODULE__, :mark_read, []}},
-            {2, {:call, __MODULE__, :read?, []}}
+            {2, {:call, __MODULE__, :read?, []}},
+            {3, {:call, __MODULE__, :corrupt, [integer(1, max(state.seq, 1)), damaged_patch()]}}
           ],
           else: []
         )
@@ -263,6 +266,7 @@ defmodule HalC2.StorePropTest do
         "ошибка"
       ])
 
+  def precondition(state, {:call, _, :corrupt, [seq, _damage]}), do: seq <= state.seq
   def precondition(_state, _call), do: true
 
   def next_state(state, result, {:call, mod, call, args})
@@ -410,6 +414,19 @@ defmodule HalC2.StorePropTest do
 
   # Opening the store fills every folded text it lacks.
   def next_state(state, _result, {:call, _, :restart, []}), do: %{state | unfolded: %{}}
+
+  # A patch the store cannot read is read as the void patch (`HalC2.StreamState.void?/1`).
+  def next_state(state, _result, {:call, _, :corrupt, [seq, _damage]}) do
+    void = fn %{seq: at} = event ->
+      if at == seq, do: %{event | patch: %{"s" => nil}}, else: event
+    end
+
+    %{
+      state
+      | streams:
+          Map.new(state.streams, fn {id, s} -> {id, %{s | events: Enum.map(s.events, void)}} end)
+    }
+  end
 
   def next_state(state, _result, {:call, _, :mark_read, []}),
     do: put_in(state.meta[@read_mark], "1")
@@ -919,6 +936,33 @@ defmodule HalC2.StorePropTest do
 
   # Stopping and starting again must keep everything acknowledged.
   def restart, do: HalC2.Prop.restart_service(Store)
+
+  # Stored patches no MC writes: torn JSON, JSON that is no object, and a compressed
+  # one whose bytes are not zstd or whose JSON is no object.
+  defp damaged_patch,
+    do: oneof(["", "{\"s\":", "[1,2]", "42", "null", "\"s\"", :bad_zstd, :zstd_list])
+
+  # Overwrites the patch of the event at `seq` from a connection of its own.
+  def corrupt(seq, damage) do
+    bytes =
+      case damage do
+        :bad_zstd -> {:blob, <<0, 1, 2, 3>>}
+        :zstd_list -> {:blob, IO.iodata_to_binary([0 | :zstd.compress("[1]")])}
+        text -> text
+      end
+
+    {:ok, db} = Exqlite.Sqlite3.open(Store.home_path())
+
+    try do
+      :ok = Exqlite.Sqlite3.execute(db, "PRAGMA busy_timeout = 5000")
+      {:ok, stmt} = Exqlite.Sqlite3.prepare(db, "UPDATE events SET patch = ?1 WHERE seq = ?2")
+      :ok = Exqlite.Sqlite3.bind(stmt, [bytes, seq])
+      :done = Exqlite.Sqlite3.step(db, stmt)
+      :ok = Exqlite.Sqlite3.release(db, stmt)
+    after
+      Exqlite.Sqlite3.close(db)
+    end
+  end
 end
 
 defmodule HalC2.StoreParallelPropTest do

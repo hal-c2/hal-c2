@@ -696,6 +696,71 @@ defmodule HalC2.Steps.Orchestration.Delegation do
 
   # The hook waits for the gate file, which opens when the scenario ends.
   step "the next worktree is held while it is prepared", context do
+    hold_worktree(context)
+  end
+
+  # A child making its worktree, held at the checkout until the scenario ends.
+  step "a child is preparing its worktree for a delegated task", context do
+    context =
+      context
+      |> hold_worktree()
+      |> delegate("parent", %{
+        "mode" => "async",
+        "workspace" => workspace_input(context, "{'type':'worktree'}")
+      })
+
+    World.await_runs(context, "subagent", ["preparing"])
+    context
+  end
+
+  # Preparing is work under way: the task reads running, works, and wakes its caller.
+  step "task_status reports {string} while that work is under way",
+       %{args: [reported]} = context do
+    assert {:ok, %{"status" => ^reported, "workState" => "preparing"} = status} =
+             status(context)
+
+    assert %{"hasPendingChildRuns" => true, "preparation" => %{}} = status
+    assert status["next"] == HalC2.Orchestration.Delegation.running_next()
+    context
+  end
+
+  step "a child has finished preparing but its provider has yet to start the turn", context do
+    context = context |> hold_turn_start() |> delegate("parent", %{"mode" => "async"})
+    World.await_runs(context, "subagent", ["starting"])
+    context
+  end
+
+  step "delegate_task and task_status report {string}", %{args: [reported]} = context do
+    assert {:ok, %{"status" => ^reported}} = context.mcp_result
+    assert {:ok, %{"status" => ^reported, "workState" => "working"}} = status(context)
+    assert task(context)["status"] == "running"
+    context
+  end
+
+  step "the provider starts the turn", context do
+    File.write!(context.turn_gate, "")
+    World.await_runs(context, "subagent", ["running"])
+    context
+  end
+
+  step "task_status reports {string}", %{args: [reported]} = context do
+    assert {:ok, %{"status" => ^reported, "workState" => "working"}} = status(context)
+    context
+  end
+
+  # Codex holds the child's turn/start (FAKE_CODEX_HOLD_TURN_START) until the gate file
+  # "turn-start" exists in its gate directory (`World.providers/1`), opened at the
+  # scenario's end if it has not been.
+  defp hold_turn_start(context) do
+    gate = Path.join(context.mc.home, "gate")
+    File.mkdir_p!(gate)
+    World.put_os_env("FAKE_CODEX_HOLD_TURN_START", "1")
+    turn_gate = Path.join(gate, "turn-start")
+    ExUnit.Callbacks.on_exit(fn -> File.write(turn_gate, "") end)
+    Map.merge(context, %{hold_start: true, turn_gate: turn_gate})
+  end
+
+  defp hold_worktree(context) do
     context = World.worktree_setup(context)
     dir = Mc.tmp_dir(context.mc, "gate")
     gate = Path.join(dir, "open")
@@ -901,6 +966,85 @@ defmodule HalC2.Steps.Orchestration.Delegation do
       assert HalC2.Orchestration.Delegation.wait_budget(context.asked) == used
     end
 
+    context
+  end
+
+  # Four minutes are not waited out: the open wait is read with the budget its call
+  # used (`Delegation.delegate_wait_limit/2`), and a wait of the same call shape that
+  # times out shows the handles it returns.
+  step "an agent calls delegate_task in wait mode without an explicit timeout and the child runs longer than 4 minutes",
+       context do
+    context = context |> delegate("parent", %{"mode" => "wait"}) |> Map.put(:asked, nil)
+    World.await_runs(context, "subagent", ["running"])
+    context
+  end
+
+  step "the call returns after 4 minutes with the task id, child thread id and waitTimedOut set to true",
+       context do
+    assert Task.yield(context.wait, 0) == nil
+    assert Delegation.delegate_wait_limit(context.asked, "codex") == 4 * 60_000
+    # Under the 5-minute tool timeout MCP clients commonly keep.
+    assert Delegation.delegate_wait_limit(context.asked, "codex") < 5 * 60_000
+
+    context = delegate(context, "parent", %{"mode" => "wait", "timeoutMs" => 1})
+
+    assert {:ok, %{"waitTimedOut" => true, "taskId" => task, "childThreadId" => child}} =
+             Task.await(context.wait)
+
+    assert task == context.task_id and child == World.thread_id(context, "subagent")
+    context
+  end
+
+  step "an explicit timeoutMs override is still honoured, while thread_wait keeps its 10-minute default",
+       context do
+    assert Delegation.delegate_wait_limit(30 * 60_000, "codex") == 30 * 60_000
+    assert Delegation.delegate_wait_limit(1_000, "codex") == 1_000
+    assert HalC2.Mcp.Tools.wait_timeout(nil) == 10 * 60_000
+    context
+  end
+
+  # An ACP provider's MCP client gives up on a tool call after 60 s, so its callers'
+  # waits are cut to `HalC2.Mcp.max_wait_ms/1` (55 s), shortened here to 1 s.
+  step ~s(a parent agent calls "delegate_task" in blocking mode and the child runs longer than the bounded observation window),
+       context do
+    assert HalC2.Mcp.max_wait_ms("grok") < 60_000
+    previous = Application.get_env(:hal_c2, :acp_max_wait_ms)
+    Application.put_env(:hal_c2, :acp_max_wait_ms, 1_000)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      if previous,
+        do: Application.put_env(:hal_c2, :acp_max_wait_ms, previous),
+        else: Application.delete_env(:hal_c2, :acp_max_wait_ms)
+    end)
+
+    context =
+      context
+      |> World.named_thread("acp", "demo")
+      |> World.patch_thread("acp", %{
+        "modelSelection" => %{"instanceId" => "grok", "model" => "fake/one"},
+        "providerInstanceId" => "grok"
+      })
+      |> World.running_turn("acp")
+      # A child whose provider is slow to start its turn holds the call no longer.
+      |> hold_turn_start()
+
+    delegate(context, "acp", %{"mode" => "wait", "target" => %{"providerInstanceId" => "codex"}})
+  end
+
+  step "the observation window elapses", context do
+    Map.put(context, :wait_result, Task.await(context.wait, 10_000))
+  end
+
+  step "the tool returns the child task handles and recovery guidance before the MCP client times out",
+       context do
+    assert {:ok, %{"waitTimedOut" => true, "taskId" => task, "childThreadId" => child} = reply} =
+             context.wait_result
+
+    assert task == context.task_id and child == World.thread_id(context, "subagent")
+    assert reply["status"] == "starting"
+    assert reply["next"] == Delegation.running_next()
+    waited = System.monotonic_time(:millisecond) - context.wait_started
+    assert waited >= 1_000 and waited < HalC2.Mcp.max_wait_ms("grok") + 5_000
     context
   end
 
@@ -2033,7 +2177,6 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     child = World.thread_id(context, "subagent")
     World.await_row(child, &(&1["activeRunId"] == nil))
     assert :ok = HalC2.Orchestration.release_session(child)
-    Mc.ensure(HalC2.Orchestration.IdleSessions)
     HalC2.Orchestration.IdleSessions.check()
     context
   end
@@ -2043,6 +2186,120 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     send(context.reporter, :retry)
     assert_receive {:DOWN, ^ref, _, _, _}, 15_000
     assert [_one] = result_messages(context, context.task_parent)
+    context
+  end
+
+  # --- cancelling one queued completion (upstream #32815) -----------------------------
+
+  # "one" is delegated from the caller's first turn and "two" from its second, so each
+  # has a wake of its own; both finish while that second turn still works, and both
+  # wakes wait in its queue. The fake Codex plays each wake turn from the task's title.
+  step "the results of two finished children wait in the parent's queue", context do
+    context =
+      delegate(context, "parent", %{"mode" => "async", "title" => "where are we with one"})
+
+    context =
+      context
+      |> put_in([:threads, "one"], context.threads["subagent"])
+      |> put_in([Access.key(:named_tasks, %{}), "one"], context.task_id)
+
+    World.send_turn(context, "parent", "say Carrying on")
+    World.await_runs(context, "parent", ["completed"])
+    World.send_turn(context, "parent", "wait for it")
+    World.await_runs(context, "parent", ["completed", "running"])
+
+    context =
+      delegate(context, "parent", %{"mode" => "async", "title" => "where are we with two"})
+
+    context =
+      context
+      |> put_in([:threads, "two"], context.threads["subagent"])
+      |> put_in([:named_tasks, "two"], context.task_id)
+      |> complete_named("one")
+      |> complete_named("two")
+
+    World.await_state(context, "parent", &(length(queued_wakes(&1)) == 2))
+    context
+  end
+
+  step "the user cancels the first", context do
+    one = context.named_tasks["one"]
+    state = World.state(context, "parent")
+    [{run, _message}] = Enum.filter(queued_wakes(state), fn {_, ids} -> ids == [one] end)
+
+    assert {:ok, _} =
+             HalC2.Orchestration.dispatch(%{
+               "type" => "queued-run.cancel",
+               "threadId" => World.thread_id(context, "parent"),
+               "runId" => run["id"]
+             })
+
+    Map.put(context, :cancelled_wake, run["id"])
+  end
+
+  # The caller's turn ends, and the wake left in the queue runs next.
+  step "the parent is still woken with the second child's result", context do
+    World.send_turn(context, "parent", "say Carrying on")
+    [_wake] = await_wakes(context, "parent", ["two"])
+
+    state = World.state(context, "parent")
+    assert StreamState.get(state, "run")[context.cancelled_wake]["status"] == "cancelled"
+    tasks = StreamState.get(state, "subagent")
+    assert tasks[context.named_tasks["one"]]["completionDelivery"]["state"] == "disposed"
+    refute tasks[context.named_tasks["two"]]["completionDelivery"]["state"] == "disposed"
+    context
+  end
+
+  # --- cancelling a task that only waits on background work (upstream #21676) --------
+
+  step "the subagent of task {string} ended its turn and left a command running in the background",
+       %{args: [name]} = context do
+    context = delegate(context, "parent", %{"mode" => "async"})
+    World.await_runs(context, "subagent", ["running"])
+
+    context
+    |> leave_background("The dev server is running.")
+    |> put_in([:threads, name], context.threads["subagent"])
+    |> put_in([Access.key(:named_tasks, %{}), name], context.task_id)
+  end
+
+  step "{string} cancels task {string}", %{args: [caller, name]} = context do
+    result =
+      World.mcp_tool(context, caller, "task_cancel", %{"taskId" => context.named_tasks[name]})
+
+    assert {:ok, %{}} = result
+    Map.put(context, :mcp_result, result)
+  end
+
+  step "the background command is stopped", context do
+    World.await_row(World.thread_id(context, "subagent"), &(&1["runningBackgroundTasks"] == []))
+    context
+  end
+
+  step "task {string} reads {string}", %{args: [name, status]} = context do
+    assert {:ok, %{"status" => ^status}} = context.mcp_result
+
+    assert {:ok, %{"status" => ^status, "workState" => "result_available"}} =
+             World.mcp_tool(context, context.task_parent, "task_status", %{
+               "taskId" => context.named_tasks[name]
+             })
+
+    context
+  end
+
+  # The task, its node and its turn item have ended, its result wakes no one, and the
+  # caller has no open task on the subagent.
+  step "{string} is no longer waiting for it", %{args: [parent]} = context do
+    task = task(context)
+    assert task["status"] in ~w(completed failed interrupted cancelled)
+    assert task["completionDelivery"]["state"] == "disposed"
+    assert_status(context, task["status"])
+
+    refute MapSet.member?(
+             Delegation.open_tasks(World.thread_id(context, parent)),
+             World.thread_id(context, "subagent")
+           )
+
     context
   end
 
@@ -2412,6 +2669,141 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     assert task(context)["status"] == "running"
     end_turn(context, answer)
     await_task(context, &(&1["status"] == "completed"))
+    context
+  end
+
+  # --- a follow-up waits for what its child still awaits (upstream #34958, #36411) -----
+
+  # Its delegate's result wakes it in a turn titled "wait", so that turn holds.
+  step "a finished subagent starts another delegate during a follow-up", context do
+    context = follow_up(context, "wait for the review notes")
+
+    assert {:ok, %{"taskId" => task_id, "childThreadId" => child}} =
+             World.mcp_tool(context, "subagent", "delegate_task", %{
+               "task" => "wait for it",
+               "title" => "wait here",
+               "mode" => "async"
+             })
+
+    World.await_row(child, & &1)
+    Map.merge(context, %{own_task: task_id, own_child: child})
+  end
+
+  step "the subagent ends its turn with an interim answer", context do
+    World.await_stream(context.own_child, fn state ->
+      Enum.map(StreamState.list(state, "run"), & &1["status"]) == ["running"]
+    end)
+
+    end_turn(context, "Interim: my reviewer is still at it.")
+    World.await_runs(context, "subagent", ["completed", "completed"])
+    World.await_row(World.thread_id(context, "subagent"), &(&1["pendingBackgroundTasks"] != []))
+    context
+  end
+
+  # The delegate answers, its result wakes the subagent (titled "wait", so that turn
+  # holds), and the subagent ends that turn with its final answer.
+  step "the follow-up stays open until the subagent processes the delegate's result", context do
+    assert task(context)["status"] == "running"
+    own = Map.update!(context, :threads, &Map.put(&1, "own", context.own_child))
+    World.send_turn(own, "own", "say Found it")
+    World.await_state(context, "subagent", &own_settled?(&1, context))
+    World.await_runs(context, "subagent", ["completed", "completed", "running"])
+    assert task(context)["status"] == "running"
+    end_turn(context, "Final: the review found 2 issues.")
+    await_task(context, &(&1["status"] == "completed"))
+    context
+  end
+
+  step "the parent receives only the final answer", context do
+    assert task(context)["result"] == "Final: the review found 2 issues."
+    [result] = Enum.filter(result_messages(context, "parent"), &(&1["text"] =~ context.task_id))
+    assert result["text"] =~ "Final: the review found 2 issues."
+    refute Enum.any?(result_messages(context, "parent"), &(&1["text"] =~ "Interim"))
+    context
+  end
+
+  step "a delegated child starts a background command during a follow-up", context do
+    follow_up(context, "wait for the build")
+  end
+
+  step "its turn ends while it awaits the command", context do
+    follow_up_background(context)
+  end
+
+  # The command ends and Codex wakes the child for it; the command's output holds that
+  # turn open (it says "wait") until the child ends it with its final answer.
+  step "the follow-up stays open through the child's wake and delivers the final answer",
+       context do
+    assert task(context)["status"] == "running"
+    {_pid, runtime} = World.codex_runtime(context, "subagent")
+
+    World.codex_notify(context, "subagent", "item/completed", %{
+      "threadId" => runtime.native_thread_id,
+      "turnId" => context.follow_up_turn,
+      "item" => %{
+        "type" => "commandExecution",
+        "id" => "cmd-bg",
+        "command" => "npm run dev",
+        "status" => "completed",
+        "aggregatedOutput" => "wait for it",
+        "exitCode" => 0
+      }
+    })
+
+    World.await_runs(context, "subagent", ["completed", "completed", "running"])
+    assert task(context)["status"] == "running"
+    end_turn(context, "Final: the build passed.")
+    await_task(context, &(&1["status"] == "completed"))
+    assert task(context)["result"] == "Final: the build passed."
+    [result] = Enum.filter(result_messages(context, "parent"), &(&1["text"] =~ context.task_id))
+    assert result["text"] =~ "Final: the build passed."
+    refute Enum.any?(result_messages(context, "parent"), &(&1["text"] =~ "Interim"))
+    context
+  end
+
+  step "the child's follow-up turn ended while waiting for a background command", context do
+    context |> follow_up("wait for the build") |> follow_up_background()
+  end
+
+  step "the parent cancels the follow-up", context do
+    result = World.mcp_tool(context, "parent", "task_cancel", %{"taskId" => context.task_id})
+    Map.put(context, :mcp_result, result)
+  end
+
+  step "the command stops and the follow-up reports cancellation", context do
+    assert {:ok, %{"taskId" => id, "status" => "cancelled"}} = context.mcp_result
+    assert id == context.task_id
+    World.await_row(World.thread_id(context, "subagent"), &(&1["runningBackgroundTasks"] == []))
+    assert {:ok, %{"status" => "cancelled"}} = status(context)
+    assert task(context)["completionDelivery"]["state"] == "disposed"
+    context
+  end
+
+  # "parent" delegated a task its subagent finished, read its result, then sends that
+  # subagent `message` from its turn: a task of its own, which the context then tracks.
+  defp follow_up(context, message) do
+    context = context |> delegate("parent", %{"mode" => "async"}) |> complete("First pass done.")
+    assert {:ok, %{"status" => "completed"}} = status(context)
+    World.await_runs(context, "subagent", ["completed"])
+
+    assert {:ok, %{"taskId" => follow_up}} =
+             World.mcp_tool(context, "parent", "hal_c2_thread_send", %{
+               "threadId" => World.thread_id(context, "subagent"),
+               "message" => message
+             })
+
+    refute follow_up == context.task_id
+    World.await_runs(context, "subagent", ["completed", "running"])
+    Map.merge(context, %{task_id: follow_up, first_task: context.task_id})
+  end
+
+  # The follow-up's turn ends with an interim answer while the command it started runs on.
+  defp follow_up_background(context) do
+    {_pid, runtime} = World.codex_runtime(context, "subagent")
+    context = Map.put(context, :follow_up_turn, runtime.turn.native_turn_id)
+    context = leave_background(context, "Interim: the build is running.")
+    World.await_runs(context, "subagent", ["completed", "completed"])
+    assert task(context)["status"] == "running"
     context
   end
 
@@ -3585,6 +3977,246 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     |> World.state(thread)
     |> StreamState.list("message")
     |> Enum.filter(&String.starts_with?(&1["id"], "message:delegate-request:"))
+  end
+
+  # --- a wait that no longer holds its caller's turn (Upstream #27387, #32573) -----------
+
+  step "the agent in {string} delegated a task and is waiting on it",
+       %{args: [caller]} = context do
+    delegate(context, caller, %{"mode" => "wait"})
+  end
+
+  step "the agent in {string} delegated a task and waits on it", %{args: [caller]} = context do
+    delegate(context, caller, %{"mode" => "wait"})
+  end
+
+  # The fake Codex answers a steer that is not "say ..." in the turn, which keeps running
+  # while the file "keep-turn" exists. The thread is literal so codex_runtime_steps' "the
+  # user steers \"also check docs\"" matches only its own step.
+  step "the user steers \"parent\"", context do
+    File.write!(Path.join(context.mc.home, "keep-turn"), "")
+
+    {{:ok, _}, context} =
+      World.send_message(context, "parent", "keep going", %{
+        "deliveryIntent" => "steer",
+        "dispatchMode" => %{"type" => "steer_active"}
+      })
+
+    context
+  end
+
+  # The steer ended the wait: it named the task and that its end wakes the caller.
+  step "the subagent completes while the turn of {string} still runs",
+       %{args: [parent]} = context do
+    assert {:ok, %{"taskId" => task_id, "waitEnded" => true} = reply} = Task.await(context.wait)
+    assert task_id == context.task_id
+    assert reply["status"] == "running"
+    [%{"id" => run_id, "status" => "running"}] = World.runs(context, parent)
+    context = complete(context, "Done")
+
+    assert %{"status" => "running"} =
+             Enum.find(World.runs(context, parent), &(&1["id"] == run_id))
+
+    context
+  end
+
+  step "{string}'s run ends before the wait returns", %{args: [parent]} = context do
+    World.send_turn(context, parent, "say Over to the worker")
+    World.await_runs(context, parent, ["completed"])
+    context
+  end
+
+  step "the task finishes", context do
+    complete(context, "Done")
+  end
+
+  # Woken once: the wait, which ended with the run, did not hand the result over too.
+  step "{string} is woken with the task's result", %{args: [parent]} = context do
+    message = await_result_message(context, parent)
+    assert message["text"] =~ ~s(taskId="#{context.task_id}")
+    assert {:ok, %{"waitEnded" => true} = reply} = Task.await(context.wait)
+    refute reply["status"] == "completed"
+    assert task(context)["completionDelivery"]["state"] == "delivered"
+    context
+  end
+
+  # --- a question notice whose question is gone (Upstream #25680) -------------------------
+
+  # The caller's Codex refuses steers while the question opens, so its notice waits in
+  # the queue behind the caller's running turn instead of joining it.
+  step "a delegated child asked a question and a wake about it is queued on its busy parent",
+       context do
+    context = delegate(context, "parent", %{"mode" => "async"})
+    World.await_runs(context, "subagent", ["running"])
+    reject = Path.join(context.mc.home, "reject-steer")
+    File.write!(reject, "")
+    context = child_question(context)
+
+    queued = fn state ->
+      runs = StreamState.get(state, "run")
+
+      Enum.find_value(StreamState.list(state, "message"), fn message ->
+        run = Enum.find(Map.values(runs), &(&1["userMessageId"] == message["id"]))
+
+        String.starts_with?(message["id"], "message:delegate-request:") and
+          run["status"] == "queued" and run
+      end)
+    end
+
+    run = queued.(World.await_state(context, "parent", &queued.(&1)))
+    File.rm!(reject)
+    assert [%{"status" => "running"}, %{"status" => "queued"}] = World.runs(context, "parent")
+    Map.put(context, :notice_run, run["id"])
+  end
+
+  # Its turn ends with the question open, which closes it.
+  step "the child finishes before the parent's turn ends", context do
+    complete(context, "Done")
+    await_child_request(context, "cancelled")
+  end
+
+  step "its question is answered before the parent's turn ends", context do
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "runtime-request.respond",
+        "commandId" => "command:respond:#{System.unique_integer([:positive])}",
+        "threadId" => World.thread_id(context, "subagent"),
+        "requestId" => context.child_request,
+        "answers" => %{"q1" => "Postgres"}
+      })
+
+    await_child_request(context, "resolved")
+  end
+
+  # Codex settles the request itself, as its own timeout does.
+  step "its question is closed before the parent's turn ends", context do
+    {_, runtime} = World.codex_runtime(context, "subagent")
+
+    World.codex_notify(context, "subagent", "serverRequest/resolved", %{
+      "threadId" => runtime.native_thread_id,
+      "requestId" => context.child_rpc
+    })
+
+    await_child_request(context, "cancelled")
+  end
+
+  step "the parent is not woken about that question", context do
+    World.send_turn(context, "parent", "say Carrying on")
+
+    state =
+      World.await_state(context, "parent", fn state ->
+        StreamState.get(state, "run")[context.notice_run]["status"] != "queued"
+      end)
+
+    assert StreamState.get(state, "run")[context.notice_run]["status"] == "cancelled"
+    context
+  end
+
+  defp await_child_request(context, status) do
+    World.await_state(context, "subagent", fn state ->
+      get_in(StreamState.get(state, "runtime-request"), [context.child_request, "status"]) ==
+        status
+    end)
+
+    context
+  end
+
+  # --- results across wake turns and retries (Upstream #34568) ---------------------------
+
+  # The first's answer says "wait", so the caller's wake turn for it keeps running
+  # until the scenario ends it.
+  step "{string} delegated two tasks and the first finishes while the second still runs",
+       %{args: [parent]} = context do
+    context = named_tasks(context, parent, ["first", "second"])
+    World.await_runs(context, "first", ["running"])
+    World.send_turn(context, "first", "say first done, wait")
+    first = context.named_tasks["first"]
+
+    World.await_state(context, parent, fn state ->
+      StreamState.get(state, "subagent")[first]["status"] == "completed"
+    end)
+
+    assert named_task(context, "second")["status"] == "running"
+    context
+  end
+
+  step "{string} runs a wake turn before the second task finishes",
+       %{args: [parent]} = context do
+    context = in_wake_for(context, parent, "first")
+    World.send_turn(context, parent, "say Heard")
+
+    World.await_state(context, parent, fn state ->
+      StreamState.get(state, "run")[context.wake_run["id"]]["status"] == "completed"
+    end)
+
+    context
+  end
+
+  # The wake turn is stopped and sent again, as a turn restarted as a new attempt is.
+  step "{string} retries a turn before the second task finishes", %{args: [parent]} = context do
+    context = in_wake_for(context, parent, "first")
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => World.thread_id(context, parent),
+        "runId" => context.wake_run["id"]
+      })
+
+    World.await_state(context, parent, fn state ->
+      StreamState.get(state, "run")[context.wake_run["id"]]["status"] == "interrupted"
+    end)
+
+    context = World.dispatch_message(context, parent, "wait for it")
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    World.await_latest_run(context, parent, "running")
+    context
+  end
+
+  step "the first task's result and the still-owed second task remain preserved for {string}",
+       %{args: [parent]} = context do
+    [first, second] = Enum.map(["first", "second"], &context.named_tasks[&1])
+    # The fake Codex echoes a steer in its answer ("steered: ..."): only the messages.
+    carrying = fn id ->
+      Enum.filter(
+        messages(context, parent),
+        &(&1["role"] == "user" and &1["text"] =~ ~s(taskId="#{id}"))
+      )
+    end
+
+    assert [_] = carrying.(first)
+    assert named_task(context, "first")["completionDelivery"]["state"] == "delivered"
+    owed = named_task(context, "second")
+    assert owed["status"] == "running"
+    assert owed["completionDelivery"]["state"] == "pending"
+    assert owed["completionWake"] == "always"
+
+    context = complete_named(context, "second")
+
+    World.await_state(context, parent, fn state ->
+      Enum.any?(
+        StreamState.list(state, "message"),
+        &(&1["role"] == "user" and &1["text"] =~ ~s(taskId="#{second}"))
+      )
+    end)
+
+    assert [_] = carrying.(second)
+    assert [_] = carrying.(first)
+    context
+  end
+
+  # The caller's own turn ends, and the wake for `name` runs as its next turn.
+  defp in_wake_for(context, parent, name) do
+    task_id = context.named_tasks[name]
+    World.send_turn(context, parent, "say Carrying on")
+
+    state =
+      World.await_state(context, parent, fn state ->
+        Enum.any?(StreamState.list(state, "run"), &wake_for?(state, &1, task_id, "running"))
+      end)
+
+    run = Enum.find(StreamState.list(state, "run"), &wake_for?(state, &1, task_id, "running"))
+    Map.put(context, :wake_run, run)
   end
 
   # --- a stop that hangs (hal-c2#2430) ----------------------------------------------------
@@ -5095,9 +5727,38 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     end_child(context, "interrupted")
   end
 
-  step "the subagent's turn fails with {string} after it already answered",
-       %{args: [_message]} = context do
+  # --- a failed task keeps its subagent's last word (upstream #34915) -----------------
+
+  # The subagent answers "Answered", then its turn fails with "Rate limit reached".
+  step "a delegated child task wrote an assistant message before failing with an error",
+       context do
     end_child(context, "failed")
+  end
+
+  step "the parent reads or receives the failed task outcome", context do
+    Map.merge(context, %{
+      mcp_result: status(context),
+      failed_message: await_result_message(context, "parent")
+    })
+  end
+
+  step "the failure result includes both the error and the child's last non-empty assistant message",
+       context do
+    result = "Rate limit reached\n\nLast assistant message before the task failed:\nAnswered"
+    assert task(context)["result"] == result
+    assert {:ok, %{"status" => "failed", "summary" => ^result}} = context.mcp_result
+    assert context.failed_message["text"] =~ "\n#{result}\n</delegated_task_result>"
+    context
+  end
+
+  # A second task whose subagent fails at once, without a word.
+  step "if the child wrote no assistant message before failing, only the error is returned",
+       context do
+    context = delegate(context, "parent", %{"mode" => "async", "task" => "fail now"})
+    await_task(context, &(&1["status"] == "failed"))
+    assert task(context)["result"] == "the turn failed"
+    assert {:ok, %{"summary" => "the turn failed"}} = status(context)
+    context
   end
 
   # Codex's weekly window is used up and resets in two hours; the turn fails on it.
@@ -5451,7 +6112,7 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     else
       case World.mcp_tool(context, caller, "delegate_task", input, instance) do
         {:ok, %{"taskId" => _}} = result ->
-          context |> Map.put(:mcp_result, result) |> await_child(caller)
+          context |> Map.put(:mcp_result, result) |> await_child(caller) |> await_started()
 
         result ->
           Map.put(context, :mcp_result, result)
@@ -5460,6 +6121,16 @@ defmodule HalC2.Steps.Orchestration.Delegation do
   end
 
   # The caller's newest task; an earlier one keeps its place under `:tasks`.
+  # delegate_task answers before the child's provider starts its turn; a scenario goes
+  # on from a child whose provider took it, as a quick start leaves it, unless it holds
+  # that start (`hold_start`).
+  defp await_started(%{hold_start: true} = context), do: context
+
+  defp await_started(context) do
+    World.await_run(context, "subagent", &(&1["status"] != "starting"))
+    context
+  end
+
   defp await_child(context, caller) do
     known = Map.values(context[:tasks] || %{})
     fresh = fn state -> Enum.reject(StreamState.list(state, "subagent"), &(&1["id"] in known)) end
@@ -5527,6 +6198,17 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     end)
 
     context
+  end
+
+  # The caller's queued runs that wake it with results, each with the tasks it carries.
+  defp queued_wakes(state) do
+    messages = StreamState.get(state, "message")
+
+    for run <- StreamState.list(state, "run"),
+        run["status"] == "queued",
+        ids = get_in(messages, [run["userMessageId"], "delegatedCompletion", "taskIds"]),
+        ids != nil,
+        do: {run, ids}
   end
 
   # The parent's finished runs that delivered the results of the tasks `names`, in that order.

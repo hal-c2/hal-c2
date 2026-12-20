@@ -160,7 +160,7 @@ Feature: Settling threads
   # thread waits on, so the thread settles when its turn ends instead of on the next sweep.
   # A closed pull request still holds it, because the agent is woken for the close.
   # Upstream #33214: an open pull request only holds the thread for pending checks.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: A watch with pending checks releases the thread on merge
     Given the agent in "Ship checkout" is watching its pull request with checks pending
     And the pull request <state>

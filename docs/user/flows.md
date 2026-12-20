@@ -14,6 +14,13 @@ Open **Flows** from the sidebar, run **Open flows** from the command palette, or
 `Ctrl+Alt+N` (`Cmd+Alt+N` on a Mac). The page lists every flow on the environment; pick one to
 open it in the editor, or make a new one.
 
+When your MCs form a cluster, the page lists the flows of every machine in it, each under the
+name of the machine it lives on, and whatever you do to a flow happens on that machine. A new
+flow is made on this machine unless you pick another when you name it. While a machine is
+offline its flows stay listed but greyed out, and come back when it does. The phone's Flows
+screen works the same way; the terminal client still shows only the flows of the MC it is
+paired with.
+
 ### Editing
 
 - **Add a node** with `Shift+A`, the **+** button above the canvas, or a right-click on an empty part of the
@@ -81,6 +88,16 @@ output to fetch the whole of what it produced.
 A **Proposal** node stops the run until someone approves or rejects what it proposes. The
 proposal shows under the flow's name, on the desktop and on a phone, with **Approve** and
 **Reject**. The run waits for as long as it takes, even across a restart, and only the first answer counts.
+
+A run keeps what each node produced, trigger values included: a turn's answer, a page's text, a
+comment or webhook body. To keep those out of storage, turn off **Keep trigger values** in the
+flow's menu (in the terminal, on the open flow). The run still passes them on, but its record
+shows them as **Not kept**. A run taken up again after a restart reads a turn's answer from the
+thread once more, if it is still the answer the flow started with; a value it cannot read again
+unchanged fails the node that needs it, saying the flow does not keep its trigger's values. A
+proposal still keeps the text it shows, since that is what gets approved. Only whole trigger
+values are left out: text a node builds from one, such as a **Template** that adds a prefix to a
+turn's answer, is stored like any other output. The Memory plugin's flow ships with keeping off.
 
 ## In the terminal
 

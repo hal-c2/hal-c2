@@ -841,11 +841,18 @@ defmodule HalC2.Orchestration.TurnWriter do
 
   @doc """
   Closes this turn's items that are still running (their node too) with `status`, and
-  tells plugins that hear turns how each ended.
+  tells plugins that hear turns how each ended. Items of a kind in `unconfirmed` are
+  ones a completed turn does not show finished (a provider that reports each one's end
+  never reported it): they end `"cancelled"` with a completed turn, and as any other
+  item with a failed or interrupted one.
   """
-  def close_open_items(state, status) do
+  def close_open_items(state, status, unconfirmed \\ []) do
     {status, _} = retry_ending(state, status, nil)
     at = Entities.now()
+
+    ending = fn item ->
+      if status == "completed" and item.kind in unconfirmed, do: "cancelled", else: status
+    end
 
     closed =
       HalC2.Streams.transact(state.thread_id, :thread, fn stream ->
@@ -855,14 +862,14 @@ defmodule HalC2.Orchestration.TurnWriter do
               do: item
 
         {open
-         |> Enum.flat_map(&close_item(stream, state, &1, status, at))
-         |> Enum.filter(&is_tuple/1), Enum.map(open, & &1.id)}
+         |> Enum.flat_map(&close_item(stream, state, &1, ending.(&1), at))
+         |> Enum.filter(&is_tuple/1), Enum.map(open, &{&1.id, ending.(&1)})}
       end)
 
     for {_native, %{kind: :command, id: item_id}} <- state.items,
         do: CommandTail.delete(state.thread_id, item_id)
 
-    observe_closed(state, closed, status)
+    observe_closed(state, closed)
     state
   end
 
@@ -898,17 +905,21 @@ defmodule HalC2.Orchestration.TurnWriter do
     ]
   end
 
-  # Tells plugins that hear turns how the items `item_ids` a turn's end closed ended, as
-  # the thread now has them, before they hear the turn end.
-  defp observe_closed(state, item_ids, status) do
-    if item_ids != [] and Map.get(state, :turn) != nil and HalC2.Plugins.observing?() do
+  # Tells plugins that hear turns how the items a turn's end closed ended, as the thread
+  # now has them, before they hear the turn end: the items `item_ids`, all `status`, or
+  # `closed`, each item's id with the status it ended with.
+  defp observe_closed(state, item_ids, status),
+    do: observe_closed(state, Enum.map(item_ids, &{&1, status}))
+
+  defp observe_closed(state, closed) do
+    if closed != [] and Map.get(state, :turn) != nil and HalC2.Plugins.observing?() do
       items = state.thread_id |> HalC2.Streams.state() |> StreamState.get("turn-item")
 
-      for item <-
-            item_ids
-            |> Enum.map(&items[&1])
-            |> Enum.reject(&is_nil/1)
-            |> Enum.sort_by(& &1["ordinal"]),
+      for {item, status} <-
+            closed
+            |> Enum.map(fn {id, status} -> {items[id], status} end)
+            |> Enum.reject(&is_nil(elem(&1, 0)))
+            |> Enum.sort_by(&elem(&1, 0)["ordinal"]),
           do: observed_item_event(state, status, item)
     end
 
@@ -1147,7 +1158,9 @@ defmodule HalC2.Orchestration.TurnWriter do
           changes =
             baseline_changes(stream, baselines) ++
               checkpoint_changes(stream, state.turn, checkpoint, at) ++
-              ended(stream, state.turn.ids, status, failure, checkpoint, at)
+              ended(stream, state.turn.ids, status, failure, checkpoint, at,
+                stop_reason: Map.get(state.turn, :stop_reason)
+              )
 
           {Enum.filter(changes, &is_tuple/1), {:ended, queue_starts?(stream, state.thread_id)}}
         else
@@ -1190,11 +1203,15 @@ defmodule HalC2.Orchestration.TurnWriter do
   defp queue_starts?(stream, thread_id),
     do: (StreamState.get(stream, "thread")[thread_id] || %{})["archivedAt"] == nil
 
-  # The changes that end the run. `provider_turn`, when given, is how the provider turn
+  # The changes that end the run. `provider_turn:`, when given, is how the provider turn
   # ended apart from the run (a run the store failed): `"running"` leaves it running. One
   # already recorded as ended keeps how it ended, as boot recovery leaves it (a Codex
-  # goal's turn, completed while its run went on).
-  defp ended(stream, ids, status, failure, checkpoint, at, provider_turn \\ nil) do
+  # goal's turn, completed while its run went on). `stop_reason:` is why the provider
+  # stopped an interrupted run itself (a Codex hook's reason), shown when nobody else
+  # asked it to stop.
+  defp ended(stream, ids, status, failure, checkpoint, at, opts \\ []) do
+    provider_turn = opts[:provider_turn]
+
     failure =
       stream
       |> queued_start_failure(ids, status, failure)
@@ -1236,7 +1253,7 @@ defmodule HalC2.Orchestration.TurnWriter do
               if status == "completed", do: unmark(thread, ids), else: thread
             end))
         ),
-      status == "interrupted" && interrupt_result(stream, ids, at),
+      status == "interrupted" && interrupt_result(stream, ids, at, opts[:stop_reason]),
       failure && status == "failed" &&
         settle.(
           "provider-session",
@@ -1608,7 +1625,7 @@ defmodule HalC2.Orchestration.TurnWriter do
                   failure,
                   checkpoint,
                   at,
-                  opts[:provider_turn]
+                  provider_turn: opts[:provider_turn]
                 )
 
             {Enum.filter(changes, &is_tuple/1),
@@ -2090,8 +2107,8 @@ defmodule HalC2.Orchestration.TurnWriter do
 
   # "Run interrupted" in the transcript, under the stop's request when there was
   # one, saying who stopped it: the user, an agent (with its reason), or the
-  # provider itself when nobody asked.
-  defp interrupt_result(stream, ids, at) do
+  # provider itself when nobody asked, with its own reason when it gave one.
+  defp interrupt_result(stream, ids, at, stop_reason) do
     item_id = "turn-item:run:#{ids.run}:signal:interrupt-result"
 
     request =
@@ -2111,21 +2128,22 @@ defmodule HalC2.Orchestration.TurnWriter do
           %{
             "title" => "Interrupted",
             "parentItemId" => "turn-item:run:#{ids.run}:signal:interrupt-request",
-            "message" => stopped_by(request)
+            "message" => stopped_by(request, stop_reason)
           }
         )
       )
   end
 
-  defp stopped_by(nil), do: "Stopped by the provider"
-  defp stopped_by(%{"forcedAt" => at}) when is_binary(at), do: "Force stopped by user"
+  defp stopped_by(nil, reason) when is_binary(reason), do: reason
+  defp stopped_by(nil, _reason), do: "Stopped by the provider"
+  defp stopped_by(%{"forcedAt" => at}, _reason) when is_binary(at), do: "Force stopped by user"
 
-  defp stopped_by(%{"stoppedBy" => "agent", "message" => reason})
+  defp stopped_by(%{"stoppedBy" => "agent", "message" => reason}, _reason)
        when is_binary(reason) and reason != "Interrupt requested",
        do: "Stopped by an agent: #{reason}"
 
-  defp stopped_by(%{"stoppedBy" => "agent"}), do: "Stopped by an agent"
-  defp stopped_by(_request), do: "Stopped by user"
+  defp stopped_by(%{"stoppedBy" => "agent"}, _reason), do: "Stopped by an agent"
+  defp stopped_by(_request, _reason), do: "Stopped by user"
 
   # A sandboxed run has no checkpoint: its agent worked in the sandbox's copy of the
   # folder, which is a pull request's checkout whose `.gitattributes` would have git

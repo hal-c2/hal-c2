@@ -356,10 +356,10 @@ defmodule HalC2.Steps.Timeline.ToolCalls do
   end
 
   defp codex_or_turn_fails(context) do
-    if context[:codex_compaction] do
-      # A Codex turn held by its scenario (`:codex_compaction` names its thread):
+    if context[:codex_held] do
+      # A Codex turn held by its scenario (`:codex_held` names its thread):
       # Codex ends it as failed.
-      title = context.codex_compaction
+      title = context.codex_held
       {_, runtime} = World.codex_runtime(context, title)
 
       World.codex_notify(context, title, "turn/completed", %{

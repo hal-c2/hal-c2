@@ -48,12 +48,15 @@ defmodule HalC2.DelegationProofTest do
       "HalC2.Orchestration.Delegation hook(:reporting)" => "report-fail",
       "HalC2.Orchestration.Delegation hook(:settling)" => "report-fail",
       "HalC2.Orchestration.Delegation hook(:expiring)" => "time-out",
+      "HalC2.Orchestration.Delegation hook(:expired)" => "time-out",
       "HalC2.Orchestration.Delegation hook(:cancelling)" => "cancel",
       "HalC2.Orchestration.Delegation hook(:stopping)" => "stop-mark",
       "HalC2.Orchestration.Delegation hook(:starting)" => "record"
     },
     abstracts: %{
       "HalC2.Orchestration.Delegation.request/1" => @tool,
+      "HalC2.Orchestration.Delegation.follow_up/5" =>
+        "a message sent to a child whose task ended records a second task on it; the model's task is one and ends once, and prop/hal_c2/delegation_follow_up_prop_test.exs runs the follow-up in sequence",
       "HalC2.Orchestration.Delegation.task_status/3" =>
         "reads a task; the agent's read of an ended one resolves its delivery, as resolve_delivery/1 does; no part of how the task ends",
       "HalC2.Orchestration.Delegation.task_id/2" =>
@@ -68,6 +71,8 @@ defmodule HalC2.DelegationProofTest do
         "reads whether a thread is quiet, for a page asking after its agent; changes nothing",
       "HalC2.Orchestration.Delegation.wait_budget/1" =>
         "how long a wait lasts; the model's wait may give up at any time",
+      "HalC2.Orchestration.Delegation.delegate_wait_limit/2" =>
+        "how long a wait lasts for its caller's MCP client; the model's wait may give up at any time",
       "HalC2.Orchestration.Delegation.wake_policy/1" => @policy,
       "HalC2.Orchestration.Delegation.preamble/1" =>
         "the text the child's first message opens with; the model has the launch",
@@ -86,6 +91,8 @@ defmodule HalC2.DelegationProofTest do
         "tells the caller its child opened a question or an approval, in a message of its own, and changes no task or delivery; an idle caller starts a run on it, which the model, whose caller is busy and then idle, lacks, as it lacks a user's later message: a task ending in that run is acknowledged and delivered at its end, as in the caller's first turn",
       "HalC2.Orchestration.Delegation.held_queue/1" =>
         "tells the caller its child is left with only a held queue, in a message of its own, and changes no task or delivery; an idle caller starts a run on it, which the model lacks as it lacks the held queue: its child has none, and a task ending in that run is acknowledged and delivered at its end, as in the caller's first turn",
+      "HalC2.Orchestration.Delegation.drop_stale_notices/1" =>
+        "cancels a queued notice of a child's question or approval answered or closed before it ran, as request_opened/2's notice changes no task or delivery; the model lacks the question",
       "HalC2.Orchestration.Delegation.open_tasks/1" =>
         "reads which of the caller's tasks have not ended, so the periodic check settles only those (the model's sweep, which acts only on a task not ended); changes nothing",
       "HalC2.Orchestration.Delegation.owed_work?/1" =>

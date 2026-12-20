@@ -78,6 +78,32 @@ defmodule HalC2.ReviewTest do
              })
   end
 
+  test "the MC's own files in the reviewed repository are not shown", %{repo: repo} do
+    previous = Application.get_env(:hal_c2, :home)
+    home = Path.join(repo, "mc")
+    Application.put_env(:hal_c2, :home, home)
+    on_exit(fn -> Application.put_env(:hal_c2, :home, previous) end)
+
+    File.mkdir_p!(home)
+    File.write!(Path.join(home, "access-token"), "master-token\n")
+    File.ln_s!(Path.join(home, "access-token"), Path.join(repo, "token-link"))
+
+    for path <- ["mc/access-token", "token-link"] do
+      assert {:error, %{"message" => message}} =
+               Review.file_contents(%{
+                 "cwd" => repo,
+                 "sourceKind" => "working-tree",
+                 "changeType" => "new",
+                 "baseRef" => "HEAD",
+                 "headRef" => nil,
+                 "oldPath" => path,
+                 "newPath" => path
+               })
+
+      assert message =~ "outside the review workspace"
+    end
+  end
+
   test "only this MC's projects can be reviewed", %{tmp_dir: dir} do
     assert {:error, %{"_tag" => "VcsRepositoryDetectionError"}} =
              Review.diff_preview(%{"cwd" => dir})

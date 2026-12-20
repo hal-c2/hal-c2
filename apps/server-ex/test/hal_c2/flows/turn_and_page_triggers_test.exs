@@ -2,7 +2,7 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
   use ExUnit.Case, async: false
 
   alias HalC2.{Flows, Orchestration, ScheduledTasks, Space, StreamState, Streams}
-  alias HalC2.Flows.{Live, NodeTypes, Nodes}
+  alias HalC2.Flows.{Live, NodeTypes, Nodes, Run, State}
   alias HalC2.Orchestration.TurnWriter
   alias HalC2.Space.Schedule, as: SpaceSchedule
 
@@ -244,6 +244,56 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
     :ok
   end
 
+  # A flow keeping none of its turn trigger's values: the turn's text waits on a
+  # proposal, whose approval writes it to the flow's state as "text".
+  defp keeps_none_flow do
+    {:ok, %{"id" => flow_id}} = Flows.create("Keeps none")
+    {:ok, _} = Flows.set_keep_trigger_values(flow_id, false)
+    t = add_node(flow_id, "trigger.turn", %{"projectId" => "proj-a"}, 0)
+    p = add_node(flow_id, "proposal", %{"text" => "Save the answer?"}, 300)
+    w = add_node(flow_id, "state.write", %{"key" => "text"}, 600)
+    wire(flow_id, t, "text", p, "value")
+    wire(flow_id, p, "approved", w, "value")
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+    {flow_id, p, w}
+  end
+
+  defp proposal_waits(flow_id) do
+    wait_for(fn ->
+      match?([run] when is_map(run), runs(flow_id)) and Run.proposal_waits?(hd(runs(flow_id)))
+    end)
+
+    [%{"id" => run_id}] = runs(flow_id)
+    run_id
+  end
+
+  # Approves the run's proposal while the flows are stopped, and starts them again, so
+  # the run is taken up from its checkpoint: what it ended as.
+  defp restart_approving(flow_id, run_id, proposal) do
+    :ok = stop_supervised(Flows.Supervisor)
+    assert {:ok, _} = Run.decide(flow_id, run_id, proposal, "approved")
+    start_supervised!(Flows.Supervisor)
+    wait_for(fn -> hd(runs(flow_id))["status"] in ~w(completed failed) end)
+    hd(runs(flow_id))
+  end
+
+  # Takes run `run_id`'s answer out of its thread, as one never given.
+  defp drop_answer(thread_id, run_id),
+    do: put_answer(thread_id, run_id, %{"runId" => "run-elsewhere", "role" => "user"})
+
+  # Answers run `run_id` with `text` instead, as a later turn under the same run id does.
+  defp change_answer(thread_id, run_id, text),
+    do: put_answer(thread_id, run_id, %{"text" => text})
+
+  defp put_answer(thread_id, run_id, fields) do
+    :ok =
+      Streams.transact(thread_id, :thread, fn state ->
+        {[
+           Orchestration.upsert(state, "message", "asst-#{run_id}", &Map.merge(&1, fields))
+         ], :ok}
+      end)
+  end
+
   defp state_value(flow_id, key) do
     HalC2.Flows.State.read(flow_id)[key]
   end
@@ -334,6 +384,125 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
 
       assert {:ok, %{"text" => "secret", "event" => ^event}} =
                Nodes.Turn.run(%{}, %{}, %{trigger: event})
+    end
+
+    # A flow that does not keep its trigger's values keeps no turn answer while its
+    # proposal waits, and a run taken up after a restart reads it again from the thread.
+    test "a run that kept none of its turn's text reads it again from the thread on resume" do
+      {:ok, %{"id" => flow_id}} = Flows.create("Keeps none")
+      {:ok, _} = Flows.set_keep_trigger_values(flow_id, false)
+      t = add_node(flow_id, "trigger.turn", %{"projectId" => "proj-a"}, 0)
+      p = add_node(flow_id, "proposal", %{"text" => "Save the answer?"}, 300)
+      w = add_node(flow_id, "state.write", %{"key" => "text"}, 600)
+      wire(flow_id, t, "text", p, "value")
+      wire(flow_id, p, "approved", w, "value")
+      {:ok, _} = Flows.set_enabled(flow_id, true)
+
+      seed_active_turn("thread-1", "run-1",
+        project_id: "proj-a",
+        assistant_text: "Launch is May."
+      )
+
+      :ok = TurnWriter.abandon("thread-1", "run-1", "completed", nil)
+
+      wait_for(fn ->
+        match?([run] when is_map(run), runs(flow_id)) and Run.proposal_waits?(hd(runs(flow_id)))
+      end)
+
+      [%{"id" => run_id}] = runs(flow_id)
+
+      stored = JSON.encode!([State.outputs(flow_id, run_id), State.checkpoint(flow_id, run_id)])
+      refute stored =~ "Launch is May."
+
+      :ok = stop_supervised(Flows.Supervisor)
+      assert {:ok, _} = Run.decide(flow_id, run_id, p, "approved")
+      start_supervised!(Flows.Supervisor)
+
+      [run] = wait_runs(flow_id, 1)
+      assert run["id"] == run_id
+      assert state_value(flow_id, "text") == "Launch is May."
+      refute JSON.encode!(State.outputs(flow_id, run_id)) =~ "Launch is May."
+    end
+
+    # Regression (CodeRabbit on #3128): a run id is reused by a retried workspace
+    # preparation, and a turn's answer can be gone, so what a resume reads again under
+    # the run id is not the answer the trigger fired with. It fails what reads it.
+    test "a resumed run whose turn answer changed under its run id fails what reads it" do
+      {flow_id, p, w} = keeps_none_flow()
+      seed_active_turn("thread-1", "run-1", project_id: "proj-a", assistant_text: "First.")
+      :ok = TurnWriter.abandon("thread-1", "run-1", "completed", nil)
+      run_id = proposal_waits(flow_id)
+
+      change_answer("thread-1", "run-1", "A later one.")
+      run = restart_approving(flow_id, run_id, p)
+
+      assert run["status"] == "failed"
+      assert run["nodes"][p]["status"] == "failed"
+      assert run["nodes"][p]["error"] =~ "does not keep its trigger's values"
+      refute Map.has_key?(run["nodes"], w) and run["nodes"][w]["status"] == "completed"
+      assert state_value(flow_id, "text") == nil
+    end
+
+    test "a resumed run whose turn answer is gone fails what reads it" do
+      {flow_id, p, _w} = keeps_none_flow()
+      seed_active_turn("thread-1", "run-1", project_id: "proj-a", assistant_text: "First.")
+      :ok = TurnWriter.abandon("thread-1", "run-1", "completed", nil)
+      run_id = proposal_waits(flow_id)
+
+      drop_answer("thread-1", "run-1")
+      run = restart_approving(flow_id, run_id, p)
+
+      assert run["status"] == "failed"
+      assert run["nodes"][p]["error"] =~ "does not keep its trigger's values"
+      assert state_value(flow_id, "text") == nil
+    end
+
+    # A turn that never started has an empty answer (a failed workspace preparation),
+    # and read again unchanged it is that empty answer still.
+    test "a resumed run whose turn ended with an empty answer reads it again unchanged" do
+      {flow_id, p, _w} = keeps_none_flow()
+      seed_active_turn("thread-1", "run-1", project_id: "proj-a")
+      drop_answer("thread-1", "run-1")
+      :ok = Flows.turn_finished("thread-1", "run-1", "failed", answer: "")
+      run_id = proposal_waits(flow_id)
+
+      run = restart_approving(flow_id, run_id, p)
+
+      assert run["status"] == "completed"
+      assert state_value(flow_id, "text") == ""
+    end
+
+    # Regression (CodeRabbit on #3128): a lock whose key is a trigger value the run did
+    # not keep, and a resume could not read again, fails and cuts off what it let
+    # through, so a template it fed does not carry the branch on without the key.
+    test "a resumed run that cannot take its lock's key again fails the lock and cuts below" do
+      {:ok, %{"id" => flow_id}} = Flows.create("Keeps none")
+      {:ok, _} = Flows.set_keep_trigger_values(flow_id, false)
+      t = add_node(flow_id, "trigger.turn", %{"projectId" => "proj-a"}, 0)
+      lock = add_node(flow_id, "lock", %{"key" => "{{value}}"}, 300)
+      template = add_node(flow_id, "text.template", %{"template" => "Review it"}, 600)
+      p = add_node(flow_id, "proposal", %{"text" => "Go on?"}, 900)
+      w = add_node(flow_id, "state.write", %{"key" => "text"}, 1200)
+      wire(flow_id, t, "text", lock, "value")
+      wire(flow_id, lock, "value", template, "variables")
+      wire(flow_id, template, "text", p, "value")
+      wire(flow_id, p, "approved", w, "value")
+      {:ok, _} = Flows.set_enabled(flow_id, true)
+
+      seed_active_turn("thread-1", "run-1", project_id: "proj-a", assistant_text: "K")
+      :ok = TurnWriter.abandon("thread-1", "run-1", "completed", nil)
+      run_id = proposal_waits(flow_id)
+      checkpoint = State.checkpoint(flow_id, run_id)
+      refute Map.has_key?(checkpoint["outputs"][lock] || %{}, "key")
+
+      change_answer("thread-1", "run-1", "Not K")
+      run = restart_approving(flow_id, run_id, p)
+
+      assert run["status"] == "failed"
+      assert run["nodes"][lock]["status"] == "failed"
+      assert run["nodes"][lock]["error"] =~ "does not keep its trigger's values"
+      refute run["nodes"][w]["status"] == "completed"
+      assert state_value(flow_id, "text") == nil
     end
 
     test "filters by statuses and deduplicates by runId" do
@@ -4811,7 +4980,12 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
           st
           | turn: nil,
             last_ids: %{run: "run-user-ordinary"},
-            wake: %{open: false, buffer: [notice], origin_run_id: "run-flow-wake"},
+            wake: %{
+              open: false,
+              buffer: [notice],
+              origin_run_id: "run-flow-wake",
+              message_id: "message-refused-wake"
+            },
             tasks: %{"task-refused-1" => "tool-refused-1"},
             work: %{
               "tool-refused-1" => %{
@@ -4825,7 +4999,7 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
         }
       end)
 
-      send(pid, :wake_refused)
+      send(pid, {:wake_refused, "message-refused-wake"})
       wait_until(fn -> :sys.get_state(pid).work == %{} end)
 
       state = :sys.get_state(pid)

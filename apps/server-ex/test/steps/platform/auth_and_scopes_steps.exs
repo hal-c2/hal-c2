@@ -241,8 +241,11 @@ defmodule HalC2.Steps.Platform.AuthAndScopes do
   end
 
   step "it prints a link with a one-time token for standard scopes", context do
-    assert String.starts_with?(context.link, context.base <> "/?token=")
-    %{"token" => token} = context.link |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
+    assert String.starts_with?(context.link, context.base <> "/pair#token=")
+
+    %{"token" => token} =
+      context.link |> URI.parse() |> Map.fetch!(:fragment) |> URI.decode_query()
+
     # Listed like any pairing link: standard scopes, expiring in five minutes.
     assert [%{"scopes" => @standard, "expiresAt" => expires}] = HalC2.Auth.pairing_links()
     {:ok, expires, _} = DateTime.from_iso8601(expires)
@@ -2001,7 +2004,7 @@ defmodule HalC2.Steps.Platform.AuthAndScopes do
 
   step ~r/^the printed link points at "(?<addr>[^"]+)" and carries a one-time token$/,
        %{args: [addr]} = context do
-    assert String.starts_with?(context.link, addr <> "/?token=")
+    assert String.starts_with?(context.link, addr <> "/pair#token=")
     context
   end
 
@@ -2548,14 +2551,14 @@ defmodule HalC2.Steps.Platform.AuthAndScopes do
   end
 
   step "both commands work against the MC's stored access records", context do
-    assert String.starts_with?(context.link, "http://192.168.1.5:3780/?token=")
+    assert String.starts_with?(context.link, "http://192.168.1.5:3780/pair#token=")
     assert Enum.any?(context.printed, &String.starts_with?(&1, context.listed <> "\t"))
     context
   end
 
   step "the minted link works once the MC starts", context do
     context = %{context | mc: Mc.restart(context.mc), clients: %{}}
-    token = context.link |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
+    token = context.link |> URI.parse() |> Map.fetch!(:fragment) |> URI.decode_query()
     assert {200, %{"access_token" => _}} = Mc.exchange(context.mc, token["token"])
     context
   end

@@ -121,6 +121,17 @@ defmodule HalC2.Steps.Parity.Rpc do
     context
   end
 
+  step "the MC answers with the added instance's id and the settings version", context do
+    {:rpc, _, {:ok, result}} = context.answer
+    assert %{"instanceId" => "claudeAgent_parity", "version" => version} = result
+    assert version == context.fixtures.settings_version + 1
+
+    assert %{"driver" => "claudeAgent"} =
+             HalC2.Settings.settings()["providerInstances"]["claudeAgent_parity"]
+
+    context
+  end
+
   step "the MC answers with one thread's stream rows with their offset and time", context do
     {:rpc, _, {:ok, result}} = context.answer
     assert %{"rows" => rows, "offset" => offset, "at" => at} = result
@@ -305,6 +316,9 @@ defmodule HalC2.Steps.Parity.Fixtures do
 
       "hal-c2.writeSettings" ->
         {%{"settings" => HalC2.Settings.settings(), "version" => f.settings_version}, context}
+
+      "hal-c2.addProviderInstance" ->
+        {%{"driver" => "claudeAgent", "label" => "Parity"}, context}
 
       "hal-c2.threadRows" ->
         {%{"threadId" => f.thread}, context}

@@ -2,6 +2,7 @@ defmodule HalC2.Steps.SourceControl.Errors do
   @moduledoc "Steps for `features/source-control/errors.feature`."
   use Cucumber.StepDefinition
   import ExUnit.Assertions
+  import ExUnit.CaptureLog, only: [with_log: 1]
 
   alias HalC2.Test.Mc.World
 
@@ -345,6 +346,64 @@ defmodule HalC2.Steps.SourceControl.Errors do
     assert World.cli_calls(context, "api graphql") |> Enum.any?(&(&1["stdin"] =~ "viewer {"))
     context
   end
+
+  # --- a repository or link named in a failure ---------------------------------------
+
+  step ~r/^the user looks up (?<named>.+) and the host refuses it$/, %{args: [named]} = context do
+    named = typed(named)
+
+    # A host that echoes the name as it was typed, whatever it holds.
+    context =
+      World.cli_rules(context, %{
+        "cmd" => "gh",
+        "args" => ["repo view"],
+        "stderr" => "GraphQL: Could not resolve to a Repository with the name '#{named}'.\n",
+        "exit" => 1
+      })
+
+    {{reply, context}, log} =
+      with_log(fn ->
+        World.call(context, "sourceControl.lookupRepository", %{
+          "provider" => "github",
+          "repository" => named
+        })
+      end)
+
+    Map.merge(context, %{reply: reply, looked_up: named, log: log})
+  end
+
+  step ~r/^the failure names (?<shown>"[^"]*"(?: with each one shown as a space)?|its first 256 characters)$/,
+       %{args: [shown]} = context do
+    named = context.looked_up
+    shown = shown(shown, named)
+    assert {:error, message, detail} = context.reply
+    said = [message | for({_key, value} <- detail, is_binary(value), do: value)]
+
+    assert String.contains?(message, shown), "#{inspect(message)} does not name #{inspect(shown)}"
+    assert String.contains?(detail["detail"], shown)
+
+    for text <- [context.log | said] do
+      refute String.contains?(text, String.slice(named, 0, 257)),
+             "#{inspect(text)} carries #{inspect(named)}"
+
+      refute text =~ ~r/s3cret|token=abc|#readme/
+    end
+
+    refute Enum.any?(said, &(&1 =~ ~r/[\n\t]/))
+
+    context
+  end
+
+  # A name the outline describes rather than quotes.
+  defp typed(~s("acme/shop" typed with a line break and a tab inside)), do: "acme/\nsh\top"
+  defp typed("a name of 1,000 characters"), do: "acme/" <> String.duplicate("x", 995)
+  defp typed(~s(") <> quoted), do: String.trim_trailing(quoted, ~s("))
+
+  defp shown(~s("acme/shop" with each one shown as a space), named),
+    do: String.replace(named, ["\n", "\t"], " ")
+
+  defp shown("its first 256 characters", named), do: String.slice(named, 0, 256)
+  defp shown(~s(") <> quoted, _named), do: String.trim_trailing(quoted, ~s("))
 
   step "the user is told the repository could not be found on GitHub", context do
     assert {:error, message, detail} = context.reply

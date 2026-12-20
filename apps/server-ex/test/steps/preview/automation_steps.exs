@@ -929,6 +929,54 @@ defmodule HalC2.Steps.Preview.Automation do
     context
   end
 
+  # A host that does not mask: it reports the fields' values, and the page's text,
+  # title, address and console all carry them. The PIN field is one the page
+  # draws as dots, which an accessibility tree marks `protected`.
+  step "an agent's current tab shows a sign-in form with a password typed in", context do
+    {password, pin} = {"hunter2-correct-horse", "4921-8830"}
+
+    Map.put(context, :snapshot, %{
+      "url" => @page <> "login?password=#{password}",
+      "title" => "Sign in as #{password}",
+      "visibleText" => "Email me@example.com\nPassword #{password}\nPIN #{pin}\nSign in",
+      "interactiveElements" => [
+        %{"role" => "textbox", "name" => "Email", "value" => "me@example.com"},
+        %{"role" => "textbox", "type" => "password", "name" => "Password", "value" => password},
+        %{"role" => "textbox", "protected" => true, "name" => "PIN", "value" => pin},
+        %{"role" => "button", "name" => "Sign in"}
+      ],
+      "accessibilityTree" => %{
+        "role" => "document",
+        "children" => [
+          %{"role" => "textbox", "autocomplete" => "current-password", "value" => password}
+        ]
+      },
+      "consoleEntries" => [%{"level" => "log", "text" => "submitting #{password}"}]
+    })
+    |> Map.put(:secrets, [password, pin])
+  end
+
+  step "the snapshot shows the password field with its value masked", context do
+    assert {:ok, metadata, _content} = context.result
+
+    for elements <- [bounded(context)["interactiveElements"], metadata["interactiveElements"]] do
+      assert %{"value" => "me@example.com"} = Enum.find(elements, &(&1["name"] == "Email"))
+      assert %{"value" => "••••••••"} = Enum.find(elements, &(&1["name"] == "Password"))
+      assert %{"value" => "••••••••"} = Enum.find(elements, &(&1["name"] == "PIN"))
+    end
+
+    context
+  end
+
+  step "the password appears nowhere in the page text, including fields drawn as dots", context do
+    assert {:ok, metadata, content} = context.result
+    result = JSON.encode!(%{"metadata" => metadata, "content" => content})
+
+    for secret <- context.secrets, do: refute(result =~ secret)
+    assert bounded(context)["visibleText"] =~ "Password ••••••••\nPIN ••••••••"
+    context
+  end
+
   step "the desktop sends a snapshot with no screenshot", context do
     context
     |> answer("snapshot", fn _request, context ->

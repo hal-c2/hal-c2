@@ -597,6 +597,11 @@ defmodule HalC2.SettingsTest do
       assert Settings.instance_env("claudeAgent_work") == %{"ANTHROPIC_AUTH_TOKEN" => "sk-2"}
     end
 
+    test "a name with a trailing newline is refused, as the desktop refuses it" do
+      assert :ok = Settings.validate(instance([%{"name" => "FOO", "value" => "x"}]))
+      assert {:error, _} = Settings.validate(instance([%{"name" => "FOO\n", "value" => "x"}]))
+    end
+
     test "a removed or plain variable forgets its secret", %{tmp_dir: dir} do
       token = %{"name" => "TOKEN", "value" => "sk-1", "sensitive" => true}
       assert {:ok, 1} = Settings.put(instance([token]), 0)

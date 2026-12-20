@@ -11,9 +11,15 @@ defmodule HalC2.GitActions do
 
   `start/2` runs an action in its own process and sends each event to the
   subscriber as `{:hal_c2_git_action, action_id, event}`.
+
+  An action has its checkout to itself while it runs (`HalC2.Vcs.CheckoutLock`): a
+  branch switch or another action there waits for it, and it for them. It stays on the
+  branch it started on: one that moved anyway (a git outside the MC) stops it before it
+  commits, pushes or opens a pull request there.
   """
 
   alias HalC2.{Git, GitHub, PullRequests, TextGeneration, Vcs}
+  alias HalC2.Vcs.CheckoutLock
   alias HalC2.SourceControl.{ChangeRequests, Forgejo}
   alias HalC2.TextGeneration.Style
 
@@ -45,7 +51,7 @@ defmodule HalC2.GitActions do
     Process.put(:git_action_thread, input["threadId"])
 
     try do
-      result = run_action(input, emit)
+      result = CheckoutLock.run(cwd, "git.runStackedAction", fn -> run_action(input, emit) end)
       link_created(input["threadId"], result["pr"])
       emit.(%{"kind" => "action_finished", "result" => result})
       {:ok, result}
@@ -187,6 +193,7 @@ defmodule HalC2.GitActions do
     push_step =
       if push? do
         phase!(emit, "push", "Pushing...")
+        on_branch!(cwd, branch)
 
         if remote_name,
           do: publish(cwd, branch, remote_name),
@@ -198,6 +205,7 @@ defmodule HalC2.GitActions do
     pr_step =
       if pr? do
         phase!(emit, "pr", "Preparing PR...")
+        on_branch!(cwd, branch)
         pull_request(cwd, branch, push_step["status"] == "pushed", republish != nil)
       else
         %{"status" => "skipped_not_requested"}
@@ -216,6 +224,20 @@ defmodule HalC2.GitActions do
 
   # --- steps ----------------------------------------------------------------------
 
+  # The checkout is still on the branch the action works on (nil: a detached HEAD).
+  defp on_branch!(cwd, branch) do
+    case Git.current_branch(cwd) do
+      ^branch ->
+        :ok
+
+      now ->
+        fail!(
+          "The checkout moved from #{branch || "a detached HEAD"} to " <>
+            "#{now || "a detached HEAD"} while the action ran, so it stopped there."
+        )
+    end
+  end
+
   defp feature_branch(cwd, branch, input) do
     suggestion =
       suggestion(cwd, branch, input, true) ||
@@ -231,7 +253,16 @@ defmodule HalC2.GitActions do
     name =
       unique_branch(existing, suggestion["branch"] || feature_branch_name(suggestion["subject"]))
 
-    git!(cwd, ["checkout", "-b", name])
+    # `checkout -b` ends a merge in progress; pointing HEAD at a new branch at the
+    # same commit keeps MERGE_HEAD and the staged merge. Outside a merge `checkout -b`
+    # also works on an unborn branch.
+    if merging?(cwd) do
+      git!(cwd, ["branch", "--no-track", name])
+      git!(cwd, ["symbolic-ref", "-m", "feature branch #{name}", "HEAD", "refs/heads/#{name}"])
+    else
+      git!(cwd, ["checkout", "-b", name])
+    end
+
     {%{"status" => "created", "name" => name}, name, suggestion}
   end
 
@@ -245,6 +276,7 @@ defmodule HalC2.GitActions do
 
       %{"subject" => subject, "body" => body} ->
         phase!(emit, "commit", "Committing...")
+        on_branch!(cwd, branch)
         args = ["commit", "-m", subject] ++ if(body == "", do: [], else: ["-m", body])
 
         case traced_commit(cwd, args, emit) do
@@ -395,17 +427,33 @@ defmodule HalC2.GitActions do
   # Stages the chosen files (or everything) and writes the message; nil when
   # nothing is staged.
   defp suggestion(cwd, branch, input, include_branch) do
+    refuse_conflict_markers!(cwd, input["filePaths"])
+
     case input["filePaths"] do
       [_ | _] = paths ->
-        # A reset that fails (another git holds the index lock) stops the commit:
-        # carrying on could commit files the user left out.
-        case Git.run(cwd, ["reset"]) do
-          {:ok, %{status: 0}} -> :ok
-          {:ok, %{err: err}} -> fail!("git reset failed: #{last_lines(err)}")
-          {:error, reason} -> fail!("git reset failed: #{reason}")
-        end
+        if merging?(cwd) do
+          # The reset would end the merge, so a merge is committed whole: refused
+          # before the index changes when a file is left out. The picked paths still
+          # bound what is staged, so a file another writer changes after the check
+          # stays out.
+          if left_out?(cwd, paths),
+            do:
+              fail!(
+                "A merge must be committed whole: include every changed file to finish the merge."
+              )
 
-        git!(cwd, ["--literal-pathspecs", "add", "-A", "--"] ++ paths)
+          git!(cwd, ["--literal-pathspecs", "add", "-A", "--"] ++ paths)
+        else
+          # A reset that fails (another git holds the index lock) stops the commit:
+          # carrying on could commit files the user left out.
+          case Git.run(cwd, ["reset"]) do
+            {:ok, %{status: 0}} -> :ok
+            {:ok, %{err: err}} -> fail!("git reset failed: #{last_lines(err)}")
+            {:error, reason} -> fail!("git reset failed: #{reason}")
+          end
+
+          git!(cwd, ["--literal-pathspecs", "add", "-A", "--"] ++ paths)
+        end
 
       _ ->
         git!(cwd, ["add", "-A"])
@@ -446,6 +494,107 @@ defmodule HalC2.GitActions do
       end
     end
   end
+
+  # A merge is in progress (a cherry-pick or revert makes a one-parent commit, so
+  # committing part of one loses nothing).
+  defp merging?(cwd), do: match?({:ok, _}, Git.ok(cwd, ~w(rev-parse -q --verify MERGE_HEAD)))
+
+  # Whether any file changed anywhere in the repository (untracked included, and a
+  # submodule whatever `diff.ignoreSubmodules` says) is not among `paths`, which are
+  # relative to `cwd`.
+  defp left_out?(cwd, paths) do
+    excludes = Enum.map(paths, &":(exclude,literal)#{&1}")
+
+    args =
+      ~w(status --porcelain -z --untracked-files=all --ignore-submodules=none --no-renames -- :\(top\)) ++
+        excludes
+
+    case Git.ok(cwd, args) do
+      {:ok, out} -> out != ""
+      {:error, {_status, err}} -> fail!("git status failed: #{last_lines(err)}")
+      {:error, reason} -> fail!("git status failed: #{inspect(reason)}")
+    end
+  end
+
+  # Staging marks an unmerged path resolved, so a file still holding a conflict would
+  # be committed as it is and git's own refusal never fires. Checked before the
+  # staging (and before the reset of a picked-files commit, which would drop the
+  # unmerged state), for the paths being committed.
+  defp refuse_conflict_markers!(cwd, paths) do
+    pathspec =
+      case paths do
+        [_ | _] ->
+          ["--literal-pathspecs", "diff", "--name-only", "-z", "--diff-filter=U", "--"] ++ paths
+
+        _ ->
+          ~w(diff --name-only -z --diff-filter=U)
+      end
+
+    with {:ok, out} when out != "" <- Git.ok(cwd, pathspec),
+         {:ok, top} <- Git.ok(cwd, ~w(rev-parse --show-toplevel)) do
+      top = String.trim(top)
+
+      unresolved =
+        out
+        |> String.split(<<0>>, trim: true)
+        |> Enum.uniq()
+        |> Enum.filter(&unresolved?(Path.join(top, &1)))
+
+      if unresolved != [],
+        do:
+          fail!(
+            "Cannot commit: #{Enum.join(unresolved, ", ")} still #{if match?([_], unresolved), do: "has", else: "have"} unresolved conflict markers. Resolve the conflicts first."
+          )
+    end
+  end
+
+  # The path is one git lists as unmerged in the repository the user is committing.
+  # Read in chunks so a large file costs one chunk of memory, not its size, while
+  # every line of it is still looked at.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp unresolved?(path) do
+    path |> File.stream!(64 * 1024) |> conflict_markers?()
+  rescue
+    # Deleted on one side and not restored: nothing to read.
+    File.Error -> false
+  end
+
+  @doc """
+  Whether `text` (a binary, or an enumerable of chunks of one) holds a conflict
+  block git left: an opening `<<<<<<<` line and a closing `>>>>>>>` line after it.
+  A lone `=======` line, as under a Markdown heading, is not one. Stops at the
+  closing line, and keeps no more than a line's first bytes between chunks.
+  """
+  def conflict_markers?(text) when is_binary(text), do: conflict_markers?([text])
+
+  def conflict_markers?(chunks) do
+    chunks
+    |> Stream.concat([:eof])
+    |> Enum.reduce_while({"", :opening}, fn
+      :eof, {rest, want} -> {:halt, want == :closing and marker_line(rest) == :closing}
+      chunk, {rest, want} -> scan_lines(:binary.split(rest <> chunk, "\n", [:global]), want)
+    end)
+  end
+
+  # The last piece has no newline yet; it carries over to the next chunk.
+  defp scan_lines([rest], want),
+    do: {:cont, {binary_part(rest, 0, min(byte_size(rest), 9)), want}}
+
+  defp scan_lines([line | lines], want) do
+    case {want, marker_line(line)} do
+      {:opening, :opening} -> scan_lines(lines, :closing)
+      {:closing, :closing} -> {:halt, true}
+      _ -> scan_lines(lines, want)
+    end
+  end
+
+  # Seven marker characters, then a space, the line's end, or a CR ending it. The
+  # first nine bytes decide, which is all a carried-over line keeps.
+  defp marker_line(<<"<<<<<<<", tail::binary>>), do: if(marker_tail?(tail), do: :opening)
+  defp marker_line(<<">>>>>>>", tail::binary>>), do: if(marker_tail?(tail), do: :closing)
+  defp marker_line(_), do: nil
+
+  defp marker_tail?(tail), do: tail in ["", "\r"] or match?(<<" ", _::binary>>, tail)
 
   defp custom_message(nil), do: nil
 

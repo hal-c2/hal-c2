@@ -16,6 +16,8 @@ defmodule HalC2.ProjectClones do
 
   use GenServer
 
+  alias HalC2.Orchestration.UserFacingErrors
+
   @forget_done_after 30_000
   # The contract's PROJECT_CLONE_DETAIL_MAX_LENGTH and PROJECT_CLONE_ERROR_MAX_LENGTH.
   @detail_max 200
@@ -95,14 +97,16 @@ defmodule HalC2.ProjectClones do
       else: :ok
   end
 
-  @doc "A clone address without the credentials pasted into it."
-  def redact(url) when is_binary(url),
-    do: Regex.replace(~r{^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@\s]*@}, url, "\\1")
+  @doc """
+  A clone address as clients see it: a URL without the credentials, query or fragment
+  pasted into it (`UserFacingErrors.safe_url/1`); a path or `host:path` as given.
+  git is given the address as pasted, as it needs the token to fetch.
+  """
+  def redact(url) when is_binary(url) do
+    if url =~ ~r{^[a-zA-Z][a-zA-Z0-9+.-]*://}, do: UserFacingErrors.safe_url(url), else: url
+  end
 
   def redact(url), do: url
-
-  # Credentials anywhere in a message, such as git's "fatal: ... 'https://u:p@host/x'".
-  defp redact_all(text), do: Regex.replace(~r{(://)[^/@\s'"]*@}, text, "\\1")
 
   @doc false
   # `text` cut to `max` characters, ending in an ellipsis when it was cut.
@@ -528,7 +532,9 @@ defmodule HalC2.ProjectClones do
           %{"phase" => "done", "stage" => "checkout", "percent" => 100, "endedAt" => now()}
 
         {:error, message} ->
-          error = message |> redact_all() |> clamp(@error_max)
+          # git repeats the address in its words ("fatal: unable to access
+          # 'https://u:p@host/x?token=…'"): never its credentials, query or fragment.
+          error = message |> UserFacingErrors.sanitize_failure() |> clamp(@error_max)
           %{"phase" => "failed", "error" => error, "endedAt" => now()}
       end
 

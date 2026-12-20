@@ -705,19 +705,39 @@ Feature: Checkpoints, diffs and rewinding
     Then the unfinished pack no longer takes up disk space
     And the repository keeps its other packs
 
+  # hal-c2#3110: a capture stopped part way left its private index in the user's .git, one
+  # file per stopped capture.
+  @mc
+  Scenario: An interrupted checkpoint leaves no temporary index in the repository
+    Given a checkpoint of a finished run is being captured
+    When the worker is stopped during the capture
+    Then the repository's metadata folder holds no leftover checkpoint files
+    And the user's staged files and HEAD are as they were
+
   # Upstream #36687: interrupted checkpoint restores no longer leave files staged.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: An interrupted restore leaves no checkpoint files staged
     Given restoring files from a checkpoint has begun changing the worktree
     When the worker is stopped during the restore
     Then temporary staging is cleared and HEAD remains unchanged
 
   # Upstream #36308: reverting restores files marked skip-worktree.
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Reverting restores files marked skip-worktree
     Given a tracked file marked skip-worktree changed after a checkpoint
     When the user restores the checkpoint's files
     Then the file on disk matches the checkpoint
+    And the user's index still marks that file skip-worktree
+
+  # Upstream #36308: a sparse checkout marks the files it leaves out skip-worktree too; a restore
+  # writes back only the flagged files its rules select.
+  @mc @priority-high
+  Scenario: Reverting in a sparse checkout keeps the folders it leaves out
+    Given the worktree of "t1" is a sparse checkout that leaves out the folder "docs"
+    And a tracked file marked skip-worktree changed after a checkpoint
+    When the user restores the checkpoint's files
+    Then the file on disk matches the checkpoint
+    And the files of "docs" are still left out of the worktree
 
   # Upstream #24140: deleting threads left their checkpoint refs in Git forever, slowing fetches
   # as thousands of orphaned checkpoint refs accumulated.

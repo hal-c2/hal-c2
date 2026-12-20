@@ -959,6 +959,181 @@ defmodule HalC2.TurnLifecycleTest do
     await_statuses(thread_id, ["completed", "failed", "completed"])
   end
 
+  # Upstream #28173: a wake Claude ended before the user's turn started waits for a run
+  # of its own through that turn. The thread refusing that run while the turn runs
+  # must not leave the wake waiting for good, swallowing every later wake.
+  test "a Claude wake refused while a user turn runs leaves the next wake a run of its own",
+       %{work: work, dir: dir} do
+    gate = Path.join(dir, "gate")
+    File.mkdir_p!(gate)
+    command = Application.get_env(:hal_c2, :claude_command)
+    Application.put_env(:hal_c2, :claude_command, ["env", "FAKE_CLAUDE_GATE=#{gate}" | command])
+    thread_id = create_thread(work, "claudeAgent", "claude-haiku-4-5")
+    {:ok, _} = send_message(thread_id, "m1", "hello")
+    await_statuses(thread_id, ["completed"])
+    [{runtime, _}] = Registry.lookup(HalC2.Claude.Registry, thread_id)
+    session = :sys.get_state(runtime).session
+
+    refuse_wakes(hold: true)
+    send(runtime, {:claude, session, {:message, claude_text("m-wake", "The build passed")}})
+    send(runtime, {:claude, session, {:message, %{"type" => "result", "subtype" => "success"}}})
+    assert_receive {:wake_held, task}, 5_000
+    {:ok, _} = send_message(thread_id, "m2", "hold the turn")
+    await_statuses(thread_id, ["completed", "running"])
+    await_refused(task)
+    File.write!(Path.join(gate, "turn-released"), "")
+    await_statuses(thread_id, ["completed", "completed"])
+    assert %{turn: nil, wake: nil} = :sys.get_state(runtime)
+
+    Application.delete_env(:hal_c2, :wake_hook)
+    send(runtime, {:claude, session, {:message, claude_text("m-wake-2", "The tests passed")}})
+    send(runtime, {:claude, session, {:message, %{"type" => "result", "subtype" => "success"}}})
+    await_statuses(thread_id, ["completed", "completed", "completed"])
+    assert %{turn: nil, wake: nil} = :sys.get_state(runtime)
+  end
+
+  # Upstream #30114: a wake Claude ended between turns queued its run behind the user's
+  # turn, and the user cancelled that run before it started. The runtime must let the
+  # wake go, or it waits for good, every later wake joining it.
+  test "a Claude wake whose queued run is cancelled leaves the next wake a run of its own",
+       %{work: work, dir: dir} do
+    gate = Path.join(dir, "gate")
+    File.mkdir_p!(gate)
+    command = Application.get_env(:hal_c2, :claude_command)
+    Application.put_env(:hal_c2, :claude_command, ["env", "FAKE_CLAUDE_GATE=#{gate}" | command])
+    thread_id = create_thread(work, "claudeAgent", "claude-haiku-4-5")
+    {:ok, _} = send_message(thread_id, "m1", "hello")
+    await_statuses(thread_id, ["completed"])
+    [{runtime, _}] = Registry.lookup(HalC2.Claude.Registry, thread_id)
+    session = :sys.get_state(runtime).session
+
+    hold_wakes()
+    send(runtime, {:claude, session, {:message, claude_text("m-wake", "The build passed")}})
+    send(runtime, {:claude, session, {:message, %{"type" => "result", "subtype" => "success"}}})
+    assert_receive {:wake_held, task}, 5_000
+    {:ok, _} = send_message(thread_id, "m2", "hold the turn")
+    await_statuses(thread_id, ["completed", "running"])
+    send(task, {:go, :ok})
+    [_, _, %{"id" => run_id}] = await_statuses(thread_id, ["completed", "running", "queued"])
+    Application.delete_env(:hal_c2, :wake_hook)
+
+    cancel = %{"type" => "queued-run.cancel", "threadId" => thread_id, "runId" => run_id}
+    assert {:ok, _} = Orchestration.dispatch(cancel)
+    File.write!(Path.join(gate, "turn-released"), "")
+    await_statuses(thread_id, ["completed", "completed", "cancelled"])
+    assert %{turn: nil, wake: nil} = :sys.get_state(runtime)
+
+    send(runtime, {:claude, session, {:message, claude_text("m-wake-2", "The tests passed")}})
+    send(runtime, {:claude, session, {:message, %{"type" => "result", "subtype" => "success"}}})
+    await_statuses(thread_id, ["completed", "completed", "cancelled", "completed"])
+    assert %{turn: nil, wake: nil} = :sys.get_state(runtime)
+  end
+
+  # #3108: a wake waiting for its run when the MC stopped lost its delivery with that
+  # MC, while the wake itself went on with Claude's program. The MC that adopts the
+  # program delivers it again, and later wakes get runs of their own.
+  test "a Claude wake waiting for its run when the MC stopped is delivered once adopted",
+       %{work: work} do
+    durable_programs()
+
+    thread_id = create_thread(work, "claudeAgent", "claude-haiku-4-5")
+    {:ok, _} = send_message(thread_id, "m1", "hello")
+    await_statuses(thread_id, ["completed"])
+    [{runtime, _}] = Registry.lookup(HalC2.Claude.Registry, thread_id)
+    session = :sys.get_state(runtime).session
+
+    hold_wakes()
+    send(runtime, {:claude, session, {:message, claude_text("m-wake", "The build passed")}})
+    send(runtime, {:claude, session, {:message, %{"type" => "result", "subtype" => "success"}}})
+    assert_receive {:wake_held, task}, 5_000
+
+    # The MC stops: the runtime and the delivery go, Claude's program stays.
+    ref = Process.monitor(session)
+    HalC2.Orchestration.Recovery.leaving(true)
+    GenServer.stop(runtime, :shutdown)
+    assert_receive {:DOWN, ^ref, _, _, _}, 5_000
+    Process.exit(task, :kill)
+    HalC2.Orchestration.Recovery.leaving(false)
+    Application.delete_env(:hal_c2, :wake_hook)
+
+    survivor = HalC2.Subprocess.Durable.survivors_peek()[thread_id]
+    assert :ok = HalC2.Claude.ThreadRuntime.adopt(thread_id, survivor)
+    await_statuses(thread_id, ["completed", "completed"])
+    [{runtime, _}] = Registry.lookup(HalC2.Claude.Registry, thread_id)
+    assert %{turn: nil, wake: nil, session: session} = :sys.get_state(runtime)
+
+    send(runtime, {:claude, session, {:message, claude_text("m-wake-2", "The tests passed")}})
+    send(runtime, {:claude, session, {:message, %{"type" => "result", "subtype" => "success"}}})
+    await_statuses(thread_id, ["completed", "completed", "completed"])
+    assert %{turn: nil, wake: nil} = :sys.get_state(runtime)
+    stop_durable(runtime)
+  end
+
+  # #3108, the other side: the wake's delivery had landed, its run queued behind the
+  # user's turn, when the MC stopped. The next boot adopts Claude's program, so the
+  # queued wake run stays (a settle would cancel it as a lost wake), and the adopted
+  # runtime's second delivery of the wake, under the same message id, is the one the
+  # thread already has: one wake run, started once the user's turn ends.
+  test "a Claude wake whose run was queued when the MC stopped runs once after adopt",
+       %{work: work} do
+    alias HalC2.Orchestration.{Recovery, Wake}
+
+    durable_programs()
+    start_supervised!(Wake)
+    thread_id = create_thread(work, "claudeAgent", "claude-haiku-4-5")
+    {:ok, _} = send_message(thread_id, "m1", "hello")
+    await_statuses(thread_id, ["completed"])
+    [{runtime, _}] = Registry.lookup(HalC2.Claude.Registry, thread_id)
+    session = :sys.get_state(runtime).session
+
+    hold_wakes()
+    send(runtime, {:claude, session, {:message, claude_text("m-wake", "The build passed")}})
+    send(runtime, {:claude, session, {:message, %{"type" => "result", "subtype" => "success"}}})
+    assert_receive {:wake_held, task}, 5_000
+    {:ok, _} = send_message(thread_id, "m2", "start and wait")
+    await_statuses(thread_id, ["completed", "running"])
+    send(task, {:go, :ok})
+    await_statuses(thread_id, ["completed", "running", "queued"])
+    Application.delete_env(:hal_c2, :wake_hook)
+    :ok = Wake.drain()
+
+    # The MC stops: the runtime goes, Claude's program stays in the user's turn.
+    ref = Process.monitor(session)
+    Recovery.leaving(true)
+    GenServer.stop(runtime, :shutdown)
+    assert_receive {:DOWN, ^ref, _, _, _}, 5_000
+
+    # The next boot adopts the program rather than settling the thread, which would
+    # cancel the wake's run (`Recovery`'s lost wakes); the runtime delivers the wake again.
+    settled = Recovery.run()
+    Recovery.start_reattach()
+    :ok = Wake.drain()
+    [_, _, wake_run] = await_statuses(thread_id, ["completed", "running", "queued"])
+    assert settled == []
+    [{runtime, _}] = Registry.lookup(HalC2.Claude.Registry, thread_id)
+    assert %{wake: %{message_id: wake_id}} = :sys.get_state(runtime)
+    assert wake_run["userMessageId"] == wake_id
+
+    # Claude answers the user's turn; the wake's run starts after it.
+    session = :sys.get_state(runtime).session
+    send(runtime, {:claude, session, {:message, claude_text("m-answer", "Done")}})
+    send(runtime, {:claude, session, {:message, %{"type" => "result", "subtype" => "success"}}})
+    await_statuses(thread_id, ["completed", "completed", "completed"])
+    assert %{turn: nil, wake: nil} = :sys.get_state(runtime)
+
+    wakes =
+      for %{"providerWake" => true} = m <- StreamState.list(current(thread_id), "message"),
+          do: m
+
+    assert [%{"id" => ^wake_id}] = wakes
+
+    send(runtime, {:claude, session, {:message, claude_text("m-wake-2", "The tests passed")}})
+    send(runtime, {:claude, session, {:message, %{"type" => "result", "subtype" => "success"}}})
+    await_statuses(thread_id, ["completed", "completed", "completed", "completed"])
+    assert %{turn: nil, wake: nil} = :sys.get_state(runtime)
+    stop_durable(runtime)
+  end
+
   # Regressions prop/hal_c2/pi_steer_prop_test.exs found: a Pi wake whose own run never
   # came stuck in the runtime, so Pi's next wake got no run and the idle runtime would
   # not let Pi go. Here the thread refuses the wake's run outright, which is the same
@@ -1263,6 +1438,41 @@ defmodule HalC2.TurnLifecycleTest do
   end
 
   def no_pause(_attempt), do: 0
+
+  # Claude's program outlives its runtime, as across an MC restart, and its watcher looks
+  # once a second, so it does not outlive the test by long (`stop_durable/1`).
+  defp durable_programs do
+    Application.put_env(:hal_c2, :durable_programs, true)
+    Application.put_env(:hal_c2, :durable_look_seconds, 1)
+
+    on_exit(fn ->
+      Application.put_env(:hal_c2, :durable_programs, false)
+      Application.delete_env(:hal_c2, :durable_look_seconds)
+      HalC2.Orchestration.Recovery.leaving(false)
+    end)
+  end
+
+  # Stops a runtime, as the MC does when it is not leaving: its durable program goes too.
+  defp stop_durable(runtime) do
+    session = Process.monitor(:sys.get_state(runtime).session)
+    GenServer.stop(runtime, :shutdown)
+    assert_receive {:DOWN, ^session, _, _, _}, 5_000
+  end
+
+  # The thread takes a wake's run once the test lets its first try go (`{:go, _}`).
+  defp hold_wakes do
+    Application.put_env(:hal_c2, :wake_hook, {__MODULE__, :hold_wake, [self()]})
+    on_exit(fn -> Application.delete_env(:hal_c2, :wake_hook) end)
+  end
+
+  def hold_wake(test, _command) do
+    if Process.put(:wake_tried, true) == nil do
+      send(test, {:wake_held, self()})
+      await_test(test, :go)
+    end
+
+    :ok
+  end
 
   # Every try refused, the runtime has heard (`on_dropped`) by the time the task ends.
   defp await_refused(task) do

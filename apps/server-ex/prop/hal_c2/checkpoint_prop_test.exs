@@ -2,8 +2,9 @@ defmodule HalC2.CheckpointPropTest do
   @moduledoc """
   The round-trip law of `HalC2.Checkpoint`: a workspace restored to a captured
   checkpoint holds exactly the files that were there when it was captured, and
-  capturing leaves the user's own staging area as it was. Each case runs in a
-  real git repository of its own, so the cases stay few.
+  capturing or restoring, even one stopped part way, leaves the user's own staging
+  area as it was and no private index behind. Each case runs in a real git
+  repository of its own, so the cases stay few.
   """
 
   use ExUnit.Case, async: false
@@ -12,6 +13,8 @@ defmodule HalC2.CheckpointPropTest do
   alias HalC2.Checkpoint
 
   @paths ["a.txt", "b.txt", "src/c.txt", "src/d.txt", "docs/e.md"]
+  # The paths a cone sparse checkout of `src` keeps.
+  @kept (@paths -- ["docs/e.md"]) ++ ["README.md"]
   @readme {"README.md", "readme\n"}
 
   # Every case is a few git processes (a fraction of a second, more on a busy machine),
@@ -48,6 +51,245 @@ defmodule HalC2.CheckpointPropTest do
     forall [first, second] <- [snapshot(), snapshot()] do
       nested_round_trip(first, second)
     end
+  end
+
+  # The same law with files the user marked skip-worktree (`git update-index
+  # --skip-worktree`), in a plain checkout or a cone sparse one that leaves out
+  # `docs/`, with or without `sparse.expectFilesOutsideOfPatterns`: the flagged
+  # files come back as captured, the folder the sparse checkout leaves out stays
+  # out, and the user's index keeps every flag. HEAD holds either one content for
+  # every path or the first snapshot itself, where each flagged file the first
+  # checkpoint holds matches its index entry (so git keeps its flag), and every
+  # file the checkout keeps may be flagged.
+  @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms)
+  property "restoring a checkpoint puts back files marked skip-worktree",
+    numtests: HalC2.Prop.numtests(25) do
+    forall [first, second, flagged, mode, head] <-
+             [snapshot(), snapshot(), flagged(), checkout(), oneof([:base, :first])] do
+      skip_worktree_round_trip(first, second, flagged, mode, head)
+    end
+  end
+
+  defp flagged do
+    frequency([
+      {1, exactly(:all)},
+      {1, let(flags <- vector(5, boolean()), do: for({p, true} <- Enum.zip(@kept, flags), do: p))}
+    ])
+  end
+
+  defp checkout, do: frequency([{1, :plain}, {1, :sparse}, {2, :sparse_expect}])
+
+  defp skip_worktree_round_trip(first, second, flagged, mode, head) do
+    dir = scratch_dir()
+    sparse = mode != :plain
+    {first, second} = if sparse, do: {inside(first), inside(second)}, else: {first, second}
+
+    committed =
+      case head do
+        :base -> Map.new(@paths ++ ["README.md"], &{&1, "base\n"})
+        :first -> Map.merge(if(sparse, do: %{"docs/e.md" => "base\n"}, else: %{}), first)
+      end
+
+    flagged = if flagged == :all, do: @kept, else: flagged
+
+    try do
+      git!(dir, ~w(init -q -b main))
+      write_snapshot(dir, committed)
+      git!(dir, ~w(add -A))
+      git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m init))
+      if sparse, do: git!(dir, ~w(sparse-checkout set --cone src))
+
+      if mode == :sparse_expect,
+        do: git!(dir, ~w(config sparse.expectFilesOutsideOfPatterns true))
+
+      for path <- flagged,
+          Map.has_key?(committed, path),
+          do: git!(dir, ["update-index", "--skip-worktree", path])
+
+      # The bits the user's index file holds: a sparse checkout's git hides those
+      # of present files as it reads them.
+      flags = ~w(-c sparse.expectFilesOutsideOfPatterns=true ls-files -v)
+      flags_before = git!(dir, flags)
+
+      write_snapshot(dir, first)
+      :ok = Checkpoint.capture(dir, "refs/hal-c2/test/flag-first")
+      write_snapshot(dir, second)
+      :ok = Checkpoint.capture(dir, "refs/hal-c2/test/flag-second")
+
+      :ok = Checkpoint.restore(dir, "refs/hal-c2/test/flag-first")
+      first_back = read_snapshot(dir) == first
+      :ok = Checkpoint.restore(dir, "refs/hal-c2/test/flag-second")
+      second_back = read_snapshot(dir) == second
+
+      first_back and second_back and (not sparse or not File.exists?(Path.join(dir, "docs"))) and
+        git!(dir, flags) == flags_before
+    after
+      File.rm_rf!(dir)
+    end
+  end
+
+  # A restore stopped at any of its git steps, its worker killed where it stands
+  # the way a stopped MC kills it, leaves the user's index byte for byte and HEAD
+  # as they were, and its guard removes the private index it staged into. A
+  # restore with fewer steps than the stop runs to the end and puts the checkpoint
+  # back, the user's index and HEAD still untouched.
+  @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms)
+  property "a restore stopped at any step leaves the user's index and HEAD alone",
+    numtests: HalC2.Prop.numtests(25) do
+    forall [first, second, stop_at] <- [snapshot(), snapshot(), integer(1, 6)] do
+      stopped(:restore, first, second, stop_at)
+    end
+  end
+
+  # The same for a capture (hal-c2#3110): stopped at any of its git steps against
+  # its private index, it leaves the user's index and HEAD alone, publishes no
+  # checkpoint, and its guard removes the private index. One with fewer steps than
+  # the stop captures the workspace.
+  @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms)
+  property "a capture stopped at any step leaves no private index behind",
+    numtests: HalC2.Prop.numtests(25) do
+    forall [first, stop_at] <- [snapshot(), integer(1, 7)] do
+      stopped(:capture, first, nil, stop_at)
+    end
+  end
+
+  @doc false
+  def relay_stopped(_event, _measurements, metadata, pid), do: send(pid, {:stopped, metadata})
+
+  # The private index each operation stages into, and the receipt its guard sends.
+  @held %{
+    restore: {"hal-c2-restore-index-", :restore_stopped},
+    capture: {"hal-c2-checkpoint-index-", :capture_stopped}
+  }
+
+  defp stopped(operation, first, second, stop_at) do
+    {prefix, event} = @held[operation]
+    dir = scratch_dir()
+    hold = scratch_dir()
+    handler = {__MODULE__, make_ref()}
+    command = Application.get_env(:hal_c2, :git_command)
+
+    try do
+      git!(dir, ~w(init -q -b main))
+      write_snapshot(dir, %{"README.md" => "readme\n"})
+      git!(dir, ~w(add README.md))
+      git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m init))
+      File.write!(Path.join(dir, "staged.txt"), "staged\n")
+      git!(dir, ~w(add staged.txt))
+
+      write_snapshot(dir, first)
+
+      if operation == :restore do
+        :ok = Checkpoint.capture(dir, "refs/hal-c2/test/first")
+        write_snapshot(dir, second)
+        :ok = Checkpoint.capture(dir, "refs/hal-c2/test/second")
+      end
+
+      index = Path.join(dir, ".git/index")
+      index_before = File.read!(index)
+      head_before = git!(dir, ~w(rev-parse HEAD))
+
+      # The git of the operation's `stop_at`-th step against its private index says
+      # it is there and waits for a stop that never lets it go on.
+      notify = Path.join(hold, "notify")
+      gate = Path.join(hold, "gate")
+      count = Path.join(hold, "count")
+      for fifo <- [notify, gate], do: {_, 0} = System.cmd("mkfifo", [fifo])
+      script = Path.join(hold, "git")
+
+      File.write!(script, """
+      #!/bin/sh
+      case "$GIT_INDEX_FILE" in *#{prefix}*)
+        n=$(( $(cat '#{count}' 2>/dev/null || echo 0) + 1 )); echo $n > '#{count}'
+        if [ "$n" = #{stop_at} ]; then echo held > '#{notify}'; read _ < '#{gate}'; exit 1; fi;;
+      esac
+      exec #{System.find_executable("git")} "$@"
+      """)
+
+      File.chmod!(script, 0o755)
+      Application.put_env(:hal_c2, :git_command, script)
+
+      :ok =
+        :telemetry.attach(
+          handler,
+          [:hal_c2, :checkpoint, event],
+          &__MODULE__.relay_stopped/4,
+          self()
+        )
+
+      test = self()
+
+      worker =
+        spawn(fn ->
+          result =
+            case operation do
+              :restore -> Checkpoint.restore(dir, "refs/hal-c2/test/first")
+              :capture -> Checkpoint.capture(dir, "refs/hal-c2/test/first")
+            end
+
+          send(test, {:finished, result})
+        end)
+
+      # `cat` hears the held git as soon as it speaks: a receipt, not a poll.
+      cat = System.find_executable("cat")
+      port = Port.open({:spawn_executable, cat}, [:binary, :exit_status, args: [notify]])
+
+      completed =
+        receive do
+          {^port, {:data, _}} ->
+            Process.exit(worker, :kill)
+
+            receive do
+              {:stopped, %{operation: ^operation, index: private}} ->
+                not File.exists?(private) and not File.exists?(private <> ".lock") and
+                  (operation == :restore or not published?(dir))
+            after
+              15_000 -> false
+            end
+
+          {:finished, result} ->
+            # Nothing held: `cat` still waits for a writer.
+            File.write!(notify, "")
+            result == :ok and finished?(operation, dir, first)
+        after
+          30_000 -> false
+        end
+
+      receive do
+        {^port, {:exit_status, _}} -> :ok
+      after
+        15_000 -> :ok
+      end
+
+      leftovers = Path.wildcard(Path.join(dir, ".git/#{prefix}*"))
+
+      completed and File.read!(index) == index_before and
+        git!(dir, ~w(rev-parse HEAD)) == head_before and leftovers == []
+    after
+      :telemetry.detach(handler)
+
+      if command,
+        do: Application.put_env(:hal_c2, :git_command, command),
+        else: Application.delete_env(:hal_c2, :git_command)
+
+      File.rm_rf!(dir)
+      File.rm_rf!(hold)
+    end
+  end
+
+  defp published?(dir),
+    do:
+      match?(
+        {_, 0},
+        System.cmd("git", ~w(rev-parse --verify --quiet refs/hal-c2/test/first), cd: dir)
+      )
+
+  # A restore that ran to its end put `first` back; a capture recorded its files.
+  defp finished?(:restore, dir, first), do: read_snapshot(dir) == first
+
+  defp finished?(:capture, dir, first) do
+    names = git!(dir, ~w(ls-tree -r --name-only refs/hal-c2/test/first))
+    String.split(names, "\n", trim: true) == Enum.sort(["staged.txt" | Map.keys(first)])
   end
 
   # Each run writes a file of its own and ends as the MC ends it. A completed, stopped
@@ -202,6 +444,8 @@ defmodule HalC2.CheckpointPropTest do
       |> Map.put(elem(@readme, 0), elem(@readme, 1))
     end
   end
+
+  defp inside(snapshot), do: Map.delete(snapshot, "docs/e.md")
 
   defp content do
     oneof([exactly(nil), "", "x\n", "one\ntwo\n", "no newline", "ünïcode\n"])

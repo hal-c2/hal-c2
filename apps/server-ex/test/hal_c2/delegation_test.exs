@@ -321,6 +321,130 @@ defmodule HalC2.Orchestration.DelegationTest do
     end
   end
 
+  describe "a follow-up sent to a finished subagent (upstream #17696)" do
+    defp finished do
+      :ok =
+        delegate("completed", %{
+          "status" => "completed",
+          "completedAt" => @at,
+          "providerInstanceId" => "codex",
+          "completionDelivery" => %{"state" => "delivered", "observedByRunId" => "pr"}
+        })
+    end
+
+    defp follow_up(send \\ fn -> {:ok, %{}} end),
+      do: Delegation.follow_up("p", "c", "um2", "more", send)
+
+    defp subagent(id) do
+      "p"
+      |> HalC2.Streams.ensure()
+      |> HalC2.Streams.Server.state()
+      |> StreamState.get("subagent")
+      |> Map.get(id)
+    end
+
+    # The child is quiet between the send and the run its message starts: that quiet
+    # is the first task's end, not the follow-up's.
+    test "is not settled before its message's run, and ends with that run's answer" do
+      finished()
+      assert {{:ok, _}, id} = follow_up()
+      assert is_binary(id) and id != "task"
+      assert Delegation.task_id("p", "c") == id
+      # A retried send (the same message) finds the same task.
+      assert {{:ok, _}, ^id} = follow_up()
+
+      assert :ok = Delegation.settle_if_quiet("c")
+      assert %{"status" => "running", "followUpMessageId" => "um2"} = subagent(id)
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          run("cr2", 2, "completed", %{"completedAt" => @at, "userMessageId" => "um2"}),
+          {"message", "m2",
+           %{"s" => %{"id" => "m2", "runId" => "cr2", "role" => "assistant", "text" => "final"}}}
+        ])
+
+      assert :ok = Delegation.settle_if_quiet("c")
+      assert %{"status" => "completed", "result" => "final"} = subagent(id)
+      assert %{"status" => "completed"} = task()
+      assert Delegation.task_id("p", "c") == id
+    end
+
+    # Found by the follow-up property: the answer before its message was the first
+    # task's, which the caller already has.
+    test "whose run ends without a word does not report the first task's answer" do
+      finished()
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          {"message", "m1",
+           %{"s" => %{"id" => "m1", "runId" => "cr", "role" => "assistant", "text" => "first"}}}
+        ])
+
+      assert {{:ok, _}, id} = follow_up()
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          run("cr2", 2, "completed", %{"completedAt" => @at, "userMessageId" => "um2"})
+        ])
+
+      assert :ok = Delegation.settle_if_quiet("c")
+
+      assert %{
+               "status" => "completed",
+               "result" => "Child task completed without an assistant result."
+             } =
+               subagent(id)
+    end
+
+    test "that could not be sent fails" do
+      finished()
+      assert {{:error, :refused, "busy"}, id} = follow_up(fn -> {:error, :refused, "busy"} end)
+
+      assert %{"status" => "failed", "result" => "The follow-up was not sent: busy"} =
+               subagent(id)
+
+      assert %{"completionDelivery" => %{"state" => "disposed"}} = subagent(id)
+    end
+
+    # Found by the follow-up property: the end of the interrupted run sent the child
+    # its delegate's result, and it went back to work on a cancelled task.
+    test "cancelled, leaves no result of what the child delegated to wake it" do
+      finished()
+      assert {{:ok, _}, id} = follow_up()
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          run("cr2", 2, "completed", %{"completedAt" => @at, "userMessageId" => "um2"}),
+          run("cr3", 3, "running"),
+          {"subagent", "own",
+           %{
+             "s" => %{
+               "id" => "own",
+               "origin" => "app_owned",
+               "runId" => "cr2",
+               "childThreadId" => "grandchild",
+               "status" => "completed",
+               "completionDelivery" => %{"state" => "pending", "observedByRunId" => nil}
+             }
+           }}
+        ])
+
+      assert {:ok, %{"status" => "cancelled"}} = Delegation.cancel("p", id)
+
+      assert %{"completionDelivery" => %{"state" => "disposed"}} =
+               "c"
+               |> HalC2.Streams.ensure()
+               |> HalC2.Streams.Server.state()
+               |> StreamState.get("subagent")
+               |> Map.get("own")
+    end
+
+    test "is not a task while the first one is still at work" do
+      :ok = delegate("running", %{"providerInstanceId" => "codex"})
+      assert {{:ok, _}, nil} = follow_up()
+    end
+  end
+
   describe "a task whose child passed a held run that was then cancelled" do
     # The held run is numbered above the run that passed it, but it never
     # started: the child ended with the passed run, answer and all.
@@ -360,6 +484,38 @@ defmodule HalC2.Orchestration.DelegationTest do
 
       assert Delegation.reconcile("p") == 1
       assert %{"status" => "failed", "result" => "Out of quota"} = task()
+    end
+
+    # A report the child wrote before its run failed still reaches the caller, after
+    # the failure (upstream #34915).
+    test "keeps the child's last answer after the failure" do
+      :ok = delegate("failed")
+
+      :ok =
+        HalC2.Streams.transact("c", :thread, fn state ->
+          {[
+             HalC2.Orchestration.upsert(
+               state,
+               "run",
+               "cr",
+               &Map.put(&1, "failure", "Out of quota")
+             ),
+             {"message", "m1",
+              %{
+                "s" => %{
+                  "id" => "m1",
+                  "runId" => "cr",
+                  "role" => "assistant",
+                  "text" => "half done"
+                }
+              }}
+           ], :ok}
+        end)
+
+      assert Delegation.reconcile("p") == 1
+
+      assert task()["result"] ==
+               "Out of quota\n\nLast assistant message before the task failed:\nhalf done"
     end
 
     # The provider session's `lastError` outlives its runs: a later run that failed with
@@ -868,6 +1024,55 @@ defmodule HalC2.Orchestration.DelegationTest do
     end
   end
 
+  describe "a task whose child's provider has yet to start its turn (upstream #24475)" do
+    test "reads as starting, and as running once the provider starts it" do
+      delegate("starting")
+
+      assert {:ok, %{"status" => "starting", "workState" => "working", "next" => _}} =
+               Delegation.task_status("p", "task")
+
+      {:ok, _} = HalC2.Streams.commit("c", :thread, [run("cr", 1, "running")])
+      assert {:ok, %{"status" => "running"}} = Delegation.task_status("p", "task")
+    end
+
+    test "reads as running while its workspace is prepared" do
+      delegate("preparing")
+      assert {:ok, %{"status" => "running"}} = Delegation.task_status("p", "task")
+    end
+
+    test "reads as how it ended, whatever its run says" do
+      delegate("starting", %{"status" => "cancelled"})
+      assert {:ok, %{"status" => "cancelled"}} = Delegation.task_status("p", "task")
+    end
+  end
+
+  # One rule with upstream #15622: the asked wait, 4 minutes when none is asked, never
+  # past the caller's MCP client limit.
+  describe "a wait's length (upstream #35032)" do
+    test "is 4 minutes when none is asked" do
+      assert Delegation.wait_budget(nil) == 240_000
+      assert Delegation.wait_budget("soon") == 240_000
+    end
+
+    test "is what was asked, between 1 ms and an hour" do
+      assert Delegation.wait_budget(30 * 60_000) == 30 * 60_000
+      assert Delegation.wait_budget(0) == 1
+      assert Delegation.wait_budget(99_000_000) == 3_600_000
+    end
+
+    # An instance this MC does not run takes the ACP providers' limit, under the 60 s
+    # their MCP client waits on a tool call.
+    test "never outlasts the caller's MCP client" do
+      assert Delegation.delegate_wait_limit(nil, "acp") == HalC2.Mcp.max_wait_ms("acp")
+      assert Delegation.delegate_wait_limit(nil, "acp") < 60_000
+      assert Delegation.delegate_wait_limit(1_000, "acp") == 1_000
+    end
+
+    test "leaves thread_wait's default at 10 minutes" do
+      assert HalC2.Mcp.Tools.wait_timeout(nil) == 600_000
+    end
+  end
+
   describe "a task that ends failed (hal-c2#896)" do
     # The child's provider session, as a runtime that has answered leaves it.
     defp with_session do
@@ -949,6 +1154,163 @@ defmodule HalC2.Orchestration.DelegationTest do
       refute answer["waitTimedOut"]
       assert task()["completionDelivery"]["state"] == "acknowledged"
       refute woken?()
+    end
+  end
+
+  # A wait no longer holds its caller's turn once the user writes into it or it ends.
+  describe "a waited-for task whose caller moved on (Upstream #27387, #32573)" do
+    defp steer_caller do
+      {:ok, _} =
+        HalC2.Streams.commit("p", :thread, [
+          {"message", "steer",
+           %{
+             "s" => %{
+               "id" => "steer",
+               "role" => "user",
+               "runId" => "pr",
+               "createdBy" => "user",
+               "text" => "keep going"
+             }
+           }}
+        ])
+
+      :ok
+    end
+
+    test "that ends after a steer wakes the caller with its result" do
+      delegate("running", %{"completionWake" => "settled_only"})
+      steer_caller()
+      end_child("completed")
+
+      assert :ok = Delegation.finished("c", "cr", "completed")
+      assert task()["completionDelivery"]["state"] == "delivered"
+      assert woken?()
+    end
+
+    test "answers its wait when the caller is steered, and wakes the caller once it ends" do
+      delegate("running", %{"completionWake" => "settled_only"})
+      waiter = Task.async(fn -> Delegation.wait("p", "task", 600_000) end)
+      steer_caller()
+
+      assert {:ok, %{"status" => "running", "waitEnded" => true}} = Task.await(waiter)
+      assert task()["completionWake"] == "always"
+    end
+
+    test "answers its wait when the caller's run ends" do
+      delegate("running", %{"completionWake" => "settled_only"})
+      waiter = Task.async(fn -> Delegation.wait("p", "task", 600_000) end)
+      {:ok, _} = HalC2.Streams.commit("p", :thread, [run("pr", 1, "completed")])
+
+      assert {:ok, %{"status" => "running", "waitEnded" => true}} = Task.await(waiter)
+      end_child("completed")
+      assert :ok = Delegation.finished("c", "cr", "completed")
+      assert task()["completionDelivery"]["state"] == "delivered"
+      assert woken?()
+    end
+
+    # The child ends as the wait gives the task up: its end wakes the caller, so the
+    # wait's answer must not hand the result over a second time.
+    test "that ends as its wait gives it up after a steer is handed over once" do
+      delegate("running", %{"completionWake" => "settled_only"})
+      end_as_given_up()
+      waiter = Task.async(fn -> Delegation.wait("p", "task", 600_000) end)
+      steer_caller()
+
+      assert {:ok, %{"status" => "completed", "waitEnded" => true} = reply} = Task.await(waiter)
+      assert reply["summary"] == nil
+      assert task()["completionDelivery"]["state"] == "delivered"
+      assert woken?()
+    end
+
+    test "that ends as its wait times out is handed over once" do
+      delegate("running", %{"completionWake" => "settled_only"})
+      end_as_given_up()
+
+      assert {:ok, %{"status" => "completed"} = reply} = Delegation.wait("p", "task", 0)
+      assert reply["summary"] == nil
+      assert task()["completionDelivery"]["state"] == "delivered"
+      assert woken?()
+    end
+
+    defp end_as_given_up do
+      hook_with(fn
+        :expired, "task" ->
+          {:ok, _} =
+            HalC2.Streams.commit("c", :thread, [
+              {"message", "answer",
+               %{
+                 "s" => %{
+                   "id" => "answer",
+                   "runId" => "cr",
+                   "role" => "assistant",
+                   "text" => "done"
+                 }
+               }}
+            ])
+
+          end_child("completed")
+          :ok = Delegation.finished("c", "cr", "completed")
+
+        _stage, _id ->
+          :ok
+      end)
+    end
+  end
+
+  describe "a queued notice of a child's question (Upstream #25680)" do
+    # The caller's queue holds a notice of the child's request `req` in `status`.
+    defp queue_notice(status) do
+      delegate("running")
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          {"runtime-request", "req",
+           %{"s" => %{"id" => "req", "kind" => "user_input", "status" => status}}}
+        ])
+
+      {:ok, _} =
+        HalC2.Streams.commit("p", :thread, [
+          run("notice", 2, "queued", %{"userMessageId" => "notice", "queuePosition" => 1}),
+          {"message", "notice",
+           %{
+             "s" => %{
+               "id" => "notice",
+               "role" => "user",
+               "runId" => "notice",
+               "createdBy" => "system",
+               "text" => "the child asks",
+               "notification" => %{
+                 "source" => %{"kind" => "delegated_task", "taskIds" => ["task"]},
+                 "workerThreadId" => "c",
+                 "requestId" => "req"
+               }
+             }
+           }}
+        ])
+
+      :ok
+    end
+
+    defp notice_status do
+      "p"
+      |> HalC2.Streams.ensure()
+      |> HalC2.Streams.Server.state()
+      |> StreamState.get("run")
+      |> get_in(["notice", "status"])
+    end
+
+    for status <- ["resolved", "cancelled"] do
+      test "is dropped when the caller's queue moves on after the request was #{status}" do
+        queue_notice(unquote(status))
+        HalC2.Orchestration.start_next("p")
+        assert notice_status() == "cancelled"
+      end
+    end
+
+    test "stays while the request still waits on an answer" do
+      queue_notice("pending")
+      HalC2.Orchestration.start_next("p")
+      assert notice_status() == "queued"
     end
   end
 

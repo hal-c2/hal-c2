@@ -2303,6 +2303,214 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
     context
   end
 
+  # --- files marked skip-worktree ---------------------------------------------------------
+
+  # `flagged.txt` is committed and marked skip-worktree in the user's index; the
+  # next run's checkpoint holds it as committed, then the user changes it and
+  # another run completes.
+  step "a tracked file marked skip-worktree changed after a checkpoint", context do
+    cwd = cwd(context, "t1")
+    File.write!(Path.join(cwd, "flagged.txt"), "baseline\n")
+    World.git!(cwd, ~w(add flagged.txt))
+    World.git!(cwd, ~w(commit -q -m flagged))
+    World.git!(cwd, ~w(update-index --skip-worktree flagged.txt))
+    ordinal = length(World.runs(context, "t1")) + 1
+    context = complete_through(context, "t1", ordinal)
+    File.write!(Path.join(cwd, "flagged.txt"), "later\n")
+    context = complete_through(context, "t1", ordinal + 1)
+    Map.put(context, :flagged_checkpoint, ordinal)
+  end
+
+  step "the user restores the checkpoint's files", context do
+    rewind(context, "t1", context.flagged_checkpoint, %{"restoreFiles" => true})
+  end
+
+  step "the file on disk matches the checkpoint", context do
+    assert {:ok, _} = context.reply
+    cwd = cwd(context, "t1")
+    ref = checkpoint(context, "t1", context.flagged_checkpoint)["ref"]
+    assert git(cwd, ["show", "#{ref}:flagged.txt"]) == "baseline\n"
+    assert File.read!(Path.join(cwd, "flagged.txt")) == "baseline\n"
+    context
+  end
+
+  step "the user's index still marks that file skip-worktree", context do
+    assert git(cwd(context, "t1"), ~w(ls-files -v flagged.txt)) == "S flagged.txt\n"
+    context
+  end
+
+  step "the files of {string} are still left out of the worktree", %{args: [folder]} = context do
+    cwd = cwd(context, "t1")
+    refute File.exists?(Path.join(cwd, folder))
+    assert git(cwd, ["ls-files", "-v", "#{folder}/guide.md"]) == "S #{folder}/guide.md\n"
+    context
+  end
+
+  # --- a restore stopped part way ---------------------------------------------------------
+
+  # The rewind's restore is held at its clean, after git has put the checkpoint's
+  # files back but before the files run 1 lacks are removed. The held git says
+  # where it is (`held`) and never goes on: what the stopped worker left running
+  # is not git's to finish.
+  step "restoring files from a checkpoint has begun changing the worktree", context do
+    # Run 2 changes the file run 1 wrote, so putting run 1 back changes the worktree
+    # before the clean.
+    context =
+      context
+      |> complete("t1", "write run-1.txt")
+      |> complete("t1", "indent run-1.txt")
+
+    cwd = cwd(context, "t1")
+    head = git(cwd, ~w(rev-parse HEAD))
+    before = tree(cwd)
+    dir = HalC2.Test.Mc.tmp_dir(context.mc, "restore-stop")
+    gate = Path.join(dir, "gate")
+    {_, 0} = System.cmd("mkfifo", [gate])
+    script = Path.join(dir, "git")
+
+    File.write!(script, """
+    #!/bin/sh
+    case " $* " in *" clean "*) mkdir #{sh(dir <> "/held")} 2>/dev/null; read _ < #{sh(gate)}; exit 1;; esac
+    exec #{sh(System.find_executable("git"))} "$@"
+    """)
+
+    File.chmod!(script, 0o755)
+    World.put_app_env(:git_command, script)
+    id = World.thread_id(context, "t1")
+    scope = Checkpoint.scope_id(id)
+
+    command = %{
+      "type" => "checkpoint.rollback",
+      "threadId" => id,
+      "scopeId" => scope,
+      "checkpointId" => Checkpoint.checkpoint_id(scope, 1),
+      "restoreFiles" => true
+    }
+
+    task = Task.async(fn -> HalC2.Orchestration.dispatch(command) end)
+    await_file(Path.join(dir, "held"))
+    refute tree(cwd) == before
+
+    Map.merge(context, %{run_title: "t1", rewind_task: task, head_before: head})
+  end
+
+  # Stopping the rewind's effect kills the process running the restore where it
+  # stands, the way an MC that stops does.
+  step "the worker is stopped during the restore", context do
+    id = World.thread_id(context, "t1")
+
+    [effect] =
+      for effect <- HalC2.Orchestration.Effects.effects(id),
+          effect["type"] == "provider-thread.rollback" and effect["status"] == "running",
+          do: effect
+
+    test = self()
+    handler = {__MODULE__, make_ref()}
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:hal_c2, :checkpoint, :restore_stopped],
+        fn _event, _measurements, %{index: index}, _ -> send(test, {:restore_stopped, index}) end,
+        nil
+      )
+
+    :ok = HalC2.Orchestration.Effects.cancel(effect["id"])
+    assert {:error, _} = Task.await(context.rewind_task, 15_000)
+    Map.put(context, :restore_stop_handler, handler)
+  end
+
+  step "temporary staging is cleared and HEAD remains unchanged", context do
+    cwd = cwd(context, "t1")
+    assert git(cwd, ~w(diff --cached --name-only)) == ""
+    assert git(cwd, ~w(rev-parse HEAD)) == context.head_before
+
+    # The stopped restore's own index goes with it.
+    assert_receive {:restore_stopped, index}, 15_000
+    :telemetry.detach(context.restore_stop_handler)
+    refute File.exists?(index)
+    refute File.exists?(index <> ".lock")
+    git_dir = Path.dirname(index)
+    assert Path.wildcard(Path.join(git_dir, "hal-c2-restore-index-*")) == []
+    context
+  end
+
+  # --- a capture stopped part way ---------------------------------------------------------
+
+  # Run 1 has finished, so run 2 starts from its checkpoint and takes no baseline of
+  # its own; run 2's checkpoint is held at its `git add` into the capture's private
+  # index. The held git says so down a fifo (a receipt, not a poll) and never goes on.
+  step "a checkpoint of a finished run is being captured", context do
+    context = complete(context, "t1", "write run-1.txt")
+    cwd = cwd(context, "t1")
+    File.write!(Path.join(cwd, "staged.txt"), "staged\n")
+    git(cwd, ~w(add staged.txt))
+    dir = HalC2.Test.Mc.tmp_dir(context.mc, "capture-stop")
+    notify = Path.join(dir, "notify")
+    gate = Path.join(dir, "gate")
+    for fifo <- [notify, gate], do: {_, 0} = System.cmd("mkfifo", [fifo])
+    script = Path.join(dir, "git")
+
+    File.write!(script, """
+    #!/bin/sh
+    case "$GIT_INDEX_FILE" in *hal-c2-checkpoint-index-*)
+      case " $* " in *" add "*) echo held > #{sh(notify)}; read _ < #{sh(gate)}; exit 1;; esac;;
+    esac
+    exec #{sh(System.find_executable("git"))} "$@"
+    """)
+
+    File.chmod!(script, 0o755)
+    World.put_app_env(:git_command, script)
+
+    cat = System.find_executable("cat")
+    port = Port.open({:spawn_executable, cat}, [:binary, :exit_status, args: [notify]])
+    context = World.send_turn(context, "t1", "write run-2.txt")
+    assert_receive {^port, {:data, "held\n"}}, 15_000
+
+    Map.merge(context, %{
+      run_title: "t1",
+      staged_before: git(cwd, ~w(diff --cached --name-only)),
+      head_before: git(cwd, ~w(rev-parse HEAD))
+    })
+  end
+
+  # Stopping the capture's effect kills the process running it where it stands, the
+  # way an MC that stops does; its guard's receipt says the capture stopped.
+  step "the worker is stopped during the capture", context do
+    id = World.thread_id(context, "t1")
+
+    [effect] =
+      for effect <- HalC2.Orchestration.Effects.effects(id),
+          effect["type"] == "checkpoint.capture" and effect["status"] == "running",
+          do: effect
+
+    test = self()
+    handler = {__MODULE__, make_ref()}
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:hal_c2, :checkpoint, :capture_stopped],
+        fn _event, _measurements, metadata, _ -> send(test, {:capture_stopped, metadata}) end,
+        nil
+      )
+
+    :ok = HalC2.Orchestration.Effects.cancel(effect["id"])
+    assert_receive {:capture_stopped, %{operation: :capture, index: index}}, 15_000
+    :telemetry.detach(handler)
+    refute File.exists?(index)
+    refute File.exists?(index <> ".lock")
+    context
+  end
+
+  step "the user's staged files and HEAD are as they were", context do
+    cwd = cwd(context, "t1")
+    assert git(cwd, ~w(diff --cached --name-only)) == context.staged_before
+    assert context.staged_before == "staged.txt\n"
+    assert git(cwd, ~w(rev-parse HEAD)) == context.head_before
+    context
+  end
+
   # --- a message sent while a rewind runs ---------------------------------------------
 
   # The restore gate is installed with the runs, so the rewind a later step

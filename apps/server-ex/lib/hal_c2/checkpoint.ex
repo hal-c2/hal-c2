@@ -39,7 +39,9 @@ defmodule HalC2.Checkpoint do
   # Windows whatever the user's setting.
   @index_config ~w(-c core.fsmonitor=false -c sparse.expectFilesOutsideOfPatterns=false
                    -c core.splitIndex=false -c core.safecrlf=false -c core.longpaths=true)
-  @restore_config ~w(-c core.longpaths=true)
+  # A restore's private index: like the capture's, a split index stays the
+  # repository's, and long paths work on Windows whatever the user's setting.
+  @private_index ~w(-c core.fsmonitor=false -c core.splitIndex=false -c core.longpaths=true)
 
   @doc "The id of a thread's root checkpoint scope."
   def scope_id(thread_id), do: "checkpoint-scope:thread:#{uri(thread_id)}:name:root"
@@ -294,47 +296,177 @@ defmodule HalC2.Checkpoint do
 
   @doc """
   Puts the worktree back to the checkpoint at `ref`: tracked files as captured,
-  files the checkpoint lacks removed (ignored ones kept), the index left at HEAD.
+  files the checkpoint lacks removed (ignored ones kept). The user's index and
+  HEAD are never written: git stages the checkpoint in a private copy of the
+  index, so a restore stopped at any point leaves nothing of it staged.
   """
   def restore(cwd, ref) do
     ref = resolved(cwd, ref)
 
     with {:ok, commit} <- git(cwd, ["rev-parse", "--verify", "--quiet", "#{ref}^{commit}"]),
          commit = String.trim(commit),
-         {:ok, tracked} <-
-           git(cwd, ["ls-files", "--cached", "--with-tree=#{commit}", "-z", "--", "."]),
-         # An empty index and checkpoint have nothing for the pathspec to match.
-         {:ok, _} <-
-           if(tracked == "",
-             do: {:ok, ""},
-             else:
-               git(
-                 cwd,
-                 @restore_config ++ ~w(restore --source #{commit} --worktree --staged -- .)
-               )
-           ),
-         # Restoring away the last tracked file can remove a nested workspace directory.
-         :ok <- File.mkdir_p(cwd),
-         :ok <- clean(cwd),
-         # Cleaning an emptied workspace can take the folder itself with it.
-         :ok <- File.mkdir_p(cwd) do
-      unstage(cwd)
-      :ok
+         {:ok, real} <- git(cwd, ~w(rev-parse --path-format=absolute --git-path index)),
+         real = String.trim(real),
+         :ok <- index_unlocked(real) do
+      index = Path.join(Path.dirname(real), "hal-c2-restore-index-#{Entities.new_id("i")}")
+
+      guarded(:restore, index, fn ->
+        with :ok <- copy_index(real, index) do
+          restore_through(cwd, commit, [{"GIT_INDEX_FILE", index}], {__MODULE__, index})
+        end
+      end)
     else
       {:error, _} = error -> error
       _ -> {:error, "checkpoint #{ref} is missing"}
     end
   end
 
-  # The index is left at HEAD, so nothing the restore put back is staged. A
-  # repository with no commit yet has no HEAD to reset to: its index is simply
-  # emptied under the workspace, and the files are untracked again.
-  defp unstage(cwd) do
-    if exists?(cwd, "HEAD"),
-      do: git(cwd, ~w(reset --quiet -- .)),
-      else: git(cwd, ~w(rm -r --cached --quiet --ignore-unmatch -- .))
+  # The steps of `restore/2` against the private index `env` names. The copy keeps
+  # the user's sparse and skip-worktree flags, so a sparse checkout's exclusions
+  # stay out of the worktree; a repository with no commit or index yet starts
+  # from an empty one.
+  defp restore_through(cwd, commit, env, key) do
+    opts = [env: env, stop_children: key]
 
-    :ok
+    with {:ok, tracked} <-
+           git(
+             cwd,
+             @private_index ++ ["ls-files", "--cached", "--with-tree=#{commit}", "-z", "--", "."],
+             opts
+           ),
+         # An empty index and checkpoint have nothing for the pathspec to match.
+         {:ok, _} <- if(tracked == "", do: {:ok, ""}, else: restore_tracked(cwd, commit, opts)),
+         # Restoring away the last tracked file can remove a nested workspace directory.
+         :ok <- File.mkdir_p(cwd),
+         :ok <- clean(cwd, opts),
+         # Cleaning an emptied workspace can take the folder itself with it.
+         :ok <- File.mkdir_p(cwd) do
+      :ok
+    end
+  end
+
+  # `git restore` leaves skip-worktree entries alone, but a capture records the
+  # file behind a flag the user set by hand (`git update-index --skip-worktree`),
+  # so putting the checkpoint back writes those too. Outside a sparse checkout
+  # every such flag is manual. In one, the flags on files its rules leave out are
+  # its exclusions and stay out of the worktree; only the flags on files the rules
+  # select are cleared in the private index, as a capture tells them apart
+  # (`reuse_index/4`), so one restore writes those with everything else. (Left
+  # flagged, a workspace whose every file is flagged gives git nothing to match.)
+  defp restore_tracked(cwd, commit, opts) do
+    restore = @private_index ++ ~w(restore --source #{commit} --worktree --staged)
+
+    if git(cwd, ~w(config --bool core.sparseCheckout)) == {:ok, "true\n"} do
+      with {:ok, names} <- manually_skipped(cwd, opts),
+           {:ok, _} <- clear_flag(cwd, opts, @private_index, "--no-skip-worktree", names) do
+        git(cwd, restore ++ ~w(-- .), opts)
+      end
+    else
+      git(cwd, restore ++ ~w(--ignore-skip-worktree-bits -- .), opts)
+    end
+  end
+
+  # The skip-worktree files under the workspace that a sparse checkout's rules
+  # select. A git without `check-rules` (before 2.42) keeps the plain restore.
+  defp manually_skipped(cwd, opts) do
+    with {:ok, listing} <-
+           git(cwd, @private_index ++ ~w(ls-files --full-name --sparse -v -z -- .), opts) do
+      skipped =
+        for <<tag, _space, name::binary>> <- String.split(listing, <<0>>, trim: true),
+            tag in [?S, ?s],
+            # A sparse index's folder entry is an exclusion.
+            not String.ends_with?(name, "/"),
+            do: name
+
+      {:ok, sparse_selected(cwd, opts, skipped) || []}
+    end
+  end
+
+  # A restore never writes the user's index, so git's lock on it no longer stops
+  # one; another git writing that index (a commit, a rebase) still means the files
+  # are changing under it, and the restore is refused the way git would.
+  defp index_unlocked(index) do
+    lock = index <> ".lock"
+
+    if File.exists?(lock),
+      do:
+        {:error,
+         {128,
+          "fatal: Unable to create '#{lock}': File exists.\n\nAnother git process seems to be running in this repository."}},
+      else: :ok
+  end
+
+  # The private index is a name of `restore/2`'s own beside the repository's index.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp remove_index(index) do
+    File.rm(index)
+    File.rm(index <> ".lock")
+  end
+
+  # Runs `fun`, a capture or restore (`operation`) staging into the private `index`,
+  # and removes the index when it ends. Its git runs with `stop_children:
+  # {__MODULE__, index}`. A caller killed where it stands (a turn or effect stopped,
+  # the MC stopping) runs no `after`: the guard watching it stops the git it left
+  # running, removes the index and says so with a receipt naming the operation,
+  # `[:hal_c2, :checkpoint, :capture_stopped | :restore_stopped]`, metadata
+  # `%{index: index, operation: operation}`. One that ends kills its guard.
+  defp guarded(operation, index, fun) do
+    guard =
+      HalC2.Pump.spawn(__MODULE__, %{index: index, operation: operation, caller: self(), ref: nil})
+
+    try do
+      fun.()
+    after
+      remove_index(index)
+      Process.exit(guard, :kill)
+    end
+  end
+
+  @stopped %{capture: :capture_stopped, restore: :restore_stopped}
+
+  @doc false
+  # `HalC2.Pump`'s step for the guard `guarded/3` starts.
+  def step(%{index: _, caller: caller} = guard, :start),
+    do: {:receive, %{DOWN: true}, :infinity, %{guard | ref: Process.monitor(caller)}}
+
+  def step(
+        %{index: index, operation: operation, ref: ref},
+        {:message, {:DOWN, ref, :process, _, _}}
+      ) do
+    HalC2.Git.stop_children({__MODULE__, index})
+    remove_index(index)
+
+    :telemetry.execute([:hal_c2, :checkpoint, @stopped[operation]], %{}, %{
+      index: index,
+      operation: operation
+    })
+
+    {:done, :ok}
+  end
+
+  # A restore's guard from before the guard was shared carries on as one.
+  def step(%{restore_index: index} = guard, event),
+    do:
+      guard
+      |> Map.delete(:restore_index)
+      |> Map.merge(%{index: index, operation: :restore})
+      |> step(event)
+
+  # The copy keeps the index's timestamp, so git's check for entries changed in
+  # the same instant the index was written still applies to it. Both paths are git's
+  # own answer for the repository's index and `restore/2`'s name beside it.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp copy_index(real, index) do
+    case File.stat(real, time: :posix) do
+      {:ok, %{mtime: mtime}} ->
+        with :ok <- File.cp(real, index), do: File.touch(index, mtime)
+
+      {:error, :enoent} ->
+        :ok
+
+      {:error, reason} ->
+        {:error, "could not read the index #{real}: #{:file.format_error(reason)}"}
+    end
   end
 
   # A `.gitignore` the undone runs created hides files from the clean that
@@ -345,13 +477,13 @@ defmodule HalC2.Checkpoint do
   # reporting success with files left behind.
   @clean_passes 4
 
-  defp clean(cwd, pass \\ 1) do
-    with :ok <- clean_once(cwd),
+  defp clean(cwd, opts, pass \\ 1) do
+    with :ok <- clean_once(cwd, opts),
          :ok <- File.mkdir_p(cwd),
-         {:ok, left} <- left_behind(cwd) do
+         {:ok, left} <- left_behind(cwd, opts) do
       cond do
         left == [] -> :ok
-        pass < @clean_passes -> clean(cwd, pass + 1)
+        pass < @clean_passes -> clean(cwd, opts, pass + 1)
         true -> {:error, {1, "git clean could not remove: #{Enum.join(left, "\n")}"}}
       end
     end
@@ -364,8 +496,8 @@ defmodule HalC2.Checkpoint do
   # guarantees. A nested repository is listed as the folder holding its
   # `.git`; clean without a second `-f` never touches one, so it is not
   # left behind.
-  defp left_behind(cwd) do
-    case git(cwd, @restore_config ++ ~w(ls-files --others --exclude-standard -z -- .)) do
+  defp left_behind(cwd, opts) do
+    case git(cwd, @private_index ++ ~w(ls-files --others --exclude-standard -z -- .), opts) do
       {:ok, out} ->
         left =
           out
@@ -384,8 +516,8 @@ defmodule HalC2.Checkpoint do
     File.dir?(path) and File.exists?(Path.join(path, ".git"))
   end
 
-  defp clean_once(cwd) do
-    case git(cwd, @restore_config ++ ~w(clean -fd -- .)) do
+  defp clean_once(cwd, opts) do
+    case git(cwd, @private_index ++ ~w(clean -fd -- .), opts) do
       {:ok, _} ->
         :ok
 
@@ -463,27 +595,26 @@ defmodule HalC2.Checkpoint do
   defp capture_once(cwd, ref, durable) do
     with {:ok, common} <- git(cwd, ~w(rev-parse --path-format=absolute --git-common-dir)) do
       index = Path.join(String.trim(common), "hal-c2-checkpoint-index-#{Entities.new_id("i")}")
-      env = [{"GIT_INDEX_FILE", index} | @identity]
+      # The git writing the private index stops with the capture; the ref's update
+      # is left to finish, so a stop never leaves its lock behind.
+      opts = [env: [{"GIT_INDEX_FILE", index} | @identity], stop_children: {__MODULE__, index}]
       sparse = sparse_checkout?(cwd)
 
-      try do
-        with :ok <- seed_index(cwd, index, env, sparse),
-             :ok <- stage(cwd, env, sparse, durable),
-             {:ok, tree} <- git(cwd, @index_config ++ durable ++ ["write-tree"], env: env),
+      guarded(:capture, index, fn ->
+        with :ok <- seed_index(cwd, index, opts, sparse),
+             :ok <- stage(cwd, opts, sparse, durable),
+             {:ok, tree} <- git(cwd, @index_config ++ durable ++ ["write-tree"], opts),
              {:ok, commit} <-
                git(
                  cwd,
                  durable ++
                    ["commit-tree", String.trim(tree), "-m", "hal-c2 checkpoint ref=#{ref}"],
-                 env: env
+                 opts
                ),
              {:ok, _} <- git(cwd, durable ++ ["update-ref", ref, String.trim(commit)]) do
           :ok
         end
-      after
-        File.rm(index)
-        File.rm(index <> ".lock")
-      end
+      end)
     end
   end
 
@@ -503,18 +634,18 @@ defmodule HalC2.Checkpoint do
   # the cone. A repository inside the workspace with no commit yet cannot be
   # staged; when staging fails for one, name and leave out each such
   # repository and stage again (within the recovery limits above).
-  defp stage(cwd, env, sparse, durable) do
-    case add_all(cwd, env, sparse, durable, []) do
+  defp stage(cwd, opts, sparse, durable) do
+    case add_all(cwd, opts, sparse, durable, []) do
       {:ok, _} ->
         :ok
 
       {:error, {_status, err}} = error when is_binary(err) ->
         if err =~ "ignored by one of your .gitignore files",
-          do: recover_ignored(cwd, env, durable, error),
-          else: recover_stage(cwd, env, sparse, durable, error)
+          do: recover_ignored(cwd, opts, durable, error),
+          else: recover_stage(cwd, opts, sparse, durable, error)
 
       {:error, _} = error ->
-        recover_stage(cwd, env, sparse, durable, error)
+        recover_stage(cwd, opts, sparse, durable, error)
     end
   end
 
@@ -523,18 +654,18 @@ defmodule HalC2.Checkpoint do
   # (staged by update, which ignore rules do not refuse) and new files the
   # repository ignores stay out; with nothing tracked there is no checkpoint
   # to take.
-  defp recover_ignored(cwd, env, durable, error) do
-    with {:ok, tracked} <- git(cwd, @index_config ++ ~w(ls-files -z -- .), env: env),
+  defp recover_ignored(cwd, opts, durable, error) do
+    with {:ok, tracked} <- git(cwd, @index_config ++ ~w(ls-files -z -- .), opts),
          true <- tracked != "",
-         {:ok, _} <- git(cwd, @index_config ++ durable ++ ~w(add -u -- .), env: env),
+         {:ok, _} <- git(cwd, @index_config ++ durable ++ ~w(add -u -- .), opts),
          {:ok, others} <-
-           git(cwd, @index_config ++ ~w(ls-files --others --exclude-standard -z -- .), env: env) do
+           git(cwd, @index_config ++ ~w(ls-files --others --exclude-standard -z -- .), opts) do
       case String.split(others, <<0>>, trim: true) do
         [] ->
           :ok
 
         files ->
-          git(cwd, @index_config ++ durable ++ ["add", "--" | files], env: env) |> ok()
+          git(cwd, @index_config ++ durable ++ ["add", "--" | files], opts) |> ok()
       end
     else
       false -> {:error, :ignored_workspace}
@@ -542,32 +673,33 @@ defmodule HalC2.Checkpoint do
     end
   end
 
-  defp add_all(cwd, env, sparse, durable, exclusions) do
+  defp add_all(cwd, opts, sparse, durable, exclusions) do
     git(
       cwd,
       @index_config ++
         durable ++
         ["add"] ++
         if(sparse, do: ["--sparse"], else: []) ++ ["-A", "--", "." | exclusions],
-      env: env
+      opts
     )
   end
 
   # One budget covers discovery, the probes of each candidate, and the retry.
-  defp recover_stage(cwd, env, sparse, durable, error) do
+  defp recover_stage(cwd, opts, sparse, durable, error) do
     case HalC2.Git.within(@recovery_timeout_ms, fn ->
-           stage_without_unborn(cwd, env, sparse, durable, error)
+           stage_without_unborn(cwd, opts, sparse, durable, error)
          end) do
       {:ok, result} -> result
       _ -> error
     end
   end
 
-  defp stage_without_unborn(cwd, env, sparse, durable, error) do
+  defp stage_without_unborn(cwd, opts, sparse, durable, error) do
     with {:ok, %{status: 0, out: untracked, truncated: false}} <-
-           HalC2.Git.run(cwd, ~w(ls-files --others --exclude-standard -z -- .),
-             env: env,
-             max_bytes: @recovery_listing_max_bytes
+           HalC2.Git.run(
+             cwd,
+             ~w(ls-files --others --exclude-standard -z -- .),
+             [max_bytes: @recovery_listing_max_bytes] ++ opts
            ) do
       # An untracked folder git will not descend into is listed as one entry
       # ending in `/`: a repository of its own inside the workspace.
@@ -588,7 +720,7 @@ defmodule HalC2.Checkpoint do
         end
 
       case exclusions do
-        [_ | _] -> add_all(cwd, env, sparse, durable, exclusions) |> ok()
+        [_ | _] -> add_all(cwd, opts, sparse, durable, exclusions) |> ok()
         _ -> error
       end
     else
@@ -598,12 +730,12 @@ defmodule HalC2.Checkpoint do
 
   # Starts the private index at HEAD. Copying the repository's own index keeps its
   # stat data, so `git add` rehashes only changed files instead of the whole tree.
-  defp seed_index(cwd, index, env, sparse) do
+  defp seed_index(cwd, index, opts, sparse) do
     cond do
       not match?({:ok, _}, git(cwd, ~w(rev-parse --verify --quiet HEAD^{commit}))) ->
         :ok
 
-      reuse_index(cwd, index, env, sparse) ->
+      reuse_index(cwd, index, opts, sparse) ->
         :ok
 
       # Rebuilding a non-cone sparse index loses its exclusions and would
@@ -618,24 +750,22 @@ defmodule HalC2.Checkpoint do
         # marking them deleted.
         if sparse,
           do:
-            ok(
-              git(cwd, @index_config ++ ~w(-c index.sparse=true read-tree --reset HEAD), env: env)
-            ),
-          else: ok(git(cwd, ~w(read-tree HEAD), env: env))
+            ok(git(cwd, @index_config ++ ~w(-c index.sparse=true read-tree --reset HEAD), opts)),
+          else: ok(git(cwd, ~w(read-tree HEAD), opts))
     end
   end
 
-  defp reuse_index(cwd, index, env, sparse) do
+  defp reuse_index(cwd, index, opts, sparse) do
     with {:ok, path} <- git(cwd, ~w(rev-parse --path-format=absolute --git-path index)),
          path = String.trim(path),
          {:ok, %{mtime: mtime}} <- File.stat(path, time: :posix),
          # Stay below the source timestamp to keep git's racy-entry check.
          time when time > 0 <- mtime - 1,
          :ok <- File.cp(path, index),
-         {:ok, _} <- git(cwd, @index_config ++ ~w(read-tree --reset HEAD), env: env),
+         {:ok, _} <- git(cwd, @index_config ++ ~w(read-tree --reset HEAD), opts),
          :ok <- File.touch(index, time),
          {:ok, listing} <-
-           git(cwd, @index_config ++ ~w(ls-files --full-name --sparse -v -z), env: env) do
+           git(cwd, @index_config ++ ~w(ls-files --full-name --sparse -v -z), opts) do
       records =
         for <<tag, _space, name::binary>> <-
               String.split(listing, <<0>>, trim: true),
@@ -663,14 +793,14 @@ defmodule HalC2.Checkpoint do
 
         sparse and not cone?(cwd) ->
           assumed == [] and
-            (Enum.all?(skipped, &String.valid?/1) and sparse_selected(cwd, env, skipped) == [])
+            (Enum.all?(skipped, &String.valid?/1) and sparse_selected(cwd, opts, skipped) == [])
 
         true ->
-          manual = if sparse, do: sparse_selected(cwd, env, skipped), else: skipped
+          manual = if sparse, do: sparse_selected(cwd, opts, skipped), else: skipped
 
           is_list(manual) and
-            unflag(cwd, env, "--no-assume-unchanged", assumed) and
-            unflag(cwd, env, "--no-skip-worktree", manual)
+            unflag(cwd, opts, "--no-assume-unchanged", assumed) and
+            unflag(cwd, opts, "--no-skip-worktree", manual)
       end
     else
       _ -> false
@@ -681,12 +811,13 @@ defmodule HalC2.Checkpoint do
 
   # The skipped files the sparse-checkout rules select: each carries a manual
   # skip-worktree flag, not an exclusion. nil when git cannot say.
-  defp sparse_selected(_cwd, _env, []), do: []
+  defp sparse_selected(_cwd, _opts, []), do: []
 
-  defp sparse_selected(cwd, env, skipped) do
-    case git(cwd, @index_config ++ ~w(sparse-checkout check-rules -z),
-           env: env,
-           input: Enum.join(skipped, <<0>>) <> <<0>>
+  defp sparse_selected(cwd, opts, skipped) do
+    case git(
+           cwd,
+           @index_config ++ ~w(sparse-checkout check-rules -z),
+           [input: Enum.join(skipped, <<0>>) <> <<0>>] ++ opts
          ) do
       {:ok, out} -> String.split(out, <<0>>, trim: true)
       _ -> nil
@@ -694,15 +825,20 @@ defmodule HalC2.Checkpoint do
   end
 
   # Clears one index flag on `names` in the private index.
-  defp unflag(_cwd, _env, _flag, []), do: true
+  defp unflag(cwd, opts, flag, names),
+    do: match?({:ok, _}, clear_flag(cwd, opts, @index_config, flag, names))
 
-  defp unflag(cwd, env, flag, names) do
-    case git(cwd, @index_config ++ ["update-index", flag, "-z", "--stdin"],
-           env: env,
-           input: Enum.join(names, <<0>>) <> <<0>>
-         ) do
-      {:ok, _} -> true
-      _ -> false
+  defp clear_flag(_cwd, _opts, _config, _flag, []), do: {:ok, ""}
+
+  # `names` are relative to the repository's top (`ls-files --full-name`), and
+  # `update-index --stdin` reads paths relative to where it runs.
+  defp clear_flag(cwd, opts, config, flag, names) do
+    with {:ok, top} <- git(cwd, ~w(rev-parse --show-toplevel)) do
+      git(
+        String.trim_trailing(top, "\n"),
+        config ++ ["update-index", flag, "-z", "--stdin"],
+        [input: Enum.join(names, <<0>>) <> <<0>>] ++ opts
+      )
     end
   end
 

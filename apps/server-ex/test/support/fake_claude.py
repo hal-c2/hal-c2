@@ -236,6 +236,11 @@ trace({"argv": sys.argv[1:], "pid": os.getpid(), "account": ACCOUNT_EMAIL, "env"
 if os.environ.get("FAKE_CLAUDE_EXIT_AT_START"):
     sys.stderr.write(os.environ["FAKE_CLAUDE_EXIT_AT_START"] + "\n")
     sys.exit(1)
+# FAKE_CLAUDE_RESUME_FAILS: only a --resume ends at startup with this on stderr, before Claude
+# answers initialize, for a reason other than the session being gone.
+if os.environ.get("FAKE_CLAUDE_RESUME_FAILS") and "--resume" in sys.argv:
+    sys.stderr.write(os.environ["FAKE_CLAUDE_RESUME_FAILS"] + "\n")
+    sys.exit(1)
 # SIGUSR1 makes the CLI exit at once with the code written to "<trace>.exit", as one that
 # dies mid-turn does (Upstream #26086).
 if TRACE:

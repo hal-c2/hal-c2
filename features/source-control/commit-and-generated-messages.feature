@@ -124,7 +124,7 @@ Feature: Committing with written or generated messages
     And opening "src/cart.ts" in the editor opens "apps/shop/src/cart.ts"
 
   # Upstream #24744: picking files during a merge ended the merge and made a commit with one parent.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A merge in progress commits all its files or none
     Given the project is in the middle of a merge
     When the user leaves "src/tax.ts" out of the commit and commits
@@ -503,7 +503,7 @@ Feature: Committing with written or generated messages
 
   # Upstream #35132: committing could accidentally commit unresolved conflict markers in unmerged
   # files, while a naive check for "=======" falsely rejected Markdown or text headings.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Committing refuses unmerged files that still hold conflict markers but accepts resolved headings
     Given an unmerged file still contains conflict markers with opening and closing boundaries
     When the user tries to commit

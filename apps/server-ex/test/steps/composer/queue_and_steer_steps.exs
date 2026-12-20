@@ -420,6 +420,76 @@ defmodule HalC2.Steps.Composer.QueueAndSteer do
     context
   end
 
+  # The fake Codex ends a "finishing" turn as a steer for it arrives and refuses the
+  # steer (`unsteer/4`): the message goes back to the queue, behind the turn the queue
+  # started meanwhile, which keeps working ("wait").
+  step "a steer is waiting in the queue again", context do
+    title = "Requeued steer"
+
+    context =
+      context
+      |> World.create_thread(title, nil, %{
+        "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"}
+      })
+      |> Map.put(:current, title)
+
+    {{:ok, _}, context} = World.send_message(context, title, "finishing the work")
+    World.await_runs(context, title, ["running"])
+    {{:ok, _}, context} = World.send_message(context, title, "keep going and wait")
+
+    {{:ok, _}, context} =
+      World.send_message(context, title, "one more thing", %{
+        "deliveryIntent" => "steer",
+        "dispatchMode" => %{"type" => "steer_active"}
+      })
+
+    World.await_runs(context, title, ["completed", "running", "queued"])
+    assert [{"one more thing", run}] = World.queued(context, title)
+    assert run["userMessageId"] == context.last_message_id
+    Map.put(context, :requeued, "one more thing")
+  end
+
+  step "the user opens the thread or forks its history", context do
+    title = World.current(context)
+    [finished | _] = World.runs(context, title)
+    fork = "th-requeued-fork-#{System.unique_integer([:positive])}"
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "thread.fork",
+        "commandId" => "cmd-#{fork}",
+        "createdBy" => "user",
+        "creationSource" => "web",
+        "sourceThreadId" => World.thread_id(context, title),
+        "targetThreadId" => fork,
+        "sourcePoint" => %{"type" => "run", "runId" => finished["id"]}
+      })
+
+    World.await_row(fork, & &1)
+    Map.put(context, :fork, fork)
+  end
+
+  step "the conversation omits that message until it starts", context do
+    title = World.current(context)
+    text = context.requeued
+    message_id = context.last_message_id
+    assert shown(context, text) == 0
+
+    # The fork's history ends at the finished turn: the message is neither in its
+    # transcript nor among the messages its first run hands the provider.
+    fork = HalC2.Streams.Server.state(HalC2.Streams.ensure(context.fork))
+    resolve = fn id -> HalC2.Streams.Server.state(HalC2.Streams.ensure(id)) end
+    items = HalC2.Projection.Timeline.visible_items(fork, resolve)
+    refute Enum.any?(items, &(&1["type"] == "user_message" and &1["text"] == text))
+    refute StreamState.get(fork, "message")[message_id]
+
+    # Once the turn ahead of it ends, it starts, and is shown once.
+    World.complete_codex_turn(context, title)
+    World.await_runs(context, title, ["completed", "completed", "completed"])
+    assert shown(context, text) == 1
+    context
+  end
+
   # --- helpers ---------------------------------------------------------------------
 
   defp running_run(context) do

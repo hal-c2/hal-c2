@@ -516,6 +516,10 @@ fn register_plugin_flows(steps: &mut Steps) {
             )
         },
     );
+    steps.step(
+        "the user stops the open flow keeping its trigger's values",
+        |world, _, _| flow_menu(world, "keep"),
+    );
     steps.surface_step("the user resets the flow from the editor", |world, _, _| {
         open_plugin(world)?;
         flow_menu(world, "reset")?;

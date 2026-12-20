@@ -230,6 +230,122 @@ defmodule HalC2.Steps.Providers.Codex do
     context
   end
 
+  # Upstream #35886: the id is Codex's, spaces and all; the user sees it trimmed.
+  step "Codex asks a question with the identifier {string}", %{args: [id]} = context do
+    context =
+      context
+      |> World.fake_providers()
+      |> World.launch_on(@thread, "codex", "ask under the id #{JSON.encode!(id)}")
+
+    request = World.await_request(context, @thread)
+
+    # Shown trimmed, as every client's question id is (`TrimmedNonEmptyString`).
+    assert [%{"id" => shown}] =
+             StreamState.list(World.stream(context, @thread), "turn-item")
+             |> Enum.find(&(&1["requestId"] == request["id"]))
+             |> Map.fetch!("questions")
+
+    assert shown == String.trim(id)
+    Map.merge(context, %{request: request, question_id: shown})
+  end
+
+  step "the user submits an answer", context do
+    shown = context.question_id
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "runtime-request.respond",
+        "threadId" => World.thread_id(context, @thread),
+        "requestId" => context.request["id"],
+        "answers" => %{shown => "Red"}
+      })
+
+    World.await_runs(context, @thread, ["completed"])
+    context
+  end
+
+  step "Codex receives the answer under {string} including the spaces", %{args: [id]} = context do
+    # What Codex read, byte for byte.
+    reply =
+      World.await_provider_log(context, "codex", &(get_in(&1, ["in", "id"]) == "input-1"))
+
+    assert get_in(reply, ["in", "result", "answers"]) == %{id => %{"answers" => ["Red"]}}
+    context
+  end
+
+  # --- hooks that stop a turn (upstream #27399, #35885) ---------------------------------
+
+  step "a Codex hook with an unfamiliar event name stops a run", context do
+    context
+    |> World.fake_providers()
+    |> World.launch_on(
+      @thread,
+      "codex",
+      "hook futureCompactionGate stops: Save a checkpoint first"
+    )
+    |> tap(&World.await_runs(&1, @thread, ["interrupted"]))
+  end
+
+  step "the user sees the hook's stop reason", context do
+    assert interrupt_message(context) ==
+             "futureCompactionGate hook (project): Save a checkpoint first"
+
+    context
+  end
+
+  step "a Codex hook stops the running turn with the reason {string}",
+       %{args: [reason]} = context do
+    context
+    |> World.fake_providers()
+    |> World.launch_on(@thread, "codex", "hook preCompact stops: #{reason}")
+  end
+
+  step "Codex ends the turn as interrupted", context do
+    World.await_runs(context, @thread, ["interrupted"])
+    context
+  end
+
+  step "the turn reads as stopped with {string}", %{args: [reason]} = context do
+    assert interrupt_message(context) == "preCompact hook (project): #{reason}"
+    context
+  end
+
+  # The hook's report reaches the runtime ahead of the user's stop, as it would from Codex.
+  step "a Codex hook stopped the running turn with a reason", context do
+    context = context |> World.fake_providers() |> World.launch_on(@thread, "codex", "wait")
+    World.await_running(context, @thread)
+    {_pid, runtime} = World.codex_runtime(context, @thread)
+
+    World.codex_notify(context, @thread, "hook/completed", %{
+      "threadId" => runtime.native_thread_id,
+      "turnId" => runtime.turn.native_turn_id,
+      "run" => %{
+        "id" => "hook-1",
+        "eventName" => "preCompact",
+        "source" => "project",
+        "status" => "stopped",
+        "entries" => [%{"kind" => "stop", "text" => "Run /handoff before compacting"}]
+      }
+    })
+  end
+
+  step "the user stops the turn as well", context do
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "commandId" => "cmd-#{System.unique_integer([:positive])}",
+        "threadId" => World.thread_id(context, @thread)
+      })
+
+    World.await_runs(context, @thread, ["interrupted"])
+    context
+  end
+
+  step "the turn reads as stopped by the user", context do
+    assert interrupt_message(context) == "Stopped by user"
+    context
+  end
+
   step "Codex asked the user a question", context do
     context = context |> World.fake_providers() |> World.launch_on(@thread, "codex", "ask me")
     Map.put(context, :request, World.await_request(context, @thread))
@@ -730,6 +846,72 @@ Red"} <- StreamState.get(state, "message")[message],
       assert File.read!(Path.join(home, "auth.json")) == ~s({"account":"#{account}"})
       assert File.read!(Path.join(home, "models_cache.json")) == ~s({"models":["#{account}"]})
     end
+
+    context
+  end
+
+  # Upstream #35912: the instance's `CODEX_HOME` names the home its shadow is made over.
+  step "a Codex instance specifies CODEX_HOME and uses a shadow home", context do
+    context = World.fake_providers(context)
+    # `~/.codex`, where a shadow home over no home of the instance's own would go.
+    HalC2.Test.Mc.Host.home(context)
+    configured = HalC2.Test.Mc.tmp_dir(context.mc, "codex-configured")
+    shadow = Path.join(HalC2.Test.Mc.tmp_dir(context.mc, "codex-shadows"), "work")
+    World.put_os_env("FAKE_SESSIONS", "1")
+
+    World.merge_settings(%{
+      "providerInstances" => %{
+        @second => %{
+          "driver" => "codex",
+          "enabled" => true,
+          "config" => %{"shadowHomePath" => shadow},
+          "environment" => [%{"name" => "CODEX_HOME", "value" => configured}]
+        }
+      }
+    })
+
+    Map.merge(context, %{codex_configured: configured, codex_shadow: shadow})
+  end
+
+  step "the user runs a turn and checks usage", context do
+    context = World.launch_on(context, "Work", @second, "spend 444 tokens")
+    World.await_runs(context, "Work", ["completed"])
+    Mc.ensure(HalC2.Usage)
+    today = Date.utc_today()
+
+    {{:ok, usage}, context} =
+      World.call(context, "server.getUsageSummary", %{
+        "sinceDay" => Date.to_iso8601(Date.add(today, -6)),
+        "untilDay" => Date.to_iso8601(today),
+        "timeZone" => "UTC"
+      })
+
+    Map.put(context, :usage, usage)
+  end
+
+  step "the session and usage for that turn come from the configured CODEX_HOME", context do
+    # Codex ran in the shadow home, whose sessions are the configured home's.
+    assert [%{"home" => home} | _] = World.provider_log(context, "codex")
+    assert home == context.codex_shadow
+    sessions = Path.join(context.codex_configured, "sessions")
+    assert File.read_link!(Path.join(context.codex_shadow, "sessions")) == sessions
+    assert [_rollout] = Path.wildcard(Path.join(sessions, "*/*/*/rollout-*.jsonl"))
+
+    {real, 0} = System.cmd("realpath", ["-m", sessions])
+    real = String.trim(real)
+
+    assert %{"status" => "ok", "scannedFiles" => 1} =
+             Enum.find(
+               context.usage["sources"],
+               &(&1["fingerprint"]["provider"] == "codex" and
+                   &1["fingerprint"]["resolvedHomePath"] == real)
+             ) || flunk("no Codex usage source for #{real}: #{inspect(context.usage["sources"])}")
+
+    assert [444] =
+             for(
+               %{"provider" => "codex"} = bucket <- context.usage["buckets"],
+               do: bucket["totals"]["outputTokens"]
+             )
 
     context
   end
@@ -4395,19 +4577,48 @@ Red"} <- StreamState.get(state, "message")[message],
   # --- compaction that never finishes -----------------------------------------------------------
 
   # The turn's endings are the existing global steps ("the turn is stopped by
-  # the user", "the turn fails"); `:codex_compaction` tells them this turn is
+  # the user", "the turn fails"); `:codex_held` tells them this turn is
   # Codex's, on this thread.
   step "Codex started compacting the thread and never reported the compaction finished",
        context do
     context = start_waiting(context)
     notify_item(context, "started", %{"type" => "contextCompaction", "id" => "compaction-1"})
     await_item(context, &(&1["type"] == "compaction" and &1["status"] == "running"))
-    Map.put(context, :codex_compaction, @thread)
+    Map.put(context, :codex_held, @thread)
   end
 
   step "the compaction no longer reads as running", context do
     item = await_item(context, &(&1["type"] == "compaction" and &1["status"] != "running"))
     Map.put(context, :compaction_status, item["status"])
+  end
+
+  # --- a search that never finishes ---------------------------------------------------------
+
+  # The turn's endings are the shared steps the compaction's are ("the turn completes"
+  # too), through `:codex_held`.
+  step "Codex started a web search but never reported its outcome", context do
+    context = start_waiting(context)
+
+    notify_item(context, "started", %{
+      "type" => "webSearch",
+      "id" => "web-unfinished",
+      "action" => %{"type" => "search", "queries" => ["hal c2"]}
+    })
+
+    await_item(context, &(&1["type"] == "web_search" and &1["status"] == "running"))
+    Map.put(context, :codex_held, @thread)
+  end
+
+  step ~r/^the search ends (?<status>cancelled|failed|interrupted)$/,
+       %{args: [status]} = context do
+    item = await_item(context, &(&1["type"] == "web_search"))
+    assert item["status"] == status
+    assert item["patterns"] == ["hal c2"]
+    assert is_binary(item["completedAt"])
+
+    node = StreamState.get(World.stream(context, @thread), "node")[item["nodeId"]]
+    assert node["status"] == status
+    context
   end
 
   # Narrowed to this outline's labels: other providers have their own
@@ -5409,6 +5620,15 @@ Red"} <- StreamState.get(state, "message")[message],
       World.await_provider_log(context, "codex", &(get_in(&1, ["in", "id"]) == "approval-1"))
 
     get_in(reply, ["in", "result", "decision"])
+  end
+
+  # What the run's "Interrupted" row says stopped it.
+  defp interrupt_message(context) do
+    [run | _] = World.runs(context, @thread) |> Enum.reverse()
+
+    StreamState.get(World.stream(context, @thread), "turn-item")[
+      "turn-item:run:#{run["id"]}:signal:interrupt-result"
+    ]["message"]
   end
 
   defp command_status(context) do

@@ -272,19 +272,22 @@ defmodule HalC2.Steps.Platform.HttpAndHosting do
         cd: root
       )
 
-    # git answers the project's origin only once the scenario releases it.
+    # git answers the project's remotes only once the scenario releases it.
     home = context.mc.home
     [ready, release] = for name <- ~w(ready release), do: Path.join(home, "git-#{name}")
     for fifo <- [ready, release], do: {_, 0} = System.cmd("mkfifo", [fifo])
+    # A held git, and the Task waiting on it, must not outlive a failed scenario.
+    ExUnit.Callbacks.on_exit(fn -> release(release) end)
     git = Path.join(home, "slow-git")
 
     File.write!(git, """
     #!/bin/sh
     case " $* " in
-      *" remote.origin.url "*)
+      *" --get-regexp "*remote*)
         if [ "$(pwd -P)" = "$(cd #{sh(root)} && pwd -P)" ] && mkdir #{sh(home)}"/git-held" 2>/dev/null; then
+          exec 3<>#{sh(release)}
           echo held > #{sh(ready)}
-          read _ < #{sh(release)}
+          read _ <&3
         fi ;;
     esac
     exec git "$@"
@@ -294,9 +297,14 @@ defmodule HalC2.Steps.Platform.HttpAndHosting do
     World.put_app_env(:git_command, git)
     # The lookup the shell runs when it starts.
     Task.start(&HalC2.Projects.identify_repositories/0)
-    {"held\n", 0} = System.cmd("cat", [ready])
+    "held\n" = HalC2.Test.Fifo.read!(ready)
     Map.put(context, :release, release)
   end
+
+  # Lets a held git go. A held git has the fifo open before it says so, and opening it
+  # read-write never blocks, so this returns at once whether or not a git is held.
+  defp release(fifo),
+    do: System.cmd("sh", ["-c", "[ -p \"$1\" ] && echo go 1<>\"$1\"", "sh", fifo])
 
   step "a client asks for the shell snapshot over HTTP", context do
     Map.put(context, :response, get(context, "/api/orchestration/shell"))
@@ -313,7 +321,7 @@ defmodule HalC2.Steps.Platform.HttpAndHosting do
   step "the repository arrives later over the socket", context do
     {200, _, snapshot} = context.response
     {_frame, client} = follow_shell(context, snapshot)
-    {_, 0} = System.cmd("sh", ["-c", "echo go > \"$1\"", "sh", context.release])
+    release(context.release)
     id = World.project(context, "widgets").id
 
     {frame, _client} =

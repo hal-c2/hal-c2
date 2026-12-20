@@ -329,7 +329,7 @@ defmodule HalC2.Workspace do
   end
 
   defp drop_protected(matches, root) do
-    ctx = protection()
+    ctx = protection(mc_roots())
 
     if overlaps_protected?(root, ctx),
       do: Enum.reject(matches, &protected_with?(real(Path.join(root, &1["path"])), ctx)),
@@ -378,14 +378,19 @@ defmodule HalC2.Workspace do
 
     files = Enum.reject(files, &String.starts_with?(&1, ".git/"))
 
-    # Names only here (reads re-check resolved paths), so the lexical path
-    # decides: no per-file symlink walk over a whole checkout.
-    ctx = protection()
+    # Names only here, so the lexical path decides: no per-file symlink walk over a
+    # whole checkout, and reads re-check resolved paths.
+    ctx = protection(mc_roots())
 
     files =
       if overlaps_protected?(root, ctx),
         do: Enum.reject(files, &protected_with?(Path.expand(Path.join(root, &1)), ctx)),
         else: files
+
+    # A link is the one name that does not say where it leads, so a link into the MC's
+    # directories goes here, once a scan, and the cached index never holds one. Git and
+    # the walk never enter a linked folder: only a listed file can be a link.
+    files = Enum.reject(files, &linked_protected?(Path.join(root, &1), ctx))
 
     directories =
       files
@@ -399,6 +404,9 @@ defmodule HalC2.Workspace do
 
     {Enum.take(entries, @max_entries), length(entries) > @max_entries}
   end
+
+  defp linked_protected?(path, ctx),
+    do: match?({:ok, _}, :prim_file.read_link(path)) and protected_with?(real(path), ctx)
 
   defp ancestors("."), do: []
   defp ancestors(dir), do: [dir | ancestors(Path.dirname(dir))]
@@ -496,12 +504,15 @@ defmodule HalC2.Workspace do
              else: :ok
            ),
          {:ok, names} <- File.ls(path) do
+      protected? = mc_protected_check()
+
       entries =
         for name <- Enum.sort(names),
             name != ".git",
             full = Path.join(path, name),
             File.dir?(full) or File.regular?(full),
-            listed?(root, path, full) do
+            listed?(root, path, full),
+            not protected?.(full) do
           %{
             "path" => if(relative in ["", "."], do: name, else: "#{relative}/#{name}"),
             "kind" => if(File.dir?(full), do: "directory", else: "file")
@@ -799,14 +810,28 @@ defmodule HalC2.Workspace do
   run in) keeps its own files — its credential neighbours stay blocked either
   way. A project that contains an MC directory does not open it up.
   """
-  def mc_protected?(path) when is_binary(path),
-    do: protected_with?(real(path), protection())
+  # Only a path inside an MC directory needs the projects and worktrees that may
+  # sit there, so most paths are told apart by the MC's directories alone.
+  def mc_protected?(path) when is_binary(path) do
+    mc = mc_roots()
+    resolved = real(path)
+    Enum.any?(mc.roots, &within?(&1, resolved)) and protected_with?(resolved, protection(mc))
+  end
 
   def mc_protected?(_path), do: false
 
+  @doc """
+  `mc_protected?/1` as a function, for checking many paths (a folder's children,
+  a search's results) against the MC's directories found once.
+  """
+  def mc_protected_check do
+    ctx = protection(mc_roots())
+    &protected_with?(real(&1), ctx)
+  end
+
   @doc "Whether `path` is an MC directory itself, or inside its credential files."
   def mc_own_dir?(path) when is_binary(path) do
-    ctx = protection()
+    ctx = protection(mc_roots())
     resolved = real(path)
     resolved in ctx.roots or hard_with?(resolved, ctx)
   end
@@ -814,19 +839,22 @@ defmodule HalC2.Workspace do
   def mc_own_dir?(_path), do: false
 
   @doc "Whether `path` resolves to the MC's credential material itself."
-  def mc_credential?(path) when is_binary(path), do: hard_with?(real(path), protection())
+  def mc_credential?(path) when is_binary(path), do: hard_with?(real(path), mc_roots())
   def mc_credential?(_path), do: false
 
   # The roots the checks below compare against, resolved once: a scan or a
   # search filters many files against one of these, never re-resolving the
   # MC's or the registered projects' roots per file.
-  defp protection do
+  defp mc_roots do
     legacy =
       for name <- HalC2.Paths.legacy_names(),
           do: real(Path.join(HalC2.Paths.user_home(), name))
 
     roots = Enum.uniq(Enum.map(Map.values(HalC2.Paths.dirs()), &real/1) ++ legacy)
+    %{roots: roots, legacy: legacy, data: real(HalC2.Paths.data_dir())}
+  end
 
+  defp protection(%{roots: roots} = mc) do
     # The folders holding the MC's worktrees that sit inside its own directories (the
     # default always does). One that holds an MC directory, such as a worktree
     # location of `~`, must not open that directory up.
@@ -836,13 +864,7 @@ defmodule HalC2.Workspace do
           Enum.any?(roots, &within?(&1, dir)),
           do: dir
 
-    %{
-      roots: roots,
-      legacy: legacy,
-      data: real(HalC2.Paths.data_dir()),
-      worktrees: worktrees,
-      registered: registered_roots()
-    }
+    Map.merge(mc, %{worktrees: worktrees, registered: registered_roots()})
   end
 
   defp protected_with?(resolved, ctx) do

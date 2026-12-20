@@ -46,6 +46,34 @@ defmodule HalC2.GitTest do
     end
   end
 
+  # `:git_command` is the whole VM's, so a git the MC runs in the background meanwhile
+  # (a pull request sweep, a storage cleanup) would run the fake too: a `yes` one spins
+  # until the VM exits. The installed command runs `fake` only for a git whose working
+  # directory is this test's `dir`, which only the test's own calls use, and any other
+  # run goes to the real git.
+  defp install_fake_git(dir, fake) do
+    File.chmod!(fake, 0o755)
+    previous = Application.fetch_env(:hal_c2, :git_command)
+    real = with {:ok, value} <- previous, do: value, else: (_ -> "git")
+    guard = Path.join(dir, "git-guard")
+
+    File.write!(guard, """
+    #!/bin/sh
+    if [ "$(pwd -P)" = "$(cd #{sh(dir)} && pwd -P)" ]; then exec #{sh(fake)} "$@"; fi
+    exec #{sh(real)} "$@"
+    """)
+
+    File.chmod!(guard, 0o755)
+    Application.put_env(:hal_c2, :git_command, guard)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:hal_c2, :git_command, value)
+        :error -> Application.delete_env(:hal_c2, :git_command)
+      end
+    end)
+  end
+
   test "stderr past max_bytes keeps its tail, where a push's refusal is", %{tmp_dir: dir} do
     # A chatty git: 300 KB of progress on stderr, then the line callers act on.
     git = Path.join(dir, "git")
@@ -58,16 +86,7 @@ defmodule HalC2.GitTest do
     exit 1
     """)
 
-    File.chmod!(git, 0o755)
-    previous = Application.fetch_env(:hal_c2, :git_command)
-    Application.put_env(:hal_c2, :git_command, git)
-
-    on_exit(fn ->
-      case previous do
-        {:ok, value} -> Application.put_env(:hal_c2, :git_command, value)
-        :error -> Application.delete_env(:hal_c2, :git_command)
-      end
-    end)
+    install_fake_git(dir, git)
 
     max = 64 * 1024
 
@@ -89,16 +108,7 @@ defmodule HalC2.GitTest do
     printf 'kept-stdout\n'
     """)
 
-    File.chmod!(git, 0o755)
-    previous = Application.fetch_env(:hal_c2, :git_command)
-    Application.put_env(:hal_c2, :git_command, git)
-
-    on_exit(fn ->
-      case previous do
-        {:ok, value} -> Application.put_env(:hal_c2, :git_command, value)
-        :error -> Application.delete_env(:hal_c2, :git_command)
-      end
-    end)
+    install_fake_git(dir, git)
 
     max = 64 * 1024
 
@@ -118,16 +128,7 @@ defmodule HalC2.GitTest do
     printf 'second\n'
     """)
 
-    File.chmod!(git, 0o755)
-    previous = Application.fetch_env(:hal_c2, :git_command)
-    Application.put_env(:hal_c2, :git_command, git)
-
-    on_exit(fn ->
-      case previous do
-        {:ok, value} -> Application.put_env(:hal_c2, :git_command, value)
-        :error -> Application.delete_env(:hal_c2, :git_command)
-      end
-    end)
+    install_fake_git(dir, git)
 
     max = 64 * 1024
     {:ok, taken} = Agent.start_link(fn -> [] end)
@@ -154,16 +155,7 @@ defmodule HalC2.GitTest do
     head -c 600000 /dev/zero > #{sh(watched)}/"$PART"
     """)
 
-    File.chmod!(git, 0o755)
-    previous = Application.fetch_env(:hal_c2, :git_command)
-    Application.put_env(:hal_c2, :git_command, git)
-
-    on_exit(fn ->
-      case previous do
-        {:ok, value} -> Application.put_env(:hal_c2, :git_command, value)
-        :error -> Application.delete_env(:hal_c2, :git_command)
-      end
-    end)
+    install_fake_git(dir, git)
 
     opts = [
       watch: watched,
@@ -214,16 +206,7 @@ defmodule HalC2.GitTest do
     wait
     """)
 
-    File.chmod!(git, 0o755)
-    previous = Application.fetch_env(:hal_c2, :git_command)
-    Application.put_env(:hal_c2, :git_command, git)
-
-    on_exit(fn ->
-      case previous do
-        {:ok, value} -> Application.put_env(:hal_c2, :git_command, value)
-        :error -> Application.delete_env(:hal_c2, :git_command)
-      end
-    end)
+    install_fake_git(dir, git)
 
     test = self()
 
@@ -363,16 +346,7 @@ defmodule HalC2.GitTest do
     wait
     """)
 
-    File.chmod!(git, 0o755)
-    previous = Application.fetch_env(:hal_c2, :git_command)
-    Application.put_env(:hal_c2, :git_command, git)
-
-    on_exit(fn ->
-      case previous do
-        {:ok, value} -> Application.put_env(:hal_c2, :git_command, value)
-        :error -> Application.delete_env(:hal_c2, :git_command)
-      end
-    end)
+    install_fake_git(dir, git)
 
     {caller, ref} =
       spawn_monitor(fn ->
@@ -477,16 +451,7 @@ defmodule HalC2.GitTest do
     exec sleep 60
     """)
 
-    File.chmod!(git, 0o755)
-    previous = Application.fetch_env(:hal_c2, :git_command)
-    Application.put_env(:hal_c2, :git_command, git)
-
-    on_exit(fn ->
-      case previous do
-        {:ok, value} -> Application.put_env(:hal_c2, :git_command, value)
-        :error -> Application.delete_env(:hal_c2, :git_command)
-      end
-    end)
+    install_fake_git(dir, git)
 
     # The streaming process is linked to Exile's; stopping that one is what
     # `:kill_timeout` does.
@@ -890,6 +855,8 @@ defmodule HalC2.GitTest do
     File.mkdir_p!(watched)
     git = Path.join(dir, "git")
 
+    # Only this run's call reaches the fake (see `install_fake_git/2`), so no other one
+    # leaves its own `sleep` in `child` to outlive this run.
     File.write!(git, """
     #!/bin/sh
     sleep 60 &
@@ -898,16 +865,7 @@ defmodule HalC2.GitTest do
     wait
     """)
 
-    File.chmod!(git, 0o755)
-    previous = Application.fetch_env(:hal_c2, :git_command)
-    Application.put_env(:hal_c2, :git_command, git)
-
-    on_exit(fn ->
-      case previous do
-        {:ok, value} -> Application.put_env(:hal_c2, :git_command, value)
-        :error -> Application.delete_env(:hal_c2, :git_command)
-      end
-    end)
+    install_fake_git(dir, git)
 
     {us, result} =
       :timer.tc(fn ->
@@ -933,16 +891,7 @@ defmodule HalC2.GitTest do
   test "stdout taken as it arrives is not held, and input may be streamed", %{tmp_dir: dir} do
     git = Path.join(dir, "git")
     File.write!(git, "#!/bin/sh\nexec cat\n")
-    File.chmod!(git, 0o755)
-    previous = Application.fetch_env(:hal_c2, :git_command)
-    Application.put_env(:hal_c2, :git_command, git)
-
-    on_exit(fn ->
-      case previous do
-        {:ok, value} -> Application.put_env(:hal_c2, :git_command, value)
-        :error -> Application.delete_env(:hal_c2, :git_command)
-      end
-    end)
+    install_fake_git(dir, git)
 
     source = Path.join(dir, "input")
     File.write!(source, String.duplicate("x", 200_000))
@@ -964,16 +913,7 @@ defmodule HalC2.GitTest do
   test "stdout taken as it arrives stops git past max_bytes", %{tmp_dir: dir} do
     git = Path.join(dir, "git")
     File.write!(git, "#!/bin/sh\nexec yes 'a line of a diff that never ends'\n")
-    File.chmod!(git, 0o755)
-    previous = Application.fetch_env(:hal_c2, :git_command)
-    Application.put_env(:hal_c2, :git_command, git)
-
-    on_exit(fn ->
-      case previous do
-        {:ok, value} -> Application.put_env(:hal_c2, :git_command, value)
-        :error -> Application.delete_env(:hal_c2, :git_command)
-      end
-    end)
+    install_fake_git(dir, git)
 
     max = 65_536
     {:ok, taken} = Agent.start_link(fn -> [] end)
@@ -996,16 +936,7 @@ defmodule HalC2.GitTest do
        %{tmp_dir: dir} do
     git = Path.join(dir, "git")
     File.write!(git, "#!/bin/sh\nprintf '%s' \"$LANGUAGE\"\n")
-    File.chmod!(git, 0o755)
-    previous = Application.fetch_env(:hal_c2, :git_command)
-    Application.put_env(:hal_c2, :git_command, git)
-
-    on_exit(fn ->
-      case previous do
-        {:ok, value} -> Application.put_env(:hal_c2, :git_command, value)
-        :error -> Application.delete_env(:hal_c2, :git_command)
-      end
-    end)
+    install_fake_git(dir, git)
 
     assert {:ok, %{out: "C"}} = HalC2.Git.run(dir, ["status"])
     assert {:ok, %{out: "de"}} = HalC2.Git.run(dir, ["status"], env: [{"LANGUAGE", "de"}])

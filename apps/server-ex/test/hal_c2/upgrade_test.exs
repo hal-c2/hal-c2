@@ -748,7 +748,7 @@ defmodule HalC2.UpgradeTest do
              HalC2.Web.Socket.handle_info({:hal_c2_keybindings, node(), []}, old)
 
     assert %{"t" => "config.keybindings", "id" => 1} = JSON.decode!(IO.iodata_to_binary(frame))
-    assert state.v == 12
+    assert state.v == 13
     assert state.scopes == :all
     refute Map.has_key?(state, :item_types)
     assert state.by_terminal[{:settings, node()}] == %{1 => nil}
@@ -762,8 +762,8 @@ defmodule HalC2.UpgradeTest do
     assert state.lost == %{}
     assert state.terminal_windows == %{}
     assert state.unreached == %{}
-    # A stream followed before sends no tag.
-    assert state.by_stream == %{"th-old" => {2, nil}}
+    # A stream followed before sends no tag, and is keyed by the MC `subs` names.
+    assert state.by_stream == %{{node(), "th-old"} => {2, nil}}
 
     # The migrated terminal subscription still receives its terminal's events
     # under its own id.
@@ -797,12 +797,12 @@ defmodule HalC2.UpgradeTest do
     assert {:push, _, migrated} =
              HalC2.Web.Socket.handle_info({:hal_c2_keybindings, node(), []}, state)
 
-    assert migrated.v == 12
+    assert migrated.v == 13
     assert_receive :recheck_session, 1_000
 
     refute_received :recheck_session
 
-    assert {:push, _, %{v: 12}} =
+    assert {:push, _, %{v: 13}} =
              HalC2.Web.Socket.handle_info(
                {:hal_c2_keybindings, node(), []},
                %{state | session: nil}
@@ -837,7 +837,7 @@ defmodule HalC2.UpgradeTest do
              HalC2.Web.Socket.handle_info({:hal_c2_keybindings, node(), []}, state)
 
     assert %{"t" => "config.keybindings", "id" => 1} = JSON.decode!(IO.iodata_to_binary(frame))
-    assert migrated.v == 12
+    assert migrated.v == 13
     assert migrated.subs == state.subs
     # The terminal entry holds both subscriptions `subs` held; the config entry
     # holds its one by id too, with no watch ref of its own (v8).
@@ -911,11 +911,12 @@ defmodule HalC2.UpgradeTest do
     assert_receive {:unwatched, nil}
   end
 
-  # Going back in place keeps sockets: the version before this one reads only v12, and
-  # no version can read one from after it, whose callbacks would call themselves for good.
+  # Going back in place closes a socket from a newer version (v13's streams are keyed by
+  # MC, which v12 cannot read), and its client reconnects: no version can read a state
+  # from after it, whose callbacks would call themselves for good.
   test "a socket is left readable by the version before, and one from a newer is closed" do
     assert {:push, _hello, state} = HalC2.Web.Socket.init([])
-    assert state.v == 12
+    assert state.v == 13
 
     newer = %{state | v: state.v + 1}
     ping = {~s({"t":"ping"}), [opcode: :text]}
@@ -948,11 +949,12 @@ defmodule HalC2.UpgradeTest do
     }
 
     # One still on its way from the subscription the upgrade carried over. The
-    # v7 state is first migrated to v12, so the returned state is that migration
+    # v7 state is first migrated to v13, so the returned state is that migration
     # (less `opened_at`, the clock at migration).
     migrated =
       Map.merge(state, %{
-        v: 12,
+        v: 13,
+        by_stream: %{{node(), "th"} => {2, tag}},
         terminals: %{},
         lost: %{},
         unreached: %{},

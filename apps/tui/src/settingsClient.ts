@@ -23,7 +23,7 @@ import {
   WS_METHODS,
 } from "@hal-c2/contracts";
 import { EnvironmentSupervisor } from "@hal-c2/client-runtime/connection";
-import { mcStream, type RpcSession, subscribe } from "@hal-c2/client-runtime/rpc";
+import { type RpcSession, subscribe } from "@hal-c2/client-runtime/rpc";
 import type { EntityStreamFrame } from "@hal-c2/client-runtime/state/stream-entities";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -97,14 +97,16 @@ export interface TuiSettingsClient {
     onSnapshot: (snapshot: ResourceTelemetrySnapshot) => void,
   ) => () => void;
   /**
-   * One of this machine's MC entity streams (`spaces`, `space:<id>`): a snapshot,
-   * then each event, and a fresh snapshot after a reconnection. `onError` gets the
-   * MC's refusal, after which nothing more arrives.
+   * One of a machine's MC entity streams (`spaces`, `space:<id>`, `flows`): a snapshot,
+   * then each event, and a fresh snapshot after a reconnection. `environmentId` as for
+   * `subscribeStoreSpace`. `onError` gets the MC's refusal, after which nothing more
+   * arrives; a member the MC loses answers `MC unavailable: …`.
    */
   readonly subscribeMcStream: (
     stream: string,
     onFrame: (frame: EntityStreamFrame) => void,
     onError?: (message: string) => void,
+    environmentId?: string,
   ) => () => void;
   /**
    * A machine's store size and the space it could reclaim (null for a
@@ -156,10 +158,10 @@ export function makeTuiSettingsClient(
   // What `follow` streams from a machine (this one when omitted, else a cluster member
   // over this socket), anew from its first answer after each reconnection; a machine
   // the cluster does not serve sends nothing.
-  const onMachine = <A>(
+  const onMachine = <A, E = never>(
     environmentId: string | undefined,
-    follow: (session: RpcSession) => Stream.Stream<A>,
-  ): Stream.Stream<A, never, EnvironmentSupervisor> =>
+    follow: (session: RpcSession) => Stream.Stream<A, E>,
+  ): Stream.Stream<A, E, EnvironmentSupervisor> =>
     Stream.unwrap(
       Effect.gen(function* () {
         const supervisor = yield* EnvironmentSupervisor;
@@ -355,9 +357,12 @@ export function makeTuiSettingsClient(
           },
         ).pipe(Stream.tap((event) => Effect.sync(() => onViewers(event.viewers)))),
       ),
-    subscribeMcStream: (stream, onFrame, onError) =>
+    subscribeMcStream: (stream, onFrame, onError, environmentId) =>
       drain(
-        mcStream(stream).pipe(
+        onMachine(
+          environmentId,
+          (session) => session.subscribeStream?.(stream) ?? Stream.empty,
+        ).pipe(
           Stream.tap((frame) => Effect.sync(() => onFrame(frame))),
           Stream.catchCause((cause) =>
             Stream.fromEffect(

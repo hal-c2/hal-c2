@@ -85,18 +85,18 @@ Feature: Provider instances
     When the user enables Grok on one client
     Then the other client lists Grok as enabled
 
-  @desktop @mobile @backlog-mobile @backlog-mc
+  @desktop @mobile @backlog-mobile
   Scenario: Adding an instance derives its id from its label
     When the user adds a Claude instance labelled "Work"
     Then its instance id is "claudeAgent_work"
 
-  @desktop @mobile @backlog-mobile @backlog-mc
+  @desktop @mobile @backlog-mobile
   Scenario: A clashing instance id gets a number
     Given the instance "claudeAgent_work" exists
     When the user adds another Claude instance labelled "Work"
     Then its instance id is "claudeAgent_work_2"
 
-  @desktop @mobile @backlog-mobile @backlog-mc
+  @desktop @mobile @backlog-mobile
   Scenario Outline: Instance ids are validated
     When the user sets the instance id to "<id>"
     Then the user is told "<message>"
@@ -109,7 +109,7 @@ Feature: Provider instances
 
   # #2272: the settings write is versioned, so the add re-reads, finds the id taken
   # and writes nothing over it.
-  @desktop @mobile @backlog-mobile @backlog-mc
+  @desktop @mobile @backlog-mobile
   Scenario: Two clients adding the same instance: the second is told the name is taken
     Given another client adds the instance "claudeAgent_work" while the user adds one
     When the user adds a Claude instance labelled "Work"

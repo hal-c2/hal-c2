@@ -22,6 +22,7 @@
 #   apps/server/src/vcs/GitVcsDriverCore.ts (fetchFailureDetail, non-interactive fetch), VcsProcess.ts
 #   apps/server/src/git/GitWorkflowService.ts (git-only workflows)
 #   apps/server/src/sourceControl/SourceControlProvider.ts (transportSafeSourceControlErrorValue)
+#   apps/server-ex/lib/hal_c2/orchestration/user_facing_errors.ex (safe_name, scrub_names)
 
 Feature: When source control goes wrong
   Failures name what went wrong in the user's words, keep enough detail to act on, and
@@ -209,7 +210,7 @@ Feature: When source control goes wrong
     Then the account is confirmed another way and the pull request is read
 
   # Upstream #18817: GitLab activity reads hid an expired sign-in or a rate limit as no activity.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A GitLab activity read that fails for a reason the user can act on says so
     Given GitLab answers a read of merge request 7's activity with <failure>
     When the MC reads merge request 7
@@ -218,9 +219,14 @@ Feature: When source control goes wrong
     Examples:
       | failure                          | outcome                                            |
       | an expired sign-in               | the user is told GitLab's sign-in failed           |
-      | a rate limit                     | GitLab is asked again only after its backoff       |
       | glab missing                     | the user is told glab is not installed             |
       | another error on the notes alone | the rest of the activity shows, marked as partial  |
+
+    # GitLab's rate limit fails the read, but nothing waits out its backoff yet.
+    @backlog
+    Examples: Waiting out GitLab's backoff
+      | failure                          | outcome                                            |
+      | a rate limit                     | GitLab is asked again only after its backoff       |
 
   @tui
   Scenario: The terminal client reports a failed git action
@@ -304,8 +310,9 @@ Feature: When source control goes wrong
     When the user looks up "acme/missing" on GitHub
     Then the user is told the repository could not be found on GitHub
 
-  # Legacy: apps/server/src/sourceControl/SourceControlProvider.ts (transportSafeSourceControlErrorValue)
-  @mc @backlog @priority-high
+  # Legacy: apps/server/src/sourceControl/SourceControlProvider.ts (transportSafeSourceControlErrorValue).
+  # The stand-in host echoes the name exactly as the user typed it.
+  @mc @priority-high
   Scenario Outline: A repository or link named in a failure carries no secrets
     When the user looks up <named> and the host refuses it
     Then the failure names <shown>

@@ -52,7 +52,7 @@ use crate::harness::{Failure, Outcome};
 use crate::world::Signal;
 
 /// What the MC answers a request for a member it cannot reach (socket.ex).
-const UNAVAILABLE: &str = "MC unavailable: noconnection";
+pub const UNAVAILABLE: &str = "MC unavailable: noconnection";
 
 /// A call, and the connection it came on: an answer to a dropped one is
 /// not sent.

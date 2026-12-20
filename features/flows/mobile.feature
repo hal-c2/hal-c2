@@ -2,7 +2,7 @@
 #   vision.md and spec.md of the flows campaign (2026-12-01): "everything is nodes", the phone's outline
 #   packages/contracts/src/flow.ts (flow, flowNode, flowEdge, flowRun, FlowNodeTypeSpec)
 #   apps/desktop/shell/src/controllers/flows/mod.rs, which the phone shares (`Shell.state.flows`, the flows and flow:<id> streams,
-#     flow.run.cancel, flow.run.decide)
+#     flow.run.cancel, flow.run.decide, flow.setKeepTriggerValues)
 #   packages/qml/HalC2/Mobile/FlowsScreen.qml, HomeScreen.qml, MobileShell.qml
 #   packages/qml/HalC2/Bricks/FlowOutline.qml, js/flowOutline.js, NodeInspector.qml
 #   packages/qml/HalC2/Bricks/FlowsPage.qml, NodeEditor.qml (touchTargets, pinchZoom, longPressAddMenu, tapToConnect)
@@ -85,6 +85,12 @@ Feature: Flows on a phone
       And the user has the flow "Triage" open
       When the user runs the flow from the "Template" node
       Then the MC is asked to run "Triage" from the "Template" node
+
+    Scenario: The user stops a flow keeping its trigger's values from its menu
+      Given the flow "Triage" has a "Manual trigger" node wired to a "Template" node
+      And the user has the flow "Triage" open
+      When the user stops the open flow keeping its trigger's values
+      Then the MC is asked to stop "Triage" keeping its trigger's values
 
   Rule: A run waiting on a proposal is decided on the phone
 

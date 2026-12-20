@@ -794,18 +794,9 @@ defmodule HalC2.ScheduledTasks do
   defp task_parts(_id), do: nil
 
   defp task_parts(flow, timers) do
-    nodes =
-      Flows.graph(HalC2.Streams.state(Flows.stream_id(flow["id"]))).nodes
-      |> Map.values()
-      |> Enum.sort_by(&{&1["position"]["y"], &1["position"]["x"], &1["id"]})
-
+    nodes = task_nodes(flow["id"])
     schedule = Enum.find(nodes, &(&1["type"] == "trigger.schedule"))
-
-    send =
-      Enum.find(
-        nodes,
-        &(&1["type"] == "agent.send" and (&1["config"] || %{})["scheduledTask"] == true)
-      )
+    send = send_node(nodes)
 
     if schedule && send && valid_task?(flow, schedule, send) do
       %{
@@ -814,6 +805,31 @@ defmodule HalC2.ScheduledTasks do
         send: send,
         timer: timers[{flow["id"], schedule["id"]}]
       }
+    end
+  end
+
+  # The flow's nodes in reading order, the first of each kind being the task's.
+  defp task_nodes(flow_id) do
+    Flows.graph(HalC2.Streams.state(Flows.stream_id(flow_id))).nodes
+    |> Map.values()
+    |> Enum.sort_by(&{&1["position"]["y"], &1["position"]["x"], &1["id"]})
+  end
+
+  defp send_node(nodes),
+    do:
+      Enum.find(
+        nodes,
+        &(&1["type"] == "agent.send" and (&1["config"] || %{})["scheduledTask"] == true)
+      )
+
+  # The thread the flow `flow_id`'s sending node names, read from the flow
+  # itself: for a run whose scheduler's view does not have it yet.
+  defp flow_thread(flow_id) do
+    if Process.whereis(HalC2.Streams.Registry) && Flows.get(flow_id) do
+      case send_node(task_nodes(flow_id)) do
+        %{"config" => %{} = config} -> AgentSend.thread(config)
+        _ -> nil
+      end
     end
   end
 
@@ -1697,6 +1713,18 @@ defmodule HalC2.ScheduledTasks do
       &(&1["status"] == "queued" and
           get_in(messages, [&1["userMessageId"], "scheduledTaskId"]) == task_id)
     )
+  catch
+    _kind, _reason -> false
+  end
+
+  # A flow's run whose thread the scheduler's view did not name — a scheduler
+  # that restarted rebuilds its view in a process of its own, and a tick can
+  # come first — reads it from the flow, or it would send a second copy.
+  defp waiting?("scheduled", %{"flow" => %{"flowId" => flow_id}} = task, nil) do
+    case flow_thread(flow_id) do
+      thread_id when is_binary(thread_id) -> waiting?("scheduled", task, thread_id)
+      _ -> false
+    end
   catch
     _kind, _reason -> false
   end

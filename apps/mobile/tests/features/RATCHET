@@ -135,6 +135,7 @@ flows/editor.feature: A list setting takes one entry per line, so an entry may h
 flows/editor.feature: A node added on the canvas lands where the add menu was opened
 flows/editor.feature: A node the run skipped is shown skipped, not failed
 flows/editor.feature: A number setting is sent as a number
+flows/editor.feature: A value the run did not keep is shown as not kept
 flows/editor.feature: A wire the MC refuses is not drawn and the reason is said
 flows/editor.feature: An on/off setting is a switch
 flows/editor.feature: Another client's edit shows without a reload
@@ -161,6 +162,7 @@ flows/editor.feature: The user removes a wire
 flows/editor.feature: The user renames a flow
 flows/editor.feature: The user runs a flow now
 flows/editor.feature: The user selects nodes with a box
+flows/editor.feature: The user stops a flow keeping its trigger's values
 flows/editor.feature: The user turns a flow <state> [off]
 flows/editor.feature: The user turns a flow <state> [on]
 flows/editor.feature: The user undoes and redoes an edit
@@ -181,6 +183,7 @@ flows/mobile.feature: The user approves a proposal a run waits on
 flows/mobile.feature: The user rejects a proposal a run waits on
 flows/mobile.feature: The user removes a node from its menu
 flows/mobile.feature: The user runs a flow from one node
+flows/mobile.feature: The user stops a flow keeping its trigger's values from its menu
 flows/plugin-flows.feature: A changed setting shows the plugin's value beside the user's
 flows/plugin-flows.feature: A held flow says why in the editor
 flows/plugin-flows.feature: A plugin's node looks different from the user's own

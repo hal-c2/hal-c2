@@ -45,7 +45,8 @@ defmodule HalC2.PullRequests.Wakes do
   one wake its run's end brings. The message and the new `heard` commit in one
   transaction, so a restart neither loses nor repeats news. A thread that settles on
   its own once its pull requests are done (`HalC2.Orchestration.Settlement`) takes
-  the news as heard and is left to settle instead of being woken.
+  the news as heard and is left to settle instead of being woken; a close it is
+  subscribed to is told first (`untold_close?/2`), and the thread settles after.
 
   Each sidebar row whose links may hold something to hear is checked, and every
   thread once at start. `sweep/0` checks every thread now and returns when it is done.
@@ -297,7 +298,13 @@ defmodule HalC2.PullRequests.Wakes do
     end)
   end
 
-  defp host_gates_of(links),
+  @doc """
+  The host plugin gate for each served kind among `links`, as
+  `HalC2.PullRequests.host_plugin_gates/1` has it: one plugin read per kind, so a
+  caller checking many links (`untold_close?/2`) reads them once, outside any stream
+  transaction.
+  """
+  def host_gates_of(links),
     do: HalC2.PullRequests.host_plugin_gates(Enum.map(links, &%{kind: link_kind(&1)}))
 
   # A kind absent from a `host_plugin_gates/1` map has no plugin serving
@@ -339,7 +346,7 @@ defmodule HalC2.PullRequests.Wakes do
       news == [] ->
         {heard(state, thread_id, quiet), :quiet}
 
-      Settlement.settles_now?(HalC2.Projection.Shell.thread_shell(state)) ->
+      Settlement.settles_now?(HalC2.Projection.Shell.thread_shell(state), gates) ->
         {heard(state, thread_id, told), :quiet}
 
       true ->
@@ -432,6 +439,23 @@ defmodule HalC2.PullRequests.Wakes do
   branch, leaving the merge queue, a merge and a close.
   """
   def events, do: @events
+
+  @doc """
+  Whether `link` closed without merging since its thread last heard it, and that close
+  is still to wake the thread: the link is subscribed to closes and its host plugin is
+  on by `gates` (`host_gates_of/1`, read by the caller before any transaction).
+  Settlement waits for it (`HalC2.Orchestration.Settlement`), so the agent hears of the
+  close before the thread settles over it (upstream #26395). Whether the wakes are on
+  at all is the caller's to read.
+  """
+  def untold_close?(link, gates) do
+    heard = link["heard"]
+    snapshot = link["snapshot"]
+
+    is_map(heard) and is_map(snapshot) and link["source"] != "stack-dismissed" and
+      :closed in changes(heard, snapshot) and "closed" in subscribed(link) and
+      host_on?(gates, link)
+  end
 
   @doc "The kinds of news `link` wakes its thread with: its `notify`, or every kind."
   def subscribed(%{"notify" => notify}) when is_list(notify), do: notify
@@ -933,10 +957,47 @@ defmodule HalC2.PullRequests.Wakes do
 
   defp said(%{"kind" => "review"} = activity) do
     state = activity["state"] && String.replace(activity["state"], "_", " ")
-    "New review from #{activity["author"]}#{if state, do: " (#{state})"}."
+    "New review from #{activity["author"]}#{if state, do: " (#{state})"}.#{quoted(activity)}"
   end
 
-  defp said(activity), do: "New comment from #{activity["author"]}."
+  defp said(activity), do: "New comment from #{activity["author"]}.#{quoted(activity)}"
+
+  defp quoted(%{"excerpt" => excerpt}) when is_binary(excerpt) and excerpt != "",
+    do: ~s( "#{excerpt}")
+
+  defp quoted(_activity), do: ""
+
+  # Upstream's snippet length (`SNIPPET_LENGTH` in its pullRequestWatch.ts), which
+  # counts the "..." of a cut quote.
+  @excerpt_length 200
+
+  @doc """
+  What a wake quotes of a review's or comment's `body` (`said/1`), kept on the
+  snapshot's activity as `"excerpt"` by the host reads: its text with HTML comments
+  dropped and whitespace run together, and past 200 characters cut to 197 and "..."; nil
+  when nothing is left. Characters are graphemes, so a cut keeps a flag, a joined or
+  skin-toned emoji and a combining accent whole (upstream #29633: half an emoji in
+  the quote made Codex and the Anthropic API refuse the wake). No provider limits the
+  length; the quote stays short because the agent reads the whole of it with `gh`.
+  """
+  def excerpt(body) when is_binary(body) do
+    text =
+      if String.valid?(body),
+        do:
+          body
+          |> String.replace(~r/<!--.*?-->/s, " ")
+          |> String.replace(~r/\s+/u, " ")
+          |> String.trim(),
+        else: ""
+
+    cond do
+      text == "" -> nil
+      String.length(text) <= @excerpt_length -> text
+      true -> String.slice(text, 0, @excerpt_length - 3) <> "..."
+    end
+  end
+
+  def excerpt(_body), do: nil
 
   defp name(link), do: "#{link["repository"]}##{link["number"]}"
 

@@ -322,6 +322,100 @@ defmodule HalC2.Steps.Orchestration.McpThreadToolsOutside do
   end
 
   # Signs an outside agent in, bound to `project_id` (nil for none) at `access`.
+  # --- the terminal's project, from a git worktree ----------------------------------
+
+  step "{string} is registered as a project and its worktree is not separately registered",
+       %{args: [project]} = context do
+    context |> World.create_project(project) |> worktree_of(project)
+  end
+
+  step "both {string} and one of its worktrees are separately registered as projects",
+       %{args: [project]} = context do
+    context = context |> World.create_project(project) |> worktree_of(project)
+
+    World.create_project(context, "#{project} worktree", %{
+      "workspaceRoot" => context.worktree_folder
+    })
+  end
+
+  step "the operator runs {string} from inside a git worktree of {string}",
+       %{args: [_command, _project]} = context do
+    context
+    |> in_terminal(context.worktree_folder)
+    |> terminal(["start", "Find why the tests are slow"])
+  end
+
+  step "the command resolves to {string}", %{args: [project]} = context do
+    assert {:ok, [id], 0} = context.terminal
+    expected = World.project(context, project).id
+    assert World.await_row(id, &(&1["projectId"] == expected))
+    context
+  end
+
+  step "the command reports the matching projects and asks the user to pick one", context do
+    assert {:error, message} = context.terminal
+    assert message =~ "belongs to several projects"
+    assert message =~ "shop" and message =~ "shop worktree"
+    context
+  end
+
+  # --- no server --------------------------------------------------------------------
+
+  step "the runtime state file names a process that is no longer running", context do
+    # A shell that has exited leaves a real pid that is gone.
+    {pid, 0} = System.cmd("sh", ["-c", "echo $$"])
+
+    # The MC is down, as it is when the file is stale; the file it left names a LAN bind.
+    ExUnit.Callbacks.stop_supervised!(HalC2.RuntimeRecord)
+    ExUnit.Callbacks.stop_supervised!(HalC2.Web)
+
+    File.write!(
+      HalC2.RuntimeRecord.path(),
+      JSON.encode!(%{
+        "version" => 1,
+        "pid" => pid |> String.trim() |> String.to_integer(),
+        "port" => 49_999,
+        "host" => "192.168.1.5",
+        "origin" => "http://192.168.1.5:49999",
+        "startedAt" => World.iso_from_now(-60)
+      })
+    )
+
+    in_terminal(context, Mc.tmp_dir(context.mc, "operator"))
+  end
+
+  step "the operator starts a thread from the command line", context do
+    terminal(context, ["start", "Find why the tests are slow"])
+  end
+
+  step "the command skips the dead server and reports that no server is running", context do
+    assert {:error, message} = context.terminal
+    assert message =~ "No MC"
+    assert message =~ "is it running?"
+    refute message =~ "listens on"
+    context
+  end
+
+  # --- the branch a root launch records ---------------------------------------------
+
+  step "the project {string} is checked out on branch {string}",
+       %{args: [project, branch]} = context do
+    context = World.create_project(context, project)
+    World.git!(World.project(context, project).root, ["checkout", "-q", "-b", branch])
+    context
+  end
+
+  step "a thread is launched in the project folder without specifying a branch", context do
+    context
+    |> sign_in(World.project(context, "demo").id, "full-access")
+    |> outside_launch("demo", %{})
+  end
+
+  step "the thread records {string} as its branch", %{args: [branch]} = context do
+    assert World.thread(context, "launched")["branch"] == branch
+    context
+  end
+
   defp sign_in(context, project_id, access) do
     context = World.providers(context)
     Map.put(context, :outside, HalC2.Mcp.outside(project_id, access))
@@ -374,6 +468,14 @@ defmodule HalC2.Steps.Orchestration.McpThreadToolsOutside do
 
   defp named(list) when is_list(list), do: Enum.flat_map(list, &named/1)
   defp named(_value), do: []
+
+  # A linked worktree of the project's repository, beside it rather than inside it.
+  defp worktree_of(context, project) do
+    root = World.project(context, project).root
+    folder = Path.join(Mc.tmp_dir(context.mc, "worktrees"), "feature")
+    World.git!(root, ["worktree", "add", "-q", "-b", "feature", folder])
+    Map.put(context, :worktree_folder, folder)
+  end
 
   # A terminal in `folder` on this machine, which reaches the running MC.
   defp in_terminal(context, folder) do

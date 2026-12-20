@@ -16,19 +16,34 @@ defmodule HalC2.ClaudeWakePropTest do
   reported it, and the next user turn starts a new process. Or a wake ends on a
   gateway's cooldown ("(reset after 4m 6s)", a wrapped 503 or a direct 429) while the
   user's turn holds the thread, and its run replays it some time later (#1849). Or a
-  wake answers background commands earlier wake runs left, maybe with a user turn
-  since, and the thread refuses it (every try of its delivery fails), while Claude is
-  still in it: Claude launches commands in it before and after the refusal, and
-  reports them ended before its result.
+  wake fails on a gateway's limit with the conversation's window all but full, and the
+  next user turn starts a new conversation, which stops Claude's session; a wake that
+  user turn takes over is then held by a runtime without a session, and its run
+  replays what Claude said, cut short (#2736). Or the CLI exits while such a wake waits
+  for its run, and the subagent the wake launched goes with it (#2740). Or a wake
+  answers background commands earlier wake runs left, maybe with a user turn since,
+  and the thread refuses it (every try of its delivery fails), while Claude is still in
+  it: Claude launches commands in it before and after the refusal, and reports them
+  ended before its result. Or Claude ends a wake before the user's next turn starts,
+  and the thread refuses the wake's run while that turn still runs (Upstream #28173),
+  or the wake's run queues behind that turn and the user cancels it before it starts
+  (Upstream #30114). Or the MC stops while a wake Claude ended between turns waits for
+  its delivery to ask for its run: the delivery goes with that MC, and the next one
+  adopts Claude's program (it runs durable) with the wake (#3108). Or the delivery had
+  landed, its run queued behind the user's turn, when the MC stopped: the next one
+  adopts the program in that turn, the wake's run still queued, and delivers the wake
+  again, which the thread already has.
 
   The promise: every run ends once Claude has said all it will, with no run left
-  running or queued, no subagent or command left running, and the runtime holding no
-  turn, no wake and no notice; each user message reaches Claude once, and a wake's run
+  running or queued (but the ones the user cancelled), no subagent or command left
+  running, and the runtime holding no turn, no wake and no notice; each user message reaches Claude once, and a wake's run
   sends Claude nothing. A wake's gateway cooldown resets that long after its result
-  arrived, however long its run waited. A wake answers the runs whose commands it was
-  told of (`originRunId`, and `originRunIds` for several); the work it starts is the
-  first one's, even once the thread refused it; and what a refused wake ends leaves no
-  origin behind for a later wake (`:wake_origins`).
+  arrived, however long its run waited. A user turn after a full window starts a new
+  conversation. A wake answers the runs whose commands it was told of (`originRunId`,
+  and `originRunIds` for several); the work it starts is the first one's, even once the
+  thread refused it; and what a refused wake ends leaves no origin behind for a later
+  wake (`:wake_origins`). A wait on the thread (`hal_c2_thread_wait`) while a command
+  it awaits holds it ends with the run that ended the hold, never before it.
   """
 
   use ExUnit.Case, async: false
@@ -36,6 +51,7 @@ defmodule HalC2.ClaudeWakePropTest do
   use PropCheck.StateM
 
   alias HalC2.{Orchestration, StreamState}
+  alias HalC2.Orchestration.Recovery
 
   @moduletag timeout: :infinity
 
@@ -59,6 +75,9 @@ defmodule HalC2.ClaudeWakePropTest do
           fn ->
             start()
             {history, state, result} = run_commands(__MODULE__, cmds)
+            # A case that failed while the MC stopped (`restarted/0`) must not leave it so.
+            Recovery.leaving(false)
+            stop_runtime()
             HalC2.Prop.stop_services()
 
             (result == :ok)
@@ -78,10 +97,18 @@ defmodule HalC2.ClaudeWakePropTest do
     {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
     prompts = Path.join(home, "prompts.log")
     Process.put(:prompts, prompts)
+    # "hold the turn" ends once the gate file "turn-released" is here.
+    gate = Path.join(home, "gate")
+    File.mkdir_p!(gate)
+    Process.put(:gate, gate)
     clock = :atomics.new(1, [])
     :atomics.put(clock, 1, @epoch)
     Process.put(:clock, clock)
     HalC2.Prop.put_env(:claude_clock, fn -> :atomics.get(clock, 1) end)
+    # Durable, so Claude's program outlives the MC that started it (`restarted/0`).
+    HalC2.Prop.put_env(:durable_programs, true)
+    # The shim's watcher ignores TERM, so its `sleep` outlives the case by one look.
+    HalC2.Prop.put_env(:durable_look_seconds, 1)
 
     # Every result reports its usage, as Claude's do (`claude_says/1` too): a thread
     # whose runs report none fills its assumed window within a few runs, and each turn
@@ -90,6 +117,7 @@ defmodule HalC2.ClaudeWakePropTest do
       "env",
       "FAKE_CLAUDE_PROMPT_LOG=#{prompts}",
       "FAKE_CLAUDE_USAGE=1",
+      "FAKE_CLAUDE_GATE=#{gate}",
       "python3",
       "-u",
       @fake_claude
@@ -136,25 +164,65 @@ defmodule HalC2.ClaudeWakePropTest do
 
   # runs: the thread's runs, every one ended. prompts: the user messages Claude got.
   # n: the next message number. live: whether Claude has a process. failed: the runs
-  # a gateway's cooldown ended.
-  def initial_state, do: %{runs: 0, prompts: 0, n: 1, live: false, failed: 0}
+  # a gateway's cooldown ended. cancelled: the runs the user cancelled from the queue.
+  # full: whether the last run reported a full window, so the next user turn starts a
+  # new conversation.
+  def initial_state,
+    do: %{runs: 0, prompts: 0, n: 1, live: false, failed: 0, cancelled: 0, full: false}
 
   # Claude wakes only once it has a process, which a user turn starts.
   def command(%{live: false, n: n}), do: {:call, __MODULE__, :user_turn, [n]}
+
+  # After a full window the next user turn starts a new conversation: a take-over
+  # then mostly has the wake launch a subagent (#2736), without starving the rest.
+  def command(%{full: true, n: n}) do
+    frequency([
+      {2, {:call, __MODULE__, :user_turn, [n]}},
+      {2, {:call, __MODULE__, :wake, [oneof([:at_once, :after_its_run_started])]}},
+      {8,
+       {:call, __MODULE__, :take_over,
+        [
+          n,
+          frequency([
+            {6, :ended_with_subagent},
+            {1, :exited_with_subagent},
+            {1, :steer},
+            {1, :fold},
+            {1, :ended}
+          ])
+        ]}},
+      {1,
+       {:call, __MODULE__, :awaited_command,
+        [n, oneof([:answered, :unanswered, :user_first, :stopped, :rolled_back, :exited])]}},
+      {1, {:call, __MODULE__, :gateway_wake, [n, oneof([503, 429]), integer(0, 7200)]}},
+      {1, {:call, __MODULE__, :fill_window, []}},
+      {1,
+       {:call, __MODULE__, :refused_wake,
+        [n, oneof([:user_turn, :none]), oneof([:one, :one_awaited, :two_awaited])]}},
+      {1, {:call, __MODULE__, :refused_in_turn, [n]}},
+      {1, {:call, __MODULE__, :cancelled, [n]}},
+      {1, {:call, __MODULE__, :restarted, [n, oneof([:held, :landed])]}}
+    ])
+  end
 
   def command(%{n: n}) do
     frequency([
       {2, {:call, __MODULE__, :user_turn, [n]}},
       {2, {:call, __MODULE__, :wake, [oneof([:at_once, :after_its_run_started])]}},
       {3,
-       {:call, __MODULE__, :take_over, [n, oneof([:steer, :fold, :ended, :ended_with_subagent])]}},
+       {:call, __MODULE__, :take_over,
+        [n, oneof([:steer, :fold, :ended, :ended_with_subagent, :exited_with_subagent])]}},
       {2,
        {:call, __MODULE__, :awaited_command,
         [n, oneof([:answered, :unanswered, :user_first, :stopped, :rolled_back, :exited])]}},
       {1, {:call, __MODULE__, :gateway_wake, [n, oneof([503, 429]), integer(0, 7200)]}},
+      {4, {:call, __MODULE__, :fill_window, []}},
       {2,
        {:call, __MODULE__, :refused_wake,
-        [n, oneof([:user_turn, :none]), oneof([:one, :one_awaited, :two_awaited])]}}
+        [n, oneof([:user_turn, :none]), oneof([:one, :one_awaited, :two_awaited])]}},
+      {2, {:call, __MODULE__, :refused_in_turn, [n]}},
+      {2, {:call, __MODULE__, :cancelled, [n]}},
+      {2, {:call, __MODULE__, :restarted, [n, oneof([:held, :landed])]}}
     ])
   end
 
@@ -162,17 +230,45 @@ defmodule HalC2.ClaudeWakePropTest do
   def precondition(%{live: false}, {:call, _, fun, _args}), do: fun == :user_turn
   def precondition(_state, _call), do: true
 
-  def next_state(state, _result, {:call, _, :user_turn, [_n]}),
+  # Every run but `fill_window`'s reports room in the window, and a user turn's starts
+  # the new conversation.
+  def next_state(state, result, call),
+    do: %{counted(state, result, call) | full: match?({:call, _, :fill_window, []}, call)}
+
+  defp counted(state, _result, {:call, _, :fill_window, []}),
+    do: %{state | runs: state.runs + 1, failed: state.failed + 1}
+
+  defp counted(state, _result, {:call, _, :user_turn, [_n]}),
     do: %{state | runs: state.runs + 1, prompts: state.prompts + 1, n: state.n + 1, live: true}
 
-  def next_state(state, _result, {:call, _, :wake, [_how]}), do: %{state | runs: state.runs + 1}
+  defp counted(state, _result, {:call, _, :wake, [_how]}), do: %{state | runs: state.runs + 1}
+  # The wake's run, behind the user's when its delivery had landed.
+  defp counted(state, _result, {:call, _, :restarted, [_n, :held]}),
+    do: %{state | runs: state.runs + 1}
+
+  defp counted(state, _result, {:call, _, :restarted, [_n, :landed]}),
+    do: %{state | runs: state.runs + 2, prompts: state.prompts + 1, n: state.n + 1}
+
+  # The user's run, and the wake's, which the user cancelled.
+  defp counted(state, _result, {:call, _, :cancelled, [_n]}),
+    do: %{
+      state
+      | runs: state.runs + 2,
+        cancelled: state.cancelled + 1,
+        prompts: state.prompts + 1,
+        n: state.n + 1
+    }
+
+  # The user's run only: the refused wake has none.
+  defp counted(state, _result, {:call, _, :refused_in_turn, [_n]}),
+    do: %{state | runs: state.runs + 1, prompts: state.prompts + 1, n: state.n + 1}
 
   # The user's run and the wake's, queued behind it.
-  def next_state(state, _result, {:call, _, :take_over, [_n, _how]}),
+  defp counted(state, _result, {:call, _, :take_over, [_n, _how]}),
     do: %{state | runs: state.runs + 2, prompts: state.prompts + 1, n: state.n + 1}
 
   # The user's run, and the wake's, which the cooldown fails.
-  def next_state(state, _result, {:call, _, :gateway_wake, [_n, _status, _delay]}),
+  defp counted(state, _result, {:call, _, :gateway_wake, [_n, _status, _delay]}),
     do: %{
       state
       | runs: state.runs + 2,
@@ -182,22 +278,23 @@ defmodule HalC2.ClaudeWakePropTest do
     }
 
   # The wake that launched the command, then Claude's answer or the user's turn.
-  def next_state(state, _result, {:call, _, :awaited_command, [_n, :answered]}),
+  defp counted(state, _result, {:call, _, :awaited_command, [_n, :answered]}),
     do: %{state | runs: state.runs + 2}
 
-  def next_state(state, _result, {:call, _, :awaited_command, [_n, :unanswered]}),
+  defp counted(state, _result, {:call, _, :awaited_command, [_n, :unanswered]}),
     do: %{state | runs: state.runs + 1}
 
-  def next_state(state, _result, {:call, _, :awaited_command, [_n, :user_first]}),
+  defp counted(state, _result, {:call, _, :awaited_command, [_n, :user_first]}),
     do: %{state | runs: state.runs + 2, prompts: state.prompts + 1, n: state.n + 1}
 
   # Stopped, rewound or exited: the wake's run only, and no process until a user turn.
-  def next_state(state, _result, {:call, _, :awaited_command, [_n, _gone]}),
+  defp counted(state, _result, {:call, _, :awaited_command, [_n, _gone]}),
     do: %{state | runs: state.runs + 1, live: false}
 
   # The wake runs that launched the commands, and the user's turn; the refused wake
-  # has no run.
-  def next_state(state, _result, {:call, _, :refused_wake, [_n, between, works]}) do
+  # has no run. The wake runs come first and report room, so after a full window the
+  # user's turn resumes the conversation, as after any `wake`.
+  defp counted(state, _result, {:call, _, :refused_wake, [_n, between, works]}) do
     turn = if between == :user_turn, do: 1, else: 0
     wakes = if works == :two_awaited, do: 2, else: 1
 
@@ -211,9 +308,21 @@ defmodule HalC2.ClaudeWakePropTest do
 
   def postcondition(_state, {:call, _, :awaited_command, _}, %{held: false}), do: false
 
+  # A wait on the thread started once the command held it ends with the run that ended
+  # the hold, not the one that launched the command (upstream #34696).
+  def postcondition(_state, {:call, _, :awaited_command, _}, %{waited: {run, latest}})
+      when run != latest,
+      do: false
+
   # The command ends as Claude reported it, whatever ended its hold.
   def postcondition(_state, {:call, _, :awaited_command, _}, %{ended: ended})
       when ended != {"completed", "Built"},
+      do: false
+
+  # After a full window the user's run, the first the command adds, starts a new
+  # conversation.
+  def postcondition(%{full: true, runs: runs}, {:call, _, fun, _}, %{since: since})
+      when fun in [:user_turn, :take_over, :gateway_wake] and since != runs + 1,
       do: false
 
   # The reset counts from the result's arrival, not from its replay `delay` later.
@@ -237,8 +346,8 @@ defmodule HalC2.ClaudeWakePropTest do
     next = next_state(state, seen, call)
 
     statuses =
-      List.duplicate("completed", next.runs - next.failed) ++
-        List.duplicate("failed", next.failed)
+      List.duplicate("completed", next.runs - next.failed - next.cancelled) ++
+        List.duplicate("failed", next.failed) ++ List.duplicate("cancelled", next.cancelled)
 
     Enum.sort(seen.statuses) == Enum.sort(statuses) and seen.prompts == next.prompts and
       seen.subagents == [] and seen.commands == [] and seen.runtime == {nil, nil, []}
@@ -270,17 +379,36 @@ defmodule HalC2.ClaudeWakePropTest do
   # before it is let go: the user's run comes first and the wake's queues behind it.
   # `:ended` ends the wake before the user's turn starts; `:ended_with_subagent` also
   # has the wake launch a subagent in the background, which finishes once the user's
-  # turn has started.
+  # turn has started. After a full window the user's turn starts a new conversation,
+  # which first releases the held runtime (`leave_conversation`): Claude's session
+  # stops, and the subagent with it, so nothing reports it finished.
+  # `:exited_with_subagent` launches the subagent too, and then the CLI exits before the
+  # user's turn starts, taking the subagent with it: the user's turn starts a new process.
   def take_over(n, how) do
     runs = run_count()
     pid = runtime_pid()
+    session = :sys.get_state(pid).session
     :ok = :sys.suspend(pid)
     claude_says(assistant("m-wake-#{runs}", "The build passed"))
     agent = "agent-wake-#{runs}"
-    if how == :ended_with_subagent, do: Enum.each(launch(agent), &claude_says/1)
 
-    if how in [:ended, :ended_with_subagent],
+    if how in [:ended_with_subagent, :exited_with_subagent],
+      do: Enum.each(launch(agent), &claude_says/1)
+
+    if how in [:ended, :ended_with_subagent, :exited_with_subagent],
       do: claude_says(%{"type" => "result", "subtype" => "success", "is_error" => false})
+
+    # The exit reaches the held runtime ahead of the user's turn.
+    if how == :exited_with_subagent do
+      ref = Process.monitor(session)
+      Process.exit(session, :kill)
+
+      receive do
+        {:DOWN, ^ref, :process, ^session, _} -> :ok
+      after
+        @wait_ms -> raise "the CLI never exited"
+      end
+    end
 
     text = if how == :fold, do: "fold this in", else: "hello"
     # The runtime receiving the turn's start is traced, to send after it.
@@ -291,23 +419,27 @@ defmodule HalC2.ClaudeWakePropTest do
 
     if how == :ended_with_subagent do
       # Behind the turn's start in the runtime's mailbox, ahead of Claude's answer.
-      receive do
-        {:trace, ^pid, :receive, {:"$gen_call", _, {:start_turn, _}}} -> :ok
-      after
-        @wait_ms -> raise "the turn never started"
-      end
+      started =
+        receive do
+          {:trace, ^pid, :receive, {:"$gen_call", _, {:start_turn, _}}} -> true
+          {:trace, ^pid, :receive, {:"$gen_call", _, :release}} -> false
+        after
+          @wait_ms -> raise "the turn never started"
+        end
 
       :erlang.trace(pid, false, [:receive])
       flush_traces(pid)
 
-      claude_says(%{
-        "type" => "system",
-        "subtype" => "task_notification",
-        "task_id" => "task-#{agent}",
-        "tool_use_id" => agent,
-        "status" => "completed",
-        "summary" => "Done"
-      })
+      if started,
+        do:
+          claude_says(%{
+            "type" => "system",
+            "subtype" => "task_notification",
+            "task_id" => "task-#{agent}",
+            "tool_use_id" => agent,
+            "status" => "completed",
+            "summary" => "Done"
+          })
     end
 
     :ok = :sys.resume(pid)
@@ -363,6 +495,28 @@ defmodule HalC2.ClaudeWakePropTest do
     |> Map.put(:arrived_reset, HalC2.Projection.JS.iso((arrived + @cooldown_s) * 1000))
   end
 
+  # A wake that ends on a gateway's limit between turns, its result reporting the
+  # conversation's window all but full: the next user turn has that failed run to hand
+  # over and no room for it, so it starts a new conversation (`Handoff.plan/6`), unless
+  # a run reporting room comes first.
+  def fill_window do
+    runs = run_count()
+    text = "API Error: 429 (reset after 4m 6s)"
+    claude_says(assistant("m-full-#{runs}", text))
+
+    claude_says(%{
+      "type" => "result",
+      "subtype" => "success",
+      "is_error" => true,
+      "api_error_status" => 429,
+      "terminal_reason" => "completed",
+      "result" => text,
+      "usage" => %{"input_tokens" => 950_000, "output_tokens" => 50}
+    })
+
+    settled(runs + 1)
+  end
+
   # The reset of the thread's latest failure.
   defp last_reset do
     current()
@@ -401,6 +555,7 @@ defmodule HalC2.ClaudeWakePropTest do
     claude_says(%{"type" => "result", "subtype" => "success", "is_error" => false})
     settled(runs + 1)
     {:ok, [^task]} = HalC2.Claude.ThreadRuntime.await_background(@tid, [task], true)
+    wait = thread_wait()
 
     claude_says(%{
       "type" => "system",
@@ -444,7 +599,7 @@ defmodule HalC2.ClaudeWakePropTest do
         await(fn -> running_commands() == [] and :sys.get_state(runtime_pid()).session == nil end)
         Map.put(settled(runs + 1), :held, held)
     end
-    |> Map.put(:ended, ended(tool))
+    |> Map.merge(%{ended: ended(tool), waited: waited(wait)})
   end
 
   # Claude answers the commands one or two wake runs launched (awaited or not) in a
@@ -514,6 +669,164 @@ defmodule HalC2.ClaudeWakePropTest do
     })
   end
 
+  # Claude ends a wake before the user's turn starts, so the wake waits through that
+  # turn for its run, and the thread refuses that run (every try) while the turn still
+  # runs. The runtime then holds no wake (`settled/1`), and later wakes get runs.
+  def refused_in_turn(n) do
+    runs = run_count()
+    HalC2.Prop.put_env(:wake_hook, {__MODULE__, :refuse_wake, [self()]})
+    HalC2.Prop.put_env(:wake_pause, {__MODULE__, :no_pause, []})
+    claude_says(assistant("m-refused-in-turn-#{runs}", "The build passed"))
+    claude_says(%{"type" => "result", "subtype" => "success", "is_error" => false})
+
+    task =
+      receive do
+        {:wake_held, task, _command} -> task
+      after
+        @wait_ms -> raise "the wake was never delivered"
+      end
+
+    send_message(n, "hold the turn")
+    await(fn -> match?([_], running()) end)
+    ref = Process.monitor(task)
+    send(task, :go)
+
+    receive do
+      {:DOWN, ^ref, _, _, _} -> :ok
+    after
+      @wait_ms -> raise "the wake's delivery never gave up"
+    end
+
+    HalC2.Prop.put_env(:wake_hook, nil)
+    _ = :sys.get_state(runtime_pid())
+    released = Path.join(Process.get(:gate), "turn-released")
+    File.write!(released, "")
+    seen = settled(runs + 1)
+    File.rm!(released)
+    seen
+  end
+
+  # Claude ends a wake before the user's next turn starts, and the wake's run queues
+  # behind that turn ("hold the turn"); the user cancels it before it starts. The
+  # runtime lets the wake go, so a later wake gets a run of its own (Upstream #30114).
+  def cancelled(n) do
+    runs = run_count()
+    HalC2.Prop.put_env(:wake_hook, {__MODULE__, :hold_wake, [self()]})
+    claude_says(assistant("m-cancelled-#{runs}", "The build passed"))
+    claude_says(%{"type" => "result", "subtype" => "success", "is_error" => false})
+    task = held_wake()
+    send_message(n, "hold the turn")
+    await(fn -> match?([_], running()) end)
+    send(task, :go)
+
+    %{"id" => run_id} =
+      await(fn -> Enum.find(StreamState.list(current(), "run"), &(&1["status"] == "queued")) end)
+
+    HalC2.Prop.put_env(:wake_hook, nil)
+    cancel = %{"type" => "queued-run.cancel", "threadId" => @tid, "runId" => run_id}
+    {:ok, _} = Orchestration.dispatch(cancel)
+    released = Path.join(Process.get(:gate), "turn-released")
+    File.write!(released, "")
+    seen = settled(runs + 2)
+    File.rm!(released)
+    seen
+  end
+
+  # Claude ends a wake between turns, and the MC stops while the wake's delivery still
+  # waits to ask the thread for its run (`:held`): the runtime and the delivery go,
+  # Claude's program stays, and the next MC adopts it, wake and all (#3108). Or the
+  # delivery had landed (`:landed`): the wake's run queued behind the user's message
+  # ("wait for me", which the fake holds open), and the next MC adopts the program in
+  # that turn. Either way it delivers the wake again, under the same message id, so a
+  # landed one is not sent twice. The wake's run, and the user's when it landed.
+  def restarted(n, how) do
+    runs = run_count()
+    HalC2.Prop.put_env(:wake_hook, {__MODULE__, :hold_wake, [self()]})
+    claude_says(assistant("m-restarted-#{runs}", "The build passed"))
+    claude_says(%{"type" => "result", "subtype" => "success", "is_error" => false})
+    task = held_wake()
+
+    if how == :landed do
+      send_message(n, "wait for me")
+      await(fn -> match?([_], running()) end)
+      send(task, :go)
+      await(fn -> Enum.any?(StreamState.list(current(), "run"), &(&1["status"] == "queued")) end)
+      HalC2.Prop.put_env(:wake_hook, nil)
+      :ok = HalC2.Orchestration.Wake.drain()
+    end
+
+    runtime = runtime_pid()
+    session = Process.monitor(:sys.get_state(runtime).session)
+    Recovery.leaving(true)
+    GenServer.stop(runtime, :shutdown)
+
+    receive do
+      {:DOWN, ^session, :process, _, _} -> :ok
+    after
+      @wait_ms -> raise "the session outlived its runtime"
+    end
+
+    Process.exit(task, :kill)
+    HalC2.Prop.put_env(:wake_hook, nil)
+
+    # The next boot adopts the program; settling the thread would cancel a queued wake
+    # run as lost (`Recovery`).
+    [] = Recovery.run()
+    Recovery.start_reattach()
+    if runtime_pid() in [nil, runtime], do: raise("the program was not adopted")
+    :ok = HalC2.Orchestration.Wake.drain()
+
+    if how == :landed do
+      claude_says(assistant("m-restarted-answer-#{runs}", "Done"))
+      claude_says(%{"type" => "result", "subtype" => "success", "is_error" => false})
+      settled(runs + 2)
+    else
+      settled(runs + 1)
+    end
+  end
+
+  defp held_wake do
+    receive do
+      {:wake_held, task, _command} -> task
+    after
+      @wait_ms -> raise "the wake was never delivered"
+    end
+  end
+
+  # The `:wake_hook` holding a wake's first try until the driver's `:go`, then taking it.
+  def hold_wake(driver, command) do
+    if Process.put(:wake_tried, true) == nil do
+      send(driver, {:wake_held, self(), command})
+      ref = Process.monitor(driver)
+
+      receive do
+        :go -> Process.demonitor(ref, [:flush])
+        {:DOWN, ^ref, _, _, _} -> :ok
+      after
+        @wait_ms -> :ok
+      end
+    end
+
+    :ok
+  end
+
+  # `hal_c2_thread_wait` on the thread, as an agent outside any thread waits.
+  defp thread_wait do
+    :ok = HalC2.Streams.flush_shell(@tid)
+    caller = %{row: %{"id" => nil, "projectId" => nil}, max_wait_ms: @wait_ms}
+
+    Task.async(fn ->
+      HalC2.Mcp.Tools.run("hal_c2_thread_wait", %{"threadId" => @tid}, caller)
+    end)
+  end
+
+  # The run the wait ended with, timed out or not, and the thread's latest run.
+  defp waited(wait) do
+    {:ok, result} = Task.await(wait, @wait_ms + 5_000)
+    latest = HalC2.Projection.Shell.latest_run(StreamState.list(current(), "run"))
+    {if(result["timedOut"], do: :timed_out, else: result["runId"]), latest["id"]}
+  end
+
   # A wake launching command `tool` in the background, which its run replays; the
   # thread waits on it when `awaited`. The wake's run.
   defp command_wake(tool, awaited) do
@@ -579,7 +892,7 @@ defmodule HalC2.ClaudeWakePropTest do
       runs = StreamState.list(current(), "run")
 
       length(runs) == count and
-        Enum.all?(runs, &(&1["status"] in ["completed", "failed", "interrupted"]))
+        Enum.all?(runs, &(&1["status"] in ["completed", "failed", "interrupted", "cancelled"]))
     end)
 
     runtime =
@@ -594,7 +907,13 @@ defmodule HalC2.ClaudeWakePropTest do
         for(%{"status" => "running"} = sub <- StreamState.list(current(), "subagent"), do: sub),
       commands: running_commands(),
       prompts: prompts(),
-      runtime: runtime
+      runtime: runtime,
+      # Where the conversation Claude holds now began.
+      since:
+        current()
+        |> StreamState.list("provider-thread")
+        |> Enum.map(& &1["nativeSinceRunOrdinal"])
+        |> List.first()
     }
   end
 
@@ -725,6 +1044,23 @@ defmodule HalC2.ClaudeWakePropTest do
         "attachments" => [],
         "dispatchMode" => %{"type" => "queue_after_active"}
       })
+  end
+
+  # Claude's program is durable, so it outlives a runtime the services' stop leaves
+  # behind: the case stops the runtime itself, and the program with it.
+  defp stop_runtime do
+    with pid when is_pid(pid) <- runtime_pid() do
+      ref = Process.monitor(pid)
+      session = :sys.get_state(pid).session
+      session_ref = session && Process.monitor(session)
+      GenServer.stop(pid, :shutdown)
+      assert_receive {:DOWN, ^ref, :process, _, _}, @wait_ms
+      if session_ref, do: assert_receive({:DOWN, ^session_ref, :process, _, _}, @wait_ms)
+    end
+
+    :ok
+  catch
+    :exit, _ -> :ok
   end
 
   defp runtime_pid do

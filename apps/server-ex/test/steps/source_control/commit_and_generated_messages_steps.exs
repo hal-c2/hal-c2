@@ -310,6 +310,110 @@ defmodule HalC2.Steps.SourceControl.CommitAndGeneratedMessages do
     context
   end
 
+  # --- a merge in progress ----------------------------------------------------------------
+
+  step "the project is in the middle of a merge", context do
+    cwd = context.cwd
+    branch = World.git!(cwd, ~w(branch --show-current))
+    World.git!(cwd, ~w(checkout -q -b discounts))
+    World.commit!(cwd, %{"src/discount.ts" => "export const discount = 1\n"}, "Add discounts")
+    World.git!(cwd, ["checkout", "-q", branch])
+    World.commit!(cwd, %{"src/shipping.ts" => "export const shipping = 1\n"}, "Add shipping")
+    World.git!(cwd, ~w(merge -q --no-commit --no-ff discounts))
+    Map.put(context, :merge_state, merge_state(cwd))
+  end
+
+  step "the commit is refused because a merge must be committed whole", context do
+    assert World.failure(context) =~ "A merge must be committed whole"
+    context
+  end
+
+  step "the merge, the files and the branch are as they were", context do
+    assert merge_state(context.cwd) == context.merge_state
+    context
+  end
+
+  step "committing every file finishes the merge with both of its parents", context do
+    every =
+      context.cwd
+      |> World.git!(~w(-c core.quotePath=false status --porcelain --untracked-files=all))
+      |> String.split("\n", trim: true)
+      |> Enum.map(&String.slice(&1, 3..-1//1))
+
+    assert "src/discount.ts" in every and "src/tax.ts" in every
+
+    context = commit(context, %{"commitMessage" => "Merge discounts", "filePaths" => every})
+    result(context)
+    [head, merge_head] = String.split(context.merge_state[~w(rev-parse HEAD MERGE_HEAD)], "\n")
+
+    assert [_commit, ^head, ^merge_head] =
+             context.cwd |> World.git!(~w(rev-list --parents -1 HEAD)) |> String.split(" ")
+
+    assert World.git!(context.cwd, ~w(status --porcelain --untracked-files=all)) == ""
+    context
+  end
+
+  # What a refused commit must leave alone: the branch, both sides of the merge, the
+  # index and the working tree.
+  defp merge_state(cwd) do
+    for args <- [
+          ~w(branch --show-current),
+          ~w(rev-parse HEAD MERGE_HEAD),
+          ~w(ls-files --stage),
+          ~w(status --porcelain --untracked-files=all),
+          ~w(diff)
+        ],
+        into: %{},
+        do: {args, World.git!(cwd, args)}
+  end
+
+  step "an unmerged file still contains conflict markers with opening and closing boundaries",
+       context do
+    # A real merge of two branches that each edited the same line of both files.
+    cwd = context.cwd
+    base = World.git!(cwd, ~w(branch --show-current))
+    World.commit!(cwd, %{"notes.txt" => "base\n", "README.md" => "Shop\nbase\n"}, "Add notes")
+    World.git!(cwd, ~w(checkout -q -b theirs))
+    World.commit!(cwd, %{"notes.txt" => "theirs\n", "README.md" => "Shop\ntheirs\n"}, "Theirs")
+    World.git!(cwd, ["checkout", "-q", base])
+    World.commit!(cwd, %{"notes.txt" => "ours\n", "README.md" => "Shop\nours\n"}, "Ours")
+    {_, 1} = System.cmd("git", ~w(merge -q theirs), cd: cwd, stderr_to_stdout: true)
+
+    assert File.read!(Path.join(cwd, "notes.txt")) =~ ~r/^<<<<<<< HEAD$.*^>>>>>>> theirs$/ms
+    # Resolved, as a Markdown setext heading over its text.
+    File.write!(Path.join(cwd, "README.md"), "Shop\n=======\n\nours and theirs\n")
+    Map.put(context, :head_before, World.git!(cwd, ~w(rev-parse HEAD)))
+  end
+
+  step "the user tries to commit", context do
+    commit(context, %{"commitMessage" => "Merge theirs"})
+  end
+
+  step "the commit is refused naming the unresolved conflict markers", context do
+    message = World.failure(context)
+    assert message =~ "notes.txt"
+    assert message =~ "conflict markers"
+    refute message =~ "README.md"
+    assert World.git!(context.cwd, ~w(rev-parse HEAD)) == context.head_before
+    # Nothing was staged over the conflict: the merge is as git left it.
+    assert World.git!(context.cwd, ~w(diff --name-only --diff-filter=U)) =~ "notes.txt"
+    context
+  end
+
+  step "a resolved file that contains a standalone {string} heading line is accepted for commit",
+       %{args: [line]} = context do
+    File.write!(Path.join(context.cwd, "notes.txt"), "ours and theirs\n")
+    context = commit(context, %{"commitMessage" => "Merge theirs"})
+    assert result(context)["commit"]["status"] == "created"
+
+    assert World.git!(context.cwd, ~w(show HEAD:README.md)) =~ ~r/^#{line}$/m
+    # Both parents: the merge was finished, not dropped.
+    assert World.git!(context.cwd, ~w(rev-list --parents -n 1 HEAD)) |> String.split() |> length() ==
+             3
+
+    context
+  end
+
   step "the repository's CLAUDE.md holds the same text as its AGENTS.md", context do
     World.commit!(
       context.cwd,

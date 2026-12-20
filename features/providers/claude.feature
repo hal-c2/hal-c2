@@ -3126,11 +3126,19 @@ Feature: Claude
     Then the call runs without showing an approval prompt
 
   # Upstream #28173: one failed Claude background-task wake dispatch dropped every later wake.
-  @backlog @mc @plugin-claude @priority-high
+  @mc @plugin-claude @priority-high
   Scenario: A failed Claude wake dispatch does not drop subsequent wakes
     Given dispatching a Claude background-task wake fails transiently
     When another background-task wake arrives for that Claude thread
     Then the later wake still dispatches instead of being silently dropped
+
+  # #3108: a wake waiting for its run when the MC stopped lost the delivery asking for it,
+  # and every later wake joined it.
+  @mc @plugin-claude @priority-high
+  Scenario: A Claude wake waiting for its run across an MC restart still gets one
+    Given a Claude background-task wake was waiting for its run when the MC restarted
+    When another background-task wake arrives for that Claude thread
+    Then both wakes ran, each in a run of its own
 
   # Upstream #30166: slow Claude CLI boot on a busy host consumed the 90-second MCP registration deadline.
   @backlog @mc @plugin-claude
@@ -3154,7 +3162,7 @@ Feature: Claude
     Then it skips writing to the closed transport without raising an error
   # Upstream #30114: cancelling a queued continuation before it ran left the continuation latch set,
   # dropping later background wakes.
-  @backlog @priority-high
+  @mc @plugin-claude @priority-high
   Scenario: Cancelling a queued Claude continuation does not drop later wakes
     Given a Claude thread has a queued continuation waiting for the active turn
     When that queued continuation is cancelled before it starts
@@ -3162,8 +3170,9 @@ Feature: Claude
     Then the wake turn runs normally instead of being dropped
 
   # Upstream #34762: a resume attempt that failed before Claude accepted the prompt cleared the
-  # thread's native session id and fell back to a context-handoff summary.
-  @backlog @priority-high
+  # thread's native session id and fell back to a context-handoff summary. Only Claude saying
+  # the conversation or its message is gone still starts a new one handed the thread.
+  @priority-high
   Scenario: A Claude resume rejected before the prompt keeps the native session
     Given a Claude thread has an existing Claude session
     When resuming that session fails before the prompt reaches Claude

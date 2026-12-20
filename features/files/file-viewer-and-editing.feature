@@ -199,7 +199,7 @@ Feature: Viewing and editing files
   Rule: Reading
 
     # Upstream #29409: reopened files show host edits instead of the first read.
-    @backlog @mc @shared @priority-high
+    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
     Scenario: A reopened file reflects host edits
       Given the user closed a file and an agent edited it on the host
       When the user reopens the file
@@ -1924,7 +1924,7 @@ Feature: Viewing and editing files
 
     # Upstream #34530: file metadata lookups could probe the server's own state database or
     # secrets directory when they sat inside a project tree.
-    @backlog @mc @priority-high
+    @mc @priority-high
     Scenario: File metadata lookups refuse to disclose the MC's own state files
       Given the MC's secrets directory or state database sits under a path requested for metadata
       When a client asks for metadata on that path

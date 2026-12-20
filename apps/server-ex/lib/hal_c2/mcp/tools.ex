@@ -1185,7 +1185,10 @@ defmodule HalC2.Mcp.Tools do
     |> Enum.sort_by(&(&1["updatedAt"] || ""), :desc)
   end
 
-  defp snoozed?(row), do: row["snoozedUntil"] != nil
+  # Whether the thread is still parked by its snooze: one that woke early because it
+  # needs the user, or whose wake time passed, is not (`Settlement.snoozed?/2`).
+  defp snoozed?(row),
+    do: HalC2.Orchestration.Settlement.snoozed?(row, System.system_time(:millisecond))
 
   # A thread's status as lists and reads report it: its run's, or `waiting` while its turn
   # ended and work it waits on still runs, as the sidebar's Waiting pill has it
@@ -1420,7 +1423,22 @@ defmodule HalC2.Mcp.Tools do
           "creationSource" => "mcp"
         }
 
-        with {:ok, _} <- orchestration(Orchestration.dispatch_once(command)) do
+        send = fn -> orchestration(Orchestration.dispatch_once(command)) end
+
+        # A send that starts a finished subagent's turn is a follow-up task of its own.
+        {sent, task_id} =
+          if active == nil,
+            do:
+              HalC2.Orchestration.Delegation.follow_up(
+                sender,
+                row["id"],
+                message_id,
+                args["message"],
+                send
+              ),
+            else: {send.(), nil}
+
+        with {:ok, _} <- sent do
           run = message_run(row["id"], message_id)
 
           {:ok,
@@ -1432,7 +1450,8 @@ defmodule HalC2.Mcp.Tools do
              "status" => (run && run["status"]) || "queued",
              "delivery" => mode["type"]
            }
-           |> Map.merge(waiting(row["id"], run))}
+           |> Map.merge(waiting(row["id"], run))
+           |> then(&if(task_id, do: Map.put(&1, "taskId", task_id), else: &1))}
         end
     end
   end
@@ -1752,7 +1771,9 @@ defmodule HalC2.Mcp.Tools do
   end
 
   # Ends when the run finishes, the deadline passes, or the run stops on a request only
-  # the user can answer.
+  # the user can answer. A wait on the thread (no run named) also waits out background
+  # work its ended turn holds it Working for, and so the wake turn that work's end
+  # starts: the wait answers with that turn, not the interim reply before it.
   defp advance_thread_wait(%{thread_id: thread_id, run_id: run_id, deadline: deadline} = tw) do
     state = stream(thread_id)
     runs = StreamState.list(state, "run")
@@ -1767,8 +1788,10 @@ defmodule HalC2.Mcp.Tools do
     request =
       run && Enum.find(StreamState.list(state, "runtime-request"), &(&1["status"] == "pending"))
 
+    held = run_id == nil and run != nil and run["status"] in @finished and holds_working?(state)
+
     cond do
-      run == nil or run["status"] in @finished ->
+      run == nil or (run["status"] in @finished and not held) ->
         HalC2.Streams.Server.unsubscribe(thread_id, self())
         {:done, format_thread_wait(tw, run, false, nil)}
 
@@ -1776,13 +1799,34 @@ defmodule HalC2.Mcp.Tools do
         HalC2.Streams.Server.unsubscribe(thread_id, self())
         {:done, format_thread_wait(tw, run, false, request)}
 
+      # Held, the thread reads as `waiting`, as lists and reads report it (`status/1`).
       left <= 0 ->
         HalC2.Streams.Server.unsubscribe(thread_id, self())
+        run = if held, do: Map.put(run, "status", "waiting"), else: run
         {:done, format_thread_wait(tw, run, true, nil)}
 
       true ->
         {:receive, @thread_wait_tags, min(left, 5_000), {:thread_wait, tw}}
     end
+  end
+
+  # Whether background work holds the thread Working after its turn ended, as the
+  # sidebar's Waiting pill has it (`HalC2.Projection.BackgroundWork.holding/1`): work the
+  # agent awaits (`hal_c2_background_wait`) or a subagent. Its end, or the provider
+  # ending it on exit, stop or restart, releases the hold (upstream #34696).
+  defp holds_working?(state) do
+    runs = StreamState.list(state, "run")
+
+    HalC2.Projection.BackgroundWork.derive(
+      latest_run: HalC2.Projection.Shell.latest_run(runs),
+      provider_threads: StreamState.list(state, "provider-thread"),
+      turn_items: StreamState.list(state, "turn-item"),
+      active_provider_thread_id:
+        (HalC2.Projection.Timeline.thread(state) || %{})["activeProviderThreadId"],
+      runs: runs
+    )
+    |> HalC2.Projection.BackgroundWork.holding()
+    |> Kernel.!=([])
   end
 
   defp format_thread_wait(tw, run, timed_out, request) do

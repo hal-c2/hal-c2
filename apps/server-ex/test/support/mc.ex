@@ -1077,6 +1077,19 @@ defmodule HalC2.Test.Mc.World do
     context
   end
 
+  @doc """
+  Ends a run `add_run/5` recorded as its provider would, completed now, and waits until
+  the sidebar row shows no run in progress.
+  """
+  def end_run(context, title, run_id) do
+    put_entity(context, title, "run", run_id, %{
+      "s" => %{"status" => "completed", "completedAt" => iso_from_now(0)}
+    })
+
+    await_row(thread_id(context, title), &(&1["activityRunStatus"] == nil))
+    context
+  end
+
   @doc "Adds a user or assistant message to a thread at `at` (ISO), as if sent then."
   def add_message(context, title, role, text, at \\ nil, extra \\ %{}) do
     at = at || iso_from_now(0)
@@ -2860,6 +2873,10 @@ defmodule HalC2.Test.Mc.World do
 
       # Turns stay running while this file exists.
       held = "FAKE_CODEX_HOLD_TURN_FILE=" <> Path.join(context.mc.home, "hold-turn")
+      # A turn keeps working after a steer while this file exists.
+      keep = "FAKE_CODEX_KEEP_TURN=" <> Path.join(context.mc.home, "keep-turn")
+      # Steers are refused while this file exists.
+      reject = "FAKE_CODEX_REJECT_STEER=" <> Path.join(context.mc.home, "reject-steer")
       # "answer from gate" turns wait for files here (`open_gate/3`).
       gate = "FAKE_CODEX_GATE=" <> Path.join(context.mc.home, "gate")
 
@@ -2872,6 +2889,8 @@ defmodule HalC2.Test.Mc.World do
         hold,
         ignore,
         held,
+        keep,
+        reject,
         gate,
         "python3",
         "-u",
@@ -2925,6 +2944,9 @@ defmodule HalC2.Test.Mc.World do
           ),
           HalC2.Mcp,
           HalC2.Orchestration.TurnWatch,
+          # Holds the marks of sessions to stop once their turn ends; its check
+          # runs on a five-minute timer, so only a step that asks for it runs.
+          HalC2.Orchestration.IdleSessions,
           HalC2.Orchestration.CommandTail,
           HalC2.Orchestration.Effects
         ],
@@ -3251,6 +3273,7 @@ defmodule HalC2.Test.Mc.World do
         HalC2.Terminal.Hub,
         HalC2.Mcp,
         HalC2.Orchestration.TurnWatch,
+        HalC2.Orchestration.IdleSessions,
         HalC2.Orchestration.CommandTail
       ],
       &Mc.ensure/1
@@ -3867,6 +3890,7 @@ defmodule HalC2.Test.Mc.World do
 
     Mc.ensure({DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one})
     Mc.ensure(HalC2.Orchestration.CommandTail)
+    Mc.ensure(HalC2.Orchestration.IdleSessions)
 
     # The built-in ACP agents run the fake through their binary setting, unless the
     # scenario already pointed them elsewhere.

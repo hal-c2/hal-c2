@@ -6,7 +6,9 @@ import QtQuick.Layouts
 import HalC2.Shell
 
 // The Flows page (route `flows`; FlowsController publishes `flows`): the
-// environment's flows down the side, to create, rename, delete, turn on and
+// flows of every machine in the cluster down the side, each naming its
+// machine when there is more than one (unavailable while that machine is
+// offline), to create (on the machine picked), rename, delete, turn on and
 // off, and run; the open one in the node editor, with the selected node's
 // inspector beside it. Every change is the flow.* action of the same name.
 // A plugin's flow has the way back: reset it as the plugin ships it
@@ -21,6 +23,11 @@ Rectangle {
     property bool touch: false
     readonly property var model: Shell.state.flows ?? null
     readonly property var flows: model ? model.flows : []
+    // The cluster's machines, this one first: {id, label, online, own}.
+    readonly property var machines: model ? (model.machines ?? []) : []
+    readonly property bool clustered: machines.length > 1
+    // The machines a new flow can be made on.
+    readonly property var onlineMachines: machines.filter(machine => machine.online)
     readonly property string openFlowId: model ? model.openFlowId : ""
     readonly property var flow: model ? model.flow : null
     readonly property var run: model ? model.run : null
@@ -52,6 +59,7 @@ Rectangle {
         nameBox.flowId = flowId;
         nameBox.copy = copy === true;
         nameField.text = name;
+        machineChoice.currentIndex = 0;
         nameBox.parent = at ?? page;
         nameBox.open();
     }
@@ -63,6 +71,13 @@ Rectangle {
         deleteBox.reset = reset === true;
         deleteBox.parent = at ?? page;
         deleteBox.open();
+    }
+
+    // The machine a flow is on, and whether it is offline.
+    function machineLine(flow) {
+        if (!flow)
+            return "";
+        return flow.available === false ? qsTr("%1 · offline").arg(flow.environmentLabel) : flow.environmentLabel;
     }
 
     function statusLine(flow) {
@@ -153,7 +168,10 @@ Rectangle {
                         objectName: "flowRow:" + modelData.name
                         width: ListView.view.width
                         padding: Theme.space.xs
-                        Accessible.name: modelData.name
+                        // Its machine offline: listed, but nothing it does can reach it.
+                        enabled: modelData.available !== false || current
+                        opacity: enabled ? 1 : 0.55
+                        Accessible.name: page.clustered ? qsTr("%1, on %2").arg(modelData.name).arg(page.machineLine(modelData)) : modelData.name
                         onClicked: page.openFlow(modelData.id)
 
                         background: Rectangle {
@@ -177,6 +195,16 @@ Rectangle {
                                 }
 
                                 Label {
+                                    objectName: "flowMachine"
+                                    Layout.fillWidth: true
+                                    visible: page.clustered
+                                    text: page.machineLine(row.modelData)
+                                    color: page.muted
+                                    elide: Text.ElideRight
+                                    font.pixelSize: Theme.type.caption.size
+                                }
+
+                                Label {
                                     objectName: "flowStatus"
                                     Layout.fillWidth: true
                                     text: page.statusLine(row.modelData)
@@ -190,6 +218,7 @@ Rectangle {
 
                             ShellSwitch {
                                 objectName: "flowEnabled"
+                                enabled: row.modelData.available !== false
                                 checked: row.modelData.enabled
                                 Accessible.name: (row.modelData.enabled ? qsTr("Turn %1 off") : qsTr("Turn %1 on")).arg(row.modelData.name)
                                 onToggled: {
@@ -230,6 +259,18 @@ Rectangle {
                                     text: qsTr("Duplicate…")
                                     iconName: "copy"
                                     onTriggered: page.askName(row.modelData.id, qsTr("%1 copy").arg(row.modelData.name), moreButton, true)
+                                }
+
+                                // Whether runs keep the values their trigger passed on (a
+                                // turn's answer, a page's text) in what they store.
+                                ShellMenuItem {
+                                    objectName: "flowMenuKeepTriggerValues"
+                                    text: qsTr("Keep trigger values")
+                                    iconName: "archive"
+                                    current: row.modelData.keepTriggerValues !== false
+                                    Accessible.checkable: true
+                                    Accessible.checked: current
+                                    onTriggered: Shell.dispatch("flow.setKeepTriggerValues", { flowId: row.modelData.id, keepTriggerValues: !current })
                                 }
 
                                 ShellMenuItem {
@@ -318,6 +359,14 @@ Rectangle {
                     compact: true
                     maximumWidth: toolbarChip.besideTitle(flowToolbar, flowTitle, flowColumn.width - 2 * Theme.space.sm)
                     Layout.alignment: Qt.AlignVCenter
+                }
+
+                Label {
+                    objectName: "flowMachineName"
+                    visible: page.clustered && page.flow !== null
+                    text: page.machineLine(page.flow)
+                    color: page.muted
+                    font.pixelSize: Theme.type.meta.size
                 }
 
                 Label {
@@ -637,7 +686,10 @@ Rectangle {
             const name = nameField.text.trim();
             if (name.length === 0)
                 return;
-            if (flowId.length === 0)
+            const machine = page.onlineMachines[machineChoice.currentIndex];
+            if (flowId.length === 0 && machineChoice.visible && machine)
+                Shell.dispatch("flow.create", { name: name, environmentId: machine.id });
+            else if (flowId.length === 0)
                 Shell.dispatch("flow.create", { name: name });
             else if (copy)
                 Shell.dispatch("flow.duplicate", { flowId: flowId, name: name });
@@ -664,6 +716,19 @@ Rectangle {
                 placeholderText: qsTr("Name")
                 Accessible.name: qsTr("Flow name")
                 onAccepted: nameBox.submit()
+            }
+
+            // Which machine a new flow lives on, this one unless picked.
+            ShellComboBox {
+                id: machineChoice
+
+                objectName: "flowMachineChoice"
+                Layout.fillWidth: true
+                visible: nameBox.flowId.length === 0 && page.onlineMachines.length > 1
+                outline: true
+                model: page.onlineMachines
+                textRole: "label"
+                Accessible.name: qsTr("Machine")
             }
 
             RowLayout {

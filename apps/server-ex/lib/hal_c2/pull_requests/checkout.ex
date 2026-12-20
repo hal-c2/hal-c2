@@ -29,6 +29,7 @@ defmodule HalC2.PullRequests.Checkout do
   """
 
   alias HalC2.{AgentSessions, Git, PullRequests, PullRequests.GitHub, SourceControl}
+  alias HalC2.Orchestration.UserFacingErrors
   alias HalC2.SourceControl.Forgejo
 
   @gh_fields "number,title,url,baseRefName,headRefName,state,isCrossRepository," <>
@@ -44,14 +45,21 @@ defmodule HalC2.PullRequests.Checkout do
 
   @doc "`git.preparePullRequestThread`."
   def prepare(%{"cwd" => cwd, "reference" => reference, "mode" => mode}) do
-    host = host(cwd, reference)
+    prepare = fn ->
+      host = host(cwd, reference)
 
-    result =
       with {:ok, pr} <- read(cwd, host, reference, "preparePullRequestThread"),
            :ok <- if(mode == "local", do: clean(cwd, pr), else: :ok),
            {:ok, host} <- host_remote(cwd, host) do
         if mode == "local", do: local(cwd, host, pr), else: worktree(cwd, host, pr)
       end
+    end
+
+    # Checked out in place, it waits for a git action running there, and the next for it.
+    result =
+      if mode == "local",
+        do: HalC2.Vcs.CheckoutLock.run(cwd, "git.preparePullRequestThread", prepare),
+        else: prepare.()
 
     HalC2.Vcs.Watch.refresh(cwd)
     result
@@ -175,8 +183,9 @@ defmodule HalC2.PullRequests.Checkout do
       {:error, {:not_found, _}} ->
         error(operation, cwd, @not_found)
 
+      # The host's words may echo the link the user pasted.
       {:error, {_reason, detail}} ->
-        error(operation, cwd, detail)
+        error(operation, cwd, UserFacingErrors.scrub_names(to_string(detail), [reference]))
     end
   end
 

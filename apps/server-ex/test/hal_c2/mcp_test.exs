@@ -422,15 +422,71 @@ defmodule HalC2.McpTest do
     assert {200, _} = HalC2.Mcp.handle(auth, initialize)
   end
 
+  # Upstream #35810: a browser page could send a request or a preflight to /mcp and read
+  # the sign-in challenge or CORS grant it got back. Agents' MCP clients send no Origin.
+  test "a request to /mcp with an Origin is refused before its credential or CORS" do
+    %{authorization: auth} = HalC2.Mcp.outside(nil, "full-access")
+
+    send = fn method, headers ->
+      method
+      |> Plug.Test.conn("/mcp", if(method == :post, do: ping_body()))
+      |> then(&Enum.reduce(headers, &1, fn {k, v}, c -> Plug.Conn.put_req_header(c, k, v) end))
+      |> HalC2.Web.Entry.call([])
+    end
+
+    for method <- [:post, :options, :get, :delete],
+        headers <- [[], [{"authorization", auth}]] do
+      conn = send.(method, [{"origin", "https://page.example"} | headers])
+      assert conn.status == 403, "#{method} #{inspect(headers)}"
+      assert Plug.Conn.get_resp_header(conn, "www-authenticate") == []
+
+      refute Enum.any?(conn.resp_headers, fn {k, _} ->
+               String.starts_with?(k, "access-control")
+             end)
+    end
+
+    assert send.(:post, [{"authorization", auth}, {"content-type", "application/json"}]).status ==
+             200
+
+    assert send.(:post, [{"content-type", "application/json"}]).status == 401
+  end
+
+  # Upstream #34532: idle time read on the wall clock let a clock stepped back keep an
+  # idle credential alive. The last use is a monotonic reading, which no step moves.
+  test "a credential's idle time is read on the monotonic clock" do
+    before = System.monotonic_time(:millisecond)
+    %{authorization: "Bearer " <> token = auth} = HalC2.Mcp.outside(nil, "full-access")
+    [{_, _, used}] = :ets.lookup(HalC2.Mcp.Credentials, token)
+    assert used in before..System.monotonic_time(:millisecond)
+
+    initialize =
+      JSON.encode!(%{
+        "jsonrpc" => "2.0",
+        "id" => 1,
+        "method" => "initialize",
+        "params" => %{"protocolVersion" => "2025-06-18"}
+      })
+
+    {200, %{"mcp-session-id" => session_id}, _} = HalC2.Mcp.handle_request(auth, %{}, initialize)
+    [{_, _, used}] = :ets.lookup(HalC2.Mcp.Credentials, token)
+
+    day = 24 * 60 * 60 * 1_000
+    assert :ets.update_element(HalC2.Mcp.Credentials, token, {3, used - day - 60_000})
+    assert HalC2.Mcp.session?(session_id)
+    assert {401, %{"error" => "invalid_mcp_credential"}} = HalC2.Mcp.handle(auth, ping_body())
+    refute HalC2.Mcp.session?(session_id)
+    assert {401, _} = HalC2.Mcp.handle(auth, ping_body())
+  end
+
   # hal-c2/hal-c2#2729: text that was not UTF-8 in an answer failed the request as
   # an empty HTTP 500, and every call reading it with it.
   test "an answer holding text that is not UTF-8 is repaired, not failed" do
     {_thread_id, tool} = caller("wait for it")
     status = {HalC2.Codex.Provider, :status}
     kept = :persistent_term.get(status, %{})
-    on_exit(fn -> :persistent_term.put(status, kept) end)
+    on_exit(fn -> HalC2.PersistentTerm.put(status, kept) end)
 
-    :persistent_term.put(
+    HalC2.PersistentTerm.put(
       status,
       Map.put(kept, "codex", %{"installed" => true, "message" => <<"Codex said ", 0xE2, 0x04>>})
     )
@@ -1058,6 +1114,46 @@ defmodule HalC2.McpTest do
     assert {:ok, %{"threadId" => ^id}} = launch.("feature/gone", %{"clientRequestId" => "k1"})
   end
 
+  # A fetch cannot bring back a default branch the remote deleted, so even a launch
+  # that fetches first is refused (Upstream #36268).
+  test "a launch from a remote HEAD left on a deleted branch is refused", %{work: work} do
+    {_caller, tool} = caller("wait for it")
+    git = &System.cmd("git", &1, cd: work, stderr_to_stdout: true)
+
+    launch = fn base ->
+      tool.("hal_c2_thread_launch", %{
+        "title" => "Worktree",
+        "workspaceStrategy" => %{
+          "type" => "worktree",
+          "baseRef" => base,
+          "startFromOrigin" => true
+        }
+      })
+    end
+
+    threads = fn -> for {_, {"thread", _}} <- HalC2.Shell.rows(), do: :thread end
+    before = length(threads.())
+
+    {_, 0} = git.(["remote", "add", "origin", Path.join(work, "none")])
+    {_, 0} = git.(~w(update-ref refs/remotes/origin/development HEAD))
+    {_, 0} = git.(~w(symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/development))
+    {_, 0} = git.(~w(update-ref -d refs/remotes/origin/development))
+
+    for base <- ["origin/HEAD", "origin/development"] do
+      assert {:error, text} = launch.(base)
+      assert %{"code" => "invalid_request", "message" => message} = JSON.decode!(text)
+
+      assert message =~ ~s("origin/development") and
+               message =~ "git remote set-head origin --auto"
+    end
+
+    assert length(threads.()) == before
+
+    {_, 0} = git.(~w(update-ref refs/remotes/origin/main HEAD))
+    {_, 0} = git.(~w(symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main))
+    assert {:ok, _} = launch.("origin/HEAD")
+  end
+
   describe "an agent settling its own thread during its turn" do
     setup %{dir: dir} do
       gate = Path.join(dir, "gate")
@@ -1157,6 +1253,8 @@ defmodule HalC2.McpTest do
     assert HalC2.Mcp.Tools.thread_link("t-1", nil) == "[t-1](hal-c2://thread/#{environment}/t-1)"
     assert HalC2.Mcp.Tools.thread_link("t-1", "") == "[t-1](hal-c2://thread/#{environment}/t-1)"
   end
+
+  defp ping_body, do: JSON.encode!(%{"jsonrpc" => "2.0", "id" => 1, "method" => "ping"})
 
   defp own_thread(id), do: id |> current() |> StreamState.get("thread") |> Map.fetch!(id)
 

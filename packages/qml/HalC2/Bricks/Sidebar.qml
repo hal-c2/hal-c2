@@ -14,10 +14,6 @@ Rectangle {
     // A rice that puts project scope and the app's places elsewhere (an icon
     // rail, say) turns these off so the brick is just the thread list.
     property bool showScope: true
-    // Settings and the app's pages as buttons at the bottom, besides the More
-    // menu. A Mac source list keeps its actions in the toolbar and settings
-    // in the app menu, so on macOS they are in the More menu only.
-    readonly property bool footerButtons: showScope && Qt.platform.os !== "osx"
     // The brand band ("HAL-C2" plus the collapse toggle) is shown above the
     // sidebar; a rice with its own title bar leaves it off.
     // When frameless it doubles as the window's drag handle.
@@ -1400,7 +1396,7 @@ Rectangle {
             maximumWidth: sidebar.width - 2 * Theme.space.sm
         }
 
-        // Settings and the app's pages (footerButtons), a pending update and
+        // Settings and the app's pages (showScope), a pending update and
         // what plugins add.
         RowLayout {
             readonly property var desktopUpdate: Shell.state.desktopUpdate ?? null
@@ -1410,7 +1406,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.margins: Theme.space.sm
             spacing: Theme.space.xs
-            visible: sidebar.footerButtons || hasPendingUpdate || footerSlot.shown.length > 0
+            visible: sidebar.showScope || hasPendingUpdate || footerSlot.shown.length > 0
 
             FooterButton {
                 objectName: "footerSettingsButton"
@@ -1473,7 +1469,7 @@ Rectangle {
     }
 
     component FooterButton: ShellButton {
-        visible: sidebar.footerButtons
+        visible: sidebar.showScope
         subtle: true
         implicitHeight: Theme.control.lg
         iconSize: Theme.icon.md

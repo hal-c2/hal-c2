@@ -71,7 +71,7 @@ defmodule HalC2.Orchestration.Delegation do
       }
 
       if input["mode"] == "wait" do
-        timeout = min(wait_budget(input["timeoutMs"]), HalC2.Mcp.max_wait_ms(instance))
+        timeout = delegate_wait_limit(input["timeoutMs"], instance)
         begin_delegate_wait(thread, run, task_id, spec, timeout)
       else
         {:done,
@@ -152,6 +152,87 @@ defmodule HalC2.Orchestration.Delegation do
       {:error, _} = error -> error
     end
   end
+
+  @doc """
+  A message `sender_id` sends its finished subagent `child_id` (`hal_c2_thread_send`) is
+  more work, and a task of its own (upstream #17696): recorded before `send` dispatches
+  the message `message_id`, it ends as any task does, once the child is quiet, its own
+  delegates and the background work it waits on included, and wakes the sender with
+  the child's last answer then. It begins with the run that message starts; one that
+  could not be sent fails. Returns `{send's result, the task id or nil}`.
+
+  Only for a sender with a turn running, whose tasks for the child have all ended: a
+  message to a child still at work is part of the task it works on, and one sent from
+  outside a turn has no run to wake.
+  """
+  def follow_up(sender_id, child_id, message_id, text, send) do
+    case follow_up_task(sender_id, child_id, message_id, text) do
+      nil ->
+        {send.(), nil}
+
+      task_id ->
+        case send.() do
+          {:ok, _} = sent ->
+            {sent, task_id}
+
+          refused ->
+            why =
+              case refused do
+                {:error, _code, why} when is_binary(why) -> why
+                other -> inspect(other)
+              end
+
+            message = "The follow-up was not sent: #{why}"
+            settle(sender_id, %{"id" => task_id}, "failed", message, "disposed", :once)
+            {refused, task_id}
+        end
+    end
+  end
+
+  defp follow_up_task(sender_id, child_id, message_id, text) do
+    child = stream(child_id)
+    parent = stream(sender_id)
+    tasks = for %{"origin" => "app_owned"} = t <- StreamState.list(parent, "subagent"), do: t
+    mine = Enum.filter(tasks, &(&1["childThreadId"] == child_id))
+    task_id = follow_up_id(sender_id, message_id)
+
+    with %{"lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => ^sender_id}} =
+           thread <- StreamState.get(child, "thread")[child_id],
+         [_ | _] <- mine,
+         true <- Enum.all?(mine, &(&1["status"] in @terminal)) or :open,
+         %{} = sender <- StreamState.get(parent, "thread")[sender_id],
+         %{} = run <-
+           parent
+           |> StreamState.list("run")
+           |> Enum.filter(&(&1["status"] in @active))
+           |> Enum.max_by(&(&1["ordinal"] || 0), fn -> nil end) do
+      first = Enum.max_by(mine, &(&1["startedAt"] || ""))
+      selection = thread["modelSelection"] || %{"instanceId" => first["providerInstanceId"]}
+
+      record(
+        sender,
+        run,
+        task_id,
+        child_id,
+        selection,
+        first["title"],
+        text,
+        "always",
+        first["workspace"],
+        %{"followUpMessageId" => message_id}
+      )
+
+      task_id
+    else
+      # A retry of the same send (one `clientRequestId`) finds its task again.
+      :open -> if Enum.any?(mine, &(&1["id"] == task_id)), do: task_id
+      _ -> nil
+    end
+  end
+
+  # A follow-up's id, from its message's, so a retried send names the same task.
+  defp follow_up_id(sender_id, message_id),
+    do: request_task_id(sender_id, "follow-up\0" <> message_id)
 
   @doc """
   `delegated_task.wake-policy`: whether the task's result wakes the parent while
@@ -249,8 +330,22 @@ defmodule HalC2.Orchestration.Delegation do
     end)
   end
 
-  @doc "How long a `mode: \"wait\"` call waits for `timeout_ms`: 1 ms to an hour, 10 minutes by default."
-  def wait_budget(timeout_ms), do: min(max(number(timeout_ms, 600_000), 1), 3_600_000)
+  @doc """
+  How long a `mode: "wait"` call waits for `timeout_ms`: 1 ms to an hour, 4 minutes by
+  default. The default stays under the 5-minute tool timeout MCP clients commonly
+  keep (upstream #35032), so a caller that names no budget always gets its task's
+  handles back; one that names a budget gets it, up to what its client waits for
+  (`delegate_wait_limit/2`). `hal_c2_thread_wait` keeps its own 10-minute default.
+  """
+  def wait_budget(timeout_ms), do: min(max(number(timeout_ms, 240_000), 1), 3_600_000)
+
+  @doc """
+  `wait_budget/1` cut to what the MCP client of a caller on provider `instance` waits for
+  on one tool call (`HalC2.Mcp.max_wait_ms/1`): the wait returns the task's handles,
+  `waitTimedOut` and what to do next before the client would give up (upstream #15622).
+  """
+  def delegate_wait_limit(timeout_ms, instance),
+    do: min(wait_budget(timeout_ms), HalC2.Mcp.max_wait_ms(instance))
 
   @doc """
   `task_status`: a task of the caller thread `thread_id`, named as `task_id/2` takes it.
@@ -321,8 +416,11 @@ defmodule HalC2.Orchestration.Delegation do
          {:settled, _, _} <-
            settle(thread_id, task, "cancelled", task["result"], "disposed", :once) do
       # Before the interrupt, or the end of the interrupted run starts it for a task that
-      # is over.
+      # is over. So are the wakes for what the child delegated, an earlier turn's results
+      # included: no one waits on what the child would do with them (the user's Stop
+      # holds its queue instead, this interrupt does not).
       Orchestration.cancel_queued(task["childThreadId"])
+      if Keyword.get(opts, :stop_delegated, true), do: stop_tasks(task["childThreadId"])
       hook(:cancelling, task_id)
 
       # A cancel an agent asked for (`task_cancel`, `requested_by: "agent"`) names
@@ -507,7 +605,7 @@ defmodule HalC2.Orchestration.Delegation do
     with %{"lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => parent_id}} <-
            StreamState.get(child, "thread")[thread_id],
          %{} = task <-
-           Enum.find(
+           child_task(
              StreamState.list(stream(parent_id), "subagent"),
              &(&1["childThreadId"] == thread_id)
            ),
@@ -527,7 +625,10 @@ defmodule HalC2.Orchestration.Delegation do
   defp settle_quiet(child, child_id, parent_id, task) do
     # A child that has not started its first run yet has not begun the task. Quiet in
     # the earlier snapshot, then decided from a newer one read after its continuations.
+    # A follow-up begins with the run its message starts: until then the child's quiet
+    # is the end of the task before it, not of this one.
     with [_ | _] <- StreamState.list(child, "run"),
+         true <- begun?(child, task),
          true <- quiet?(child),
          {child, continuations} = continuations(child_id),
          [_ | _] = runs <- StreamState.list(child, "run"),
@@ -535,7 +636,9 @@ defmodule HalC2.Orchestration.Delegation do
          false <- continuing?(child, continuations),
          {status, run, ended_at} <- last_end(child, runs) do
       result =
-        child_id |> result_for(run, status) |> with_pull_requests(child, child_id, parent_id)
+        child_id
+        |> result_for(task, run, status)
+        |> with_pull_requests(child, child_id, parent_id)
 
       # Before the result starts the caller's turn, so a link its agent makes from the
       # report finds the child's already there, with what the child heard of it.
@@ -589,16 +692,20 @@ defmodule HalC2.Orchestration.Delegation do
     for %{"origin" => "app_owned", "childThreadId" => child_id, "status" => status} = task <-
           StreamState.list(stream(parent_id), "subagent"),
         status not in @terminal and is_binary(child_id),
-        {ended, run, ended_at} <- [stopped(child_id, boot?)],
+        {ended, run, ended_at} <- [stopped(child_id, task, boot?)],
         settle(
           parent_id,
           task,
           ended,
           # Named also when no run is left to speak for the child (every one rolled
           # back): its pull requests are handed over all the same.
-          child_id
-          |> result_for(run, ended)
-          |> with_pull_requests(stream(child_id), child_id, parent_id),
+          if(run == :unsent,
+            do: "The follow-up never reached the subagent: the server stopped first.",
+            else:
+              child_id
+              |> result_for(task, run, ended)
+              |> with_pull_requests(stream(child_id), child_id, parent_id)
+          ),
           "disposed",
           :once,
           ended_at
@@ -769,14 +876,38 @@ defmodule HalC2.Orchestration.Delegation do
   end
 
   # How a child ended and when, with its state; nil while it works or has not run yet.
-  defp stopped(child_id, boot?) do
+  # A follow-up whose message never reached the child (the MC stopped between recording
+  # it and sending it) failed at boot; later its message may be about to land.
+  defp stopped(child_id, task, boot?) do
     {child, continuations} = continuations(child_id)
     runs = StreamState.list(child, "run")
 
     cond do
       boot? and StreamState.get(child, "thread")[child_id] == nil -> {"failed", nil, nil}
-      runs == [] or not quiet?(child) or continuing?(child, continuations) -> nil
+      boot? and not begun?(child, task) -> {"failed", :unsent, nil}
+      runs == [] or not begun?(child, task) -> nil
+      not quiet?(child) or continuing?(child, continuations) -> nil
       true -> last_end(child, runs)
+    end
+  end
+
+  # Whether the child began `task`: a follow-up (`follow_up/5`) once its message's run is
+  # in; any other task from the child's first run, which its launch starts.
+  defp begun?(child, %{"followUpMessageId" => message_id}) when is_binary(message_id),
+    do: Enum.any?(StreamState.list(child, "run"), &(&1["userMessageId"] == message_id))
+
+  defp begun?(_child, _task), do: true
+
+  # The task of `tasks` matching `match?` a child works on: the one that has not ended,
+  # else the latest. A child a follow-up was sent to (`follow_up/5`) has several.
+  defp child_task(tasks, match?) do
+    case Enum.filter(tasks, match?) do
+      [] ->
+        nil
+
+      found ->
+        Enum.find(found, &(&1["status"] not in @terminal)) ||
+          Enum.max_by(found, &(&1["startedAt"] || ""))
     end
   end
 
@@ -961,7 +1092,8 @@ defmodule HalC2.Orchestration.Delegation do
         title,
         spec["task"],
         spec["completionWake"],
-        elem(workspace, 0)
+        elem(workspace, 0),
+        %{}
       )
 
     if claimed == :exists do
@@ -974,30 +1106,35 @@ defmodule HalC2.Orchestration.Delegation do
   defp launch(thread, spec, task_id, child_id, title, workspace) do
     selection = spec["modelSelection"]
 
+    # Answered once the child's run is recorded, before its provider starts the turn,
+    # so the caller sees a stuck start as `starting` (upstream #24475).
     launched =
-      Orchestration.launch_thread(%{
-        "commandId" => "command:delegate:#{task_id}",
-        "threadId" => child_id,
-        "projectId" => thread["projectId"],
-        "title" => title,
-        "modelSelection" => selection,
-        "runtimeMode" => spec["runtimeMode"],
-        "interactionMode" => spec["interactionMode"],
-        "createdBy" => spec["createdBy"],
-        "creationSource" => spec["creationSource"],
-        "workspaceStrategy" => elem(workspace, 1),
-        "lineage" => %{
-          "parentThreadId" => thread["id"],
-          "relationshipToParent" => "subagent",
-          "rootThreadId" => get_in(thread, ["lineage", "rootThreadId"]) || thread["id"]
+      Orchestration.launch_thread(
+        %{
+          "commandId" => "command:delegate:#{task_id}",
+          "threadId" => child_id,
+          "projectId" => thread["projectId"],
+          "title" => title,
+          "modelSelection" => selection,
+          "runtimeMode" => spec["runtimeMode"],
+          "interactionMode" => spec["interactionMode"],
+          "createdBy" => spec["createdBy"],
+          "creationSource" => spec["creationSource"],
+          "workspaceStrategy" => elem(workspace, 1),
+          "lineage" => %{
+            "parentThreadId" => thread["id"],
+            "relationshipToParent" => "subagent",
+            "rootThreadId" => get_in(thread, ["lineage", "rootThreadId"]) || thread["id"]
+          },
+          "initialMessage" => %{
+            "messageId" => "message:delegate:" <> HalC2.Environment.uuid4(),
+            "senderThreadId" => thread["id"],
+            "text" => preamble(thread) <> (spec["prompt"] || spec["task"]),
+            "attachments" => []
+          }
         },
-        "initialMessage" => %{
-          "messageId" => "message:delegate:" <> HalC2.Environment.uuid4(),
-          "senderThreadId" => thread["id"],
-          "text" => preamble(thread) <> (spec["prompt"] || spec["task"]),
-          "attachments" => []
-        }
-      })
+        start: :background
+      )
 
     case launched do
       {:ok, _} ->
@@ -1211,7 +1348,7 @@ defmodule HalC2.Orchestration.Delegation do
     with %{"lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => parent_id}} <-
            StreamState.get(child, "thread")[thread_id],
          %{} = task <-
-           Enum.find(
+           child_task(
              StreamState.list(stream(parent_id), "subagent"),
              &(&1["childThreadId"] == thread_id and &1["origin"] == "app_owned")
            ) do
@@ -1317,7 +1454,7 @@ defmodule HalC2.Orchestration.Delegation do
   defp not_app_owned(parent_id, task_id),
     do: {:error, "Delegated task #{task_id} is not an app-owned task of thread #{parent_id}."}
 
-  defp record(thread, run, task_id, child_id, selection, title, prompt, wake, workspace) do
+  defp record(thread, run, task_id, child_id, selection, title, prompt, wake, workspace, extra) do
     at = Entities.now()
     instance = selection["instanceId"]
     driver = Orchestration.driver_for(instance)
@@ -1347,6 +1484,8 @@ defmodule HalC2.Orchestration.Delegation do
       "completedAt" => nil,
       "updatedAt" => at
     }
+
+    task = Map.merge(task, extra)
 
     node = %{
       "id" => task_id,
@@ -1510,8 +1649,9 @@ defmodule HalC2.Orchestration.Delegation do
   # changes and `{sent, command}` for `Orchestration.dispatched/3`.
   #
   # A disposed task, and one whose caller is archived or deleted, wakes nobody. A
-  # task that wakes only an idle caller (`settled_only`) ending while the caller
-  # works is only acknowledged, which is the caller's wait reading it (`wait/3`).
+  # task that wakes only an idle caller (`settled_only`) ending while its wait still
+  # holds the caller's turn (`wait_held?/2`) is only acknowledged, which is that wait
+  # reading it (`wait/3`).
   # Otherwise the result joins a wake still queued for the run that started it,
   # waits for the one follow-up wake after a wake of that run still with the caller
   # (`flush_pending/1`), or starts one. Every result reaches the caller once, and
@@ -1527,7 +1667,7 @@ defmodule HalC2.Orchestration.Delegation do
       thread["archivedAt"] != nil or thread["deletedAt"] != nil ->
         {"disposed", [], {nil, nil}}
 
-      (task["completionWake"] || "settled_only") != "always" and not idle?(state) ->
+      (task["completionWake"] || "settled_only") != "always" and wait_held?(state, task) ->
         {"acknowledged", [], {nil, nil}}
 
       queued = queued_wake(state, task["runId"]) ->
@@ -1947,17 +2087,24 @@ defmodule HalC2.Orchestration.Delegation do
 
       blocked = blocked_on(child)
 
+      # A follow-up's own run, the one its message started.
+      own_run =
+        Enum.find(
+          runs,
+          &(task["followUpMessageId"] && &1["userMessageId"] == task["followUpMessageId"])
+        ) || List.first(runs, %{})
+
       %{
         "taskId" => task["id"],
         "childThreadId" => task["childThreadId"],
-        "childRunId" => runs |> List.first(%{}) |> Map.get("id"),
+        "childRunId" => own_run["id"],
         "title" => task["title"],
         "providerInstanceId" => task["providerInstanceId"],
         "model" => task["model"],
         # What the provider ran, as its latest turn reported it (`AppliedModel`).
         "executedModel" =>
           runs |> Enum.map(& &1["appliedModel"]) |> Enum.reject(&is_nil/1) |> List.last(),
-        "status" => task["status"],
+        "status" => reported_status(task, own_run),
         "workState" => work_state,
         "summary" => task["result"],
         "hasPendingChildRuns" => pending,
@@ -1970,12 +2117,18 @@ defmodule HalC2.Orchestration.Delegation do
       |> put_preparation(child, preparing)
       |> put_blocked(blocked, thread_id)
       |> put_next(task, blocked)
-      |> put_latest(answer(child))
+      |> put_latest(answer(child, task))
       |> then(&{&1, blocked})
     else
       _ -> {nil, nil}
     end
   end
+
+  # A running task whose own run its provider has yet to start says "starting", so a
+  # stuck launch does not read as a slow agent (upstream #24475). Preparing its
+  # workspace is work under way, and still says "running".
+  defp reported_status(%{"status" => "running"}, %{"status" => "starting"}), do: "starting"
+  defp reported_status(task, _run), do: task["status"]
 
   # Where a child whose first turn waits on its workspace has got to, and since when:
   # the stage its "Preparing workspace" item shows, making the worktree and then
@@ -2003,6 +2156,7 @@ defmodule HalC2.Orchestration.Delegation do
   @interrupted_next "The subagent stopped before it finished, so summary is the last thing it said, not its answer. Read its thread to see how far it got, then resume it with a message or delegate again."
 
   @running_next "Completion wakes this thread, so end your turn. Do not wait on it or poll it."
+  @by_message_next "The result reaches this thread as a message once this turn ends, so end your turn."
 
   @doc "The hint a result of a task still working carries: its completion wakes the caller."
   def running_next, do: @running_next
@@ -2138,9 +2292,44 @@ defmodule HalC2.Orchestration.Delegation do
           if(question?, do: "#{title} asks a question", else: "#{title} waits on an approval"),
         "workerThreadId" => task["childThreadId"],
         "workerTitle" => title,
+        "requestId" => request["id"],
         "detail" => cap_result(request_detail(request, item))
       }
     }
+  end
+
+  @doc """
+  Cancels the queued notices of `thread_id` about a child's request nobody waits on
+  any more: answered or closed, or its task cancelled or gone (Upstream #25680). A
+  question the child's turn closed as it finished is one of those. Called before the
+  thread's queue starts its next run, so a notice whose reason is gone is dropped, not
+  run.
+  """
+  def drop_stale_notices(thread_id) do
+    state = stream(thread_id)
+    messages = StreamState.get(state, "message")
+    tasks = StreamState.get(state, "subagent")
+
+    for run <- StreamState.list(state, "run"),
+        run["status"] == "queued",
+        %{"notification" => notice} <- [messages[run["userMessageId"]]],
+        %{"source" => %{"kind" => "delegated_task", "taskIds" => [task_id]}} <- [notice],
+        is_binary(notice["requestId"]) and is_binary(notice["workerThreadId"]),
+        stale_notice?(tasks[task_id], notice["workerThreadId"], notice["requestId"]) do
+      Orchestration.dispatch(%{
+        "type" => "queued-run.cancel",
+        "threadId" => thread_id,
+        "runId" => run["id"]
+      })
+    end
+
+    :ok
+  end
+
+  defp stale_notice?(task, child, request_id) do
+    task == nil or task["status"] == "cancelled" or
+      get_in(StreamState.get(stream(child), "runtime-request"), [request_id, "status"]) !=
+        "pending"
   end
 
   # Claude asks again under an answered request's id: each ask is its own message.
@@ -2206,16 +2395,14 @@ defmodule HalC2.Orchestration.Delegation do
   def task_id(thread_id, ref) when is_binary(ref) do
     tasks = StreamState.get(stream(thread_id), "subagent")
 
-    if Map.has_key?(tasks, ref) do
-      ref
-    else
-      Enum.find_value(tasks, ref, fn
-        {id, %{"origin" => "app_owned"} = task} ->
-          if id == "node:subagent:" <> ref or task["childThreadId"] == ref, do: id
+    owned = for {_id, %{"origin" => "app_owned"} = task} <- tasks, do: task
 
-        _ ->
-          nil
-      end)
+    cond do
+      Map.has_key?(tasks, ref) -> ref
+      Enum.any?(owned, &(&1["id"] == "node:subagent:" <> ref)) -> "node:subagent:" <> ref
+      # A child a follow-up was sent to works on several: the open one, else the latest.
+      task = child_task(owned, &(&1["childThreadId"] == ref)) -> task["id"]
+      true -> ref
     end
   end
 
@@ -2413,27 +2600,49 @@ defmodule HalC2.Orchestration.Delegation do
     unmark_waiting(state.thread_id, state.task_id, state.marked)
   end
 
-  # What a wait returns now, or `{:wait, left}` while it waits on.
+  # What a wait returns now, or `{:wait, left}` while it waits on. A wait that no
+  # longer holds its caller's turn (`wait_held?/2`) returns at once: its task wakes the
+  # caller with a message, and one that ended already did, so the wait leaves the
+  # result out rather than hand it over twice.
   defp waited(thread_id, task_id, deadline) do
     task = status(thread_id, task_id)
     left = deadline - System.monotonic_time(:millisecond)
+    raw = subagent(thread_id, task_id) || %{}
+
+    lost? =
+      raw["completionWake"] == "settled_only" and not wait_held?(stream(thread_id), raw)
 
     cond do
+      task["status"] in @terminal and lost? and
+          get_in(raw, ["completionDelivery", "state"]) != "acknowledged" ->
+        {:ok, by_message(task)}
+
       task["status"] in @terminal ->
         {:ok, task}
+
+      lost? ->
+        hook(:expiring, task_id)
+
+        case expire(thread_id, task_id) do
+          :ended ->
+            waited(thread_id, task_id, deadline)
+
+          :expired ->
+            {reply, request} = given_up(thread_id, task_id, :expired)
+            {:ok, told_by_wait(thread_id, task_id, request, Map.put(reply, "waitEnded", true))}
+        end
 
       # The child waits on an answer, which may never come while the caller waits too:
       # the wait returns with the request, and the task's end wakes the caller.
       task["pendingRequest"] != nil ->
         hook(:expiring, task_id)
-        expire(thread_id, task_id)
-        {reply, request} = snapshot(thread_id, task_id)
+        {reply, request} = given_up(thread_id, task_id, expire(thread_id, task_id))
         {:ok, told_by_wait(thread_id, task_id, request, reply)}
 
       left <= 0 ->
         hook(:expiring, task_id)
         expired = expire(thread_id, task_id)
-        {reply, request} = snapshot(thread_id, task_id)
+        {reply, request} = given_up(thread_id, task_id, expired)
         reply = if expired == :expired, do: Map.put(reply, "waitTimedOut", true), else: reply
         {:ok, told_by_wait(thread_id, task_id, request, reply)}
 
@@ -2441,6 +2650,18 @@ defmodule HalC2.Orchestration.Delegation do
         {:wait, left}
     end
   end
+
+  # What a wait answers once `expire/2` decided: a task that ended first was
+  # acknowledged to the wait, which hands over its result. One that ends after the wait
+  # gave it up (`:expired`) wakes the caller with its result, so the answer leaves the
+  # result out rather than hand it over twice.
+  defp given_up(thread_id, task_id, :expired) do
+    hook(:expired, task_id)
+    {reply, request} = snapshot(thread_id, task_id)
+    if reply["status"] in @terminal, do: {by_message(reply), request}, else: {reply, request}
+  end
+
+  defp given_up(thread_id, task_id, :ended), do: snapshot(thread_id, task_id)
 
   # The request a wait's `reply` returns to its caller, whichever way the wait ended:
   # its notice is marked sent before the wait is over, so `request_opened/2` sends
@@ -2490,12 +2711,23 @@ defmodule HalC2.Orchestration.Delegation do
     end)
   end
 
-  # The child's last answer in a run that was not rolled back: a turn that only handled
-  # a monitor update or a background task's end without a word does not replace it.
-  defp answer(child) do
+  # The child's last answer for `task` in a run that was not rolled back: a turn that only
+  # handled a monitor update or a background task's end without a word does not replace
+  # it. A follow-up's answer is from the run its message started on: the answers before
+  # were the earlier task's, which the caller has.
+  defp answer(child, task) do
+    runs = StreamState.list(child, "run")
+
+    since =
+      case task["followUpMessageId"] do
+        nil -> 0
+        id -> Enum.find_value(runs, &(&1["userMessageId"] == id && (&1["ordinal"] || 0)))
+      end
+
     kept =
-      for run <- StreamState.list(child, "run"),
+      for run <- runs,
           run["status"] != "rolled_back",
+          since != nil and (run["ordinal"] || 0) >= since,
           into: MapSet.new(),
           do: run["id"]
 
@@ -2528,14 +2760,25 @@ defmodule HalC2.Orchestration.Delegation do
 
   # What a task's result is, however its end reaches the caller: read from the child's
   # stream as one, its older runs' messages included (`HalC2.Streams.read/2`).
-  defp result_for(child_id, run, status) do
+  defp result_for(child_id, task, run, status) do
     HalC2.Streams.read(child_id, fn child ->
-      preparation_failure(child, run) || failure_text(child, run, status) || answer(child) ||
+      answer = answer(child, task)
+
+      preparation_failure(child, run) ||
+        with_last_word(failure_text(child, run, status), answer) || answer ||
         no_answer_text(status)
     end)
   end
 
-  # A failed run's own word on why: its latest error item, which outranks any
+  # A failure leads, and the child's last answer before it follows: a report the child
+  # wrote before its run failed still reaches the caller (upstream #34915).
+  defp with_last_word(nil, _answer), do: nil
+  defp with_last_word(failure, nil), do: failure
+
+  defp with_last_word(failure, answer),
+    do: "#{failure}\n\nLast assistant message before the task failed:\n#{answer}"
+
+  # A failed run's own word on why: its latest error item, which comes before any
   # answer it gave before failing (upstream `subagentResultForRun`).
   defp failure_text(_child, run, status) when status != "failed" or run == nil, do: nil
 
@@ -2596,6 +2839,32 @@ defmodule HalC2.Orchestration.Delegation do
 
   defp idle?(state), do: not Enum.any?(StreamState.list(state, "run"), &(&1["status"] in @active))
 
+  # Whether a wait on `task` still holds its caller's turn: the run that started it is
+  # working and nobody has written into it since the task began. A steer can cancel the
+  # tool call the wait answers (Claude does, Upstream #27387) and a steer that restarts
+  # the turn, or the run ending, leaves the wait nobody to answer; the task then wakes
+  # its caller with a message instead. A task no run delegated has no turn to lose.
+  defp wait_held?(state, task) do
+    run = StreamState.get(state, "run")[task["runId"]]
+    since = StreamState.created(state, "subagent", task["id"]) || 0
+
+    task["runId"] == nil or
+      (run != nil and run["status"] in @active and
+         not Enum.any?(StreamState.get(state, "message"), fn {id, message} ->
+           message["runId"] == run["id"] and id != run["userMessageId"] and
+             message["role"] == "user" and message["createdBy"] != "system" and
+             (StreamState.created(state, "message", id) || 0) > since
+         end))
+  end
+
+  # A finished task's status for a wait that no longer holds its caller's turn: the
+  # result went to the caller as a message.
+  defp by_message(task) do
+    task
+    |> Map.drop(["summary", "latestAnswer"])
+    |> Map.merge(%{"waitEnded" => true, "next" => @by_message_next})
+  end
+
   # A role frames the child's prompt; "general" and no role leave the task as given.
   defp framed(%{"task" => task, "role" => role}) when role not in [nil, "general"],
     do: "Act as the #{role} sub-agent for this task.\n\n#{task}"
@@ -2633,9 +2902,7 @@ defmodule HalC2.Orchestration.Delegation do
       task_id ->
         if StreamState.get(parent, "subagent")[task_id] do
           if input["mode"] == "wait",
-            do:
-              {:wait, thread["id"], task_id,
-               min(wait_budget(input["timeoutMs"]), HalC2.Mcp.max_wait_ms(instance))},
+            do: {:wait, thread["id"], task_id, delegate_wait_limit(input["timeoutMs"], instance)},
             else: {:ok, status(thread["id"], task_id)}
         else
           :new

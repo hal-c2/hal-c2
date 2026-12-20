@@ -116,6 +116,42 @@ defmodule HalC2.AuthTest do
     assert {:ok, _, _, _} = HalC2.Auth.exchange(token)
   end
 
+  test "a pairing code typed in groups redeems once, however it is written", %{path: path} do
+    code = HalC2.Auth.create_pairing_token(path)
+    <<a::binary-4, b::binary-4, c::binary-4>> = code
+    grouped = String.downcase("#{a}-#{b} #{c}")
+
+    assert {:ok, _, _, _} = HalC2.Auth.exchange(grouped)
+    assert HalC2.Auth.exchange(code) == :error
+    assert HalC2.Auth.exchange("#{a} #{b} #{c}") == :error
+  end
+
+  # Links minted before twelve-character codes hold 43 case-sensitive characters, hyphens
+  # among them; such a token is looked up as given, not folded.
+  test "a pairing token in the earlier form is matched as given", %{path: path} do
+    :ok = stop_supervised(HalC2.Auth)
+    token = "Ab-cD_efGhIjKlMnOpQrStUvWxYz0123456789-_aBc"
+    now = System.system_time(:millisecond)
+    {:ok, db} = Sqlite3.open(path)
+
+    {:ok, insert} =
+      Sqlite3.prepare(
+        db,
+        "INSERT INTO auth_pairing (token_hash, expires_at, id, label, scopes, created_at, kind) VALUES (?1, ?2, 'pairing-legacy', NULL, NULL, ?3, 'pairing-link')"
+      )
+
+    hash = Base.encode16(:crypto.hash(:sha256, token), case: :lower)
+    :ok = Sqlite3.bind(insert, [hash, now + 300_000, now])
+    :done = Sqlite3.step(db, insert)
+    :ok = Sqlite3.release(db, insert)
+    Sqlite3.close(db)
+    start_supervised!(HalC2.Auth)
+
+    assert HalC2.Auth.exchange(String.replace(token, "-", "")) == :error
+    assert HalC2.Auth.exchange(String.upcase(token)) == :error
+    assert {:ok, _, _, _} = HalC2.Auth.exchange(token)
+  end
+
   test "a failed desktop exchange keeps the desktop's previous session", %{path: path} do
     :ok = stop_supervised(HalC2.Auth)
     :ok = HalC2.Desktop.apply_bootstrap(%{"desktopBootstrapToken" => "desk-token"})

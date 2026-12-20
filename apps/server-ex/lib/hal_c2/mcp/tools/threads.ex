@@ -32,6 +32,7 @@ defmodule HalC2.Mcp.Tools.Threads do
     ]
 
   alias HalC2.{Orchestration, StreamState, ThreadMove}
+  alias HalC2.Settings.ModelPreferences
 
   @tools ~w(hal_c2_thread_launch create_threads hal_c2_thread_fork hal_c2_thread_merge_back hal_c2_thread_update
             hal_c2_thread_configure hal_c2_thread_configuration hal_c2_thread_organize hal_c2_thread_transfers
@@ -277,7 +278,8 @@ defmodule HalC2.Mcp.Tools.Threads do
              "settlesWhenTurnEnds" => true,
              "message" =>
                "The thread settles when this turn ends, unless the turn fails or is " <>
-                 "interrupted, or the user sends another message first."
+                 "interrupted, the user sends another message first, or this thread " <>
+                 "starts watching a pull request (link_pull_request, subscribe_pull_request)."
            }},
         else: {:ok, %{"sequence" => sequence}}
     end
@@ -400,6 +402,7 @@ defmodule HalC2.Mcp.Tools.Threads do
     parent = thread(me["id"]) || me
     only = if is_binary(args["providerInstanceId"]), do: args["providerInstanceId"]
     providers = HalC2.Settings.providers_for(parent["projectId"])
+    settings = HalC2.Settings.settings()
 
     if only && not Enum.any?(providers, &(&1["instanceId"] == only)) do
       {:error, "invalid_request", "Unknown providerInstanceId #{only}."}
@@ -416,7 +419,8 @@ defmodule HalC2.Mcp.Tools.Threads do
                 args,
                 options?,
                 only != nil,
-                get_in(parent, ["modelSelection", "model"])
+                get_in(parent, ["modelSelection", "model"]),
+                ModelPreferences.hidden(settings, provider["instanceId"])
               ),
             not (narrowed? and entry["modelCount"] == 0),
             do: entry
@@ -569,13 +573,22 @@ defmodule HalC2.Mcp.Tools.Threads do
   # a name nothing resolves is refused before a thread is made (Upstream #22732). A
   # launch goes ahead whenever the MC cannot rule its base out: a remote has a branch of
   # that name, a fetch from a remote comes first, or there is no commit or no repository
-  # to look in.
+  # to look in. A remote's HEAD left pointing at a branch the remote deleted is refused
+  # even then (Upstream #36268): a fetch cannot bring that branch back.
   defp base_ref(project, %{"type" => "worktree", "baseRef" => base} = strategy)
        when is_binary(base) and base != "" do
     root = project["workspaceRoot"]
     found? = &match?({:ok, _}, HalC2.Git.ok(root, &1))
 
     cond do
+      stale = stale_remote_head(root, base) ->
+        {remote, gone} = stale
+
+        {:error, "invalid_request",
+         "The base ref \"#{base}\" names \"#{gone}\", a branch the remote \"#{remote}\" has deleted. " <>
+           "Run `git remote set-head #{remote} --auto` in #{root} to point \"#{remote}/HEAD\" at its default branch now, " <>
+           "or launch from that branch."}
+
       not found?.(~w(rev-parse --verify --quiet HEAD^{commit})) ->
         :ok
 
@@ -604,6 +617,30 @@ defmodule HalC2.Mcp.Tools.Threads do
 
   defp base_ref(_project, _strategy), do: :ok
 
+  # `{remote, branch}` when `base` names a remote's HEAD (`origin/HEAD`, or the branch
+  # that HEAD points at) and that branch is gone: the remote deleted it and a prune
+  # dropped its copy. Only local refs are read; telling whether the remote still has
+  # the branch would take a network call on every launch.
+  defp stale_remote_head(root, base) do
+    Enum.find_value(HalC2.Git.remotes(root), fn remote ->
+      head = "refs/remotes/#{remote}/HEAD"
+
+      with {:ok, target} <- HalC2.Git.ok(root, ["symbolic-ref", "--quiet", head]),
+           target = String.trim(target),
+           name = String.replace_prefix(target, "refs/remotes/", ""),
+           true <- base in [head, "#{remote}/HEAD", target, name],
+           false <-
+             match?(
+               {:ok, _},
+               HalC2.Git.ok(root, ["rev-parse", "--verify", "--quiet", target <> "^{commit}"])
+             ) do
+        {remote, name}
+      else
+        _ -> nil
+      end
+    end)
+  end
+
   # A new worktree's strategy as the launch runs it: from the project's default branch
   # when it names no base (never the caller's branch, Upstream #31819), and fetched first
   # as the project's new-worktree setting says when it does not say (Upstream #30226).
@@ -628,7 +665,17 @@ defmodule HalC2.Mcp.Tools.Threads do
     Map.merge(strategy, %{"baseRef" => base, "startFromOrigin" => from_origin})
   end
 
-  defp worktree_strategy(_project, strategy), do: strategy || %{"type" => "root"}
+  # A launch in the project folder records the branch checked out there, unless it names one.
+  defp worktree_strategy(project, strategy) when strategy in [nil, %{}],
+    do: worktree_strategy(project, %{"type" => "root"})
+
+  defp worktree_strategy(project, %{"type" => "root"} = strategy) do
+    if strategy["branch"] in [nil, ""],
+      do: Map.put(strategy, "branch", HalC2.Git.current_branch(project["workspaceRoot"])),
+      else: strategy
+  end
+
+  defp worktree_strategy(_project, strategy), do: strategy
 
   # The branch the project's remote names as its default, else main or master, else
   # the branch its checkout is on.
@@ -741,13 +788,20 @@ defmodule HalC2.Mcp.Tools.Threads do
 
   # One provider's entry in orchestrator_capabilities, narrowed by the call's arguments.
   # Legacy models stay out of the default list, counted apart; a search, a model id or
-  # the provider's full list still finds them.
-  defp capabilities_provider(provider, args, options?, all?, own) do
+  # the provider's full list still finds them. Models the user hid from the pickers
+  # (`hidden`) are left out altogether, but for one they added or the caller runs on.
+  defp capabilities_provider(provider, args, options?, all?, own, hidden) do
     constraints = constraints(provider)
     models = provider["models"] || []
     wanted = if is_binary(args["model"]), do: args["model"]
 
-    candidates = Enum.filter(models, &(wanted == nil or &1["slug"] == wanted))
+    candidates =
+      Enum.filter(
+        models,
+        &((wanted == nil or &1["slug"] == wanted) and
+            (&1["slug"] not in hidden or &1["isCustom"] == true or &1["slug"] == own))
+      )
+
     current? = &(all? or wanted != nil or not legacy?(&1, own))
     matching = search(candidates, provider, args["query"], current?)
 

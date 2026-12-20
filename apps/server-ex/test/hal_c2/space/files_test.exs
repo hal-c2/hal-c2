@@ -49,6 +49,22 @@ defmodule HalC2.Space.FilesTest do
 
   # Regression (PR #3026 review): an open queued in the old shape across an in-place
   # upgrade still opens the file, as the file's, and leaves the server up.
+  test "a file that is the MC's own does not open as a page", %{root: root} do
+    previous = Application.get_env(:hal_c2, :home)
+    home = Path.join(root, "mc")
+    Application.put_env(:hal_c2, :home, home)
+    on_exit(fn -> Application.put_env(:hal_c2, :home, previous) end)
+
+    File.mkdir_p!(home)
+    File.write!(Path.join(home, "access-token"), "master-token\n")
+    File.ln_s!(Path.join(home, "access-token"), Path.join(root, "token.md"))
+
+    for path <- ["mc/access-token", "token.md"],
+        do: assert({:error, :invalid, _} = Space.open_file("demo", path), path)
+
+    assert File.read!(Path.join(home, "access-token")) == "master-token\n"
+  end
+
   test "an open sent in the shape before authors still opens the file", %{root: root} do
     File.write!(Path.join(root, "old.md"), "# Old\n\nqueued\n")
     files = Process.whereis(Files)

@@ -248,7 +248,11 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
 
     assert session_config(thread_id, dir, config_log) == %{
              "theme" => "from-instance",
-             "permission" => %{"edit" => "allow", "task" => "deny"}
+             "permission" => %{
+               "edit" => "allow",
+               "task" => "deny",
+               "external_directory" => "allow"
+             }
            }
   end
 
@@ -270,8 +274,67 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
 
     assert session_config(thread_id, dir, config_log) == %{
              "theme" => "from-project",
-             "permission" => %{"edit" => "allow", "task" => "deny"}
+             "permission" => %{
+               "edit" => "allow",
+               "task" => "deny",
+               "external_directory" => "allow"
+             }
            }
+  end
+
+  # Upstream #35401: a subagent asks about work outside the project by its own agent's
+  # rules, and OpenCode 1 never forwards that ask, so Full access allows it in the
+  # config OpenCode starts with; no other mode does, and a rule of the user's own holds.
+  describe "work outside the project in the config OpenCode starts with" do
+    test "is allowed in Full access", %{work: work, dir: dir, config_log: config_log} do
+      thread_id = create_thread(work, "opencode", "gpt-5.4")
+      {:ok, _} = send_message(thread_id, "m1", "say done")
+      await_statuses(thread_id, ["completed"])
+
+      assert session_config(thread_id, dir, config_log) == %{
+               "permission" => %{"external_directory" => "allow"}
+             }
+    end
+
+    test "is left to OpenCode in approval required",
+         %{work: work, dir: dir, config_log: config_log} do
+      thread_id = create_thread(work, "opencode", "gpt-5.4", "approval-required")
+      {:ok, _} = send_message(thread_id, "m1", "say done")
+      await_statuses(thread_id, ["completed"])
+
+      assert session_config(thread_id, dir, config_log) == nil
+    end
+
+    test "keeps the user's own rule, and allows their \"ask\"",
+         %{work: work, dir: dir, config_log: config_log} do
+      for {own, started} <- [
+            {%{"external_directory" => %{"/secrets/*" => "deny"}},
+             %{"external_directory" => %{"/secrets/*" => "deny"}}},
+            {%{"external_directory" => "deny"}, %{"external_directory" => "deny"}},
+            {%{"external_directory" => "ask"}, %{"external_directory" => "allow"}},
+            {%{"*" => "deny"}, %{"*" => "deny"}},
+            {"deny", %{"*" => "deny"}},
+            {"ask", %{"*" => "ask", "external_directory" => "allow"}}
+          ] do
+        config = JSON.encode!(%{"permission" => own})
+
+        update_settings(%{
+          "providerInstances" => %{
+            "opencode" => %{
+              "driver" => "opencode",
+              "enabled" => true,
+              "environment" => [%{"name" => "OPENCODE_CONFIG_CONTENT", "value" => config}]
+            }
+          }
+        })
+
+        thread_id = create_thread(work, "opencode", "gpt-5.4")
+        {:ok, _} = send_message(thread_id, "m1", "say done")
+        await_statuses(thread_id, ["completed"])
+
+        assert session_config(thread_id, dir, config_log) == %{"permission" => started}
+      end
+    end
   end
 
   test "a connection killed during a session load ends the turn without waiting out the load",
@@ -386,7 +449,10 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
         {String.to_integer(os_pid), json}
       end)
 
-    recorded[pid] && JSON.decode!(recorded[pid])
+    case recorded[pid] do
+      json when json in [nil, ""] -> nil
+      json -> JSON.decode!(json)
+    end
   end
 
   # Fails the fake's waiting prompt with `error`, as the provider features do
@@ -481,7 +547,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
     {:ok, _} = HalC2.Settings.put(Map.merge(settings, changes), version)
   end
 
-  defp create_thread(work, instance, model) do
+  defp create_thread(work, instance, model, mode \\ "full-access") do
     thread_id = "thread-#{System.unique_integer([:positive])}"
     :ok = HalC2.Streams.subscribe(thread_id, self(), nil)
 
@@ -492,7 +558,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
         "projectId" => "project-1",
         "title" => "Turns",
         "modelSelection" => %{"instanceId" => instance, "model" => model},
-        "runtimeMode" => "full-access",
+        "runtimeMode" => mode,
         "interactionMode" => "default",
         "worktreePath" => work
       })

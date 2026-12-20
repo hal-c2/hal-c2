@@ -44,6 +44,7 @@
 #   https://github.com/pingdotgg/t3code/pull/30257
 #   https://github.com/pingdotgg/t3code/pull/33663
 #   apps/server-ex/lib/hal_c2/mcp.ex (POST /mcp, per-thread bearer credentials, JSON-RPC methods)
+#   apps/server-ex/lib/hal_c2/web/entry.ex (/mcp refuses a browser Origin)
 #   apps/server-ex/lib/hal_c2/mcp/tools.ex (advertised tools, caller access rules, escalation checks)
 #   apps/server-ex/lib/hal_c2/claude/thread_runtime.ex (a turn whose MCP server changed resumes in a new process)
 #   apps/server-ex/priv/mcp_tools.json, priv/mcp_instructions.md (exported from the Node server)
@@ -991,8 +992,10 @@ Feature: The HAL-C2 MCP server agents receive
     Then the setup message is copied and the Grok Bot app opens
     And its web page opens when the app cannot
   # Upstream #34532: per-thread MCP token expiry relied only on wall-clock time, so a clock step
-  # backward kept an idle or already-expired token alive past 24 hours.
-  @backlog @mc @priority-high
+  # backward kept an idle or already-expired token alive past 24 hours. Shown on Claude, whose
+  # next turn starts with a renewed credential; Codex and ACP sessions keep theirs (see the
+  # upstream #19491 scenario above).
+  @mc @plugin-claude
   Scenario: A per-thread MCP token still expires after 24 idle hours if the host clock steps back
     Given a thread's MCP token has been idle for 24 hours
     When the host wall clock steps backward
@@ -1013,28 +1016,35 @@ Feature: The HAL-C2 MCP server agents receive
     Then the version is advertised as a number without an enumeration
 
   # Upstream #31319: registration accepts ten redirects but limits the signed client id to 10 KiB.
-  @backlog @mc @priority-high
+  # Blocked: the MC has no MCP OAuth sign-in to register with (upstream's McpOAuth); outside
+  # agents get a project-scoped credential from a paired client (`/api/mcp/outside`). Waits on
+  # the maintainers deciding whether the MC gains one.
+  @backlog @blocked @mc @priority-high
   Scenario: An MCP client can register up to ten redirect addresses
     Given a client supplies ten distinct valid redirect addresses
     When it registers for OAuth access
     Then registration succeeds with all ten addresses
 
   # Upstream #31319: registration accepts ten redirects but limits the signed client id to 10 KiB.
-  @backlog @mc @priority-high
+  # Blocked: the MC has no MCP OAuth sign-in to register with (upstream's McpOAuth); outside
+  # agents get a project-scoped credential from a paired client (`/api/mcp/outside`). Waits on
+  # the maintainers deciding whether the MC gains one.
+  @backlog @blocked @mc @priority-high
   Scenario: An oversized MCP client identifier is refused at registration
     Given the redirect addresses would produce a signed client identifier over 10 KiB
     When the client registers
     Then registration fails before the client receives an unusable authorization address
 
   # Upstream #35810: MCP refuses disallowed browser origins with 403 before auth and CORS.
-  @backlog @mc @priority-high
+  @mc
   Scenario: A disallowed browser origin cannot probe MCP authentication
     Given a browser origin is not allowed to use MCP
     When it sends an unauthenticated request or a preflight to "/mcp"
     Then the MC returns 403 without a sign-in challenge or a cross-origin grant
 
   # Upstream #35809: malformed MCP client registration returns an RFC 7591 error body.
-  @backlog @mc @priority-high
+  # Blocked like the registration scenarios above: the MC has no MCP OAuth registration.
+  @backlog @blocked @mc @priority-high
   Scenario: Malformed MCP registration returns a readable OAuth error
     Given an MCP client sends a string instead of a list of redirect addresses
     When the MC processes registration

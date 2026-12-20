@@ -927,6 +927,9 @@ export const OrchestrationV2Notification = Schema.Struct({
   // with `detail` its result text, capped by the MC (the full text is in that thread).
   workerThreadId: Schema.optional(ThreadId),
   workerTitle: Schema.optional(Schema.String),
+  // The worker's request a notice of it is about, so the MC drops the notice once the
+  // request is answered or closed.
+  requestId: Schema.optional(TrimmedNonEmptyString),
   detail: Schema.optional(Schema.String),
 });
 export type OrchestrationV2Notification = typeof OrchestrationV2Notification.Type;
@@ -2846,6 +2849,9 @@ export const OrchestrationV2Command = Schema.Union([
     decision: Schema.optional(ProviderApprovalDecision),
     answers: Schema.optional(ProviderUserInputAnswers),
     attachmentsByQuestionId: Schema.optional(UserInputAttachments),
+    // The records the answers' context links point at, as a message carries them. The
+    // provider reads each typed answer with its records in full.
+    context: Schema.optional(OrchestrationMessageContext),
     // Text only: declines the approval and tells the agent why. Refused for a request
     // or provider that cannot take it, so the client keeps the draft.
     feedback: Schema.optional(Schema.String),
