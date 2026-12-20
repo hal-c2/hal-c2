@@ -1824,7 +1824,7 @@ Feature: Formatted messages
     Then the sent message links to "Fix checkout"
 
   # Upstream #25802: the phone read the backslashes of a Windows image path as escapes.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Windows paths stay intact in links and images
     Given a message with an image destination like C:\Users\me\shot.png
     When it is shown
@@ -2162,7 +2162,7 @@ Feature: Formatted messages
 
   # Upstream #36977: Windows Markdown link and image destinations containing an ampersand lost the
   # path separator before the next segment when character references were decoded.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Windows Markdown link and image destinations keep path separators beside ampersands
     Given an assistant reply contains a Markdown link or image pointing to "C:\R&D folder\.t3\shot.png"
     When the Markdown destination is parsed
