@@ -382,6 +382,7 @@ def initialize_result():
     return {"protocolVersion": CONTROL.get("protocolVersion", 1), "agentInfo": {"name": NAME, "version": CONTROL.get("version", "1.2.3")},
             "authMethods": CONTROL.get("methods", []), "agentCapabilities": caps}
 
+formed = {}
 for line in sys.stdin:
     msg = json.loads(line)
     method, params, mid = msg.get("method"), msg.get("params") or {}, msg.get("id")
@@ -397,7 +398,19 @@ for line in sys.stdin:
 
     if method is None:
         kind, pid, sid = asked.pop(mid, (None, None, None))
-        if mid == "auth-url":
+        if mid in ("auth-form", "probe-form"):
+            # "formOnAuthenticate" and "formOnSession" make the agent ask a form first and wait for its answer.
+            held_mid, held_method = formed.pop(mid)
+            if held_method == "authenticate":
+                authenticating = held_mid
+                send({"id": "auth-url", "method": "elicitation/create", "params": {"mode": "url",
+                      "url": "https://acme.test/login", "elicitationId": "login-1", "message": "Sign in to Acme"}})
+            else:
+                sessions += 1
+                sid = "%s-%d-%d" % (NAME, os.getpid(), sessions)
+                mine.add(sid)
+                send({"id": held_mid, "result": {"sessionId": sid, "configOptions": config_options()}})
+        elif mid == "auth-url":
             if (msg.get("result") or {}).get("action") == "accept":
                 open(AUTH_FILE, "w").write("signed in")
                 send({"id": authenticating, "result": {}})
@@ -436,6 +449,12 @@ for line in sys.stdin:
             send({"id": mid, "error": {"code": -32000, "message": CONTROL["initializeError"]}})
         else:
             send({"id": mid, "result": initialize_result()})
+    elif (method == "authenticate" and CONTROL.get("formOnAuthenticate")) or (
+            method == "session/new" and CONTROL.get("formOnSession") and signed_in()):
+        key = "auth-form" if method == "authenticate" else "probe-form"
+        formed[key] = (mid, method)
+        send({"id": key, "method": "elicitation/create", "params": {"mode": "form", "message": "Your name?",
+              "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}}}}})
     elif method == "authenticate":
         failure = CONTROL.get("authenticateError")
         if failure:

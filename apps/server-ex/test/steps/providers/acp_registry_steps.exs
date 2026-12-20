@@ -5429,6 +5429,41 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     context
   end
 
+  step "{string} asks the user for a form while the MC checks it", %{args: [_]} = context do
+    ctx = acme(context, %{"formOnSession" => true})
+    Map.put(ctx, :entry, Acp.check("acme"))
+  end
+
+  step "the check goes through and {string} is told the form is invalid parameters \\(-32602\\)",
+       %{args: [_]} = context do
+    assert context.entry["status"] == "ready"
+    assert_form_refused(context, "probe-form")
+    assert HalC2.Acp.UrlAuth.action("acme") == nil
+    context
+  end
+
+  step "{string} asks the user for a form while the user signs in", %{args: [_]} = context do
+    ctx =
+      acme(context, %{"auth" => "file", "methods" => [@browser], "formOnAuthenticate" => true})
+
+    start_sign_in(ctx, "acme-login")
+  end
+
+  step "the sign-in goes on to the page link and {string} is told the form is invalid parameters \\(-32602\\)",
+       %{args: [_]} = context do
+    {state, ctx} = await_phase(context, "waiting")
+    assert %{"type" => "browser", "url" => "https://acme.test/login"} = state["interaction"]
+    assert_form_refused(ctx, "auth-form")
+    ctx
+  end
+
+  defp assert_form_refused(ctx, id) do
+    assert [%{"error" => %{"code" => -32602, "message" => message}}] =
+             Enum.filter(Acp.log(ctx, "acme"), &(&1["event"] == "response" and &1["id"] == id))
+
+    assert message =~ "'form' was not advertised"
+  end
+
   step "Devin offers bypass before its accept-edits option", context do
     context |> acme() |> Map.put(:mode, "approval-required")
   end

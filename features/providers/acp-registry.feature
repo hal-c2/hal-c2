@@ -3008,6 +3008,14 @@ Feature: ACP registry agents
     When the agent requests a form response
     Then the request fails with invalid parameters (-32602) without asking the user
 
+  Scenario: ACP refuses an unadvertised elicitation mode while checking an agent
+    Given "acme" asks the user for a form while the MC checks it
+    Then the check goes through and "acme" is told the form is invalid parameters (-32602)
+
+  Scenario: ACP refuses an unadvertised elicitation mode while signing in
+    Given "acme" asks the user for a form while the user signs in
+    Then the sign-in goes on to the page link and "acme" is told the form is invalid parameters (-32602)
+
   # Upstream #34474: approving a Devin plan never picks its bypass-permissions option.
   # The clients send only the decision; the MC picks the agent's option.
   @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
