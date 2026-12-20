@@ -40,6 +40,50 @@ defmodule HalC2.SourceControl.ForgejoPullListTest do
     assert length(FakeHttp.requests(one_log)) == 1
   end
 
+  # Review on #3196: the list's key named the login the checkout resolves to, so every
+  # read of a held list ran `tea login list` again before looking at what was held.
+  test "a held list costs no login lookup, and a hand refresh looks again", %{tmp_dir: tmp} do
+    lookups = Path.join(tmp, "lookups")
+    keys = Path.join(tmp, "keys.json")
+    File.write!(keys, JSON.encode!(%{"hosts" => %{}, "aliases" => %{}}))
+    put_app_env(:fj_keys_paths, [keys])
+    put_app_env(:fj_command, Path.join(tmp, "no-fj"))
+
+    login =
+      JSON.encode!([
+        %{
+          "name" => "forge",
+          "url" => "https://forge.example",
+          "user" => "me",
+          "default" => "true"
+        }
+      ])
+
+    tea = Path.join(tmp, "tea")
+
+    File.write!(tea, """
+    #!/bin/sh
+    if [ "$1 $2" = "login list" ]; then echo x >> '#{lookups}'; echo '#{login}'; exit 0; fi
+    printf 'HTTP/1.1 200 OK\\nx-total-count: 1\\n' >&2
+    echo '#{JSON.encode!([pull(1, "feat/x")])}'
+    """)
+
+    File.chmod!(tea, 0o755)
+    put_app_env(:tea_command, tea)
+    remote = %{remote("https://forge.example") | host: "forge.example"}
+    count = fn -> lookups |> File.read!() |> String.split("\n", trim: true) |> length() end
+
+    assert %{"number" => 1} = ChangeRequests.for_branch(tmp, remote, "feat/x")
+    first = count.()
+
+    assert ChangeRequests.for_branch(tmp, remote, "feat/y") == nil
+    assert count.() == first
+
+    # A hand refresh looks the login up again before reading the list again.
+    assert %{"number" => 1} = ChangeRequests.for_branch(tmp, remote, "feat/x", fresh: :hand)
+    assert count.() == 2 * first
+  end
+
   # CodeRabbit on #3196: up to four pages read one after another could outlast the
   # status read's own wait, where one page had before.
   test "a page past the deadline is not waited on: the list is kept, cut short", %{
@@ -67,6 +111,9 @@ defmodule HalC2.SourceControl.ForgejoPullListTest do
       })
 
     signed_in(tmp, [base])
+    # The login is looked up (a `fj whoami`) and held before the clock starts: the wait
+    # is the pages'.
+    assert {{:ok, _}, true} = Branches.repository_reader(nil, remote(base))
     deadline = System.monotonic_time(:millisecond) + 500
     started = System.monotonic_time(:millisecond)
 

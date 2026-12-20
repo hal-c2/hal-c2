@@ -20,7 +20,9 @@ defmodule HalC2.PullRequests.Branches do
   it once. A change made through the MC forgets them too. A Forgejo repository's pull
   requests (`repository_pull_requests/3`), which Forgejo cannot list by branch, are held
   the same way, keyed by the server's API and the login read as, so its branches are all
-  matched from one read (upstream #36387).
+  matched from one read (upstream #36387). Which server and login a checkout's remote
+  is read as (`repository_reader/3`) is held beside it, so a held list is answered
+  without looking the login up.
 
   The last pull request found for a branch, by its own read or matched from the open list
   for a reader that names the branch's head (`identity:`), is kept apart (`last_known/3`)
@@ -51,7 +53,8 @@ defmodule HalC2.PullRequests.Branches do
   @doc """
   Options: `fetch`, `(cwd, branch) -> {:ok, pull request | nil} | {:error, reason}`, and
   `fetch_open`, `(cwd, host, repository) -> {:ok, %{pulls, complete}} | {:error, reason}`,
-  and `fetch_list`, `(cwd, remote, deadline) -> {:ok, %{pulls, complete}} | {:error, reason}`.
+  and `fetch_list`, `(cwd, remote, deadline) -> {:ok, %{pulls, complete}} | {:error, reason}`,
+  and `resolve`, `(cwd, remote) -> {:ok, remote} | {:error, reason}`.
   """
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -107,6 +110,25 @@ defmodule HalC2.PullRequests.Branches do
       )
     else
       {HalC2.SourceControl.ChangeRequests.forgejo_pulls(cwd, remote, opts[:deadline]), true}
+    end
+  end
+
+  @doc """
+  What checkout `cwd`'s Forgejo `remote` (with its `:url`) is read as: the remote with
+  its server's `:api` and `:login`, for `repository_pull_requests/3`, as
+  `HalC2.SourceControl.ChangeRequests.forgejo_reader/2` resolves it, or its error:
+  `{{:ok, remote} | {:error, reason}, read?}`. Held as the list is, keyed by checkout,
+  remote URL and repository, so a held list costs no login lookup (`tea login list`, fj's
+  `whoami`): believed for 30 seconds, a failure held as a list's failure is, and
+  forgotten with the lists. Options `fresh:`.
+  """
+  def repository_reader(cwd, remote, opts \\ []) do
+    key = {:reader, cwd && canonical(cwd), {remote[:url], String.downcase(remote.repository)}}
+
+    if GenServer.whereis(__MODULE__) && not HalC2.GitHub.asked?() do
+      GenServer.call(__MODULE__, {:lookup, key, fresh(opts), {cwd, remote}}, :infinity)
+    else
+      {HalC2.SourceControl.ChangeRequests.forgejo_reader(cwd, remote), true}
     end
   end
 
@@ -256,6 +278,7 @@ defmodule HalC2.PullRequests.Branches do
        fetch_open: Keyword.get(opts, :fetch_open, &GitHub.open_pull_requests/3),
        fetch_list:
          Keyword.get(opts, :fetch_list, &HalC2.SourceControl.ChangeRequests.forgejo_pulls/3),
+       resolve: Keyword.get(opts, :resolve, &HalC2.SourceControl.ChangeRequests.forgejo_reader/2),
        entries: %{},
        known: %{},
        known_max: Keyword.get(opts, :known_max, @known_max),
@@ -420,6 +443,9 @@ defmodule HalC2.PullRequests.Branches do
   defp reader(%{fetch_list: fetch}, {:list, _, _}, {cwd, remote, deadline}),
     do: fn -> fetch.(cwd, remote, deadline) end
 
+  defp reader(%{resolve: resolve}, {:reader, _, _}, {cwd, remote}),
+    do: fn -> resolve.(cwd, remote) end
+
   defp reader(%{fetch: fetch}, {_cwd, branch}, cwd), do: fn -> fetch.(cwd, branch) end
 
   defp safely(read) do
@@ -431,7 +457,7 @@ defmodule HalC2.PullRequests.Branches do
   defp entry({:ok, found}, _before, now) do
     ttl =
       cond do
-        match?(%{pulls: _}, found) -> @open_pulls_ttl
+        match?(%{pulls: _}, found) or match?(%{api: _}, found) -> @open_pulls_ttl
         match?(%{"state" => "open"}, found) -> @open_ttl
         true -> @quiet_ttl
       end

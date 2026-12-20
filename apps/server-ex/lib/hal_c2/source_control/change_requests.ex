@@ -70,10 +70,11 @@ defmodule HalC2.SourceControl.ChangeRequests do
 
   # Matched from the repository's list, read once for every branch asking of the same
   # server as the same login (`HalC2.PullRequests.Branches.repository_pull_requests/3`,
-  # upstream #36387). Only a list read whole says a branch has none.
+  # upstream #36387). Only a list read whole says a branch has none. Who reads it is
+  # held beside it, so a held list costs no login lookup.
   def for_branch(cwd, %{kind: "forgejo"} = remote, branch, opts) do
-    case forgejo_reader(cwd, remote) do
-      {:ok, remote} ->
+    case HalC2.PullRequests.Branches.repository_reader(cwd, remote, opts) do
+      {{:ok, remote}, _read?} ->
         cwd
         |> HalC2.PullRequests.Branches.repository_pull_requests(remote, opts)
         |> in_forgejo_list(branch)
@@ -273,10 +274,13 @@ defmodule HalC2.SourceControl.ChangeRequests do
   defp forgejo_page_late,
     do: {:error, {:timeout, "Forgejo did not answer the pull request list in time."}}
 
-  # `remote` with who reads its list: the server's API (scheme, host, port and mount
-  # path) and the login the checkout resolves to there. Checkouts that share both
-  # share one read; a port or login of their own reads their own.
-  defp forgejo_reader(cwd, remote) do
+  @doc """
+  Forgejo `remote` (with its `:url`) with who reads its list from checkout `cwd`
+  (`Forgejo.resolve/2`): `:api`, the server's scheme, host, port and mount path, and
+  `:login`, the CLI and login the checkout resolves to there; or the resolve's error.
+  Checkouts that share both share one read; a port or login of their own reads their own.
+  """
+  def forgejo_reader(cwd, remote) do
     with {:ok, target} <-
            Forgejo.resolve(cwd, repository: remote.repository, remote_url: remote[:url]) do
       api = URI.parse(target.base_url)

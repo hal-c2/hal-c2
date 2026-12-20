@@ -21,6 +21,12 @@ defmodule HalC2.PullRequestBranchesPropTest do
     requests (`repository_pull_requests/3`) are held the same way, one list for each
     server and login, so two servers on one host told apart only by their port never
     share one;
+  - which server and login a checkout's Forgejo remote is read as
+    (`repository_reader/3`) is held as its list is, keyed by checkout, remote URL and
+    repository: a status read of a held list looks no login up, a hand refresh looks
+    again, a failed look-up shows the branch as unknown without reading a list, and the
+    list read is always the one of the server the remote names, as the login it was
+    last found to be;
   - a hand refresh (`fresh: :hand`) asks past every wait, a failure's too;
   - a pooled look-up matches non-fork open pull requests from the repository's held open
     list without asking per branch, falls back per branch only when no same-repo open
@@ -112,11 +118,17 @@ defmodule HalC2.PullRequestBranchesPropTest do
      }},
     {:error, {:failed, "offline"}}
   ]
-  # One server's list and another's on the same host, told apart only by the port.
+  # One server's list and another's on the same host, told apart only by the port, each
+  # remote's URL, and the server's list read as another login.
   @lists [
     {:list, {"https://codeberg.org:443", {:fj, "me"}}, "o/r"},
-    {:list, {"https://codeberg.org:3000", {:fj, "me"}}, "o/r"}
+    {:list, {"https://codeberg.org:3000", {:fj, "me"}}, "o/r"},
+    {:list, {"https://codeberg.org:443", {:tea, "you"}}, "o/r"}
   ]
+  @urls %{
+    "https://codeberg.org/o/r.git" => "https://codeberg.org:443",
+    "https://codeberg.org:3000/o/r.git" => "https://codeberg.org:3000"
+  }
   @pull_x %{
     "number" => 4,
     "title" => "Four",
@@ -181,7 +193,11 @@ defmodule HalC2.PullRequestBranchesPropTest do
             Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
 
             HalC2.Prop.start_services([
-              {Branches, fetch: &fetch/2, fetch_open: &fetch_open/3, fetch_list: &fetch_list/3}
+              {Branches,
+               fetch: &fetch/2,
+               fetch_open: &fetch_open/3,
+               fetch_list: &fetch_list/3,
+               resolve: &resolve/2}
             ])
 
             {history, state, result} = run_commands(__MODULE__, cmds)
@@ -207,6 +223,8 @@ defmodule HalC2.PullRequestBranchesPropTest do
   def fetch_list(_cwd, remote, _deadline),
     do: ask({:list, {remote.api, remote.login}, remote.repository})
 
+  def resolve(cwd, remote), do: ask(reader(cwd, remote.url))
+
   defp ask(key) do
     {_, answers, test} = :persistent_term.get({__MODULE__, :world})
     send(test, {:fetching, key, self()})
@@ -223,6 +241,7 @@ defmodule HalC2.PullRequestBranchesPropTest do
 
   defp nothing(@open), do: {:ok, %{pulls: [], complete: true}}
   defp nothing({:list, _, _}), do: {:ok, %{pulls: [], complete: true}}
+  defp nothing({:reader, _cwd, {url, _}}), do: resolution(url, :own)
   defp nothing(_key), do: {:ok, nil}
 
   # --- model ----------------------------------------------------------------------
@@ -238,13 +257,22 @@ defmodule HalC2.PullRequestBranchesPropTest do
       {4, {:call, __MODULE__, :lookup, [key(), hand_fresh(), oneof([1, 1, 2, 3])]}},
       {4,
        {:call, __MODULE__, :status,
-        [oneof(@cwds), oneof(@branches), oneof(@lists), hand_fresh(), oneof([nil, "h1", "h2"])]}},
+        [
+          oneof(@cwds),
+          oneof(@branches),
+          oneof(Map.keys(@urls)),
+          hand_fresh(),
+          oneof([nil, "h1", "h2"])
+        ]}},
       {4,
        {:call, __MODULE__, :lookup_pooled,
         [oneof(@cwds), oneof(@branches), fresh(), boolean(), oneof([:none, "h1", "h2"])]}},
       {2, {:call, __MODULE__, :answers, [branch_key(), oneof(@answers)]}},
       {3, {:call, __MODULE__, :answers, [@open, oneof(@open_answers)]}},
       {3, {:call, __MODULE__, :answers, [oneof(@lists), oneof(@list_answers)]}},
+      {2,
+       {:call, __MODULE__, :resolves,
+        [oneof(@cwds), oneof(Map.keys(@urls)), oneof([:own, :other_login, :error])]}},
       {1, {:call, __MODULE__, :forget, [oneof([nil | @cwds])]}},
       {1, {:call, __MODULE__, :drop_checkout, [oneof(@cwds)]}},
       {1, {:call, __MODULE__, :forget_pull_request, [oneof([1, 2, 3])]}},
@@ -281,10 +309,13 @@ defmodule HalC2.PullRequestBranchesPropTest do
     state
   end
 
-  def next_state(state, _result, {:call, _, :status, [cwd, branch, list, fresh?, identity]}) do
-    {state, _, _} = step_status(state, cwd, branch, list, fresh?, identity)
+  def next_state(state, _result, {:call, _, :status, [cwd, branch, url, fresh?, identity]}) do
+    {state, _, _} = step_status(state, cwd, branch, url, fresh?, identity)
     state
   end
+
+  def next_state(state, _result, {:call, _, :resolves, [cwd, url, choice]}),
+    do: put_in(state.github[reader(cwd, url)], resolution(url, choice))
 
   def next_state(state, _result, {:call, _, :answers, [key, answer]}),
     do: put_in(state.github[key], answer)
@@ -373,10 +404,22 @@ defmodule HalC2.PullRequestBranchesPropTest do
   defp known(known, key, {:ok, nil}), do: Map.delete(known, key)
   defp known(known, _key, {:error, _}), do: known
 
-  # `{state, shown, asked}`: the list as a lookup of it answers, the branch matched in it,
-  # and what that leaves shown and kept for the head.
-  defp step_status(state, cwd, branch, list, fresh, identity) do
-    {state, {answer, _read?}, asked} = step_lookup(state, list, fresh)
+  # `{state, shown, {looked up, lists read}}`: who the remote is read as, the list as a
+  # lookup of it answers (none when the look-up failed), the branch matched in it, and
+  # what that leaves shown and kept for the head.
+  defp step_status(state, cwd, branch, url, fresh, identity) do
+    {state, {resolved, _read?}, looked_up} = step_lookup(state, reader(cwd, url), fresh)
+
+    {state, answer, asked} =
+      case resolved do
+        {:ok, remote} ->
+          list = {:list, {remote.api, remote.login}, remote.repository}
+          {state, {answer, _read?}, asked} = step_lookup(state, list, fresh)
+          {state, answer, {looked_up, List.duplicate(list, asked)}}
+
+        error ->
+          {state, error, {looked_up, []}}
+      end
 
     case {in_list(answer, branch), identity} do
       {:unknown, nil} ->
@@ -427,7 +470,7 @@ defmodule HalC2.PullRequestBranchesPropTest do
   defp entry(state, _key, {:ok, found} = answer) do
     ttl =
       cond do
-        match?(%{pulls: _}, found) -> 30_000
+        match?(%{pulls: _}, found) or match?(%{api: _}, found) -> 30_000
         match?(%{"state" => "open"}, found) -> 60_000
         true -> 300_000
       end
@@ -462,15 +505,17 @@ defmodule HalC2.PullRequestBranchesPropTest do
   end
 
   # What is kept after is checked whole: a miss the list cannot answer keeps it as it was.
+  # Whatever was held, the list read is the remote's own server's.
   def postcondition(
         state,
-        {:call, _, :status, [cwd, branch, list, fresh?, identity]},
-        {shown, asked, known}
+        {:call, _, :status, [cwd, branch, url, fresh?, identity]},
+        {shown, {_looked_up, lists} = asked, known}
       ) do
     {after_state, expected, expected_asked} =
-      step_status(state, cwd, branch, list, fresh?, identity)
+      step_status(state, cwd, branch, url, fresh?, identity)
 
-    shown == expected and asked == expected_asked and known == after_state.known
+    shown == expected and asked == expected_asked and known == after_state.known and
+      Enum.all?(lists, fn {:list, {api, _login}, _} -> api == @urls[url] end)
   end
 
   def postcondition(state, {:call, _, :last_known, [key, identity]}, result) do
@@ -542,20 +587,57 @@ defmodule HalC2.PullRequestBranchesPropTest do
   defp remote({:list, {api, login}, repository}),
     do: %{host: "codeberg.org", api: api, login: login, repository: repository}
 
-  # A branch's status as `HalC2.Vcs` reads it from a Forgejo list: what it shows, how
-  # often the list was asked for, and what is kept afterwards.
-  def status(cwd, branch, list, fresh, identity) do
+  defp reader(cwd, url), do: {:reader, cwd, {url, "o/r"}}
+
+  # What the remote at `url` resolves to: its own server as this login (`:own`) or
+  # another (`:other_login`, only on the default port's server), or not at all.
+  defp resolution(_url, :error), do: {:error, {:unauthenticated, "No matching Forgejo login."}}
+
+  defp resolution(url, choice) do
+    api = @urls[url]
+    login = if choice == :other_login and api =~ ":443", do: {:tea, "you"}, else: {:fj, "me"}
+
+    {:ok,
+     %{kind: "forgejo", host: "codeberg.org", repository: "o/r", url: url, api: api, login: login}}
+  end
+
+  # A branch's status as `HalC2.Vcs` reads it from a Forgejo list
+  # (`ChangeRequests.for_branch/4`): what it shows, how often the remote was looked up
+  # and which lists were read, and what is kept afterwards.
+  def status(cwd, branch, url, fresh, identity) do
+    remote = %{kind: "forgejo", host: "codeberg.org", repository: "o/r", url: url}
+
     task =
       Task.async(fn ->
         cwd
-        |> Branches.repository_pull_requests(remote(list), fresh: real_fresh(fresh))
-        |> ChangeRequests.in_forgejo_list(branch)
+        |> ChangeRequests.for_branch(remote, branch, fresh: real_fresh(fresh))
         |> then(&Branches.settle(cwd, branch, &1, identity))
       end)
 
-    {shown, {_, asked}} = collect_pooled(task, {0, 0})
+    {shown, asked} = collect_status(task, {0, []})
     _ = :sys.get_state(Branches)
     {shown, asked, known()}
+  end
+
+  defp collect_status(%Task{ref: ref} = task, {looked_up, lists}) do
+    receive do
+      {:fetching, {:reader, _, _}, pid} ->
+        send(pid, :answer)
+        collect_status(task, {looked_up + 1, lists})
+
+      {:fetching, {:list, _, _} = list, pid} ->
+        send(pid, :answer)
+        collect_status(task, {looked_up, lists ++ [list]})
+
+      {^ref, shown} ->
+        Process.demonitor(ref, [:flush])
+        {shown, {looked_up, lists}}
+    end
+  end
+
+  def resolves(cwd, url, choice) do
+    {_, answers, _} = :persistent_term.get({__MODULE__, :world})
+    :ets.insert(answers, {reader(cwd, url), resolution(url, choice)})
   end
 
   def lookup_pooled(cwd, branch, fresh, on_read?, identity) do
