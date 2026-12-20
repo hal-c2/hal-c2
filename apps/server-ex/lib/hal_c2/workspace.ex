@@ -167,11 +167,30 @@ defmodule HalC2.Workspace do
     end)
   end
 
+  @doc """
+  `path` with a leading `~/` as the user's home, and `~\\` too when the MC runs on Windows
+  (`config :hal_c2, os_type:` stands in for the host in tests; a stand-in Windows host
+  also reads the backslashes as separators). Any other path is returned as it came.
+  """
+  def home_path(path) do
+    windows? = Application.get_env(:hal_c2, :os_type, :os.type()) == {:win32, :nt}
+
+    case path do
+      "~/" <> rest -> Path.join(HalC2.Paths.user_home(), rest)
+      "~\\" <> rest when windows? -> Path.join(HalC2.Paths.user_home(), slashes(rest))
+      _ -> path
+    end
+  end
+
+  defp slashes(path), do: String.replace(path, "\\", "/")
+
   defp read_target(root, relative, error) do
-    if Path.type(relative) == :absolute do
-      if mc_protected?(relative),
+    home = home_path(relative)
+
+    if Path.type(home) == :absolute do
+      if mc_protected?(home),
         do: error.("workspace_path_outside_root", "'#{relative}' is outside the workspace."),
-        else: {:ok, real(relative), relative}
+        else: {:ok, real(home), home}
     else
       with {:ok, path} <- inside_file(root, relative, error),
            do: {:ok, path, normalize(relative)}
