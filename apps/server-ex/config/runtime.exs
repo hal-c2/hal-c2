@@ -17,7 +17,9 @@ cond do
   true -> :ok
 end
 
-if port = present.("HAL_C2_MC_PORT"), do: config(:hal_c2, port: String.to_integer(port))
+if port = present.("HAL_C2_MC_PORT"),
+  do: config(:hal_c2, port: String.to_integer(port), port_configured: true)
+
 # The address to bind, loopback by default; a LAN or tailnet address lets other devices pair.
 # `HAL_C2_MC_HOST` sits alongside `HAL_C2_MC_PORT`; `HAL_C2_HOST`, the name earlier
 # installs used for it, is the fallback.
