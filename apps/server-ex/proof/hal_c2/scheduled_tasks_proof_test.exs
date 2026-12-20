@@ -102,6 +102,16 @@ defmodule HalC2.ScheduledTasksProofTest do
         "replaces a task's URL token among the MC's secrets: #{@plain}",
       "HalC2.ScheduledTasks handle_cast :tell" =>
         "sends the watchers the view they hold, after a new URL token: #{@plain}",
+      # A thread tells how a task's run ended once it was stopped, cancelled or
+      # rolled back: the task's last status turns failed, or a running run carries
+      # it to its end. No run starts or ends by it, and the model has no statuses;
+      # prop/hal_c2/scheduled_tasks_prop_test.exs checks it never overwrites a newer run.
+      "HalC2.ScheduledTasks.run_ended/2" =>
+        "tells the task how a run it sent ended after the fact: no run starts or ends",
+      "HalC2.ScheduledTasks handle_cast {:outcome, _, _, _}" =>
+        "records the late outcome run_ended/2 sends as the task's last status; no run starts or ends",
+      "HalC2.ScheduledTasks.outside_git?/1" =>
+        "reads whether a project's folder has a repository, to save a worktree as the folder: #{@plain}",
       "HalC2.ScheduledTasks state :webhook_hits" =>
         "counts a webhook task's requests this minute, to refuse more; no run is started or ended by it",
       "HalC2.ScheduledTasks state :webhook_logged" =>

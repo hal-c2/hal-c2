@@ -174,6 +174,111 @@ defmodule HalC2.CheckpointStopTest do
     assert_receive :awaited, 15_000
   end
 
+  # A submodule's restore held nothing of its own, so a rollback killed while it ran
+  # let a turn in the workspace start once the workspace's guard was done, while the
+  # submodule's guard was still stopping the git writing the submodule's files.
+  test "a turn waiting on a killed restore starts only once the submodule git is stopped",
+       %{tmp_dir: tmp} do
+    start_supervised!(HalC2.Checkpoint.Restores)
+    dir = Path.join(tmp, "repo")
+    source = Path.join(tmp, "lib")
+    hold = Path.join(tmp, "hold")
+    for folder <- [dir, source, hold], do: File.mkdir_p!(folder)
+
+    for repo <- [dir, source] do
+      git!(repo, ~w(init -q -b main))
+      File.write!(Path.join(repo, "a.txt"), "one\n")
+      git!(repo, ~w(add a.txt))
+      git!(repo, ~w(-c user.name=t -c user.email=t@t commit -q -m init))
+    end
+
+    git!(dir, ~w(-c protocol.file.allow=always submodule add -q) ++ [source, "vendor/lib"])
+    git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m lib))
+    sub = Path.join(dir, "vendor/lib")
+    :ok = Checkpoint.capture(dir, "refs/hal-c2/test/restore")
+    File.write!(Path.join(sub, "a.txt"), "two\n")
+
+    # The submodule's `git restore` (its private index sits in the workspace's
+    # `.git/modules`) says it is there and waits for a stop.
+    notify = Path.join(hold, "notify")
+    gate = Path.join(hold, "gate")
+    for fifo <- [notify, gate], do: {_, 0} = System.cmd("mkfifo", [fifo])
+    script = Path.join(hold, "git")
+
+    File.write!(script, """
+    #!/bin/sh
+    case "$GIT_INDEX_FILE" in */modules/*hal-c2-restore-index-*)
+      case " $* " in *" restore "*) echo held > '#{notify}'; read _ < '#{gate}'; exit 1;; esac;;
+    esac
+    exec #{System.find_executable("git")} "$@"
+    """)
+
+    File.chmod!(script, 0o755)
+    command = Application.get_env(:hal_c2, :git_command)
+    Application.put_env(:hal_c2, :git_command, script)
+    test = self()
+    handler = {__MODULE__, make_ref()}
+
+    # The submodule's guard says it stopped the git and then waits, so a turn let go
+    # before it is done shows here.
+    :ok =
+      :telemetry.attach_many(
+        handler,
+        [
+          [:hal_c2, :checkpoint, :restore_stopped],
+          [:hal_c2, :checkpoint, :restore_wait],
+          [:hal_c2, :checkpoint, :restore_released]
+        ],
+        fn
+          [_, _, :restore_stopped], _, %{index: index}, _ ->
+            if index =~ "/modules/" do
+              send(test, {:stopped, self()})
+
+              receive do
+                :go -> :ok
+              end
+            end
+
+          [_, _, :restore_wait], _, _, _ ->
+            send(test, :waiting)
+
+          [_, _, :restore_released], _, %{path: path}, _ ->
+            send(test, {:released, path})
+        end,
+        nil
+      )
+
+    on_exit(fn ->
+      :telemetry.detach(handler)
+
+      if command,
+        do: Application.put_env(:hal_c2, :git_command, command),
+        else: Application.delete_env(:hal_c2, :git_command)
+    end)
+
+    worker = spawn(fn -> Checkpoint.restore(dir, "refs/hal-c2/test/restore") end)
+    cat = System.find_executable("cat")
+    port = Port.open({:spawn_executable, cat}, [:binary, :exit_status, args: [notify]])
+    assert_receive {^port, {:data, "held\n"}}, 15_000
+
+    spawn(fn ->
+      :ok = HalC2.Checkpoint.Restores.await(dir)
+      send(test, :awaited)
+    end)
+
+    assert_receive :waiting
+    Process.exit(worker, :kill)
+    assert_receive {:stopped, guard}, 15_000
+
+    # The workspace's own guard is done and its hold gone; the turn still waits.
+    real = HalC2.Checkpoint.Restores.real(dir)
+    assert_receive {:released, ^real}, 15_000
+    assert [_waiting] = :sys.get_state(HalC2.Checkpoint.Restores).waiters
+    refute_received :awaited
+    send(guard, :go)
+    assert_receive :awaited, 15_000
+  end
+
   # A restore's guard started by the release before the guard was shared carries
   # `restore_index`, and must still clean up after a hot upgrade.
   test "a restore guard from before the upgrade still removes its index", %{tmp_dir: tmp} do

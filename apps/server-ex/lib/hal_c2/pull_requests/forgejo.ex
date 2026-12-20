@@ -193,7 +193,7 @@ defmodule HalC2.PullRequests.Forgejo do
 
       states =
         for status <- counted,
-            state = status["status"] || status["state"],
+            state = check_status(status),
             is_binary(state),
             do: state
 
@@ -202,7 +202,7 @@ defmodule HalC2.PullRequests.Forgejo do
       # hold trimmed nonempty names. The state above still fails on them.
       failing =
         for status <- counted,
-            (status["status"] || status["state"]) in ~w(failure error),
+            check_status(status) == "failure",
             name = trimmed(status["context"]),
             do: %{"name" => name, "url" => trimmed(status["target_url"])}
 
@@ -215,15 +215,26 @@ defmodule HalC2.PullRequests.Forgejo do
 
       state =
         cond do
-          Enum.any?(states, &(&1 in ~w(failure error))) -> "failing"
+          Enum.any?(states, &(&1 == "failure")) -> "failing"
           missing? or Enum.any?(states, &(&1 == "pending")) -> "pending"
-          Enum.any?(states, &(&1 in ~w(success warning))) -> "passing"
+          Enum.any?(states, &(&1 in ~w(success neutral))) -> "passing"
           true -> nil
         end
 
       {state, failed}
     else
       _ -> {nil, []}
+    end
+  end
+
+  # A status's state as a `PullRequestCheckStatus`. A job that did not run is
+  # `skipped` and a `warning` is `neutral`: neither is still running, so neither keeps
+  # the checks pending (upstream #16668). A state Forgejo may add later passes through.
+  defp check_status(status) do
+    case status["status"] || status["state"] do
+      state when state in ~w(failure error) -> "failure"
+      "warning" -> "neutral"
+      state -> state
     end
   end
 
@@ -278,6 +289,54 @@ defmodule HalC2.PullRequests.Forgejo do
   # Every status of the head's combined status, which Forgejo pages like a list.
   defp commit_statuses(_cwd, _target, _base, sha) when not is_binary(sha), do: {:ok, []}
 
+  # One status per context: the newest. Forgejo dates a status to the second, so a
+  # pending status and the final one it shared a second with are told apart by their
+  # state (the final one wins, upstream #24871) rather than by their order. Statuses
+  # without a time keep the later one. A status with no context, or a blank one, names
+  # no check to supersede, so each is kept: a blank failure is never masked by a
+  # blank success.
+  defp latest_per_context(statuses) do
+    {order, latest} =
+      Enum.reduce(statuses, {[], %{}}, fn status, {order, latest} ->
+        context = status["context"]
+
+        cond do
+          is_nil(trimmed(context)) ->
+            {[status | order], latest}
+
+          Map.has_key?(latest, context) ->
+            {order, Map.update!(latest, context, &newer(&1, status))}
+
+          true ->
+            {[context | order], Map.put(latest, context, status)}
+        end
+      end)
+
+    for entry <- Enum.reverse(order), do: if(is_binary(entry), do: latest[entry], else: entry)
+  end
+
+  defp newer(held, status) do
+    case {second(held), second(status)} do
+      {a, b} when is_integer(a) and is_integer(b) and a > b -> held
+      {a, a} when is_integer(a) -> same_second(held, status)
+      _ -> status
+    end
+  end
+
+  defp same_second(held, status),
+    do: if(pending?(status) and not pending?(held), do: held, else: status)
+
+  defp pending?(status), do: check_status(status) == "pending"
+
+  defp second(status) do
+    with time when is_binary(time) <- status["updated_at"] || status["created_at"],
+         {:ok, at, _} <- DateTime.from_iso8601(time) do
+      DateTime.to_unix(at)
+    else
+      _ -> nil
+    end
+  end
+
   # The body's `total_count` is the page's own count; the overall one is in the
   # `X-Total-Count` header, and without it a full page says more may follow.
   defp commit_statuses(cwd, target, base, sha, page \\ 1, acc \\ []) do
@@ -296,7 +355,7 @@ defmodule HalC2.PullRequests.Forgejo do
             end
 
           cond do
-            not more? -> {:ok, acc}
+            not more? -> {:ok, latest_per_context(acc)}
             page >= @max_pages -> {:error, {:failed, "Too many commit statuses to read."}}
             true -> commit_statuses(cwd, target, base, sha, page + 1, acc)
           end
@@ -937,7 +996,7 @@ defmodule HalC2.PullRequests.Forgejo do
   defp statuses(cwd, target, base, sha) do
     case commit_statuses(cwd, target, base, sha) do
       {:ok, statuses} ->
-        for s <- statuses, do: %{"name" => s["context"], "status" => s["status"] || s["state"]}
+        for s <- statuses, do: %{"name" => s["context"], "status" => check_status(s)}
 
       _ ->
         []

@@ -246,6 +246,16 @@ defmodule HalC2.CheckpointTest do
     assert whole =~ "+++ b/partial.txt"
   end
 
+  test "baselines git cannot read are errors, not missing", %{dir: dir} do
+    scope = Checkpoint.scope_id("t")
+    :ok = Checkpoint.baseline(dir, scope, 0)
+    config = Path.join([dir, ".git", "config"])
+    File.write!(config, File.read!(config) <> "[broken\n")
+
+    assert ["error", "error"] =
+             for(b <- Checkpoint.baselines(dir, scope, 2, "n", "t", nil), do: b["status"])
+  end
+
   # A run abandoned as failed captures nothing; the next run's start baseline holds what
   # it wrote, as an ownerless checkpoint at its ordinal, so the next turn's own diff
   # starts after it.
@@ -611,6 +621,65 @@ defmodule HalC2.CheckpointTest do
              %{"path" => "new.ex", "kind" => "modified", "additions" => 0, "deletions" => 0},
              %{"path" => "src.ex", "kind" => "modified", "additions" => 3, "deletions" => 1}
            ]
+  end
+
+  describe "a populated submodule" do
+    setup %{dir: dir} do
+      source = dir <> "-lib"
+      File.mkdir_p!(source)
+      on_exit(fn -> File.rm_rf!(source) end)
+      git!(source, ~w(init -q -b main))
+      File.write!(Path.join(source, "lib.txt"), "lib\n")
+      git!(source, ~w(add lib.txt))
+      git!(source, ~w(-c user.name=t -c user.email=t@t commit -q -m init))
+      git!(dir, ~w(-c protocol.file.allow=always submodule add -q) ++ [source, "vendor/lib"])
+      git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m lib))
+      %{sub: Path.join(dir, "vendor/lib")}
+    end
+
+    # With `submodule.recurse` set, the workspace's `git restore` checked each
+    # submodule out at the commit the checkpoint recorded for it, moving its HEAD.
+    test "a restore leaves its HEAD alone when git recurses into submodules",
+         %{dir: dir, sub: sub} do
+      git!(dir, ~w(config submodule.recurse true))
+      head = git!(sub, ~w(rev-parse HEAD))
+      File.write!(Path.join(sub, "lib.txt"), "edited\n")
+      assert :ok = Checkpoint.capture(dir, "refs/hal-c2/test/recurse")
+      File.write!(Path.join(sub, "lib.txt"), "later\n")
+
+      assert :ok = Checkpoint.restore(dir, "refs/hal-c2/test/recurse")
+      assert File.read!(Path.join(sub, "lib.txt")) == "edited\n"
+      assert git!(sub, ~w(rev-parse HEAD)) == head
+      assert git!(sub, ~w(symbolic-ref -q HEAD)) == "refs/heads/main\n"
+    end
+
+    # Submodules were found in the user's index, so one unstaged with `git rm --cached`
+    # was left out while the checkpoint still recorded it from HEAD.
+    test "one unstaged from the index is still captured, restored and deleted",
+         %{dir: dir, sub: sub} do
+      git!(dir, ~w(rm -q --cached vendor/lib))
+      File.write!(Path.join(sub, "lib.txt"), "edited\n")
+      assert :ok = Checkpoint.capture(dir, "refs/hal-c2/test/unstaged")
+      assert Checkpoint.exists?(sub, "refs/hal-c2/test/unstaged")
+      File.write!(Path.join(sub, "lib.txt"), "later\n")
+
+      assert :ok = Checkpoint.restore(dir, "refs/hal-c2/test/unstaged")
+      assert File.read!(Path.join(sub, "lib.txt")) == "edited\n"
+
+      Checkpoint.delete_ref(dir, "refs/hal-c2/test/unstaged")
+      refute Checkpoint.exists?(sub, "refs/hal-c2/test/unstaged")
+    end
+
+    # A listing that failed read as no submodules: the capture recorded each one at its
+    # HEAD, without its edits, and said it was ready.
+    test "a capture that cannot list them fails saying so", %{dir: dir, sub: sub} do
+      File.write!(Path.join(sub, "lib.txt"), "edited\n")
+      File.write!(Path.join(dir, ".git/index"), "not an index")
+
+      assert {:error, reason} = Checkpoint.capture(dir, "refs/hal-c2/test/unlisted")
+      assert reason =~ "could not list submodules"
+      refute Checkpoint.exists?(dir, "refs/hal-c2/test/unlisted")
+    end
   end
 
   defp git!(dir, args) do

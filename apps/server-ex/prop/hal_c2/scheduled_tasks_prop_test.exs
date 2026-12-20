@@ -13,7 +13,7 @@ defmodule HalC2.ScheduledTasksPropTest do
   The promises modelled: the next run of an interval is its period after now and of a
   fixed time is the next wall-clock slot on a permitted weekday; a due task fires once
   per tick however late the tick; a fixed-time run missed by ten minutes or more moves
-  to its next slot instead of firing; a run asked for by hand neither shifts nor doubles
+  to its next slot instead of firing, uncounted, and shows the task failed; a run asked for by hand neither shifts nor doubles
   the schedule; paused and deleted tasks never fire; an MC without automatic actions
   (`HAL_C2_MC_NO_AUTO_ACTIONS`) only aims a due task afresh, and still runs one asked
   for by hand; a task that fails or whose run
@@ -76,6 +76,10 @@ defmodule HalC2.ScheduledTasksPropTest do
   A task's log keeps its last runs, its cap lowered here so it fills: a run held back
   while flows were down, or skipped while its last copy waits, never pushes the oldest
   run that did happen out of a full log.
+
+  A run's end reported after it succeeded (`late_outcome/2`, as `run_ended/2` sends it
+  once a run is stopped, cancelled or rolled back) fails the task, unless it is about a
+  message sent before the task's last run started: a newer run is never overwritten.
 
   The clock stays inside June 2026 so the wall clock has no daylight-saving change, in
   whatever zone the machine is in.
@@ -373,7 +377,8 @@ defmodule HalC2.ScheduledTasksPropTest do
             {3, {:call, __MODULE__, :edit_prompt, [oneof(known), oneof(["ok", "fail"])]}},
             {2, {:call, __MODULE__, :stale_refresh, [oneof(known)]}},
             {2, {:call, __MODULE__, :interrupted_move_boot, [oneof(known)]}},
-            {5, {:call, __MODULE__, :set_destination, [oneof(known), destination()]}}
+            {5, {:call, __MODULE__, :set_destination, [oneof(known), destination()]}},
+            {2, {:call, __MODULE__, :late_outcome, [oneof(known), boolean()]}}
           ]
         )
     )
@@ -551,6 +556,16 @@ defmodule HalC2.ScheduledTasksPropTest do
 
   def next_state(state, _result, {:call, _, :set_auto, [auto]}), do: %{state | auto: auto}
 
+  # How a task's last run ended reaches it after the run reported success: a run
+  # stopped, cancelled or rolled back later fails it. One about an older run
+  # (`fresh` false) changes nothing, and nor does one after a failure.
+  def next_state(state, _result, {:call, _, :late_outcome, [id, true]}) do
+    case state.tasks[id] do
+      %{status: "succeeded"} -> put_in(state.tasks[id].status, "failed")
+      _ -> state
+    end
+  end
+
   def next_state(state, _result, {:call, _, :hold, [thread]}),
     do: %{state | held: MapSet.put(state.held, thread)}
 
@@ -583,8 +598,9 @@ defmodule HalC2.ScheduledTasksPropTest do
   end
 
   # Every enabled task that is due at `now` runs once, and is aimed afresh, however
-  # long overdue; a fixed time that is ten minutes or more overdue is only re-aimed,
-  # and so is every due task on an MC without automatic actions. A run that ends as
+  # long overdue; a fixed time that is ten minutes or more overdue is only re-aimed
+  # and marked failed, and every due task on an MC without automatic actions only
+  # re-aimed. A run that ends as
   # it begins (`outcome`) sends nothing.
   defp tick(state, outcome \\ nil) do
     Enum.reduce(Enum.sort(state.tasks), {state, []}, fn {id, task}, {state, fired} ->
@@ -592,9 +608,13 @@ defmodule HalC2.ScheduledTasksPropTest do
         not task.enabled or task.next == nil or task.next > state.now ->
           {state, fired}
 
-        not state.auto or
-            (match?({:fixed, _, _}, task.schedule) and state.now - task.next >= @grace) ->
+        not state.auto ->
           {put_in(state.tasks[id].next, next_run(state, task.schedule, state.now)), fired}
+
+        # A missed fixed-time slot is no run, but the task shows it failed (#34815).
+        match?({:fixed, _, _}, task.schedule) and state.now - task.next >= @grace ->
+          task = %{task | next: next_run(state, task.schedule, state.now), status: "failed"}
+          {put_in(state.tasks[id], task), fired}
 
         # Its last prompt still waits in its thread: skipped, uncounted.
         MapSet.member?(state.waiting, {task.thread, id}) ->
@@ -1289,6 +1309,16 @@ defmodule HalC2.ScheduledTasksPropTest do
   end
 
   # What HAL_C2_MC_NO_AUTO_ACTIONS sets when the MC starts.
+  # A run's end reported as a thread would (`ScheduledTasks.run_ended/2`), about
+  # a message sent now (`fresh`) or before any run of the task's started.
+  def late_outcome(id, fresh) do
+    flush()
+    sent = if fresh, do: HalC2.Orchestration.Entities.now(), else: "2000-01-01T00:00:00.000Z"
+    GenServer.cast(ScheduledTasks, {:outcome, id, sent, "The run was stopped."})
+    _ = :sys.get_state(ScheduledTasks)
+    :ok |> wrap() |> finish()
+  end
+
   def set_auto(auto) do
     flush()
     Application.put_env(:hal_c2, :auto_actions, auto)
