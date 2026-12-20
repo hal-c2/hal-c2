@@ -100,7 +100,9 @@ defmodule HalC2.Steps.SourceControl.PullRequestThreads do
 
   step ~r/^the user starts a thread on pull request 42 in (?<mode>the local checkout|a new worktree)$/,
        %{args: [mode]} = context do
-    context |> answer_view() |> start(mode_of(mode))
+    if context[:az_pr],
+      do: HalC2.Steps.SourceControl.AzureListStatus.start_thread(context, mode_of(mode)),
+      else: context |> answer_view() |> start(mode_of(mode))
   end
 
   step "the project's checkout switches to the pull request's branch", context do

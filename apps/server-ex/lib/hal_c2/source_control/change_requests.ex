@@ -46,7 +46,7 @@ defmodule HalC2.SourceControl.ChangeRequests do
 
   def for_branch(cwd, %{kind: "azure-devops"}, branch, _opts) do
     args =
-      ["repos", "pr", "list", "--detect", "true", "--source-branch", branch] ++
+      ["repos", "pr", "list", "--detect", "true", "--source-branch", azure_query(branch)] ++
         ~w(--status all --top 20 --only-show-errors --output json)
 
     # `--source-branch` matches a fork's branch of the same name too, newest first, so
@@ -358,6 +358,12 @@ defmodule HalC2.SourceControl.ChangeRequests do
       _ -> "open"
     end
   end
+
+  # `az` puts the branch in the query string unescaped, so a "#" would cut the request
+  # off and an existing pull request read as none (upstream #31928). Only what a query
+  # cannot hold is escaped; a ref's "/" stays, as `az` checks its prefixes literally.
+  defp azure_query(branch),
+    do: URI.encode(branch, &(URI.char_unreserved?(&1) or &1 in ~c"/!*'()"))
 
   defp azure_state(status) do
     case status |> to_string() |> String.trim() |> String.downcase() do

@@ -1043,6 +1043,13 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewAzure do
     Map.put(context, :activity, activity)
   end
 
+  @doc """
+  The code of an Azure DevOps pull request that changes the one file `path`, read as the
+  client reads it; the diff's slices are in `:slices`.
+  """
+  def review_file(context, path, old, new),
+    do: context |> azure_code([[changed(path, old, new)]]) |> open_code()
+
   defp open_code(context) do
     case post_diff(context, nil) do
       {200, slice} ->

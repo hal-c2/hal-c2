@@ -155,7 +155,9 @@ defmodule HalC2.PullRequests.Checkout do
     parsed = url && PullRequests.parse_remote(url)
 
     kind =
-      if parsed && parsed.kind in ~w(gitlab bitbucket forgejo), do: parsed.kind, else: "github"
+      if parsed && parsed.kind in ~w(gitlab bitbucket forgejo azure-devops),
+        do: parsed.kind,
+        else: "github"
 
     %{remote: remote, url: url, kind: kind, repository: parsed && parsed.repository}
   end
@@ -245,6 +247,52 @@ defmodule HalC2.PullRequests.Checkout do
          do: {:ok, pr}
   end
 
+  # Azure publishes no ref for a pull request's head, so only an open one from this very
+  # repository (no fork) has a branch worth fetching by name; any other counts as from
+  # another repository, whose branch of the same name is not its head.
+  defp fetch_pr(cwd, %{kind: "azure-devops"} = host, reference) do
+    with {:ok, number} <- number(reference, ~r/(?:^|\/pullrequest\/)(\d+)(?:$|[\/?#])/),
+         {:ok, out, _} <-
+           SourceControl.Cli.run(
+             "az",
+             ~w(repos pr show --detect true --only-show-errors --output json --id #{number}),
+             cd: cwd,
+             timeout: 30_000
+           ),
+         {:ok, pr} <- decode(out),
+         do: {:ok, azure(pr, host)}
+  end
+
+  defp azure(pr, host) do
+    web = get_in(pr, ["repository", "webUrl"])
+
+    same? =
+      pr["status"] == "active" and is_nil(pr["forkSource"]) and is_binary(web) and
+        is_binary(host.url) and
+        AgentSessions.remote_key(web) == AgentSessions.remote_key(host.url)
+
+    %{
+      "number" => pr["pullRequestId"],
+      "title" => pr["title"],
+      "url" => web && "#{web}/pullrequest/#{pr["pullRequestId"]}",
+      "baseRefName" => azure_branch(pr["targetRefName"]),
+      "headRefName" => azure_branch(pr["sourceRefName"]),
+      "state" =>
+        case pr["status"] do
+          "completed" -> "MERGED"
+          "abandoned" -> "CLOSED"
+          _ -> "OPEN"
+        end,
+      "isCrossRepository" => not same?,
+      "headRepository" => nil,
+      "headOwner" => nil,
+      "headSha" => get_in(pr, ["lastMergeSourceCommit", "commitId"])
+    }
+  end
+
+  defp azure_branch("refs/heads/" <> branch), do: branch
+  defp azure_branch(other), do: other
+
   defp number(reference, pattern) do
     case Regex.run(pattern, reference) do
       [_, number] ->
@@ -253,7 +301,7 @@ defmodule HalC2.PullRequests.Checkout do
       _ ->
         {:error,
          {:failed,
-          "Specify a pull request number or #{if pattern.source =~ "pulls", do: "Forgejo", else: "Bitbucket"} pull request URL."}}
+          "Specify a pull request number or #{if pattern.source =~ "pulls", do: "Forgejo", else: if(pattern.source =~ "pullrequest", do: "Azure DevOps", else: "Bitbucket")} pull request URL."}}
     end
   end
 
@@ -502,6 +550,19 @@ defmodule HalC2.PullRequests.Checkout do
          do: {:ok, head}
   end
 
+  # Azure publishes no pull request ref either; unlike Bitbucket's, a head it cannot
+  # place in this repository is not guessed from a branch of the same name.
+  defp checkout(cwd, %{kind: "azure-devops"} = host, pr) do
+    head = pr["headRefName"]
+
+    with {:ok, remote} <-
+           head_remote(cwd, host, pr) ||
+             {:error, {:failed, "Azure DevOps has no pull request ref to fetch."}},
+         {:ok, _} <- Git.ok(cwd, ["fetch", "--quiet", "--no-tags", "--", remote, head]),
+         {:ok, _} <- Git.ok(cwd, ["checkout", "--quiet", "-B", head, "FETCH_HEAD"]),
+         do: {:ok, head}
+  end
+
   # As fj's checkout (`checkoutChangeRequest`): the server's `refs/pull/<n>/head`,
   # fetched from the repository's SSH address when the checkout is reached over SSH,
   # into `pulls/<n>`, then brought to the head keeping uncommitted files.
@@ -672,7 +733,7 @@ defmodule HalC2.PullRequests.Checkout do
   end
 
   defp pr_ref(%{kind: "gitlab"}, pr), do: "refs/merge-requests/#{pr["number"]}/head"
-  defp pr_ref(%{kind: "bitbucket"}, _pr), do: nil
+  defp pr_ref(%{kind: kind}, _pr) when kind in ~w(bitbucket azure-devops), do: nil
   defp pr_ref(_host, pr), do: "refs/pull/#{pr["number"]}/head"
 
   defp fetch_branch(cwd, remote, head),

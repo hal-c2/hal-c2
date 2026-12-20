@@ -286,14 +286,14 @@ Feature: Threads that work on or link pull requests
     And not the reason the first attempt failed
 
   # Upstream #17725: Azure DevOps publishes only refs/pull/<n>/merge, never a head ref.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: An Azure DevOps pull request from the same repository is checked out by its branch
     Given open Azure DevOps pull request 42 comes from the branch "feature/azure-checkout" of the checkout's own repository
     When the user starts a thread on pull request 42 in a new worktree
     Then "feature/azure-checkout" is fetched from the checkout's remote
     And the thread starts in a worktree on the pull request's head that follows "origin/feature/azure-checkout"
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: An Azure DevOps pull request is not checked out from a branch that only shares its name
     Given Azure DevOps pull request 42 <origin>
     And the checkout's remote has a branch of the same name

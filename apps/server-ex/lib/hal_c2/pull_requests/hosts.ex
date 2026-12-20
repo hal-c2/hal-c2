@@ -100,8 +100,11 @@ defmodule HalC2.PullRequests.Hosts do
           do: {:ok, String.trim(name)},
           else: {:error, {:failed, "Azure CLI returned no account for the current sign-in."}}
 
-      error ->
+      {:error, {:missing, _}} = error ->
         error
+
+      error ->
+        azure_creator(root) || error
     end
   end
 
@@ -506,8 +509,8 @@ defmodule HalC2.PullRequests.Hosts do
           "list",
           "--detect",
           "true",
-          "--repository",
-          repository,
+          # Joined, so a name starting with `-` stays the option's value.
+          "--repository=#{repository}",
           "--status",
           status,
           "--include-links"
@@ -524,6 +527,21 @@ defmodule HalC2.PullRequests.Hosts do
 
     with {:ok, items, more} <- collect(fetch, &azure_item/1, 100, opts[:before]) do
       {:ok, %{items: by_update(items), more: more}}
+    end
+  end
+
+  # `az devops login` signs in with a personal access token, which `az account show`
+  # knows nothing about and nothing in `az` prints whose it is (upstream #17725).
+  # `--creator me` is resolved by the extension itself, so the viewer's own newest pull
+  # request names them; someone who has opened none stays unnamed (nil).
+  defp azure_creator(root) do
+    args = ~w(repos pr list --detect true --creator me --status all --top 1)
+
+    with {:ok, [raw | _]} <- cli_json("az", args, root),
+         %{"login" => login} <- azure_actor(raw["createdBy"]) do
+      {:ok, login}
+    else
+      _ -> nil
     end
   end
 

@@ -2153,11 +2153,18 @@ defmodule HalC2.PullRequests do
           {nil, ""}
       end
 
-    repository = path |> String.trim("/") |> String.replace_suffix(".git", "")
+    repository = String.trim(path, "/")
 
     if host && repository != "" do
       host = String.downcase(host)
       kind = kind(host)
+
+      # Azure DevOps clone URLs carry no `.git` suffix, so one is part of the name
+      # (upstream #36576).
+      repository =
+        if kind == "azure-devops",
+          do: repository,
+          else: String.replace_suffix(repository, ".git", "")
 
       # GitHub names a repository `owner/name`; anything else is not addressable there.
       if kind != "github" or Regex.match?(~r/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/, repository),

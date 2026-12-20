@@ -581,13 +581,22 @@ defmodule HalC2.Vcs do
         do: {path, {ins, del, stat["previousPath"]}}
   end
 
+  # What the remote's recorded HEAD names; with none recorded, an Azure DevOps remote is
+  # asked for its repository's default branch (`HalC2.SourceControl.AzureDefaultBranch`).
   defp default_branch(cwd) do
     with remote when is_binary(remote) <- Git.primary_remote(cwd),
          prefix = "refs/remotes/#{remote}/",
          {:ok, ^prefix <> branch} <- Git.ok(cwd, ["symbolic-ref", prefix <> "HEAD"]) do
       String.trim(branch)
     else
-      _ -> nil
+      _ -> host_default_branch(cwd)
+    end
+  end
+
+  defp host_default_branch(cwd) do
+    with remote when is_binary(remote) <- Git.primary_remote(cwd),
+         url when is_binary(url) <- Git.remote_url(cwd, remote) do
+      HalC2.SourceControl.AzureDefaultBranch.lookup(cwd, url)
     end
   end
 

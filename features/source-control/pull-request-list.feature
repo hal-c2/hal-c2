@@ -542,14 +542,14 @@ Feature: Browsing pull requests
 
   # Upstream #22782: the remote spells a space as %20, and the Azure CLI looked that name up
   # literally and answered 404.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: An Azure DevOps repository with a space in its name lists its pull requests
     Given the project's remote is "git@ssh.dev.azure.com:v3/acme/shop/My%20Repo"
     When the user lists pull requests
     Then the pull requests of "My Repo" are listed
     And the list does not say "my%20repo could not be read."
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A token sign-in that has opened no pull request cannot name its viewer
     Given the Azure DevOps CLI is signed in only with a personal access token
     And the user has opened no pull request in "dev.azure.com/acme/shop/_git/web"
@@ -2183,7 +2183,7 @@ Feature: Browsing pull requests
       | GitLab       | locked              | open     |
       | GitLab       | closed with a merge time | merged |
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Azure DevOps rows are dated by when they closed
     Given a completed pull request on Azure DevOps that was closed on 5 July
     When the user lists pull requests
@@ -2607,7 +2607,7 @@ Feature: Browsing pull requests
       | labels=4089 |
 
   # Upstream #36576: preserve .git in Azure DevOps repository names.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Azure DevOps keeps a literal .git in a repository name
     Given an Azure DevOps project contains both "Tool.git" and "Tool"
     When the user lists pull requests for "Tool.git"
