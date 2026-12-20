@@ -525,6 +525,25 @@ defmodule HalC2.AgentSessionsTest do
     end
   end
 
+  test "a Codex session whose first prompt is only a page-context block takes its title from the next",
+       %{tmp_dir: dir, app: app} do
+    page = ~s(<external_codex_apps_open_page>{"page_id":null}</external_codex_apps_open_page>)
+    path = Path.join([dir, "codex", "sessions", "2026", "09", "24", "rollout-page-only.jsonl"])
+
+    jsonl(path, [
+      %{"type" => "session_meta", "payload" => %{"id" => "page-only", "cwd" => app}},
+      typed(page),
+      typed("Fix the import titles")
+    ])
+
+    project("p1", app)
+    assert {:ok, _} = AgentSessions.import_project(%{"projectId" => "p1"})
+
+    state = thread("import:codex:page-only")
+    assert thread_entity(state)["title"] == "Fix the import titles"
+    assert texts(state) == [{"user", page}, {"user", "Fix the import titles"}]
+  end
+
   describe "a rewound Codex session" do
     test "is imported with the history each rollout builds on", %{tmp_dir: dir, app: app} do
       {session, _paths, _offsets} = rewound_codex(dir, app)
