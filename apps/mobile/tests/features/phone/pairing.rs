@@ -192,7 +192,7 @@ fn link_to(world: &mut World, origin: &str, label: &str, environment_id: &str) -
     seller.label = label.to_owned();
     seller.environment_id = environment_id.to_owned();
     seller.tokens.push(token.clone());
-    format!("{origin}/?token={token}")
+    format!("{origin}/pair#token={token}")
 }
 
 /// What `origin`'s MC sold so far.
