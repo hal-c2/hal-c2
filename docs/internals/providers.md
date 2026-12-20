@@ -80,11 +80,14 @@ boundary.
 
 ## Provider diagnostics
 
-[`HalC2.ProviderLog`](../../apps/server-ex/lib/hal_c2/provider_log.ex) keeps native event logs
-(lifecycle events, responses, failures). Token deltas and duplicate raw frames are filtered before
-payloads are copied or redacted. Log payloads have a 64 KiB budget; large or deeply nested
-payloads become structural summaries that retain routing identifiers, methods, status, and error
-fields. These limits apply to diagnostics; provider event handling is unchanged.
+[`HalC2.ProviderLog`](../../apps/server-ex/lib/hal_c2/provider_log.ex) keeps a log per thread of
+the provider's native events (lifecycle events, responses, failures) beside the changes HAL-C2
+committed to the thread's stream for them, so a support log shows both what was sent and what HAL-C2
+made of it. Token deltas, streamed text and a tool's intermediate output snapshots (logged at its
+start and once it settles) are filtered before payloads are copied or redacted; a frame that fails
+to decode is logged as a bounded, redacted failure. Log payloads have a 64 KiB budget; large or
+deeply nested payloads become structural summaries that retain routing identifiers, methods,
+status, and error fields. These limits apply to diagnostics; provider event handling is unchanged.
 
 Codex's initialization opts out of `turn/diff/updated`: HAL-C2 derives diffs from checkpoints. The
 logger filters those notifications when an older provider still sends them.

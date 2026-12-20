@@ -273,8 +273,9 @@ defmodule HalC2.Application do
       {:error, message} ->
         Logger.error(message)
         # The handlers write from processes of their own, which the halt would cut off.
-        for %{id: id, module: :logger_std_h} <- :logger.get_handler_config(),
-            do: :logger_std_h.filesync(id)
+        for %{id: id, module: module} <- :logger.get_handler_config(),
+            module in [:logger_std_h, HalC2.LogOutput],
+            do: module.filesync(id)
 
         System.halt(@store_damaged)
     end

@@ -1630,4 +1630,251 @@ defmodule HalC2.Steps.Platform.Diagnostics do
     assert "ws.rpc.server.getSettings" in Enum.map(rpc_spans(), & &1["name"])
     context
   end
+
+  # --- provider event logging: start-up, HAL-C2's events, settled tools, frames ------
+
+  # Every record of a log, `{stream, record}`, in order: "NTIVE" as the provider sent it,
+  # "CANON" what HAL-C2 made of it.
+  defp streams(path) do
+    path
+    |> File.read!()
+    |> String.split("\n", trim: true)
+    |> Enum.map(fn line ->
+      assert [_, stream, json] = Regex.run(~r/^\[[^\]]+\] (NTIVE|CANON): (.*)$/, line)
+      {stream, JSON.decode!(json)}
+    end)
+  end
+
+  defp prompt(context) do
+    reply =
+      HalC2.JsonRpc.Connection.call(context.conn, "session/prompt", %{"sessionId" => "acp-1"})
+
+    assert {:ok, %{"stopReason" => "end_turn"}} = reply
+    context
+  end
+
+  step "the provider log folder cannot be created", context do
+    # Running, with its folder there, so the MC's restart starts it again.
+    Mc.ensure(HalC2.ProviderLog.Retention)
+    dir = HalC2.ProviderLog.dir()
+    File.rm_rf!(dir)
+    # A file where the folder goes: no folder can be made there, even as root.
+    File.mkdir_p!(Path.dirname(dir))
+    File.write!(dir, "")
+    ExUnit.Callbacks.on_exit(fn -> File.rm_rf(dir) end)
+    World.capture_log(context)
+  end
+
+  step "the MC starts without provider event logging", context do
+    assert Process.alive?(Process.whereis(HalC2.ProviderLog.Retention))
+    refute HalC2.ProviderLog.enabled?()
+    provider_event("thread-unlogged", "turn/started")
+    refute File.exists?(HalC2.ProviderLog.path("thread-unlogged"))
+    context
+  end
+
+  step "a warning says why", context do
+    logged = World.logged(context)
+    # A regular file stands where the folder goes.
+    assert logged =~
+             "Provider event logging is off: its folder #{HalC2.ProviderLog.dir()} cannot be created (not a directory)"
+
+    context
+  end
+
+  step "a provider runs a turn", context do
+    context =
+      context
+      |> World.create_thread("logged", "widgets")
+      |> World.socket_message("logged", "say hello")
+
+    World.await_run(context, "logged", &(&1["status"] == "completed"))
+    Map.put(context, :logged, HalC2.ProviderLog.path(World.thread_id(context, "logged")))
+  end
+
+  step "the log holds the events as the provider sent them", context do
+    methods = for {"NTIVE", %{"method" => method}} <- streams(context.logged), do: method
+    assert "turn/started" in methods
+    assert "item/completed" in methods
+    assert "turn/completed" in methods
+    context
+  end
+
+  step "the events HAL-C2 made of them", context do
+    records = Enum.with_index(streams(context.logged))
+
+    assert Enum.any?(records, fn {{stream, record}, _} ->
+             stream == "CANON" and record["kind"] == "message" and is_map(record["patch"])
+           end)
+
+    # The run ends after the provider said its turn ended, made of what it said.
+    [ended] = for {{"NTIVE", %{"method" => "turn/completed"}}, at} <- records, do: at
+
+    assert Enum.any?(records, fn
+             {{"CANON", %{"kind" => "run", "patch" => %{"s" => %{"status" => "completed"}}}}, at} ->
+               at > ended
+
+             _ ->
+               false
+           end)
+
+    context
+  end
+
+  step "a provider reports a tool's output growing while the tool runs", context do
+    context
+    |> scripted_provider(~S"""
+    import json, sys
+    def update(u):
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "method": "session/update",
+            "params": {"sessionId": "acp-1", "update": u}}) + "\n")
+    for line in sys.stdin:
+        msg = json.loads(line)
+        if msg.get("method") == "session/prompt":
+            update({"sessionUpdate": "tool_call", "toolCallId": "tc-grow", "title": "Run",
+                    "status": "pending"})
+            for n in range(1, 4):
+                update({"sessionUpdate": "tool_call_update", "toolCallId": "tc-grow",
+                        "status": "in_progress",
+                        "content": [{"type": "content",
+                                     "content": {"type": "text", "text": "line\n" * n}}]})
+            update({"sessionUpdate": "tool_call_update", "toolCallId": "tc-grow",
+                    "status": "completed",
+                    "content": [{"type": "content",
+                                 "content": {"type": "text", "text": "line\n" * 4}}]})
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"],
+                "result": {"stopReason": "end_turn"}}) + "\n")
+            sys.stdout.flush()
+    """)
+    |> prompt()
+  end
+
+  defp tool_records do
+    for {_, %{"params" => %{"update" => %{"toolCallId" => "tc-grow"} = update}}} <-
+          log_records(),
+        do: update
+  end
+
+  step "the log keeps the tool's start and its final result", context do
+    assert [
+             %{"sessionUpdate" => "tool_call", "status" => "pending"},
+             %{"sessionUpdate" => "tool_call_update", "status" => "completed"} = final
+           ] = tool_records()
+
+    assert [%{"content" => %{"text" => "line\nline\nline\nline\n"}}] = final["content"]
+    context
+  end
+
+  step "not each intermediate snapshot", context do
+    refute Enum.any?(tool_records(), &(&1["status"] == "in_progress"))
+    context
+  end
+
+  step "a provider's raw frame is decoded", context do
+    context
+    |> scripted_provider(~S"""
+    import json, sys
+    for line in sys.stdin:
+        msg = json.loads(line)
+        if msg.get("method") == "session/prompt":
+            sys.stdout.write('{"jsonrpc": "2.0", "method": "session/update", "params": {"apiKey": "sk-cut\n')
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "method": "session/update",
+                "params": {"sessionId": "acp-1",
+                           "update": {"sessionUpdate": "plan", "entries": []}}}) + "\n")
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"],
+                "result": {"stopReason": "end_turn"}}) + "\n")
+            sys.stdout.flush()
+    """)
+    |> prompt()
+  end
+
+  step "the log keeps the decoded frame", context do
+    assert Enum.any?(log_records(), fn {_, record} ->
+             match?(%{"params" => %{"update" => %{"sessionUpdate" => "plan"}}}, record)
+           end)
+
+    # Decoded, never as the text it came in.
+    refute Enum.any?(log_records(), fn {_, record} -> is_binary(record) end)
+    context
+  end
+
+  step "a frame that failed to decode is logged as a failure", context do
+    assert [failure] = for({_, %{"stage" => "decode_failed"} = r} <- log_records(), do: r)
+    assert failure["frame"] =~ ~s("method": "session/update")
+    assert failure["frame"] =~ ~s("apiKey": "[REDACTED]")
+    refute failure["frame"] =~ "sk-cut"
+    assert failure["byteLength"] > 0
+    context
+  end
+
+  # --- git status without a remote -----------------------------------------------------
+
+  step "a project's repository has no remote", context do
+    put_env(:trace, true)
+    Mc.ensure({Registry, keys: :duplicate, name: HalC2.Traces.Registry})
+    context = World.create_project(context, "unshared")
+    assert World.git!(World.project(context, "unshared").root, ["remote"]) == ""
+    context
+  end
+
+  step "its git status refreshes", context do
+    :ok = HalC2.Traces.subscribe("ws.rpc.vcs.refreshStatus")
+    cwd = World.project(context, "unshared").root
+    {status, context} = rpc!(context, "vcs.refreshStatus", %{"cwd" => cwd})
+    assert %{"isRepo" => true, "refName" => "main"} = status
+    assert_receive {:hal_c2_span, "ws.rpc.vcs.refreshStatus", _}, 5_000
+    context
+  end
+
+  step "diagnostics count no failure for it", context do
+    {traces, context} = rpc!(context, "server.getTraceDiagnostics")
+
+    assert %{"count" => 1, "failureCount" => 0} =
+             Enum.find(traces["topSpansByCount"], &(&1["name"] == "ws.rpc.vcs.refreshStatus"))
+
+    assert traces["failureCount"] == 0
+    context
+  end
+
+  # --- a full disk under the log output ----------------------------------------------
+
+  @full_disk :hal_c2_full_disk
+
+  step "the filesystem holding the MC's log output becomes completely full", context do
+    device = HalC2.Test.FullDevice.start()
+    # A handler as the MC's console is at boot, moved as `HalC2.LogFile.install/0` moves it.
+    :ok = :logger.add_handler(@full_disk, :logger_std_h, %{config: %{type: {:device, device}}})
+    ExUnit.Callbacks.on_exit(fn -> :logger.remove_handler(@full_disk) end)
+    :ok = HalC2.LogOutput.guard(@full_disk)
+    assert {:ok, %{module: HalC2.LogOutput}} = :logger.get_handler_config(@full_disk)
+    context
+  end
+
+  # A request handler's process that logs a line and ends: how it ended.
+  defp logging_request(line) do
+    {pid, ref} = spawn_monitor(fn -> require(Logger) && Logger.warning(line) end)
+    assert_receive {:DOWN, ^ref, :process, ^pid, reason}, 5_000
+    reason
+  end
+
+  step "the MC writes log lines while handling requests", context do
+    handler = Process.whereis(:"#{HalC2.LogOutput}_#{@full_disk}")
+    ref = Process.monitor(handler)
+    first = logging_request("a log line on a full disk")
+    # The failed write ends the handler's process, as a full disk does.
+    assert_receive {:DOWN, ^ref, :process, ^handler, _}, 5_000
+    later = for n <- 1..3, do: logging_request("log line #{n} on a full disk")
+    {_, context} = rpc!(context, "server.getSettings")
+    Map.put(context, :logging_requests, [first | later])
+  end
+
+  step "the MC absorbs the log-write failure and stays running instead of crashing", context do
+    assert Enum.all?(context.logging_requests, &(&1 == :normal))
+    # The handler stays as it is, its lines lost. Removing it is what crashes: `:logger`
+    # reports the removal on stderr from the process that logged, and on a full disk
+    # that report raises there.
+    assert {:ok, %{module: HalC2.LogOutput}} = :logger.get_handler_config(@full_disk)
+    {_, context} = rpc!(context, "server.getSettings")
+    context
+  end
 end

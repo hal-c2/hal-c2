@@ -3,8 +3,9 @@ defmodule HalC2.LogFile do
   The MC's own log file, `<state>/logs/server.log`, written on every run (a dev MC
   too), so an incident can be traced after its terminal is gone.
 
-  An Erlang `:logger` file handler (`logger_std_h`) with the console's formatter does
-  the writing, and its own rotation bounds the disk: the live
+  An Erlang `:logger` file handler (`logger_std_h`, through `HalC2.LogOutput`, as is the
+  console's, so a full disk under either loses log lines instead of crashing whatever
+  logged them) with the console's formatter does the writing, and its own rotation bounds the disk: the live
   `server.log` and 4 rotated (`server.log.0` to `.3`, compressed as they rotate), 5 files
   of 2 MB, 10 MB at most. The
   console keeps its output.
@@ -23,11 +24,15 @@ defmodule HalC2.LogFile do
   @doc "The log file's path."
   def path, do: Path.join([HalC2.Paths.state_dir(), "logs", "server.log"])
 
-  @doc "Adds the file handler; idempotent. `{:error, reason}` leaves the console as it was."
+  @doc """
+  Adds the file handler and puts the console's on `HalC2.LogOutput`; idempotent.
+  `{:error, reason}` leaves the console as it was.
+  """
   # The path is the MC's own state directory plus a fixed name; no request names it.
   # sobelow_skip ["Traversal.FileModule"]
   def install do
     path = path()
+    _ = HalC2.LogOutput.guard(:default)
 
     with :ok <- File.mkdir_p(Path.dirname(path)),
          :ok <- add(path) do
@@ -54,7 +59,7 @@ defmodule HalC2.LogFile do
       formatter: console_formatter()
     }
 
-    case :logger.add_handler(@handler, :logger_std_h, config) do
+    case :logger.add_handler(@handler, HalC2.LogOutput, config) do
       :ok -> :ok
       {:error, {:already_exist, _}} -> :ok
       {:error, reason} -> {:error, reason}

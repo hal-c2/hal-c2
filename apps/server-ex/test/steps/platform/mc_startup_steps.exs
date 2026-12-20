@@ -149,7 +149,7 @@ defmodule HalC2.Steps.Platform.NodeStartup do
     require Logger
     Logger.warning("mc-log-file-scenario-line")
     Logger.flush()
-    :logger_std_h.filesync(:hal_c2_log_file)
+    HalC2.LogOutput.filesync(:hal_c2_log_file)
     assert File.read!(HalC2.LogFile.path()) =~ "mc-log-file-scenario-line"
     context
   end

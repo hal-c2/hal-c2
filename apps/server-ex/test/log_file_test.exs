@@ -23,7 +23,7 @@ defmodule HalC2.LogFileTest do
 
     Logger.warning("log-file-test-marker")
     Logger.flush()
-    :logger_std_h.filesync(:hal_c2_log_file)
+    HalC2.LogOutput.filesync(:hal_c2_log_file)
 
     assert File.read!(HalC2.LogFile.path()) =~ "log-file-test-marker"
   end
@@ -43,7 +43,7 @@ defmodule HalC2.LogFileTest do
 
     Logger.error("log-file-color-marker")
     Logger.flush()
-    :logger_std_h.filesync(:hal_c2_log_file)
+    HalC2.LogOutput.filesync(:hal_c2_log_file)
 
     contents = File.read!(HalC2.LogFile.path())
     assert contents =~ "log-file-color-marker"
@@ -83,7 +83,7 @@ defmodule HalC2.LogFileTest do
 
       Logger.info("log-file-info-marker")
       Logger.flush()
-      :logger_std_h.filesync(:hal_c2_log_file)
+      HalC2.LogOutput.filesync(:hal_c2_log_file)
       assert File.read!(HalC2.LogFile.path()) =~ "log-file-info-marker"
     end
 

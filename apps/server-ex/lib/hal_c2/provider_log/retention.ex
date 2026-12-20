@@ -169,6 +169,8 @@ defmodule HalC2.ProviderLog.Retention do
       {{:"$1", {:removing, :_}, :"$2"}, [], [{{:"$1", 0, :"$2"}}]}
     ])
 
+    # A folder that cannot be made turns the logs off for this run, not the MC.
+    _ = HalC2.ProviderLog.prepare()
     sweep(before_removal || fn -> :ok end, removing)
     Process.send_after(self(), :check, @every)
     {:ok, nil}
