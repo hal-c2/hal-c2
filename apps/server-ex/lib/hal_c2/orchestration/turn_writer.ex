@@ -1158,7 +1158,9 @@ defmodule HalC2.Orchestration.TurnWriter do
           changes =
             baseline_changes(stream, baselines) ++
               checkpoint_changes(stream, state.turn, checkpoint, at) ++
-              ended(stream, state.turn.ids, status, failure, checkpoint, at)
+              ended(stream, state.turn.ids, status, failure, checkpoint, at,
+                stop_reason: Map.get(state.turn, :stop_reason)
+              )
 
           {Enum.filter(changes, &is_tuple/1), {:ended, queue_starts?(stream, state.thread_id)}}
         else
@@ -1201,11 +1203,15 @@ defmodule HalC2.Orchestration.TurnWriter do
   defp queue_starts?(stream, thread_id),
     do: (StreamState.get(stream, "thread")[thread_id] || %{})["archivedAt"] == nil
 
-  # The changes that end the run. `provider_turn`, when given, is how the provider turn
+  # The changes that end the run. `provider_turn:`, when given, is how the provider turn
   # ended apart from the run (a run the store failed): `"running"` leaves it running. One
   # already recorded as ended keeps how it ended, as boot recovery leaves it (a Codex
-  # goal's turn, completed while its run went on).
-  defp ended(stream, ids, status, failure, checkpoint, at, provider_turn \\ nil) do
+  # goal's turn, completed while its run went on). `stop_reason:` is why the provider
+  # stopped an interrupted run itself (a Codex hook's reason), shown when nobody else
+  # asked it to stop.
+  defp ended(stream, ids, status, failure, checkpoint, at, opts \\ []) do
+    provider_turn = opts[:provider_turn]
+
     failure =
       stream
       |> queued_start_failure(ids, status, failure)
@@ -1247,7 +1253,7 @@ defmodule HalC2.Orchestration.TurnWriter do
               if status == "completed", do: unmark(thread, ids), else: thread
             end))
         ),
-      status == "interrupted" && interrupt_result(stream, ids, at),
+      status == "interrupted" && interrupt_result(stream, ids, at, opts[:stop_reason]),
       failure && status == "failed" &&
         settle.(
           "provider-session",
@@ -1619,7 +1625,7 @@ defmodule HalC2.Orchestration.TurnWriter do
                   failure,
                   checkpoint,
                   at,
-                  opts[:provider_turn]
+                  provider_turn: opts[:provider_turn]
                 )
 
             {Enum.filter(changes, &is_tuple/1),
@@ -2101,8 +2107,8 @@ defmodule HalC2.Orchestration.TurnWriter do
 
   # "Run interrupted" in the transcript, under the stop's request when there was
   # one, saying who stopped it: the user, an agent (with its reason), or the
-  # provider itself when nobody asked.
-  defp interrupt_result(stream, ids, at) do
+  # provider itself when nobody asked, with its own reason when it gave one.
+  defp interrupt_result(stream, ids, at, stop_reason) do
     item_id = "turn-item:run:#{ids.run}:signal:interrupt-result"
 
     request =
@@ -2122,21 +2128,22 @@ defmodule HalC2.Orchestration.TurnWriter do
           %{
             "title" => "Interrupted",
             "parentItemId" => "turn-item:run:#{ids.run}:signal:interrupt-request",
-            "message" => stopped_by(request)
+            "message" => stopped_by(request, stop_reason)
           }
         )
       )
   end
 
-  defp stopped_by(nil), do: "Stopped by the provider"
-  defp stopped_by(%{"forcedAt" => at}) when is_binary(at), do: "Force stopped by user"
+  defp stopped_by(nil, reason) when is_binary(reason), do: reason
+  defp stopped_by(nil, _reason), do: "Stopped by the provider"
+  defp stopped_by(%{"forcedAt" => at}, _reason) when is_binary(at), do: "Force stopped by user"
 
-  defp stopped_by(%{"stoppedBy" => "agent", "message" => reason})
+  defp stopped_by(%{"stoppedBy" => "agent", "message" => reason}, _reason)
        when is_binary(reason) and reason != "Interrupt requested",
        do: "Stopped by an agent: #{reason}"
 
-  defp stopped_by(%{"stoppedBy" => "agent"}), do: "Stopped by an agent"
-  defp stopped_by(_request), do: "Stopped by user"
+  defp stopped_by(%{"stoppedBy" => "agent"}, _reason), do: "Stopped by an agent"
+  defp stopped_by(_request, _reason), do: "Stopped by user"
 
   # A sandboxed run has no checkpoint: its agent worked in the sandbox's copy of the
   # folder, which is a pull request's checkout whose `.gitattributes` would have git

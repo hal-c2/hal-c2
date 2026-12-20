@@ -1040,4 +1040,45 @@ defmodule HalC2.Steps.Orchestration.AutoSettle do
 
     context
   end
+
+  # --- a self-settle and a queued message sent into the turn (upstream #36896) -------
+  # The message was queued before the agent asked: one the user queues after drops the
+  # settle (`HalC2.Orchestration.requested_settle/5`).
+  step "the agent asked to settle the thread after this turn", context do
+    title = "Self-settling"
+    context = World.working_thread(context, title)
+    {{:ok, _}, context} = World.send_message(context, title, "one more thing")
+    assert [{"one more thing", queued}] = World.queued(context, title)
+
+    assert {:ok, %{"settlesWhenTurnEnds" => true}} =
+             World.mcp_tool(context, title, "hal_c2_thread_organize", %{"action" => "settle"})
+
+    context |> Map.put(:thread, title) |> Map.put(:queued_run, queued)
+  end
+
+  # Send now steers the queued message into the running turn, whose provider answers it
+  # and ends the turn.
+  step "the user sends a queued message into that turn and the turn ends", context do
+    title = context.thread
+    [running] = Enum.filter(World.runs(context, title), &(&1["status"] == "running"))
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "queued-message.promote-to-steer",
+        "threadId" => World.thread_id(context, title),
+        "queuedRunId" => context.queued_run["id"],
+        "targetRunId" => running["id"]
+      })
+
+    World.await_runs(context, title, ["completed", "cancelled"])
+    context
+  end
+
+  # The settle is written with the end of the turn (`requested_settle/5`).
+  step "the thread settles", context do
+    thread = World.thread(context, context.thread)
+    assert thread["settledOverride"] == "settled"
+    assert thread["settleRequest"] == nil
+    context
+  end
 end

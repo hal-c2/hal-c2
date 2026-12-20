@@ -403,7 +403,7 @@ Feature: Delegating tasks to subagents
     And the task's later result still wakes "parent"
 
   # Upstream #32573: a wait that returned after "parent"'s run had ended used up the result, so "parent" was never woken.
-  @backlog @mc
+  @mc
   Scenario: A wait that returns after its caller's run ended still wakes the caller
     Given the agent in "parent" delegated a task and waits on it
     And "parent"'s run ends before the wait returns
@@ -1328,7 +1328,6 @@ Feature: Delegating tasks to subagents
       | ending                                                    | result                                             |
       | completes without an assistant message                    | Child task completed without an assistant result.  |
       | is interrupted without an assistant message               | Child task ended with status interrupted.          |
-      | fails with "Rate limit reached" after it already answered | Rate limit reached                                 |
 
   @mc
   Scenario: A task whose subagent is waiting on tasks of its own is not finished yet
@@ -1589,7 +1588,7 @@ Feature: Delegating tasks to subagents
     Then the parent still receives both children's results
 
   # Upstream #32815: cancelling one queued completion wake dropped the wakes of its siblings.
-  @backlog @mc
+  @mc
   Scenario: Cancelling one queued completion keeps its siblings' wakes
     Given the results of two finished children wait in the parent's queue
     When the user cancels the first
@@ -1614,16 +1613,17 @@ Feature: Delegating tasks to subagents
 
   # Upstream #21676: cancelling a task whose turn had ended but whose background work still ran
   # stopped the work while the task kept reading "completed" and the caller kept waiting.
-  @backlog @mc
-  Scenario: Cancelling a task with only background work left reports it interrupted
+  # Upstream's "interrupted" is what a cancelled task reads there; here it reads "cancelled".
+  @mc
+  Scenario: Cancelling a task with only background work left reports it cancelled
     Given the subagent of task "one" ended its turn and left a command running in the background
     When "parent" cancels task "one"
     Then the background command is stopped
-    And task "one" reads "interrupted"
+    And task "one" reads "cancelled"
     And "parent" is no longer waiting for it
   # Upstream #27387: a steer during a waiting delegate_task ended the wait without a task id, and
   # a result that landed while the caller's turn still ran was never delivered.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A steer during a wait on a task keeps the task's result
     Given the agent in "parent" delegated a task and is waiting on it
     When the user steers "parent"
@@ -1648,11 +1648,18 @@ Feature: Delegating tasks to subagents
 
   # Upstream #25680: a child's question queued a wake on its parent that still ran after the
   # child finished or the question was answered.
-  @backlog @mc
-  Scenario: A wake about a child's question is dropped once the question is gone
+  @mc
+  Scenario Outline: A wake about a child's question is dropped once the question is gone
     Given a delegated child asked a question and a wake about it is queued on its busy parent
-    When the child finishes, or its question is answered or closed, before the parent's turn ends
+    When <gone> before the parent's turn ends
     Then the parent is not woken about that question
+
+    Examples:
+      | gone                         |
+      | the child finishes           |
+      | its question is answered     |
+      | its question is closed       |
+
   # Upstream #26776: following up on a finished remote delegated task with hal_c2_thread_send did not wake the parent when it finished.
   # Waits on remote delegation (#3159): the MC tracks a follow-up only while the child lives on the
   # parent's MC; a send to a child that moved away runs there, where the parent is unknown.
@@ -1663,11 +1670,16 @@ Feature: Delegating tasks to subagents
     Then the follow-up is tracked as a new delegated task that wakes the parent thread when it completes
   # Upstream #34568: a delegated task result or still-owed task was lost across a wake turn or
   # retry when the parent ran again before reading every finished worker.
-  @backlog @mc @priority-high
-  Scenario: Delegated task results and still-owed workers survive wake turns and retries
+  @mc @priority-high
+  Scenario Outline: Delegated task results and still-owed workers survive wake turns and retries
     Given "parent" delegated two tasks and the first finishes while the second still runs
-    When "parent" runs a wake turn or retries a turn before the second task finishes
+    When "parent" <turn> before the second task finishes
     Then the first task's result and the still-owed second task remain preserved for "parent"
+
+    Examples:
+      | turn             |
+      | runs a wake turn |
+      | retries a turn   |
 
   # Upstream #34790: delegating to another machine with a driver name (such as "claude") failed to
   # find a matching provider instance on the target machine.
@@ -1687,7 +1699,7 @@ Feature: Delegating tasks to subagents
 
   # Upstream #34915: a failed delegated task returned only the final error even when the child had
   # already written a detailed assistant message before failing.
-  @backlog @mc
+  @mc
   Scenario: A failed delegated task includes the child's last assistant message alongside the error
     Given a delegated child task wrote an assistant message before failing with an error
     When the parent reads or receives the failed task outcome
