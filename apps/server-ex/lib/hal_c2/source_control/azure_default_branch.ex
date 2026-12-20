@@ -24,26 +24,34 @@ defmodule HalC2.SourceControl.AzureDefaultBranch do
     with %{} = repository <- repository(remote_url),
          {:ok, args} <- args(repository) do
       key = {repository.organization, repository.project, repository.name}
-
-      # A held answer is given here and now, whatever the wait: a task would answer it
-      # only once scheduled, which a wait of 0 does not allow for.
-      case Identities.held("azure-default-branch", "azure-devops", key) do
-        {:ok, branch} -> branch
-        :miss -> ask(cwd, args, key, wait)
-      end
+      ask(key, fn -> read(cwd, args) end, wait)
     else
       _ -> nil
     end
   end
 
+  @doc """
+  What `read` answers for the repository `key`, held for ten minutes: a held answer at
+  once, whatever the wait; else `read` is started, unless one is already running for
+  `key`, and waited on for `wait` ms. nil when no answer came within the wait.
+  """
+  def ask(key, read, wait) do
+    # A held answer is given here and now: a task would answer it only once scheduled,
+    # which a wait of 0 does not allow for.
+    case Identities.held("azure-default-branch", "azure-devops", key) do
+      {:ok, branch} -> branch
+      :miss -> start(key, read, wait)
+    end
+  end
+
   # Let go of once the wait is over: the ask outlives this caller, and its late answer
   # is dropped (the reply's alias is gone) rather than left in the caller's mailbox.
-  defp ask(cwd, args, key, wait) do
+  defp start(key, read, wait) do
     task =
       Task.async(fn ->
         ask_once(key, fn ->
           Identities.believed("azure-default-branch", "azure-devops", key, fn ->
-            {:ok, read(cwd, args)}
+            {:ok, read.()}
           end)
         end)
       end)
