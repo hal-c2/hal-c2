@@ -1857,6 +1857,14 @@ defmodule HalC2.OrchestrationPropTest do
       match?(%{instance: ^instance}, thread && running(thread))
   end
 
+  # A promote of this queued message asks the running turn's provider to take it.
+  defp steers?(thread, msg) do
+    run = running(thread)
+
+    run != nil and not thread.messages[msg].notice and
+      Enum.find(thread.runs, &(&1.msg == msg)).instance == run.instance
+  end
+
   # The running turn is interrupted for `msg`, which it names (`steeredByRunId`).
   defp steered_by(thread, msg),
     do: set_runs(thread, &if(&1.status == :running, do: Map.put(&1, :by, msg), else: &1))
