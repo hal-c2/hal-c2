@@ -2730,7 +2730,8 @@ defmodule HalC2.ScheduledTasks do
       Enum.all?(~w(nextRunAt lastRunStatus threadId), &(task[&1] == nil or is_binary(task[&1]))) and
       (task["runCount"] == nil or is_integer(task["runCount"])) and
       (task["flow"] == nil or
-         (is_binary(task["flow"]["flowId"]) and is_binary(task["flow"]["nodeId"]))) and
+         (is_map(task["flow"]) and is_binary(task["flow"]["flowId"]) and
+            is_binary(task["flow"]["nodeId"]))) and
       (task["page"] == nil or is_map(task["page"])) and
       Enum.all?(~w(webhookDeliveries webhookIgnored), &list_of_maps?(task[&1])) and
       (task["webhookKeys"] == nil or is_map(task["webhookKeys"]))

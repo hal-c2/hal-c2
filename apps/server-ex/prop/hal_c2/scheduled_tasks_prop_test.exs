@@ -85,6 +85,9 @@ defmodule HalC2.ScheduledTasksPropTest do
   use PropCheck
   use PropCheck.StateM
 
+  # The shapes a stored record's "flow" may be wrong in.
+  @garbage_flows [%{"flowId" => 1}, "x", 7, true, [1], %{}]
+
   alias HalC2.ScheduledTasks
 
   @moduletag timeout: :infinity
@@ -351,7 +354,7 @@ defmodule HalC2.ScheduledTasksPropTest do
         {8, {:call, __MODULE__, :advance, [delta(state)]}},
         {2, {:call, __MODULE__, :restart_after, [oneof([0, 5_000, 1_800_000, 7_200_000])]}},
         {3, {:call, __MODULE__, :flows_bounce, [oneof([:before, :during, :live]), delta(state)]}},
-        {1, {:call, __MODULE__, :corrupt_restart, []}},
+        {1, {:call, __MODULE__, :corrupt_restart, [oneof(@garbage_flows)]}},
         {2, {:call, __MODULE__, :set_auto, [boolean()]}},
         {1, {:call, __MODULE__, :list, []}},
         {1, {:call, __MODULE__, :migrate, []}},
@@ -543,7 +546,8 @@ defmodule HalC2.ScheduledTasksPropTest do
     do: state |> cut(how, delta, later) |> tick() |> elem(0)
 
   # A record nobody can read changes nothing for the others.
-  def next_state(state, _result, {:call, _, :corrupt_restart, []}), do: state |> tick() |> elem(0)
+  def next_state(state, _result, {:call, _, :corrupt_restart, [_]}),
+    do: state |> tick() |> elem(0)
 
   def next_state(state, _result, {:call, _, :set_auto, [auto]}), do: %{state | auto: auto}
 
@@ -774,7 +778,7 @@ defmodule HalC2.ScheduledTasksPropTest do
   defp expected_fires(state, {:call, _, :cut_short, [how, delta, later]}),
     do: state |> cut(how, delta, later) |> tick() |> elem(1) |> Enum.sort()
 
-  defp expected_fires(state, {:call, _, :corrupt_restart, []}),
+  defp expected_fires(state, {:call, _, :corrupt_restart, [_]}),
     do: state |> tick() |> elem(1) |> Enum.sort()
 
   defp expected_fires(state, {:call, _, :run_now, [id]}),
@@ -890,7 +894,8 @@ defmodule HalC2.ScheduledTasksPropTest do
   end
 
   # The unreadable record is kept, and no longer shows a run going.
-  defp ok?(_state, {:call, _, :corrupt_restart, []}, result), do: result == {:garbage, ["failed"]}
+  defp ok?(_state, {:call, _, :corrupt_restart, [_]}, result),
+    do: result == {:garbage, ["failed"]}
 
   defp ok?(_state, _call, result), do: result == :ok
 
@@ -1511,7 +1516,7 @@ defmodule HalC2.ScheduledTasksPropTest do
 
   # The service stops, a record it cannot read, shown running, joins its file, and it
   # starts again.
-  def corrupt_restart do
+  def corrupt_restart(flow) do
     flush()
     sup = Process.get({HalC2.Prop, :services})
     :ok = Supervisor.terminate_child(sup, ScheduledTasks)
@@ -1523,7 +1528,7 @@ defmodule HalC2.ScheduledTasksPropTest do
         {:error, _} -> []
       end
 
-    File.write!(path, JSON.encode!(records ++ [@garbage]))
+    File.write!(path, JSON.encode!(records ++ [%{@garbage | "flow" => flow}]))
     {:ok, _} = Supervisor.restart_child(sup, ScheduledTasks)
     {:ok, _} = ScheduledTasks.subscribe(self())
     {:ok, tasks, fired} = tick_and_settle()
