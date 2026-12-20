@@ -65,6 +65,83 @@ defmodule HalC2.Steps.Connections.ConnectionModes do
     context
   end
 
+  # --- addresses a Windows MC advertises ---------------------------------------------
+
+  # Host-only adapters are renamed by their users, so only their hardware addresses
+  # (VirtualBox 0A:00:27, VMware 00:50:56) say what they are.
+  @host_only_ips ["192.168.56.1", "192.168.88.1"]
+  @lan_ip "192.168.1.20"
+  @tailnet_ip "100.101.102.103"
+
+  step "an MC on Windows listens on every address", context do
+    World.put_app_env(:os_type, {:win32, :nt})
+    World.put_app_env(:host, "0.0.0.0")
+    context
+  end
+
+  step "the machine has a VirtualBox and a VMware host-only adapter under renamed connection names",
+       context do
+    World.put_app_env(:interfaces, {:ok, adapters(host_only: true, lan: true)})
+    context
+  end
+
+  step "the MC reports the addresses it can be reached on", context do
+    {:ok, %{"address" => lan}} = HalC2.Web.address(%{})
+
+    # Without the LAN, what is left is the tailnet: the host-only adapters stay out.
+    World.put_app_env(:interfaces, {:ok, adapters(host_only: true, lan: false)})
+    {:ok, %{"address" => tailnet}} = HalC2.Web.address(%{})
+
+    World.put_app_env(:host, "192.168.56.1")
+    {:ok, %{"address" => bound}} = HalC2.Web.address(%{})
+    Map.put(context, :reported, %{lan: lan, tailnet: tailnet, bound: bound})
+  end
+
+  step "the host-only adapters' addresses are not advertised", context do
+    for ip <- @host_only_ips,
+        address <- [context.reported.lan, context.reported.tailnet],
+        do: refute(address =~ ip)
+
+    context
+  end
+
+  step "its LAN and tailnet addresses still are", context do
+    assert context.reported.lan == "http://#{@lan_ip}:#{context.mc.port}"
+    assert context.reported.tailnet == "http://#{@tailnet_ip}:#{context.mc.port}"
+    context
+  end
+
+  step "an MC bound explicitly to a host-only address still advertises it", context do
+    assert context.reported.bound == "http://192.168.56.1:#{context.mc.port}"
+    context
+  end
+
+  defp adapters(host_only: host_only, lan: lan) do
+    up = [:up, :running]
+
+    host_only_adapters =
+      if host_only,
+        do: [
+          {~c"Ethernet 3",
+           [flags: up, hwaddr: [0x0A, 0x00, 0x27, 0, 0, 0x0C], addr: {192, 168, 56, 1}]},
+          {~c"Ethernet 4",
+           [flags: up, hwaddr: [0x00, 0x50, 0x56, 0xC0, 0, 8], addr: {192, 168, 88, 1}]}
+        ],
+        else: []
+
+    lan_adapter =
+      if lan,
+        do: [
+          {~c"Ethernet",
+           [flags: up, hwaddr: [0x3C, 0x52, 0x82, 1, 2, 3], addr: {192, 168, 1, 20}]}
+        ],
+        else: []
+
+    host_only_adapters ++
+      lan_adapter ++
+      [{~c"Tailscale", [flags: up, hwaddr: [0, 0, 0, 0, 0, 0], addr: {100, 101, 102, 103}]}]
+  end
+
   # --- Tailscale Serve ---------------------------------------------------------------
 
   step "the MC's machine is on a tailnet", context do

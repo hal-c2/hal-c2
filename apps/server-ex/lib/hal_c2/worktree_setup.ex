@@ -98,7 +98,8 @@ defmodule HalC2.WorktreeSetup do
   @doc """
   The setup's last step: starts the agent on the prepared run. `:interrupted` when the
   user stopped the run first, or archiving the thread cancelled it, so the setup ends
-  as cancelled rather than failed.
+  as cancelled rather than failed. A run cancelled any other way (the setup's own
+  clean-up) is not this setup's to release, and the setup fails.
   """
   def release(thread_id, run_id) do
     case Orchestration.release_prepared(thread_id, run_id) do
@@ -106,11 +107,25 @@ defmodule HalC2.WorktreeSetup do
         :ok
 
       {:error, reason} ->
-        run = HalC2.Streams.state(thread_id) |> HalC2.StreamState.get("run") |> Map.get(run_id)
-
-        if match?(%{"status" => status} when status in ~w(interrupted cancelled), run),
+        if stopped?(HalC2.Streams.state(thread_id), thread_id, run_id),
           do: :interrupted,
           else: {:error, "The agent could not start: #{message(reason)}"}
+    end
+  end
+
+  # The user's stop (`run.interrupt`), or the archive that cancelled the run with its
+  # preparation (`Orchestration.archived_queue/3`): the archive and the cancel commit
+  # together, so a cancelled run on an archived thread is the archive's.
+  defp stopped?(state, thread_id, run_id) do
+    case HalC2.StreamState.get(state, "run")[run_id] do
+      %{"status" => "interrupted"} ->
+        true
+
+      %{"status" => "cancelled"} ->
+        HalC2.StreamState.get(state, "thread")[thread_id]["archivedAt"] != nil
+
+      _ ->
+        false
     end
   end
 

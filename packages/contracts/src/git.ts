@@ -243,6 +243,17 @@ const VcsStatusLocalShape = {
     /** The repository's top on the environment, which every `files[].path` is relative to. */
     rootPath: Schema.optional(Schema.String),
   }),
+  /**
+   * The Changes totals: from the merge base of the branch's base and HEAD to the working
+   * tree. With no base (`baseRef` null) they are the working tree's.
+   */
+  branchChanges: Schema.optional(
+    Schema.Struct({
+      baseRef: Schema.NullOr(TrimmedNonEmptyStringSchema),
+      insertions: NonNegativeInt,
+      deletions: NonNegativeInt,
+    }),
+  ),
 };
 
 const VcsStatusRemoteShape = {

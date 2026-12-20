@@ -484,7 +484,9 @@ Feature: Background activity and the background service
       Then the service is written where the service manager looks, and starts at login
       And its status, restart and uninstall use that same folder
 
-    @mc @priority-low
+    # Windows runs the background service through Task Scheduler now (the Rule "Running the
+    # background service on Windows" below), so the install no longer refuses there.
+    @dropped @mc @priority-low
     Scenario: Windows has no background service yet
       Given the MC runs on Windows
       When the user installs the background service
@@ -600,7 +602,8 @@ Feature: Background activity and the background service
 
   Rule: Running the background service on Windows
 
-    @backlog @mc
+    # The MC runs this against a fake schtasks.exe; a real Windows host is hal-c2#3258.
+    @mc
     Scenario: A Windows host runs the background service and supports remote updates
       Given HAL-C2 runs on Windows
       When the user installs the background service

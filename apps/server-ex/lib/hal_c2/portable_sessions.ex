@@ -634,8 +634,8 @@ defmodule HalC2.PortableSessions do
         Application.get_env(:hal_c2, :agent_sessions_home)
       )
 
-  @doc "The Codex home an instance keeps its sessions in."
-  def codex_home(instance), do: home(instance, "CODEX_HOME", ".codex")
+  @doc "The Codex home an instance keeps its sessions in (`HalC2.Codex.Home.sessions_home/2`)."
+  def codex_home(instance), do: HalC2.Codex.Home.sessions_home(instance, user_home())
 
   @doc "The folder a Pi instance keeps its sessions in."
   def pi_sessions(instance) do

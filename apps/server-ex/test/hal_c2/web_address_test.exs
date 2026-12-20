@@ -45,6 +45,43 @@ defmodule HalC2.WebAddressTest do
     end
   end
 
+  describe "host-only adapters of VirtualBox and VMware" do
+    @host_only {~c"Ethernet 3",
+                [
+                  flags: [:up, :running],
+                  hwaddr: [0x0A, 0, 0x27, 0, 0, 1],
+                  addr: {192, 168, 56, 1}
+                ]}
+    @real {~c"Ethernet",
+           [flags: [:up, :running], hwaddr: [0x3C, 0x52, 0x82, 1, 2, 3], addr: {10, 0, 3, 114}]}
+
+    setup do
+      previous = Application.fetch_env(:hal_c2, :os_type)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, value} -> Application.put_env(:hal_c2, :os_type, value)
+          :error -> Application.delete_env(:hal_c2, :os_type)
+        end
+      end)
+    end
+
+    test "do not count on Windows, whatever their connection is called" do
+      Application.put_env(:hal_c2, :os_type, {:win32, :nt})
+      assert Web.network_ip({:ok, [@host_only, @real]}) == "10.0.3.114"
+    end
+
+    test "are all a Windows guest has, and then they are its network" do
+      Application.put_env(:hal_c2, :os_type, {:win32, :nt})
+      assert Web.network_ip({:ok, [@host_only]}) == "192.168.56.1"
+    end
+
+    test "are a Linux guest's own network card" do
+      Application.put_env(:hal_c2, :os_type, {:unix, :linux})
+      assert Web.network_ip({:ok, [@host_only, @real]}) == "192.168.56.1"
+    end
+  end
+
   describe "the address of an MC listening on every interface" do
     setup do
       previous = Application.get_env(:hal_c2, :host)

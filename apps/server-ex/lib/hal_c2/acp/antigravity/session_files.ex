@@ -44,19 +44,36 @@ defmodule HalC2.Acp.Antigravity.SessionFiles do
   @doc "The profile's temp folder, where per-process runtime directories live."
   def temp_dir(profile), do: Path.join([profile, "antigravity-acp", "tmp"])
 
+  # The runtime unpacks deep paths, which Windows fails unless long paths are
+  # enabled, so there the runtime directories sit in the system's temp folder
+  # (short), in a folder of their own per profile, never inside the profile.
+  # `:os_type` stands in for the host in tests, as elsewhere.
+  defp runtime_root(profile) do
+    case Application.get_env(:hal_c2, :os_type, :os.type()) do
+      {:win32, _} ->
+        id = :crypto.hash(:sha256, profile) |> Base.encode16(case: :lower) |> binary_part(0, 8)
+        Path.join(System.tmp_dir!(), "hal-c2-agy-" <> id)
+
+      _ ->
+        temp_dir(profile)
+    end
+  end
+
   @doc """
-  A fresh per-process runtime directory under the profile's temp folder,
-  sweeping directories no live process holds first. `{:error, message}`
-  when it cannot be made.
+  A fresh per-process runtime directory under the profile's temp folder (the
+  system's on Windows), sweeping directories no live process holds first.
+  `{:error, message}` when it cannot be made.
   """
   def runtime_dir(profile) do
-    tmp = temp_dir(profile)
+    tmp = runtime_root(profile)
     sweep(tmp)
     dir = Path.join(tmp, "run-#{System.unique_integer([:positive])}")
     # Held before it exists, so another launch's sweep cannot take it in between.
     live_add(dir)
 
-    case File.mkdir_p(dir) do
+    # The profile's own temp folder is made too: where the runtime directory
+    # sits outside the profile (Windows), it is no longer the parent of one.
+    case with(:ok <- File.mkdir_p(dir), do: File.mkdir_p(temp_dir(profile))) do
       :ok ->
         {:ok, dir}
 

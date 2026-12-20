@@ -71,4 +71,18 @@ defmodule HalC2.PullRequests.SyncKeyTest do
              "remote: #{remote}"
     end
   end
+
+  test "an Azure DevOps Server bare name keys its checkout's repository on the server's port" do
+    remote = "https://devops.acme.test:8443/tfs/acme/shop/_git/web"
+    identity = remote |> PullRequests.parse_remote() |> Map.put(:remote_url, remote)
+
+    assert PullRequests.sync_key(%{"repository" => "web", "number" => 7}, identity) ==
+             %{
+               "host" => "devops.acme.test:8443",
+               "repository" => "tfs/acme/shop/_git/web",
+               "number" => 7
+             }
+
+    assert PullRequests.sync_key(%{"repository" => "other", "number" => 7}, identity) == nil
+  end
 end

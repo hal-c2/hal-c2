@@ -640,6 +640,65 @@ step("{string} is shown as one link", async (ctx: MarkdownWorld, address: string
   expect(await snapshot(ctx)).toContain(address);
 });
 
+// --- Windows paths as link and image destinations ---------------------------------------
+
+/** The destinations the reply links, and the paths they must point at. */
+interface WindowsPathWorld extends MarkdownWorld {
+  expectedLinks?: Array<{ text: string; url: string }>;
+}
+
+const WINDOWS_IMAGE = String.raw`C:\Users\me\shot.png`;
+
+step(
+  String.raw`a message with an image destination like C:\Users\me\shot.png`,
+  async (ctx: WindowsPathWorld) => {
+    await answer(ctx, `The shot: ![shot](${WINDOWS_IMAGE}) and [the file](${WINDOWS_IMAGE}).`);
+    ctx.expectedLinks = [
+      { text: "shot", url: WINDOWS_IMAGE },
+      { text: "the file", url: WINDOWS_IMAGE },
+    ];
+  },
+);
+
+step("it is shown", async (ctx: WindowsPathWorld) => {
+  await settleUi(ctx);
+});
+
+step("the path is used as written, not read as escapes", (ctx: WindowsPathWorld) => {
+  expect(linksOf(ctx)).toEqual(ctx.expectedLinks!);
+});
+
+// A destination with a space is written in angle brackets, as Markdown asks.
+// Beside the path as written, the same path with its ampersand as a character
+// reference, and one whose reference is itself escaped, so it decodes once.
+step(
+  "an assistant reply contains a Markdown link or image pointing to {string}",
+  async (ctx: WindowsPathWorld, path: string) => {
+    const referenced = path.replaceAll("&", "&amp;");
+    const twice = path.replaceAll("&", "&amp;amp;");
+    await answer(
+      ctx,
+      `See ![shot](<${path}>), [the shot](<${referenced}>) and [the name](<${twice}>).`,
+    );
+    ctx.expectedLinks = [
+      { text: "shot", url: path },
+      { text: "the shot", url: path },
+      { text: "the name", url: path.replaceAll("&", "&amp;") },
+    ];
+  },
+);
+
+step("the Markdown destination is parsed", async (ctx: WindowsPathWorld) => {
+  await settleUi(ctx);
+});
+
+step(
+  "the Windows path separators are preserved intact while valid Markdown character references decode once",
+  (ctx: WindowsPathWorld) => {
+    expect(linksOf(ctx)).toEqual(ctx.expectedLinks!);
+  },
+);
+
 step(
   "the agent answers with an ordered list numbered {int} to {int}",
   async (ctx: MarkdownWorld, from: number, to: number) => {

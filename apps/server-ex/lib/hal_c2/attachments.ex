@@ -1248,16 +1248,32 @@ defmodule HalC2.Attachments do
   defp resolve(%{"_tag" => "workspace-file", "threadId" => thread_id, "path" => relative} = r),
     do: project_file(r, thread_root(thread_id), relative)
 
-  defp resolve(%{"_tag" => "draft-workspace-file", "cwd" => cwd, "path" => relative} = r),
-    do: project_file(r, cwd, relative)
+  # A draft's home-relative path (`~/` or `~\\`) is a file on the host, as a media file is.
+  defp resolve(%{"_tag" => "draft-workspace-file", "cwd" => cwd, "path" => relative} = r) do
+    case HalC2.Workspace.home_path(relative) do
+      ^relative -> project_file(r, cwd, relative)
+      home -> media_file(r, home, nil)
+    end
+  end
 
   # A media file may be anywhere the MC can read, but only a media type: by
   # what the path resolves to, so a link named like media reads no other file.
-  defp resolve(%{"_tag" => "media-file", "threadId" => thread_id, "path" => path} = resource) do
+  defp resolve(%{"_tag" => "media-file", "threadId" => thread_id, "path" => path} = resource),
+    do: media_file(resource, HalC2.Workspace.home_path(path), thread_root(thread_id))
+
+  defp resolve(%{"_tag" => tag} = resource),
+    do:
+      error(
+        "AssetWorkspaceResolutionError",
+        resource,
+        "#{tag} files are not served by this MC yet."
+      )
+
+  defp media_file(resource, path, root) do
     full =
       if Path.type(path) == :absolute,
         do: path,
-        else: Path.join(thread_root(thread_id) || "/", path)
+        else: Path.join(root || "/", path)
 
     resolved = HalC2.Workspace.real(full)
 
@@ -1275,14 +1291,6 @@ defmodule HalC2.Attachments do
         {:ok, resolved, media_type(resolved), Path.basename(full)}
     end
   end
-
-  defp resolve(%{"_tag" => tag} = resource),
-    do:
-      error(
-        "AssetWorkspaceResolutionError",
-        resource,
-        "#{tag} files are not served by this MC yet."
-      )
 
   # The mime library lacks these audio types, which would otherwise serve as
   # application/octet-stream.

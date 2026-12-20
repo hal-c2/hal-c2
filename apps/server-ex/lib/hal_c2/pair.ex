@@ -388,7 +388,7 @@ defmodule HalC2.Pair do
     # A running MC's record names its bind only when one was set (the default is
     # loopback); this tool's own setting describes no other MC.
     bind = if running, do: running["host"], else: Application.get_env(:hal_c2, :host)
-    ip = bind in ["0.0.0.0", "::"] && HalC2.Web.network_ip(:inet.getifaddrs())
+    ip = bind in ["0.0.0.0", "::"] && HalC2.Web.network_ip(HalC2.Web.interfaces())
 
     if ip,
       do: "http://#{ip}:#{port}",

@@ -2156,6 +2156,46 @@ defmodule HalC2.Steps.Platform.AttachmentsAndAssets do
     context
   end
 
+  # --- Windows home-relative paths ----------------------------------------------------------
+
+  # A stand-in Windows host (`os_type`) whose user home is a folder of this one, holding a
+  # picture; the project has no "~" folder.
+  step "the MC runs on Windows and a file exists under the user's home directory", context do
+    World.put_app_env(:os_type, {:win32, :nt})
+    home = host_dir(context)
+    World.put_os_env("HOME", home)
+    bytes = png(2048)
+    File.write!(Path.join(home, "photo.png"), bytes)
+    Map.merge(context, %{user_home: home, home_bytes: bytes})
+  end
+
+  step ~r/^a client reads a file or requests a draft media asset using a "~\\" home-relative path$/,
+       context do
+    path = "~\\photo.png"
+
+    {read, context} =
+      rpc(context, "projects.readFile", %{
+        "cwd" => root(context),
+        "relativePath" => path,
+        "encoding" => "base64"
+      })
+
+    context
+    |> Map.put(:home_read, read)
+    |> create_url(%{"_tag" => "draft-workspace-file", "cwd" => root(context), "path" => path})
+  end
+
+  step ~r/^the path expands to the user's home directory rather than a literal "~" folder in the workspace$/,
+       context do
+    assert {:ok, %{"contents" => contents}} = context.home_read
+    assert Base.decode64!(contents) == context.home_bytes
+
+    assert {200, _headers, body} = Mc.request(context.mc, :get, asset_url!(context))
+    assert body == context.home_bytes
+    refute File.exists?(Path.join(root(context), "~"))
+    context
+  end
+
   # --- suffix byte ranges -----------------------------------------------------------------
 
   step "a player asks for only the last bytes of the file", context do

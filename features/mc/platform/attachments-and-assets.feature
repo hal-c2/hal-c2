@@ -848,7 +848,7 @@ Feature: Attachments and assets served by the MC
 
   # Upstream #29378: file reads and draft media assets expanded "~/" as home-relative on Windows
   # but treated "~\" as workspace-relative.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Windows home-relative paths using a backslash expand consistently for file reads and draft media
     Given the MC runs on Windows and a file exists under the user's home directory
     When a client reads a file or requests a draft media asset using a "~\" home-relative path

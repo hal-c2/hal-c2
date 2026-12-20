@@ -799,7 +799,7 @@ describe("ClientSettings pull request merge methods", () => {
   it("rejects unsupported project merge methods", () => {
     expect(() =>
       decodeClientSettingsPatch({
-        pullRequestMergeMethodOverrides: { project: "fast-forward" },
+        pullRequestMergeMethodOverrides: { project: "semi-linear" },
       }),
     ).toThrow();
   });

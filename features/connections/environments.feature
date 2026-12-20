@@ -469,7 +469,7 @@ Feature: Managing environments on a client
 
   # Upstream #22962: under WSL's default networking Windows reaches WSL through localhost, so a
   # port a Windows program already listens on gave a pairing link to the wrong server.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: An MC in WSL with no port configured skips ports Windows already uses
     Given the MC runs inside WSL with no port configured
     And a Windows program already listens on the MC's default port
@@ -592,7 +592,7 @@ Feature: Managing environments on a client
 
   # Upstream #22629: WSL environments showed inconsistent labels locally versus remotely, making
   # it hard to tell which Windows host a WSL backend belonged to.
-  @backlog @mc @shared @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
   Scenario: WSL environments include their Windows host name in their label on every client
     Given an MC runs inside a WSL distro on a Windows host
     When any local or remote client lists connected environments

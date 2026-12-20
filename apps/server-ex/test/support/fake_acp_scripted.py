@@ -99,7 +99,7 @@ def update(sid, u):
 
 log({"start": {"argv": sys.argv, "cwd": os.getcwd(), "pid": os.getpid(),
                "env": {k: v for k, v in os.environ.items()
-                       if k.startswith(ENV_PREFIXES) or k in (
+                       if k.startswith(ENV_PREFIXES) or k.upper().startswith("CHROME_") or k in (
                            "TMPDIR", "npm_config_allow_scripts")}}})
 
 if len(sys.argv) > 1 and sys.argv[1] == "--version":
