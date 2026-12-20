@@ -28,7 +28,7 @@ defmodule HalC2.MixProject do
       deps: deps(),
       releases: [
         hal_c2: [
-          include_executables_for: [:unix],
+          include_executables_for: [:unix, :windows],
           # The release handler (`HalC2.Upgrade.Release`), started at the first update.
           applications: [sasl: :load],
           strip_beams: true,

@@ -15,8 +15,12 @@ defmodule HalC2.Steps.Settings.BackgroundService do
 
   alias HalC2.BackgroundPolicy
   alias HalC2.Steps.Settings.HotCodeUpgrade
-  alias HalC2.Test.Mc.World
+  alias HalC2.Test.Mc
+  alias HalC2.Test.Mc.{Host, World}
   alias HalC2.Test.Storage
+
+  # The release's launcher on Windows, relative to the MC's checkout.
+  @windows_launcher "rel/overlays/bin/hal-c2-service.cmd"
 
   @provider_status %{"type" => "provider-status", "instanceId" => "codex"}
 
@@ -130,20 +134,83 @@ defmodule HalC2.Steps.Settings.BackgroundService do
   }
 
   step ~r/^the user installs the background service(?: again)?$/, context do
-    if context[:host] == :windows do
-      context |> Storage.user("Windows") |> Storage.service("install")
-    else
-      context = Storage.service(context, "install")
-      assert context.service_output =~ ~r/^Background service (installed|updated)\. Logs: /
-      context
-    end
+    context = if context[:host] == :windows, do: Storage.user(context, "Windows"), else: context
+    context = Storage.service(context, "install")
+    assert context.service_output =~ ~r/^Background service (installed|updated)\. Logs: /
+    context
   end
 
-  step "the install fails closed saying the background service is not available on Windows",
-       context do
-    assert context.service_output ==
-             "Background services are supported on Linux (systemd) and macOS only."
+  # --- on Windows (Task Scheduler) ---------------------------------------------------------
 
+  # An installed release, with the launcher it has on Windows; `schtasks` is a stand-in
+  # on the PATH (`Storage.fake_service_manager/1`).
+  step "HAL-C2 runs on Windows", context do
+    release = Mc.tmp_dir(context.mc, "release")
+    File.mkdir_p!(Path.join(release, "bin"))
+    File.cp!(Path.expand(@windows_launcher), Path.join(release, "bin/hal-c2-service.cmd"))
+    World.put_os_env("RELEASE_ROOT", release)
+    World.put_os_env("USERNAME", "sam")
+    Map.merge(context, %{host: :windows, release_root: release})
+  end
+
+  step "a per-account logon scheduled task runs the headless MC launcher without duplicate instances",
+       context do
+    ["Background service installed. Logs: " <> log] = [context.service_output]
+    path = Host.path(context, "~/AppData/Local/hal-c2/service/HAL-C2.xml")
+
+    assert Storage.service_calls(context.service_tools) == [
+             "schtasks /Create /F /TN HAL-C2 /XML #{path}",
+             "schtasks /End /TN HAL-C2",
+             "schtasks /Run /TN HAL-C2"
+           ]
+
+    # Task Scheduler reads a definition as UTF-16.
+    assert <<0xFF, 0xFE, utf16::binary>> = File.read!(path)
+    task = :unicode.characters_to_binary(utf16, {:utf16, :little}, :utf8)
+
+    # At this user's own logon, as this user, with no time limit and never two at once.
+    assert [_, "sam"] = Regex.run(~r{<LogonTrigger>.*?<UserId>(.*?)</UserId>}s, task)
+
+    assert [_, "sam"] =
+             Regex.run(
+               ~r{<Principal id="Author">\s*<UserId>(.*?)</UserId>\s*<LogonType>InteractiveToken</LogonType>}s,
+               task
+             )
+
+    assert task =~ "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>"
+    assert task =~ "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"
+    assert task =~ "<Command>conhost.exe</Command>"
+
+    # A console no one sees runs the release's launcher, its output going to the log.
+    windows = &String.replace(&1, "/", "\\")
+    launcher = windows.(Path.join(context.release_root, "bin/hal-c2-service.cmd"))
+    [_, args] = Regex.run(~r{<Arguments>(.*?)</Arguments>}s, task)
+
+    assert args ==
+             ~s(--headless cmd.exe /d /s /c "set "HAL_C2_WAIT_FOR_HOME=1" &amp;&amp; ) <>
+               ~s("#{launcher}" &gt;&gt; "#{windows.(log)}" 2&gt;&amp;1")
+
+    # And `status` knows the task as the one it would write.
+    status = Storage.service(context, "status").service_output
+    assert status =~ "Background service: installed\n"
+    assert status =~ "Unit: #{path}"
+    context
+  end
+
+  step "the running MC reports that it is managed as a background service so remote Update and Update all can update and restart it",
+       context do
+    launcher = File.read!(Path.join(context.release_root, "bin/hal-c2-service.cmd"))
+    # It marks the MC it starts as the service's and starts it again when it exits to
+    # finish an update (`HalC2.Upgrade`'s exit status 75).
+    assert launcher =~ ~s(set "HAL_C2_SERVICE=1")
+    assert launcher =~ ~s(if "%status%"=="75" goto start)
+
+    World.put_os_env("HAL_C2_SERVICE", "1")
+    ExUnit.Callbacks.on_exit(fn -> :persistent_term.erase({HalC2.Service, :launch}) end)
+    HalC2.Service.claim_launch()
+    # What a remote update that restarts the MC asks first (`HalC2.Upgrade`).
+    assert HalC2.Service.wrapped?()
+    assert HalC2.RuntimeRecord.record()["serviceManaged"] == true
     context
   end
 

@@ -611,11 +611,21 @@ defmodule HalC2.Environment do
         do: {key, value}
   end
 
-  # A Linux kernel of Microsoft's: files are shown by Windows' file manager.
-  defp wsl? do
-    case File.read("/proc/sys/kernel/osrelease") do
-      {:ok, release} -> String.contains?(String.downcase(release), "microsoft")
-      _ -> false
+  @doc """
+  Whether this MC runs inside WSL, on a Linux kernel of Microsoft's: files are shown by
+  Windows' file manager, and Windows' own disks are mounted under `/mnt`.
+  `config :hal_c2, wsl:` stands in for the kernel in tests.
+  """
+  def wsl? do
+    case Application.fetch_env(:hal_c2, :wsl) do
+      {:ok, wsl} ->
+        wsl == true
+
+      :error ->
+        case File.read("/proc/sys/kernel/osrelease") do
+          {:ok, release} -> String.contains?(String.downcase(release), "microsoft")
+          _ -> false
+        end
     end
   end
 

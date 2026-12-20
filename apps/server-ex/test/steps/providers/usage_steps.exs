@@ -14,6 +14,9 @@ defmodule HalC2.Steps.Providers.Usage do
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
+  # The Windows PC's own id, as its registry keeps it (`reg query ... /v MachineGuid`).
+  @machine_guid "4C4C4544-0042-3510-8056-B2C04F4B4E31"
+
   # Per-token USD, as LiteLLM's table lists them.
   @rates %{
     "anthropic/claude-fable-5" => %{
@@ -544,6 +547,97 @@ defmodule HalC2.Steps.Providers.Usage do
     key = &source(&1, "codex", Path.join(context.shared_history.dir, "sessions"))["fingerprint"]
     assert key.(first) == key.(second)
     Map.put(context, :usage_summaries, [first, second])
+  end
+
+  # --- Windows and WSL --------------------------------------------------------------------------
+
+  # Windows reads the history from a folder of the scenario's home standing in for the
+  # PC's disk. WSL reads the same files through its `/mnt/c` mount, here a copy under
+  # another path with other inodes, which a fake `wslpath` names as Windows does. Fake
+  # `reg` and `reg.exe` give both the PC's `MachineGuid`.
+  step "Windows and a WSL environment both read transcripts from the same underlying provider directory",
+       context do
+    {shared, context} = shared_history(context)
+    mount = Path.join(context.mc.home, "wsl-mnt-c")
+    File.cp_r!(shared, mount)
+    windows = shared |> Path.join("sessions") |> real_path() |> String.replace("/", "\\")
+    seen = mount |> Path.join("sessions") |> real_path()
+
+    bin = Mc.tmp_dir(context.mc, "windows-bin")
+
+    fake_tool(bin, "wslpath", """
+    [ "$1" = -w ] && [ "$2" = '#{seen}' ] || exit 1
+    printf '%s\\n' '#{windows}'
+    """)
+
+    guid = "printf '\\r\\n    MachineGuid    REG_SZ    #{@machine_guid}\\r\\n'"
+    fake_tool(bin, "reg", guid)
+    fake_tool(bin, "reg.exe", guid)
+    World.put_os_env("PATH", bin <> ":" <> System.get_env("PATH", ""))
+    :persistent_term.erase({HalC2.Usage, :windows_machine})
+    ExUnit.Callbacks.on_exit(fn -> :persistent_term.erase({HalC2.Usage, :windows_machine}) end)
+
+    World.merge_settings(%{
+      "providerInstances" => %{
+        "codex-a" => %{"driver" => "codex", "config" => %{"homePath" => shared}}
+      }
+    })
+
+    Map.put(context, :wsl_home, mount)
+  end
+
+  step "the user views Usage across environments", context do
+    World.put_app_env(:os_type, {:win32, :nt})
+    World.put_app_env(:wsl, false)
+    World.put_os_env("HAL_C2_HOST_ID", "windows-mc")
+    windows = summary(context).usage
+
+    World.put_app_env(:os_type, {:unix, :linux})
+    World.put_app_env(:wsl, true)
+    World.put_os_env("HAL_C2_HOST_ID", "wsl-mc")
+
+    World.merge_settings(%{
+      "providerInstances" => %{"codex-a" => %{"config" => %{"homePath" => context.wsl_home}}}
+    })
+
+    wsl = summary(context).usage
+    Map.put(context, :usage_summaries, [windows, wsl])
+  end
+
+  # Clients merge environments' summaries by source fingerprint: the first environment
+  # to list a directory counts it, and the others' copies of it are left out
+  # (`fingerprint()` in the desktop's `controllers/usage.rs`).
+  step "each shared transcript is counted only once", context do
+    %{dir: dir, model: model, output_tokens: tokens} = context.shared_history
+    paths = Enum.map([dir, context.wsl_home], &real_path(Path.join(&1, "sessions")))
+
+    shared =
+      for usage <- context.usage_summaries do
+        [source] =
+          for s <- usage["sources"],
+              s["fingerprint"]["provider"] == "codex",
+              String.replace(s["fingerprint"]["resolvedHomePath"], "\\", "/") in paths,
+              do: s
+
+        output =
+          Enum.sum(for b <- buckets(usage, "codex", model, nil), do: b["totals"]["outputTokens"])
+
+        assert output == tokens, "each environment reads the whole transcript"
+        {source["fingerprint"], output}
+      end
+
+    assert [{%{"hostId" => "windows:" <> guid}, _}, _] = shared
+    assert guid == String.downcase(@machine_guid)
+
+    {counted, _claimed} =
+      Enum.reduce(shared, {0, MapSet.new()}, fn {print, output}, {counted, claimed} ->
+        if MapSet.member?(claimed, print),
+          do: {counted, claimed},
+          else: {counted + output, MapSet.put(claimed, print)}
+      end)
+
+    assert counted == tokens
+    context
   end
 
   # --- the scan cache ---------------------------------------------------------------------------
@@ -1845,6 +1939,12 @@ defmodule HalC2.Steps.Providers.Usage do
           &1["fingerprint"]["resolvedHomePath"] == real)
     ) ||
       flunk("no #{provider} source for #{real}: #{inspect(usage["sources"])}")
+  end
+
+  defp fake_tool(bin, name, body) do
+    path = Path.join(bin, name)
+    File.write!(path, "#!/bin/sh\n" <> body)
+    File.chmod!(path, 0o755)
   end
 
   defp real_path(path) do
