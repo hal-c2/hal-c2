@@ -80,6 +80,25 @@ defmodule HalC2.SourceControl.ForgejoPullListTest do
     assert ChangeRequests.for_branch(nil, remote(base), "feat/y") == :unknown
   end
 
+  # CodeRabbit on #3196: a page past the deadline was still begun, only not waited on.
+  test "no page is begun past the deadline", %{tmp_dir: tmp} do
+    {base, log} = FakeHttp.start(%{@list => {200, [pull(1, "feat/x")]}})
+    signed_in(tmp, [base])
+    deadline = System.monotonic_time(:millisecond) - 1
+    tracer = spawn_link(fn -> collect_traces([]) end)
+
+    :erlang.trace(self(), true, [:procs, {:tracer, tracer}])
+    assert {:error, {:timeout, _}} = ChangeRequests.forgejo_pulls(nil, remote(base), deadline)
+    :erlang.trace(self(), false, [:procs])
+
+    ref = :erlang.trace_delivered(self())
+    assert_receive {:trace_delivered, _, ^ref}
+    send(tracer, {:report, self()})
+    assert_receive {:traces, traces}
+    refute Enum.any?(traces, &match?({:trace, _, :spawn, _, _}, &1))
+    assert FakeHttp.requests(log) == []
+  end
+
   # CodeRabbit on #3196: a list cut short by a failing later page or by the page cap
   # answered a branch it did not reach as having no pull request.
   test "a miss on a list cut short is unknown, a hit stands", %{tmp_dir: tmp} do
@@ -180,6 +199,13 @@ defmodule HalC2.SourceControl.ForgejoPullListTest do
     Branches.forget()
     assert %{"pr" => %{"number" => 1} = pr} = HalC2.Vcs.remote_status(repo, pr: true)
     refute Map.has_key?(pr, "headIdentity")
+  end
+
+  defp collect_traces(seen) do
+    receive do
+      {:report, to} -> send(to, {:traces, Enum.reverse(seen)})
+      trace -> collect_traces([trace | seen])
+    end
   end
 
   defp pull(number, branch) do

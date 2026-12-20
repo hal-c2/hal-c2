@@ -240,9 +240,16 @@ defmodule HalC2.SourceControl.ChangeRequests do
     end)
   end
 
-  # One page, given up on at `deadline`. The read runs apart so it can be given up on,
-  # and catches what it raises so that cannot take its caller down.
+  # One page, given up on at `deadline` and not begun past it. The read runs apart so it
+  # can be given up on, and catches what it raises so that cannot take its caller down.
   defp forgejo_page(cwd, target, path, deadline) do
+    case deadline - System.monotonic_time(:millisecond) do
+      wait when wait > 0 -> forgejo_page_read(cwd, target, path, wait)
+      _ -> forgejo_page_late()
+    end
+  end
+
+  defp forgejo_page_read(cwd, target, path, wait) do
     task =
       Task.async(fn ->
         try do
@@ -257,13 +264,14 @@ defmodule HalC2.SourceControl.ChangeRequests do
         end
       end)
 
-    wait = max(deadline - System.monotonic_time(:millisecond), 0)
-
     case Task.yield(task, wait) || Task.shutdown(task, :brutal_kill) do
       {:ok, result} -> result
-      _ -> {:error, {:timeout, "Forgejo did not answer the pull request list in time."}}
+      _ -> forgejo_page_late()
     end
   end
+
+  defp forgejo_page_late,
+    do: {:error, {:timeout, "Forgejo did not answer the pull request list in time."}}
 
   # `remote` with who reads its list: the server's API (scheme, host, port and mount
   # path) and the login the checkout resolves to there. Checkouts that share both
