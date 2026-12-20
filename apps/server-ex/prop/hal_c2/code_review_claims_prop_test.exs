@@ -90,7 +90,8 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     laptop's take, let go while it is away, leaves a stale queued row there. The
     review keeps the withdrawal, stopped or discarded or not, and the laptop is told
     once it connects again, so that row is gone once this machine settles
-    (`reconnect` answers the laptop's rows). A take the tower holds of a review the
+    (`reconnect` answers the laptop's rows); one back but not answering keeps it
+    until it connects again answering. A take the tower holds of a review the
     user stopped is withdrawn once it lands (`release_tower` answers the tower's
     rows). Between the laptop connecting and the withdrawal landing, the stale row
     can show here for a moment; the model reads after it landed, and keeps any other
@@ -167,7 +168,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
 
     apps =
       ~w(gh_command codex_command settings_check_ms home cluster_transport cluster_listen github_clock
-         code_review_poll_message code_review_take_ms)a
+         code_review_poll_message code_review_take_ms code_review_untake_again_ms)a
 
     previous_apps = Map.new(apps, &{&1, Application.fetch_env(:hal_c2, &1)})
 
@@ -593,6 +594,29 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     )
   end
 
+  # #2579 (main check): the laptop's answer to the take of #1 is lost, and it comes back
+  # not answering, so the withdrawal cannot reach it and the stale row of #1 stays
+  # there (the plugin tells it again a while later, `untake_again`). Cut off again
+  # and back answering, it is told, and the row is gone. (#2 is discarded first: back,
+  # the laptop would take it while the stale row of #1 still shows.)
+  test "a laptop back but not answering keeps the row of a take whose answer was lost" do
+    replay(
+      [
+        {:disconnect, []},
+        {:hold_take, [true]},
+        {:reconnect, []},
+        {:lose_take, []},
+        {:silent, [true]},
+        {:reconnect, []},
+        {:silent, [false]},
+        {:disconnect, []},
+        {:discard, ["acme/api#2"]},
+        {:reconnect, []}
+      ],
+      sandbox: true
+    )
+  end
+
   # #2751, #2754: the laptop's answer to the take of #1 is lost, the run goes on to the
   # tower, and the user stops it there (after discarding #2, which the laptop gone
   # leaves queued here). Both are told: the tower refuses the take, and
@@ -925,7 +949,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
           do: [{2, {:call, __MODULE__, :limited, [elements(running)]}}],
           else: []
         ) ++
-        if(not m.hold and m.crashes < 2, do: [{1, {:call, __MODULE__, :crash, []}}], else: []) ++
+        if(crash_while_taken?(m), do: [{1, {:call, __MODULE__, :crash, []}}], else: []) ++
         if(m.sandbox,
           do: [
             {2, {:call, __MODULE__, :takes, [not m.takes]}},
@@ -999,14 +1023,19 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   defp allowed?(m, {:call, _, :close, [key]}), do: key in closable(m)
   defp allowed?(m, {:call, _, :disconnect, []}), do: m.laptop
   defp allowed?(m, {:call, _, :reconnect, []}), do: not m.laptop and not reads_stale?(m)
-  defp allowed?(m, {:call, _, :crash, []}), do: not m.hold and m.crashes < 2
+  defp allowed?(m, {:call, _, :crash, []}), do: crash_while_taken?(m)
   defp allowed?(_m, _call), do: true
 
   # A crash while the laptop holds a take, of a review the user stopped or not. The
   # take of a stopped review outlives the run that asked for it, with nothing asking
   # again: the plugin back withdraws it, and the laptop refuses it once it answers
   # (#2725).
-  defp crash_while_taken?(m), do: not m.hold and m.crashes < 2
+  defp crash_while_taken?(m), do: not m.hold and m.crashes < 2 and not stale_here?(m)
+
+  # Whether the connected laptop, answering, still has stale rows (it came back not
+  # answering). The plugin starting tells it of them while it hands it reviews, which
+  # may read them first, so no crash then.
+  defp stale_here?(m), do: m.laptop and not m.silent and m.stale != []
 
   # Whether the laptop connecting again would be handed a review other than one whose
   # stale row it is told to drop, and so read its claims while the stale rows may
@@ -1138,9 +1167,17 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   end
 
   # Back, the laptop is told of the takes withdrawn from it while it was away, and
-  # drops the stale rows they left. The reply is its rows once that settled.
+  # drops the stale rows they left. One back not answering cannot be told: it keeps
+  # them until it connects again, as the plugin tells it again only a while later
+  # (`untake_again`). The reply is its rows once that settled.
   defp step(m, {:call, _, :reconnect, []}) do
-    m = reoffer(%{m | laptop: true, rows: Map.drop(m.rows, m.stale), stale: []})
+    m = %{m | laptop: true}
+
+    m =
+      if m.silent,
+        do: reoffer(m),
+        else: reoffer(%{m | rows: Map.drop(m.rows, m.stale), stale: []})
+
     {m, m.rows}
   end
 
@@ -1655,12 +1692,18 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     if r[:reoffer], do: unoffer(m, key, r), else: budget(m, key, Map.delete(r, :reoffer))
   end
 
+  # A take that lands where a stale row of the review shows replaces that row, and the
+  # withdrawal of the take before it no longer drops it.
   defp handed(m, key, r) do
     # One offered again never reviewed the head it failed at.
     r = if r[:reoffer], do: %{r | reviewed: nil}, else: r
     r = Map.delete(r, :reoffer)
 
-    %{m | rows: Map.put(m.rows, key, {m.prs[key], "queued", false, nil})}
+    %{
+      m
+      | rows: Map.put(m.rows, key, {m.prs[key], "queued", false, nil}),
+        stale: List.delete(m.stale, key)
+    }
     |> put_review(
       key,
       Map.put(%{r | status: :ready, elsewhere: {"queued", false}}, :handed, true)
@@ -2893,6 +2936,10 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     Process.put(:cr_machine, machine)
     # A take is unanswered only when its machine is cut off.
     Application.put_env(:hal_c2, :code_review_take_ms, @hang_ms)
+    # A withdrawal the connected laptop did not answer, not answering, is told again
+    # only by what the steps do (it connecting, the plugin starting), never by the
+    # timer, which would land between steps on a slow machine.
+    Application.put_env(:hal_c2, :code_review_untake_again_ms, :timer.hours(24))
     # The clock the plugin reads a rate limit's reset against, which only `tick/1` moves.
     clock = :atomics.new(1, signed: true)
     :atomics.put(clock, 1, @clock_base)
