@@ -62,7 +62,7 @@ Feature: The MC working with its host machine
 
   # Upstream #14519: every connect ran editor, file manager, remote target and address discovery
   # one after another, up to 5 seconds each, which could use up a client's whole connect time.
-  @backlog @mc
+  @mc
   Scenario: A client's server config does not wait on slow host discovery
     Given the MC has read the host's editors and addresses before
     And each discovery now takes 5 seconds
@@ -72,7 +72,7 @@ Feature: The MC working with its host machine
     And a first read with nothing found before waits for the discoveries together, not one after another
 
   # Upstream #29432: the first server config waited about two seconds on Tailscale's status and
-  # HTTPS check before a client could start.
+  # HTTPS check before a client could start. The MC's config has no such addresses yet (hal-c2#3203).
   @backlog @mc
   Scenario: A client's first server config does not wait on Tailscale
     Given Tailscale takes two seconds to report the MC's HTTPS address
@@ -324,7 +324,7 @@ Feature: The MC working with its host machine
 
   # Upstream #28566: the first config waited seconds on an unavailable Tailscale daemon while it
   # looked for remote machines; the machines it finds now follow the config.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Looking for remote machines does not hold up the first server config
     Given the host's Tailscale never answers
     When a client subscribes to the MC's server config

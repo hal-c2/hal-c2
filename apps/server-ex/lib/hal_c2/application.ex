@@ -144,6 +144,8 @@ defmodule HalC2.Application do
       HalC2.OAuthCallback,
       HalC2.PreviewAutomation,
       HalC2.LocalServers,
+      # What server configs find on the host, kept so a client's config does not wait on it.
+      HalC2.HostDiscovery,
       HalC2.Devices,
       HalC2.Diagnostics,
       HalC2.ProviderLog.Retention,

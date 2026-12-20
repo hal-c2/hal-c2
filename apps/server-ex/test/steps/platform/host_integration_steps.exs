@@ -1924,4 +1924,210 @@ defmodule HalC2.Steps.Platform.HostIntegration do
     assert {:ok, %{stdout_invalid_utf8: true, stderr_invalid_utf8: false}} = context.result
     context
   end
+
+  # --- slow host discovery and the server config (upstream #14519, #28566) -----------
+
+  @tailnet ~s({"Self":{"DNSName":"box.tail.ts.net."}})
+
+  # An SSH server for `HalC2.RemoteOpenTargets` to find, so it asks Tailscale.
+  defp ssh_listening(context) do
+    {:ok, socket} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(socket)
+    World.put_app_env(:remote_open_ssh_port, port)
+    Map.put(context, :ssh_listener, socket)
+  end
+
+  defp tailscale(context, body) do
+    context = install_script(context, "tailscale", body)
+    World.put_app_env(:tailscale_command, [Path.join(context.bin, "tailscale")])
+    context
+  end
+
+  defp discovery(context) do
+    Mc.ensure(HalC2.Settings)
+    Mc.ensure(HalC2.HostDiscovery)
+    context
+  end
+
+  # Makes `name` (a program on the scenario's PATH) a discovery held until the step
+  # answers it (`held/2`, `answer/2`): it tells the test it started, then prints the
+  # answer and exits.
+  defp hold(context, name) do
+    context =
+      case context[:holds] do
+        nil ->
+          {:ok, socket} =
+            :gen_tcp.listen(0, [:binary, packet: :line, active: false, ip: {127, 0, 0, 1}])
+
+          Map.put(context, :holds, socket)
+
+        _ ->
+          context
+      end
+
+    {:ok, port} = :inet.port(context.holds)
+
+    install_script(context, name, """
+    exec 3<>/dev/tcp/127.0.0.1/#{port}
+    printf '%s\\n' #{sh(name)} >&3
+    IFS= read -r -u 3 reply
+    printf '%s\\n' "$reply"
+    """)
+  end
+
+  # The held discoveries that have started, `count` of them, by program name.
+  defp held(context, count) do
+    started =
+      for _ <- 1..count, into: %{} do
+        {:ok, conn} = :gen_tcp.accept(context.holds, 10_000)
+        {:ok, line} = :gen_tcp.recv(conn, 0, 10_000)
+        {String.trim_trailing(line, "\n"), conn}
+      end
+
+    Map.update(context, :held, started, &Map.merge(&1, started))
+  end
+
+  defp answer(context, name, reply) do
+    conn = Map.fetch!(context.held, name)
+    :ok = :gen_tcp.send(conn, reply <> "\n")
+    :gen_tcp.close(conn)
+    Map.update!(context, :held, &Map.delete(&1, name))
+  end
+
+  step "the MC has read the host's editors and addresses before", context do
+    context =
+      context
+      |> isolated()
+      |> install("cursor")
+      |> with_display()
+      |> ssh_listening()
+      |> tailscale("echo '#{@tailnet}'")
+      |> discovery()
+      |> read_config(31)
+
+    found = HalC2.HostDiscovery.settled()
+    assert "cursor" in found["availableEditors"] and "file-manager" in found["availableEditors"]
+    assert %{"kind" => "tailscale", "host" => "box.tail.ts.net"} in found["remoteOpenTargets"]
+    Map.put(context, :found_before, found)
+  end
+
+  step "each discovery now takes 5 seconds", context do
+    # Held until answered, with every deadline that would end them sooner out of the way.
+    World.put_app_env(:editor_lookup_ms, 60_000)
+    World.put_app_env(:remote_open_budget_ms, 60_000)
+    World.put_app_env(:tailscale_timeout_ms, 60_000)
+    context |> hold("xdg-mime") |> hold("tailscale")
+  end
+
+  step "a client connects and reads the MC's server config", context do
+    read_config(context, 32)
+  end
+
+  step "the server config is answered at once with what the MC found before", context do
+    # Neither held discovery has answered, so a config that waited on them would not be here.
+    assert Map.take(context.server_config, ["availableEditors", "remoteOpenTargets"]) ==
+             context.found_before
+
+    context
+  end
+
+  step "the discoveries run again together in the background", context do
+    # Both started while neither has answered.
+    context = held(context, 2)
+    assert Map.keys(context.held) |> Enum.sort() == ["tailscale", "xdg-mime"]
+
+    context =
+      context
+      |> answer("xdg-mime", "org.gnome.Nautilus.desktop")
+      |> answer("tailscale", @tailnet)
+
+    assert HalC2.HostDiscovery.settled() == context.found_before
+    context
+  end
+
+  step "a first read with nothing found before waits for the discoveries together, not one after another",
+       context do
+    # Nothing found: the discovery server starts afresh.
+    ExUnit.Callbacks.stop_supervised!(HalC2.HostDiscovery)
+    Mc.ensure(HalC2.HostDiscovery)
+
+    client =
+      World.client(context)
+      |> Mc.sub(33, %{"type" => "config", "environment" => context.mc.environment})
+
+    # Both started before either answered.
+    context = held(context, 2)
+    assert Map.keys(context.held) |> Enum.sort() == ["tailscale", "xdg-mime"]
+
+    # The file manager is in the config only from the answer the read waited for.
+    context = answer(context, "xdg-mime", "org.gnome.Nautilus.desktop")
+    {frame, client} = Mc.await_config(client, 33)
+    assert "cursor" in frame["config"]["availableEditors"]
+    assert "file-manager" in frame["config"]["availableEditors"]
+
+    context = answer(context, "tailscale", @tailnet)
+    HalC2.HostDiscovery.settled()
+    World.put_client(context, client)
+  end
+
+  step "the host's Tailscale never answers", context do
+    World.put_app_env(:remote_open_budget_ms, 60_000)
+    World.put_app_env(:tailscale_timeout_ms, 60_000)
+    context = context |> ssh_listening() |> hold("tailscale")
+    World.put_app_env(:tailscale_command, [Path.join(context.bin, "tailscale")])
+    discovery(context)
+  end
+
+  step "a client subscribes to the MC's server config", context do
+    read_config(context, 41)
+  end
+
+  step "the client gets the config at once", context do
+    # Tailscale was asked and has not answered.
+    context = held(context, 1)
+    assert Map.has_key?(context.held, "tailscale")
+    refute Enum.any?(context.server_config["remoteOpenTargets"], &(&1["kind"] == "tailscale"))
+    context
+  end
+
+  step "the remote machines are found later", context do
+    # Meanwhile the user changes a setting and a keybinding, and the client has both.
+    {settings, version} = HalC2.Settings.get()
+    {:ok, _} = HalC2.Settings.put(Map.put(settings, "pullRequestWakesEnabled", false), version)
+    rule = %{"key" => "mod+shift+y", "command" => "diff.toggle"}
+    {:ok, _} = HalC2.Keybindings.upsert(rule)
+
+    {_, client} =
+      Mc.await_all(World.client(context), [
+        &(&1["t"] == "config.settings" and &1["id"] == 41 and
+            &1["settings"]["pullRequestWakesEnabled"] == false),
+        &(&1["t"] == "config.keybindings" and &1["id"] == 41 and rule in &1["rules"])
+      ])
+
+    # And the MC has an update behind it, which every config tells a client.
+    outcome = %{"id" => "update-1", "status" => "committed", "version" => "0.0.2"}
+    HalC2.PersistentTerm.put({HalC2.Upgrade, :outcome}, outcome)
+    ExUnit.Callbacks.on_exit(fn -> :persistent_term.erase({HalC2.Upgrade, :outcome}) end)
+
+    context
+    |> World.put_client(client)
+    |> answer("tailscale", @tailnet)
+    |> Map.merge(%{rule: rule, outcome: outcome})
+  end
+
+  step "the client receives them without losing settings or keybindings changed meanwhile",
+       context do
+    tailnet = %{"kind" => "tailscale", "host" => "box.tail.ts.net"}
+
+    {frame, client} =
+      Mc.await(
+        World.client(context),
+        &(&1["t"] == "config" and &1["id"] == 41 and tailnet in &1["config"]["remoteOpenTargets"])
+      )
+
+    assert frame["config"]["settings"]["pullRequestWakesEnabled"] == false
+    assert context.rule in frame["config"]["keybindingRules"]
+    assert frame["updateOutcome"] == context.outcome
+    World.put_client(context, client)
+  end
 end
