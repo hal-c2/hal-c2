@@ -669,7 +669,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
     And "notes" still has no remote
 
   # Legacy: apps/server/src/sourceControl/AzureDevOpsCli.ts (createRepository: visibility not translated)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: Azure DevOps repositories take their visibility from their project
     Given the project "notes" is a git repository with commits and no remote
     When the user publishes "notes" to Azure DevOps as a public repository

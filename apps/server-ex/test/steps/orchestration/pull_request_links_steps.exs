@@ -1722,6 +1722,39 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
     context
   end
 
+  # As a client does with a pasted address: the URL's host, the path's repository
+  # and number, and the URL itself, which keeps the server's port.
+  step "a client links {string}", %{args: [url]} = context do
+    uri = URI.parse(url)
+    [_, repository, number] = Regex.run(~r{^/(.+)/pullrequest/(\d+)$}, uri.path)
+
+    context
+    |> command("t1", "thread.pull-request.link", %{
+      "host" => uri.host,
+      "repository" => String.downcase(repository),
+      "number" => String.to_integer(number),
+      "url" => url,
+      "source" => "manual"
+    })
+    |> ok!()
+  end
+
+  step "pull request {int} of {string} on {string} is linked to the thread",
+       %{args: [number, repository, host]} = context do
+    assert [link] = links(context, "t1")
+    linked = PullRequests.normalize(link)
+    assert %{"host" => ^host, "number" => ^number} = linked
+    assert String.ends_with?(linked["repository"], "/_git/" <> repository)
+    Map.put(context, :linked, linked)
+  end
+
+  step "naming pull request {int} of {string} links that same pull request",
+       %{args: [number, repository]} = context do
+    context = name_pr(context, repository, number, nil)
+    assert context.identified == context.linked
+    context
+  end
+
   step "the pull request is not identified", context do
     assert context.identified == nil
     context
