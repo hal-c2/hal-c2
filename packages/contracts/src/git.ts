@@ -240,6 +240,8 @@ const VcsStatusLocalShape = {
     ),
     insertions: NonNegativeInt,
     deletions: NonNegativeInt,
+    /** The repository's top on the environment, which every `files[].path` is relative to. */
+    rootPath: Schema.optional(Schema.String),
   }),
 };
 

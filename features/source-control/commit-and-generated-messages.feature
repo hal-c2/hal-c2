@@ -115,8 +115,9 @@ Feature: Committing with written or generated messages
     And "src/tax.ts" is still staged
 
   # Upstream #20175: in a project nested inside its repository the picked files resolved against
-  # the wrong folder.
-  @backlog @mc @desktop @priority-high
+  # the wrong folder. The desktop still opens a listed file against the project folder, not the
+  # status's rootPath (#3285).
+  @mc @desktop @backlog-desktop @priority-high
   Scenario: Committing only the picked files of a project inside a larger repository
     Given "shop" is the folder "apps/shop" of a larger repository
     When the user leaves "src/tax.ts" out of the commit and commits
@@ -459,7 +460,7 @@ Feature: Committing with written or generated messages
     And a commit "Add tax" holds both files
 
   # Upstream #15532: failed message generation no longer stages the user's changes
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Failing to write a commit message leaves staging alone
     Given some changes are unstaged
     When generating the commit message fails
@@ -481,7 +482,7 @@ Feature: Committing with written or generated messages
     Then the repository holds no new objects
   # Upstream #35120: partial commits with selected files were blocked during a merge but allowed
   # during a cherry-pick or revert, silently dropping the rest of the operation's changes.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: Committing selected files is refused during an in-progress cherry-pick or revert
     Given a repository has an in-progress <operation>
     When the user tries to commit only selected files
@@ -541,7 +542,7 @@ Feature: Committing with written or generated messages
     Then the file shows one addition and no deletions
 
   # Upstream #36817: refuse unresolved UTF-16 merge commits.
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Commit all detects unresolved conflicts in UTF-16 files
     Given Git decodes a UTF-16 working file containing unresolved merge markers
     When the user tries to commit all changes

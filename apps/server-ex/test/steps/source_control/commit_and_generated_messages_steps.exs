@@ -108,11 +108,67 @@ defmodule HalC2.Steps.SourceControl.CommitAndGeneratedMessages do
     context
   end
 
+  # The files the commit dialog lists, as status gives them: from the repository's
+  # top, with that top.
+  defp listed(context) do
+    {{:ok, status}, context} = World.call(context, "vcs.refreshStatus", %{"cwd" => context.cwd})
+    {status["workingTree"], context}
+  end
+
+  # A folder as git names it, with its symlinks resolved, as the status's rootPath is.
+  defp real(dir) do
+    top = World.git!(dir, ~w(rev-parse --show-toplevel))
+    Path.join(top, World.git!(dir, ~w(rev-parse --show-prefix)))
+  end
+
   step "the user leaves {string} out of the commit and commits", %{args: [left_out]} = context do
-    commit(context, %{
-      "commitMessage" => "Add the cart",
-      "filePaths" => context.changed -- [left_out]
-    })
+    {listed, context} = listed(context)
+    left_out = Path.join(real(context.cwd), left_out)
+
+    picked =
+      for %{"path" => path} <- listed["files"],
+          Path.join(listed["rootPath"], path) != left_out,
+          do: path
+
+    context
+    |> Map.put(:listed, listed)
+    |> commit(%{"commitMessage" => "Add the cart", "filePaths" => picked})
+  end
+
+  step "{string} is the folder {string} of a larger repository",
+       %{args: [title, folder]} = context do
+    larger = World.git_repo(context, "monorepo")
+    World.commit!(larger, %{Path.join(folder, "README.md") => "# #{title}\n"}, "Add #{title}")
+    nested = Path.join(larger, folder)
+
+    for path <- context.changed do
+      File.mkdir_p!(Path.dirname(Path.join(nested, path)))
+      File.write!(Path.join(nested, path), File.read!(Path.join(context.cwd, path)))
+    end
+
+    id = World.project(context, title).id
+
+    {:ok, _} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.update",
+        "projectId" => id,
+        "workspaceRoot" => nested
+      })
+
+    context
+    |> put_in([:projects, title], %{id: id, root: nested})
+    |> Map.merge(%{cwd: nested, larger: larger})
+  end
+
+  step "opening {string} in the editor opens {string}", %{args: [path, opened]} = context do
+    # A client opens a listed file at the status's top joined with its path.
+    file = Enum.find(context.listed["files"], &String.ends_with?(&1["path"], path))
+    assert file, "#{path} is not listed in #{inspect(context.listed)}"
+
+    assert Path.join(context.listed["rootPath"], file["path"]) ==
+             Path.join(real(context.larger), opened)
+
+    context
   end
 
   step "the commit holds only {string}", %{args: [path]} = context do
@@ -309,6 +365,152 @@ defmodule HalC2.Steps.SourceControl.CommitAndGeneratedMessages do
     assert World.git!(context.cwd, ~w(diff --cached --name-only)) =~ path
     context
   end
+
+  # --- a writer that fails --------------------------------------------------------------
+
+  step "some changes are unstaged", context do
+    # One file staged, the other untracked, and a tracked file changed but not staged.
+    World.git!(context.cwd, ~w(add src/cart.ts))
+    File.write!(Path.join(context.cwd, "README.md"), "# shop, edited\n")
+    Map.put(context, :staging, staging(context.cwd))
+  end
+
+  step "generating the commit message fails", context do
+    World.put_env("FAKE_TEXT_FAIL", "the writer is down")
+    commit(context, %{})
+  end
+
+  step "nothing was staged and no commit exists", context do
+    assert World.failure(context) =~ "Could not write a commit message"
+    assert World.git!(context.cwd, ~w(rev-parse HEAD)) == context.head_before
+    assert staging(context.cwd) == context.staging
+    context
+  end
+
+  # The index, byte for byte, and what git reports of it and the working tree.
+  defp staging(cwd) do
+    %{
+      index: File.read!(Path.join(cwd, ".git/index")),
+      cached: World.git!(cwd, ~w(diff --cached --name-status)),
+      status: World.git!(cwd, ~w(status --porcelain --untracked-files=all))
+    }
+  end
+
+  # --- a cherry-pick or revert in progress ------------------------------------------------
+
+  @operation_heads %{"cherry-pick" => "CHERRY_PICK_HEAD", "revert" => "REVERT_HEAD"}
+
+  step ~r/^a repository has an in-progress (?<operation>cherry-pick|revert)$/,
+       %{args: [operation]} = context do
+    cwd = context.cwd
+    World.commit!(cwd, %{"notes.txt" => "base\n"}, "Add notes")
+
+    # Each stops on a conflict in notes.txt, which the user resolved and staged,
+    # beside a second file the operation brings.
+    case operation do
+      "cherry-pick" ->
+        branch = World.git!(cwd, ~w(branch --show-current))
+        World.git!(cwd, ~w(checkout -q -b picks))
+        World.commit!(cwd, %{"notes.txt" => "theirs\n", "picked.txt" => "p\n"}, "Pick me")
+        World.git!(cwd, ["checkout", "-q", branch])
+        World.commit!(cwd, %{"notes.txt" => "ours\n"}, "Ours")
+        conflicted(cwd, ~w(cherry-pick picks))
+
+      "revert" ->
+        World.commit!(cwd, %{"notes.txt" => "one\n", "reverted.txt" => "r\n"}, "Revert me")
+        reverted = World.git!(cwd, ~w(rev-parse HEAD))
+        World.commit!(cwd, %{"notes.txt" => "two\n"}, "Two")
+        conflicted(cwd, ["revert", "--no-edit", reverted])
+    end
+
+    File.write!(Path.join(cwd, "notes.txt"), "resolved\n")
+    World.git!(cwd, ~w(add notes.txt))
+
+    Map.merge(context, %{
+      operation_head: @operation_heads[operation],
+      operation_state: operation_state(cwd, @operation_heads[operation]),
+      head_before: World.git!(cwd, ~w(rev-parse HEAD))
+    })
+  end
+
+  step "the user tries to commit only selected files", context do
+    commit(context, %{"commitMessage" => "Add the cart", "filePaths" => ["src/cart.ts"]})
+  end
+
+  step ~r/^the commit is refused naming the in-progress (?<operation>cherry-pick|revert)$/,
+       %{args: [operation]} = context do
+    assert World.failure(context) =~
+             "A #{operation} must be committed whole: include every changed file to finish the #{operation}."
+
+    context
+  end
+
+  step ~r/^the repository's (?:cherry-pick|revert) state stays intact$/, context do
+    assert World.git!(context.cwd, ~w(rev-parse HEAD)) == context.head_before
+    assert operation_state(context.cwd, context.operation_head) == context.operation_state
+    context
+  end
+
+  defp conflicted(cwd, args) do
+    {out, status} = System.cmd("git", args, cd: cwd, stderr_to_stdout: true)
+    assert status != 0 and out =~ "CONFLICT", out
+  end
+
+  defp operation_state(cwd, head) do
+    for args <- [
+          ~w(branch --show-current),
+          ["rev-parse", "HEAD", head],
+          ~w(ls-files --stage),
+          ~w(status --porcelain --untracked-files=all),
+          ~w(diff)
+        ],
+        into: %{},
+        do: {args, World.git!(cwd, args)}
+  end
+
+  # --- an unresolved UTF-16 file ------------------------------------------------------------
+
+  step "Git decodes a UTF-16 working file containing unresolved merge markers", context do
+    cwd = context.cwd
+    base = World.git!(cwd, ~w(branch --show-current))
+
+    World.commit!(
+      cwd,
+      %{
+        ".gitattributes" => "notes.txt text working-tree-encoding=UTF-16\n",
+        "notes.txt" => utf16("base\n")
+      },
+      "Add notes"
+    )
+
+    World.git!(cwd, ~w(checkout -q -b theirs))
+    World.commit!(cwd, %{"notes.txt" => utf16("theirs\n")}, "Theirs")
+    World.git!(cwd, ["checkout", "-q", base])
+    World.commit!(cwd, %{"notes.txt" => utf16("ours\n")}, "Ours")
+    conflicted(cwd, ~w(merge theirs))
+
+    # The markers are there for git, not in the file's bytes.
+    raw = File.read!(Path.join(cwd, "notes.txt"))
+    refute raw =~ "<<<<<<<"
+    assert raw =~ utf16("<<<<<<<", "")
+    Map.put(context, :head_before, World.git!(cwd, ~w(rev-parse HEAD)))
+  end
+
+  step "the user tries to commit all changes", context do
+    commit(context, %{"commitMessage" => "Merge theirs"})
+  end
+
+  step "the commit is refused before staging the file", context do
+    message = World.failure(context)
+    assert message =~ "notes.txt"
+    assert message =~ "conflict markers"
+    assert World.git!(context.cwd, ~w(rev-parse HEAD)) == context.head_before
+    assert World.git!(context.cwd, ~w(diff --name-only --diff-filter=U)) == "notes.txt"
+    context
+  end
+
+  defp utf16(text, bom \\ <<0xFF, 0xFE>>),
+    do: bom <> :unicode.characters_to_binary(text, :utf8, {:utf16, :little})
 
   # --- a merge in progress ----------------------------------------------------------------
 
