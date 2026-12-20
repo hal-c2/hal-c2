@@ -3232,7 +3232,7 @@ Feature: Claude
 
   # Upstream #35037: Claude root stream_event text deltas were dropped, so replies appeared only as
   # per-block snapshots and paragraph streaming stopped working.
-  @backlog @mc @plugin-claude @priority-high
+  @mc @plugin-claude @priority-high
   Scenario: Claude root replies stream incrementally as text deltas arrive
     When Claude streams a root assistant reply as text deltas
     Then the running assistant message updates incrementally so paragraph streaming works
@@ -3240,7 +3240,7 @@ Feature: Claude
 
   # Upstream #35054: after a native /clear started a new Claude session, the thread kept its old
   # native id and reopened into the pre-clear session or failed with "No conversation found".
-  @backlog @mc @plugin-claude @priority-high
+  @mc @plugin-claude @priority-high
   Scenario: A Claude thread resumes the new session started by native /clear
     Given a Claude thread is running on an existing Claude session
     When the user runs native "/clear" and Claude initializes a new session id
@@ -3248,7 +3248,7 @@ Feature: Claude
     And reopening or continuing the thread later resumes the post-clear session instead of the cleared one
 
   # Upstream #33806: Claude context meter honours CLAUDE_CODE_AUTO_COMPACT_WINDOW.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Claude's context meter follows its environment window
     Given Auto-compact after is blank and CLAUDE_CODE_AUTO_COMPACT_WINDOW is 150000
     When the user checks Claude's context meter
@@ -3261,7 +3261,7 @@ Feature: Claude
     Then the user sees how long it has been running
 
   # Upstream #35737: Claude's auto-compact setting now wins over CLAUDE_CODE_AUTO_COMPACT_WINDOW.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: An explicit Claude compaction window overrides the environment
     Given CLAUDE_CODE_AUTO_COMPACT_WINDOW is 150000
     When the user sets Auto-compact after to 180000 and starts Claude
@@ -3281,7 +3281,7 @@ Feature: Claude
     Then Claude continues from the last valid history entry without interruption markers or another user message
 
   # Upstream #36569: background subagents stop running when their Claude session is released.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Releasing a Claude session ends its background subagents
     When the MC releases a Claude session with background subagents still running
     Then the thread shows those subagents as interrupted
@@ -3370,7 +3370,7 @@ Feature: Claude
     Then Claude lists that session under the new thread title
 
   # Upstream #34621: show Claude's root refusal when it exits before the turn starts.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Claude reports its refusal to bypass permissions as root
     When Claude exits before starting a turn because it refuses to bypass permissions as root
     Then the user sees Claude's explanation of the refusal

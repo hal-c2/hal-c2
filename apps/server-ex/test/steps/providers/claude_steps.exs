@@ -11170,6 +11170,245 @@ defmodule HalC2.Steps.Providers.Claude do
     if meta, do: Map.put(message, "tool_result_meta", meta), else: message
   end
 
+  # --- session fidelity (Upstream #35037, #35054, #33806, #35737, #36569, #34621) --------
+
+  # The fake starts the turn and says nothing more ("wait"); the reply then comes here as
+  # Claude streams it with partial messages: a message start, a text block, its deltas.
+  step "Claude streams a root assistant reply as text deltas", context do
+    context =
+      context
+      |> World.fake_providers()
+      |> World.launch_on(@thread, "claudeAgent", "wait for the stream")
+
+    World.await_running(context, @thread)
+    stream_event(context, %{"type" => "message_start", "message" => %{"id" => "m-stream"}})
+
+    stream_event(context, %{
+      "type" => "content_block_start",
+      "index" => 0,
+      "content_block" => %{"type" => "text", "text" => ""}
+    })
+
+    stream_event(context, text_delta("First paragraph.\n\nSec"))
+    context
+  end
+
+  step "the running assistant message updates incrementally so paragraph streaming works",
+       context do
+    # The finished paragraph shows while the next one is still being written.
+    first = await_streaming(context, &(&1 =~ "First paragraph." and not (&1 =~ "Sec")))
+    stream_event(context, text_delta("ond paragraph.\n\nThi"))
+    second = await_streaming(context, &(&1 =~ "Second paragraph."))
+    assert first["id"] == second["id"]
+    Map.put(context, :streamed_message, second["id"])
+  end
+
+  step "when the finished block snapshot arrives, it corrects the text only if it differs without duplicating the message",
+       context do
+    final = "First paragraph.\n\nSecond paragraph.\n\nThird, as Claude settled it."
+
+    claude_says(context, %{
+      "type" => "assistant",
+      "message" => %{"id" => "m-stream", "content" => [%{"type" => "text", "text" => final}]}
+    })
+
+    claude_says(context, %{"type" => "result", "subtype" => "success"})
+    state = World.await_runs(context, @thread, ["completed"])
+
+    assert [%{"id" => id, "text" => ^final, "streaming" => false}] = assistant_messages(state)
+    assert id == context.streamed_message
+
+    assert [%{"text" => ^final}] =
+             state
+             |> StreamState.list("turn-item")
+             |> Enum.filter(&(&1["type"] == "assistant_message"))
+
+    context
+  end
+
+  defp stream_event(context, event),
+    do: claude_says(context, %{"type" => "stream_event", "event" => event})
+
+  defp text_delta(text),
+    do: %{
+      "type" => "content_block_delta",
+      "index" => 0,
+      "delta" => %{"type" => "text_delta", "text" => text}
+    }
+
+  # The one assistant message of the turn once it is still streaming with text `fun` likes.
+  defp await_streaming(context, fun) do
+    World.await_value(context, @thread, fn state ->
+      case assistant_messages(state) do
+        [%{"streaming" => true, "text" => text} = message] -> fun.(text) && message
+        _ -> nil
+      end
+    end)
+  end
+
+  defp assistant_messages(state),
+    do: state |> StreamState.list("message") |> Enum.filter(&(&1["role"] == "assistant"))
+
+  # Claude keeps transcripts (`FAKE_SESSIONS`) in a config directory of the test's own.
+  step "a Claude thread is running on an existing Claude session", context do
+    context = World.fake_providers(context)
+    World.put_os_env("CLAUDE_CONFIG_DIR", Mc.tmp_dir(context.mc, "claude-clear"))
+    World.put_os_env("FAKE_SESSIONS", "1")
+    context = World.launch_on(context, @thread, "claudeAgent", "before the clear")
+    World.await_runs(context, @thread, ["completed"])
+    Map.put(context, :cleared_session, native_session(context))
+  end
+
+  step "the user runs native {string} and Claude initializes a new session id",
+       %{args: [command]} = context do
+    context = World.post_message(context, @thread, command)
+    World.await_runs(context, @thread, ["completed", "completed"])
+    context
+  end
+
+  step "the thread records the new session id", context do
+    session = native_session(context)
+    assert is_binary(session) and session != context.cleared_session
+    # It is the session Claude now writes its transcript under.
+    assert [_] =
+             Path.wildcard(
+               Path.join([
+                 System.get_env("CLAUDE_CONFIG_DIR"),
+                 "projects",
+                 "*",
+                 session <> ".jsonl"
+               ])
+             )
+
+    Map.put(context, :new_session, session)
+  end
+
+  # The process goes between the turns, so the next one starts Claude anew on the
+  # session the thread recorded.
+  step "reopening or continuing the thread later resumes the post-clear session instead of the cleared one",
+       context do
+    context = World.post_message(context, @thread, "after the clear")
+    World.await_runs(context, @thread, ["completed", "completed", "completed"])
+    :ok = HalC2.Orchestration.release_session(World.thread_id(context, @thread))
+    context = World.post_message(context, @thread, "where are we")
+    World.await_runs(context, @thread, ["completed", "completed", "completed", "completed"])
+
+    assert flag_value(last_argv(context), "--resume") == context.new_session
+    reply = List.last(World.replies(context, @thread))
+    assert reply =~ "after the clear"
+    refute reply =~ "before the clear"
+
+    refute Enum.any?(
+             StreamState.list(World.stream(context, @thread), "provider-session"),
+             &(to_string(&1["lastError"]) =~ "No conversation found")
+           )
+
+    context
+  end
+
+  # On a model with a window larger than either size, so the marker is the size's.
+  step "Auto-compact after is blank and CLAUDE_CODE_AUTO_COMPACT_WINDOW is {int}",
+       %{args: [size]} = context do
+    context
+    |> World.fake_providers(claude_version: "999.0.0")
+    |> instance_env(%{"CLAUDE_CODE_AUTO_COMPACT_WINDOW" => to_string(size)})
+    |> Map.put(:model, "claude-opus-5-5")
+  end
+
+  step "the user checks Claude's context meter", context do
+    context
+    |> World.launch_on(@thread, "claudeAgent", "report your usage", %{
+      "modelSelection" => %{"instanceId" => "claudeAgent", "model" => context.model}
+    })
+    |> tap(&World.await_runs(&1, @thread, ["completed"]))
+  end
+
+  step "the compaction marker uses the {int} token window", %{args: [size]} = context do
+    assert %{"maxTokens" => 1_000_000, "autoCompactThreshold" => at} = context_usage(context)
+    assert at == size - 33_000
+    context
+  end
+
+  step "CLAUDE_CODE_AUTO_COMPACT_WINDOW is {int}", %{args: [size]} = context do
+    context
+    |> World.fake_providers(claude_version: "999.0.0")
+    |> instance_env(%{"CLAUDE_CODE_AUTO_COMPACT_WINDOW" => to_string(size)})
+    |> Map.put(:model, "claude-opus-5-5")
+  end
+
+  step "the user sets Auto-compact after to {int} and starts Claude", %{args: [size]} = context do
+    context
+    |> World.put_settings(%{
+      "providers" => %{"claudeAgent" => %{"autoCompactWindow" => to_string(size)}}
+    })
+    |> World.launch_on(@thread, "claudeAgent", "report your usage", %{
+      "modelSelection" => %{"instanceId" => "claudeAgent", "model" => context.model}
+    })
+    |> tap(&World.await_runs(&1, @thread, ["completed"]))
+  end
+
+  # Claude ranks the variable above its autoCompactWindow setting, so the size goes as
+  # both, in the settings Claude starts with.
+  step "Claude and the context meter both use {int} tokens", %{args: [size]} = context do
+    assert [settings] =
+             for(["--settings", json] <- pairs(last_argv(context)), do: JSON.decode!(json))
+
+    assert settings["autoCompactWindow"] == size
+    assert settings["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == to_string(size)
+    assert %{"autoCompactThreshold" => at} = context_usage(context)
+    assert at == size - 33_000
+    context
+  end
+
+  # The fake's "in the background" turn ends with its subagent (task task-agent-1) and a
+  # command still running; the MC then lets the session go.
+  step "the MC releases a Claude session with background subagents still running", context do
+    context =
+      context
+      |> World.fake_providers()
+      |> World.launch_on(@thread, "claudeAgent", "survey in the background")
+
+    World.await_runs(context, @thread, ["completed"])
+
+    World.await_value(context, @thread, fn state ->
+      match?([%{"status" => "running"}], StreamState.list(state, "subagent"))
+    end)
+
+    :ok = HalC2.Orchestration.release_session(World.thread_id(context, @thread))
+    context
+  end
+
+  step "the thread shows those subagents as interrupted", context do
+    state =
+      World.await_state(context, @thread, fn state ->
+        match?([%{"status" => "interrupted"}], StreamState.list(state, "subagent"))
+      end)
+
+    [subagent] = StreamState.list(state, "subagent")
+    assert %{"status" => "interrupted"} = subagent_item(state, subagent)
+    assert World.row(context, @thread)["pendingBackgroundTasks"] == []
+    context
+  end
+
+  # A Claude run as root refuses Full access before it says anything (`FAKE_CLAUDE_AS_ROOT`).
+  @root_refusal "--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons"
+
+  step "Claude exits before starting a turn because it refuses to bypass permissions as root",
+       context do
+    context = World.fake_providers(context)
+    World.put_env("FAKE_CLAUDE_AS_ROOT", "1")
+
+    World.launch_on(context, @thread, "claudeAgent", "hello", %{
+      "runtimeMode" => "full-access"
+    })
+  end
+
+  step "the user sees Claude's explanation of the refusal", context do
+    World.await_runs(context, @thread, ["failed"])
+    assert turn_failure(context) =~ @root_refusal
+    context
+  end
+
   # The status the command running `command` settles on.
   defp tool_status(context, command) do
     item = &Enum.find(command_items_in(&1), fn item -> inspect(item) =~ command end)

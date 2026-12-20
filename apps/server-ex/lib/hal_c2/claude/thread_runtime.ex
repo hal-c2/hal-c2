@@ -3951,7 +3951,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       %{
         "usedTokens" => input + count.("output_tokens"),
         "maxTokens" => max,
-        "autoCompactThreshold" => compacts_at(state.turn.launch.settings, max),
+        "autoCompactThreshold" => Provider.compacts_at(state.turn.launch, max),
         "inputTokens" => input,
         "cachedInputTokens" => count.("cache_read_input_tokens"),
         "outputTokens" => count.("output_tokens"),
@@ -5481,30 +5481,17 @@ defmodule HalC2.Claude.ThreadRuntime do
     |> Map.put(:tools, %{})
   end
 
-  # Where Claude compacts on its own, for the meter: 33,000 tokens before an
-  # `autoCompactWindow` smaller than the model's window (Upstream #22654). Unset, or
-  # at least the window, Claude compacts where it would for the model.
-  @compact_buffer 33_000
-  defp compacts_at(%{"autoCompactWindow" => size}, max)
-       when is_integer(size) and is_integer(max) and size < max,
-       do: size - @compact_buffer
-
-  defp compacts_at(_settings, _max), do: nil
-
-  # The ids work joins: the running turn's, or between turns the latest one's.
-  # The instance's `autoCompactWindow` (the tokens after which Claude compacts by
-  # itself) goes to the CLI with its other settings; unset leaves Claude's default.
+  # The instance's Auto-compact after (`autoCompactWindow`), else the window Claude's
+  # environment sets, goes with the launch (`Provider.auto_compact/3`).
   defp auto_compact(launch, instance) do
-    with window when is_binary(window) <-
-           HalC2.Settings.instance_setting(instance, "autoCompactWindow"),
-         {tokens, ""} when tokens >= 100_000 and tokens <= 1_000_000 <-
-           Integer.parse(String.trim(window)) do
-      %{launch | settings: Map.put(launch.settings, "autoCompactWindow", tokens)}
-    else
-      _ -> launch
-    end
+    Provider.auto_compact(
+      launch,
+      HalC2.Settings.instance_setting(instance, "autoCompactWindow"),
+      Provider.env_value(instance, "CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+    )
   end
 
+  # The ids work joins: the running turn's, or between turns the latest one's.
   defp work_ids(%{turn: %{ids: ids}}), do: ids
   defp work_ids(state), do: state.last_ids
 

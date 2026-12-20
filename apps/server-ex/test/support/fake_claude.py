@@ -231,6 +231,11 @@ if sys.argv[1:] == ["auth", "status"]:
     sys.exit(0)
 # The start also traces where it was pointed: its config directory, its account and any router.
 trace({"argv": sys.argv[1:], "pid": os.getpid(), "account": ACCOUNT_EMAIL, "env": {k: v for k, v in os.environ.items() if k.startswith("ANTHROPIC_") or k in ("CLAUDE_CONFIG_DIR", "HOME", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_TOOL_USE_ID", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SHELL", "CLAUDE_CODE_ENABLE_TODO_TOOLS")}})
+# FAKE_CLAUDE_AS_ROOT: the CLI runs as root, and refuses to bypass permissions there on
+# stderr before it says anything, as Claude Code does (Upstream #34621).
+if os.environ.get("FAKE_CLAUDE_AS_ROOT") and ("--dangerously-skip-permissions" in sys.argv or "bypassPermissions" in sys.argv):
+    sys.stderr.write("--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons\n")
+    sys.exit(1)
 # FAKE_CLAUDE_EXIT_AT_START: the CLI gives that reason on stderr and exits before it says
 # anything, as one that cannot load its config does (Upstream #33008).
 if os.environ.get("FAKE_CLAUDE_EXIT_AT_START"):
@@ -533,6 +538,19 @@ for line in sys.stdin:
         send({"type": "system", "subtype": "compact_boundary", "session_id": session, "uuid": f"compact-{turn}",
               "compact_metadata": {"trigger": "manual", "pre_tokens": 27445, "post_tokens": 1192}})
         send({"type": "user", "session_id": session, "message": {"role": "user", "content": "<local-command-stdout>Compacted </local-command-stdout>"}})
+        send({"type": "result", "subtype": "success", "is_error": False, "num_turns": 0, "result": "", "session_id": session,
+              **({"user_message_uuids": [msg["uuid"]]} if msg.get("uuid") else {})})
+        lifecycle("completed")
+        continue
+    # "/clear": Claude goes on in a new session, which it announces in a new init, with a
+    # transcript of its own (FAKE_SESSIONS) that holds nothing of the cleared one.
+    if command == "/clear":
+        lifecycle("started")
+        session, earlier = str(uuid.uuid4()), []
+        if SESSIONS:
+            transcript = os.path.join(folder, session + ".jsonl")
+            open(transcript, "w").close()
+        send({"type": "system", "subtype": "init", "session_id": session, "model": running, "permissionMode": mode})
         send({"type": "result", "subtype": "success", "is_error": False, "num_turns": 0, "result": "", "session_id": session,
               **({"user_message_uuids": [msg["uuid"]]} if msg.get("uuid") else {})})
         lifecycle("completed")
