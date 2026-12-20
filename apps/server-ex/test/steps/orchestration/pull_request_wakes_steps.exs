@@ -936,6 +936,80 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     context
   end
 
+  step "{string} passes and an optional {string} fails",
+       %{args: [required, optional]} = context do
+    report(context, [{required, "success"}, {optional, "failure"}])
+  end
+
+  step "the thread hears that the required checks passed", context do
+    link = forge_link(context)
+    assert link["snapshot"]["checksState"] == "passing"
+    assert link["heard"]["checksState"] == "passing"
+    refute Map.has_key?(link["snapshot"], "failedChecks")
+    assert wakes(context, "fj") == []
+    context
+  end
+
+  step "a check named {string} reports", %{args: [name]} = context do
+    report(context, [{name, "success"}])
+  end
+
+  # A matching requirement is met by the check; one that does not match is still
+  # waiting for a check; one that is not evaluable is left out, so it holds nothing.
+  step ~r/^the requirement (?<result>matches it|does not match it|is reported as not evaluable)$/,
+       %{args: [result]} = context do
+    [pattern] = Agent.get(context.forge, & &1.required) |> List.wrap()
+    [%{"context" => name}] = Agent.get(context.forge, & &1.statuses)
+    state = forge_link(context)["snapshot"]["checksState"]
+
+    {glob, state_after} =
+      case result do
+        "matches it" -> {true, "passing"}
+        "does not match it" -> {false, "pending"}
+        "is reported as not evaluable" -> {:unevaluable, "passing"}
+      end
+
+    assert HalC2.PullRequests.Glob.match(pattern, name) == glob
+    assert state == state_after
+    context
+  end
+
+  step "{string} passes and {string} reports {string}",
+       %{args: [name, other, state]} = context do
+    report(context, [{name, "success"}, {other, state}])
+  end
+
+  step ~r/^the watch counts "(?<name>[^"]+)" as (?<counted>\w+) and the checks as finished$/,
+       %{args: [name, counted]} = context do
+    root = World.project(context, "forge").root
+
+    assert {:ok, %{"checks" => checks}} =
+             HalC2.PullRequests.Forgejo.detail(%{
+               cwd: root,
+               remote_url: "https://codeberg.org/acme/forge.git",
+               repository: "acme/forge",
+               number: 7
+             })
+
+    assert %{"status" => ^counted} = Enum.find(checks, &(&1["name"] == name))
+    assert forge_link(context)["snapshot"]["checksState"] == "passing"
+    context
+  end
+
+  # The head's statuses become `statuses` (`{context, state}`, each with an id) and the
+  # MC reads the pull request again.
+  defp report(context, statuses) do
+    rows =
+      for {{name, state}, id} <- Enum.with_index(statuses, 1),
+          do: %{"context" => name, "status" => state, "id" => id}
+
+    Agent.update(context.forge, &%{&1 | statuses: rows})
+    read(context)
+  end
+
+  defp forge_link(context),
+    do: Enum.find(links(context, "fj"), &(name(&1) == "acme/forge#7"))
+
   defp forgejo_routes(pr) do
     base = "/api/v1/repos/acme/forge"
 

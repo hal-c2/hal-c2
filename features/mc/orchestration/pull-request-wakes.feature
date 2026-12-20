@@ -479,7 +479,7 @@ Feature: A thread hears when a pull request it owns needs attention
     Then the agent of "t1" is woken without waiting for the GitHub Enterprise host
 
   # Upstream #18775: a failed optional check stopped a Forgejo watch from passing.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A Forgejo watch passes when the required checks pass
     Given a thread watches the checks of a Forgejo pull request whose branch requires "ci/test"
     When "ci/test" passes and an optional "ci/lint" fails
@@ -496,7 +496,7 @@ Feature: A thread hears when a pull request it owns needs attention
 
   # Upstream #26183: "*" and "**" match any run of characters, "/" included, and "?" one
   # character; patterns with classes, choices or escapes are reported as not evaluable.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A Forgejo required-check pattern is matched as a glob
     Given a thread watches the checks of a Forgejo pull request whose branch requires "<pattern>"
     When a check named "<name>" reports
@@ -512,7 +512,7 @@ Feature: A thread hears when a pull request it owns needs attention
 
   # Upstream #16668: Forgejo reports a job that did not run as "skipped", which was read as pending
   # and kept the watch open after every job had finished.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A Forgejo job that did not run does not keep the watch waiting
     Given a thread watches the checks of a Forgejo pull request
     When "ci/test" passes and "ci/docs" reports "<state>"
