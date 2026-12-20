@@ -964,14 +964,13 @@ Feature: Codex
       | fails                  | Failed  |
 
   # Upstream #27399: a Codex hook that stopped the turn on purpose left only "Stopped by the provider".
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A turn a Codex hook stopped says why
     Given a Codex hook stops the running turn with the reason "Run /handoff before compacting"
     When Codex ends the turn as interrupted
     Then the turn reads as stopped with "Run /handoff before compacting"
 
   # Upstream #27399
-  @backlog
   Scenario: The user's own stop reason wins over a Codex hook's
     Given a Codex hook stopped the running turn with a reason
     When the user stops the turn as well
@@ -1993,20 +1992,20 @@ Feature: Codex
     And Reinstall after updating keeps the active newer version instead of downgrading to the pin
 
   # Upstream #35885: accept hook event names newer than the pinned protocol.
-  @backlog @shared @priority-high
+  @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: New Codex hook names preserve stop reasons
     When a Codex hook with an unfamiliar event name stops a run
     Then the user sees the hook's stop reason
 
   # Upstream #35886: Codex question answers keep their native question id.
-  @backlog @shared @priority-high
+  @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Codex receives answers under its exact question identifiers
     Given Codex asks a question with the identifier " choice "
     When the user submits an answer
     Then Codex receives the answer under " choice " including the spaces
 
   # Upstream #35912: Codex shadow home shares the instance environment CODEX_HOME.
-  @backlog @shared @priority-high
+  @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A Codex shadow home uses its instance's session directory
     Given a Codex instance specifies CODEX_HOME and uses a shadow home
     When the user runs a turn and checks usage

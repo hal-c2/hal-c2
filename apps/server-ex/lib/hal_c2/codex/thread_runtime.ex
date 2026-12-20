@@ -821,7 +821,14 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     native = params["itemId"] || "request-#{id}"
     {state, request_id} = open_question(flush(state), native, questions)
-    ids = Enum.map(questions, & &1["id"])
+
+    # The user answers each question by the id shown, trimmed; Codex takes the answer
+    # under its own id, byte for byte (upstream #35886).
+    ids =
+      for {question, shown} <- Enum.zip(params["questions"] || [], questions),
+          into: %{},
+          do: {shown["id"], native_question_id(question["id"], shown["id"])}
+
     {:noreply, %{state | requests: Map.put(state.requests, request_id, {:question, id, ids})}}
   end
 
@@ -1190,13 +1197,32 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   defp non_empty(_value, default), do: default
 
+  # "preCompact hook (project): <its stop entries>", as Codex's own TUI names it.
+  defp hook_stop_reason(%{"eventName" => event} = run) when is_binary(event) do
+    reason =
+      for %{"kind" => "stop", "text" => text} when is_binary(text) <- List.wrap(run["entries"]),
+          String.trim(text) != "",
+          do: String.trim(text)
+
+    source = if is_binary(run["source"]), do: " (#{run["source"]})", else: ""
+
+    if reason != [], do: "#{event} hook#{source}: #{Enum.join(reason, "\n")}"
+  end
+
+  defp hook_stop_reason(_run), do: nil
+
   # Codex takes each answered question's choices as strings; what is not text is left
   # out rather than failing the answer.
+  # `question_ids` maps the id each question was shown under to Codex's own (a list of
+  # ids alone in a runtime an earlier MC checkpointed, shown as Codex sent them).
+  defp codex_answers(answers, question_ids) when is_list(question_ids),
+    do: codex_answers(answers, Map.new(question_ids, &{&1, &1}))
+
   defp codex_answers(answers, question_ids) when is_map(answers) do
     for {id, value} <- answers,
-        id in question_ids,
+        {:ok, native} <- [Map.fetch(question_ids, id)],
         into: %{},
-        do: {id, %{"answers" => choices(value)}}
+        do: {native, %{"answers" => choices(value)}}
   end
 
   defp codex_answers(_answers, _question_ids), do: %{}
@@ -1206,6 +1232,11 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp choices(value) when is_binary(value), do: [value]
   defp choices(value) when is_number(value), do: [to_string(value)]
   defp choices(_value), do: []
+
+  defp native_question_id(id, shown) when is_binary(id),
+    do: if(String.trim(id) == "", do: shown, else: id)
+
+  defp native_question_id(_id, shown), do: shown
 
   defp text(value, default) when is_binary(value) do
     if String.trim(value) == "", do: default, else: String.trim(value)
@@ -2839,6 +2870,22 @@ defmodule HalC2.Codex.ThreadRuntime do
   # Between turns, everything above (background commands, memory threads,
   # subagents and images) still lands; a turn's own notifications need its turn.
   defp notification(_method, _params, %{turn: nil} = state), do: state
+
+  # A hook that stopped this turn says why (upstream #27399): its stop entries, by
+  # whichever event it ran on, including ones newer than this MC knows (upstream
+  # #35885). The run shows it if the turn then ends interrupted with nobody else
+  # having stopped it (`HalC2.Orchestration.TurnWriter.finish/3`).
+  defp notification(
+         "hook/completed",
+         %{"threadId" => thread, "turnId" => turn_id, "run" => %{"status" => "stopped"} = run},
+         %{native_thread_id: thread, turn: %{native_turn_id: turn_id}} = state
+       )
+       when is_binary(turn_id) do
+    case hook_stop_reason(run) do
+      nil -> state
+      reason -> %{state | turn: Map.put(state.turn, :stop_reason, reason)}
+    end
+  end
 
   # Another turn's item that is not running any more (a command stopped with its
   # turn, say) is not this turn's.

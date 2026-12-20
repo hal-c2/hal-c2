@@ -345,7 +345,7 @@ Feature: Threads settle on their own
     And a message the user writes after the merge keeps it active
 
   # Upstream #36896: a self-settle survives a queued message steered into the turn.
-  @backlog @mc @shared @priority-high
+  @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Sending a queued message into the current turn preserves its pending settle
     Given the agent asked to settle the thread after this turn
     When the user sends a queued message into that turn and the turn ends

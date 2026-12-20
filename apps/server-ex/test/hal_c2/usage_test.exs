@@ -824,6 +824,47 @@ defmodule HalC2.UsageTest do
   defp claude_sources(summary),
     do: Enum.filter(summary["sources"], &(&1["fingerprint"]["provider"] == "claude"))
 
+  # Regression (upstream #35912): an instance with a shadow home counted the default
+  # `~/.codex` instead of the home its shadow is made over, its own `CODEX_HOME`.
+  test "a shadow home's usage is that of the home it is made over", %{tmp_dir: dir} = ctx do
+    rollout = fn home, session, output ->
+      day = Path.join([dir, home, "sessions", "2026", "08", "01"])
+      File.mkdir_p!(day)
+      File.write!(Path.join(day, "rollout.jsonl"), codex_lines(session, [output]))
+    end
+
+    rollout.("work-codex", "work", 444)
+    rollout.("user/.codex", "default", 7)
+    rollout.("mc-codex", "mc", 50)
+    HalC2.Test.Env.put_system("HOME", Path.join(dir, "user"))
+    # The MC's own `CODEX_HOME` is no home of an instance's (`HalC2.Codex.Home.env/1`).
+    HalC2.Test.Env.put_system("CODEX_HOME", Path.join(dir, "mc-codex"))
+
+    codex = fn shadow, environment ->
+      %{
+        "driver" => "codex",
+        "config" => %{"shadowHomePath" => Path.join(dir, shadow)},
+        "environment" => environment
+      }
+    end
+
+    settings =
+      update_in(ctx.settings, ["providerInstances"], fn instances ->
+        Map.merge(instances, %{
+          "codex-work" =>
+            codex.("work-shadow", [
+              %{"name" => "CODEX_HOME", "value" => Path.join(dir, "work-codex")}
+            ]),
+          "codex-other" => codex.("other-shadow", [])
+        })
+      end)
+
+    start(ctx.home, settings)
+
+    # `codex-work`'s own home and `codex-other`'s `~/.codex`, never the MC's `CODEX_HOME`.
+    assert output_tokens(summary()) == 444 + 7
+  end
+
   defp real(path) do
     {out, 0} = System.cmd("realpath", [path])
     String.trim(out)
