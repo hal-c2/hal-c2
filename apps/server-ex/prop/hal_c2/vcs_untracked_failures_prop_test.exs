@@ -11,7 +11,9 @@ defmodule HalC2.VcsUntrackedFailuresPropTest do
     it fails again, up to 30 minutes; one that worked forgets the failure, and so does a
     restart;
   - the read still answers, with the tracked change counted and the too-big folder shown
-    as one entry.
+    as one entry;
+  - the memory then holds the roots of the failure the read remembered, or nothing once a
+    listing worked, and it holds them until the retry time, not past it.
   """
 
   use ExUnit.Case, async: false
@@ -27,7 +29,7 @@ defmodule HalC2.VcsUntrackedFailuresPropTest do
   @max_delay 30 * @minute
 
   property "a failed untracked listing is retried on its backoff, or when the roots change",
-    numtests: HalC2.Prop.numtests(60),
+    numtests: HalC2.Prop.numtests(200),
     max_size: 20 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
@@ -74,19 +76,22 @@ defmodule HalC2.VcsUntrackedFailuresPropTest do
   def initial_state, do: %{now: 0, big: false, roots: [], memory: nil}
 
   def command(state) do
-    frequency([
-      {4, {:call, __MODULE__, :read, []}},
-      {3, {:call, __MODULE__, :pass, [oneof([1_000, @minute, 10 * @minute | edges(state)])]}},
-      {1, {:call, __MODULE__, :set_big, [not state.big]}},
-      {1, {:call, __MODULE__, :toggle_root, [oneof(~w(a.txt b.txt))]}},
-      {1, {:call, __MODULE__, :restart, []}}
-    ])
+    frequency(
+      [
+        {4, {:call, __MODULE__, :read, []}},
+        {2, {:call, __MODULE__, :held, []}},
+        {2, {:call, __MODULE__, :pass, [oneof([1_000, @minute, 10 * @minute])]}},
+        {2, {:call, __MODULE__, :set_big, [not state.big]}},
+        {1, {:call, __MODULE__, :toggle_root, [oneof(~w(a.txt b.txt))]}},
+        {1, {:call, __MODULE__, :restart, []}}
+      ] ++ edges(state)
+    )
   end
 
   # Steps to just before and exactly at a remembered failure's retry time, where a
-  # wrong delay shows.
+  # wrong delay shows; likely whenever a failure is remembered.
   defp edges(%{memory: %{retry_at: at}, now: now}) when at - now > 1,
-    do: [at - now - 1, at - now]
+    do: [{3, {:call, __MODULE__, :pass, [oneof([at - now - 1, at - now])]}}]
 
   defp edges(_state), do: []
 
@@ -101,6 +106,7 @@ defmodule HalC2.VcsUntrackedFailuresPropTest do
   end
 
   def next_state(state, _result, {:call, _, :restart, []}), do: %{state | memory: nil}
+  def next_state(state, _result, {:call, _, :held, []}), do: state
 
   def next_state(state, _result, {:call, _, :read, []}) do
     cond do
@@ -120,13 +126,23 @@ defmodule HalC2.VcsUntrackedFailuresPropTest do
     end
   end
 
-  def postcondition(state, {:call, _, :read, []}, {listed, status}) do
+  def postcondition(state, {:call, _, :read, []}, {listed, status, held}) do
     files = Map.new(status["workingTree"]["files"], &{&1["path"], &1})
+    memory = next_state(state, nil, {:call, __MODULE__, :read, []}).memory
 
     listed == if(lists?(state), do: 1, else: 0) and
+      held == (memory && memory.roots) and
       match?(%{"insertions" => 1, "deletions" => 0}, files["cart.ts"]) and
       Map.has_key?(files, "vendor/") == state.big and
       Enum.all?(state.roots, &Map.has_key?(files, &1))
+  end
+
+  def postcondition(state, {:call, _, :held, []}, held) do
+    held ==
+      case state.memory do
+        %{retry_at: at, roots: roots} when state.now < at -> roots
+        _ -> nil
+      end
   end
 
   def postcondition(_state, _call, _result), do: true
@@ -141,13 +157,20 @@ defmodule HalC2.VcsUntrackedFailuresPropTest do
 
   # --- commands ------------------------------------------------------------------------
 
-  # How many listings one by one the read made, and the status it answered.
+  # How many listings one by one the read made, the status it answered, and the untracked
+  # roots the memory holds for the checkout after it.
   def read do
     %{work: work, log: log} = Process.get(:case)
     before = calls(log)
     {:ok, status} = HalC2.Vcs.read_status(work)
     listed = Enum.count(calls(log) -- before, &String.contains?(&1, "--untracked-files=all"))
-    {listed, status}
+    {listed, status, held()}
+  end
+
+  # The untracked roots the memory holds for the checkout now, as a status read asks.
+  def held do
+    %{work: work, clock: clock} = Process.get(:case)
+    UntrackedFailures.held(work, :atomics.get(clock, 1))
   end
 
   def pass(ms), do: :atomics.add(Process.get(:case).clock, 1, ms)
