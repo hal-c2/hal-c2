@@ -37,6 +37,8 @@ defmodule HalC2.Orchestration.Rollback do
         HalC2.Orchestration.Delegation.report(thread_id, nil, "rolled_back")
       end)
 
+      HalC2.Streams.Tasks.start(fn -> HalC2.ScheduledTasks.run_ended(thread_id, nil) end)
+
       :ok
     end
   end

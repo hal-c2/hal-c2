@@ -1793,6 +1793,17 @@
             }
           ]
         },
+        "freshSession": {
+          "anyOf": [
+            {
+              "type": "boolean",
+              "description": "True starts a new agent conversation in this thread for each run instead of continuing the thread's conversation; needs bindToCurrentThread. Defaults false."
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "clientRequestId": {
           "anyOf": [
             {
@@ -4485,6 +4496,17 @@
           "anyOf": [
             {
               "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "freshSession": {
+          "anyOf": [
+            {
+              "type": "boolean",
+              "description": "True makes each run start a new agent conversation in the bound thread; false makes runs continue the thread's conversation. Omit to keep it as-is. A task posting into no thread cannot take true."
             },
             {
               "type": "null"

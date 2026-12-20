@@ -384,7 +384,7 @@ Feature: Settling threads
 
   # Upstream #24891: held automatic messages from other agents or scheduled tasks blocked settling
   # a thread just like queued human messages.
-  @backlog @mc
+  @mc
   Scenario: Held automatic agent or scheduled messages do not block settling a thread
     Given an idle thread has held automatic messages from another agent or a scheduled task
     When the user settles the thread

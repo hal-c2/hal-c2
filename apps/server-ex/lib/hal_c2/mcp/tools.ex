@@ -656,7 +656,8 @@ defmodule HalC2.Mcp.Tools do
   end
 
   def run("schedule_task", args, %{row: me} = caller) do
-    with :ok <- live(caller) do
+    with :ok <- live(caller),
+         :ok <- fresh_needs_thread(args["freshSession"], args["bindToCurrentThread"] != false) do
       input =
         %{
           "title" => args["title"] || String.slice(args["prompt"] || "", 0, 60),
@@ -672,6 +673,12 @@ defmodule HalC2.Mcp.Tools do
           "createdBy" => "agent",
           "creationSource" => "mcp"
         }
+        |> then(
+          &if(args["freshSession"] == true,
+            do: Map.put(&1, "threadMode", "fresh_session"),
+            else: &1
+          )
+        )
 
       case HalC2.ScheduledTasks.upsert(input) do
         {:ok, %{"task" => task}} -> {:ok, %{"task" => task}}
@@ -683,13 +690,15 @@ defmodule HalC2.Mcp.Tools do
   def run("update_scheduled_task", %{"scheduledTaskId" => id} = args, %{row: me} = caller) do
     {:ok, %{"tasks" => tasks}} = HalC2.ScheduledTasks.list()
 
+    bind = args["bindToCurrentThread"]
+
     with :ok <- live(caller),
          %{} = task <-
            Enum.find(tasks, &(&1["id"] == id and &1["projectId"] == me["projectId"])) ||
              {:error, "task_not_found",
-              "Scheduled task #{id} was not found in the calling project."} do
-      bind = args["bindToCurrentThread"]
-
+              "Scheduled task #{id} was not found in the calling project."},
+         bound? = if(bind == nil, do: task["threadId"] != nil, else: bind),
+         :ok <- fresh_needs_thread(args["freshSession"], bound?) do
       # Unbound runs launch a fresh worktree each time; bound ones post into the thread.
       # Binding or unbinding says where runs go anew (`HalC2.ScheduledTasks.upsert/1`).
       input =
@@ -716,6 +725,15 @@ defmodule HalC2.Mcp.Tools do
               false -> %{"type" => "worktree", "baseRef" => "main", "startFromOrigin" => true}
             end
         })
+        # A bound task's runs start a new conversation each (`freshSession`) or go on
+        # in the thread's (upstream #34801).
+        |> then(
+          &case args["freshSession"] do
+            true -> Map.put(&1, "threadMode", "fresh_session")
+            false when bound? -> Map.put(&1, "threadMode", "continue")
+            _ -> &1
+          end
+        )
 
       case HalC2.ScheduledTasks.upsert(input) do
         {:ok, %{"task" => task}} -> {:ok, scheduled_task(task)}
@@ -1936,8 +1954,18 @@ defmodule HalC2.Mcp.Tools do
       "boundThreadId" => task["threadId"],
       "schedule" => task["schedule"],
       "nextRunAt" => task["nextRunAt"],
-      "lastRunStatus" => task["lastRunStatus"]
+      "lastRunStatus" => task["lastRunStatus"],
+      "freshSession" => task["threadMode"] == "fresh_session"
     }
+
+  # A fresh session starts in the task's thread: a task posting into none has no
+  # conversation to start anew.
+  defp fresh_needs_thread(true, false),
+    do:
+      {:error, "invalid_request",
+       "freshSession needs a task bound to this thread; leave bindToCurrentThread on."}
+
+  defp fresh_needs_thread(_fresh, _bound?), do: :ok
 
   # Providers that cannot pass objects send the schedule as JSON text.
   defp schedule(text) when is_binary(text) do

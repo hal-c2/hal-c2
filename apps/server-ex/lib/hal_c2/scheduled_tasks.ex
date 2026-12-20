@@ -147,7 +147,7 @@ defmodule HalC2.ScheduledTasks do
 
   defp upsert_locked(id, input) do
     parts = task_parts(id)
-    input = utc_run_at(input)
+    input = input |> utc_run_at() |> in_project_folder(parts)
 
     case webhook_input(id, input, parts) do
       {:ok, input, secret} -> save_checked(id, input, parts, secret)
@@ -350,6 +350,30 @@ defmodule HalC2.ScheduledTasks do
     ArgumentError -> nil
   end
 
+  # A new worktree asked for in a project outside Git is saved as its folder: there
+  # is no repository to make a worktree of, and the task's runs start there instead.
+  defp in_project_folder(%{"workspaceStrategy" => %{"type" => "worktree"}} = input, parts) do
+    project = input["projectId"] || (parts && parts.send["config"]["projectId"])
+
+    if outside_git?(project),
+      do: Map.put(input, "workspaceStrategy", %{"type" => "root"}),
+      else: input
+  end
+
+  defp in_project_folder(input, _parts), do: input
+
+  @doc """
+  Whether the project `project_id`'s folder is on this MC and outside any Git
+  repository, so a new worktree cannot be made for it. A project or folder that
+  is not there is not: a run then fails for that, as it would have.
+  """
+  def outside_git?(project_id) do
+    case HalC2.Space.Files.root(project_id) do
+      {:ok, root} -> File.dir?(root) and not HalC2.Checkpoint.repo?(root)
+      {:error, _} -> false
+    end
+  end
+
   defp refused_send(input, parts) do
     existing = (parts && parts.send["config"]) || %{}
 
@@ -457,6 +481,55 @@ defmodule HalC2.ScheduledTasks do
         end
     end
   end
+
+  @doc """
+  Tells the task whose prompt started run `run_id` of thread `thread_id` how that run
+  ended, when it did not complete: failed, stopped, cancelled before it started, or
+  rolled back (`run_id` nil reads the thread's rolled back runs). The task's last run
+  then shows as failed, with why (upstream #34815). A queued prompt promoted to steer
+  the running turn went on in that turn: its cancelled run tells nothing. Called off
+  the process that ended the run.
+  """
+  def run_ended(thread_id, run_id) do
+    if Process.whereis(__MODULE__) do
+      state = HalC2.Streams.state(thread_id)
+      messages = HalC2.StreamState.get(state, "message")
+      runs = HalC2.StreamState.list(state, "run")
+
+      ended =
+        if run_id,
+          do: Enum.filter(runs, &(&1["id"] == run_id)),
+          else: Enum.filter(runs, &(&1["status"] == "rolled_back"))
+
+      for run <- ended,
+          %{"scheduledTaskId" => task_id, "createdAt" => sent} = message <- [
+            messages[run["userMessageId"]]
+          ],
+          is_binary(task_id),
+          reason when is_binary(reason) <- [ended_reason(run, message)],
+          do: GenServer.cast(__MODULE__, {:outcome, task_id, sent, reason})
+    end
+
+    :ok
+  catch
+    # A thread gone or unreadable has no prompt to tell of.
+    _kind, _reason -> :ok
+  end
+
+  defp ended_reason(%{"status" => "failed"} = run, _message) do
+    case run["failure"] do
+      why when is_binary(why) and why != "" -> "The run failed. " <> why
+      _ -> "The run failed."
+    end
+  end
+
+  defp ended_reason(%{"status" => "interrupted"}, _message), do: "The run was stopped."
+  defp ended_reason(%{"status" => "rolled_back"}, _message), do: "The run was rolled back."
+
+  defp ended_reason(%{"status" => "cancelled", "id" => id}, message),
+    do: if(message["runId"] in [nil, id], do: "The run was cancelled.")
+
+  defp ended_reason(_run, _message), do: nil
 
   defp webhook_task?(nil), do: false
 
@@ -1500,6 +1573,43 @@ defmodule HalC2.ScheduledTasks do
     {:noreply, state}
   end
 
+  # How a run's prompt ended, when it did not complete (`run_ended/2`). A task still
+  # running reads it as that run ends; one that ran since, or that already failed,
+  # keeps what it shows.
+  def handle_cast({:outcome, task_id, sent, reason}, state) do
+    tasks =
+      for task <- Map.values(state.tasks),
+          task["id"] == task_id or get_in(task, ["flow", "flowId"]) == task_id,
+          do: task
+
+    state =
+      Enum.reduce(tasks, state, fn task, state ->
+        case Enum.find(state.runs, fn {_, run} -> run.id == task["id"] end) do
+          {pid, run} ->
+            if sent_since?(sent, run[:sent_after]),
+              do: put_in(state, [Access.key(:runs), pid, :outcome], reason),
+              else: state
+
+          nil ->
+            if task["lastRunStatus"] == "succeeded" and
+                 sent_since?(sent, task["lastRunSentAfter"]),
+               do:
+                 state
+                 |> put(
+                   Map.merge(task, %{
+                     "lastRunStatus" => "failed",
+                     "lastRunError" => reason,
+                     "updatedAt" => iso(now())
+                   })
+                 )
+                 |> changed(),
+               else: state
+        end
+      end)
+
+    {:noreply, state}
+  end
+
   @impl true
   def handle_info(:tick, state) do
     at = now()
@@ -1515,8 +1625,11 @@ defmodule HalC2.ScheduledTasks do
           running?(state, task["id"]) ->
             state
 
-          missed?(task, at) or not Application.get_env(:hal_c2, :auto_actions, true) ->
+          not Application.get_env(:hal_c2, :auto_actions, true) ->
             put(state, Map.put(task, "nextRunAt", next_run(task["schedule"], at)))
+
+          missed?(task, at) ->
+            put(state, missed(task, at))
 
           true ->
             start_run(state, task, "scheduled", nil)
@@ -1684,6 +1797,9 @@ defmodule HalC2.ScheduledTasks do
       trigger: trigger,
       thread_id: thread_id,
       message_id: message_id(fire_key),
+      # The threads' clock, not the schedule's: a prompt this run sends is made after
+      # it, and one an earlier run sent before (`run_ended/2`).
+      sent_after: HalC2.Orchestration.Entities.now(),
       flow: task["flow"],
       fire_key: fire_key,
       delivery: delivery,
@@ -2096,11 +2212,14 @@ defmodule HalC2.ScheduledTasks do
       task ->
         task = if result == :held, do: release_key(task, run[:key]), else: task
         result = if result == :held, do: {:error, @flows_down}, else: result
+        # Its prompt already ended without completing (`run_ended/2`).
+        result = if result == :ok and run[:outcome], do: {:error, run.outcome}, else: result
 
         task =
           task
           |> finished(result, started, run[:trigger])
           |> delivered(run[:log] || run[:delivery], result)
+          |> Map.put("lastRunSentAfter", run[:sent_after])
 
         if from, do: GenServer.reply(from, {:ok, %{"task" => task}})
         {put(state, task), task}
@@ -2474,6 +2593,30 @@ defmodule HalC2.ScheduledTasks do
     do: before?(task["nextRunAt"], at, @missed_grace)
 
   defp missed?(_task, _at), do: false
+
+  # A fixed-time slot the MC was down or asleep through is skipped, and shows as a
+  # failed run that did not count (upstream #34815).
+  defp missed(task, at),
+    do:
+      Map.merge(task, %{
+        "nextRunAt" => next_run(task["schedule"], at),
+        "lastRunStatus" => "failed",
+        "lastRunError" =>
+          "Skipped the missed fixed-time slot due at #{task["nextRunAt"]}: the server was stopped or asleep then.",
+        "updatedAt" => iso(at)
+      })
+
+  # Whether a prompt made at `sent` came from a run that started at `since` or after.
+  defp sent_since?(sent, since) when is_binary(sent) and is_binary(since) do
+    with {:ok, sent, _} <- DateTime.from_iso8601(sent),
+         {:ok, since, _} <- DateTime.from_iso8601(since) do
+      DateTime.compare(sent, since) != :lt
+    else
+      _ -> false
+    end
+  end
+
+  defp sent_since?(_sent, _since), do: false
 
   # Whether `iso` is at least `margin` ms before `at`.
   defp before?(nil, _at, _margin), do: false

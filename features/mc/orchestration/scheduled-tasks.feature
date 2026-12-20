@@ -448,15 +448,15 @@ Feature: Scheduled tasks
     And the task is run by hand
     Then the task's log lists, newest first, the run by hand, the two skipped runs as busy and the run on its schedule
   # Upstream #34801: updating a scheduled task ignored changes to freshSession.
-  @backlog @mc
+  @mc
   Scenario: Updating a scheduled task applies changes to freshSession
     Given a scheduled task exists with freshSession turned off
     When the scheduled task is updated with freshSession turned on
     Then the stored task has freshSession turned on and its next run starts a fresh session
 
   # Upstream #34811: a fresh-session schedule refused to fire while an older session of the thread
-  # still had background work running.
-  @backlog @mc
+  # still had background work running. Blocked on #3220: HAL-C2 has one conversation per thread.
+  @backlog @blocked @mc
   Scenario: A fresh-session scheduled task still runs while an older session has background work
     Given a thread has a scheduled task with freshSession turned on
     And an older session of that thread still has a background command running
@@ -465,7 +465,7 @@ Feature: Scheduled tasks
   # Upstream #34815: missed fixed-time slots and scheduled runs ending in any terminal status
   # other than completed (failed, stopped, cancelled, rolled back) left the task showing succeeded.
   # Complements "A missed fixed-time run is skipped when the server wakes up" above.
-  @backlog @mc
+  @mc
   Scenario Outline: A scheduled task records a failure when a slot is missed or its run does not complete
     Given a scheduled task is due to run
     When <event>
@@ -481,27 +481,28 @@ Feature: Scheduled tasks
       | the scheduled run is rolled back                       | The run was rolled back.     |
 
   # Upstream #34815: the one run that ends uncompleted without failing the task.
-  @backlog @mc
+  @mc
   Scenario: Promoting a queued scheduled message to steer does not mark the scheduled task failed
     Given a scheduled task queued a message on a busy thread
     When the queued message is promoted to steer the active run
     Then the cancelled queue wrapper does not mark the scheduled task as failed
   # Upstream #34950: the schedule_task tool schema told agents bindToCurrentThread always
   # defaults to true, even when scheduling into another project where omitted starts a new thread.
-  @backlog @mc
+  # Blocked on #3221: HAL-C2's schedule_task cannot schedule into another project.
+  @backlog @blocked @mc
   Scenario: The schedule_task tool description states the conditional bindToCurrentThread default
     When an agent inspects the schema of "schedule_task"
     Then the description of "bindToCurrentThread" explains that omitting it binds to the current thread only for the thread's own project and otherwise starts a new thread per run
 
   # Upstream #32115: retain scheduled dispatch refusal reasons.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A scheduled send keeps the reason it was refused
     Given a scheduled task requests a fresh session in its bound thread
     When the MC refuses the send
     Then the task's last error still gives the specific reason when reopened
 
   # Upstream #36821: scheduled tasks in a non-Git project run in its folder instead of failing.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Scheduled tasks outside Git run in the project folder
     Given a project folder is outside any Git repository
     When the user saves a scheduled task requesting a new worktree
@@ -529,7 +530,8 @@ Feature: Scheduled tasks
 
   # Upstream #36103: a fresh-session scheduled run reused the thread's conversation session record,
   # making later user messages resume the scheduled run's session instead of the user's thread.
-  @backlog @mc
+  # Blocked on #3220: HAL-C2 has one conversation per thread.
+  @backlog @blocked @mc
   Scenario: A fresh-session scheduled run does not take over the thread conversation session
     Given a thread with an existing conversation session has a scheduled task configured to run in a fresh session
     When the scheduled task executes in a fresh session on that thread
@@ -545,8 +547,10 @@ Feature: Scheduled tasks
     Then the scheduled delivery runs on the thread's current provider and model
 
   # Upstream #28831: truncating a long scheduled-task prompt at 80 UTF-16 code units could split
-  # a surrogate pair and store a broken trailing character.
-  @backlog @mc @priority-low
+  # a surrogate pair and store a broken trailing character. In HAL-C2 a task without a title is
+  # "Scheduled task" and its runs' threads cut the prompt at 60 graphemes, so no cut lands inside
+  # an emoji, and its UTF-8 text cannot carry a lone surrogate to drop or fall back from.
+  @dropped @mc @priority-low
   Scenario: Truncating a long scheduled-task prompt for its default title does not split an emoji
     When a scheduled task is created without an explicit title from a long prompt whose 80th UTF-16 unit falls inside an emoji
     Then the derived default title drops the trailing lone surrogate instead of storing a broken character

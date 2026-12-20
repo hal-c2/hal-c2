@@ -1472,6 +1472,10 @@ defmodule HalC2.Orchestration.TurnWriter do
       HalC2.Orchestration.Delegation.report(thread_id, ids.run, status)
     end)
 
+    # A scheduled task hears its prompt's run did not complete.
+    if status != "completed",
+      do: HalC2.Streams.Tasks.start(fn -> HalC2.ScheduledTasks.run_ended(thread_id, ids.run) end)
+
     # So does an agent asked from a page, to the page.
     HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
 
