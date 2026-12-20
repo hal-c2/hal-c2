@@ -7,11 +7,10 @@ defmodule HalC2.Upgrade.PruneTest do
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
-    Application.put_env(:hal_c2, :home, dir)
+    HalC2.Test.Mc.World.put_app_env(:home, dir)
     Application.put_env(:hal_c2, :upgrade_processes, fn -> {:ok, []} end)
 
     on_exit(fn ->
-      Application.delete_env(:hal_c2, :home)
       Application.delete_env(:hal_c2, :upgrade_processes)
     end)
 

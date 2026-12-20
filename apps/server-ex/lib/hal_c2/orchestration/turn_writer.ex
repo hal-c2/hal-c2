@@ -1194,6 +1194,21 @@ defmodule HalC2.Orchestration.TurnWriter do
 
   defp drop_capture(_cwd, _checkpoint), do: :ok
 
+  @doc """
+  Whether a checkout on `branch` is still the thread's own once its run `run_id` ended:
+  the thread works on `branch`, and no newer turn of it runs. A turn's end looks the
+  pull request up only then (`HalC2.Vcs.Watch.turn_ended/2`).
+  """
+  def own_branch?(thread_id, run_id, branch) do
+    # Active runs are hot, so in memory with the thread.
+    stream = HalC2.Streams.state(thread_id)
+
+    (StreamState.get(stream, "thread")[thread_id] || %{})["branch"] == branch and
+      not Enum.any?(StreamState.get(stream, "run"), fn {id, run} ->
+        id != run_id and run["status"] in @active_runs
+      end)
+  end
+
   defp active?(stream, run_id),
     do: (StreamState.get(stream, "run")[run_id] || %{})["status"] in @active_runs
 
@@ -1433,7 +1448,8 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     # The turn may have changed the checkout; clients watching it see the result.
     if cwd = state.turn.cwd do
-      HalC2.Vcs.Watch.turn_ended(cwd)
+      {thread_id, run_id} = {state.thread_id, ids.run}
+      HalC2.Vcs.Watch.turn_ended(cwd, &own_branch?(thread_id, run_id, &1))
       HalC2.Workspace.invalidate(cwd)
     end
 
@@ -1477,6 +1493,10 @@ defmodule HalC2.Orchestration.TurnWriter do
     HalC2.Streams.Tasks.start(fn ->
       HalC2.Orchestration.Delegation.report(thread_id, ids.run, status)
     end)
+
+    # A scheduled task hears its prompt's run did not complete.
+    if status != "completed",
+      do: HalC2.Streams.Tasks.start(fn -> HalC2.ScheduledTasks.run_ended(thread_id, ids.run) end)
 
     # So does an agent asked from a page, to the page.
     HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
@@ -2220,12 +2240,44 @@ defmodule HalC2.Orchestration.TurnWriter do
     end)
   end
 
-  # The checkpoint and the turn item that shows its changed files.
+  # The checkpoint and the turn item that shows its changed files, and a notice
+  # saying why when git failed to take it.
   defp checkpoint_changes(_stream, _turn, nil, _at), do: []
 
   defp checkpoint_changes(stream, turn, checkpoint, at) do
+    {failure, checkpoint} = Map.pop(checkpoint, "failure")
     item_id = item_id(turn.ids, "checkpoint:#{checkpoint["id"]}")
 
+    checkpoint_items(stream, turn, checkpoint, item_id, at) ++
+      checkpoint_failure(stream, turn, checkpoint, failure, at)
+  end
+
+  defp checkpoint_failure(_stream, _turn, _checkpoint, nil, _at), do: []
+
+  defp checkpoint_failure(stream, turn, checkpoint, failure, at) do
+    id = item_id(turn.ids, "checkpoint-failure:#{checkpoint["id"]}")
+
+    [
+      Orchestration.create(
+        "turn-item",
+        id,
+        Entities.turn_item(
+          turn.ids,
+          id,
+          "system_notice",
+          Orchestration.next_ordinal(stream) + 1,
+          "completed",
+          at,
+          %{
+            "title" => "Checkpoint not saved",
+            "message" => "Git failed to checkpoint this turn: #{String.trim(failure)}"
+          }
+        )
+      )
+    ]
+  end
+
+  defp checkpoint_items(stream, turn, checkpoint, item_id, at) do
     [
       Orchestration.create("checkpoint", checkpoint["id"], checkpoint),
       Orchestration.create(

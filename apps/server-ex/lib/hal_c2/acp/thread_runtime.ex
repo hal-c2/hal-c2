@@ -1407,6 +1407,8 @@ defmodule HalC2.Acp.ThreadRuntime do
     end
 
     :ok
+  after
+    stop_conn(state)
   end
 
   def terminate(_reason, state) do
@@ -1417,7 +1419,14 @@ defmodule HalC2.Acp.ThreadRuntime do
     :ok
   catch
     _, _ -> :ok
+  after
+    stop_conn(state)
   end
+
+  # The agent goes before the runtime does, helpers and all (`Subprocess.stop/2`): left
+  # to its link, its stop would race the MC's own.
+  defp stop_conn(%{conn: conn}) when is_pid(conn), do: Connection.stop(conn)
+  defp stop_conn(_state), do: :ok
 
   @impl true
   def code_change(_old, state, _extra), do: {:ok, migrate(state)}

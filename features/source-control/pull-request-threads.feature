@@ -286,24 +286,41 @@ Feature: Threads that work on or link pull requests
     And not the reason the first attempt failed
 
   # Upstream #17725: Azure DevOps publishes only refs/pull/<n>/merge, never a head ref.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: An Azure DevOps pull request from the same repository is checked out by its branch
     Given open Azure DevOps pull request 42 comes from the branch "feature/azure-checkout" of the checkout's own repository
     When the user starts a thread on pull request 42 in a new worktree
     Then "feature/azure-checkout" is fetched from the checkout's remote
     And the thread starts in a worktree on the pull request's head that follows "origin/feature/azure-checkout"
 
-  @backlog @mc @priority-low
+  @mc @priority-low
+  Scenario: An Azure DevOps pull request from the same repository is checked out by its branch in the local checkout
+    Given open Azure DevOps pull request 42 comes from the branch "feature/azure-checkout" of the checkout's own repository
+    When the user starts a thread on pull request 42 in the local checkout
+    Then "feature/azure-checkout" is fetched from the checkout's remote
+    And the thread starts in the project's checkout on the pull request's head
+
+  @mc @priority-low
+  Scenario: An Azure DevOps checkout keeps the commits of a branch the checkout already has
+    Given open Azure DevOps pull request 42 comes from the branch "feature/azure-checkout" of the checkout's own repository
+    And the checkout already has "feature/azure-checkout" with a commit of its own
+    When the user starts a thread on pull request 42 in the local checkout
+    Then the checkout is on "feature/azure-checkout" with that commit
+    And the user is told the checkout is not on the pull request's head
+
+  @mc @priority-low
   Scenario Outline: An Azure DevOps pull request is not checked out from a branch that only shares its name
     Given Azure DevOps pull request 42 <origin>
     And the checkout's remote has a branch of the same name
-    When the user starts a thread on pull request 42 in a new worktree
+    When the user starts a thread on pull request 42 in <place>
     Then that branch is not fetched in place of the pull request
 
     Examples:
-      | origin                                                 |
-      | comes from a fork                                      |
-      | belongs to another repository of the same organization |
+      | origin                                                 | place              |
+      | comes from a fork                                      | a new worktree     |
+      | belongs to another repository of the same organization | a new worktree     |
+      | comes from a fork                                      | the local checkout |
+      | belongs to another repository of the same organization | the local checkout |
 
   # Legacy: apps/server/src/git/GitManager.ts (configurePullRequestHeadUpstream: Effect.catch logs)
   @mc
@@ -1288,7 +1305,7 @@ Feature: Threads that work on or link pull requests
     And only that branch is added to the existing fetch mappings
 
   # Upstream #24674: opening a PR in a new worktree force-reset an existing local branch even when it had unpushed local commits.
-  @backlog @mc
+  @mc
   Scenario: Opening a pull request in a new worktree keeps unpushed commits on an existing local branch
     Given a pull request's local branch already exists with unpushed commits and is not checked out in any worktree
     When the user opens that pull request in a new worktree

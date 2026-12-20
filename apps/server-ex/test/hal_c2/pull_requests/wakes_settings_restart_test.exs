@@ -17,8 +17,7 @@ defmodule HalC2.PullRequests.WakesSettingsRestartTest do
   @moduletag :capture_log
 
   setup %{tmp_dir: dir} do
-    Application.put_env(:hal_c2, :home, dir)
-    on_exit(fn -> Application.delete_env(:hal_c2, :home) end)
+    HalC2.Test.Mc.World.put_app_env(:home, dir)
     start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
     start_supervised!(HalC2.Streams)
     start_supervised!(HalC2.Shell)

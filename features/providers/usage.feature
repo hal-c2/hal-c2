@@ -810,8 +810,8 @@ Feature: Usage
     Then team usage events are discovered and merged with personal usage events without duplicating entries
 
   # Upstream #24319: when Windows and a WSL backend pointed at the same shared provider transcript
-  # directory, Usage counted those sessions twice.
-  @backlog @mc @desktop
+  # directory, Usage counted those sessions twice. The desktop half is hal-c2#3259.
+  @mc @desktop @backlog-desktop
   Scenario: Shared Windows and WSL provider transcript directories are counted once in Usage
     Given Windows and a WSL environment both read transcripts from the same underlying provider directory
     When the user views Usage across environments

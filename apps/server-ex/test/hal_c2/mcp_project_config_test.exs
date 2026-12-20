@@ -8,8 +8,7 @@ defmodule HalC2.McpProjectConfigTest do
   setup %{tmp_dir: dir} do
     home = Path.join(dir, "home")
     File.mkdir_p!(home)
-    Application.put_env(:hal_c2, :home, home)
-    on_exit(fn -> Application.delete_env(:hal_c2, :home) end)
+    HalC2.Test.Mc.World.put_app_env(:home, home)
     start_supervised!({HalC2.Store, path: Path.join(home, "hal-c2.sqlite")})
     start_supervised!(HalC2.Streams)
     start_supervised!(HalC2.Settings)

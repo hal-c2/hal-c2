@@ -497,6 +497,84 @@ defmodule HalC2.PullRequestsTest do
              PullRequests.detail(ref)
   end
 
+  # Upstream #23695: glab picks the host of a command that names none from the checkout's
+  # remotes (a `gitlab` remote before `origin`) or the environment, so a merge request
+  # found on `origin` was read from another server.
+  test "a GitLab merge request is read on the host it was found on", %{dir: dir} do
+    glab = Path.join(dir, "glab")
+    File.ln_s!(@fake_gh, glab)
+    Application.put_env(:hal_c2, :glab_command, glab)
+    previous = System.get_env("GITLAB_HOST")
+    System.put_env("GITLAB_HOST", "gitlab.com")
+
+    on_exit(fn ->
+      Application.delete_env(:hal_c2, :glab_command)
+
+      if previous,
+        do: System.put_env("GITLAB_HOST", previous),
+        else: System.delete_env("GITLAB_HOST")
+    end)
+
+    project!(dir, "shop", "https://gitlab.acme.dev/acme/shop.git")
+
+    {_, 0} =
+      System.cmd("git", ~w(remote add gitlab https://gitlab.com/acme/shop.git),
+        cd: Path.join(dir, "shop")
+      )
+
+    rules!(dir, [
+      %{
+        "cmd" => "glab",
+        "args" => ["api projects/acme%2Fshop/merge_requests/7"],
+        "stdout" => %{
+          "iid" => 7,
+          "state" => "opened",
+          "sha" => "aaa111",
+          "web_url" => "https://gitlab.acme.dev/acme/shop/-/merge_requests/7"
+        }
+      }
+    ])
+
+    ref = %{"projectId" => "shop", "repository" => "acme/shop", "number" => 7}
+    assert {:ok, %{"number" => 7}} = PullRequests.detail(ref)
+
+    assert [_ | _] = reads = Enum.filter(calls(dir, ""), &(&1["cmd"] == "glab"))
+    assert Enum.all?(reads, &(&1["gitlabHost"] == "gitlab.acme.dev"))
+  end
+
+  # Legacy GitHubCli (executeRaw env): a routed operation acts with the token its account
+  # was verified by, not one the environment sets, and only on that token's host.
+  test "a routed GitHub read runs with the verified credential alone", %{dir: dir} do
+    previous = System.get_env("GH_TOKEN")
+    System.put_env("GH_TOKEN", "gho_ambient")
+
+    on_exit(fn ->
+      if previous, do: System.put_env("GH_TOKEN", previous), else: System.delete_env("GH_TOKEN")
+    end)
+
+    rules!(dir, [
+      %{"args" => ["auth token"], "stdout" => "gho_verified\n"},
+      viewer_rule(),
+      core_rule("WRITE")
+    ])
+
+    ref = Map.merge(@ref, %{"host" => "github.com", "expectedAccountId" => "7"})
+    assert {:ok, %{"number" => 5}} = PullRequests.detail(ref)
+
+    # The token is read once with the ambient sign-in; everything after runs pinned.
+    assert [%{"args" => ["auth", "token" | _]} | pinned] = calls(dir, "")
+    assert Enum.any?(pinned, &match?(["api", "user", "--hostname", "github.com" | _], &1["args"]))
+    assert Enum.all?(pinned, &(&1["ghToken"] == "gho_verified"))
+
+    assert {:error, {:failed, message}} =
+             HalC2.GitHub.pinned("github.com", "gho_verified", fn ->
+               HalC2.GitHub.gh(dir, ~w(api user))
+             end)
+
+    assert message == "The GitHub command does not target the verified credential's host."
+    assert length(calls(dir, "")) == length(pinned) + 1
+  end
+
   test "detail and checks read the pull request, its permissions and base comparison", %{dir: dir} do
     rules!(dir, [viewer_rule(), core_rule("WRITE")])
 

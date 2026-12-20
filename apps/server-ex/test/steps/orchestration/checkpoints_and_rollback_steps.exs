@@ -131,6 +131,10 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
 
   step "thread {string} is a fork of {string} after run {int}",
        %{args: [fork, thread, n]} = context do
+    fork(context, fork, thread, n)
+  end
+
+  defp fork(context, fork, thread, n) do
     context = complete_through(context, thread, n)
     run = Enum.find(World.runs(context, thread), &(&1["ordinal"] == n))
     id = "th-#{fork}-#{System.unique_integer([:positive])}"
@@ -2869,6 +2873,205 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
   end
 
   # A git worktree of the project's repository on a branch named after the thread.
+  # --- what a checkpoint takes, and how it fails --------------------------------
+
+  step "the project's {string} has blank lines", %{args: [file]} = context do
+    cwd = cwd(context, "t1")
+    File.write!(Path.join(cwd, file), "\n*.log\n\n\nbuild/\n\n")
+    World.git!(cwd, ["add", file])
+    World.git!(cwd, ~w(commit -q -m ignore))
+    Map.put(context, :run_title, "t1")
+  end
+
+  step "the agent creates {string} in a turn", %{args: [file]} = context do
+    complete(context, "t1", "write #{file}") |> Map.put(:created, file)
+  end
+
+  step "the turn's checkpoint holds {string}", %{args: [file]} = context do
+    checkpoint = last_checkpoint(context)
+    assert checkpoint["status"] == "ready"
+    assert git(cwd(context, "t1"), ["show", "#{checkpoint["ref"]}:#{file}"]) == "write #{file}\n"
+    assert Enum.any?(checkpoint["files"], &(&1["path"] == file))
+    context
+  end
+
+  step "rolling back the turn removes it", context do
+    n = length(World.runs(context, "t1"))
+    context = rewind(context, "t1", n - 1)
+    assert {:ok, _} = context.reply
+    refute File.exists?(Path.join(cwd(context, "t1"), context.created))
+    context
+  end
+
+  # A config line git cannot parse fails every git command in the repository.
+  step "the thread's project is a git repository whose config git cannot read", context do
+    cwd = cwd(context, "t1")
+
+    config =
+      Path.join(
+        String.trim(git(cwd, ~w(rev-parse --path-format=absolute --git-common-dir))),
+        "config"
+      )
+
+    good = File.read!(config)
+    File.write!(config, good <> "[broken\n")
+    ExUnit.Callbacks.on_exit(fn -> File.write!(config, good) end)
+    Map.put(context, :run_title, "t1")
+  end
+
+  step "a turn ends", context do
+    complete(context, "t1", "write notes.txt")
+  end
+
+  step "the turn's checkpoint is not recorded as missing", context do
+    assert %{"status" => "error"} = last_checkpoint(context)
+    context
+  end
+
+  step "the thread says git failed and why", context do
+    notices =
+      for item <- StreamState.list(World.state(context, "t1"), "turn-item"),
+          item["type"] == "system_notice",
+          do: item["message"]
+
+    assert Enum.any?(notices, &(&1 =~ "Git failed" and &1 =~ "bad config line")),
+           inspect(notices)
+
+    context
+  end
+
+  # The baseline's git is held (one `git add`, until it is stopped), so it can only end
+  # by the MC giving up on it. The give-up is shortened so the scenario takes no 5 s,
+  # but left long enough for the baseline to reach that `git add` on a loaded machine.
+  step "capturing the baseline git checkpoint takes longer than 5 seconds", context do
+    assert Checkpoint.baseline_timeout_ms() == 5_000
+    World.put_app_env(:checkpoint_baseline_timeout_ms, 2_000)
+    context = fake_git(context)
+    File.write!(Path.join(context.fake_git, "hold-add"), "")
+    test = self()
+    handler = {__MODULE__, make_ref()}
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:hal_c2, :checkpoint, :capture_stopped],
+        fn _event, _measurements, metadata, _ -> send(test, {:capture_stopped, metadata}) end,
+        nil
+      )
+
+    ExUnit.Callbacks.on_exit(fn -> :telemetry.detach(handler) end)
+    Map.merge(context, %{run_title: "t1", message_to: "t1"})
+  end
+
+  step "baseline checkpoint capture gives up after 5 seconds and the turn proceeds", context do
+    assert_receive {:capture_stopped, %{operation: :capture, index: index}}, 15_000
+    # A hold the baseline never reached would stall the turn's own capture.
+    refute File.rm(Path.join(context.fake_git, "hold-add")) == :ok,
+           "the baseline was given up before it reached `git add`"
+
+    assert File.exists?(Path.join(context.fake_git, "held-add"))
+    refute File.exists?(index)
+    World.await_runs(context, "t1", ["completed"])
+    assert [[%{"text" => "Hi"} | _]] = World.provider_inputs(context)
+    assert checkpoint(context, "t1", 0)["status"] == "missing"
+    context
+  end
+
+  # t1 (deleted, nothing forked from it) loses its refs; t2 (deleted, but its fork
+  # stands) and t3 (archived) keep theirs.
+  step "a thread created checkpoints and is later deleted with no surviving active or archived fork depending on those refs",
+       context do
+    context =
+      Enum.reduce(~w(t2 t3), context, fn thread, context ->
+        {path, branch} = worktree(context, "demo", thread)
+
+        World.create_thread(context, thread, "demo", %{"worktreePath" => path, "branch" => branch})
+      end)
+
+    context = context |> complete_through("t1", 2) |> complete_through("t3", 1)
+    context = fork(context, "t2 fork", "t2", 1)
+    id = fn thread -> World.thread_id(context, thread) end
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => id.("t3")})
+
+    for thread <- ~w(t1 t2) do
+      {:ok, _} =
+        HalC2.Orchestration.dispatch(%{"type" => "thread.delete", "threadId" => id.(thread)})
+
+      World.await_row(id.(thread), & &1["deletedAt"])
+    end
+
+    root = World.project(context, "demo").root
+
+    for {thread, n} <- [{"t1", 2}, {"t2", 1}, {"t3", 1}],
+        do: assert(Checkpoint.exists?(root, Checkpoint.ref(Checkpoint.scope_id(id.(thread)), n)))
+
+    context
+  end
+
+  step "storage cleanup runs", context do
+    World.sweep_storage(context)
+  end
+
+  step "the MC prunes the checkpoint refs owned by the deleted thread while preserving refs needed by active, archived, or forked threads",
+       context do
+    root = World.project(context, "demo").root
+    refs = fn thread -> checkpoint_refs(root, World.thread_id(context, thread)) end
+
+    assert refs.("t1") == []
+    assert length(refs.("t2")) == 2
+    assert length(refs.("t3")) == 2
+    context
+  end
+
+  step "a workspace contains a populated git submodule and a checkpoint is captured before a turn",
+       context do
+    source = Path.join(context.mc.home, "lib-source")
+    File.mkdir_p!(source)
+    World.git!(source, ~w(init -q -b main))
+    File.write!(Path.join(source, "lib.txt"), "one\n")
+    World.git!(source, ~w(add lib.txt))
+    World.git!(source, ~w(-c user.name=t -c user.email=t@t commit -q -m lib))
+
+    cwd = cwd(context, "t1")
+    World.git!(cwd, ~w(-c protocol.file.allow=always submodule add -q) ++ [source, "vendor/lib"])
+    World.git!(cwd, ~w(commit -q -m submodule))
+    complete(context, "t1", "write run-1.txt")
+  end
+
+  step "the agent modifies files inside that git submodule", context do
+    complete(context, "t1", "write-all vendor/lib/lib.txt vendor/lib/new.txt run-2.txt")
+  end
+
+  step "the user restores the checkpoint", context do
+    rewind(context, "t1", 1)
+  end
+
+  step "both the superproject and the populated git submodule are reverted to their captured state",
+       context do
+    assert {:ok, _} = context.reply
+    cwd = cwd(context, "t1")
+    refute File.exists?(Path.join(cwd, "run-2.txt"))
+    assert File.read!(Path.join(cwd, "vendor/lib/lib.txt")) == "one\n"
+    refute File.exists?(Path.join(cwd, "vendor/lib/new.txt"))
+    assert File.exists?(Path.join(cwd, "run-1.txt"))
+    context
+  end
+
+  defp checkpoint_refs(root, thread_id) do
+    [key | _] =
+      thread_id
+      |> Checkpoint.scope_id()
+      |> Checkpoint.ref(0)
+      |> String.split("/")
+      |> Enum.take(-3)
+
+    git(root, ["for-each-ref", "--format=%(refname)", "refs/hal-c2", "refs/t3"])
+    |> String.split("\n", trim: true)
+    |> Enum.filter(&String.contains?(&1, "/#{key}/"))
+  end
+
   defp worktree(context, project, thread) do
     root = World.project(context, project).root
     path = Path.join(context.mc.home, "worktrees/#{thread}")
@@ -3035,6 +3238,9 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
     d=#{sh(dir)}
     printf '%s\\n' "$*" >> "$d/calls"
     case " $* " in *" status "*) while [ -f "$d/hold-status" ]; do sleep 0.05; done;; esac
+    # "hold-add" holds the next `git add` alone, until it is stopped.
+    case " $* " in *" add "*) if mv "$d/hold-add" "$d/held-add" 2>/dev/null; then
+      while [ -f "$d/held-add" ]; do sleep 0.05; done; fi;; esac
     err="$d/err.$$"
     #{sh(real)} "$@" 2>"$err"
     s=$?
@@ -3058,6 +3264,7 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
 
     ExUnit.Callbacks.on_exit(fn ->
       File.rm(Path.join(dir, "hold-status"))
+      File.rm(Path.join(dir, "held-add"))
     end)
 
     Map.put(context, :fake_git, dir)

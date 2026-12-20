@@ -240,7 +240,8 @@ defmodule HalC2.Steps.Providers.CodexRuntime do
 
   # --- stopping a command of a thread Codex unloaded -------------------------------------
 
-  step "Codex left a command running and the thread was settled", context do
+  # Not settled: settling stops the session, ending the command (thread-organization.feature).
+  step "Codex left a command running after its turn", context do
     context =
       context
       |> World.fake_providers()
@@ -250,7 +251,6 @@ defmodule HalC2.Steps.Providers.CodexRuntime do
     id = World.thread_id(context, @thread)
     :ok = HalC2.Shell.subscribe(self())
     World.await_row(id, &(&1["runningBackgroundTasks"] != []))
-    {{:ok, _}, context} = World.dispatch(context, %{"type" => "thread.settle", "threadId" => id})
     Map.put(context, :thread, @thread)
   end
 

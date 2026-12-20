@@ -147,7 +147,7 @@ Feature: Source Control settings
 
   # Upstream #27102: the scan waited on the slowest host; Bitbucket's account check took over
   # ten seconds even with no Bitbucket credential.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A host that does not answer does not hold up the scan
     Given Bitbucket has a saved token but its server never answers
     When the user rescans Git and hosting integrations
@@ -277,6 +277,8 @@ Feature: Source Control settings
     Then Bitbucket is not configured on the environment
 
   # Upstream #14103: Bitbucket credentials are saved from Source Control settings
+  # Stays @backlog: the MC saves no source control credentials yet (sealed per-host secrets in
+  # Settings), which is a new stateful settings model, #2555.
   @backlog @mc @priority-high
   Scenario: A saved Bitbucket token stays out of the settings file and every client payload
     Given the user saved a Bitbucket API token on the environment
@@ -300,6 +302,8 @@ Feature: Source Control settings
   # Upstream #27746: an unreadable saved reference quietly used GH_TOKEN, gh, cafe or the
   # Bitbucket environment login instead, so pull request actions ran as another account.
   # Upstream #31646: replaced that fallback with a failure.
+  # Stays @backlog: the MC saves no source control credentials yet (sealed per-host secrets in
+  # Settings), which is a new stateful settings model, #2555.
   @backlog @mc @priority-high
   Scenario Outline: A <host> credential that cannot be read fails instead of using another login
     Given the <host> token is a reference to "Work", which cannot be read
@@ -326,6 +330,8 @@ Feature: Source Control settings
 
   # Upstream #29554: a client sending the whole token map replaced it, so saving one host's token
   # wiped every other host's token and secret reference.
+  # Stays @backlog: the MC saves no source control credentials yet (sealed per-host secrets in
+  # Settings), which is a new stateful settings model, #2555.
   @backlog @mc @priority-high
   Scenario: Saving one host's token keeps the other hosts' saved tokens
     Given tokens are saved for "github.com" and "github.example.com"

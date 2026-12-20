@@ -38,7 +38,11 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     save_task(context, %{"schedule" => at(time)})
   end
 
+  # Saved on the Friday, after its time, so the weekend is what the clock passes next:
+  # jumping over the weekdays' slots instead would skip them as missed (failed).
   step ~r/^a task that runs at (?<time>\d\d:\d\d) on weekdays$/, %{args: [time]} = context do
+    context = start(context)
+    set_clock(DateTime.add(local(Date.add(@monday, 4), time), 60, :minute))
     save_task(context, %{"schedule" => Map.put(at(time), "weekdays", [1, 2, 3, 4, 5])})
   end
 
@@ -411,7 +415,9 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     context = start(context)
     send(HalC2.ScheduledTasks, :tick)
     settle()
-    assert %{"runCount" => 0, "lastRunStatus" => "never"} = task(context)
+    # The skipped slot is recorded as a failure (see the missed-slot outline in
+    # mc/orchestration/scheduled-tasks.feature); nothing runs.
+    assert %{"runCount" => 0, "lastRunAt" => nil} = task(context)
     context
   end
 
@@ -1870,18 +1876,23 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     HalC2.ScheduledTasks.unsubscribe(self())
   end
 
-  # Starts the service on the scenario's clock.
-  defp start(context) do
-    unless context[:clock?] do
-      if :persistent_term.get(@clock, nil) == nil, do: set_clock(local(@monday, "07:00"))
-      World.put_app_env(:scheduled_tasks_clock, fn -> :persistent_term.get(@clock) end)
-      ExUnit.Callbacks.on_exit(fn -> :persistent_term.erase(@clock) end)
-    end
-
+  # Starts the service on the scenario's clock, with the fake providers its runs'
+  # turns go to: a run whose turn fails shows as failed (`ScheduledTasks.run_ended/2`).
+  defp start(%{clock?: true} = context) do
     Mc.ensure(HalC2.ScheduledTasks)
-
     Mc.ensure(HalC2.Flows.Supervisor)
-    Map.put(context, :clock?, true)
+    context
+  end
+
+  defp start(context) do
+    if :persistent_term.get(@clock, nil) == nil, do: set_clock(local(@monday, "07:00"))
+    World.put_app_env(:scheduled_tasks_clock, fn -> :persistent_term.get(@clock) end)
+    ExUnit.Callbacks.on_exit(fn -> :persistent_term.erase(@clock) end)
+
+    context
+    |> World.providers()
+    |> Map.put(:clock?, true)
+    |> start()
   end
 
   defp input(context, fields) do

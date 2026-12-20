@@ -30,8 +30,10 @@ defmodule HalC2.Steps.Settings.SourceControl do
         Application.get_env(:hal_c2, :"#{exe}_command") in [nil, exe],
         do: World.put_app_env(:"#{exe}_command", "hal-c2-test-no-#{exe}")
 
+    started = System.monotonic_time(:millisecond)
     {result, context} = World.call!(context, "server.discoverSourceControl", %{})
-    Map.put(context, :discovery, result)
+    took = System.monotonic_time(:millisecond) - started
+    Map.merge(context, %{discovery: result, discovery_took: took})
   end
 
   defp discovered(context, label) do
@@ -101,6 +103,48 @@ defmodule HalC2.Steps.Settings.SourceControl do
 
   step "no request is made to Bitbucket", context do
     assert HalC2.Test.FakeHttp.requests(context.bitbucket_log) == []
+    context
+  end
+
+  # The account check's 3 seconds, shortened for the scenario; the step after the scan
+  # checks the real default.
+  step "Bitbucket has a saved token but its server never answers", context do
+    for name <- @bitbucket_env, do: unset_env(name)
+
+    never = fn conn ->
+      receive do
+        :never -> conn
+      end
+    end
+
+    {base, log} = HalC2.Test.FakeHttp.start(%{"/2.0/user" => never})
+    Shared.put_env("HAL_C2_BITBUCKET_API_BASE_URL", base <> "/2.0")
+    Shared.put_env("HAL_C2_BITBUCKET_ACCESS_TOKEN", "bitbucket-test-token")
+    World.put_app_env(:bitbucket_probe_timeout, 300)
+    Map.put(context, :bitbucket_log, log)
+  end
+
+  step "the scan finishes within {int} seconds", %{args: [seconds]} = context do
+    assert context.discovery_took < seconds * 1000
+    context
+  end
+
+  step "Bitbucket's sign-in is shown as unknown after {int} seconds",
+       %{args: [seconds]} = context do
+    assert [%{"path" => "/2.0/user"}] = HalC2.Test.FakeHttp.requests(context.bitbucket_log)
+    auth = discovered(context, "Bitbucket")["auth"]
+    assert auth["status"] == "unknown"
+    assert %{"value" => "Bitbucket access token is configured."} = auth["detail"]
+    assert context.discovery_took >= 300
+    Application.delete_env(:hal_c2, :bitbucket_probe_timeout)
+    assert HalC2.SourceControl.bitbucket_probe_timeout() == seconds * 1000
+    context
+  end
+
+  step "the other tools are listed as usual", context do
+    for label <- ["Git", "Jujutsu", "GitHub", "GitLab", "Forgejo / Gitea", "Azure DevOps"],
+        do: assert(discovered(context, label)["status"])
+
     context
   end
 

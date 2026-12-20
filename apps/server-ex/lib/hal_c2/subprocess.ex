@@ -663,9 +663,15 @@ defmodule HalC2.Subprocess do
     if status == :none, do: stop(%{sub | scope: nil}, 2_000), else: status
   end
 
-  def stop(%__MODULE__{proc: proc}, timeout) do
-    Proc.close_stdin(proc)
-    Proc.await_exit(proc, timeout)
+  def stop(%__MODULE__{proc: proc} = sub, timeout) do
+    group = group(sub)
+
+    try do
+      Proc.close_stdin(proc)
+      Proc.await_exit(proc, timeout)
+    after
+      end_group(group)
+    end
   catch
     # With no pipe left open, Exile's process ends as soon as the program does, so it
     # may be gone before it is asked. It mailed the program's exit status first, which
@@ -682,6 +688,60 @@ defmodule HalC2.Subprocess do
           end
       end
   end
+
+  # Every port program leads its own session and process group (`erl_child_setup`
+  # calls `setsid`), and the helpers it starts share that group unless they leave it.
+  # The group's id is the program's pid, taken while the program is surely unreaped.
+  defp group(sub) do
+    os_pid(sub)
+  catch
+    :exit, _ -> nil
+  end
+
+  # What a program left in its group once it is gone, such as a helper that ignores
+  # SIGTERM, gets SIGTERM, and SIGKILL a second later (upstream #12513), as a scoped
+  # program's scope ends (`Scopes.stop/1`). A group already empty costs one check.
+  @helper_grace_ms 1_000
+  defp end_group(group) do
+    signal_group(group, :sigterm)
+
+    unless group_gone?(group, System.monotonic_time(:millisecond) + @helper_grace_ms) do
+      signal_group(group, :sigkill)
+      group_gone?(group, System.monotonic_time(:millisecond) + @helper_grace_ms)
+    end
+  end
+
+  @doc false
+  # Signals each process of the group `group` leads (`nil`: none). Exile's NIFs pass the
+  # pid straight to kill(2), where a negative one names a group.
+  def signal_group(nil, _signal), do: :ok
+
+  def signal_group(group, signal) do
+    if group_alive?(group), do: Exile.Process.Nif.nif_kill(-group, signal), else: :ok
+  end
+
+  @doc false
+  # Whether the group is empty by `until` (monotonic ms). Its members are not the MC's
+  # children, so nothing reports their exit: this looks every few milliseconds. A member
+  # killed with SIGKILL is gone once its new parent (init or a subreaper) has reaped it.
+  @look_ms 5
+  def group_gone?(nil, _until), do: true
+
+  def group_gone?(group, until) do
+    cond do
+      not group_alive?(group) ->
+        true
+
+      System.monotonic_time(:millisecond) >= until ->
+        false
+
+      true ->
+        Process.sleep(@look_ms)
+        group_gone?(group, until)
+    end
+  end
+
+  defp group_alive?(group), do: Exile.Process.Nif.nif_is_os_pid_alive(-group)
 
   # A scoped program runs without the port's fds 3 and 4 (`without_port_fds/1`), so
   # Exile mails its exit status when it exits, whatever a helper left holding.

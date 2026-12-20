@@ -128,8 +128,9 @@ defmodule Mix.Tasks.HalC2.Plugins.Install do
   defp install(id, plugins, checkout) do
     {files, 0} =
       System.cmd(
-        "git",
-        ~w(ls-files -z --cached --others --exclude-standard) ++ ["plugins/#{id}"],
+        "env",
+        HalC2.Git.env_prefix_args() ++
+          ["git" | ~w(ls-files -z --cached --others --exclude-standard)] ++ ["plugins/#{id}"],
         cd: checkout
       )
 

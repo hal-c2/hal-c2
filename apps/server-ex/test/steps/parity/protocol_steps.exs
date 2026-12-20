@@ -1223,11 +1223,23 @@ defmodule HalC2.Steps.Parity.Shapes do
       Path.join(System.tmp_dir!(), "hal-c2-parity-#{System.unique_integer([:positive])}.tar.gz")
 
     manifest = JSON.encode!(%{"version" => @target})
+    # The release file `mix release` writes, which the install reads for rebuilt
+    # dependencies; this bundle has none.
+    erts = to_string(:erlang.system_info(:version))
+
+    rel =
+      :io_lib.format(~c"~tp.~n", [
+        {:release, {~c"hal_c2", ~c"#{@target}"}, {:erts, ~c"#{erts}"}, []}
+      ])
 
     :ok =
       :erl_tar.create(
         String.to_charlist(path),
-        [{~c"releases/#{@target}/upgrade.json", manifest}, {~c"lib/.keep", ""}],
+        [
+          {~c"releases/#{@target}/upgrade.json", manifest},
+          {~c"releases/#{@target}/hal_c2.rel", IO.iodata_to_binary(rel)},
+          {~c"lib/.keep", ""}
+        ],
         [:compressed]
       )
 

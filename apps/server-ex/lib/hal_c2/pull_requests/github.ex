@@ -479,13 +479,14 @@ defmodule HalC2.PullRequests.GitHub do
   defp hidden_reviewer?(_), do: false
 
   # The answer's errors that are not a pull request GitHub no longer has, a reviewer it
-  # hides, nor a failed read of one's comments or reviews (`activity_unread/1`): none
-  # means the rest is an answer.
+  # hides, a failed read of one's comments or reviews (`activity_unread/1`), nor one it
+  # refuses this account (`refused/1`): none means the rest is an answer.
   defp other_errors(errors) do
     case Enum.reject(
            errors,
            &(is_map(&1) and
-               (&1["type"] == "NOT_FOUND" or hidden_reviewer?(&1) or activity_alias(&1) != nil))
+               (&1["type"] == "NOT_FOUND" or hidden_reviewer?(&1) or activity_alias(&1) != nil or
+                  refused_alias(&1) != nil))
          ) do
       [] -> nil
       [%{"message" => message} | _] when is_binary(message) -> {:failed, message}
@@ -539,6 +540,22 @@ defmodule HalC2.PullRequests.GitHub do
 
   defp activity_alias(_error), do: nil
 
+  # The aliases whose repository or pull request GitHub refuses this account (a
+  # `FORBIDDEN` there, such as an organization's SAML enforcement or a token without
+  # access), each with GitHub's message: those are answered `{:error, {:forbidden,
+  # message}}`, and the rest of the batch stands (upstream #29450).
+  defp refused(errors) do
+    for error <- errors, alias = refused_alias(error), into: %{} do
+      {alias, error["message"] || "GitHub refused access to it."}
+    end
+  end
+
+  defp refused_alias(%{"type" => "FORBIDDEN", "path" => [alias | rest]})
+       when is_binary(alias) and rest in [[], ["pullRequest"]],
+       do: alias
+
+  defp refused_alias(_error), do: nil
+
   @doc "A REST call against the repository's own API root (`method`, `input`)."
   def rest_api(ctx, path, opts \\ []), do: rest(ctx, path, opts)
 
@@ -576,16 +593,8 @@ defmodule HalC2.PullRequests.GitHub do
   one signed-in account from another without keeping the token.
   """
   def credential_fingerprint(cwd, host) do
-    case gh(cwd, ["auth", "token", "--hostname", host]) do
-      {:ok, out} ->
-        case String.trim(out) do
-          "" -> nil
-          token -> :crypto.hash(:sha256, token) |> Base.encode16(case: :lower)
-        end
-
-      _ ->
-        nil
-    end
+    if token = HalC2.GitHub.token(cwd, host),
+      do: :crypto.hash(:sha256, token) |> Base.encode16(case: :lower)
   end
 
   @doc "Who `gh` is signed in as on `host`: `%{\"id\" => id, \"login\" => login}`."
@@ -1067,7 +1076,8 @@ defmodule HalC2.PullRequests.GitHub do
   Summaries for pull requests anywhere on one host, as `%{{repository, number} =>
   summary}` with the repository lowercased: 25 aliased lookups to a read, so a sweep
   costs one `gh` call rather than one apiece. One GitHub answered nothing for is absent;
-  one whose read failed is `{:error, reason}`.
+  one whose read failed is `{:error, reason}`, `{:error, {:forbidden, message}}` when
+  GitHub refused this account that pull request and answered the rest.
 
   The activities of a pull request in `known` (`%{{repository, number} => activities}`,
   those its stored snapshot already has) carry the `"excerpt"` a wake quotes
@@ -1167,9 +1177,17 @@ defmodule HalC2.PullRequests.GitHub do
          nil <- other_errors(errors) do
       viewer = get_in(data, ["viewer", "login"])
       unread = activity_unread(errors)
+      refused = refused(errors)
+
+      denied =
+        for {{repository, number}, index} <- Enum.with_index(chunk),
+            message = refused["s#{index}"],
+            into: %{},
+            do: {{String.downcase(repository), number}, {:error, {:forbidden, message}}}
 
       {:ok,
        for {{repository, number}, index} <- Enum.with_index(chunk),
+           not Map.has_key?(refused, "s#{index}"),
            %{"title" => title, "url" => url, "updatedAt" => updated} = pr <-
              [get_in(data, ["s#{index}", "pullRequest"])],
            is_binary(title) and is_binary(url) and is_binary(updated) and
@@ -1214,7 +1232,8 @@ defmodule HalC2.PullRequests.GitHub do
             note_unread(ctx, repository, number, kind)
             if kind, do: summary, else: Map.merge(summary, activity(pr, viewer))
           end)}
-       end}
+       end
+       |> Map.merge(denied)}
     else
       false -> {:ok, %{}}
       {:failed, _} = reason -> {:error, reason}
@@ -1330,7 +1349,7 @@ defmodule HalC2.PullRequests.GitHub do
   # read again; its wake has gone out. A failed read leaves the news unquoted.
   defp with_excerpts({:ok, found}, ctx, known) do
     ids =
-      for {key, summary} <- found,
+      for {key, %{} = summary} <- found,
           seen = known[key],
           activity <- picked(summary),
           is_binary(activity["bodyId"]) and seen_as(seen, activity) == nil,
@@ -1340,23 +1359,28 @@ defmodule HalC2.PullRequests.GitHub do
     bodies = if ids == [], do: %{}, else: bodies(ctx, ids)
 
     {:ok,
-     Map.new(found, fn {key, summary} ->
-       {
-         key,
-         # A summary whose comments were not read has no activity fields, and gets none.
-         Enum.reduce(@activity_fields, summary, fn field, summary ->
-           case summary do
-             %{^field => list} when is_list(list) ->
-               %{summary | field => Enum.map(list, &excerpt(&1, known[key], bodies))}
+     Map.new(found, fn
+       # A pull request GitHub refused (`refused/1`).
+       {key, {:error, _} = error} ->
+         {key, error}
 
-             %{^field => %{} = activity} ->
-               %{summary | field => excerpt(activity, known[key], bodies)}
+       {key, summary} ->
+         {
+           key,
+           # A summary whose comments were not read has no activity fields, and gets none.
+           Enum.reduce(@activity_fields, summary, fn field, summary ->
+             case summary do
+               %{^field => list} when is_list(list) ->
+                 %{summary | field => Enum.map(list, &excerpt(&1, known[key], bodies))}
 
-             _ ->
-               summary
-           end
-         end)
-       }
+               %{^field => %{} = activity} ->
+                 %{summary | field => excerpt(activity, known[key], bodies)}
+
+               _ ->
+                 summary
+             end
+           end)
+         }
      end)}
   end
 

@@ -612,7 +612,7 @@ Feature: Acting on a pull request
       | GitLab       |
       | Azure DevOps |
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Changing a comment on Azure DevOps happens on the host
     Given a comment the user wrote on an Azure DevOps pull request
     When the user wants to edit it
@@ -1361,7 +1361,7 @@ Feature: Acting on a pull request
       | GitLab       | revert            |
       | GitLab       | approve-workflows |
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A merge method the host does not have is refused rather than swapped
     Given an open pull request on Azure DevOps
     When the user merges it with the rebase method
@@ -1480,7 +1480,7 @@ Feature: Acting on a pull request
     Then the merge request has "backend" and not "tax"
     And a user who may not manage the merge request is not offered the label menu
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Reviewer candidates cannot be listed on Azure DevOps
     Given an open pull request on Azure DevOps
     When the user searches reviewers for "ali"
@@ -1626,7 +1626,7 @@ Feature: Acting on a pull request
     But merging and asking for reviews are not offered
 
   # Legacy: apps/server/src/pullRequest/AzureDevOpsPullRequestProvider.ts (viewer permissions)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Azure DevOps does not say what the user may do so every action it has is offered
     Given an open pull request on Azure DevOps
     When the user looks at its actions
@@ -1635,14 +1635,14 @@ Feature: Acting on a pull request
     And a refusal from Azure DevOps is shown when an action is not allowed after all
 
   # Legacy: apps/server/src/pullRequest/ForgejoPullRequestProvider.ts (permissions)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: An archived Forgejo repository offers no action, comment, review or label
     Given an open pull request in a Forgejo repository that is archived
     When the user looks at its actions
     Then no action, comment, review, review request or label change is offered
 
   # Legacy: apps/server/src/pullRequest/ForgejoPullRequestProvider.ts (permissions: comment, is_locked)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A locked Forgejo pull request takes comments only from people who may write
     Given a Forgejo pull request whose conversation is locked
     When a reader without write access looks at its actions
@@ -1650,7 +1650,7 @@ Feature: Acting on a pull request
     But a user with write access may still comment
 
   # Legacy: apps/server/src/pullRequest/ForgejoPullRequestProvider.ts (permissions: merge, update-branch, requestReviewers, labels)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Forgejo reserves merging, updating and labelling for people who may push
     Given an open Forgejo pull request opened by someone else
     And the user cannot push to the repository
@@ -1659,7 +1659,7 @@ Feature: Acting on a pull request
     And closing and asking for reviews are not offered either
 
   # Legacy: apps/server/src/pullRequest/ForgejoPullRequestProvider.ts (permissions: author may edit)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: The author of a Forgejo pull request who cannot push may still close it and ask for reviews
     Given a Forgejo pull request the user opened
     And the user cannot push to the repository
@@ -1668,7 +1668,7 @@ Feature: Acting on a pull request
     But merging, updating the branch and changing labels are not offered
 
   # Legacy: apps/server/src/pullRequest/ForgejoPullRequestProvider.ts (CAPABILITIES.mergeMethods, mergeCapabilities)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A Forgejo repository's own settings narrow the merge methods offered
     Given a Forgejo repository that does not allow rebase merges
     When the user looks at the actions of one of its pull requests
@@ -1677,7 +1677,7 @@ Feature: Acting on a pull request
 
   # Upstream #23471: a Forgejo merge left the branch behind though the repository deletes merged
   # branches.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: Merging a Forgejo pull request follows the repository's branch deletion setting
     Given a Forgejo repository whose setting to delete a branch after merging is <setting>
     When the user merges one of its pull requests
@@ -1690,20 +1690,20 @@ Feature: Acting on a pull request
       | not reported by Forgejo | kept    |
 
   # Upstream #23471: a Forgejo merge follows the repository's settings, and is not made if unreadable.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A Forgejo merge whose settings cannot be read is not made
     Given the settings of a Forgejo repository cannot be read
     When the user merges one of its pull requests
     Then the pull request is not merged and the user is told why
 
   # Upstream #23471: a Forgejo merge whose branch could not be deleted still reports the merge.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A Forgejo merge whose branch could not be deleted still reports the merge
     Given Forgejo merges a pull request but refuses to delete its branch
     Then the user is told the pull request was merged
 
   # Legacy: apps/server/src/pullRequest/ForgejoPullRequestProvider.ts (permissions.updateMethods: allow_rebase_update)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A Forgejo repository that does not allow rebasing a branch offers only merging the target in
     Given a Forgejo repository that does not allow updating a branch by rebase
     And a pull request in it that is behind its base
@@ -1711,7 +1711,7 @@ Feature: Acting on a pull request
     Then updating the branch is offered by merge only
 
   # Legacy: apps/server/src/pullRequest/AzureDevOpsPullRequestCli.ts (AzureDevOpsReviewerNameError)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: An Azure DevOps reviewer is named by an email address or an identity id
     Given an open pull request on Azure DevOps
     When the user asks a reviewer named like a command line option to review it
@@ -1838,7 +1838,7 @@ Feature: Acting on a pull request
     Then the pull request head is sent owner-qualified with the fork owner and branch name so creation succeeds
 
   # Upstream #32738: fast-forward-only repositories can merge pull requests.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Forgejo accepts a fast-forward only merge
     Given a Forgejo repository permits only fast-forward merges
     When the user merges an eligible pull request
@@ -1846,7 +1846,7 @@ Feature: Acting on a pull request
 
   # Upstream #31170: local pull request checkout on Azure DevOps passed an unsupported --detect
   # flag to the Azure CLI and failed.
-  @backlog @mc
+  @mc
   Scenario: Local pull request checkout succeeds on Azure DevOps
     Given an Azure DevOps repository has an open pull request
     When the user checks out that pull request locally

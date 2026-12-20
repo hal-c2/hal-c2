@@ -13,7 +13,9 @@
 # login) answers a batched GraphQL summary read alias by alias, whichever pull requests
 # it asks for and in whatever order; one it does not know is null. A pull request node
 # with "commentsUnreadable" is answered without its comments, and with the error
-# GitHub gives for a field it could not resolve at that alias's comments.
+# GitHub gives for a field it could not resolve at that alias's comments. One with
+# "accessRefused" is answered null, with the FORBIDDEN error GitHub gives a token or
+# an organization's SAML enforcement that refuses it.
 # A rule with "bodies" (the same {"owner/name#number": pullRequest node}) answers a
 # GraphQL `nodes(ids:)` read of comments and reviews with the "body" of the
 # comment and review nodes whose "id" it asks for, in order; one it does not know is null.
@@ -33,8 +35,11 @@
 # does. A gh call with --include that no head rule matches gets "HTTP/2.0 200 OK" or,
 # when it fails, "HTTP/2.0 500 Internal Server Error", with no headers. (tea prints
 # its head to stderr, which its rules give themselves.)
-# Every call is appended to $FAKE_GH_LOG as a JSON line {"cmd", "args", "stdin", "cwd"}.
-import json, os, re, subprocess, sys, time
+# A rule with "out_file" (a path) copies that file to the call's --out-file, as
+# `az devops invoke` writes a binary answer there.
+# Every call is appended to $FAKE_GH_LOG as a JSON line {"cmd", "args", "stdin", "cwd"};
+# a call's --in-file is its stdin, there and for matching.
+import json, os, re, shutil, subprocess, sys, time
 from datetime import datetime
 
 
@@ -54,6 +59,10 @@ def summaries(rule, stdin):
         r'(s\d+): repository\(owner: "([^"]+)", name: "([^"]+)"\) \{ pullRequest\(number: (\d+)\)', query
     ):
         pr = rule["summaries"].get(f"{owner}/{name}#{number}")
+        if pr and pr.get("accessRefused"):
+            pr = None
+            errors.append({"type": "FORBIDDEN", "path": [alias, "pullRequest"],
+                           "message": "Resource not accessible by integration"})
         if pr and pr.get("commentsUnreadable"):
             pr = {**pr, "comments": None}
             del pr["commentsUnreadable"]
@@ -132,10 +141,15 @@ def reviews(out, spec):
 cmd = os.path.basename(sys.argv[0])
 args = sys.argv[1:]
 stdin = sys.stdin.read() if "-" in args else ""
+if "--in-file" in args:
+    with open(args[args.index("--in-file") + 1]) as f:
+        stdin = f.read()
 # One write per line on an appending descriptor, so calls running at once never interleave
 # their lines: a buffered file splits a long line into several writes.
 log = os.open(os.environ["FAKE_GH_LOG"], os.O_WRONLY | os.O_APPEND | os.O_CREAT)
-os.write(log, (json.dumps({"cmd": cmd, "args": args, "stdin": stdin, "cwd": os.getcwd()}) + "\n").encode())
+os.write(log, (json.dumps({"cmd": cmd, "args": args, "stdin": stdin, "cwd": os.getcwd(),
+                           "gitlabHost": os.environ.get("GITLAB_HOST"),
+                           "ghToken": os.environ.get("GH_TOKEN")}) + "\n").encode())
 os.close(log)
 
 joined = " ".join(args)
@@ -157,6 +171,8 @@ for rule in rules:
     if "head" not in rule and matches(rule):
         if "run" in rule:
             subprocess.run(["/bin/sh", "-c", rule["run"]], check=True, stdout=sys.stderr)
+        if "out_file" in rule and rule.get("exit", 0) == 0:
+            shutil.copyfile(rule["out_file"], args[args.index("--out-file") + 1])
         time.sleep(rule.get("sleep", 0))
         out = rule.get("stdout", "")
         if rule.get("since"):

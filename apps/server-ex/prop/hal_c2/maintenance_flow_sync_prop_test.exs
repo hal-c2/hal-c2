@@ -4,8 +4,16 @@ defmodule HalC2.MaintenanceFlowSyncPropTest do
   its settings and the `schedule` node of its shipped `maintenance` flow both set,
   against a model of what the user last asked for. Commands save the settings' schedule,
   edit the node on the canvas, send the plugin change notices of the flow (a stray one,
-  or its stream stopping, which ends the plugin's watch), and crash the plugin, whose
-  supervisor starts it again.
+  or its stream stopping, which ends the plugin's watch), crash the plugin, whose
+  supervisor starts it again, and turn the plugin off and on as the host does. Saves
+  and canvas edits happen while it is off too.
+
+  Webhooks: a scheduled task's settings make a schedule node a webhook's, or a timed
+  one again (`HalC2.Flows.update_node/2` with `webhook: true`), and `hook` does that to
+  this node. No RPC can do it to a plugin's flow, and `refused` checks they all refuse:
+  the canvas making the node a webhook's or a timed one, a scheduled task's save making
+  the flow one, and a rotation of its URL. A canvas edit of a webhook's node keeps it a
+  webhook's.
 
   Any command may carry a second canvas edit that lands while the plugin is busy with
   it: held at the plugin's k-th access of the flow's stream (between its reads and its
@@ -18,7 +26,10 @@ defmodule HalC2.MaintenanceFlowSyncPropTest do
     which leaves the node as it is; a save that keeps the schedule is no wish about it;
   - a save racing a canvas edit may lose or win, but the plugin then shows the node
     it left, and keeps showing it across restarts and notices;
-  - a restart or a notice changes nothing;
+  - a restart, a notice, or turning the plugin off and on changes nothing by itself;
+  - a settings save while the plugin is off is the user's when it comes back on, over
+    the canvas edits made while it was off too, whose order with the save the plugin
+    cannot know; saves that end at the schedule it had when it went off ask nothing;
   - a canvas edit that leaves the node's config as it is asks for nothing, but one
     the canvas undoes before the plugin reads the node is still the user's (#3020).
 
@@ -27,7 +38,9 @@ defmodule HalC2.MaintenanceFlowSyncPropTest do
   `restart` with a canvas edit at its sync's k-th access). A settings save read the
   node back after writing it, and with `manual` saved the start-up sync read it a
   second time; either took a canvas edit landing in between for the plugin's own (a
-  `save` or a `restart` with a canvas edit at that read).
+  `save` or a `restart` with a canvas edit at that read). Turning the plugin off and on
+  found that a settings save made while it was off was lost to the canvas schedule the
+  plugin had adopted before (#3022, `off`, `save`, `on`).
   """
 
   use ExUnit.Case, async: false
@@ -133,8 +146,10 @@ defmodule HalC2.MaintenanceFlowSyncPropTest do
   # settings: the schedule saved in the settings. wish: what the user last asked for,
   # `{:settings, schedule}`, `{:canvas, config}`, or `{:race, schedule, config, winner}`
   # for a save and a canvas edit at once, `winner` being the command's result. node: the
-  # node's config, `{:config, config}` or such a race. restarts: the plugin's crashes,
-  # kept under the host's limit.
+  # node's config, `{:config, config}` or such a race; a config is `{time, weekdays}`, or
+  # `{time, weekdays, :webhook}` for a webhook's. restarts: the plugin's crashes, kept
+  # under the host's limit. on: whether the plugin is on; off_settings: the settings'
+  # schedule when it was turned off.
   def initial_state do
     shipped = {:weekly, "monday", "06:00"}
 
@@ -142,7 +157,9 @@ defmodule HalC2.MaintenanceFlowSyncPropTest do
       settings: shipped,
       wish: {:settings, shipped},
       node: {:config, {"06:00", [1]}},
-      restarts: 0
+      restarts: 0,
+      on: true,
+      off_settings: nil
     }
   end
 
@@ -153,9 +170,17 @@ defmodule HalC2.MaintenanceFlowSyncPropTest do
       [
         {3, {:call, __MODULE__, :save, [elements(@schedules), at]}},
         {3, {:call, __MODULE__, :canvas, [elements(@canvas), at]}},
-        {2, {:call, __MODULE__, :notice, [elements([:changed, :stream_stop]), at]}}
+        {2, {:call, __MODULE__, :hook, [oneof([:webhook, elements(@canvas)]), at]}},
+        {1, {:call, __MODULE__, :refused, [elements([:canvas, :task, :rotate])]}}
       ] ++
-        if(s.restarts < 2, do: [{2, {:call, __MODULE__, :restart, [at]}}], else: []) ++
+        if(s.on,
+          do: [
+            {2, {:call, __MODULE__, :notice, [elements([:changed, :stream_stop]), at]}},
+            {2, {:call, __MODULE__, :off, []}}
+          ],
+          else: [{5, {:call, __MODULE__, :on, [at]}}]
+        ) ++
+        if(s.on and s.restarts < 2, do: [{2, {:call, __MODULE__, :restart, [at]}}], else: []) ++
         undone(s)
     )
   end
@@ -169,13 +194,23 @@ defmodule HalC2.MaintenanceFlowSyncPropTest do
     end
   end
 
-  def precondition(s, {:call, _, :restart, [_at]}), do: s.restarts < 2
+  def precondition(s, {:call, _, :restart, [_at]}), do: s.on and s.restarts < 2
+  def precondition(s, {:call, _, :notice, _args}), do: s.on
+  def precondition(s, {:call, _, :off, []}), do: s.on
 
   # Saving `manual` writes nothing to the node, so which of it and a canvas edit at
-  # once came last cannot be told from the node.
-  def precondition(s, {:call, _, :save, [:manual, {_, _}]}), do: s.settings == :manual
+  # once came last cannot be told from the node; nor when the plugin comes back on to
+  # a `manual` saved while it was off.
+  def precondition(s, {:call, _, :save, [:manual, {_, _}]}), do: s.settings == :manual or not s.on
+
+  def precondition(s, {:call, _, :on, [at]}),
+    do: not s.on and not (at != nil and s.settings == :manual and s.settings != s.off_settings)
 
   def precondition(_s, _call), do: true
+
+  # While the plugin is off a save only changes the settings; `on` takes it up.
+  def next_state(%{on: false} = s, _result, {:call, _, :save, [schedule, at]}),
+    do: edited(%{s | settings: schedule}, at)
 
   def next_state(s, result, {:call, _, :save, [schedule, at]}) do
     changed? = schedule != s.settings
@@ -188,8 +223,45 @@ defmodule HalC2.MaintenanceFlowSyncPropTest do
         true -> %{s | wish: {:settings, schedule}, node: {:config, node_of(schedule)}}
       end
 
+    pushed(s, changed?, schedule, at, result)
+  end
+
+  def next_state(s, result, {:call, _, :on, [at]}) do
+    changed? = s.settings != s.off_settings
+    s = %{s | on: true, off_settings: nil}
+
+    s =
+      cond do
+        not changed? -> s
+        s.settings == :manual -> %{s | wish: {:settings, :manual}}
+        true -> %{s | wish: {:settings, s.settings}, node: {:config, node_of(s.settings)}}
+      end
+
+    pushed(s, changed?, s.settings, at, result)
+  end
+
+  def next_state(s, _result, {:call, _, :off, []}), do: %{s | on: false, off_settings: s.settings}
+
+  def next_state(s, _result, {:call, _, :hook, [config, at]}),
+    do: s |> hooked(config) |> edited(at)
+
+  def next_state(s, _result, {:call, _, :refused, [_kind]}), do: s
+
+  def next_state(s, _result, {:call, _, :canvas, [config, at]}),
+    do: s |> edited({0, config}) |> edited(at)
+
+  def next_state(s, _result, {:call, _, :notice, [_kind, at]}), do: edited(s, at)
+
+  def next_state(s, _result, {:call, _, :restart, [at]}),
+    do: edited(%{s | restarts: s.restarts + 1}, at)
+
+  # After a settings push (a save, or `on` taking up a save made while off): a canvas
+  # edit at once races it, unless the push wrote nothing.
+  defp pushed(s, changed?, schedule, at, result) do
     case at do
       {_k, config} when changed? and schedule != :manual ->
+        config = canvased(nil, config)
+
         %{
           s
           | wish: {:race, schedule, config, result},
@@ -201,21 +273,27 @@ defmodule HalC2.MaintenanceFlowSyncPropTest do
     end
   end
 
-  def next_state(s, _result, {:call, _, :canvas, [config, at]}),
-    do: s |> edited({0, config}) |> edited(at)
-
-  def next_state(s, _result, {:call, _, :notice, [_kind, at]}), do: edited(s, at)
-
-  def next_state(s, _result, {:call, _, :restart, [at]}),
-    do: edited(%{s | restarts: s.restarts + 1}, at)
-
   defp edited(s, nil), do: s
   # An edit that leaves the node's config as it is asks for nothing new.
-  defp edited(s, {_k, config}) do
+  defp edited(s, {_k, config}), do: put_config(s, canvased(node_now(s.node), config))
+
+  defp put_config(s, config) do
     if node_now(s.node) == config,
       do: s,
       else: %{s | wish: {:canvas, config}, node: {:config, config}}
   end
+
+  # The node after the canvas sets `{time, weekdays}` on `current`: a webhook's stays one.
+  defp canvased({_, _, :webhook}, config), do: Tuple.insert_at(timed(config), 2, :webhook)
+  defp canvased(_current, config), do: timed(config)
+
+  defp timed({time, days}), do: {time, days}
+  defp timed({time, days, :webhook}), do: {time, days}
+
+  # The node after a scheduled task's settings set it: a webhook's with no time, or the
+  # timed `config`.
+  defp hooked(s, :webhook), do: put_config(s, {nil, nil, :webhook})
+  defp hooked(s, config), do: put_config(s, config)
 
   # The node's config, once a race's winner is known (while commands are generated
   # it is not).
@@ -224,9 +302,11 @@ defmodule HalC2.MaintenanceFlowSyncPropTest do
   defp node_now({:race, _settings, canvas, :canvas}), do: canvas
   defp node_now(_node), do: nil
 
+  def postcondition(_s, {:call, _, :refused, _}, result) when result != :refused, do: false
+
   def postcondition(s, call, result) do
     s = next_state(s, result, call)
-    node_config() == node_now(s.node) and view() == expected_view(s.wish)
+    node_config() == node_now(s.node) and (not s.on or view() == expected_view(s.wish))
   end
 
   defp expected_view({:settings, schedule}), do: schedule
@@ -243,6 +323,8 @@ defmodule HalC2.MaintenanceFlowSyncPropTest do
     do: {:weekly, Enum.find_value(@weekdays, fn {name, n} -> if n == day, do: name end), time}
 
   defp schedule_of({time, days}), do: {:custom, time, days}
+  # The page reads a webhook's node without weekdays as no weekdays.
+  defp schedule_of({time, days, :webhook}), do: {:webhook, time, days || []}
 
   # --- what the user sees -------------------------------------------------------------
 
@@ -251,16 +333,28 @@ defmodule HalC2.MaintenanceFlowSyncPropTest do
     %{"config" => config} =
       StreamState.get(Streams.state(@stream), "flowNode")["schedule"]
 
-    {config["timeOfDay"], config["weekdays"]}
+    if is_map(config["webhook"]),
+      do: {config["timeOfDay"], config["weekdays"], :webhook},
+      else: {config["timeOfDay"], config["weekdays"]}
   end
 
   # The schedule the plugin's page shows.
   defp view do
     case GenServer.call(@server, :snapshot)["schedule"] do
-      %{"schedule" => "manual"} -> :manual
-      %{"schedule" => "daily", "time" => time} -> {:daily, time}
-      %{"schedule" => "weekly", "weekday" => day, "time" => time} -> {:weekly, day, time}
-      %{"schedule" => "custom", "node" => n} -> {:custom, n["timeOfDay"], n["weekdays"]}
+      %{"schedule" => "manual"} ->
+        :manual
+
+      %{"schedule" => "daily", "time" => time} ->
+        {:daily, time}
+
+      %{"schedule" => "weekly", "weekday" => day, "time" => time} ->
+        {:weekly, day, time}
+
+      %{"schedule" => "custom", "node" => %{"webhook" => true} = n} ->
+        {:webhook, n["timeOfDay"], n["weekdays"]}
+
+      %{"schedule" => "custom", "node" => n} ->
+        {:custom, n["timeOfDay"], n["weekdays"]}
     end
   end
 
@@ -313,6 +407,90 @@ defmodule HalC2.MaintenanceFlowSyncPropTest do
       :sys.get_state(sup)
     end)
   end
+
+  # Turns the plugin off, as the host does when the user does.
+  def off do
+    {:ok, _} = Plugins.handle("disable", %{"id" => @id})
+    nil = Process.whereis(@server)
+    :ok
+  end
+
+  # Turns the plugin on again, as the host does when the user does; the plugin's
+  # start-up sync is done when this returns. Answers, as `save/2`, which of a settings
+  # save made while it was off and a canvas edit at once the node kept.
+  def on(at) do
+    concurrently(at, fn ->
+      {:ok, _} = Plugins.handle("enable", %{"id" => @id})
+      :sys.get_state(Plugins)
+    end)
+
+    synced(5)
+
+    case at do
+      {_k, config} -> if node_config() == canvased(nil, config), do: :canvas, else: :settings
+      nil -> :ok
+    end
+  end
+
+  # A scheduled task's settings set the node: a webhook's, or a timed one again.
+  def hook(config, at) do
+    config =
+      case config do
+        :webhook ->
+          Flows.schedule_config(%{"type" => "webhook"})
+
+        {time, days} ->
+          Flows.schedule_config(%{
+            "type" => "fixed_time",
+            "timeOfDay" => time,
+            "weekdays" => days
+          })
+      end
+
+    concurrently(at, fn ->
+      {:ok, _} =
+        Flows.update_node(%{"flowId" => @flow, "nodeId" => "schedule", "config" => config},
+          webhook: true
+        )
+    end)
+  end
+
+  # What no client can do to the plugin's flow: the canvas making its schedule a
+  # webhook's or a webhook's timed again, a scheduled task's save making the flow a
+  # webhook task, and a rotation of its URL. Answers `:refused` when it was refused.
+  def refused(kind) do
+    answer =
+      case kind do
+        :canvas ->
+          config =
+            case node_config() do
+              {_time, _days, :webhook} -> %{"webhook" => nil, "timeOfDay" => "06:00"}
+              _timed -> Flows.schedule_config(%{"type" => "webhook"})
+            end
+
+          Rpc.handle("node.update", %{
+            "flowId" => @flow,
+            "nodeId" => "schedule",
+            "config" => config
+          })
+
+        :task ->
+          HalC2.ScheduledTasks.upsert(%{
+            "id" => @flow,
+            "title" => "Maintenance",
+            "prompt" => "Run maintenance.",
+            "schedule" => %{"type" => "webhook"}
+          })
+
+        :rotate ->
+          HalC2.ScheduledTasks.rotate_webhook_token(%{"id" => @flow, "path" => "/"})
+      end
+
+    drain()
+    if match?({:error, _}, answer), do: :refused, else: answer
+  end
+
+  defp edit({time, days, :webhook}), do: edit({time, days})
 
   defp edit({time, days}) do
     {:ok, _} =
@@ -420,9 +598,12 @@ defmodule HalC2.MaintenanceFlowSyncPropTest do
 
   # Until the plugin has handled every message it holds: what it sent itself, and the
   # change notices of its own writes and the canvas's.
-  defp drain do
-    pid = Process.whereis(@server)
+  defp drain, do: drain(Process.whereis(@server))
 
+  # Nothing to wait for while the plugin is off.
+  defp drain(nil), do: :ok
+
+  defp drain(pid) do
     try do
       :sys.get_state(pid)
     catch
@@ -436,7 +617,7 @@ defmodule HalC2.MaintenanceFlowSyncPropTest do
 
     case Process.info(pid, :message_queue_len) do
       {:message_queue_len, 0} -> :ok
-      _ -> drain()
+      _ -> drain(pid)
     end
   end
 end

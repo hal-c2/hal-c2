@@ -68,6 +68,8 @@ defmodule HalC2.DelegationProofTest do
         "the hint a result of a task still working carries; changes nothing",
       "HalC2.Orchestration.Delegation.model_options/2" =>
         "filters a selection's options by its model; changes nothing",
+      "HalC2.Orchestration.Delegation.model_advertised/3" =>
+        "reads whether a provider advertises a model, and words the refusal; changes nothing",
       "HalC2.Orchestration.Delegation.working_task?/2" =>
         "reads whether a thread works on a task of the caller; changes nothing",
       "HalC2.Orchestration.Delegation.settled?/1" =>

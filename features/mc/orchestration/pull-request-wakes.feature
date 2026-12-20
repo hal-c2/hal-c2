@@ -462,11 +462,19 @@ Feature: A thread hears when a pull request it owns needs attention
 
   # Upstream #29450: repeated known permanent failures, such as access refusals, still stop
   # the watch and notify the agent.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A watch the host keeps refusing ends and says so
     Given "t1" watches "acme/app#12"
     When the host refuses access to "acme/app#12" read after read
     Then the watch of "acme/app#12" ends
+    And the agent of "t1" is told the watch stopped because the host refused access
+
+  # Upstream #29450: a pull request the host refuses from its very first read has nothing to
+  # show, and was read every minute for good, its agent never told.
+  @mc @priority-low
+  Scenario: A watch the host refuses from its first read ends and says so
+    When "t1" links "acme/app#13", which the host refuses from its first read on
+    Then the watch of "acme/app#13" ends
     And the agent of "t1" is told the watch stopped because the host refused access
 
   # Upstream #30291: one sweep read no pull request until every host had answered, so one slow
@@ -479,7 +487,7 @@ Feature: A thread hears when a pull request it owns needs attention
     Then the agent of "t1" is woken without waiting for the GitHub Enterprise host
 
   # Upstream #18775: a failed optional check stopped a Forgejo watch from passing.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A Forgejo watch passes when the required checks pass
     Given a thread watches the checks of a Forgejo pull request whose branch requires "ci/test"
     When "ci/test" passes and an optional "ci/lint" fails
@@ -496,7 +504,7 @@ Feature: A thread hears when a pull request it owns needs attention
 
   # Upstream #26183: "*" and "**" match any run of characters, "/" included, and "?" one
   # character; patterns with classes, choices or escapes are reported as not evaluable.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A Forgejo required-check pattern is matched as a glob
     Given a thread watches the checks of a Forgejo pull request whose branch requires "<pattern>"
     When a check named "<name>" reports
@@ -512,7 +520,7 @@ Feature: A thread hears when a pull request it owns needs attention
 
   # Upstream #16668: Forgejo reports a job that did not run as "skipped", which was read as pending
   # and kept the watch open after every job had finished.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A Forgejo job that did not run does not keep the watch waiting
     Given a thread watches the checks of a Forgejo pull request
     When "ci/test" passes and "ci/docs" reports "<state>"
@@ -563,13 +571,14 @@ Feature: A thread hears when a pull request it owns needs attention
     And its comments are not read any more often
 
   # Upstream #23863: a watch whose checks were seen is not told that none reported.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A GitHub pull request whose checks were seen does not count as having none
     Given a thread watches a GitHub pull request whose checks were seen running on its latest commit
     When no check is listed for more than 15 minutes
     Then the thread is not told no checks have reported
 
   # Upstream #18835: an edit beyond the first page of replies kept the cached reply.
+  # Reading every thread's replies each sweep is a cost to decide (hal-c2/hal-c2#3294).
   @backlog @mc @priority-low
   Scenario: An edited reply deep in a review thread reaches the watching agent
     Given a thread watches a review thread with more replies than fit in one page
@@ -588,7 +597,7 @@ Feature: A thread hears when a pull request it owns needs attention
     And checks that could not be read never count as passing
   # Upstream #21239: a pull request wake queued behind other work started after its watch had
   # stopped, its link was gone, its head had moved or the pull request had finished.
-  @backlog @mc
+  @mc
   Scenario Outline: A queued wake that went stale is dropped when its turn comes
     Given a wake about "acme/app#7" is queued behind the running turn of "t1"
     And "later" is queued after it
@@ -604,7 +613,7 @@ Feature: A thread hears when a pull request it owns needs attention
 
   # Upstream #27953: a closed pull request whose activity could not be read kept its watch going;
   # the watch then told the agent to watch it again, and the agent did, over and over.
-  @backlog @mc
+  @mc
   Scenario: A watch on a closed pull request ends even when its activity cannot be read
     Given "t1" watches "acme/app#12"
     And "acme/app#12" was closed and its activity cannot be read
@@ -637,7 +646,7 @@ Feature: A thread hears when a pull request it owns needs attention
   # Upstream #35109: a sync pass that saw changes on several watched PRs sent one wake per PR,
   # flooding the thread with back-to-back turns; combined wakes now fire once whether idle or queued,
   # and stale PR sections are stripped if a PR is unwatched, merged, closed or superseded before promotion.
-  @backlog @mc
+  @mc
   Scenario: One sync pass changing several watched pull requests wakes their thread once
     Given a thread watches three pull requests that all change in the same sync pass
     When the watch pass runs while the thread is idle or busy

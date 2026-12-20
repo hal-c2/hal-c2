@@ -120,12 +120,15 @@ defmodule HalC2.TextGeneration.Style do
   @template_name "pull_request_template"
   @template_exts [".md", ".txt"]
   @gitlab_template ".gitlab/merge_request_templates/default.md"
+  # Azure DevOps looks in these folders, in this order, ignoring case (upstream #22881).
+  @azure_template_places [".azuredevops", ".vsts", "docs", ""]
 
   @doc """
   The repository's change request template in the base tree `ref` when the project
   follows templates. On GitHub (`kind`): the first of its template files, or the only
   template in a template folder; exact spellings come before other capitalisations.
-  On GitLab: the default merge request template. Other hosts have none. `nil` when
+  On GitLab: the default merge request template. On Azure DevOps: the first template
+  file in its folders, in any capitalisation. Other hosts have none. `nil` when
   there is none, or several to choose from.
   """
   def pr_template(cwd, ref, kind \\ "github") do
@@ -163,7 +166,32 @@ defmodule HalC2.TextGeneration.Style do
       folders(in_place, named, cwd, ref)
   end
 
+  defp detect_template(cwd, ref, "azure-devops") do
+    root = tree(cwd, ref, [])
+
+    Enum.find_value(@azure_template_places, fn
+      "" ->
+        azure_template(cwd, root)
+
+      place ->
+        root
+        |> Enum.filter(&(&1.type == "tree" and String.downcase(&1.path) == place))
+        |> Enum.flat_map(&tree(cwd, ref, [&1.path <> "/"]))
+        |> then(&azure_template(cwd, &1))
+    end)
+  end
+
   defp detect_template(_cwd, _ref, _kind), do: nil
+
+  defp azure_template(cwd, entries) do
+    entries
+    |> Enum.filter(
+      &(&1.type == "blob" and plain?(&1) and
+          String.downcase(Path.basename(&1.path)) in template_files())
+    )
+    |> Enum.sort_by(& &1.path)
+    |> Enum.find_value(&blob(cwd, &1))
+  end
 
   # The first folder with a template; a folder of several ends the search.
   defp folders(in_place, named, cwd, ref) do

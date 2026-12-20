@@ -110,13 +110,15 @@ defmodule HalC2.Steps.Threads.SidebarListWaitMarks do
     context
   end
 
-  step "marking a command that is not running reports it as unmatched and changes nothing",
+  step "marking a command that is not running is refused and changes nothing",
        context do
     title = World.current(context)
     before = World.row(context, title)
     ended = context[:ended] || flunk("no command has ended")
 
-    assert {:ok, %{"matched" => [], "unmatched" => [id]}} =
+    # A wait that marks nothing is an error, not a wait the agent can end its turn on
+    # (upstream #29773).
+    assert {:error, "invalid_request", message} =
              World.mcp_tool(
                context,
                title,
@@ -125,7 +127,7 @@ defmodule HalC2.Steps.Threads.SidebarListWaitMarks do
                "claudeAgent"
              )
 
-    assert id == claude_task(context, ended)
+    assert message =~ "None of these IDs is running background work"
     # The runtime answers after it has committed anything it marked.
     assert World.row(context, title)["pendingBackgroundTasks"] ==
              before["pendingBackgroundTasks"]

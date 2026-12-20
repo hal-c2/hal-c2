@@ -430,7 +430,7 @@ defmodule HalC2.Test.Storage do
   end
 
   @doc """
-  Writes systemctl, loginctl and launchctl stand-ins into `bin` and returns the file
+  Writes systemctl, loginctl, launchctl and schtasks stand-ins into `bin` and returns the file
   they log each call that changes something to. Read-only questions (the user
   manager's environment, linger, is-enabled, is-active) are answered from state
   files beside them and not logged (`activating`, a unit still starting, is set only
@@ -553,7 +553,30 @@ defmodule HalC2.Test.Storage do
     exit 0
     """)
 
-    for tool <- ["systemctl", "loginctl", "launchctl"],
+    # Windows' Task Scheduler: a task exists between `/Create` and `/Delete`, and runs
+    # (`active`) between `/Run` and `/End`.
+    File.write!(Path.join(bin, "schtasks"), """
+    #!/bin/sh
+    state=#{sh(bin)}
+    missing="ERROR: The system cannot find the file specified."
+    case "$1" in
+      /Query) [ -f "$state/task" ] && exit 0; echo "$missing"; exit 1 ;;
+    esac
+    echo "schtasks $*" >> #{sh(log)}
+    case "$1" in
+      /Create) touch "$state/task" ;;
+      /Run) [ -f "$state/task" ] || { echo "$missing"; exit 1; }
+            [ -f "$state/start-fails" ] && { echo "ERROR: Access is denied."; exit 1; }
+            touch "$state/active" ;;
+      /End) [ -f "$state/active" ] || { echo "ERROR: The task is not running."; exit 1; }
+            rm -f "$state/active" ;;
+      /Delete) [ -f "$state/task" ] || { echo "$missing"; exit 1; }
+               rm -f "$state/task" "$state/active" ;;
+    esac
+    exit 0
+    """)
+
+    for tool <- ["systemctl", "loginctl", "launchctl", "schtasks"],
         do: File.chmod!(Path.join(bin, tool), 0o755)
 
     log

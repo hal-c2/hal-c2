@@ -68,7 +68,7 @@ Feature: Customising keybindings
 
     # Upstream #21062: on Windows a save retries for about two seconds while another program
     # holds the file, and gives up if someone else saved the file in the meantime.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: On Windows a save waits out a program holding the file
       Given the MC runs on Windows
       And a virus scanner holds keybindings.json open for half a second

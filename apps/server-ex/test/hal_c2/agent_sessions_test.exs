@@ -165,8 +165,9 @@ defmodule HalC2.AgentSessionsTest do
     assert texts(codex) == [{"user", "Add tests"}, {"assistant", "Added."}]
     assert %{"modelSelection" => %{"model" => "gpt-x"}} = thread_entity(codex)
 
-    # Importing again finds the threads already there.
-    assert {:ok, %{"importedCount" => 2}} = AgentSessions.import_project(%{"projectId" => "p1"})
+    # Importing again finds the threads already there, and creates none.
+    assert {:ok, %{"importedCount" => 2, "createdCount" => 0, "skippedCount" => 0}} =
+             AgentSessions.import_project(%{"projectId" => "p1"})
 
     assert {:error, %{"_tag" => "AgentSessionImportProjectChangedError"}} =
              AgentSessions.import_project(%{"projectId" => "p1", "expectedWorkspaceRoot" => "/x"})
@@ -192,6 +193,84 @@ defmodule HalC2.AgentSessionsTest do
     end
 
     assert {:ok, %{"candidates" => [%{"path" => ^app}]}} = AgentSessions.scan()
+  end
+
+  # Regression (#3231): a scratch Codex chat whose home's database Codex holds locked
+  # could not be placed, and was neither counted skipped nor marked truncated.
+  test "a scratch Codex chat whose state database is locked is skipped, and placed once it is free",
+       %{tmp_dir: dir, app: app} do
+    home = Path.join(dir, "home")
+    Application.put_env(:hal_c2, :agent_sessions_home, home)
+    on_exit(fn -> Application.delete_env(:hal_c2, :agent_sessions_home) end)
+    scratch = Path.join([home, "Documents", "Codex", "chat"])
+    File.mkdir_p!(scratch)
+    prompted_codex_session(dir, scratch, "codex-scratch", System.os_time(:second) - 60)
+
+    db = codex_projects(dir, %{"codex-scratch" => app})
+    on_exit(fn -> Exqlite.Sqlite3.close(db) end)
+    project("p1", app)
+
+    :ok = Exqlite.Sqlite3.execute(db, "BEGIN EXCLUSIVE")
+
+    assert {:ok, %{"truncated" => true}} = AgentSessions.scan()
+
+    assert {:ok, %{"importedCount" => 2, "skippedCount" => 1}} =
+             AgentSessions.import_project(%{"projectId" => "p1"})
+
+    :ok = Exqlite.Sqlite3.execute(db, "ROLLBACK")
+
+    assert {:ok, %{"candidates" => [%{"path" => ^app, "threadCount" => 3}]} = scan} =
+             AgentSessions.scan()
+
+    refute Map.has_key?(scan, "truncated")
+
+    assert {:ok, %{"importedCount" => 3, "createdCount" => 1, "skippedCount" => 0}} =
+             AgentSessions.import_project(%{"projectId" => "p1"})
+  end
+
+  # Regression (#3231): a project made at a linked worktree dropped its own sessions,
+  # as they were counted toward the main checkout it is a worktree of.
+  test "a project at a linked worktree imports the sessions that ran there", %{
+    tmp_dir: dir,
+    app: app
+  } do
+    linked = linked_worktree(dir, app, "feat")
+    prompted_codex_session(dir, linked, "linked-s", System.os_time(:second) - 60)
+    project("p1", linked)
+
+    assert {:ok, %{"importedCount" => 1, "createdCount" => 1, "skippedCount" => 0}} =
+             AgentSessions.import_project(%{"projectId" => "p1"})
+
+    assert %{"projectId" => "p1", "worktreePath" => nil} =
+             thread_entity(thread("import:codex:linked-s"))
+
+    assert {:ok, %{"candidates" => candidates}} = AgentSessions.scan()
+
+    assert [
+             %{"path" => ^app, "alreadyImported" => false, "threadCount" => 2},
+             %{"path" => ^linked, "alreadyImported" => true, "projectId" => "p1"}
+           ] = Enum.sort_by(candidates, & &1["path"])
+  end
+
+  # Regression (#3231): a scratch Codex chat that Codex moved into a linked worktree of
+  # a project's checkout was offered under the project and then skipped by its import.
+  test "a scratch Codex chat moved into a linked worktree is imported into that worktree",
+       %{tmp_dir: dir, app: app} do
+    home = Path.join(dir, "home")
+    Application.put_env(:hal_c2, :agent_sessions_home, home)
+    on_exit(fn -> Application.delete_env(:hal_c2, :agent_sessions_home) end)
+    linked = linked_worktree(dir, app, "feat")
+    scratch = Path.join([home, "Documents", "Codex", "chat"])
+    File.mkdir_p!(scratch)
+    prompted_codex_session(dir, scratch, "moved-s", System.os_time(:second) - 60)
+    dir |> codex_projects(%{"moved-s" => linked}) |> Exqlite.Sqlite3.close()
+    project("p1", app)
+
+    assert {:ok, %{"importedCount" => 3, "createdCount" => 3, "skippedCount" => 0}} =
+             AgentSessions.import_project(%{"projectId" => "p1"})
+
+    assert %{"projectId" => "p1", "worktreePath" => ^linked, "branch" => "feat"} =
+             thread_entity(thread("import:codex:moved-s"))
   end
 
   test "a left-out folder that links to home or above it leaves out no project", %{
@@ -355,9 +434,14 @@ defmodule HalC2.AgentSessionsTest do
       | for(id <- ["codex-s1" | legacy], do: "import:codex:#{id}")
     ]
 
-    assert {:ok, %{"importedCount" => 100}} = AgentSessions.import_project(%{"projectId" => "p1"})
+    assert {:ok, %{"importedCount" => 100, "createdCount" => 100}} =
+             AgentSessions.import_project(%{"projectId" => "p1"})
+
     flush_imports(ids)
-    assert {:ok, %{"importedCount" => 103}} = AgentSessions.import_project(%{"projectId" => "p1"})
+
+    assert {:ok, %{"importedCount" => 103, "createdCount" => 3}} =
+             AgentSessions.import_project(%{"projectId" => "p1"})
+
     flush_imports(ids)
 
     for id <- legacy do
@@ -377,16 +461,218 @@ defmodule HalC2.AgentSessionsTest do
     # Older than every legacy session, so it is last in the newest-first order.
     fresh = prompted_codex_session(dir, app, "fresh", now - 5 * 86_400)
 
-    # The two certified setup sessions, the new one, and the 99 checks the rest of the
-    # run's slots hold; the two checks past them count skipped.
-    assert {:ok, %{"importedCount" => 102, "skippedCount" => 2}} =
+    # The two certified setup sessions, the new one (the only one created), and the 99
+    # checks the rest of the run's slots hold; the two checks past them count skipped.
+    assert {:ok, %{"importedCount" => 102, "createdCount" => 1, "skippedCount" => 2}} =
              AgentSessions.import_project(%{"projectId" => "p1"})
 
     assert texts(thread("import:codex:#{fresh}")) == [{"user", "Task fresh"}]
 
-    # The next run checks the rest.
-    assert {:ok, %{"importedCount" => 104, "skippedCount" => 0}} =
+    # The next run checks the rest, creating nothing.
+    assert {:ok, %{"importedCount" => 104, "createdCount" => 0, "skippedCount" => 0}} =
              AgentSessions.import_project(%{"projectId" => "p1"})
+  end
+
+  test "a backslash ending a git config comment does not continue it" do
+    for line <- ["# ours \\", "; ours \\", "\tpushurl = https://a/push.git # ours \\"],
+        eol <- ["\n", "\r\n"] do
+      config =
+        Enum.join(
+          [
+            ~s([remote "up"]),
+            "\turl = https://a/up.git",
+            line,
+            ~s([remote "origin"]),
+            "\turl = https://a/origin.git",
+            ""
+          ],
+          eol
+        )
+
+      assert AgentSessions.origin_url(config) == "https://a/origin.git", inspect(config)
+    end
+  end
+
+  test "a Codex title skips a leading page-context block, not markup the user wrote", %{
+    tmp_dir: dir,
+    app: app
+  } do
+    page = ~s(<external_codex_apps_open_page>{"page_id":null}</external_codex_apps_open_page>)
+
+    cases = [
+      {"page-1", page <> "\nFix the import titles", "Fix the import titles"},
+      {"page-2", "Explain <external_codex_apps_open_page> in this transcript", nil},
+      {"page-3", "<external_codex_apps_open_page>Keep this incomplete example", nil}
+    ]
+
+    for {id, prompt, _title} <- cases do
+      path = Path.join([dir, "codex", "sessions", "2026", "09", "24", "rollout-#{id}.jsonl"])
+
+      jsonl(path, [
+        %{"type" => "session_meta", "payload" => %{"id" => id, "cwd" => app}},
+        typed(prompt)
+      ])
+    end
+
+    project("p1", app)
+    assert {:ok, _} = AgentSessions.import_project(%{"projectId" => "p1"})
+
+    for {id, prompt, title} <- cases do
+      state = thread("import:codex:#{id}")
+      assert thread_entity(state)["title"] == (title || prompt)
+      # The message keeps what the user's text held.
+      assert texts(state) == [{"user", prompt}]
+    end
+  end
+
+  test "a Codex session whose first prompt is only a page-context block takes its title from the next",
+       %{tmp_dir: dir, app: app} do
+    page = ~s(<external_codex_apps_open_page>{"page_id":null}</external_codex_apps_open_page>)
+    path = Path.join([dir, "codex", "sessions", "2026", "09", "24", "rollout-page-only.jsonl"])
+
+    jsonl(path, [
+      %{"type" => "session_meta", "payload" => %{"id" => "page-only", "cwd" => app}},
+      typed(page),
+      typed("Fix the import titles")
+    ])
+
+    project("p1", app)
+    assert {:ok, _} = AgentSessions.import_project(%{"projectId" => "p1"})
+
+    state = thread("import:codex:page-only")
+    assert thread_entity(state)["title"] == "Fix the import titles"
+    assert texts(state) == [{"user", page}, {"user", "Fix the import titles"}]
+  end
+
+  describe "a rewound Codex session" do
+    test "is imported with the history each rollout builds on", %{tmp_dir: dir, app: app} do
+      {session, _paths, _offsets} = rewound_codex(dir, app)
+      # Its three rollouts are one thread, beside the Claude and the other Codex session.
+      assert_scanned_threads(app, 3)
+      project("p1", app)
+      assert {:ok, _} = AgentSessions.import_project(%{"projectId" => "p1"})
+
+      assert sorted_texts(thread("import:codex:#{session}")) ==
+               for(k <- 0..2, text <- ["Prompt #{k}", "Reply #{k}"], do: text)
+    end
+
+    # The newest rollout's own bytes count first; the chain gets what is left, whole or not at all.
+    test "past the import's bytes, is the newest rollout alone", %{tmp_dir: dir, app: app} do
+      {session, [newest | _], [_, second, first]} = rewound_codex(dir, app)
+      total = File.stat!(newest).size + second + first - 1
+      Application.put_env(:hal_c2, :agent_sessions_max_import_total_bytes, total)
+      on_exit(fn -> Application.delete_env(:hal_c2, :agent_sessions_max_import_total_bytes) end)
+
+      assert_scanned_threads(app, 3)
+      project("p1", app)
+      assert {:ok, _} = AgentSessions.import_project(%{"projectId" => "p1"})
+      assert sorted_texts(thread("import:codex:#{session}")) == ["Prompt 2", "Reply 2"]
+    end
+
+    test "whose rollouts build on each other in a loop is the newest rollout alone", %{
+      tmp_dir: dir,
+      app: app
+    } do
+      {session, paths, _offsets} = rewound_codex(dir, app, cycle: true)
+      assert_scanned_threads(app, 3)
+      test = self()
+      id = "rewind-cycle-#{inspect(test)}"
+      handler = fn _event, _measurements, %{path: path}, _ -> send(test, {:read, path}) end
+      :ok = :telemetry.attach(id, [:hal_c2, :agent_sessions, :read], handler, nil)
+      on_exit(fn -> :telemetry.detach(id) end)
+
+      project("p1", app)
+      assert {:ok, _} = AgentSessions.import_project(%{"projectId" => "p1"})
+      assert sorted_texts(thread("import:codex:#{session}")) == ["Prompt 2", "Reply 2"]
+
+      # The loop is seen when it comes back round, not run until the budget stops it.
+      for path <- paths, do: assert_received({:read, ^path})
+      for path <- paths, do: refute_received({:read, ^path})
+    end
+
+    # Rollouts written within one second have the same time, and the older one's file
+    # name sorts first: the head is the rollout none of the others builds on.
+    test "whose rollouts were written in one second imports from the newest", %{
+      tmp_dir: dir,
+      app: app
+    } do
+      {session, _paths, _offsets} = rewound_codex(dir, app, same_second: true)
+      project("p1", app)
+      assert {:ok, _} = AgentSessions.import_project(%{"projectId" => "p1"})
+
+      assert sorted_texts(thread("import:codex:#{session}")) ==
+               for(k <- 0..2, text <- ["Prompt #{k}", "Reply #{k}"], do: text)
+    end
+
+    # The history a rollout inherits must be its session's, from where it ran: one a
+    # link names in another folder or of another session would not be imported here.
+    for {what, opts} <- [
+          {"ran in another folder", cwds: %{0 => "/elsewhere/app"}},
+          {"is of another session", sessions: %{1 => "019f0000-0000-7000-8000-0000000000ff"}}
+        ] do
+      test "whose earlier rollout #{what} is the newest rollout alone", %{tmp_dir: dir, app: app} do
+        {session, _paths, _offsets} = rewound_codex(dir, app, unquote(Macro.escape(opts)))
+        project("p1", app)
+        assert {:ok, _} = AgentSessions.import_project(%{"projectId" => "p1"})
+        assert sorted_texts(thread("import:codex:#{session}")) == ["Prompt 2", "Reply 2"]
+      end
+    end
+
+    # A rollout whose reads stall in the kernel (a stalled network disk) is dropped from
+    # the header reads, and is a broken link when a newer rollout builds on it: the
+    # import returns within the read timeout instead of holding the import lock.
+    @tag timeout: 30_000
+    test "whose earlier rollout's reads stall is the newest rollout alone", %{
+      tmp_dir: dir,
+      app: app
+    } do
+      {session, [_newest, stalled, _first], _offsets} = rewound_codex(dir, app)
+      Application.put_env(:hal_c2, :agent_sessions_header_timeout, 500)
+
+      Application.put_env(:hal_c2, :agent_sessions_before_header, fn
+        ^stalled -> receive do: (:never -> :ok)
+        _path -> :ok
+      end)
+
+      id = "rewind-stall-#{inspect(self())}"
+
+      stall = fn _event, _measurements, %{path: path}, _ ->
+        if path == stalled, do: receive(do: (:never -> :ok))
+      end
+
+      :ok = :telemetry.attach(id, [:hal_c2, :agent_sessions, :read], stall, nil)
+
+      on_exit(fn ->
+        :telemetry.detach(id)
+        Application.delete_env(:hal_c2, :agent_sessions_header_timeout)
+        Application.delete_env(:hal_c2, :agent_sessions_before_header)
+      end)
+
+      project("p1", app)
+
+      {result, _log} =
+        ExUnit.CaptureLog.with_log(fn -> AgentSessions.import_project(%{"projectId" => "p1"}) end)
+
+      assert {:ok, _} = result
+      assert sorted_texts(thread("import:codex:#{session}")) == ["Prompt 2", "Reply 2"]
+    end
+
+    # Rollouts an older and a newer Codex wrote record prompts differently: each keeps
+    # its own, whichever way it recorded them.
+    test "whose earlier rollouts record prompts only as response items keeps them", %{
+      tmp_dir: dir,
+      app: app
+    } do
+      {session, _paths, _offsets} = rewound_codex(dir, app, untyped: true)
+      project("p1", app)
+      assert {:ok, _} = AgentSessions.import_project(%{"projectId" => "p1"})
+      state = thread("import:codex:#{session}")
+
+      assert sorted_texts(state) ==
+               for(k <- 0..2, text <- ["Prompt #{k}", "Reply #{k}"], do: text)
+
+      assert thread_entity(state)["title"] == "Prompt 0"
+    end
   end
 
   describe "thread.history.import" do
@@ -512,6 +798,131 @@ defmodule HalC2.AgentSessionsTest do
     File.touch!(path, mtime)
     name
   end
+
+  # A project at `root`, once the shell lists it (where a scan looks projects up).
+  defp project(id, root) do
+    :ok = HalC2.Shell.subscribe(self())
+
+    {:ok, _} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.create",
+        "projectId" => id,
+        "workspaceRoot" => root
+      })
+
+    assert_receive {:hal_c2_shell, {:rows, _, [{^id, _}]}}, 1_000
+    :ok
+  end
+
+  # A linked worktree `work/<name>` of the checkout `main` on branch `name`, laid out
+  # as `git worktree add` leaves it.
+  defp linked_worktree(dir, main, name) do
+    admin = Path.join([main, ".git", "worktrees", name])
+    tree = Path.join([dir, "work", name])
+    File.mkdir_p!(admin)
+    File.mkdir_p!(tree)
+    File.write!(Path.join(tree, ".git"), "gitdir: #{admin}\n")
+    File.write!(Path.join(admin, "commondir"), "../..\n")
+    File.write!(Path.join(admin, "HEAD"), "ref: refs/heads/#{name}\n")
+    File.write!(Path.join(admin, "gitdir"), Path.join(tree, ".git") <> "\n")
+    tree
+  end
+
+  # Codex's state database in the test's Codex home, placing each thread id at a root.
+  defp codex_projects(dir, roots) do
+    {:ok, db} = Exqlite.Sqlite3.open(Path.join([dir, "codex", "state_5.sqlite"]))
+
+    :ok =
+      Exqlite.Sqlite3.execute(db, """
+      CREATE TABLE threads (id TEXT, project_id TEXT);
+      CREATE TABLE project_roots (project_id TEXT, position INTEGER, path TEXT);
+      """)
+
+    for {id, root} <- roots do
+      :ok = Exqlite.Sqlite3.execute(db, "INSERT INTO threads VALUES ('#{id}', '#{id}')")
+
+      :ok =
+        Exqlite.Sqlite3.execute(db, "INSERT INTO project_roots VALUES ('#{id}', 0, '#{root}')")
+    end
+
+    db
+  end
+
+  # A Codex session rewound twice: three rollouts, each keeping the first turn of the
+  # one before it, as `{session id, paths newest first, kept bytes newest first}`.
+  # With `cycle: true` the first rollout builds on the second; `cwds` and `sessions`
+  # (by rollout, oldest 0) give a rollout another folder or session id; with
+  # `untyped: true` the older two record prompts as an older Codex did, only as
+  # response items; with `same_second: true` all three were last written in one second.
+  defp rewound_codex(dir, cwd, opts \\ []) do
+    ids = for k <- 0..2, do: "019f0000-0000-7000-8000-00000000000#{k}"
+    [session | _] = ids
+    first = if opts[:cycle], do: %{"thread_id" => Enum.at(ids, 1), "end_byte_offset" => 1}
+    now = System.os_time(:second)
+
+    {_base, paths, offsets} =
+      ids
+      |> Enum.with_index()
+      |> Enum.reduce({first, [], []}, fn {own, k}, {base, paths, offsets} ->
+        meta = %{"id" => opts[:sessions][k] || session, "cwd" => opts[:cwds][k] || cwd}
+        meta = if base, do: Map.put(meta, "history_base", base), else: meta
+        prompt = if opts[:untyped] && k < 2, do: &untyped/1, else: &typed/1
+
+        kept =
+          for record <- [
+                %{"type" => "session_meta", "payload" => meta},
+                prompt.("Prompt #{k}"),
+                reply("Reply #{k}")
+              ],
+              do: JSON.encode!(record) <> "\n"
+
+        undone = if k < 2, do: [JSON.encode!(typed("Undone #{k}")), "\n"], else: []
+        name = if k == 0, do: session, else: "#{session}_#{own}"
+        folder = Path.join([dir, "codex", "sessions", "2026", "09", "23"])
+        path = Path.join(folder, "rollout-2026-09-23T10-00-0#{k}-#{name}.jsonl")
+        File.mkdir_p!(folder)
+        File.write!(path, [kept | undone])
+        File.touch!(path, if(opts[:same_second], do: now - 10, else: now - 10 + k))
+        offset = IO.iodata_length(kept)
+        {%{"thread_id" => own, "end_byte_offset" => offset}, [path | paths], [offset | offsets]}
+      end)
+
+    {session, paths, offsets}
+  end
+
+  # A scan offers `app` with `count` threads: as many as its import makes.
+  defp assert_scanned_threads(app, count) do
+    assert {:ok, %{"candidates" => [%{"path" => ^app, "threadCount" => ^count}]}} =
+             AgentSessions.scan()
+  end
+
+  defp untyped(text) do
+    %{
+      "type" => "response_item",
+      "payload" => %{
+        "type" => "message",
+        "role" => "user",
+        "content" => [%{"type" => "input_text", "text" => text}]
+      }
+    }
+  end
+
+  defp typed(text),
+    do: %{"type" => "event_msg", "payload" => %{"type" => "user_message", "message" => text}}
+
+  defp reply(text) do
+    %{
+      "type" => "response_item",
+      "payload" => %{
+        "type" => "message",
+        "role" => "assistant",
+        "content" => [%{"type" => "output_text", "text" => text}]
+      }
+    }
+  end
+
+  defp sorted_texts(state),
+    do: state |> StreamState.list("message") |> Enum.sort_by(& &1["id"]) |> Enum.map(& &1["text"])
 
   defp thread(id), do: HalC2.Streams.Server.state(HalC2.Streams.ensure(id))
   defp thread_entity(state), do: state |> StreamState.list("thread") |> hd()

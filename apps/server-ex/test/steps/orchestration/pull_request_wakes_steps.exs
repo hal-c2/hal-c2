@@ -936,6 +936,80 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     context
   end
 
+  step "{string} passes and an optional {string} fails",
+       %{args: [required, optional]} = context do
+    report(context, [{required, "success"}, {optional, "failure"}])
+  end
+
+  step "the thread hears that the required checks passed", context do
+    link = forge_link(context)
+    assert link["snapshot"]["checksState"] == "passing"
+    assert link["heard"]["checksState"] == "passing"
+    refute Map.has_key?(link["snapshot"], "failedChecks")
+    assert wakes(context, "fj") == []
+    context
+  end
+
+  step "a check named {string} reports", %{args: [name]} = context do
+    report(context, [{name, "success"}])
+  end
+
+  # A matching requirement is met by the check; one that does not match is still
+  # waiting for a check; one that is not evaluable is left out, so it holds nothing.
+  step ~r/^the requirement (?<result>matches it|does not match it|is reported as not evaluable)$/,
+       %{args: [result]} = context do
+    [pattern] = Agent.get(context.forge, & &1.required) |> List.wrap()
+    [%{"context" => name}] = Agent.get(context.forge, & &1.statuses)
+    state = forge_link(context)["snapshot"]["checksState"]
+
+    {glob, state_after} =
+      case result do
+        "matches it" -> {true, "passing"}
+        "does not match it" -> {false, "pending"}
+        "is reported as not evaluable" -> {:unevaluable, "passing"}
+      end
+
+    assert HalC2.PullRequests.Glob.match(pattern, name) == glob
+    assert state == state_after
+    context
+  end
+
+  step "{string} passes and {string} reports {string}",
+       %{args: [name, other, state]} = context do
+    report(context, [{name, "success"}, {other, state}])
+  end
+
+  step ~r/^the watch counts "(?<name>[^"]+)" as (?<counted>\w+) and the checks as finished$/,
+       %{args: [name, counted]} = context do
+    root = World.project(context, "forge").root
+
+    assert {:ok, %{"checks" => checks}} =
+             HalC2.PullRequests.Forgejo.detail(%{
+               cwd: root,
+               remote_url: "https://codeberg.org/acme/forge.git",
+               repository: "acme/forge",
+               number: 7
+             })
+
+    assert %{"status" => ^counted} = Enum.find(checks, &(&1["name"] == name))
+    assert forge_link(context)["snapshot"]["checksState"] == "passing"
+    context
+  end
+
+  # The head's statuses become `statuses` (`{context, state}`, each with an id) and the
+  # MC reads the pull request again.
+  defp report(context, statuses) do
+    rows =
+      for {{name, state}, id} <- Enum.with_index(statuses, 1),
+          do: %{"context" => name, "status" => state, "id" => id}
+
+    Agent.update(context.forge, &%{&1 | statuses: rows})
+    read(context)
+  end
+
+  defp forge_link(context),
+    do: Enum.find(links(context, "fj"), &(name(&1) == "acme/forge#7"))
+
   defp forgejo_routes(pr) do
     base = "/api/v1/repos/acme/forge"
 
@@ -979,6 +1053,485 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
         {200, %{"total_count" => length(statuses), "statuses" => statuses}}
       end
     }
+  end
+
+  # --- a wake that went stale while the thread worked ---------------------------------
+
+  # HAL-C2 composes a wake when the thread is free, from what the links say then: the
+  # news waits on the link (unheard) behind the running turn, which the fake Codex
+  # keeps going, rather than as a message in the queue (upstream #21239).
+  step ~r/^a wake about "(?<pr>[^"]+)" is queued behind the running turn of "(?<thread>[^"]+)"$/,
+       %{args: [pr, thread]} = context do
+    context = context |> open(pr) |> link(thread, pr) |> read()
+    assert wakes(context, thread) == []
+
+    context =
+      context
+      |> World.providers()
+      |> World.patch_thread(thread, %{
+        "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+        "providerInstanceId" => "codex"
+      })
+      |> World.running_turn(thread)
+
+    context =
+      context
+      |> Map.put(:working, [context.running])
+      |> change(pr, "its checks start failing")
+      |> read()
+
+    assert wakes(context, thread) == []
+    assert untold?(context, thread, pr)
+    Map.put(context, :thread, thread)
+  end
+
+  step "{string} is queued after it", %{args: [text]} = context do
+    context = World.queue_message(context, context.thread, text)
+    [later] = context.queued
+    Map.merge(context, %{working: context.working ++ [later], later: later})
+  end
+
+  step ~r/^(?<change>.+) before the running turn ends$/, %{args: [change]} = context do
+    url = fn pr ->
+      {repository, number} = parse(pr)
+      "https://github.com/#{repository}/pull/#{number}"
+    end
+
+    case Regex.run(
+           ~r/^(?:the user stops watching "(.+)"|"(.+)" is unlinked from "(.+)"|a new commit is pushed to "(.+)")$/,
+           change
+         ) do
+      [_, pr] ->
+        assert {:ok, %{"wasSubscribed" => true, "events" => []}} =
+                 World.mcp_tool(context, context.thread, "unsubscribe_pull_request", %{
+                   "url" => url.(pr)
+                 })
+
+        read(context)
+
+      [_, "", pr, thread] ->
+        assert {:ok, _} =
+                 World.mcp_tool(context, thread, "unlink_pull_request", %{"url" => url.(pr)})
+
+        read(context)
+
+      [_, "", "", "", pr] ->
+        {context, at} = tick(context)
+
+        context
+        |> update_in([:prs, pr], fn state ->
+          state
+          |> Map.merge(%{"headRefOid" => "head-#{at}", "updatedAt" => at})
+          |> put_in(["commits", "nodes"], [])
+        end)
+        |> serve()
+        |> read()
+    end
+    |> tap(&assert(wakes(&1, &1.thread) == []))
+  end
+
+  # The running turn ends and the queue moves on; once it is done, the thread is free.
+  step "the wake is dropped without reaching the agent", context do
+    thread = context.thread
+    World.complete_codex_turn(context, thread)
+
+    for id <- context.working do
+      World.await_thread(context, thread, &(&1.entities["run"][id]["status"] == "completed"))
+    end
+
+    context = context |> Map.delete(:working) |> check()
+    assert wakes(context, thread) == []
+    context = read(context)
+    assert wakes(context, thread) == []
+    context
+  end
+
+  step "{string} runs next", %{args: [_text]} = context do
+    [first, next | _] =
+      context |> World.entities(context.thread, "run") |> Enum.sort_by(& &1["ordinal"])
+
+    assert first["id"] == context.running
+    assert next["id"] == context.later
+    assert next["status"] == "completed"
+    context
+  end
+
+  # --- a closed pull request, and a watch that ends -----------------------------------
+
+  step ~r/^"(?<pr>[^"]+)" was closed and its activity cannot be read$/,
+       %{args: [pr]} = context do
+    context
+    |> change(pr, "it is closed without merging")
+    |> put_in([:prs, pr, "commentsUnreadable"], true)
+    |> serve()
+  end
+
+  step "the watch reads {string}", context do
+    read(context)
+  end
+
+  # The close is told once; what a read cannot see of a closed pull request wakes
+  # nothing after it.
+  step "the watch ends as closed", context do
+    [pr] = for {pr, %{"state" => "CLOSED"}} <- context.prs, do: pr
+    context = woken_once(context, "t1", pr)
+    assert context.wake["text"] =~ "It was closed without merging."
+    assert context.wake["notification"]["outcome"] == "cancelled"
+    assert [%{"snapshot" => %{"state" => "closed"}}] = links(context, "t1")
+
+    context = context |> change(pr, "the owner comments") |> read()
+    assert wakes(context, "t1") == []
+    context
+  end
+
+  # The only watch that gives up is one the host keeps refusing: its message sends the
+  # agent back to it only if it is still open (upstream #27953).
+  step "a watch that gives up tells the agent to watch again only a pull request that is still open",
+       context do
+    context = context |> open("acme/app#13") |> link("t1", "acme/app#13") |> read()
+    assert wakes(context, "t1") == []
+    context = refuse(context, "acme/app#13")
+    context = woken_once(context, "t1", "acme/app#13")
+
+    assert context.wake["text"] =~
+             "acme/app#13 stays linked, but no longer watched: call subscribe_pull_request " <>
+               "on it again only if it is still open."
+
+    refute context.wake["text"] =~ "do not link, watch or list it again"
+    context
+  end
+
+  step ~r/^the host refuses access to "(?<pr>[^"]+)" read after read$/,
+       %{args: [pr]} = context do
+    refuse(context, pr)
+  end
+
+  # Linking reads it at once and each sweep reads it after, as one never read, until the
+  # eighth refusal in a row ends its watch; none of those reads wakes anything, nor
+  # gives the link a snapshot.
+  step ~r/^"(?<thread>[^"]+)" links "(?<pr>[^"]+)", which the host refuses from its first read on$/,
+       %{args: [thread, pr]} = context do
+    context = context |> open(pr) |> put_in([:prs, pr, "accessRefused"], true) |> serve()
+    context = link(context, thread, pr)
+    flush(context)
+
+    ended? = fn ->
+      link = Enum.find(links(context, thread), &(name(&1) == pr))
+      assert link["snapshot"] == nil
+      link["accessRefused"] != nil
+    end
+
+    swept =
+      Enum.take_while(1..8, fn _ -> not ended?.() and :ok == HalC2.PullRequests.Sync.sweep() end)
+
+    assert ended?.(), "still watched after #{length(swept)} sweeps"
+    assert wakes(context, thread) == []
+    check(context)
+  end
+
+  # Ended: the link is marked refused, its snapshot (if it was ever read) kept as it was,
+  # and news on the host wakes nothing, as the sweep no longer reads it.
+  step ~r/^the watch of "(?<pr>[^"]+)" ends$/, %{args: [pr]} = context do
+    assert [%{"accessRefused" => at, "snapshot" => snapshot}] =
+             Enum.filter(links(context, "t1"), &(name(&1) == pr))
+
+    assert is_binary(at)
+    told = wakes(context, "t1")
+
+    context =
+      context
+      |> update_in([:prs, pr], &Map.delete(&1, "accessRefused"))
+      |> change(pr, "its checks pass")
+
+    for _ <- 1..2, do: :ok = HalC2.PullRequests.Sync.sweep()
+    context = check(context)
+    assert wakes(context, "t1") == told
+
+    assert [%{"accessRefused" => ^at, "snapshot" => ^snapshot}] =
+             Enum.filter(links(context, "t1"), &(name(&1) == pr))
+
+    context
+  end
+
+  step "the agent of {string} is told the watch stopped because the host refused access",
+       %{args: [thread]} = context do
+    [%{"notification" => %{"source" => %{"pullRequests" => [key]}}}] = wakes(context, thread)
+    [pr] = for pr <- Map.keys(context.prs), key_of(pr) == key, do: pr
+    context = woken_once(context, thread, pr)
+
+    assert context.wake["text"] =~
+             "The host kept refusing access to it, so it is no longer watched."
+
+    assert context.wake["text"] =~
+             "call subscribe_pull_request on it again only if it is still open"
+
+    assert context.wake["notification"]["summary"] == "#{pr}: stopped watching, access refused"
+    context
+  end
+
+  # --- several pull requests in one pass ----------------------------------------------
+
+  # Two more pull requests beside "acme/app#12", and a host slow to say each one's
+  # stack, so one pass writes them further apart than a sidebar row waits (upstream
+  # #35109).
+  step "a thread watches three pull requests that all change in the same sync pass", context do
+    context =
+      Enum.reduce(~w(acme/app#13 acme/app#14), context, fn pr, context ->
+        context |> open(pr) |> link("t1", pr)
+      end)
+      |> read()
+
+    assert wakes(context, "t1") == []
+
+    context
+    |> World.cli_rules(%{
+      "args" => ["stacks?pull_request="],
+      "stdout" => [],
+      "sleep" => 0.4,
+      "slow" => true
+    })
+    |> serve()
+    |> Map.put(:three, ~w(acme/app#12 acme/app#13 acme/app#14))
+  end
+
+  step "the watch pass runs while the thread is idle or busy", context do
+    idle =
+      context
+      |> fail_all(context.three)
+      |> read()
+      |> woken_once("t1", "acme/app#12")
+
+    context = pass_all(idle, context.three)
+    busy = busy_pass(context, context.three, fn context -> context end)
+    Map.put(busy, :combined, [idle.wake, busy.wake])
+  end
+
+  step "the thread receives a single combined wake covering all three pull requests", context do
+    for wake <- context.combined do
+      assert Enum.sort(wake["notification"]["source"]["pullRequests"]) ==
+               Enum.sort(Enum.map(context.three, &key_of/1))
+
+      for pr <- context.three, do: assert(wake["text"] =~ "Pull request #{pr} ")
+    end
+
+    context
+  end
+
+  step "if one of those pull requests is unwatched, closed, merged or moves to a new head before a queued combined wake runs, the delivered wake is rebuilt with only the remaining current pull requests",
+       context do
+    [a, b, c] = context.three
+
+    # A new head without checks yet: its failure was the old head's.
+    context = context |> pass_all(context.three) |> busy_pass(context.three, &new_head(&1, a))
+    assert told(context) == %{b => :failing, c => :failing}
+
+    # Unwatched, then watched again for what follows.
+    context =
+      context
+      |> pass_all(context.three)
+      |> busy_pass(context.three, fn context ->
+        assert {:ok, %{"events" => []}} =
+                 World.mcp_tool(context, "t1", "unsubscribe_pull_request", %{"url" => url(b)})
+
+        read(context)
+      end)
+
+    assert told(context) == %{a => :failing, c => :failing}
+
+    assert {:ok, _} =
+             World.mcp_tool(context, "t1", "subscribe_pull_request", %{"url" => url(b)})
+
+    # Closed and merged: told as what they are now, without the failure that went before.
+    context =
+      context
+      |> pass_all(context.three)
+      |> busy_pass(context.three, &(&1 |> change(c, "it is closed without merging") |> read()))
+
+    assert told(context) == %{a => :failing, b => :failing, c => :closed}
+
+    context =
+      context
+      |> pass_all([a, b])
+      |> busy_pass([a, b], &(&1 |> change(a, "it is merged") |> read()))
+
+    assert told(context) == %{a => :merged, b => :failing}
+    context
+  end
+
+  step "if all of them have become stale before promotion, the queued wake is cancelled",
+       context do
+    three = ~w(acme/app#15 acme/app#16 acme/app#17)
+
+    context =
+      Enum.reduce(three, context, fn pr, context -> context |> open(pr) |> link("t1", pr) end)
+      |> read()
+
+    assert wakes(context, "t1") == []
+    [a, b, c] = three
+    context = World.add_run(context, "t1", "running")
+    [run] = context |> World.entities("t1", "run") |> Enum.filter(&(&1["status"] == "running"))
+    context = context |> Map.put(:working, run["id"]) |> fail_all(three) |> read()
+    assert wakes(context, "t1") == []
+
+    assert {:ok, _} =
+             World.mcp_tool(context, "t1", "unsubscribe_pull_request", %{"url" => url(a)})
+
+    assert {:ok, _} = World.mcp_tool(context, "t1", "unlink_pull_request", %{"url" => url(b)})
+    context = context |> new_head(c) |> end_turn()
+    assert wakes(context, "t1") == []
+    context
+  end
+
+  # --- checks that were seen ----------------------------------------------------------
+
+  step "a thread watches a GitHub pull request whose checks were seen running on its latest commit",
+       context do
+    context = context |> change("acme/app#12", "its checks start running") |> read()
+    assert wakes(context, "t1") == []
+
+    assert [%{"snapshot" => %{"checksState" => "pending", "headSha" => "head-0"} = snapshot}] =
+             links(context, "t1")
+
+    assert snapshot["checksSeenHead"] == "head-0"
+    context
+  end
+
+  # GitHub lists no check on the head it listed running ones on; the wait for checks is
+  # put 16 minutes back, as an earlier sync would have written it.
+  step "no check is listed for more than 15 minutes", context do
+    context =
+      context
+      |> put_in([:prs, "acme/app#12", "commits", "nodes"], [])
+      |> serve()
+      |> read()
+
+    [link] = links(context, "t1")
+
+    context =
+      World.command(context, %{
+        "type" => "thread.pull-request-link.sync",
+        "threadId" => World.thread_id(context, "t1"),
+        "host" => "github.com",
+        "repository" => link["repository"],
+        "number" => link["number"],
+        "snapshot" =>
+          Map.put(link["snapshot"], "checksMissingSince", World.iso_from_now(-16 * 60_000)),
+        "stack" => link["stack"]
+      })
+
+    assert {:ok, _} = context.reply
+    read(context)
+  end
+
+  step "the thread is not told no checks have reported", context do
+    refute Enum.any?(wakes(context, "t1"), &(&1["text"] =~ "No checks have reported")),
+           "woken: #{inspect(Enum.map(wakes(context, "t1"), & &1["text"]))}"
+
+    assert [%{"snapshot" => %{"noChecks" => nil}}] = links(context, "t1")
+    context
+  end
+
+  # The host refuses `pr` from now on, read after read, until the sync ends its watch
+  # (eight in a row, as upstream's): no read before that wakes anything.
+  defp refuse(context, pr) do
+    context = context |> put_in([:prs, pr, "accessRefused"], true) |> serve()
+
+    for _ <- 1..7 do
+      :ok = HalC2.PullRequests.Sync.sweep()
+      link = Enum.find(links(context, "t1"), &(name(&1) == pr))
+      assert link["accessRefused"] == nil
+    end
+
+    :ok = HalC2.PullRequests.Sync.sweep()
+    check(context)
+  end
+
+  # Whether the thread has news of `pr` it has not been told.
+  defp untold?(context, thread, pr) do
+    link = Enum.find(links(context, thread), &(name(&1) == pr))
+    HalC2.PullRequests.Wakes.changes(link["heard"], link["snapshot"]) != []
+  end
+
+  defp fail_all(context, prs),
+    do: Enum.reduce(prs, context, &change(&2, &1, "its checks start failing"))
+
+  # Every one of `prs` passes again, the wake saying so counted.
+  defp pass_all(context, prs) do
+    context = prs |> Enum.reduce(context, &change(&2, &1, "its checks pass")) |> read()
+
+    Map.update!(
+      context,
+      :heard,
+      &MapSet.union(&1, MapSet.new(wakes(context, "t1"), fn w -> w["id"] end))
+    )
+  end
+
+  # A turn runs while `prs` start failing and `meanwhile` happens; its end delivers
+  # one wake, kept as `context.wake`.
+  defp busy_pass(context, prs, meanwhile) do
+    context = World.add_run(context, "t1", "running")
+    [run] = context |> World.entities("t1", "run") |> Enum.filter(&(&1["status"] == "running"))
+    context = context |> Map.put(:working, run["id"]) |> fail_all(prs) |> read()
+    assert wakes(context, "t1") == []
+    context = meanwhile.(context)
+    assert wakes(context, "t1") == []
+    context = end_turn(context)
+    [wake] = wakes(context, "t1")
+    context |> Map.update!(:heard, &MapSet.put(&1, wake["id"])) |> Map.put(:wake, wake)
+  end
+
+  defp end_turn(context) do
+    {context, at} = tick(context)
+
+    context
+    |> World.put_entity("t1", "run", context.working, %{
+      "s" => %{"status" => "completed", "completedAt" => at}
+    })
+    |> Map.delete(:working)
+    |> check()
+  end
+
+  defp new_head(context, pr) do
+    {context, at} = tick(context)
+
+    context
+    |> update_in([:prs, pr], fn state ->
+      state
+      |> Map.merge(%{"headRefOid" => "head-#{at}", "updatedAt" => at})
+      |> put_in(["commits", "nodes"], [])
+    end)
+    |> serve()
+    |> read()
+  end
+
+  # What the last wake told of each pull request it named.
+  defp told(context) do
+    text = context.wake["text"]
+
+    for key <- context.wake["notification"]["source"]["pullRequests"], into: %{} do
+      [pr] = for pr <- Map.keys(context.prs), key_of(pr) == key, do: pr
+      [section] = Regex.run(~r/Pull request #{Regex.escape(pr)} .*?(?=\n\n|\z)/s, text)
+
+      {pr,
+       cond do
+         section =~ "It was merged." -> :merged
+         section =~ "It was closed without merging." -> :closed
+         section =~ "Checks are failing." -> :failing
+       end}
+      |> tap(fn {_, told} ->
+        if told != :failing, do: refute(section =~ "Checks are failing.")
+      end)
+    end
+  end
+
+  defp key_of(pr) do
+    {repository, number} = parse(pr)
+    Links.key(%{"host" => "github.com", "repository" => repository, "number" => number})
+  end
+
+  defp url(pr) do
+    {repository, number} = parse(pr)
+    "https://github.com/#{repository}/pull/#{number}"
   end
 
   # --- the host ---------------------------------------------------------------------
@@ -1266,7 +1819,7 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
       World.await_thread(context, title, fn state ->
         not Enum.any?(
           StreamState.list(state, "run"),
-          &(&1["status"] in @busy and &1["id"] != context[:working])
+          &(&1["status"] in @busy and &1["id"] not in List.wrap(context[:working]))
         )
       end)
     end

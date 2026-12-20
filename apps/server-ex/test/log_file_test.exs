@@ -23,7 +23,7 @@ defmodule HalC2.LogFileTest do
 
     Logger.warning("log-file-test-marker")
     Logger.flush()
-    :logger_std_h.filesync(:hal_c2_log_file)
+    HalC2.LogOutput.filesync(:hal_c2_log_file)
 
     assert File.read!(HalC2.LogFile.path()) =~ "log-file-test-marker"
   end
@@ -43,7 +43,7 @@ defmodule HalC2.LogFileTest do
 
     Logger.error("log-file-color-marker")
     Logger.flush()
-    :logger_std_h.filesync(:hal_c2_log_file)
+    HalC2.LogOutput.filesync(:hal_c2_log_file)
 
     contents = File.read!(HalC2.LogFile.path())
     assert contents =~ "log-file-color-marker"
@@ -83,7 +83,7 @@ defmodule HalC2.LogFileTest do
 
       Logger.info("log-file-info-marker")
       Logger.flush()
-      :logger_std_h.filesync(:hal_c2_log_file)
+      HalC2.LogOutput.filesync(:hal_c2_log_file)
       assert File.read!(HalC2.LogFile.path()) =~ "log-file-info-marker"
     end
 
@@ -91,6 +91,21 @@ defmodule HalC2.LogFileTest do
       System.delete_env("HAL_C2_WAIT_FOR_HOME")
       assert :ok = HalC2.LogFile.install()
       assert {:ok, %{level: :all}} = :logger.get_handler_config(:default)
+    end
+  end
+
+  describe "guard" do
+    @handler :guard_failure_test
+
+    test "a failed move puts the original handler back" do
+      :ok = :logger.add_handler(@handler, :logger_std_h, %{config: %{type: :standard_error}})
+      on_exit(fn -> :logger.remove_handler(@handler) end)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:error, _} = HalC2.LogOutput.guard(@handler, :no_such_handler_module)
+      end)
+
+      assert {:ok, %{module: :logger_std_h}} = :logger.get_handler_config(@handler)
     end
   end
 end

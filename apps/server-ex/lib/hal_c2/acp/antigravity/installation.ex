@@ -17,8 +17,10 @@ defmodule HalC2.Acp.Antigravity.Installation do
   change, its sessions stop so the next message starts with the new settings.
 
   Test seams (application env): `:antigravity_fetch` (`fn url, dest, progress ->
-  :ok | {:error, detail}`, `progress.(bytes)` as bytes arrive) and
-  `:antigravity_free_space` (`fn dir -> bytes`).
+  :ok | {:error, detail}`, `progress.(bytes)` as bytes arrive),
+  `:antigravity_free_space` (`fn dir -> bytes`) and `:antigravity_rename` (`fn from,
+  to -> :ok | {:error, posix}`, `File.rename/2` by default), which publishes a checked
+  runtime.
   """
 
   use GenServer
@@ -363,8 +365,16 @@ defmodule HalC2.Acp.Antigravity.Installation do
           })
         )
 
-        File.rename!(files, target)
-        activate(release)
+        rename = Application.get_env(:hal_c2, :antigravity_rename, &File.rename/2)
+
+        case while_locked(fn -> rename.(files, target) end, windows?()) do
+          :ok ->
+            activate(release)
+
+          {:error, _} ->
+            {:error,
+             "Could not publish the Antigravity runtime. The previous release is unchanged. Try again."}
+        end
       end
     end
   end
@@ -472,6 +482,7 @@ defmodule HalC2.Acp.Antigravity.Installation do
       {"ANTIGRAVITY_HARNESS_PATH", harness},
       {"AGY_ACP_FORCE_FILE_STORAGE", "1"},
       {"PYTHONUNBUFFERED", "1"}
+      | Antigravity.crashpad_env()
     ]
 
     args = if elem(Antigravity.platform(), 0) == "linux", do: ["--uid="], else: []
@@ -511,7 +522,29 @@ defmodule HalC2.Acp.Antigravity.Installation do
           {:error, "The downloaded Antigravity runtime could not start in this environment."}
       end
     after
-      File.rm_rf(home)
+      while_locked(
+        fn ->
+          with {:error, reason, _file} <- File.rm_rf(home), do: {:error, reason}
+        end,
+        windows?()
+      )
+    end
+  end
+
+  defp windows?, do: elem(Antigravity.platform(), 0) == "win32"
+
+  @doc false
+  # `fun` again while it fails on a file Windows still holds: for a moment after the
+  # check's processes end, and while an antivirus scans the fresh executable, a rename
+  # or removal there is refused. Up to ten seconds on Windows, once elsewhere.
+  def while_locked(fun, windows?, attempts \\ 40, pause \\ 250) do
+    case fun.() do
+      {:error, reason} when windows? and attempts > 0 and reason in [:eacces, :ebusy, :eperm] ->
+        Process.sleep(pause)
+        while_locked(fun, windows?, attempts - 1, pause)
+
+      result ->
+        result
     end
   end
 

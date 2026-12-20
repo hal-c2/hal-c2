@@ -757,6 +757,7 @@ defmodule HalC2.Orchestration do
   def dispatch(%{"type" => "queued-run.cancel", "threadId" => thread_id, "runId" => run_id}) do
     with {:ok, _} = reply <- cancel_queued(thread_id, run_id) do
       queued_run_cancelled(thread_id, run_id)
+      HalC2.Streams.Tasks.start(fn -> HalC2.ScheduledTasks.run_ended(thread_id, run_id) end)
       reply
     end
   end
@@ -818,9 +819,10 @@ defmodule HalC2.Orchestration do
     end
   end
 
-  # A link's host snapshot and native stack, from `HalC2.PullRequests.Sync`. A merged
-  # pull request stays merged, and keeps its merge time once it has one: a read that
-  # answers otherwise started before the merge, or before the host timed it.
+  # A link's host snapshot and native stack, from `HalC2.PullRequests.Sync`, and its
+  # `accessRefused` when the host refused it until its watch ended (absent clears it). A
+  # merged pull request stays merged, and keeps its merge time once it has one: a read
+  # that answers otherwise started before the merge, or before the host timed it.
   def dispatch(%{"type" => "thread.pull-request-link.sync", "threadId" => thread_id} = command) do
     quiet_update(thread_id, fn thread ->
       links = PullRequests.of(thread)
@@ -838,7 +840,10 @@ defmodule HalC2.Orchestration do
         links
         |> Enum.map(fn link ->
           if PullRequests.key(link) == key,
-            do: %{link | "snapshot" => command["snapshot"], "stack" => command["stack"]},
+            do:
+              link
+              |> Map.merge(%{"snapshot" => command["snapshot"], "stack" => command["stack"]})
+              |> with_refusal(command["accessRefused"]),
             else: link
         end)
         |> then(&pull_request_fields(thread, &1))
@@ -1023,17 +1028,21 @@ defmodule HalC2.Orchestration do
       end)
 
     with {:ok, moved, extra, cancelled_runs} <- result do
-      # The runs the delete ended are heard first, by the turn triggers armed as it
-      # committed: the clean-up after can fail, and a retried delete ends none.
+      # The runs the delete or archive ended are heard first, by the turn triggers
+      # armed as it committed: the clean-up after can fail, and a retry ends none. An
+      # archive ends only runs that never started, so they have no answer.
       heard =
-        if type == "thread.delete" do
+        if cancelled_runs != [] do
           armed = turn_triggers()
+          answer = if type == "thread.archive", do: [answer: ""], else: []
 
           for run_id <- cancelled_runs,
               do:
-                notify_turn_finished(thread_id, run_id, "cancelled",
-                  finished_at: at,
-                  armed: armed
+                notify_turn_finished(
+                  thread_id,
+                  run_id,
+                  "cancelled",
+                  [finished_at: at, armed: armed] ++ answer
                 )
         else
           []
@@ -1073,6 +1082,9 @@ defmodule HalC2.Orchestration do
       # archive this command made stands (`at`, not the thread as read now, which an
       # unarchive may already have cleared).
       if type == "thread.archive" do
+        for run_id <- cancelled_runs, do: cancelled_before_start(thread_id, run_id)
+        Enum.each(heard, &notify_again/1)
+
         HalC2.Orchestration.Effects.run_now(
           thread_id,
           "terminal.cleanup",
@@ -1351,7 +1363,8 @@ defmodule HalC2.Orchestration do
                   target,
                   message["id"],
                   message,
-                  "promoted_queued_to_steer",
+                  # A steer sent before its turn started (`steer_prepared/2`) was one.
+                  if(queued["steersRunId"], do: "steer", else: "promoted_queued_to_steer"),
                   at
                 ),
               &is_nil/1
@@ -3600,6 +3613,7 @@ defmodule HalC2.Orchestration do
     case HalC2.Streams.transact(thread_id, :thread, decide) do
       {:ok, turn} ->
         begin_turn(thread_id, turn)
+        steer_prepared(thread_id, run_id)
 
         started(
           thread_id,
@@ -3610,6 +3624,22 @@ defmodule HalC2.Orchestration do
       {:error, _} = error ->
         error
     end
+  end
+
+  # The steers the user sent while run `run_id` prepared its workspace, promoted into
+  # its turn now that it started, in the order sent. One whose turn already ended (or
+  # never started) goes first in the queue instead (`restart_promoted/2`).
+  defp steer_prepared(thread_id, run_id) do
+    for %{"steersRunId" => ^run_id, "id" => id} <- queued_runs(HalC2.Streams.state(thread_id)) do
+      dispatch(%{
+        "type" => "queued-message.promote-to-steer",
+        "threadId" => thread_id,
+        "queuedRunId" => id,
+        "targetRunId" => run_id
+      })
+    end
+
+    :ok
   end
 
   # An agent that cannot start fails its run before `start_turn` returns. A provider
@@ -3788,6 +3818,7 @@ defmodule HalC2.Orchestration do
           HalC2.Orchestration.Delegation.report(thread_id, run_id, status)
         end)
 
+        HalC2.Streams.Tasks.start(fn -> HalC2.ScheduledTasks.run_ended(thread_id, run_id) end)
         HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
         :ok
 
@@ -3945,6 +3976,21 @@ defmodule HalC2.Orchestration do
 
     HalC2.Streams.Tasks.start(fn ->
       HalC2.Orchestration.Delegation.report(thread_id, run_id, "interrupted")
+    end)
+
+    HalC2.Streams.Tasks.start(fn -> HalC2.ScheduledTasks.run_ended(thread_id, run_id) end)
+    HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
+    :ok
+  end
+
+  # A run an archive cancelled while its workspace was prepared: its setup stops as a
+  # cancel stops it, and a task or page waiting on the run hears it ended. The queue
+  # stays: the archive cancelled it.
+  defp cancelled_before_start(thread_id, run_id) do
+    HalC2.WorktreeSetup.interrupted(thread_id, run_id)
+
+    HalC2.Streams.Tasks.start(fn ->
+      HalC2.Orchestration.Delegation.report(thread_id, run_id, "cancelled")
     end)
 
     HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
@@ -5912,8 +5958,11 @@ defmodule HalC2.Orchestration do
   # An archived thread keeps nothing running, and stopping a turn is the user's call:
   # the client hides the action while the agent works, and the engine refuses it too,
   # saying what is in the way, as settling does. A run still preparing its workspace is
-  # not the agent's yet (Upstream #20073); one its provider finished that has not
-  # settled is over, and the archive completes it (`archived_queue/3`).
+  # not the agent's yet: the archive cancels it with its preparation (Upstream #20073).
+  # One its provider finished that has not settled is over, and the archive completes
+  # it (`archived_queue/3`). A task the thread delegated that is still working would
+  # find its caller archived and its result dropped (`Delegation.plan_wake/5`), so the
+  # thread waits for it (Upstream #26078).
   defp refusal("thread.archive", command, thread, state) do
     cond do
       blocking_request?(state) ->
@@ -5923,6 +5972,15 @@ defmodule HalC2.Orchestration do
 
       Enum.any?(StreamState.list(state, "run"), &(&1["status"] in ~w(starting running))) ->
         {:error, "#{titled(thread, command)} is still running. Stop it before archiving."}
+
+      Enum.any?(
+        StreamState.list(state, "subagent"),
+        &(&1["origin"] == "app_owned" and
+              &1["status"] not in ~w(completed failed interrupted cancelled))
+      ) ->
+        {:error,
+         "#{titled(thread, command)} has delegated tasks still working. " <>
+           "Wait for them or stop them before archiving."}
 
       true ->
         nil
@@ -5951,8 +6009,9 @@ defmodule HalC2.Orchestration do
   end
 
   # A thread settles once its work is done: nothing running or queued, and nothing
-  # waiting on the user. A queued delegated-task result only wakes the agent, so it does
-  # not count; settling cancels it (`archived_queue/3`).
+  # waiting on the user. A queued message no person typed (a delegated-task result,
+  # another agent's message, a scheduled task's prompt) does not count; settling
+  # cancels it (`archived_queue/3`).
   defp refusal("thread.settle", command, _thread, state) do
     if blocker = settle_blocker(state, Entities.now(), :manual),
       do: {:error, unsettleable(command["threadId"], blocker)}
@@ -6108,12 +6167,18 @@ defmodule HalC2.Orchestration do
             extra = link_reply(type, command, thread, changes, at)
 
             cancelled_runs =
-              if type == "thread.delete" do
-                for run <- StreamState.list(state, "run"),
-                    run["status"] in @active_statuses,
-                    do: run["id"]
-              else
-                []
+              case type do
+                "thread.delete" ->
+                  for run <- StreamState.list(state, "run"),
+                      run["status"] in @active_statuses,
+                      do: run["id"]
+
+                "thread.archive" ->
+                  for %{"status" => "preparing", "id" => id} <- StreamState.list(state, "run"),
+                      do: id
+
+                _ ->
+                  []
               end
 
             {changes, {:ok, Selection.moved(state, thread_id, changes), extra, cancelled_runs}}
@@ -6218,7 +6283,7 @@ defmodule HalC2.Orchestration do
       Enum.any?(runs, &(&1["status"] in @active_statuses)) or queued_turn_start?(state, runs, at) ->
         :running
 
-      Enum.any?(runs, &(&1["status"] == "queued" and not automatic?(state, &1))) ->
+      Enum.any?(runs, &(&1["status"] == "queued" and not unattended_run?(state, &1))) ->
         :queued
 
       true ->
@@ -6316,6 +6381,9 @@ defmodule HalC2.Orchestration do
   # that the thread has not settled ("waiting", as a thread imported from T3 Code can
   # hold) is over, so it completes, as a fork copies it (`HalC2.Orchestration.Fork`):
   # left "waiting" it would keep the session the archive stops (`release_session/2`).
+  # A run still preparing its workspace is cancelled with its preparation, which
+  # `dispatch/1` then stops (`WorktreeSetup.interrupted/2`): unarchiving does not
+  # start it again.
   defp archived_queue("thread.archive", state, at) do
     cancelled =
       for run <- queued_runs(state) do
@@ -6326,6 +6394,19 @@ defmodule HalC2.Orchestration do
           &Map.merge(&1, %{"status" => "cancelled", "queuePosition" => nil, "completedAt" => at})
         )
       end
+
+    preparing =
+      for %{"status" => "preparing", "id" => id} <- StreamState.list(state, "run"),
+          change <- [
+            upsert(
+              state,
+              "run",
+              id,
+              &Map.merge(&1, %{"status" => "cancelled", "completedAt" => at})
+            ),
+            preparation(state, id, %{"status" => "cancelled"})
+          ],
+          do: change
 
     waiting = for %{"status" => "waiting", "id" => id} <- StreamState.list(state, "run"), do: id
 
@@ -6341,7 +6422,7 @@ defmodule HalC2.Orchestration do
               &Map.merge(&1, %{"status" => "completed", "completedAt" => &1["completedAt"] || at})
             )
 
-    cancelled ++ finished
+    cancelled ++ preparing ++ finished
   end
 
   # A deleted thread stops for good: its unfinished runs, their attempts and pending
@@ -6414,7 +6495,7 @@ defmodule HalC2.Orchestration do
   # (`thread.user-input.dismiss`): nobody is going to answer them on a settled thread.
   defp archived_queue("thread.settle", state, at) do
     runs =
-      for run <- queued_runs(state), automatic?(state, run) do
+      for run <- queued_runs(state), unattended_run?(state, run) do
         upsert(
           state,
           "run",
@@ -6434,6 +6515,12 @@ defmodule HalC2.Orchestration do
   end
 
   defp archived_queue(_type, _state, _at), do: []
+
+  # A queued run of a message nobody typed here (`unattended?/1`): another agent's, a
+  # scheduled task's or the MC's. Settling does not wait on it, and cancels it
+  # (upstream #24891); what the user typed still blocks the settle.
+  defp unattended_run?(state, run),
+    do: unattended?(StreamState.get(state, "message")[run["userMessageId"]])
 
   defp automatic?(state, run),
     do: StreamState.get(state, "message")[run["userMessageId"]]["delegatedCompletion"] != nil
@@ -6616,6 +6703,10 @@ defmodule HalC2.Orchestration do
     do: {:error, "#{thread["title"]} has moved to #{moved["label"]}."}
 
   defp settled_refusal(_thread), do: nil
+
+  # A link's `accessRefused` as a `thread.pull-request-link.sync` sets it: absent clears it.
+  defp with_refusal(link, nil), do: Map.delete(link, "accessRefused")
+  defp with_refusal(link, at), do: Map.put(link, "accessRefused", at)
 
   # Host state and branch discovery are not activity: they leave `updatedAt` where it is.
   defp quiet_update(thread_id, decide) do
@@ -7009,6 +7100,15 @@ defmodule HalC2.Orchestration do
               {:error, message} -> {[], {:error, message}}
             end
 
+          # Its turn has not started (upstream #34581): the steer waits in the queue,
+          # and joins the turn once it runs (`steer_prepared/2`).
+          steer and active["status"] == "preparing" and command["steerOnly"] != true and
+              steerable?(active, instance) ->
+            {[{"run", id, %{"s" => run}} | rest], result} =
+              queue_run(state, thread, runs, command, nil)
+
+            {[{"run", id, %{"s" => Map.put(run, "steersRunId", active["id"])}} | rest], result}
+
           (steer or auto_steer) and steerable?(active, instance) ->
             reserve_steer(state, active, command)
 
@@ -7054,9 +7154,33 @@ defmodule HalC2.Orchestration do
 
           {[{"run", id, %{"s" => Map.put(run, "queueHeld", true)}} | rest], result}
         else
-          {changes, result} = new_run(released_state, thread, runs, command)
-          {released ++ changes, result}
+          case behind_ready_queue(released_state, thread, runs, command) do
+            {changes, {:ok, _turn} = result} ->
+              {released ++ changes, result}
+
+            nil ->
+              {changes, result} = new_run(released_state, thread, runs, command)
+              {released ++ changes, result}
+          end
         end
+    end
+  end
+
+  # A send that lands after a run ended but before its queue advanced (`start_next/1`
+  # runs apart from the run's end) waits behind the messages already queued, which
+  # start first (upstream #33857). A queue the send itself released is not ahead of
+  # it (#21473), nor is a queue a continuation or a steer that missed its turn
+  # belongs before. Nil when the send starts now as before.
+  defp behind_ready_queue(state, thread, runs, command) do
+    if Enum.any?(runs, &(&1["status"] == "queued" and &1["queueHeld"] != true)) and
+         command["fromSteer"] != true and command["resumedRunId"] == nil and
+         command["usageLimitContinuationOfRunId"] == nil do
+      {queued, _} = queue_run(state, thread, runs, command, nil)
+
+      case pick_next(applied(state, queued), thread["id"], nil) do
+        {changes, {:ok, %{} = turn}} -> {queued ++ changes, {:ok, turn}}
+        _ -> nil
+      end
     end
   end
 

@@ -78,6 +78,35 @@ defmodule HalC2.ReviewTest do
              })
   end
 
+  # Upstream #29615: a listing past its cap failed the whole review.
+  test "untracked files too many to list leave the tracked changes, marked incomplete",
+       %{repo: repo} do
+    File.write!(Path.join(repo, "a.txt"), "one\ntwo\n")
+    for i <- 1..20, do: File.write!(Path.join(repo, "untracked-#{i}.txt"), "x\n")
+    previous = Application.fetch_env(:hal_c2, :review_untracked_listing_max)
+    Application.put_env(:hal_c2, :review_untracked_listing_max, 64)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, max} -> Application.put_env(:hal_c2, :review_untracked_listing_max, max)
+        :error -> Application.delete_env(:hal_c2, :review_untracked_listing_max)
+      end
+    end)
+
+    assert {:ok, %{"sources" => [dirty, _branch]}} = Review.diff_preview(%{"cwd" => repo})
+    assert %{"truncated" => true} = dirty
+    assert dirty["diff"] =~ "+two"
+    refute dirty["diff"] =~ "untracked-"
+    # Statistics without the untracked files would not cover every change.
+    refute Map.has_key?(dirty, "files")
+
+    # Asked for tracked changes only, nothing is left out.
+    assert {:ok, %{"sources" => [tracked, _]}} =
+             Review.diff_preview(%{"cwd" => repo, "trackedOnly" => true})
+
+    assert %{"truncated" => false, "files" => [%{"path" => "a.txt"}]} = tracked
+  end
+
   test "the MC's own files in the reviewed repository are not shown", %{repo: repo} do
     previous = Application.get_env(:hal_c2, :home)
     home = Path.join(repo, "mc")
@@ -149,8 +178,7 @@ defmodule HalC2.ReviewTest do
 
   test "a worktree under the MC's worktrees directory is reviewed before a thread names it",
        %{repo: repo, tmp_dir: dir} do
-    Application.put_env(:hal_c2, :home, Path.join(dir, "home"))
-    on_exit(fn -> Application.delete_env(:hal_c2, :home) end)
+    HalC2.Test.Mc.World.put_app_env(:home, Path.join(dir, "home"))
 
     worktree = elem(HalC2.Vcs.worktree_path(repo, "fix/tax"), 1)
     git!(repo, ["worktree", "add", "-q", "-b", "fix/tax", worktree, "feature"])

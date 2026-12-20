@@ -201,10 +201,16 @@ defmodule HalC2.Steps.Files.AddingProjects do
   end
 
   step "the clone goes into {string}", %{args: [path]} = context do
-    real = Host.path(context, path)
+    real = host_path(context, path)
     assert {:ok, %{"cwd" => ^real}} = context.reply
     assert File.dir?(real)
     assert current_clone(context)["destinationPath"] == real
+
+    if drive(context, path) do
+      CallTrace.delivered()
+      refute_received {:trace, _, :call, {:file, :make_dir, _}}, "the MC tried to make the drive"
+    end
+
     context
   end
 
@@ -899,6 +905,20 @@ defmodule HalC2.Steps.Files.AddingProjects do
 
   defp clones_shape, do: %{"type" => "projectClones", "mc" => Atom.to_string(node())}
 
+  # A Windows drive (`D:\shop`) stands in as a folder of the scenario's machine.
+  defp host_path(context, <<letter, ":\\", rest::binary>>) when letter in ?A..?Z,
+    do:
+      Path.join([
+        Host.root(context),
+        "drive-" <> <<letter>> | String.split(rest, "\\", trim: true)
+      ])
+
+  defp host_path(context, path), do: Host.path(context, path)
+
+  # The folder standing in for the drive a Windows path is on, nil for any other path.
+  defp drive(context, <<letter, ":\\", _::binary>>), do: host_path(context, <<letter, ":\\">>)
+  defp drive(_context, _path), do: nil
+
   defp start_clone(context, url, dest) do
     Mc.ensure(HalC2.ProjectClones)
     # `~` paths go to the MC as typed, to expand; its parents are the MC's to make.
@@ -907,9 +927,12 @@ defmodule HalC2.Steps.Files.AddingProjects do
         Host.home(context)
         dest
       else
-        File.mkdir_p!(Path.dirname(Host.path(context, dest)))
-        Host.path(context, dest)
+        File.mkdir_p!(Path.dirname(host_path(context, dest)))
+        host_path(context, dest)
       end
+
+    # Making the drive is traced from here on: only the clone's own folder is missing.
+    if drive = drive(context, dest), do: CallTrace.calls({:file, :make_dir, 1}, [[drive]])
 
     # A second clone in a scenario is its repository's project.
     id =

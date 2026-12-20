@@ -3,7 +3,7 @@ defmodule HalC2.Web do
 
   @doc "Bandit child spec for the configured port and host (loopback by default)."
   def child_spec(_opts) do
-    port = Application.get_env(:hal_c2, :port, 3780)
+    port = listen_port()
     host = Application.get_env(:hal_c2, :host, "127.0.0.1")
     {:ok, ip} = :inet.parse_address(String.to_charlist(host))
     # The token file exists from boot, so local tools can read it before any client connects.
@@ -24,6 +24,21 @@ defmodule HalC2.Web do
     |> Bandit.child_spec()
     # A fixed id, so the listener can be stopped and started by name.
     |> Supervisor.child_spec(id: __MODULE__)
+  end
+
+  # An MC under WSL with no port configured steps over ports Windows listens on
+  # (`HalC2.Wsl`), and says so in its port setting so that links made before the
+  # listener is up name it too.
+  defp listen_port do
+    default = Application.get_env(:hal_c2, :port, 3780)
+
+    if Application.get_env(:hal_c2, :port_configured, false) do
+      default
+    else
+      port = HalC2.Wsl.serve_port(default)
+      if port != default, do: Application.put_env(:hal_c2, :port, port)
+      port
+    end
   end
 
   @doc "The port the listener is bound to, which the OS picks when `:port` is 0."
@@ -76,7 +91,7 @@ defmodule HalC2.Web do
   # that others most likely share.
   def address(_input) do
     if Application.get_env(:hal_c2, :host, "127.0.0.1") in ["0.0.0.0", "::"] do
-      case network_ip(:inet.getifaddrs()) do
+      case network_ip(interfaces()) do
         nil -> {:ok, reached_at(base_url())}
         ip -> {:ok, reached_at("http://#{ip}:#{port()}")}
       end
@@ -85,13 +100,33 @@ defmodule HalC2.Web do
     end
   end
 
+  @doc """
+  This machine's network interfaces, as `:inet.getifaddrs/0` answers. `config :hal_c2,
+  interfaces:` stands in for them in tests.
+  """
+  def interfaces, do: Application.get_env(:hal_c2, :interfaces) || :inet.getifaddrs()
+
   @virtual_interfaces ~w(docker br- virbr veth vmnet vboxnet podman cni lxcbr lxdbr bridge
                          flannel kube- cilium incusbr mpqemubr)
 
+  # MAC prefixes of VirtualBox (`0A:00:27`) and VMware (`00:50:56`, `00:0C:29`,
+  # `00:05:69`) adapters. On Windows their connection names are the user's to change, so
+  # the name filter above misses them; the hardware address stays.
+  @virtual_macs [[0x0A, 0x00, 0x27], [0x00, 0x50, 0x56], [0x00, 0x0C, 0x29], [0x00, 0x05, 0x69]]
+
+  # Only on Windows: a Linux guest's own network card carries these prefixes.
+  defp host_only?(opts) do
+    match?({:win32, _}, Application.get_env(:hal_c2, :os_type, :os.type())) and
+      case Keyword.get(opts, :hwaddr) do
+        [a, b, c | _] -> [a, b, c] in @virtual_macs
+        _ -> false
+      end
+  end
+
   @doc """
   The IPv4 address of an interface that is up and running in `:inet.getifaddrs/0`'s answer, not
-  loopback, link-local or a bridge for this machine's containers and VMs, which nobody
-  else can reach: a home or office network first, a tailnet or public address last.
+  loopback, link-local or a bridge or host-only adapter for this machine's containers and VMs,
+  which nobody else can reach: a home or office network first, a tailnet or public address last.
   """
   def network_ip({:ok, interfaces}) do
     ips =
@@ -101,9 +136,17 @@ defmodule HalC2.Web do
           :up in flags and :running in flags,
           {:addr, {a, b, _, _} = ip} <- opts,
           a != 127 and {a, b} != {169, 254},
-          do: ip
+          do: {ip, host_only?(opts)}
 
-    case Enum.sort_by(ips, &network_rank/1) do
+    # A Windows machine that is itself a VirtualBox or VMware guest has only such
+    # adapters: they are its network.
+    ips =
+      case Enum.reject(ips, &elem(&1, 1)) do
+        [] -> ips
+        reachable -> reachable
+      end
+
+    case ips |> Enum.map(&elem(&1, 0)) |> Enum.sort_by(&network_rank/1) do
       [ip | _] -> List.to_string(:inet.ntoa(ip))
       [] -> nil
     end
@@ -174,17 +217,15 @@ defmodule HalC2.Web do
       nil ->
         path = token_path()
 
-        token =
+        saved =
           case File.read(path) do
-            {:ok, token} ->
-              String.trim(token)
-
-            {:error, :enoent} ->
-              token = Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false)
-              HalC2.Paths.mkdir_private!(Path.dirname(path))
-              :ok = HalC2.Paths.write_replace(path, token, 0o600)
-              token
+            {:ok, token} -> String.trim(token)
+            {:error, :enoent} -> ""
           end
+
+        # An empty file is a write that was cut short; as the token it would let in
+        # whoever sends none.
+        token = if saved == "", do: new_token(path), else: saved
 
         HalC2.PersistentTerm.put({__MODULE__, :token}, token)
         token
@@ -308,6 +349,13 @@ defmodule HalC2.Web do
 
     :crypto.mac(:hmac, :sha256, token, "hal-c2 local proof\n#{endpoint}\n" <> challenge)
     |> Base.url_encode64(padding: false)
+  end
+
+  defp new_token(path) do
+    token = Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false)
+    HalC2.Paths.mkdir_private!(Path.dirname(path))
+    :ok = HalC2.Paths.write_replace(path, token, 0o600)
+    token
   end
 
   @doc "Where `token/0` keeps the access token, for local tools that read it."

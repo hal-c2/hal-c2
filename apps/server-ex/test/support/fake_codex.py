@@ -13,7 +13,7 @@
 # "answer" and replies with its contents, or with no message when it is empty; a steer
 # with "hold ..." writes "steer.held" and waits for the gate file "steer" before it answers.
 # FAKE_CODEX_HOLD_REVERT holds thread/revert (see its handler).
-import glob, json, os, re, signal, string, sys, threading, time, uuid
+import glob, json, os, re, signal, string, subprocess, sys, threading, time, uuid
 sys.dont_write_bytecode = True  # its own modules leave no __pycache__ in the tree
 import fake_codex_goals as goals  # thread/goal/*: Codex's own goal
 import fake_codex_chatgpt  # the ChatGPT sign-in, while FAKE_CODEX_CHATGPT is set
@@ -26,6 +26,25 @@ import fake_codex_models  # the model catalog Codex refreshes, and its config/re
 WILL_NOT_EXIT = os.path.exists("will-not-exit")
 if WILL_NOT_EXIT:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+
+# A "helper-ignores-stop" file in the working directory has the process start a helper
+# in its process group that ignores SIGTERM, noting its pid in "helper.pid" once it does, and each
+# SIGTERM it ignores, as nanoseconds since the epoch, in "helper.term".
+if os.path.exists("helper-ignores-stop"):
+    HELPER = (
+        "import os, signal, time\n"
+        "def ignored(_sig, _frame):\n"
+        "    with open('helper.term', 'a') as f: f.write(f'{time.time_ns()}\\n')\n"
+        "signal.signal(signal.SIGTERM, ignored)\n"
+        "with open('helper.pid.tmp', 'w') as f: f.write(str(os.getpid()))\n"
+        "os.rename('helper.pid.tmp', 'helper.pid')\n"
+        "while True: time.sleep(60)\n"
+    )
+    subprocess.Popen([sys.executable, "-c", HELPER], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # Ready before the MC hears from this process: the helper ignores SIGTERM by then.
+    while not os.path.exists("helper.pid"):
+        time.sleep(0.01)
 
 # With FAKE_CODEX_TRACE set, every message read is appended to it as a JSON line.
 # FAKE_CODEX_MODELS is the JSON `data` model/list answers with.
@@ -561,10 +580,14 @@ for line in sys.stdin:
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
             continue
         # 'run command {"command": ..., "output": ...}' reports that command and what it
-        # printed (a commandExecution item) before the usual answer.
+        # printed (a commandExecution item) before the usual answer; with "run": true it
+        # runs the command in the turn's checkout first and reports what it printed.
         if text.startswith("run command "):
             run = json.loads(text[len("run command "):])
-            send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": f"cmd-run-{turns}", "command": run["command"], "status": "completed", "aggregatedOutput": run["output"], "exitCode": 0}}})
+            if run.get("run"):
+                done = subprocess.run(run["command"], shell=True, capture_output=True, text=True)
+                run["output"], run["exit"] = done.stdout + done.stderr, done.returncode
+            send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": f"cmd-run-{turns}", "command": run["command"], "status": "completed", "aggregatedOutput": run["output"], "exitCode": run.get("exit", 0)}}})
         if text.startswith("write "):
             name = text.split()[1]
             os.makedirs(os.path.dirname(name) or ".", exist_ok=True)

@@ -776,6 +776,11 @@ defmodule HalC2Plugins.Maintenance do
         do: {saved_slots, nil, nil},
         else: {%{}, saved_schedule, saved_slots}
 
+    # Settings saved while the plugin was off are a save it never took (#3022): their
+    # schedule goes to the node as a save's would, over a canvas edit made while it was
+    # off too, since which came last cannot be known.
+    saved_while_off = saved["settingsSchedule"] not in [nil, schedule_key(settings)]
+
     state =
       %{
         settings: settings,
@@ -788,7 +793,7 @@ defmodule HalC2Plugins.Maintenance do
         flow_synced: false,
         flow_sync_timer: nil,
         flow_sync_attempts: 0,
-        pending_push: false,
+        pending_push: saved_while_off,
         plan_deferred: false,
         schedule_override: nil,
         custom_stamp: nil,
@@ -1810,6 +1815,7 @@ defmodule HalC2Plugins.Maintenance do
         "runs" => state.runs,
         "slots" => state.slots,
         "schedule" => effective_schedule_key(state),
+        "settingsSchedule" => schedule_key(state.settings),
         "syncedNodeConfig" => state.synced_node_config,
         "syncedNodeRevision" => state.synced_node_revision
       })

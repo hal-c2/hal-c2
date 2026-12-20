@@ -5,7 +5,10 @@ defmodule HalC2.ProviderLogFilesPropTest do
   last write, and what they hold, read oldest first, is the tail of what was written in order;
   retention (`HalC2.ProviderLog.Retention.plan/5`) never removes a spared file, leaves nothing
   older than the age limit, removes for size only the oldest, and stops once the rest fit.
-  Thread IDs map to distinct log names that fit a file name. The retention service itself is
+  Thread IDs map to distinct log names that fit a file name. A running tool's growing output
+  (`HalC2.ProviderLog.settle/2`) is logged at its start and once it settles, never in
+  between, however tools interleave, and what is remembered of running tools stays within
+  its cap. The retention service itself is
   `HalC2.ProviderLogRetentionPropTest`'s.
   """
   use ExUnit.Case, async: true
@@ -91,6 +94,66 @@ defmodule HalC2.ProviderLogFilesPropTest do
       byte_size(Path.basename(pa) <> ".10") <= 255 and
         (a == b or pa != pb or sanitized(a) == sanitized(b))
     end
+  end
+
+  property "a tool's start and its settling are logged, its updates in between are not" do
+    forall steps <- resize(60, list(oneof([:other, tool_step(range(1, 6))]))) do
+      {_tools, _running, ok?} =
+        Enum.reduce(steps, {%{}, MapSet.new(), true}, fn step, {tools, running, ok?} ->
+          {expected, running} = expected(step, running)
+          {logged?, tools} = HalC2.ProviderLog.settle(tools, event(step))
+          {tools, running, ok? and logged? == expected}
+        end)
+
+      ok?
+    end
+  end
+
+  property "the tools remembered stay within the cap, and every settling is logged" do
+    # Mostly tools that never settle (cancelled turns), so the cap is reached.
+    forall steps <-
+             resize(
+               600,
+               list({range(1, 400), elements([:acp, :pi]), frequency([{5, false}, {1, true}])})
+             ) do
+      {_tools, ok?} =
+        Enum.reduce(steps, {%{}, true}, fn {_, _, settles?} = step, {tools, ok?} ->
+          {logged?, tools} = HalC2.ProviderLog.settle(tools, event(step))
+          {tools, ok? and map_size(tools) <= 256 and (logged? or not settles?)}
+        end)
+
+      ok?
+    end
+  end
+
+  # A tool's event, ACP's or Pi's, and whether it settles the tool.
+  defp tool_step(ids), do: {ids, elements([:acp, :pi]), boolean()}
+
+  # Whether the model logs `step`, and the tools running after it. A tool's first event is
+  # its start, logged even when it settles at once.
+  defp expected(:other, running), do: {true, running}
+
+  defp expected({id, _, true}, running), do: {true, MapSet.delete(running, id)}
+
+  defp expected({id, _, false}, running) do
+    {not MapSet.member?(running, id), MapSet.put(running, id)}
+  end
+
+  defp event(:other), do: %{"method" => "turn/started"}
+
+  defp event({id, :acp, settles?}) do
+    update = %{
+      "sessionUpdate" => if(settles?, do: "tool_call_update", else: "tool_call"),
+      "toolCallId" => "tc-#{id}",
+      "status" => if(settles?, do: "completed", else: "in_progress")
+    }
+
+    %{"method" => "session/update", "params" => %{"update" => update}}
+  end
+
+  defp event({id, :pi, settles?}) do
+    type = if settles?, do: "tool_execution_end", else: "tool_execution_update"
+    %{"type" => type, "toolCallId" => "tc-#{id}"}
   end
 
   # IDs that often share a long prefix, as delegated threads' do, and (found by review on

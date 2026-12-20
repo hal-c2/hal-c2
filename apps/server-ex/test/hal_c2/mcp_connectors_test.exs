@@ -6,8 +6,7 @@ defmodule HalC2.McpConnectorsTest do
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
-    Application.put_env(:hal_c2, :home, dir)
-    on_exit(fn -> Application.delete_env(:hal_c2, :home) end)
+    HalC2.Test.Mc.World.put_app_env(:home, dir)
     :ok
   end
 

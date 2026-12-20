@@ -167,12 +167,12 @@ Feature: Repository status and working tree changes
 
   # Upstream #31342: after a turn merged a branch, the counts stayed stale while the background
   # activity profile held periodic work back.
-  @backlog @mc
+  @mc
   Scenario: A finished turn updates the ahead and behind counts without fetching
     Given "feature/tax" is 3 commits ahead and 5 behind its upstream
     And the background activity profile holds periodic Git work back
     When a turn merges the upstream into "feature/tax" and finishes
-    Then the thread shows 7 commits ahead and 0 behind
+    Then the thread shows 4 commits ahead and 0 behind
     And nothing is fetched from the remote
 
   # Upstream #28439: an empty branch total of +0 -0 hid the working tree's edits, so Changes read
@@ -213,7 +213,7 @@ Feature: Repository status and working tree changes
 
   # Upstream #28600: the lines-changed totals stayed counted against the old base when only the
   # base moved and the ahead and behind counts did not.
-  @backlog @mc
+  @mc
   Scenario Outline: The Changes totals follow a base that moved
     Given the thread's worktree in "shop" shows its Changes totals
     When <what>
@@ -228,7 +228,7 @@ Feature: Repository status and working tree changes
   # Upstream #26125: a status read that straddled the automatic rename after a thread's first
   # message guessed the remote's default branch as the base, and showed hundreds of thousands
   # of changed lines.
-  @backlog @mc
+  @mc
   Scenario: Changes totals read during the branch's automatic rename are not counted against a guess
     Given a new thread's worktree in "shop" has three changed lines
     When its temporary branch is renamed while its status is being read
@@ -552,7 +552,7 @@ Feature: Repository status and working tree changes
 
   # Upstream #31928: the Azure CLI sent the branch unescaped, so a "#" cut the query off and an
   # existing pull request read as none; a changed file's path holding "#" or "&" was cut the same way.
-  @backlog @mc
+  @mc
   Scenario: On Azure DevOps a branch whose name holds "#" finds its pull request
     Given "shop" has its primary remote on Azure DevOps
     And "user/feat/12-(#34)-slug" has an open pull request
@@ -562,7 +562,7 @@ Feature: Repository status and working tree changes
 
   # Upstream #29586: Azure DevOps's default-branch lookup never named the repository, so it always
   # failed and the default branch was guessed instead.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: On Azure DevOps the default branch is read from the repository the remote names
     Given the primary remote of "shop" is <remote>
     And the repository's default branch on Azure DevOps is "trunk"
@@ -576,7 +576,7 @@ Feature: Repository status and working tree changes
       | "git@ssh.dev.azure.com:v3/acme/web/shop"                  |
 
   # Upstream #29586: a name starting with "@" would make the Azure CLI read a local file instead.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: On Azure DevOps a repository named with a leading "@" falls back to guessing the default branch
     Given the primary remote of "shop" is "https://dev.azure.com/acme/web/_git/@shop"
     When status is read for "shop"
@@ -600,7 +600,7 @@ Feature: Repository status and working tree changes
     Then the host is not asked about the pull request
 
   # Legacy: apps/server/src/orchestration-v2/RunFinalizationService.ts (observerLive refresh)
-  @mc @backlog
+  @mc
   Scenario Outline: The turn-end pull request check runs only for the thread's own branch
     Given a thread in "shop" works on "feature/tax"
     And <situation>
@@ -832,7 +832,7 @@ Feature: Repository status and working tree changes
 
   # Upstream #35119: when the MC ran inside a git hook or environment with GIT_DIR or
   # GIT_WORK_TREE set, child git commands read that repository instead of the project's checkout.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Git commands ignore inherited GIT_DIR and GIT_WORK_TREE from the MC's environment
     Given the MC's own environment has GIT_DIR or GIT_WORK_TREE pointing at another repository
     When the MC runs git commands for a project checkout

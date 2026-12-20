@@ -40,6 +40,11 @@ defmodule HalC2.Orchestration.TurnWriterTest do
     # text with more after it, a rule, a hash without a space.
     assert TurnWriter.split_ready("```\n## x\n```\n") == {"```\n## x\n```\n", ""}
     assert TurnWriter.split_ready("Text\n**more**\n\n") == {"Text\n**more**\n\n", ""}
+    # Found by the paragraph streaming property: a bold line that continues a paragraph
+    # is paragraph text, so the bold line under it continues the paragraph too.
+    assert TurnWriter.split_ready("Some text.\n**Risks**\n**Risks**\n\n") ==
+             {"Some text.\n**Risks**\n**Risks**\n\n", ""}
+
     assert TurnWriter.split_ready("**Bold** and more\n\n") == {"**Bold** and more\n\n", ""}
     assert TurnWriter.split_ready("A\n\n****\n\n") == {"A\n\n****\n\n", ""}
     assert TurnWriter.split_ready("#tag\n\n") == {"#tag\n\n", ""}

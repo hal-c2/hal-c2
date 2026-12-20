@@ -36,6 +36,10 @@ defmodule HalC2.Vcs do
   @status_timeout 30_000
   @status_max_bytes 50_000_000
 
+  # How long a read waits on the host for a default branch the remote does not record
+  # (`HalC2.SourceControl.AzureDefaultBranch`); the ask goes on to answer a later read.
+  @host_default_wait 1_000
+
   @index_locked "Git index is locked. Status will resume when the index lock is removed."
 
   @doc """
@@ -69,7 +73,7 @@ defmodule HalC2.Vcs do
       # No git on this machine: a folder with no `.git` in it is no repository, and
       # says so; one that has it is a checkout git cannot be started for.
       {:error, "git could not be started" <> _} = error ->
-        if git_marker?(cwd), do: error, else: {:ok, not_a_repo()}
+        if git_marker?(cwd), do: error, else: {:ok, not_a_repo(), nil}
 
       {:ok, %{truncated: true}} ->
         {:error, "git status produced too much output (more than #{max} bytes)"}
@@ -159,7 +163,15 @@ defmodule HalC2.Vcs do
     branch = parse_branch(status, cwd)
     changed = changed_paths(status)
     stats = numstat(cwd)
-    default = default_branch(cwd)
+    default = default_branch(cwd, @host_default_wait)
+
+    # Status lists paths from the repository's top, which a project nested in its
+    # repository is not (upstream #20175): clients resolve them against `rootPath`.
+    root =
+      case Git.ok(cwd, ~w(rev-parse --show-toplevel)) do
+        {:ok, top} -> String.trim_trailing(top, "\n")
+        _ -> nil
+      end
 
     # Untracked and binary files have no line counts but are still changes.
     untracked = MapSet.new(untracked_paths(status))
@@ -169,12 +181,20 @@ defmodule HalC2.Vcs do
       changed
       |> Enum.reject(&Map.has_key?(stats, &1))
       |> Enum.map_reduce({0, 0}, fn path, budget ->
-        untracked_file(cwd, path, MapSet.member?(untracked, path), budget)
+        untracked_file(root || cwd, path, MapSet.member?(untracked, path), budget)
       end)
 
     files =
       (for({path, {ins, del, previous}} <- stats, do: file(path, ins, del, previous)) ++ others)
       |> Enum.sort_by(& &1["path"])
+
+    working_tree =
+      %{
+        "files" => files,
+        "insertions" => Enum.sum_by(files, & &1["insertions"]),
+        "deletions" => Enum.sum_by(files, & &1["deletions"])
+      }
+      |> then(&if(root, do: Map.put(&1, "rootPath", root), else: &1))
 
     %{
       "isRepo" => true,
@@ -183,12 +203,41 @@ defmodule HalC2.Vcs do
       "defaultRefName" => default,
       "refName" => branch.head,
       "hasWorkingTreeChanges" => changed != [],
-      "workingTree" => %{
-        "files" => files,
-        "insertions" => Enum.sum_by(files, & &1["insertions"]),
-        "deletions" => Enum.sum_by(files, & &1["deletions"])
-      }
+      "workingTree" => working_tree,
+      "branchChanges" => branch_changes(cwd, branch.head, untracked, working_tree)
     }
+  end
+
+  # The Changes totals: the branch's own work, from where it left its base (the merge
+  # base of `Git.base_branch/2` and HEAD) to the working tree, untracked files included.
+  # Without a base (no branch, unrelated history) they are the working tree's, against no
+  # base. So are they when the branch is gone by the time its base is known: renamed
+  # under the read (a new thread's temporary branch), its base would be a guess, the
+  # remote's default branch (upstream #26125).
+  defp branch_changes(cwd, head, untracked, working_tree) do
+    base = head && Git.base_branch(cwd, head)
+
+    with base when is_binary(base) <- base,
+         true <- branch?(cwd, head),
+         {:ok, merge_base} <- Git.ok(cwd, ["merge-base", base, "HEAD"]) do
+      tracked = numstat_of(cwd, ["diff", String.trim(merge_base), "--numstat", "-z", "--"])
+      new = Enum.filter(working_tree["files"], &MapSet.member?(untracked, &1["path"]))
+
+      %{
+        "baseRef" => base,
+        "insertions" =>
+          Enum.sum(for {_, {ins, _, _}} <- tracked, do: ins) +
+            Enum.sum_by(new, & &1["insertions"]),
+        "deletions" => Enum.sum(for {_, {_, del, _}} <- tracked, do: del)
+      }
+    else
+      _ ->
+        %{
+          "baseRef" => nil,
+          "insertions" => working_tree["insertions"],
+          "deletions" => working_tree["deletions"]
+        }
+    end
   end
 
   defp file(path, ins, del, nil), do: %{"path" => path, "insertions" => ins, "deletions" => del}
@@ -198,7 +247,8 @@ defmodule HalC2.Vcs do
 
   # An untracked text file counts its lines as all inserted; other changes without line
   # counts (binary, mode only) count none. Files past a megabyte are not read.
-  # `path` is one git listed under `cwd`, and a link is never followed (`lstat`).
+  # `path` is one git listed under the repository's top, and a link is never
+  # followed (`lstat`).
   @untracked_read_limit 1_000_000
   # A read stops for good once 500 files or 8 MB have been read (upstream #16771: counting
   # thousands of untracked files pegged the CPU); `budget` is `{files, bytes}` spent.
@@ -236,10 +286,13 @@ defmodule HalC2.Vcs do
     end
   end
 
-  # Without a known default branch, main and master count as the default.
-  defp default_ref?(nil, _default), do: false
-  defp default_ref?(head, nil), do: head in ["main", "master"]
-  defp default_ref?(head, default), do: head == default
+  @doc """
+  Whether the branch `head` is the default one, `default` (`defaultRefName`); without a
+  known default branch, main and master count as it.
+  """
+  def default_ref?(nil, _default), do: false
+  def default_ref?(head, nil), do: head in ["main", "master"]
+  def default_ref?(head, default), do: head == default
 
   defp not_a_repo,
     do: %{
@@ -255,6 +308,7 @@ defmodule HalC2.Vcs do
   # How long branch status waits on a background fetch of its upstream before it
   # answers from the refs it has (upstream #22107: within 5 s in all).
   @status_fetch_wait 4_000
+  @status_budget 5_000
   defp status_fetch_wait,
     do: Application.get_env(:hal_c2, :vcs_status_fetch_wait, @status_fetch_wait)
 
@@ -268,18 +322,15 @@ defmodule HalC2.Vcs do
   read, so git status is not read again.
   """
   def remote_status(cwd, opts \\ []) do
+    started = System.monotonic_time(:millisecond)
+
     with true <- File.dir?(cwd),
          {:ok, status} <- branch_status(cwd, opts[:status]) do
       branch = parse_branch(status, cwd)
 
       branch =
         if opts[:fetch] && branch.upstream do
-          # A branch tracking a local branch has no remote to fetch.
-          # A fetch still running past the wait goes on; the counts are the refs' as fetched
-          # so far (`HalC2.Vcs.Fetches`).
-          with %{remote: remote} when is_binary(remote) <- Git.upstream(cwd, branch.head) do
-            HalC2.Vcs.Fetches.fetch(cwd, remote, opts[:fetch_wait] || status_fetch_wait())
-          end
+          fetch_upstream(cwd, branch.head, opts[:fetch_wait] || status_fetch_wait())
 
           # Only the counts can have moved: they are counted again, not the whole status
           # read again (upstream #29155).
@@ -288,7 +339,9 @@ defmodule HalC2.Vcs do
           branch
         end
 
-      default = default_branch(cwd)
+      # What is left of the budget, at most `@host_default_wait`, for asking the host.
+      left = @status_budget - (System.monotonic_time(:millisecond) - started)
+      default = default_branch(cwd, left |> min(@host_default_wait) |> max(0))
       base = branch.head && Git.base_branch(cwd, branch.head)
       ahead_of_base = if base, do: count(cwd, "#{base}..HEAD"), else: 0
       default? = default_ref?(branch.head, default)
@@ -319,6 +372,21 @@ defmodule HalC2.Vcs do
     end
   end
 
+  @doc """
+  Fetches the upstream of `branch` in `cwd` (`HalC2.Vcs.Fetches`), waiting `wait` ms at
+  most (a few seconds by default): a fetch still running past it goes on, and the refs
+  are as fetched so far. A branch tracking nothing, or a local branch, has no remote to
+  fetch.
+  """
+  def fetch_upstream(cwd, branch, wait \\ status_fetch_wait()) do
+    with true <- is_binary(branch),
+         %{remote: remote} when is_binary(remote) <- Git.upstream(cwd, branch) do
+      HalC2.Vcs.Fetches.fetch(cwd, remote, wait)
+    end
+
+    :ok
+  end
+
   # The branch's ahead and behind counts against its upstream as the refs stand now.
   defp ahead_behind(cwd, branch) do
     with {:ok, counts} <- Git.ok(cwd, ~w(rev-list --left-right --count HEAD...@{upstream})),
@@ -336,12 +404,17 @@ defmodule HalC2.Vcs do
   git could not give (it would not start, ran too long, printed too much) is an error.
   """
   def refresh_status(%{"cwd" => cwd}) do
-    # Stamped before the local read: a watcher's read that begins after it is newer.
+    # Fetched before anything is read: the fetch can move the base the Changes totals are
+    # counted against while the ahead and behind counts stay (upstream #28600).
+    if File.dir?(cwd), do: fetch_upstream(cwd, Git.current_branch(cwd))
+
+    # Stamped after the fetch, before the local read: a watcher's read that began while
+    # the fetch ran is older, and cannot put back the totals from before it.
     read_at = HalC2.Vcs.Watch.stamp()
 
     # Git status is read once: the remote half takes its branch lines from the local read.
     with {:ok, local, status} <- read_local_status(cwd, true) do
-      remote = remote_status(cwd, fetch: true, pr: :fresh, status: status)
+      remote = remote_status(cwd, pr: :fresh, status: status)
       HalC2.Vcs.Watch.publish(cwd, local, remote, read_at)
       {:ok, Map.merge(local, remote || empty_remote())}
     else
@@ -552,9 +625,11 @@ defmodule HalC2.Vcs do
   defp parse_changed(["? " <> path | rest], acc), do: parse_changed(rest, [path | acc])
   defp parse_changed([_ | rest], acc), do: parse_changed(rest, acc)
 
+  @top_relative ~w(-c diff.relative=false)
+
   # Line counts against HEAD; before the first commit, staged plus unstaged.
   defp numstat(cwd) do
-    case Git.run(cwd, ~w(diff HEAD --numstat -z --)) do
+    case Git.run(cwd, @top_relative ++ ~w(diff HEAD --numstat -z --)) do
       {:ok, %{status: 0, out: out}} ->
         parse_numstat(out)
 
@@ -567,8 +642,10 @@ defmodule HalC2.Vcs do
     end
   end
 
+  # Counts are keyed by status's paths, which are from the repository's top; a user's
+  # `diff.relative` would make diff's paths the project folder's instead.
   defp numstat_of(cwd, args) do
-    case Git.ok(cwd, args) do
+    case Git.ok(cwd, @top_relative ++ args) do
       {:ok, out} -> parse_numstat(out)
       _ -> %{}
     end
@@ -581,13 +658,23 @@ defmodule HalC2.Vcs do
         do: {path, {ins, del, stat["previousPath"]}}
   end
 
-  defp default_branch(cwd) do
+  # What the remote's recorded HEAD names; with none recorded, an Azure DevOps remote is
+  # asked for its repository's default branch (`HalC2.SourceControl.AzureDefaultBranch`),
+  # waiting `wait` ms on the host at most.
+  defp default_branch(cwd, wait) do
     with remote when is_binary(remote) <- Git.primary_remote(cwd),
          prefix = "refs/remotes/#{remote}/",
          {:ok, ^prefix <> branch} <- Git.ok(cwd, ["symbolic-ref", prefix <> "HEAD"]) do
       String.trim(branch)
     else
-      _ -> nil
+      _ -> host_default_branch(cwd, wait)
+    end
+  end
+
+  defp host_default_branch(cwd, wait) do
+    with remote when is_binary(remote) <- Git.primary_remote(cwd),
+         url when is_binary(url) <- Git.remote_url(cwd, remote) do
+      HalC2.SourceControl.AzureDefaultBranch.lookup(cwd, url, wait)
     end
   end
 
@@ -610,7 +697,7 @@ defmodule HalC2.Vcs do
       root = String.trim(root)
       remotes = remotes(cwd)
       primary = Git.primary_remote(cwd)
-      default = default_branch(cwd)
+      default = default_branch(cwd, @host_default_wait)
       worktrees = worktree_branches(cwd)
       current = Git.current_branch(cwd)
       in_worktree = Enum.any?(worktrees, fn {_, path} -> path == root end)
@@ -632,7 +719,7 @@ defmodule HalC2.Vcs do
 
       locals =
         for {"refs/heads/" <> name, _} <- locals do
-          path = worktrees[name]
+          path = worktrees[name] || if(name == current, do: root)
 
           %{
             "name" => name,
@@ -727,8 +814,16 @@ defmodule HalC2.Vcs do
 
   # Branch name to the worktree it is checked out in, for worktrees still on disk.
   # `-z` keeps paths with newlines whole, but git before 2.36 lacks it; there the
-  # newline-separated list is read instead.
+  # newline-separated list is read instead. A repository whose git folder lives
+  # elsewhere (`--separate-git-dir`) lists that folder as its main worktree: it is
+  # no checkout, so it is left out.
   defp worktree_branches(cwd) do
+    git_dir =
+      case Git.ok(cwd, ~w(rev-parse --path-format=absolute --git-common-dir)) do
+        {:ok, out} -> String.trim(out)
+        _ -> nil
+      end
+
     listed =
       case Git.ok(cwd, ~w(worktree list --porcelain -z)) do
         {:ok, out} ->
@@ -760,7 +855,9 @@ defmodule HalC2.Vcs do
 
           prunable = Enum.any?(fields, &String.starts_with?(&1, "prunable"))
 
-          if path && branch && not prunable && File.dir?(path), do: [{branch, path}], else: []
+          if path && branch && path != git_dir && not prunable && File.dir?(path),
+            do: [{branch, path}],
+            else: []
         end)
         |> Map.new()
 
@@ -771,44 +868,79 @@ defmodule HalC2.Vcs do
 
   @doc """
   `vcs.switchRef`. A remote ref checks out the local branch tracking it, creating
-  one when there is none.
+  one when there is none. A local branch of its name that tracks something else refuses
+  the switch: checking the remote ref out would detach HEAD.
   """
   def switch_ref(%{"cwd" => cwd, "refName" => ref}) do
     with :ok <- check_ref(cwd, ref, "vcs.switchRef"),
-         do: CheckoutLock.run(cwd, "vcs.switchRef", fn -> do_switch_ref(cwd, ref) end)
+         {:ok, _} = switched <-
+           CheckoutLock.run(cwd, "vcs.switchRef", fn -> do_switch_ref(cwd, ref) end) do
+      # Published before the reply, outside the lock a watcher's pull may wait on.
+      HalC2.Vcs.Watch.switched(cwd)
+      switched
+    end
   end
 
   defp do_switch_ref(cwd, ref) do
     local? = ref?(cwd, "refs/heads/#{ref}")
     remote? = ref?(cwd, "refs/remotes/#{ref}")
     tracking = if remote?, do: tracking_branch(cwd, ref)
-    derived = ref |> String.split("/", parts: 2) |> List.last()
 
+    # `--track` fails when the local branch it would create exists (upstream 7bf2a43).
     args =
       cond do
         local? -> ["checkout", ref]
         remote? and tracking -> ["checkout", tracking]
-        remote? and ref?(cwd, "refs/heads/#{derived}") -> ["checkout", ref]
         remote? -> ["checkout", "--track", ref]
         true -> ["checkout", ref]
       end
 
+    created = if remote? and not local? and tracking == nil, do: new_branch(cwd, ref)
+
     # A stale ref must not turn into a path checkout that discards local edits.
-    with :ok <- run(cwd, args ++ ["--"], "vcs.switchRef", "git checkout failed") do
-      changed(cwd)
-      {:ok, %{"refName" => Git.current_branch(cwd)}}
+    case run(cwd, args ++ ["--"], "vcs.switchRef", "git checkout failed") do
+      :ok ->
+        {:ok, %{"refName" => Git.current_branch(cwd)}}
+
+      error ->
+        if created, do: drop_untracked(cwd, created)
+        error
     end
   end
 
+  # The local branch `checkout --track <remote>/<name>` would create, when none of that
+  # name exists yet: `{name, the remote ref's commit}`.
+  defp new_branch(cwd, remote_ref) do
+    remote = Enum.find(remotes(cwd), &String.starts_with?(remote_ref, &1 <> "/"))
+    name = remote && String.replace_prefix(remote_ref, remote <> "/", "")
+
+    with name when is_binary(name) <- name,
+         false <- ref?(cwd, "refs/heads/#{name}"),
+         {:ok, sha} <- Git.ok(cwd, ["rev-parse", "--verify", "refs/remotes/#{remote_ref}"]) do
+      {name, String.trim(sha)}
+    else
+      _ -> nil
+    end
+  end
+
+  # `checkout --track` creates the branch before it writes its upstream; a failed
+  # write (a held config lock) leaves an untracked branch that would block the next
+  # try. Only that branch goes: still where it was made, and not checked out.
+  defp drop_untracked(cwd, {name, sha}) do
+    if Git.current_branch(cwd) != name,
+      do: Git.ok(cwd, ["update-ref", "-d", "refs/heads/#{name}", sha])
+  end
+
+  # The local branch whose upstream is `remote_ref`. Full ref names: `refname:short`
+  # turns a branch sharing a tag's name into `heads/<name>`, which checks out detached.
   defp tracking_branch(cwd, remote_ref) do
-    case Git.ok(
-           cwd,
-           ~w(for-each-ref --format=%\(refname:short\)%09%\(upstream:short\) refs/heads)
-         ) do
+    upstream = "refs/remotes/" <> remote_ref
+
+    case Git.ok(cwd, ~w(for-each-ref --format=%\(refname:lstrip=2\)%09%\(upstream\) refs/heads)) do
       {:ok, out} ->
         Enum.find_value(String.split(out, "\n", trim: true), fn line ->
           case String.split(line, "\t") do
-            [branch, ^remote_ref] -> branch
+            [branch, ^upstream] -> branch
             _ -> nil
           end
         end)
@@ -1227,8 +1359,20 @@ defmodule HalC2.Vcs do
     cond do
       ref?(cwd, "refs/remotes/origin/#{branch}") -> "origin/#{branch}"
       current = Git.current_branch(cwd) -> current
-      default = default_branch(cwd) -> "origin/#{default}"
+      default = remote_default(cwd) -> default
       true -> "HEAD"
+    end
+  end
+
+  # The default branch as the primary remote's ref, when the checkout has that ref: a
+  # name the host gave need not have been fetched.
+  defp remote_default(cwd) do
+    with remote when is_binary(remote) <- Git.primary_remote(cwd),
+         default when is_binary(default) <- default_branch(cwd, @host_default_wait),
+         true <- ref?(cwd, "refs/remotes/#{remote}/#{default}") do
+      "#{remote}/#{default}"
+    else
+      _ -> nil
     end
   end
 
@@ -1338,13 +1482,158 @@ defmodule HalC2.Vcs do
       end
   end
 
-  @doc "`vcs.removeWorktree`; a worktree that is already gone is pruned instead."
+  @doc """
+  `vcs.removeWorktree`; a worktree that is already gone is pruned instead.
+
+  On Windows git deletes nothing (`remove_on_windows/3`): Git for Windows before 2.54
+  follows the junctions in a worktree it removes and deletes what they point to (pnpm
+  fills `node_modules` with them; upstream #21099), and later ones skip them but leave
+  them behind, so the worktree cannot be made there again (upstream #15833).
+  """
   def remove_worktree(%{"cwd" => cwd, "path" => path} = input) do
     path = Path.expand(path, cwd)
 
-    args =
-      @long_paths ++
-        ["worktree", "remove"] ++ if(input["force"], do: ["--force"], else: []) ++ [path]
+    if match?({:win32, _}, Application.get_env(:hal_c2, :os_type, :os.type())),
+      do: remove_on_windows(cwd, path, input["force"] == true),
+      else: git_remove_worktree(cwd, path, input["force"] == true)
+  end
+
+  # The checks `git worktree remove` makes before it deletes anything, in its words, then
+  # the folder deleted with no link followed, then git told to forget the missing
+  # worktree. Not a worktree of `cwd`'s, or already missing: git's to refuse or prune.
+  defp remove_on_windows(cwd, path, force) do
+    with {:ok, entry} <- linked_worktree(cwd, path),
+         :ok <- unlocked(entry),
+         :ok <- if(force, do: :ok, else: clean_worktree(path)),
+         :ok <- delete_worktree_folder(path) do
+      git_remove_worktree(cwd, path, false)
+    else
+      :git -> git_remove_worktree(cwd, path, force)
+      {:refused, detail} -> {:error, git_error(cwd, "vcs.removeWorktree", detail)}
+    end
+  end
+
+  # The lines git lists for the linked worktree at `path`. A folder that is none of
+  # `cwd`'s linked worktrees (the main one included) is refused, never handed to git.
+  defp linked_worktree(cwd, path) do
+    with true <- File.exists?(path),
+         {:ok, out} <- Git.ok(cwd, ~w(worktree list --porcelain)) do
+      [_main | linked] = String.split(out, "\n\n", trim: true)
+
+      Enum.find_value(linked, {:refused, "'#{path}' is not a working tree"}, fn entry ->
+        ["worktree " <> listed | lines] = String.split(entry, "\n")
+        if same_folder?(listed, path), do: {:ok, lines}
+      end)
+    else
+      false -> :git
+      {:error, reason} -> {:refused, "git worktree list failed: #{inspect(reason)}"}
+    end
+  end
+
+  # Windows names a folder whatever the case of its path; git lists it with its links resolved.
+  defp same_folder?(listed, path) do
+    real = HalC2.Paths.canonical(listed)
+
+    String.downcase(Path.expand(listed)) == String.downcase(path) or
+      (real != nil and real == HalC2.Paths.canonical(path))
+  end
+
+  defp unlocked(entry) do
+    case Enum.find(entry, &String.starts_with?(&1, "locked")) do
+      nil ->
+        :ok
+
+      "locked " <> reason ->
+        {:refused,
+         "cannot remove a locked working tree, lock reason: #{reason}\nuse 'remove -f -f' to override or unlock first"}
+
+      _ ->
+        {:refused,
+         "cannot remove a locked working tree;\nuse 'remove -f -f' to override or unlock first"}
+    end
+  end
+
+  # As git's `check_clean_worktree`: no populated submodule, and nothing `status` shows
+  # (submodules included), with the work tree named so `core.worktree` cannot move it.
+  defp clean_worktree(path) do
+    with {:ok, staged} <- Git.ok(path, ["--work-tree", path, "ls-files", "--stage", "-z"]),
+         false <-
+           staged
+           |> String.split(<<0>>, trim: true)
+           |> Enum.any?(fn line ->
+             [info, name] = String.split(line, "\t", parts: 2)
+
+             String.starts_with?(info, "160000 ") and
+               File.exists?(Path.join([path, name, ".git"]))
+           end),
+         {:ok, ""} <-
+           Git.ok(path, ["--work-tree", path, "status", "--porcelain", "--ignore-submodules=none"]) do
+      :ok
+    else
+      true ->
+        {:refused, "working trees containing submodules cannot be moved or removed"}
+
+      {:ok, _} ->
+        {:refused, "'#{path}' contains modified or untracked files, use --force to delete it"}
+
+      {:error, reason} ->
+        {:refused, "the worktree's changes could not be read: #{inspect(reason)}"}
+    end
+  end
+
+  # Everything in the worktree, a link (a junction is a directory link) as the link alone,
+  # never what it points to. `.git` goes last, so git can still remove a worktree whose
+  # delete stopped partway (a file another program holds open).
+  defp delete_worktree_folder(path) do
+    with :ok <- delete_children(path, [".git"]),
+         :ok <- delete_entry(Path.join(path, ".git")),
+         :ok <- remove_dir(path) do
+      :ok
+    else
+      {:error, file, reason} ->
+        {:refused, "could not delete #{file}: #{:file.format_error(reason)}"}
+    end
+  end
+
+  defp delete_children(dir, last \\ []) do
+    case File.ls(dir) do
+      {:ok, names} ->
+        Enum.reduce_while(names -- last, :ok, fn name, :ok ->
+          case delete_entry(Path.join(dir, name)) do
+            :ok -> {:cont, :ok}
+            error -> {:halt, error}
+          end
+        end)
+
+      {:error, reason} ->
+        {:error, dir, reason}
+    end
+  end
+
+  # Paths inside a folder git listed as one of the checkout's linked worktrees.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp delete_entry(path) do
+    case {File.lstat(path), :file.read_link_all(path)} do
+      {{:error, :enoent}, _} -> :ok
+      {_, {:ok, _target}} -> unlink(path)
+      {{:ok, %{type: :symlink}}, _} -> unlink(path)
+      {{:ok, %{type: :directory}}, _} -> with :ok <- delete_children(path), do: remove_dir(path)
+      {_, _} -> with {:error, reason} <- File.rm(path), do: {:error, path, reason}
+    end
+  end
+
+  # A Windows directory link is removed as a folder; neither call follows a link.
+  # Only links inside a linked worktree reach it (`delete_entry/1`).
+  # sobelow_skip ["Traversal.FileModule"]
+  defp unlink(path) do
+    with {:error, _} <- File.rm(path), do: remove_dir(path)
+  end
+
+  defp remove_dir(path),
+    do: with({:error, reason} <- File.rmdir(path), do: {:error, path, reason})
+
+  defp git_remove_worktree(cwd, path, force) do
+    args = @long_paths ++ ["worktree", "remove"] ++ if(force, do: ["--force"], else: []) ++ [path]
 
     case Git.run(cwd, args, timeout: worktree_timeout()) do
       {:ok, %{status: 0}} ->

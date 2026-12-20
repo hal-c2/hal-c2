@@ -1081,4 +1081,76 @@ defmodule HalC2.Steps.Orchestration.AutoSettle do
     assert thread["settleRequest"] == nil
     context
   end
+
+  # --- held automatic messages (upstream #24891) ---------------------------------------
+  # What another agent's thread and a scheduled task queued behind a turn the user then
+  # stopped, which holds the queue; `human` adds a message the user typed beside them.
+  step "an idle thread has held automatic messages from another agent or a scheduled task",
+       context do
+    context = held_queue(context, "Held for agents", false)
+    Map.put(context, :thread, "Held for agents")
+  end
+
+  step "the user settles the thread", context do
+    Map.put(context, :settle_reply, settle(context, context.thread))
+  end
+
+  step "settling is allowed", context do
+    assert {:ok, _} = context.settle_reply
+    assert World.thread(context, context.thread)["settledOverride"] == "settled"
+    # The held automatic messages go with the settle, as a delegated result's does.
+    assert World.queued(context, context.thread) == []
+    context
+  end
+
+  step "if the thread has a queued human message, settling remains blocked", context do
+    context = held_queue(context, "Held for the user", true)
+    before = World.queued(context, "Held for the user")
+
+    assert {:error, message} = settle(context, "Held for the user")
+    assert message =~ "has a queued message"
+    assert World.thread(context, "Held for the user")["settledOverride"] == nil
+    # A refused settle leaves the whole queue as it was.
+    assert World.queued(context, "Held for the user") == before
+    context
+  end
+
+  defp held_queue(context, title, human?) do
+    context = World.working_thread(context, title)
+
+    {{:ok, _}, context} =
+      World.send_message(context, title, "from the reviewer", %{
+        "senderThreadId" => "thread-of-another-agent",
+        "createdBy" => "agent",
+        "creationSource" => "mcp"
+      })
+
+    {{:ok, _}, context} =
+      World.send_message(context, title, "nightly check", %{"scheduledTaskId" => "nightly"})
+
+    {{:ok, _}, context} =
+      if human?,
+        do: World.send_message(context, title, "and fix the tests"),
+        else: {{:ok, nil}, context}
+
+    {{:ok, _}, context} =
+      World.dispatch(context, %{
+        "type" => "run.interrupt",
+        "commandId" => "cmd-#{System.unique_integer([:positive])}",
+        "threadId" => World.thread_id(context, title)
+      })
+
+    queued = if human?, do: ~w(queued queued queued), else: ~w(queued queued)
+    World.await_runs(context, title, ["interrupted" | queued])
+    queued = World.queued(context, title)
+    assert Enum.all?(queued, &elem(&1, 1)["queueHeld"])
+    context
+  end
+
+  defp settle(context, title) do
+    HalC2.Orchestration.dispatch(%{
+      "type" => "thread.settle",
+      "threadId" => World.thread_id(context, title)
+    })
+  end
 end

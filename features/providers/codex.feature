@@ -1742,9 +1742,11 @@ Feature: Codex
     When the user forks the thread
     Then the MC unarchives that session and the fork starts with the thread's conversation
 
+  # Upstream's thread was settled first; here settling ends the command with the session
+  # (thread-organization.feature), so Codex unloads a thread still showing it running.
   @mc @plugin-codex
-  Scenario: Stop ends a Codex command after its thread was settled
-    Given Codex left a command running and the thread was settled
+  Scenario: Stop ends a Codex command after Codex unloaded its thread
+    Given Codex left a command running after its turn
     And Codex has since unloaded the thread
     When the user presses Stop
     Then the command counts as already stopped

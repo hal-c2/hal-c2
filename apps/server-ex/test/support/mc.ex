@@ -31,6 +31,11 @@ defmodule HalC2.Test.Mc do
     Application.put_env(:hal_c2, :home, spec)
     Application.put_env(:hal_c2, :port, port)
     :persistent_term.erase({HalC2.Web, :token})
+    # `HalC2.Wsl` keeps the Windows host it read, and the time of a failed read, for the
+    # VM's life, as one machine's never change. Each scenario's MC is another machine
+    # (`config :hal_c2, wsl:` stands in for its kernel), so it starts with neither.
+    :persistent_term.erase({HalC2.Wsl, :host})
+    :persistent_term.erase({HalC2.Wsl, :failed_at})
 
     unless is_binary(spec) do
       :persistent_term.erase({HalC2.Environment, :id})
@@ -94,10 +99,14 @@ defmodule HalC2.Test.Mc do
     # race with the streams stopping.
     ExUnit.Callbacks.stop_supervised(HalC2.Orchestration.TurnWatch)
 
-    # Provider processes die with the MC.
-    if Process.whereis(HalC2.Codex.Supervisor) do
-      for {_, pid, _, _} <- DynamicSupervisor.which_children(HalC2.Codex.Supervisor),
-          do: DynamicSupervisor.terminate_child(HalC2.Codex.Supervisor, pid)
+    # Provider processes die with the MC, side by side as its runtimes' supervisor stops
+    # them all at once. The test's supervisor then puts an empty one in its place.
+    if pid = Process.whereis(HalC2.Codex.Supervisor) do
+      try do
+        GenServer.stop(pid, :shutdown, :infinity)
+      catch
+        :exit, _ -> :ok
+      end
     end
 
     for child <- Enum.reverse(Process.get({__MODULE__, :ensured}, [])),
@@ -1701,28 +1710,23 @@ defmodule HalC2.Test.Mc.World do
   def first_pages(listings), do: Enum.filter(listings, &(&1["variables"]["after"] == nil))
 
   @doc """
-  Makes `tool` impossible to find: its fake goes, `gh` is looked up under a name
-  that does not exist (`:gh_command`), and other tools lose the PATH entries
-  outside the system directories that hold them.
+  Makes `tool` impossible to find: its fake goes and the MC looks it up under a name
+  that does not exist (`:"<tool>_command"`, which every host CLI lookup honours), so
+  a real copy on the PATH, such as the `az` in a CI runner's `/usr/bin`, is not found
+  either. The setting comes back when the scenario ends.
   """
   def remove_cli(context, tool) do
     context = if context[:cli], do: context, else: fake_cli(context, [])
     File.rm(Path.join(context.cli.bin, tool))
+    key = :"#{tool}_command"
+    previous = Application.get_env(:hal_c2, key)
+    Application.put_env(:hal_c2, key, "hal-c2-test-no-#{tool}")
 
-    if tool == "gh" do
-      Application.put_env(:hal_c2, :gh_command, "hal-c2-test-no-gh")
-    else
-      path =
-        System.get_env("PATH")
-        |> String.split(":")
-        |> Enum.reject(
-          &(&1 not in [context.cli.bin, "/usr/bin", "/bin"] and
-              File.exists?(Path.join(&1, tool)))
-        )
-        |> Enum.join(":")
-
-      System.put_env("PATH", path)
-    end
+    ExUnit.Callbacks.on_exit(fn ->
+      if previous,
+        do: Application.put_env(:hal_c2, key, previous),
+        else: Application.delete_env(:hal_c2, key)
+    end)
 
     HalC2.PullRequests.invalidate(%{})
     context

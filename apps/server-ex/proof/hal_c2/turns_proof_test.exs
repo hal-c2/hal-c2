@@ -174,6 +174,8 @@ defmodule HalC2.TurnsProofTest do
         "reads whether a thread was deleted, which ended its runs; no runtime starts for one (#612); it changes no run",
       "HalC2.Orchestration.TurnWriter.run_ended?/1" =>
         "reads whether a starting run already ended (its thread was deleted, #612); such a run sends no prompt, as `started` refuses an ended run; it changes no run",
+      "HalC2.Orchestration.TurnWriter.own_branch?/3" =>
+        "reads a thread's branch and whether another of its runs is under way, for the turn-end pull request lookup; it changes no run",
       "HalC2.Orchestration.session_call/2" =>
         "answers a call into a session that stopped mid-call as a lookup that found none would; it changes no run",
       "HalC2.Orchestration.TurnWriter.run_clock/3" =>
