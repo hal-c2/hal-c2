@@ -405,7 +405,7 @@ Feature: MC diagnostics
     When a provider sends an event that belongs to no thread
     Then the event is written to the shared provider log
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Provider event logging that cannot start does not stop the MC
     Given provider event logging is on
     And the provider log folder cannot be created
@@ -421,21 +421,21 @@ Feature: MC diagnostics
     Then the turn carries on
     And the MC logs a warning about the write
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Provider event logs hold HAL-C2's own events beside the provider's
     Given provider event logging is on
     When a provider runs a turn
     Then the log holds the events as the provider sent them
     And the events HAL-C2 made of them
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A running tool's growing output is logged once it settles
     Given provider event logging is on
     When a provider reports a tool's output growing while the tool runs
     Then the log keeps the tool's start and its final result
     And not each intermediate snapshot
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Raw frames are not logged when their decoded form is
     Given provider event logging is on
     When a provider's raw frame is decoded
@@ -566,13 +566,13 @@ Feature: MC diagnostics
     And it files a report only after the user explicitly agrees
 
   # Upstream #32905: every status refresh of a repository without a remote counted as a failure.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A repository without a remote adds no failures to diagnostics
     Given a project's repository has no remote
     When its git status refreshes
     Then diagnostics count no failure for it
   # Upstream #34488: a failed stdout log write on a full disk crashed the MC process.
-  @backlog @mc
+  @mc
   Scenario: A full disk does not crash the MC through a failed log write
     Given the filesystem holding the MC's log output becomes completely full
     When the MC writes log lines while handling requests
@@ -616,8 +616,9 @@ Feature: MC diagnostics
     Then the draft stays on the original machine and the user sees the reason
 
   # Upstream #35975: Codex protocol records from a shared app-server were written to _global
-  # instead of the thread's own protocol log file.
-  @backlog @mc @priority-low
+  # instead of the thread's own protocol log file. The MC never shares one: each Codex thread
+  # runs its own app-server, logged under that thread (codex/thread_runtime.ex).
+  @dropped @mc @priority-low
   Scenario: Codex protocol records are written to the log of the thread they belong to
     Given two Codex threads share one Codex app-server process
     When protocol records arrive carrying a thread identifier

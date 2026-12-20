@@ -14,6 +14,20 @@ defmodule HalC2.ProviderLog do
   text included), is logged as `[REDACTED]`, and so is a credential in an address
   (`HalC2.Redact`).
 
+  A line that is not JSON is logged as a `decode_failed` record with its first KiB, never as
+  raw text. A tool reported as it runs (ACP `tool_call_update`, Pi `tool_execution_update`)
+  is logged at its first event and when it settles (`completed`, `failed`, its end), not at
+  each snapshot of its growing output in between (`settle/2`).
+
+  Beside them, as `[<iso time>] CANON: <json>`, are the changes HAL-C2 commits to the
+  thread's stream (`made/2`), its own events made of the provider's: one record per change,
+  `{"kind", "entity", "patch"}`, streamed text and running output sizes left out.
+
+  When the folder cannot be created as the MC starts (`prepare/0`), the MC runs without
+  provider event logging and warns why. A write that fails while it runs warns once per
+  streak of failures: the writes after it are dropped quietly until one succeeds, and the
+  next failure warns again.
+
   Events outside any thread go to `events._global.log`. A log rotates at 10 MiB and a thread
   keeps ten files (`HalC2.Traces.rotate/3`); `HalC2.ProviderLog.Retention` removes files older
   than 14 days, then the oldest until all of them fit in 512 MiB, sparing the files written
@@ -36,6 +50,7 @@ defmodule HalC2.ProviderLog do
     provider protocol kind providerSessionId direction stage type subtype method id threadId
     turnId requestId session_id status is_error api_error_status terminal_reason stop_reason
     operation code willRetry message event payload params result thread turn error turns items
+    update sessionUpdate toolCallId entity patch byteLength
     content
   )
 
@@ -74,23 +89,146 @@ defmodule HalC2.ProviderLog do
     Path.join(dir(), "events.#{segment}.log")
   end
 
+  @doc """
+  Turns provider event logging off for this run when its folder cannot be created, with a
+  warning saying why; the MC goes on without it. Run as the MC starts
+  (`HalC2.ProviderLog.Retention`).
+  """
+  # The folder is the MC's own, under its state directory; nothing a client sends names it.
+  # sobelow_skip ["Traversal.FileModule"]
+  def prepare do
+    Application.delete_env(:hal_c2, :provider_log_failing)
+
+    if enabled?() do
+      case File.mkdir_p(dir()) do
+        :ok ->
+          :ok
+
+        {:error, reason} ->
+          Application.put_env(:hal_c2, :provider_event_log, false)
+
+          Logger.warning(
+            "Provider event logging is off: its folder #{dir()} cannot be created " <>
+              "(#{:file.format_error(reason)})"
+          )
+
+          {:error, reason}
+      end
+    else
+      :ok
+    end
+  end
+
   @doc "Logs one raw line a provider sent for `thread_id` (nil: no thread), when logging is on."
   def native(thread_id, line) do
+    _ = native(thread_id, line, %{})
+    :ok
+  end
+
+  @doc """
+  `native/2` for a connection that keeps `tools`, the running tools `settle/2` has seen, and
+  gets them back for its next line.
+  """
+  def native(thread_id, line, tools) do
     if enabled?() do
-      with {:ok, event} <- JSON.decode(line),
-           true <- persist?(event) do
-        write(thread_id, event)
-      else
-        _ -> :ok
+      case JSON.decode(line) do
+        {:ok, event} ->
+          {log?, tools} = settle(tools, event)
+          if log? and persist?(event), do: write(thread_id, event)
+          tools
+
+        {:error, reason} ->
+          if String.trim(line) != "", do: write(thread_id, undecoded(line, reason))
+          tools
       end
+    else
+      tools
+    end
+  rescue
+    error ->
+      warn_once("Failed to log a provider event", error)
+      tools
+  end
+
+  @frame_chars 1_024
+  @credential_field ~r/("[\w-]*(?:authorization|api[_-]?key|token|password|secret)"\s*:\s*)"(?:[^"\\]|\\.)*"?/i
+
+  # A line that is not JSON: how it failed and how it starts, a credential field in it
+  # blanked as in a decoded one.
+  defp undecoded(line, reason) do
+    frame =
+      line
+      |> String.replace_invalid()
+      |> String.slice(0, @frame_chars)
+      |> then(&Regex.replace(@credential_field, &1, ~S(\1"[REDACTED]")))
+
+    %{
+      "stage" => "decode_failed",
+      "error" => inspect(reason),
+      "byteLength" => byte_size(line),
+      "frame" => frame
+    }
+  end
+
+  @max_tools 256
+  @settled ~w(completed failed)
+
+  @doc """
+  Whether a native event goes to the log, given `tools`, the tools seen running so far, and
+  the tools after it. A tool's first event and the one that settles it are logged; the
+  updates in between (its output growing while it runs) are not. Anything not about a
+  tool is logged.
+  """
+  def settle(tools, event) do
+    case tool(event) do
+      nil -> {true, tools}
+      {id, :settled} -> {true, Map.delete(tools, id)}
+      {id, _running} when is_map_key(tools, id) -> {false, tools}
+      # A tool that never settles (a cancelled turn) is forgotten with the rest at the cap.
+      {id, _start} when map_size(tools) >= @max_tools -> {true, %{id => true}}
+      {id, _start} -> {true, Map.put(tools, id, true)}
+    end
+  end
+
+  defp tool(%{
+         "method" => "session/update",
+         "params" => %{"update" => %{"sessionUpdate" => kind, "toolCallId" => id} = update}
+       })
+       when kind in ["tool_call", "tool_call_update"] do
+    if update["status"] in @settled, do: {id, :settled}, else: {id, :running}
+  end
+
+  defp tool(%{"type" => "tool_execution_start", "toolCallId" => id}), do: {id, :running}
+  defp tool(%{"type" => "tool_execution_update", "toolCallId" => id}), do: {id, :running}
+  defp tool(%{"type" => "tool_execution_end", "toolCallId" => id}), do: {id, :settled}
+  defp tool(_event), do: nil
+
+  @doc """
+  Logs the changes HAL-C2 committed to thread `thread_id`'s stream as its `CANON` records,
+  when logging is on. Streamed text (a patch that only appends) and a running command's
+  output size are left out, as the provider's deltas are.
+  """
+  def made(thread_id, changes) do
+    if enabled?() do
+      for change <- changes, record = made_record(change), do: write(thread_id, record, "CANON")
     end
 
     :ok
   rescue
-    error -> Logger.warning("Failed to log a provider event: #{Exception.message(error)}")
+    error -> warn_once("Failed to log a thread's change", error)
   end
 
-  defp write(thread_id, event) do
+  defp made_record({kind, entity, patch, _at}), do: made_record({kind, entity, patch})
+  defp made_record({_kind, _entity, %{"a" => _} = patch}) when map_size(patch) == 1, do: nil
+
+  defp made_record({_kind, _entity, %{"s" => set} = patch})
+       when map_size(patch) == 1 and map_size(set) == 1 and is_map_key(set, "outputSize"),
+       do: nil
+
+  defp made_record({kind, entity, patch}),
+    do: %{"kind" => kind, "entity" => entity, "patch" => patch}
+
+  defp write(thread_id, event, stream \\ "NTIVE") do
     event = redact(event)
     payload = JSON.encode!(bound(event))
 
@@ -99,8 +237,7 @@ defmodule HalC2.ProviderLog do
 
     at = DateTime.utc_now() |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601()
     path = path(thread_id)
-    line = ["[", at, "] NTIVE: ", payload, ?\n]
-
+    line = ["[", at, "] ", stream, ": ", payload, ?\n]
     # Counted in as a writer of the log and its backups, which the rotation may move, so no
     # retention check removes any of them under the write.
     HalC2.ProviderLog.Retention.writing(path, fn ->
@@ -117,6 +254,8 @@ defmodule HalC2.ProviderLog do
         fn -> File.write!(path, line, [:append]) end
       )
     end)
+
+    written()
   end
 
   @doc """
@@ -155,7 +294,26 @@ defmodule HalC2.ProviderLog do
     if enabled?() and thread_id, do: write(thread_id, event)
     :ok
   rescue
-    error -> Logger.warning("Failed to log a provider event: #{Exception.message(error)}")
+    error -> warn_once("Failed to log a provider event", error)
+  end
+
+  # One warning per streak of failed writes, whichever log they were for: a full disk fails
+  # every event. A write that succeeds ends the streak. Reads one flag per write.
+  defp warn_once(what, error) do
+    unless Application.get_env(:hal_c2, :provider_log_failing, false) do
+      Application.put_env(:hal_c2, :provider_log_failing, true)
+
+      Logger.warning(
+        "#{what}: #{Exception.message(error)} (later failures are not logged until a write succeeds)"
+      )
+    end
+
+    :ok
+  end
+
+  defp written do
+    if Application.get_env(:hal_c2, :provider_log_failing, false),
+      do: Application.delete_env(:hal_c2, :provider_log_failing)
   end
 
   @bearer ~r/\bBearer\s+[^\s"'\\,}]+/i
