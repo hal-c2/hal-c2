@@ -50,8 +50,7 @@ defmodule HalC2.TerminalTest do
     # loses its saved output: closing used to need the registry, and the cleanup
     # effect skipped the close without it.
     test "closing a thread's terminals deletes their saved output", %{tmp_dir: dir} do
-      Application.put_env(:hal_c2, :home, dir)
-      on_exit(fn -> Application.delete_env(:hal_c2, :home) end)
+      HalC2.Test.Mc.World.put_app_env(:home, dir)
       refute Process.whereis(HalC2.Terminal.Registry)
 
       Terminal.put_scrollback("thread-1", "a", "one")
@@ -66,8 +65,7 @@ defmodule HalC2.TerminalTest do
     # The archive and delete cleanups used to count a log that stayed as removed.
     test "saved output that cannot be removed is an error, and the rest still goes",
          %{tmp_dir: dir} do
-      Application.put_env(:hal_c2, :home, dir)
-      on_exit(fn -> Application.delete_env(:hal_c2, :home) end)
+      HalC2.Test.Mc.World.put_app_env(:home, dir)
 
       Terminal.put_scrollback("thread-1", "a", "one")
       stuck = terminals_dir("terminal_#{enc("thread-1")}_#{enc("b")}.log")
@@ -86,8 +84,7 @@ defmodule HalC2.TerminalTest do
     # no other id can have it. Cleanup used to keep the logs of `thread:<uuid>` ids.
     test "the older layout's log goes with the thread only when its name is the thread's",
          %{tmp_dir: dir} do
-      Application.put_env(:hal_c2, :home, dir)
-      on_exit(fn -> Application.delete_env(:hal_c2, :home) end)
+      HalC2.Test.Mc.World.put_app_env(:home, dir)
       File.mkdir_p!(terminals_dir(""))
       uuid = "3b45b26e-8bda-401b-a0fd-470ca2bffaf3"
 
@@ -118,8 +115,7 @@ defmodule HalC2.TerminalTest do
     # with `enametoolong` after the saved output had gone, so every cleanup retried.
     test "a thread id too long for the older layout's log still closes cleanly",
          %{tmp_dir: dir} do
-      Application.put_env(:hal_c2, :home, dir)
-      on_exit(fn -> Application.delete_env(:hal_c2, :home) end)
+      HalC2.Test.Mc.World.put_app_env(:home, dir)
       long = String.duplicate("a", 300)
 
       Terminal.put_scrollback(long, "term-1", "long thread")
