@@ -628,7 +628,7 @@ Feature: Checkpoints, diffs and rewinding
     Then the subagent's work is captured in a nested checkpoint scope under the run
 
   # Upstream #32374: a blank line in .gitignore left the turn's new files out of its checkpoint.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Blank lines in .gitignore do not leave new files out of a checkpoint
     Given the project's ".gitignore" has blank lines
     When the agent creates "src/new.ts" in a turn
@@ -646,7 +646,7 @@ Feature: Checkpoints, diffs and rewinding
 
   # Upstream #28957: a git failure such as a bad .git/config read as "not a repository", so the
   # turn's checkpoints were recorded as missing and its changed files disappeared without a word.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A git failure while checkpointing is reported instead of recording the checkpoint as missing
     Given the thread's project is a git repository whose config git cannot read
     When a turn ends
@@ -654,7 +654,7 @@ Feature: Checkpoints, diffs and rewinding
     And the thread says git failed and why
   # Upstream #34849: a slow baseline git checkpoint held up every prompt for 30 seconds before
   # timing out; capping it at 5 seconds keeps turns responsive on slow repositories.
-  @backlog @mc
+  @mc
   Scenario: A slow baseline checkpoint times out after 5 seconds without stalling the turn
     Given capturing the baseline git checkpoint takes longer than 5 seconds
     When the user sends a message
@@ -741,7 +741,7 @@ Feature: Checkpoints, diffs and rewinding
 
   # Upstream #24140: deleting threads left their checkpoint refs in Git forever, slowing fetches
   # as thousands of orphaned checkpoint refs accumulated.
-  @backlog @mc
+  @mc
   Scenario: Deleting threads prunes their owned checkpoint refs during storage cleanup
     Given a thread created checkpoints and is later deleted with no surviving active or archived fork depending on those refs
     When storage cleanup runs
@@ -749,7 +749,7 @@ Feature: Checkpoints, diffs and rewinding
 
   # Upstream #30829: restoring a checkpoint restored only superproject gitlinks and left edits
   # an agent made inside populated git submodules behind.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Checkpoint capture and restore include edits inside populated git submodules
     Given a workspace contains a populated git submodule and a checkpoint is captured before a turn
     And the agent modifies files inside that git submodule

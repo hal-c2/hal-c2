@@ -2202,12 +2202,44 @@ defmodule HalC2.Orchestration.TurnWriter do
     end)
   end
 
-  # The checkpoint and the turn item that shows its changed files.
+  # The checkpoint and the turn item that shows its changed files, and a notice
+  # saying why when git failed to take it.
   defp checkpoint_changes(_stream, _turn, nil, _at), do: []
 
   defp checkpoint_changes(stream, turn, checkpoint, at) do
+    {failure, checkpoint} = Map.pop(checkpoint, "failure")
     item_id = item_id(turn.ids, "checkpoint:#{checkpoint["id"]}")
 
+    checkpoint_items(stream, turn, checkpoint, item_id, at) ++
+      checkpoint_failure(stream, turn, checkpoint, failure, at)
+  end
+
+  defp checkpoint_failure(_stream, _turn, _checkpoint, nil, _at), do: []
+
+  defp checkpoint_failure(stream, turn, checkpoint, failure, at) do
+    id = item_id(turn.ids, "checkpoint-failure:#{checkpoint["id"]}")
+
+    [
+      Orchestration.create(
+        "turn-item",
+        id,
+        Entities.turn_item(
+          turn.ids,
+          id,
+          "system_notice",
+          Orchestration.next_ordinal(stream) + 1,
+          "completed",
+          at,
+          %{
+            "title" => "Checkpoint not saved",
+            "message" => "Git failed to checkpoint this turn: #{String.trim(failure)}"
+          }
+        )
+      )
+    ]
+  end
+
+  defp checkpoint_items(stream, turn, checkpoint, item_id, at) do
     [
       Orchestration.create("checkpoint", checkpoint["id"], checkpoint),
       Orchestration.create(
