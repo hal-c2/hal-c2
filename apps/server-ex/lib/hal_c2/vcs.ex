@@ -384,10 +384,11 @@ defmodule HalC2.Vcs do
   def fetch_upstream(cwd, branch, wait \\ status_fetch_wait()) do
     # Read within git status's time limit: a git that hangs is not fetched for, and is
     # left to the status read, which reports it.
+    limit = [timeout: status_timeout()]
+
     with true <- is_binary(branch),
-         %{remote: remote} when is_binary(remote) <-
-           Git.upstream(cwd, branch, timeout: status_timeout()) do
-      HalC2.Vcs.Fetches.fetch(cwd, remote, wait)
+         %{remote: remote} when is_binary(remote) <- Git.upstream(cwd, branch, limit) do
+      HalC2.Vcs.Fetches.fetch(cwd, remote, wait, limit)
     end
 
     :ok

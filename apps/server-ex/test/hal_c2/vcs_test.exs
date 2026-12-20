@@ -399,8 +399,9 @@ defmodule HalC2.VcsTest do
              Vcs.refresh_status(%{"cwd" => repo})
   end
 
-  # The branch and its upstream are read for the fetch before git status, and within its
-  # time limit: a git that hangs there never held the refresh past it.
+  # The branch, its upstream and its repository are read for the fetch before git status,
+  # within its
+  # time limit: a git that hangs there never holds the refresh past it.
   describe "a refresh with a git that hangs" do
     setup %{tmp_dir: dir} do
       on_exit(fn ->
@@ -426,6 +427,7 @@ defmodule HalC2.VcsTest do
     test "reading the branch skips the fetch and reads status", %{repo: repo, git: git} do
       stand_in(git, "*\"symbolic-ref -q HEAD\"*) exec sleep 120;;")
       assert {:ok, %{"refName" => "main"}} = Vcs.refresh_status(%{"cwd" => repo})
+      assert fetches(git) == []
     end
 
     @tag timeout: 20_000
@@ -438,13 +440,35 @@ defmodule HalC2.VcsTest do
       )
 
       assert {:ok, %{"refName" => "main"}} = Vcs.refresh_status(%{"cwd" => repo})
+      assert fetches(git) == []
+    end
+
+    @tag timeout: 20_000
+    test "finding the repository skips the fetch and reads status", %{repo: repo, git: git} do
+      stand_in(git, "*\"rev-parse --path-format=absolute --git-common-dir\"*) exec sleep 120;;")
+      assert {:ok, %{"refName" => "main"}} = Vcs.refresh_status(%{"cwd" => repo})
+      assert fetches(git) == []
     end
   end
 
+  # A git that hangs on the reads `hang` matches and logs every fetch it is asked for.
   defp stand_in(git, hang) do
-    File.write!(git, "#!/bin/sh\ncase \"$*\" in #{hang} esac\nexec git \"$@\"\n")
+    File.write!(git, """
+    #!/bin/sh
+    case " $* " in *" fetch "*) echo "$*" >> "$0.fetches";; esac
+    case "$*" in #{hang} esac
+    exec git "$@"
+    """)
+
     File.chmod!(git, 0o755)
     Application.put_env(:hal_c2, :git_command, git)
+  end
+
+  defp fetches(git) do
+    case File.read(git <> ".fetches") do
+      {:ok, log} -> String.split(log, "\n", trim: true)
+      {:error, :enoent} -> []
+    end
   end
 
   test "refs: current first, remote mirrors hidden, remote-only branches trackable", %{
