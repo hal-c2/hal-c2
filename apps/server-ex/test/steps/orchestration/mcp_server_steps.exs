@@ -384,6 +384,22 @@ defmodule HalC2.Steps.Orchestration.McpServer do
 
   step("{string} has no active run", %{args: [thread]} = context, do: end_turn(context, thread))
 
+  # A running thread is not archived (thread-organization.feature), but a message still
+  # runs on an archived one: archived while idle, then sent a turn.
+  step "{string} was archived and then given a turn", %{args: [thread]} = context do
+    context = end_turn(context, thread)
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "thread.archive",
+        "threadId" => World.thread_id(context, thread)
+      })
+
+    context = World.send_turn(context, thread, "wait for it")
+    await_active(context, thread)
+    context
+  end
+
   # The thread still runs on its own instance; the calling agent holds another's credential.
   step "{string} is running on a different provider instance", %{args: [thread]} = context do
     await_active(context, thread)

@@ -544,7 +544,7 @@ Feature: A thread hears when a pull request it owns needs attention
 
   # Upstream #23863: a GitHub workflow that skips the change, such as a docs-only one, reports no
   # checks at all, and the watch waited forever.
-  @backlog @mc
+  @mc
   Scenario: A watched GitHub pull request with no checks wakes the thread once
     Given a thread watches the checks of a GitHub pull request
     When no check appears on its latest commit for more than 15 minutes
@@ -646,28 +646,28 @@ Feature: A thread hears when a pull request it owns needs attention
     And if all of them have become stale before promotion, the queued wake is cancelled
 
   # Upstream #37032: PR watch wakes quote a bot comment's text, not its HTML.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A review wake quotes the bot's words
     Given a review bot starts a comment with a long HTML badge followed by a warning about `Promise<void>`
     When the comment wakes the thread
     Then the quote omits the badge before shortening the text and keeps `Promise<void>` intact
 
   # Upstream #33452: a failed comments read no longer hides PR check updates.
-  @backlog @mc @plugin-github
+  @mc @plugin-github
   Scenario: A failed comment read still lets check updates wake the agent
     Given the agent watches a pull request for check changes
     When a check finishes and the MC can read the checks but cannot read comments
     Then the agent wakes with the new check result
 
   # Upstream #23522: starting a pull request watch treated the first observed head SHA as a change and woke the thread for checks and conflicts that already existed.
-  @backlog @mc
+  @mc
   Scenario: Starting a pull request watch baselines existing checks and conflicts
     Given a pull request already has completed check results or merge conflicts on its current head commit
     When a thread starts watching that pull request
     Then the first read establishes a baseline without waking the thread for results that already existed
 
   # Upstream #24141: watching a pull request never woke the thread when GitHub's merge queue dropped it because the PR head's own checks stayed green.
-  @backlog @mc
+  @mc
   Scenario: Watching a pull request wakes the thread when GitHub's merge queue drops it
     Given a thread is watching a pull request queued in GitHub's merge queue whose head checks remain green
     When GitHub removes the pull request from the merge queue

@@ -30,7 +30,7 @@ defmodule HalC2.PullRequests.Sync do
   @interval 60_000
   @slow_interval 15 * 60_000
   @snapshot_fields ~w(state title headBranch baseBranch isDraft updatedAt closedAt mergedAt)
-  @optional_fields ~w(author headSha additions deletions changedFiles reviewDecision checksState failedChecks mergeability activity ownActivity activities ownActivities commentStamp mergeQueue mergeQueueRemoval)
+  @optional_fields ~w(author headSha additions deletions changedFiles reviewDecision checksState failedChecks mergeability activity ownActivity activities ownActivities commentStamp mergeQueue mergeQueueRemoval checksMissingSince noChecks)
 
   @doc "Options: `interval`, the sweep period in ms, or nil for no timer and no first sweep."
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -388,7 +388,9 @@ defmodule HalC2.PullRequests.Sync do
   defp sync_group({state, linked}, key, ref, entries, fields, now) do
     needs_stack? =
       MapSet.member?(state.requested, key) or MapSet.member?(state.retry_stacks, key) or
-        Enum.any?(entries, fn {_row, link} -> not same_snapshot?(link["snapshot"], fields) end)
+        Enum.any?(entries, fn {_row, link} ->
+          not same_snapshot?(link["snapshot"], carried(fields, link, now))
+        end)
 
     fetched = if needs_stack?, do: stack(ref), else: :unchanged
 
@@ -415,6 +417,7 @@ defmodule HalC2.PullRequests.Sync do
   # Siblings are linked before the snapshot is written, so a terminal snapshot cannot
   # settle the thread before its stack is complete.
   defp sync_entry(row, link, fields, fetched, now, linked) do
+    fields = carried(fields, link, now)
     next_stack = if fetched == :unchanged, do: link["stack"], else: elem(fetched, 1)
     host = Links.normalize(link)["host"]
     present = MapSet.new(row["pullRequests"] || [], &Links.key/1)
@@ -494,6 +497,55 @@ defmodule HalC2.PullRequests.Sync do
     |> Map.put("isDraft", summary["isDraft"] == true)
     |> Map.put_new("closedAt", nil)
     |> Map.put_new("mergedAt", nil)
+  end
+
+  @activity_fields ~w(activity ownActivity activities ownActivities commentStamp)
+
+  # What a read says once the link's stored snapshot is weighed in: a read that could
+  # not see the comments and reviews has no activity fields, so the stored ones stand
+  # and that read is no news of its own (upstream #33452); and how long the head has
+  # gone without checks.
+  defp carried(fields, link, now) do
+    previous = link["snapshot"] || %{}
+
+    fields =
+      if Map.has_key?(fields, "activity"),
+        do: fields,
+        else: Map.merge(fields, Map.take(previous, @activity_fields))
+
+    if HalC2.PullRequests.host_kind(Links.normalize(link)["host"]) == "github",
+      do: without_checks(fields, previous, now),
+      else: fields
+  end
+
+  @no_checks_after 15 * 60_000
+
+  # An open GitHub pull request whose head has had no check since `checksMissingSince`
+  # (when a read first saw it without) has `noChecks`, that head, once 15 minutes have
+  # passed: a workflow that skips the change, a docs-only one, reports nothing at all,
+  # and `HalC2.PullRequests.Wakes` tells the thread once (upstream #23863). Each sweep
+  # works it out again, so the snapshot changes at the deadline itself, not at the
+  # next change on the host (upstream #25437).
+  defp without_checks(fields, previous, now) do
+    head = fields["headSha"]
+
+    if fields["state"] == "open" and is_binary(head) and fields["checksState"] == nil do
+      since =
+        with true <- previous["headSha"] == head,
+             at when is_binary(at) <- previous["checksMissingSince"],
+             ms when is_integer(ms) <- HalC2.Projection.JS.epoch_ms(at) do
+          ms
+        else
+          _ -> now
+        end
+
+      Map.merge(fields, %{
+        "checksMissingSince" => HalC2.Projection.JS.iso(since),
+        "noChecks" => if(now - since >= @no_checks_after, do: head)
+      })
+    else
+      Map.merge(fields, %{"checksMissingSince" => nil, "noChecks" => nil})
+    end
   end
 
   defp same_snapshot?(nil, _fields), do: false

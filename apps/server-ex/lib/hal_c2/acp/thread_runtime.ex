@@ -996,7 +996,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     answer(state, :prompt, result)
   end
 
-  def handle_info({:EXIT, conn, _reason}, %{conn: conn} = state) do
+  def handle_info({:EXIT, conn, reason}, %{conn: conn} = state) do
     # The MC ending the agent on the way down leaves the run and its work for the next
     # boot's recovery (`HalC2.Orchestration.Recovery.stopping?/0`).
     state =
@@ -1005,8 +1005,12 @@ defmodule HalC2.Acp.ThreadRuntime do
           state
 
         state.turn ->
+          failure =
+            Connection.oom_failure(reason) ||
+              "#{HalC2.Acp.label(state.agent)} exited unexpectedly"
+
           state
-          |> end_turn("failed", "#{HalC2.Acp.label(state.agent)} exited unexpectedly")
+          |> end_turn("failed", failure)
           |> end_work("failed")
 
         true ->
@@ -1326,6 +1330,9 @@ defmodule HalC2.Acp.ThreadRuntime do
   # message of its own (a model provider's error page names itself in its title
   # and status, and "<none>" is no message): those get a plain sentence instead
   # of the raw payload, or of nothing at all.
+  # The connection's own word for an out-of-memory kill (`Connection.oom_failure/1`).
+  defp prompt_failure(_state, %{"oom" => true, "message" => message}), do: message
+
   defp prompt_failure(state, %{"message" => message} = error) when is_binary(message) do
     label = HalC2.Acp.label(state.agent)
 

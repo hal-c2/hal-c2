@@ -1541,6 +1541,121 @@ defmodule HalC2.Orchestration.DelegationTest do
     end
   end
 
+  # A provider's own subagent the child's run `cr` left running: its provider never
+  # reported it ended (upstream #32307).
+  defp stale_item do
+    {:ok, _} =
+      HalC2.Streams.commit("c", :thread, [
+        {"turn-item", "turn-item:native-agent-1",
+         %{
+           "s" => %{
+             "id" => "turn-item:native-agent-1",
+             "nodeId" => "turn-item:native-agent-1",
+             "runId" => "cr",
+             "ordinal" => 2,
+             "type" => "subagent",
+             "status" => "running",
+             "nativeItemRef" => %{"driver" => "codex", "nativeId" => "native-agent-1"}
+           }
+         }}
+      ])
+
+    :ok
+  end
+
+  # The Agents panel's Stop of the child's run `run_id`, with what it delegated.
+  defp stop_task(run_id \\ "cr", extra \\ %{"stopDelegated" => true}) do
+    HalC2.Orchestration.dispatch(
+      Map.merge(%{"type" => "run.interrupt", "threadId" => "c", "runId" => run_id}, extra)
+    )
+  end
+
+  describe "the user's Stop of a child whose task a stale item holds open (upstream #32307)" do
+    test "ends the task with the child's answer" do
+      delegate("completed")
+      answered("m1", "cr", "Done.")
+      stale_item()
+
+      assert {:ok, _} = stop_task()
+      assert %{"status" => "completed", "result" => "Done."} = task()
+      assert woken?()
+    end
+
+    test "leaves it open while a background command of the child still runs" do
+      delegate("completed")
+      stale_item()
+      background("running")
+
+      assert {:ok, _} = stop_task()
+      assert task()["status"] == "running"
+
+      background("completed")
+      assert {:ok, _} = stop_task()
+      assert task()["status"] == "completed"
+    end
+
+    test "whose provider refused to stop background work fails, and the task stays cancellable" do
+      delegate("completed")
+      stale_item()
+      refusing_runtime("c", "Codex background terminal remained active after termination.")
+
+      assert {:error, "Codex background terminal remained active after termination."} =
+               stop_task()
+
+      assert task()["status"] == "running"
+      refute woken?()
+
+      assert {:ok, %{"status" => "cancelled"}} = Delegation.cancel("p", "task")
+    end
+
+    test "that is a plain interrupt, without what the run delegated, leaves the task open" do
+      delegate("completed")
+      stale_item()
+
+      assert {:ok, _} = stop_task("cr", %{})
+      assert task()["status"] == "running"
+    end
+
+    test "of the run before a follow-up leaves the follow-up's task open" do
+      delegate("completed", %{
+        "status" => "completed",
+        "completedAt" => @at,
+        "providerInstanceId" => "codex",
+        "completionDelivery" => %{"state" => "delivered", "observedByRunId" => "pr"}
+      })
+
+      assert {{:ok, _}, id} = Delegation.follow_up("p", "c", "um2", "more", fn -> {:ok, %{}} end)
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          run("cr2", 2, "completed", %{"completedAt" => @at, "userMessageId" => "um2"})
+        ])
+
+      stale_item()
+
+      # A Stop sent before the follow-up, arriving after its run: nothing left to stop.
+      assert {:error, "no running turn"} = stop_task("cr")
+      follow_up = "p" |> HalC2.Streams.state() |> StreamState.get("subagent") |> Map.get(id)
+      assert follow_up["status"] == "running"
+
+      assert {:ok, _} = stop_task("cr2")
+      follow_up = "p" |> HalC2.Streams.state() |> StreamState.get("subagent") |> Map.get(id)
+      assert follow_up["status"] == "completed"
+    end
+
+    test "hands the child's pull requests to the caller before its result names them" do
+      delegate("completed")
+      :ok = link_child()
+      stale_item()
+
+      assert {:ok, _} = stop_task()
+      assert links("c") == []
+      assert [%{"number" => 7, "source" => "agent"}] = links("p")
+      assert %{"status" => "completed", "result" => result} = task()
+      assert result =~ "Pull requests handed to you to watch: acme/app#7"
+    end
+  end
+
   # A request the child's run `cr` stops on, or with `capability` "message" a question
   # it asked as it works on.
   defp request(kind, capability \\ "live") do

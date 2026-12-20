@@ -626,6 +626,7 @@ defmodule HalC2.Claude.ThreadRuntime do
           case reason do
             {:shutdown, :cannot_start} -> start_failure("Claude", binary_hint())
             {:shutdown, {:exited, _status, _stderr}} -> exit_failure(reason)
+            {:shutdown, :oom_killed} -> exit_failure(reason)
             reason -> start_failure("Claude", reason)
           end
 
@@ -5170,6 +5171,9 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # The spawner could not exec the CLI (`HalC2.Claude.Session`): where to fix it.
   defp exit_failure({:shutdown, :cannot_start}), do: "Claude could not start: #{binary_hint()}"
+
+  # The kernel ended the CLI's scope for using too much memory (`HalC2.Claude.Session`).
+  defp exit_failure({:shutdown, :oom_killed}), do: UserFacingErrors.turn_failure(:oom_killed)
 
   # A CLI that ended on its own: how it ended, and what it said on stderr when it said
   # nothing else (`HalC2.Claude.Session`), for the user to retry or fix.

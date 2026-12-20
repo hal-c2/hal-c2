@@ -407,12 +407,17 @@ defmodule HalC2.Muse.ThreadRuntime do
       else: {:noreply, state}
   end
 
-  def handle_info({:EXIT, conn, _reason}, %{conn: conn} = state) do
+  def handle_info({:EXIT, conn, reason}, %{conn: conn} = state) do
     # The MC ending Muse on the way down leaves the run for the next boot's recovery
     # (`HalC2.Orchestration.Recovery.stopping?/0`).
     state =
       if state.turn && not HalC2.Orchestration.Recovery.stopping?(),
-        do: end_turn(state, "failed", "Muse Code exited unexpectedly"),
+        do:
+          end_turn(
+            state,
+            "failed",
+            Connection.oom_failure(reason) || "Muse Code exited unexpectedly"
+          ),
         else: state
 
     # The session and model were the dead host's; the next host resumes the session.

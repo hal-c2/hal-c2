@@ -47,14 +47,14 @@ Feature: A thread hears about a pull request it owns on Forgejo
     Then thread "fix" shows "acme/shop#7" as open with no stack
 
   # Upstream #33675: a merged Forgejo pull request whose branch was deleted was not found.
-  @backlog @mc @plugin-forgejo
+  @mc @plugin-forgejo
   Scenario: A merged Forgejo pull request is found after its branch was deleted
     Given the thread "fix" is on the branch of "acme/shop#7"
     And "acme/shop#7" was merged and its branch deleted
     Then thread "fix" shows "acme/shop#7" as merged
 
   # Upstream #36387: Gitea branch checks share the repository's pull request list.
-  @backlog @mc @plugin-forgejo
+  @mc @plugin-forgejo
   Scenario: Gitea branch checks share the repository's pull request list
     Given a Gitea repository has 120 pull requests and two pushed branches with none
     When the MC looks up both branches together
@@ -62,14 +62,14 @@ Feature: A thread hears about a pull request it owns on Forgejo
 
   # Upstream #32244: Forgejo tea API errors that returned empty stdout and stderr were
   # collapsed to a generic exit-code error without preserving the server response reason.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Forgejo tea API failures keep the server error reason
     Given a Forgejo host rejects a "tea api" request with an HTTP error message
     When the MC performs that pull request operation against the Forgejo host
     Then the failure keeps the server error reason instead of a bare exit code
 
   # Upstream #32629: Forgejo repository renames returned 301 with a relative /api/v1/ Location that PR sync failed to follow.
-  @backlog @mc
+  @mc
   Scenario: A renamed Forgejo repository still syncs its linked pull request
     Given a thread is linked to a pull request on a Forgejo repository that was later renamed
     And Forgejo answers requests for the old repository path with a 301 redirect to a relative "/api/v1/" path

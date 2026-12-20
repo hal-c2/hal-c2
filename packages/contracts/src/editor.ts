@@ -63,7 +63,7 @@ export const EDITORS = [
     remoteScheme: "zed",
   },
   { id: "sublime", label: "Sublime Text", commands: ["subl"], launchStyle: "direct-path" },
-  { id: "antigravity", label: "Antigravity", commands: ["agy"], launchStyle: "goto" },
+  { id: "antigravity", label: "Antigravity", commands: ["antigravity"], launchStyle: "goto" },
   { id: "idea", label: "IntelliJ IDEA", commands: ["idea"], launchStyle: "line-column" },
   { id: "aqua", label: "Aqua", commands: ["aqua"], launchStyle: "line-column" },
   { id: "clion", label: "CLion", commands: ["clion"], launchStyle: "line-column" },
@@ -92,6 +92,9 @@ export const LaunchEditorInput = Schema.Struct({
       honored by the "file-manager" editor; clients must check the server's
       `shellRevealInFileManager` config flag before sending this. */
   reveal: Schema.optional(Schema.Boolean),
+  /** The thread's project root. A JetBrains IDE is given it ahead of the file, so the
+      file opens in that project's window rather than the one used last. */
+  projectRoot: Schema.optional(TrimmedNonEmptyString),
 });
 export type LaunchEditorInput = typeof LaunchEditorInput.Type;
 

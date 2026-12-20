@@ -13,7 +13,18 @@ defmodule HalC2.Subprocess.Scopes do
   Scopes sit in a slice per MC home, `halc2_agents_<hash>.slice`, and are named
   `halc2-agent-<hash>-<random>.scope`, so a development MC and the installed one never
   list or stop each other's. A dash in a slice name means nesting, so the slice carries
-  none.
+  none. A terminal's shell runs in a scope of the same slice named
+  `halc2-term-<hash>-<random>.scope`, which the boot's reap leaves alone.
+
+  The slice is held below the machine (upstream #17662, #27176), set at each probe with
+  `systemctl set-property --runtime` (`slice_properties/1`): the agents together are
+  throttled about 6 GiB short of the machine's memory and killed 4 GiB short (at least
+  half and three quarters of it on a small machine), they get a tenth of the MC's CPU
+  weight and a quarter of the user's tasks. An out-of-memory kill inside a scope stops
+  that scope alone (systemd's default `OOMPolicy=stop`), and its `Result` says
+  `oom-kill` (`oom_killed?/1`) until a waiting stop clears it. Agents also raise their
+  own `oom_score_adj` (`HalC2.Subprocess.Priority`), so the kernel takes them before
+  the MC when the whole machine runs out.
 
   The user manager is probed once per boot (`probe!/0`, from `Orphans`) and the answer is
   kept for `status/0`, which process diagnostics show. Without one (a container, a host
@@ -22,9 +33,12 @@ defmodule HalC2.Subprocess.Scopes do
 
   Every call to `systemd-run` and `systemctl` goes through the runner in
   `config :hal_c2, :scope_runner`: `:real`, `:disabled` (tests: never a scope), or a module
-  with `probe/0`, `wrap_argv/3`, `list_scopes/1`, `stop_scope/2` and `watcher_killer/0`
-  that stands in for the user manager (`HalC2.Test.FakeSystemd`).
+  with `probe/0`, `wrap_argv/4`, `list_scopes/1`, `stop_scope/2`, `watcher_killer/0`,
+  `set_slice_properties/2` and `oom_killed?/1` that stands in for the user manager
+  (`HalC2.Test.FakeSystemd`).
   """
+
+  require Logger
 
   @status_key {__MODULE__, :status}
   @expand_key {__MODULE__, :expand_environment_flag}
@@ -33,13 +47,35 @@ defmodule HalC2.Subprocess.Scopes do
 
   @type status :: {:active, String.t()} | {:inactive, String.t()}
 
-  @doc "Probes the user manager for this MC's home, keeps the answer, and returns it."
+  @gib 1024 * 1024 * 1024
+
+  @doc """
+  Probes the user manager for this MC's home, keeps the answer, and returns it. Where
+  scopes are on, the slice gets its limits (`slice_properties/1`).
+  """
   @spec probe!() :: status
   def probe! do
     home = home()
     result = probe(home)
     HalC2.PersistentTerm.put(@status_key, {home, result})
+    with {:active, slice} <- result, do: limit_slice(slice)
     result
+  end
+
+  @doc false
+  # The agents slice's limits on a machine of `total` bytes of memory (nil: unknown,
+  # no memory limits). `CPUWeight=10` against the default 100 of the MC's own unit.
+  @spec slice_properties(non_neg_integer | nil) :: [String.t()]
+  def slice_properties(total) do
+    memory =
+      if is_integer(total) and total > 0,
+        do: [
+          "MemoryHigh=#{max(total - 6 * @gib, div(total, 2))}",
+          "MemoryMax=#{max(total - 4 * @gib, div(total * 3, 4))}"
+        ],
+        else: []
+
+    memory ++ ["CPUWeight=10", "TasksMax=25%"]
   end
 
   @doc "Forgets the probe, for a clean shutdown of `Orphans` and for tests."
@@ -73,9 +109,15 @@ defmodule HalC2.Subprocess.Scopes do
 
   @doc "A new scope name for an agent of the MC home `home`."
   @spec new_unit(String.t()) :: String.t()
-  def new_unit(home \\ home()) do
+  def new_unit(home \\ home()), do: unit("halc2-agent", home)
+
+  @doc "A new scope name for a terminal's shell of the MC home `home`."
+  @spec terminal_unit(String.t()) :: String.t()
+  def terminal_unit(home \\ home()), do: unit("halc2-term", home)
+
+  defp unit(prefix, home) do
     token = :crypto.strong_rand_bytes(8) |> Base.encode16(case: :lower)
-    "halc2-agent-#{hash(home)}-#{token}.scope"
+    "#{prefix}-#{hash(home)}-#{token}.scope"
   end
 
   @doc "`cmd` run in the scope `unit` of this home's slice."
@@ -87,23 +129,57 @@ defmodule HalC2.Subprocess.Scopes do
         argv(systemd_run, cmd, unit, slice(), cgroup_v2?(), expand_flag?(systemd_run))
 
       mod ->
-        mod.wrap_argv(cmd, unit, slice())
+        mod.wrap_argv(cmd, unit, slice(), properties(unit, cgroup_v2?()))
     end
   end
 
   @doc false
   # The `systemd-run` argv, pinned in a test. `--expand-environment=no` where systemd-run
   # has it (`expand_flag?`), or it expands `$` in the agent's arguments; before systemd
-  # 254 it neither expands nor knows the option. `Delegate=yes` lets a tool in the scope
-  # make cgroups of its own (rootless kind, upstream #23913); it needs cgroup v2.
+  # 254 it neither expands nor knows the option. No `--collect`: a scope an
+  # out-of-memory kill failed stays loaded for `oom_killed?/1` to read, until a waiting
+  # stop resets it (one that ends well unloads by itself).
   def argv(systemd_run, cmd, unit, slice, cgroup_v2?, expand_flag?) do
     expand = if expand_flag?, do: ["--expand-environment=no"], else: []
-    delegate = if cgroup_v2?, do: ["--property=Delegate=yes"], else: []
 
-    [systemd_run, "--user", "--scope", "--quiet", "--collect"] ++
+    [systemd_run, "--user", "--scope", "--quiet"] ++
       expand ++
-      ["--unit=#{unit}", "--slice=#{slice}", "--property=TimeoutStopSec=1s"] ++
-      delegate ++ ["--" | cmd]
+      ["--unit=#{unit}", "--slice=#{slice}"] ++
+      Enum.map(properties(unit, cgroup_v2?), &"--property=#{&1}") ++ ["--" | cmd]
+  end
+
+  # `Delegate=yes` lets a tool in the scope make cgroups of its own (rootless kind,
+  # upstream #23913); it needs cgroup v2. The slice's memory limit still holds the
+  # scope and what it delegates. Nothing reads a terminal's result, so its scope
+  # unloads even when it fails.
+  defp properties(unit, cgroup_v2?) do
+    collect =
+      if String.starts_with?(unit, "halc2-term-"),
+        do: ["CollectMode=inactive-or-failed"],
+        else: []
+
+    ["TimeoutStopSec=1s" | collect] ++ if(cgroup_v2?, do: ["Delegate=yes"], else: [])
+  end
+
+  @doc """
+  Whether an out-of-memory kill ended the scope `unit`: systemd stopped it for one
+  (`Result=oom-kill`). Asked once its program has ended, before a waiting stop of it.
+  """
+  @spec oom_killed?(String.t()) :: boolean
+  def oom_killed?(unit) do
+    case runner() do
+      :real ->
+        # systemd reads the kill from the scope's `memory.events`, which the kernel
+        # bumps before the agent dies, so the answer is there by the time its owner asks.
+        args = ["--user", "show", unit, "--property=Result", "--value"]
+        match?({:ok, "oom-kill" <> _}, run(args, @cmd_timeout))
+
+      :disabled ->
+        false
+
+      mod ->
+        mod.oom_killed?(unit)
+    end
   end
 
   @doc false
@@ -217,12 +293,42 @@ defmodule HalC2.Subprocess.Scopes do
   defp stop_unit(unit, mode) do
     args = if mode == :no_block, do: ["--no-block"], else: []
 
-    case run(["--user", "stop" | args] ++ [unit], @cmd_timeout) do
-      {:ok, _} -> :ok
-      # Already gone: the scope ends by itself once its last process has.
-      {:error, {5, _}} -> :ok
-      {:error, reason} -> {:error, reason}
+    result =
+      case run(["--user", "stop" | args] ++ [unit], @cmd_timeout) do
+        {:ok, _} -> :ok
+        # Already gone: the scope ends by itself once its last process has.
+        {:error, {5, _}} -> :ok
+        {:error, reason} -> {:error, reason}
+      end
+
+    # A scope that failed (killed out of memory, or past its stop timeout) stays loaded
+    # until reset; a waiting stop is the last word on it.
+    if mode != :no_block, do: run(["--user", "reset-failed", unit], @cmd_timeout)
+    result
+  end
+
+  defp limit_slice(slice) do
+    properties = slice_properties(total_memory())
+
+    result =
+      case runner() do
+        :real -> run(["--user", "set-property", "--runtime", slice | properties], @cmd_timeout)
+        mod -> mod.set_slice_properties(slice, properties)
+      end
+
+    with {:error, reason} <- result do
+      Logger.warning("could not limit the agents' slice #{slice}: #{inspect(reason)}")
     end
+
+    :ok
+  end
+
+  # The machine's memory in bytes (`MemTotal`), nil where there is no `/proc/meminfo`.
+  defp total_memory do
+    with {:ok, text} <- File.read("/proc/meminfo"),
+         [_, kib] <- Regex.run(~r/^MemTotal:\s+(\d+) kB/m, text),
+         do: String.to_integer(kib) * 1024,
+         else: (_ -> nil)
   end
 
   defp runner, do: Application.get_env(:hal_c2, :scope_runner, :real)
@@ -233,7 +339,9 @@ defmodule HalC2.Subprocess.Scopes do
     :crypto.hash(:sha256, Path.expand(home)) |> Base.encode16(case: :lower) |> binary_part(0, 12)
   end
 
-  defp cgroup_v2?, do: File.regular?("/sys/fs/cgroup/cgroup.controllers")
+  defp cgroup_v2? do
+    Application.get_env(:hal_c2, :cgroup_v2, File.regular?("/sys/fs/cgroup/cgroup.controllers"))
+  end
 
   # Asked once per systemd-run path and kept until `reset/0`. The path is
   # `System.find_executable/1`'s, never a client's. Asked in a process of its own, as

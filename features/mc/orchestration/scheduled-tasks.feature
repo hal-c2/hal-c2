@@ -235,7 +235,7 @@ Feature: Scheduled tasks
     Then it fails with "Schedule task is already running."
 
   # Upstream #28474: an interrupt just as a run began left the task busy until a restart.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A task whose run was interrupted as it began can run again
     Given a run of task "a" was interrupted just as it began
     When a client runs task "a" now
@@ -306,7 +306,7 @@ Feature: Scheduled tasks
     When the MC starts
     Then task "a" last failed with "The server stopped during this run."
 
-  @backlog @mc
+  @mc
   Scenario: A task cut short by a restart is not run again at once
     Given task "a" runs every hour and was running when the MC stopped
     When the MC starts and checks its schedule
@@ -314,7 +314,7 @@ Feature: Scheduled tasks
     And its run count includes the interrupted run
     And it is next due one interval after the restart
 
-  @backlog @mc
+  @mc
   Scenario: A task that cannot be read does not stop the others
     Given the stored record of task "a" is corrupt
     And task "b" is due
@@ -322,7 +322,7 @@ Feature: Scheduled tasks
     Then task "b" runs
     And task "a" is skipped without an error to the clients
 
-  @backlog @mc
+  @mc
   Scenario: A corrupt task that was running when the MC stopped is released
     Given the stored record of task "a" is corrupt and shows it running when the MC stopped
     When the MC starts
@@ -509,7 +509,7 @@ Feature: Scheduled tasks
     And its runs start there
 
   # Upstream #27716: filter scheduled tasks without exposing webhook URLs.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Agent task lookup requires both the requested task and project to match
     Given task "nightly" belongs to project "api"
     When the agent lists task "nightly" scoped to another project

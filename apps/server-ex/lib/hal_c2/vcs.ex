@@ -10,6 +10,7 @@ defmodule HalC2.Vcs do
 
   alias HalC2.Git
   alias HalC2.Vcs.CheckoutLock
+  alias HalC2.Vcs.UntrackedFailures
 
   # A big repository's checkout or removal takes minutes.
   @worktree_timeout 300_000
@@ -25,7 +26,7 @@ defmodule HalC2.Vcs do
   def local_status(cwd) do
     # A held `index.lock` does not stop `git status`, so a locked checkout is still one.
     case read_local_status(cwd, false) do
-      {:ok, status} -> status
+      {:ok, status, _out} -> status
       {:error, _reason} -> not_a_repo()
     end
   end
@@ -42,7 +43,9 @@ defmodule HalC2.Vcs do
   past its time limit or printed more than the limit (`:vcs_status_limits` overrides
   them). A folder that is no repository, or a machine without git, is `{:ok, not a repo}`.
   """
-  def read_status(cwd), do: read_local_status(cwd, true)
+  def read_status(cwd) do
+    with {:ok, status, _out} <- read_local_status(cwd, true), do: {:ok, status}
+  end
 
   @doc "The message for a checkout whose index another git holds, or nil."
   def lock_error(cwd) do
@@ -58,10 +61,7 @@ defmodule HalC2.Vcs do
         if check_lock? and index_locked?(cwd, limits[:timeout] || 5_000) do
           {:error, @index_locked}
         else
-          Git.run(cwd, ~w(status --porcelain=2 --branch -z --untracked-files=all),
-            timeout: limits[:timeout] || @status_timeout,
-            max_bytes: max
-          )
+          git_status(cwd, timeout: limits[:timeout] || @status_timeout, max_bytes: max)
         end
       end
 
@@ -75,13 +75,70 @@ defmodule HalC2.Vcs do
         {:error, "git status produced too much output (more than #{max} bytes)"}
 
       {:ok, %{status: 0, out: status}} ->
-        {:ok, local_status(cwd, status)}
+        {:ok, local_status(cwd, status), status}
 
       {:error, reason} ->
         {:error, reason}
 
       _not_a_repository ->
-        {:ok, not_a_repo()}
+        {:ok, not_a_repo(), nil}
+    end
+  end
+
+  # Untracked files are listed one by one (`--untracked-files=all`, always given: a
+  # `status.showUntrackedFiles` in git config must not hide them, upstream #23134). A
+  # listing past the output or time limit falls back to their collapsed roots
+  # (`normal`), and is not tried again until `HalC2.Vcs.UntrackedFailures` says so or
+  # the roots change (upstream #34460).
+  defp git_status(cwd, opts) do
+    now = now()
+
+    case UntrackedFailures.held(cwd, now) do
+      nil ->
+        list_untracked(cwd, opts, now, nil)
+
+      roots ->
+        collapsed = status_with(cwd, "normal", opts)
+
+        case collapsed do
+          {:ok, %{status: 0, truncated: false, out: out}} ->
+            if Enum.sort(untracked_paths(out)) == roots,
+              do: collapsed,
+              else: list_untracked(cwd, opts, now, collapsed)
+
+          other ->
+            other
+        end
+    end
+  end
+
+  defp list_untracked(cwd, opts, now, collapsed) do
+    case status_with(cwd, "all", opts) do
+      {:ok, %{truncated: true}} -> collapse(cwd, opts, now, collapsed)
+      {:error, "git status timed out" <> _} -> collapse(cwd, opts, now, collapsed)
+      {:ok, %{status: 0}} = listed -> tap(listed, fn _ -> UntrackedFailures.listed(cwd) end)
+      other -> other
+    end
+  end
+
+  defp collapse(cwd, opts, now, collapsed) do
+    case collapsed || status_with(cwd, "normal", opts) do
+      {:ok, %{status: 0, truncated: false, out: out}} = read ->
+        UntrackedFailures.failed(cwd, untracked_paths(out), now)
+        read
+
+      other ->
+        other
+    end
+  end
+
+  defp status_with(cwd, untracked, opts),
+    do: Git.run(cwd, ~w(status --porcelain=2 --branch -z --untracked-files=#{untracked}), opts)
+
+  defp now do
+    case Application.get_env(:hal_c2, :vcs_clock) do
+      clock when is_function(clock, 0) -> clock.()
+      _ -> System.monotonic_time(:millisecond)
     end
   end
 
@@ -207,11 +264,12 @@ defmodule HalC2.Vcs do
   `:fetch_wait` ms at most (a few seconds by default); with `pr: true` the
   branch's change request is looked up on its host (otherwise `pr` is nil), GitHub's
   answered from what the MC already holds of it (`HalC2.PullRequests.Branches`) unless
-  `pr: :fresh`.
+  `pr: :fresh`. `:status` is a `git status --porcelain=2 --branch -z` output already
+  read, so git status is not read again.
   """
   def remote_status(cwd, opts \\ []) do
     with true <- File.dir?(cwd),
-         {:ok, %{status: 0, out: status}} <- Git.run(cwd, ~w(status --porcelain=2 --branch -z)) do
+         {:ok, status} <- branch_status(cwd, opts[:status]) do
       branch = parse_branch(status, cwd)
 
       branch =
@@ -223,8 +281,9 @@ defmodule HalC2.Vcs do
             HalC2.Vcs.Fetches.fetch(cwd, remote, opts[:fetch_wait] || status_fetch_wait())
           end
 
-          {:ok, %{out: status}} = Git.run(cwd, ~w(status --porcelain=2 --branch -z))
-          parse_branch(status, cwd)
+          # Only the counts can have moved: they are counted again, not the whole status
+          # read again (upstream #29155).
+          ahead_behind(cwd, branch)
         else
           branch
         end
@@ -249,6 +308,29 @@ defmodule HalC2.Vcs do
     end
   end
 
+  # The branch lines of `git status`: those of a status already read (`:status`), or a
+  # read of its own that leaves untracked files out, as only the branch is wanted.
+  defp branch_status(_cwd, status) when is_binary(status), do: {:ok, status}
+
+  defp branch_status(cwd, nil) do
+    case Git.run(cwd, ~w(status --porcelain=2 --branch -z --untracked-files=no)) do
+      {:ok, %{status: 0, out: status}} -> {:ok, status}
+      _ -> :error
+    end
+  end
+
+  # The branch's ahead and behind counts against its upstream as the refs stand now.
+  defp ahead_behind(cwd, branch) do
+    with {:ok, counts} <- Git.ok(cwd, ~w(rev-list --left-right --count HEAD...@{upstream})),
+         [ahead, behind] <- String.split(counts),
+         {ahead, ""} <- Integer.parse(ahead),
+         {behind, ""} <- Integer.parse(behind) do
+      %{branch | ahead: ahead, behind: behind}
+    else
+      _ -> branch
+    end
+  end
+
   @doc """
   `vcs.refreshStatus`: both halves, fetched fresh; watchers are told too. A status
   git could not give (it would not start, ran too long, printed too much) is an error.
@@ -257,8 +339,9 @@ defmodule HalC2.Vcs do
     # Stamped before the local read: a watcher's read that begins after it is newer.
     read_at = HalC2.Vcs.Watch.stamp()
 
-    with {:ok, local} <- read_local_status(cwd, true) do
-      remote = remote_status(cwd, fetch: true, pr: :fresh)
+    # Git status is read once: the remote half takes its branch lines from the local read.
+    with {:ok, local, status} <- read_local_status(cwd, true) do
+      remote = remote_status(cwd, fetch: true, pr: :fresh, status: status)
       HalC2.Vcs.Watch.publish(cwd, local, remote, read_at)
       {:ok, Map.merge(local, remote || empty_remote())}
     else
@@ -299,10 +382,12 @@ defmodule HalC2.Vcs do
     end
   end
 
+  @host_wait 10_000
+
   defp host_pull_request(cwd, url, branch, head, fresh?) do
     if String.contains?(url, "github.com"),
       do: github_pull_request(cwd, url, branch, head, fresh?),
-      else: other_host_change_request(cwd, url, branch)
+      else: other_host_change_request(cwd, url, branch, head, fresh?)
   end
 
   # Asked once for every reader of the branch (`HalC2.PullRequests.Branches`).
@@ -371,18 +456,32 @@ defmodule HalC2.Vcs do
     |> HalC2.PullRequests.Sync.seen()
   end
 
-  # A host that does not answer in ten seconds has no change request, as with `gh`.
-  defp other_host_change_request(cwd, url, branch) do
+  # A host is waited on ten seconds. One that does not answer in them, or a Forgejo list
+  # that cannot say (`:unknown`: failed, held after a failure, or cut short), leaves the
+  # change request last found for this head standing, as an unreachable GitHub does; an
+  # answer replaces it. A Forgejo list read stops half a second short with what it has,
+  # so that answer is in before the wait ends. A hand refresh asks Forgejo past a
+  # failure's wait.
+  defp other_host_change_request(cwd, url, branch, head, fresh?) do
     with %{} = remote <- HalC2.PullRequests.parse_remote(url) do
       remote = Map.put(remote, :url, url)
+      deadline = System.monotonic_time(:millisecond) + @host_wait - 500
+      opts = [fresh: fresh? && :hand, deadline: deadline]
 
       task =
-        Task.async(fn -> HalC2.SourceControl.ChangeRequests.for_branch(cwd, remote, branch) end)
+        Task.async(fn ->
+          HalC2.SourceControl.ChangeRequests.for_branch(cwd, remote, branch, opts)
+        end)
 
-      case Task.yield(task, 10_000) || Task.shutdown(task, :brutal_kill) do
-        {:ok, change_request} -> change_request
-        _ -> nil
-      end
+      answer =
+        case Task.yield(task, @host_wait) || Task.shutdown(task, :brutal_kill) do
+          {:ok, answer} -> answer
+          nil -> :unknown
+        end
+
+      with %{} = change_request <-
+             HalC2.PullRequests.Branches.settle(cwd, branch, answer, head.identity),
+           do: Map.delete(change_request, "headIdentity")
     end
   end
 
@@ -1346,7 +1445,8 @@ defmodule HalC2.Vcs do
   # SSH's refusal (`git@host: Permission denied (publickey).`) is unprefixed, so it is
   # not read: an SSH key failure goes untagged, with only git's generic `fatal:` line.
   @failure_reasons [
-    {~r/not a git repository/i, "not_a_repository"},
+    # Git 2.56 words a `.git` file pointing at a folder that is gone this way (upstream #33423).
+    {~r/not a git repository|gitfile does not point to a valid repository/i, "not_a_repository"},
     {~r/is already (checked out|used by worktree)/i, "branch_checked_out_in_worktree"},
     {~r/authentication failed|could not read (username|password)/i, "authentication_failed"},
     {~r/could not resolve host|connection (refused|timed out)/i, "remote_unreachable"}

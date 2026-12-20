@@ -84,6 +84,96 @@ defmodule HalC2.CheckpointStopTest do
              System.cmd("git", ~w(rev-parse --verify --quiet refs/hal-c2/test/stopped), cd: dir)
   end
 
+  # A rollback killed mid-restore released the turns waiting on its checkout at once,
+  # while the guard was still stopping the git writing files there.
+  test "a turn waiting on a killed restore starts only once its git is stopped",
+       %{tmp_dir: tmp} do
+    start_supervised!(HalC2.Checkpoint.Restores)
+    dir = Path.join(tmp, "repo")
+    hold = Path.join(tmp, "hold")
+    File.mkdir_p!(dir)
+    File.mkdir_p!(hold)
+    git!(dir, ~w(init -q -b main))
+    File.write!(Path.join(dir, "a.txt"), "one\n")
+    git!(dir, ~w(add a.txt))
+    git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m init))
+    commit = String.trim(git!(dir, ~w(rev-parse HEAD)))
+    git!(dir, ["update-ref", "refs/hal-c2/test/restore", commit])
+    File.write!(Path.join(dir, "a.txt"), "two\n")
+
+    # The restore's `git restore` says it is there and waits for a stop.
+    notify = Path.join(hold, "notify")
+    gate = Path.join(hold, "gate")
+    for fifo <- [notify, gate], do: {_, 0} = System.cmd("mkfifo", [fifo])
+    script = Path.join(hold, "git")
+
+    File.write!(script, """
+    #!/bin/sh
+    case "$GIT_INDEX_FILE" in *hal-c2-restore-index-*)
+      case " $* " in *" restore "*) echo held > '#{notify}'; read _ < '#{gate}'; exit 1;; esac;;
+    esac
+    exec #{System.find_executable("git")} "$@"
+    """)
+
+    File.chmod!(script, 0o755)
+    command = Application.get_env(:hal_c2, :git_command)
+    Application.put_env(:hal_c2, :git_command, script)
+    test = self()
+    handler = {__MODULE__, make_ref()}
+
+    # The guard says it stopped the git and then waits, so a turn let go before the
+    # guard is done shows here.
+    :ok =
+      :telemetry.attach_many(
+        handler,
+        [[:hal_c2, :checkpoint, :restore_stopped], [:hal_c2, :checkpoint, :restore_wait]],
+        fn
+          [_, _, :restore_stopped], _, _, _ ->
+            send(test, {:stopped, self()})
+
+            receive do
+              :go -> :ok
+            end
+
+          [_, _, :restore_wait], _, _, _ ->
+            send(test, :waiting)
+        end,
+        nil
+      )
+
+    on_exit(fn ->
+      :telemetry.detach(handler)
+
+      if command,
+        do: Application.put_env(:hal_c2, :git_command, command),
+        else: Application.delete_env(:hal_c2, :git_command)
+    end)
+
+    # A rollback's worker: the checkout held from the restore on, as `Rollback` does.
+    worker =
+      spawn(fn ->
+        HalC2.Checkpoint.Restores.hold(dir, fn ->
+          Checkpoint.restore(dir, "refs/hal-c2/test/restore")
+        end)
+      end)
+
+    cat = System.find_executable("cat")
+    port = Port.open({:spawn_executable, cat}, [:binary, :exit_status, args: [notify]])
+    assert_receive {^port, {:data, "held\n"}}, 15_000
+
+    spawn(fn ->
+      :ok = HalC2.Checkpoint.Restores.await(dir)
+      send(test, :awaited)
+    end)
+
+    assert_receive :waiting
+    Process.exit(worker, :kill)
+    assert_receive {:stopped, guard}, 15_000
+    refute_received :awaited
+    send(guard, :go)
+    assert_receive :awaited, 15_000
+  end
+
   # A restore's guard started by the release before the guard was shared carries
   # `restore_index`, and must still clean up after a hot upgrade.
   test "a restore guard from before the upgrade still removes its index", %{tmp_dir: tmp} do
