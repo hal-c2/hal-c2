@@ -287,12 +287,18 @@ defmodule HalC2.PullRequests.Checkout do
     end
   end
 
-  # As the pull request's other reads show it: what Azure said, or the repository it is
-  # in when that is not this one, rather than the generic "not found".
+  # A pull request of this organization that is in another repository says which one,
+  # rather than the generic "not found" a mistyped number gets. The shape is the one
+  # `HalC2.PullRequests.Azure` refuses another repository's pull request with.
   defp azure_show(project, number) do
     case PullRequests.Azure.show(project, number) do
-      {:error, {:not_found, detail}} -> {:error, {:failed, detail}}
-      result -> result
+      {:error, {:not_found, detail}} = error ->
+        if detail =~ ~r/^Pull request #{number} of .+ is in .+, not .+\.$/,
+          do: {:error, {:failed, detail}},
+          else: error
+
+      result ->
+        result
     end
   end
 
