@@ -2509,15 +2509,10 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     World.put_app_env(:os_type, {:win32, :nt})
     script = Path.join(Mc.tmp_dir(context.mc, "windows-git"), "git")
 
-    after_removal =
-      case links do
-        :follows_links -> ~S{[ -d "$target" ] && find "$target" -mindepth 1 -delete}
-        :leaves_links -> ~S{mkdir -p "$(dirname "$link")" && ln -s "$target" "$link"}
-      end
-
     File.write!(script, """
     #!/bin/sh
     git=#{sh(System.find_executable("git"))}
+    mode=#{sh(Atom.to_string(links))}
     case " $* " in *" worktree remove "*) ;; *) exec "$git" "$@" ;; esac
     for folder; do :; done
     [ -d "$folder" ] || exec "$git" "$@"
@@ -2526,7 +2521,10 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     "$git" "$@" || { status=$?; rm -f "$links"; exit $status; }
     tab=$(printf '\\t')
     while IFS="$tab" read -r link target; do
-      #{after_removal}
+      case $mode in
+        follows_links) [ -d "$target" ] && find "$target" -mindepth 1 -delete ;;
+        leaves_links) mkdir -p "$(dirname "$link")" && ln -s "$target" "$link" ;;
+      esac
     done < "$links"
     rm -f "$links"
     """)
