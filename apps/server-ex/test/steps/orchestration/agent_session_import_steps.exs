@@ -946,9 +946,8 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
     context
   end
 
-  step "a scan counts the five transcripts as one thread", context do
-    {scan, context} = World.call!(context, "agentSessions.scan")
-    assert [%{"title" => "app", "threadCount" => 1}] = scan["candidates"]
+  step "the five transcripts count as one thread", context do
+    assert [%{"title" => "app", "threadCount" => 1}] = context.scan["candidates"]
     context
   end
 
@@ -1343,8 +1342,8 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
 
   step "both imports finish with their own results", context do
     assert context.results == [
-             %{"importedCount" => 1, "skippedCount" => 0},
-             %{"importedCount" => 1, "skippedCount" => 0}
+             %{"importedCount" => 1, "createdCount" => 1, "skippedCount" => 0},
+             %{"importedCount" => 1, "createdCount" => 1, "skippedCount" => 0}
            ]
 
     context

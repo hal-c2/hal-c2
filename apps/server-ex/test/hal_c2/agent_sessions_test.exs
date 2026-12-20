@@ -589,6 +589,90 @@ defmodule HalC2.AgentSessionsTest do
       for path <- paths, do: assert_received({:read, ^path})
       for path <- paths, do: refute_received({:read, ^path})
     end
+
+    # Rollouts written within one second have the same time, and the older one's file
+    # name sorts first: the head is the rollout none of the others builds on.
+    test "whose rollouts were written in one second imports from the newest", %{
+      tmp_dir: dir,
+      app: app
+    } do
+      {session, _paths, _offsets} = rewound_codex(dir, app, same_second: true)
+      project("p1", app)
+      assert {:ok, _} = AgentSessions.import_project(%{"projectId" => "p1"})
+
+      assert sorted_texts(thread("import:codex:#{session}")) ==
+               for(k <- 0..2, text <- ["Prompt #{k}", "Reply #{k}"], do: text)
+    end
+
+    # The history a rollout inherits must be its session's, from where it ran: one a
+    # link names in another folder or of another session would not be imported here.
+    for {what, opts} <- [
+          {"ran in another folder", cwds: %{0 => "/elsewhere/app"}},
+          {"is of another session", sessions: %{1 => "019f0000-0000-7000-8000-0000000000ff"}}
+        ] do
+      test "whose earlier rollout #{what} is the newest rollout alone", %{tmp_dir: dir, app: app} do
+        {session, _paths, _offsets} = rewound_codex(dir, app, unquote(Macro.escape(opts)))
+        project("p1", app)
+        assert {:ok, _} = AgentSessions.import_project(%{"projectId" => "p1"})
+        assert sorted_texts(thread("import:codex:#{session}")) == ["Prompt 2", "Reply 2"]
+      end
+    end
+
+    # A rollout whose reads stall in the kernel (a stalled network disk) is dropped from
+    # the header reads, and is a broken link when a newer rollout builds on it: the
+    # import returns within the read timeout instead of holding the import lock.
+    @tag timeout: 30_000
+    test "whose earlier rollout's reads stall is the newest rollout alone", %{
+      tmp_dir: dir,
+      app: app
+    } do
+      {session, [_newest, stalled, _first], _offsets} = rewound_codex(dir, app)
+      Application.put_env(:hal_c2, :agent_sessions_header_timeout, 500)
+
+      Application.put_env(:hal_c2, :agent_sessions_before_header, fn
+        ^stalled -> receive do: (:never -> :ok)
+        _path -> :ok
+      end)
+
+      id = "rewind-stall-#{inspect(self())}"
+
+      stall = fn _event, _measurements, %{path: path}, _ ->
+        if path == stalled, do: receive(do: (:never -> :ok))
+      end
+
+      :ok = :telemetry.attach(id, [:hal_c2, :agent_sessions, :read], stall, nil)
+
+      on_exit(fn ->
+        :telemetry.detach(id)
+        Application.delete_env(:hal_c2, :agent_sessions_header_timeout)
+        Application.delete_env(:hal_c2, :agent_sessions_before_header)
+      end)
+
+      project("p1", app)
+
+      {result, _log} =
+        ExUnit.CaptureLog.with_log(fn -> AgentSessions.import_project(%{"projectId" => "p1"}) end)
+
+      assert {:ok, _} = result
+      assert sorted_texts(thread("import:codex:#{session}")) == ["Prompt 2", "Reply 2"]
+    end
+
+    # Rollouts an older and a newer Codex wrote record prompts differently: each keeps
+    # its own, whichever way it recorded them.
+    test "whose earlier rollouts record prompts only as response items keeps them", %{
+      tmp_dir: dir,
+      app: app
+    } do
+      {session, _paths, _offsets} = rewound_codex(dir, app, untyped: true)
+      project("p1", app)
+      assert {:ok, _} = AgentSessions.import_project(%{"projectId" => "p1"})
+      state = thread("import:codex:#{session}")
+
+      assert sorted_texts(state) ==
+               for(k <- 0..2, text <- ["Prompt #{k}", "Reply #{k}"], do: text)
+
+      assert thread_entity(state)["title"] == "Prompt 0"
+    end
   end
 
   describe "thread.history.import" do
@@ -766,7 +850,10 @@ defmodule HalC2.AgentSessionsTest do
 
   # A Codex session rewound twice: three rollouts, each keeping the first turn of the
   # one before it, as `{session id, paths newest first, kept bytes newest first}`.
-  # With `cycle: true` the first rollout builds on the second.
+  # With `cycle: true` the first rollout builds on the second; `cwds` and `sessions`
+  # (by rollout, oldest 0) give a rollout another folder or session id; with
+  # `untyped: true` the older two record prompts as an older Codex did, only as
+  # response items; with `same_second: true` all three were last written in one second.
   defp rewound_codex(dir, cwd, opts \\ []) do
     ids = for k <- 0..2, do: "019f0000-0000-7000-8000-00000000000#{k}"
     [session | _] = ids
@@ -777,13 +864,14 @@ defmodule HalC2.AgentSessionsTest do
       ids
       |> Enum.with_index()
       |> Enum.reduce({first, [], []}, fn {own, k}, {base, paths, offsets} ->
-        meta = %{"id" => session, "cwd" => cwd}
+        meta = %{"id" => opts[:sessions][k] || session, "cwd" => opts[:cwds][k] || cwd}
         meta = if base, do: Map.put(meta, "history_base", base), else: meta
+        prompt = if opts[:untyped] && k < 2, do: &untyped/1, else: &typed/1
 
         kept =
           for record <- [
                 %{"type" => "session_meta", "payload" => meta},
-                typed("Prompt #{k}"),
+                prompt.("Prompt #{k}"),
                 reply("Reply #{k}")
               ],
               do: JSON.encode!(record) <> "\n"
@@ -794,7 +882,7 @@ defmodule HalC2.AgentSessionsTest do
         path = Path.join(folder, "rollout-2026-09-23T10-00-0#{k}-#{name}.jsonl")
         File.mkdir_p!(folder)
         File.write!(path, [kept | undone])
-        File.touch!(path, now - 10 + k)
+        File.touch!(path, if(opts[:same_second], do: now - 10, else: now - 10 + k))
         offset = IO.iodata_length(kept)
         {%{"thread_id" => own, "end_byte_offset" => offset}, [path | paths], [offset | offsets]}
       end)
@@ -806,6 +894,17 @@ defmodule HalC2.AgentSessionsTest do
   defp assert_scanned_threads(app, count) do
     assert {:ok, %{"candidates" => [%{"path" => ^app, "threadCount" => ^count}]}} =
              AgentSessions.scan()
+  end
+
+  defp untyped(text) do
+    %{
+      "type" => "response_item",
+      "payload" => %{
+        "type" => "message",
+        "role" => "user",
+        "content" => [%{"type" => "input_text", "text" => text}]
+      }
+    }
   end
 
   defp typed(text),

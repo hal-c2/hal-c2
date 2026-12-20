@@ -252,25 +252,7 @@ defmodule HalC2.AgentSessions do
   end
 
   defp read_headers(transcripts) do
-    {:ok, tasks} = Task.Supervisor.start_link()
-
-    results =
-      try do
-        tasks
-        |> Task.Supervisor.async_stream_nolink(transcripts, &Map.merge(&1, read_header(&1)),
-          max_concurrency: 16,
-          ordered: false,
-          timeout: config(:agent_sessions_header_timeout, @header_timeout),
-          on_timeout: :kill_task,
-          zip_input_on_exit: true
-        )
-        |> Enum.to_list()
-      after
-        # Not waited for: a killed read may still be stuck in the kernel.
-        Process.unlink(tasks)
-        Process.exit(tasks, :shutdown)
-      end
-
+    results = isolated(transcripts, &Map.merge(&1, read_header(&1)))
     read = for {:ok, transcript} <- results, do: transcript
 
     unreadable =
@@ -280,6 +262,29 @@ defmodule HalC2.AgentSessions do
 
     {for(%{cwd: cwd, child: false} = t <- read, is_binary(cwd), do: t),
      unreadable != [] or Enum.any?(read, & &1.out_of_budget)}
+  end
+
+  # `fun` over each of `items`, a few at a time and each in a task of its own: `{:ok,
+  # result}`, or `{:exit, {item, reason}}` for one that crashed or took longer than a
+  # header read may (a stalled network disk, say), so one transcript costs only itself.
+  defp isolated(items, fun) do
+    {:ok, tasks} = Task.Supervisor.start_link()
+
+    try do
+      tasks
+      |> Task.Supervisor.async_stream_nolink(items, fun,
+        max_concurrency: 16,
+        ordered: false,
+        timeout: config(:agent_sessions_header_timeout, @header_timeout),
+        on_timeout: :kill_task,
+        zip_input_on_exit: true
+      )
+      |> Enum.to_list()
+    after
+      # Not waited for: a killed read may still be stuck in the kernel.
+      Process.unlink(tasks)
+      Process.exit(tasks, :shutdown)
+    end
   end
 
   # The working directory and, as far as the header tells, the session id (Claude
@@ -295,12 +300,13 @@ defmodule HalC2.AgentSessions do
       budget: transcript[:budget]
     }
 
-    initial = %{cwd: nil, session_id: nil, child: false}
+    initial = %{cwd: nil, session_id: nil, child: false, history_base: nil}
 
     case each_record(path, initial, read, fn record, acc ->
            acc = %{
              acc
              | session_id: acc.session_id || session_id(record),
+               history_base: if(acc.session_id, do: acc.history_base, else: rollout_base(record)),
                child: acc.child or child?(record)
            }
 
@@ -323,6 +329,12 @@ defmodule HalC2.AgentSessions do
     do: is_map(source)
 
   defp child?(_), do: false
+
+  # The rollout a Codex rewind's own session metadata says it builds on.
+  defp rollout_base(%{"type" => "session_meta", "payload" => %{} = p}),
+    do: history_base(p["history_base"])
+
+  defp rollout_base(_record), do: nil
 
   defp session_id(%{"type" => "session_meta", "payload" => %{} = p}),
     do: trimmed(p["id"]) || trimmed(p["session_id"])
@@ -784,6 +796,7 @@ defmodule HalC2.AgentSessions do
       placed
       |> in_checkout(root, Map.put(projects_by_root(), root, nil))
       |> Enum.sort_by(& &1.mtime, :desc)
+      |> heads_first()
 
     # Other threads' sessions only matter to a session without its import row.
     owned =
@@ -844,6 +857,35 @@ defmodule HalC2.AgentSessions do
     if MapSet.member?(run.seen, import_thread(transcript)),
       do: run,
       else: import_unseen(transcript, run, project_id, root)
+  end
+
+  # `transcripts`, newest first, with each session's head ahead of its other
+  # transcripts: the rollout a Codex rewind wrote last, which no other rollout of the
+  # session builds on. A session where that is not exactly one (a link broken or
+  # forked, or no rewind at all) keeps the newest first: rollouts written within one
+  # second have the same time.
+  defp heads_first(transcripts) do
+    built_on =
+      for %{history_base: %{id: id}} = t <- transcripts, into: MapSet.new(), do: {t.home, id}
+
+    heads =
+      for {thread, [_, _ | _] = rollouts} <- Enum.group_by(transcripts, &import_thread/1),
+          [head] <- [Enum.reject(rollouts, &MapSet.member?(built_on, {&1.home, rollout_id(&1)}))],
+          into: %{},
+          do: {thread, head}
+
+    {ordered, _placed} =
+      Enum.flat_map_reduce(transcripts, MapSet.new(), fn t, placed ->
+        thread = import_thread(t)
+
+        case heads[thread] do
+          nil -> {[t], placed}
+          ^t -> {if(thread in placed, do: [], else: [t]), MapSet.put(placed, thread)}
+          head -> {if(thread in placed, do: [t], else: [head, t]), MapSet.put(placed, thread)}
+        end
+      end)
+
+    ordered
   end
 
   # The import thread a transcript becomes: its session's, shared by every rollout of a
@@ -1384,7 +1426,7 @@ defmodule HalC2.AgentSessions do
     with {:ok, acc} <- fold_transcript(source, transcript, parse_initial(source, path), :infinity),
          true <- unchanged?(transcript),
          true <- ran_in?(transcript, acc.cwd, root) do
-      {acc, inherited} = inherit(acc, transcript, links)
+      {acc, inherited} = inherit(acc, transcript, root, links)
       {thread(source, mtime, transcript, acc), inherited}
     else
       _ -> {nil, 0}
@@ -1404,33 +1446,50 @@ defmodule HalC2.AgentSessions do
 
   # The rollouts of every Codex account by `{home, rollout id}`.
   defp codex_rollouts(transcripts) do
-    for %{source: "codex", path: path} = t <- transcripts,
-        [_, id] <- [Regex.run(@codex_rollout_id, path)],
+    for %{source: "codex"} = t <- transcripts,
+        id = rollout_id(t),
+        id != nil,
         into: %{},
-        do: {{t[:home], String.downcase(id)}, t}
+        do: {{t[:home], id}, t}
   end
+
+  # A Codex rollout's own id, from its file name.
+  defp rollout_id(%{path: path}),
+    do: with([_, id] <- Regex.run(@codex_rollout_id, path), do: String.downcase(id))
 
   # A rollout a Codex rewind wrote names the one it replaces in `history_base`, and
   # holds only what came after the first `end_byte_offset` bytes of that one, which
   # may itself build on another. `acc` gains those messages ahead of its own, oldest
   # first, within the transcript's history budget and the import's bytes `left`:
-  # `{acc, bytes read}`. A chain with a link missing, changed, looping back or past a
-  # budget leaves `acc` as it is, the newest rollout alone.
-  defp inherit(%{history_base: base} = acc, transcript, %{rollouts: rollouts, left: left})
+  # `{acc, bytes read}`. Each rollout it builds on must be of the same session and have
+  # run where `transcript` did. A chain with a link missing, changed, looping back, past
+  # a budget, of another session or folder, or whose read fails or stalls leaves `acc`
+  # as it is, the newest rollout alone.
+  defp inherit(%{history_base: base} = acc, transcript, root, %{rollouts: rollouts, left: left})
        when base != nil do
-    own = with [_, id] <- Regex.run(@codex_rollout_id, transcript.path), do: String.downcase(id)
-    chain = %{home: transcript[:home], rollouts: rollouts, left: left, visited: MapSet.new([own])}
+    own = rollout_id(transcript)
+
+    chain = %{
+      home: transcript[:home],
+      rollouts: rollouts,
+      left: left,
+      visited: MapSet.new([own]),
+      session_id: acc.session_id,
+      transcript: transcript,
+      root: root
+    }
 
     case prefixes(base, acc.history, chain, [], 0) do
-      {:ok, older, read} -> {Enum.reduce(older, acc, &prepend/2), read}
+      {:ok, older, read} -> {Enum.reduce(older, typed_prompts(acc), &prepend/2), read}
       {:broken, read} -> {acc, read}
     end
   end
 
-  defp inherit(acc, _transcript, _links), do: {acc, 0}
+  defp inherit(acc, _transcript, _root, _links), do: {acc, 0}
 
   # The inherited prefixes, newest first, each read with what is left of the `history`
-  # budget: `{:ok, prefixes, bytes read}` or `{:broken, bytes read}`.
+  # budget: `{:ok, prefixes, bytes read}` or `{:broken, bytes read}`. Each is read in a
+  # task of its own, as a header is, so one stuck in the kernel holds up no import.
   defp prefixes(nil, _history, _chain, acc, read), do: {:ok, Enum.reverse(acc), read}
 
   defp prefixes(%{id: id, offset: offset}, history, chain, acc, read) do
@@ -1447,9 +1506,12 @@ defmodule HalC2.AgentSessions do
         initial = %{parse_initial("codex", rollout.path) | history: history}
         read = read + offset
         chain = %{chain | visited: MapSet.put(chain.visited, id)}
+        fold = &fold_transcript("codex", &1, initial, offset)
 
-        with {:ok, prefix} <- fold_transcript("codex", rollout, initial, offset),
-             true <- unchanged?(rollout) do
+        with [{:ok, {:ok, prefix}}] <- isolated([rollout], fold),
+             true <- unchanged?(rollout),
+             true <- prefix.session_id == chain.session_id,
+             true <- ran_in?(chain.transcript, prefix.cwd, chain.root) do
           prefixes(prefix.history_base, prefix.history, chain, [prefix | acc], read)
         else
           _ -> {:broken, read}
@@ -1457,15 +1519,35 @@ defmodule HalC2.AgentSessions do
     end
   end
 
-  # `acc` after the messages of `older`, the history it inherits.
+  # `acc` after the messages of `older`, the history it inherits; both read each by
+  # how it recorded its own prompts (`typed_prompts/1`).
   defp prepend(older, acc) do
+    older = typed_prompts(older)
+
     %{
       acc
       | messages: Enum.take(acc.messages ++ older.messages, 2 * @max_messages + 1),
         first_user: older.first_user || acc.first_user,
         first_prompt: older.first_prompt || acc.first_prompt,
-        codex_events: older.codex_events or acc.codex_events,
         model: acc.model || older.model
+    }
+  end
+
+  # A rollout of a chain as `thread/4` reads one alone: when it records the prompts the
+  # user typed as events, those are its prompts. Rollouts that Codex versions wrote
+  # differently each keep their own prompts.
+  defp typed_prompts(%{codex_events: false} = acc), do: acc
+
+  defp typed_prompts(acc) do
+    plain = &Map.put(&1, :codex_response_user, false)
+    first = acc.first_prompt && plain.(acc.first_prompt)
+
+    %{
+      acc
+      | messages: for(m <- acc.messages, not m.codex_response_user, do: plain.(m)),
+        first_user: first,
+        first_prompt: first,
+        codex_events: false
     }
   end
 

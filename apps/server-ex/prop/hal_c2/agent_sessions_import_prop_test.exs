@@ -8,8 +8,10 @@ defmodule HalC2.AgentSessionsImportPropTest do
   its own budgets (`:records`, `:history`, `:deep`, test-sized through config). An
   `:ok` one may be the newest rollout of a Codex session rewound twice, building on
   older rollouts outside the import's window: whole (`:chain`), with the rollout it
-  names missing (`:missing`), looping back on itself (`:cycle`), or holding more
-  history than the budget leaves (`:over`). The commands write a transcript; continue one in the
+  names missing (`:missing`), looping back on itself (`:cycle`), holding more
+  history than the budget leaves (`:over`), or naming a rollout that ran in another
+  folder (`:foreign`) or is of another session (`:stranger`). The commands write a
+  transcript; continue one in the
   agent's own CLI (a new prompt); drop the record that certifies an import thread
   (an import cut short, or one from before the record); import the project; import
   it while one transcript changes as it is read; import it while one transcript's
@@ -19,8 +21,8 @@ defmodule HalC2.AgentSessionsImportPropTest do
 
   - every `:ok` transcript not changed during this read is imported, never as a
     second thread; a whole rewind chain's thread holds the history the newest rollout
-    builds on ahead of its own, and a broken one (missing, looping or past the history
-    budget) holds the newest rollout's alone; each import its thread is certified after counts it imported, and
+    builds on ahead of its own, and a broken one (missing, looping, past the history
+    budget, or another folder's or session's) holds the newest rollout's alone; each import its thread is certified after counts it imported, and
     the import that made the thread counts it created too, never again;
   - an `:empty` transcript is no thread and counts neither way, and takes no slot;
   - an import thread is certified for its transcript as it is on disk only while it
@@ -48,7 +50,7 @@ defmodule HalC2.AgentSessionsImportPropTest do
   @kinds [:ok, :ok, :empty, :records, :history, :deep]
   @max_records 20
   @max_history 200
-  @bases [:chain, :missing, :cycle, :over]
+  @bases [:chain, :missing, :cycle, :over, :foreign, :stranger]
 
   property "each transcript is imported once, or skipped whole past its budget",
     numtests: HalC2.Prop.numtests(30),
@@ -346,7 +348,8 @@ defmodule HalC2.AgentSessionsImportPropTest do
 
   # The `history_base` of session `n`'s newest rollout, with the older rollouts it
   # builds on written: two in a chain, two looping back, two holding more history than
-  # the budget leaves, or none at all.
+  # the budget leaves, two of which the one it names ran elsewhere or is of another
+  # session, or none at all.
   defp history_base(_agents, _app, _n, :none), do: nil
 
   defp history_base(_agents, _app, n, :missing),
@@ -356,14 +359,26 @@ defmodule HalC2.AgentSessionsImportPropTest do
     old = if base == :over, do: String.duplicate("o", @max_history), else: "Old #{n}.0"
     first = if base == :cycle, do: %{"thread_id" => link_id(n, 1), "end_byte_offset" => 1}
     second = link(agents, app, n, 0, first, old)
-    link(agents, app, n, 1, second, "Old #{n}.1")
+    named = %{"id" => "s#{n}", "cwd" => app}
+
+    named =
+      case base do
+        :foreign -> %{named | "cwd" => Path.join(Path.dirname(app), "elsewhere")}
+        :stranger -> %{named | "id" => "other-s#{n}"}
+        _ -> named
+      end
+
+    link(agents, named, n, 1, second, "Old #{n}.1")
   end
 
-  # Rollout `k` of session `n`, building on `base`, keeping prompt `text` and then a
-  # turn a rewind undid: the `history_base` of the rollout that replaces it. Older than
-  # the import's window, it is read only as the history a newer one builds on.
-  defp link(agents, app, n, k, base, text) do
-    payload = %{"id" => "s#{n}", "cwd" => app}
+  # Rollout `k` of session `n` (or of the session and folder in `payload`), building
+  # on `base`, keeping prompt `text` and then a turn a rewind undid: the
+  # `history_base` of the rollout that replaces it. Older than the import's window, it
+  # is read only as the history a newer one builds on.
+  defp link(agents, app, n, k, base, text) when is_binary(app),
+    do: link(agents, %{"id" => "s#{n}", "cwd" => app}, n, k, base, text)
+
+  defp link(agents, payload, n, k, base, text) do
     payload = if base, do: Map.put(payload, "history_base", base), else: payload
     records = [%{"type" => "session_meta", "payload" => payload}, event(text)]
     kept = Enum.map_join(records, &(JSON.encode!(&1) <> "\n"))

@@ -583,7 +583,13 @@ Feature: Importing history from agents already used on this machine
     When it is imported
     Then one thread is imported with the messages from before the rewinds, then those after
     And the import stays within its usual history and size budgets
-    And a scan counts the five transcripts as one thread
+
+  # Upstream #30652: the rollouts a rewind leaves import as one thread, so a scan counts them once.
+  @mc @plugin-codex
+  Scenario: A scan counts a rewound Codex session as one thread
+    Given a Codex session was rewound four times, leaving five transcripts that each build on the last
+    When the MC scans for sessions
+    Then the five transcripts count as one thread
 
   # Upstream #30652: a broken chain keeps today's import of the newest transcript.
   @mc @plugin-codex @priority-low
@@ -591,6 +597,17 @@ Feature: Importing history from agents already used on this machine
     Given a rewound Codex session whose earlier transcript is missing
     When it is imported
     Then the thread holds the newest transcript's messages
+
+  # hal-c2/hal-c2#3291: a rewind after the import writes a newer rollout of the session, which a
+  # re-import passes over, so the thread keeps the history from before that rewind. Taking it
+  # replaces messages the user sees in the thread, which awaits a decision.
+  # Upstream #30652: a Codex rewind writes a new transcript that builds on the one it replaces.
+  @mc @plugin-codex @backlog @priority-low
+  Scenario: A Codex session rewound again after its import brings in its newer history
+    Given a rewound Codex session was imported
+    And the user rewound it again in Codex
+    When a client imports the agent sessions of "demo" again
+    Then the thread holds the newest transcript's history, after what it builds on
 
   # Upstream #16662: Codex subagent, review and other child sessions were imported as threads of
   # their own and used up the budget before their parents.
