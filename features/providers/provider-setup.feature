@@ -236,7 +236,7 @@ Feature: Provider setup, updates and sign-in
 
   # Upstream #22941: a Chocolatey Claude was compared with npm and offered Update now, which
   # installed a second, native copy and left the Chocolatey one behind.
-  @backlog @mc @plugin-claude @priority-low
+  @mc @plugin-claude @priority-low
   Scenario Outline: A Chocolatey Claude on Windows is compared against Chocolatey and updated by hand
     Given Claude was installed with Chocolatey on Windows
     And Chocolatey <offers>

@@ -205,7 +205,7 @@ Feature: Antigravity
 
   # The runtime unpacks deep paths. Windows fails them unless long paths are enabled, so its
   # temporary folder must not sit inside the instance's profile.
-  @mc @backlog @plugin-antigravity
+  @mc @plugin-antigravity
   Scenario: Antigravity starts on Windows with long paths disabled
     Given Windows has long paths disabled
     When the user signs in to an Antigravity instance with a Google account

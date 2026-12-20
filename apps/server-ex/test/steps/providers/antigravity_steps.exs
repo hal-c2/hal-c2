@@ -941,6 +941,36 @@ defmodule HalC2.Steps.Providers.Antigravity do
     await_auth(context, "succeeded")
   end
 
+  # Windows is the MC's `:os_type` (the runtime on offer stays the Linux fake). The
+  # profile sits in the MC's own folders, deeper than the system's temp folder.
+  step "Windows has long paths disabled", context do
+    World.put_app_env(:os_type, {:win32, :nt})
+    context
+  end
+
+  step "the user signs in to an Antigravity instance with a Google account", context do
+    context = start_sign_in(context)
+    assert browser(context.flow, %{"code" => "google-code"}) =~ "Sign-in succeeded"
+    await_auth(context, "succeeded")
+  end
+
+  step "the instance starts and shows its models", context do
+    assert %{"message" => "Signed in with Google."} = context.auth
+    entry = await_signed_in(context, @instance)
+    assert [%{"slug" => "fake/one"}] = entry["models"]
+
+    # The runtime unpacks into the system's temp folder, not into the profile.
+    %{"env" => %{"TMPDIR" => tmp}} = List.last(FakeAcp.starts(context))
+    refute String.starts_with?(tmp, Antigravity.profile(@instance))
+    assert String.starts_with?(tmp, System.tmp_dir!())
+    context
+  end
+
+  step "the Google sign-in page opens in the browser", context do
+    assert context.flow.url =~ "https://accounts.google.com/o/oauth2/v2/auth?"
+    context
+  end
+
   step "Antigravity confirms access and loads the account's models", context do
     assert %{"message" => "Signed in with Google."} = context.auth
     entry = await_signed_in(context, @instance)
