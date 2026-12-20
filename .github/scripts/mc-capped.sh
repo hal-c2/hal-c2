@@ -73,7 +73,7 @@ for old in "$root"/mc-capped.*; do
   echo "::warning::mc-capped: an earlier run left $old${left:+ holding $left}; killing it"
   [ -n "$left" ] && ps -o pid,ppid,pgid,sid,etimes,rss,args -p "$left" | cut -c1-200 | head -n 60
   drop "$old" || fail "can't remove $old"
-  rm -f "$notes/${old##*/}.guard"
+  rm -f "$notes/${old##*/}".guard{,.log,.report}
   apart=$(cat "$notes/${old##*/}.apart" 2>/dev/null)
   [ -n "$apart" ] && kill "$apart" 2>/dev/null
   rm -f "$notes/${old##*/}.apart"
@@ -333,6 +333,9 @@ setsid -w bash -c '
 ' "$cg" "$pids" "$@"
 status=$?
 rm -f "$guard"
+# A guard that saw a process go mid-run left its report here too; PR runs post none.
+[ -s "$guard.report" ] && cat "$guard.report"
+rm -f "$guard".{log,report}
 # A watchdog that stopped the run reports after its kill, so it is let finish; any other
 # ends once the step it is on, such as a post, has.
 [ -s "$stopped" ] || kill "$watchdog" 2>/dev/null
