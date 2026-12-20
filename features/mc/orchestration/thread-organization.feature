@@ -142,33 +142,21 @@ Feature: Organizing threads in the engine
       | is settled                      |
       | is snoozed until tomorrow 09:00 |
 
+  # The engine refuses to settle a thread that is still working. Upstream #17258 names
+  # the first thing in the way and how to clear it: a request, then a run, then the queue.
   @mc
-  Scenario Outline: The engine refuses to settle a thread that is still working
-    Given thread "t1" <state>
-    When a client settles "t1"
-    Then the command fails with "Thread t1 has active or blocked work and cannot be settled."
-
-    Examples:
-      | state                                 |
-      | has a running turn                    |
-      | waits for an approval                 |
-      | waits for an answer to a question     |
-      | has a queued run that has not started |
-
-  # Upstream #17258 names the first thing in the way and how to clear it. When this lands
-  # the generic reason above and in the scenarios below gives way to these.
-  @backlog @mc
   Scenario Outline: Refusing to settle a thread says what is in the way
     Given thread "t1" <state>
     When a client settles "t1"
     Then the command fails with "<reason>"
 
     Examples:
-      | state                                              | reason                                                                                  |
-      | waits for an approval                              | Thread t1 is waiting on an approval or question. Answer it before settling.             |
-      | waits for an answer to a question                  | Thread t1 is waiting on an approval or question. Answer it before settling.             |
-      | has a running turn                                 | Thread t1 is still running. Stop it before settling.                                    |
-      | holds a message the user queued, paused by a Stop  | Thread t1 has a queued message. Send it or remove it from the queue before settling.    |
+      | state                                             | reason                                                                               |
+      | waits for an approval                             | Thread t1 is waiting on an approval or question. Answer it before settling.          |
+      | waits for an answer to a question                 | Thread t1 is waiting on an approval or question. Answer it before settling.          |
+      | has a running turn                                | Thread t1 is still running. Stop it before settling.                                 |
+      | has a queued run that has not started             | Thread t1 is still running. Stop it before settling.                                 |
+      | holds a message the user queued, paused by a Stop | Thread t1 has a queued message. Send it or remove it from the queue before settling. |
 
   # A message from a client whose clock is off still counts as waiting for its turn,
   # but only within two minutes either way; older or further ahead is stale data.
@@ -179,11 +167,11 @@ Feature: Organizing threads in the engine
     Then <result>
 
     Examples:
-      | stamped             | result                                                                    |
-      | 30 seconds ago      | the command fails with "Thread t1 has active or blocked work and cannot be settled." |
-      | 30 seconds from now | the command fails with "Thread t1 has active or blocked work and cannot be settled." |
-      | 5 minutes ago       | thread "t1" is settled by override                                        |
-      | 5 minutes from now  | thread "t1" is settled by override                                        |
+      | stamped             | result                                                                       |
+      | 30 seconds ago      | the command fails with "Thread t1 is still running. Stop it before settling." |
+      | 30 seconds from now | the command fails with "Thread t1 is still running. Stop it before settling." |
+      | 5 minutes ago       | thread "t1" is settled by override                                           |
+      | 5 minutes from now  | thread "t1" is settled by override                                           |
 
   @mc
   Scenario Outline: A message a turn has picked up, or whose session failed, no longer holds the thread
@@ -212,7 +200,7 @@ Feature: Organizing threads in the engine
 
   # Settled means done with the thread, so nothing it left running (a monitor, a dev
   # server, subagents) carries on behind it. Archiving does the same (threads.feature).
-  @backlog @mc
+  @mc
   Scenario Outline: Settling a thread stops its agent's live session
     Given thread "t1" is idle with a live provider session that left work running in the background
     When <who> settles "t1"
@@ -220,9 +208,9 @@ Feature: Organizing threads in the engine
     And the background work ends with it
 
     Examples:
-      | who                      |
-      | a client                 |
-      | the MC, automatically    |
+      | who                  |
+      | a client             |
+      | the MC automatically |
 
   # Upstream #14887: every snooze is stamped afresh, even to the same wake time; only a retried
   # command is applied once.
@@ -244,7 +232,7 @@ Feature: Organizing threads in the engine
   Scenario: Automatic settling never dismisses a pending question
     Given thread "t1" waits only for an answer to a question the provider does not block on
     When the MC settles "t1" automatically
-    Then the command fails with "Thread t1 has active or blocked work and cannot be settled."
+    Then the command fails with "Thread t1 is waiting on an approval or question. Answer it before settling."
 
   # Brought back as a message brings it back (and as upstream's projector unsettles on
   # activity): the override is cleared, not held active, so the thread can settle again.
@@ -268,6 +256,12 @@ Feature: Organizing threads in the engine
     When the provider raises a question nobody could answer on "t1"
     Then thread "t1" is still settled
 
+  # The next three wait on the MC recording an agent session's own lifecycle. It writes a
+  # provider session only as ready or stopped, never starting, running or error, so no
+  # adapter (Codex, Claude, Cursor, Grok, OpenCode, Antigravity) reports a session
+  # coming alive apart from the turn that starts it. A provider's wake goes through the
+  # same path as a message and takes the snooze off too. Settling's own stop of the
+  # session, an outcome only, already leaves the thread settled (the property test).
   @backlog @mc
   Scenario Outline: A settled thread is brought back when its agent session comes alive
     Given thread "t1" is settled
@@ -305,7 +299,7 @@ Feature: Organizing threads in the engine
     Then the command fails with "Thread t1 changed before automatic settlement."
 
   # Upstream #26035: a subagent copied its parent's pin and opt-out of automatic settling, so it never settled.
-  @backlog @mc
+  @mc
   Scenario: A subagent does not inherit its parent's pin or opt-out of automatic settling
     Given thread "t1" is pinned and kept from settling automatically
     When "t1" starts a subagent
@@ -335,13 +329,28 @@ Feature: Organizing threads in the engine
       | has a queued run that has not started  | tomorrow 09:00 |
       | is idle                                | a past time    |
 
-  # Only the web and TUI clients refuse this today; neither server does.
-  @mc @backlog @priority-high
+  # The desktop and the TUI hide the action too, the phone not yet (archive-delete.feature).
+  # A run still preparing its workspace is cancelled instead.
+  @mc @priority-high
   Scenario: The engine refuses to archive a thread whose agent is running
     Given thread "t1" has a running turn
     When a client archives "t1"
     Then the command fails because the agent is still working
     And thread "t1" is not archived
+
+  # Archiving would leave the agent waiting on an answer nobody can give, its session
+  # alive behind a revoked credential. The refusal says how to clear it, as settling's does.
+  @mc
+  Scenario Outline: The engine refuses to archive a thread waiting on the user
+    Given thread "t1" <state>
+    When a client archives "t1"
+    Then the command fails with "t1 is waiting on an approval or question. Answer it or stop the thread before archiving."
+    And thread "t1" is not archived
+
+    Examples:
+      | state                             |
+      | waits for an approval             |
+      | waits for an answer to a question |
 
   @mc
   Scenario: Archiving an archived thread is refused

@@ -963,8 +963,8 @@ defmodule HalC2.Orchestration do
           # The engine owns settle eligibility, whatever the sweep judged; and unlike a
           # manual settle, it never dismisses a question, even one the provider does
           # not block on.
-          settle_blocked?(state, Entities.now(), :automatic) ->
-            {[], {:error, unsettleable(thread_id)}}
+          blocker = settle_blocker(state, Entities.now(), :automatic) ->
+            {[], {:error, unsettleable(thread_id, blocker)}}
 
           true ->
             fields = thread_fields("thread.settle", command, thread, Entities.now())
@@ -974,7 +974,10 @@ defmodule HalC2.Orchestration do
         end
       end)
 
-    with :ok <- result, do: {:ok, %{"sequence" => sequence(thread_id)}}
+    with :ok <- result do
+      release_settled(thread_id)
+      {:ok, %{"sequence" => sequence(thread_id)}}
+    end
   end
 
   # An agent settling its own thread during its turn (Upstream #17145): the turn asking
@@ -1080,6 +1083,8 @@ defmodule HalC2.Orchestration do
 
         release_session(thread_id, "Thread archived.")
       end
+
+      if type == "thread.settle", do: release_settled(thread_id)
 
       if type == "thread.runtime-mode.set",
         do: runtime_mode_changed(thread_id, command["runtimeMode"])
@@ -2010,6 +2015,13 @@ defmodule HalC2.Orchestration do
       end)
 
     if released == :ok, do: stop_session(thread_id), else: released
+  end
+
+  # Settled means done with the thread: its live session stops, ending the background
+  # work it left (a monitor, a dev server, subagents), as archiving's does. A thread
+  # with no runtime left has nothing to stop.
+  defp release_settled(thread_id) do
+    if runtime_pids(thread_id) != [], do: release_session(thread_id, "Thread settled.")
   end
 
   # A runtime runs under its provider plugin's sessions supervisor (`HalC2.Plugins`).
@@ -5897,6 +5909,26 @@ defmodule HalC2.Orchestration do
        when archived != nil,
        do: {:error, "#{titled(thread, command)} is already archived."}
 
+  # An archived thread keeps nothing running, and stopping a turn is the user's call:
+  # the client hides the action while the agent works, and the engine refuses it too,
+  # saying what is in the way, as settling does. A run still preparing its workspace is
+  # not the agent's yet (Upstream #20073); one its provider finished that has not
+  # settled is over, and the archive completes it (`archived_queue/3`).
+  defp refusal("thread.archive", command, thread, state) do
+    cond do
+      blocking_request?(state) ->
+        {:error,
+         "#{titled(thread, command)} is waiting on an approval or question. " <>
+           "Answer it or stop the thread before archiving."}
+
+      Enum.any?(StreamState.list(state, "run"), &(&1["status"] in ~w(starting running))) ->
+        {:error, "#{titled(thread, command)} is still running. Stop it before archiving."}
+
+      true ->
+        nil
+    end
+  end
+
   defp refusal("thread.unarchive", command, thread, _state) do
     if thread["archivedAt"] == nil, do: {:error, "#{titled(thread, command)} is not archived."}
   end
@@ -5922,8 +5954,8 @@ defmodule HalC2.Orchestration do
   # waiting on the user. A queued delegated-task result only wakes the agent, so it does
   # not count; settling cancels it (`archived_queue/3`).
   defp refusal("thread.settle", command, _thread, state) do
-    if settle_blocked?(state, Entities.now(), :manual),
-      do: {:error, unsettleable(command["threadId"])}
+    if blocker = settle_blocker(state, Entities.now(), :manual),
+      do: {:error, unsettleable(command["threadId"], blocker)}
   end
 
   # A snoozed thread rests until its wake time, so it must be able to: nothing may be
@@ -6159,24 +6191,39 @@ defmodule HalC2.Orchestration do
     end
   end
 
-  defp unsettleable(thread_id),
-    do: "Thread #{thread_id} has active or blocked work and cannot be settled."
+  # Upstream #17258: the refusal names the first thing in the way and how to clear it.
+  defp unsettleable(thread_id, :request),
+    do: "Thread #{thread_id} is waiting on an approval or question. Answer it before settling."
 
-  # Work in the way of settling, at `at`: a run going or queued for the user, a request
-  # waiting on the user (for an automatic settle, any one), or the user's newest message
-  # still waiting for the run that takes it.
-  defp settle_blocked?(state, at, mode) do
+  defp unsettleable(thread_id, :running),
+    do: "Thread #{thread_id} is still running. Stop it before settling."
+
+  defp unsettleable(thread_id, :queued),
+    do:
+      "Thread #{thread_id} has a queued message. Send it or remove it from the queue before settling."
+
+  # The first work in the way of settling at `at`, or nil: a request waiting on the user
+  # (for an automatic settle, any one), a run going or the user's newest message still
+  # waiting for the run that takes it, then a run queued for the user, held or not.
+  defp settle_blocker(state, at, mode) do
     runs = StreamState.list(state, "run")
 
-    Enum.any?(runs, fn run ->
-      run["status"] in @active_statuses or
-        (run["status"] == "queued" and not automatic?(state, run))
-    end) or
+    cond do
       if(mode == :automatic,
         do: Enum.any?(StreamState.list(state, "runtime-request"), &(&1["status"] == "pending")),
         else: blocking_request?(state)
-      ) or
-      queued_turn_start?(state, runs, at)
+      ) ->
+        :request
+
+      Enum.any?(runs, &(&1["status"] in @active_statuses)) or queued_turn_start?(state, runs, at) ->
+        :running
+
+      Enum.any?(runs, &(&1["status"] == "queued" and not automatic?(state, &1))) ->
+        :queued
+
+      true ->
+        nil
+    end
   end
 
   # `HalC2.Orchestration.Settlement.queued_turn_start?/2` on the stream, so a manual
@@ -6265,16 +6312,36 @@ defmodule HalC2.Orchestration do
 
   defp future?(_), do: false
 
-  # An archived thread's queued messages will not run.
+  # An archived thread's queued messages will not run. A run its provider finished
+  # that the thread has not settled ("waiting", as a thread imported from T3 Code can
+  # hold) is over, so it completes, as a fork copies it (`HalC2.Orchestration.Fork`):
+  # left "waiting" it would keep the session the archive stops (`release_session/2`).
   defp archived_queue("thread.archive", state, at) do
-    for run <- queued_runs(state) do
-      upsert(
-        state,
-        "run",
-        run["id"],
-        &Map.merge(&1, %{"status" => "cancelled", "queuePosition" => nil, "completedAt" => at})
-      )
-    end
+    cancelled =
+      for run <- queued_runs(state) do
+        upsert(
+          state,
+          "run",
+          run["id"],
+          &Map.merge(&1, %{"status" => "cancelled", "queuePosition" => nil, "completedAt" => at})
+        )
+      end
+
+    waiting = for %{"status" => "waiting", "id" => id} <- StreamState.list(state, "run"), do: id
+
+    finished =
+      for kind <- ~w(run run-attempt node),
+          entity <- StreamState.list(state, kind),
+          entity["status"] == "waiting" and (entity["runId"] || entity["id"]) in waiting,
+          do:
+            upsert(
+              state,
+              kind,
+              entity["id"],
+              &Map.merge(&1, %{"status" => "completed", "completedAt" => &1["completedAt"] || at})
+            )
+
+    cancelled ++ finished
   end
 
   # A deleted thread stops for good: its unfinished runs, their attempts and pending

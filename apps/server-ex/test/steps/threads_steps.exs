@@ -929,11 +929,12 @@ defmodule HalC2.Steps.Threads do
 
   # --- archive-delete.feature ------------------------------------------------------
 
+  # Queued behind a turn the user stopped: a running thread is not archived
+  # (thread-organization.feature).
   step "{string} has a queued turn", %{args: [thread]} = context do
-    context = World.working_thread(context, thread)
-    {{:ok, _}, context} = World.send_message(context, thread, "Queued follow-up")
-    [{_, run}] = World.queued(context, thread)
-    Map.merge(context, %{queued_run: run["id"], queued_thread: thread})
+    context = World.held_queue(context, thread, ["Queued follow-up"])
+    [run] = context.queued
+    Map.merge(context, %{queued_run: run, queued_thread: thread})
   end
 
   step "the queued turn is cancelled", context do
