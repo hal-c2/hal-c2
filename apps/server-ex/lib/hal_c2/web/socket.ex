@@ -1818,7 +1818,7 @@ defmodule HalC2.Web.Socket do
         {{mc, stream_id}, entry}
       end)
 
-    %{state | by_stream: by_stream, v: 13}
+    migrate(%{state | by_stream: by_stream, v: 13})
   end
 
   # Version 12: a socket with a session rechecks it on a timer, started here for one
