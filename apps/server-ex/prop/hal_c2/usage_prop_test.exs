@@ -21,6 +21,11 @@ defmodule HalC2.UsagePropTest do
   of their own window under their own settings; identical ones share one scan, and a
   caller that leaves stops no one else's reply. A history holding a rollout that cannot
   be read on its first read still answers, marked incomplete.
+
+  Windows paths: a folder on a Windows drive is named alike by a Windows MC, whatever
+  case and separators it writes the path in, and by a WSL MC reading it through
+  `/mnt/<letter>`, so both fingerprint it alike (upstream #24319); a Linux MC outside
+  WSL names none.
   """
 
   use ExUnit.Case, async: false
@@ -33,6 +38,33 @@ defmodule HalC2.UsagePropTest do
 
   @t0 1_790_000_000_000
   @limit 400
+
+  # --- Windows paths ----------------------------------------------------------------------------
+
+  property "a Windows drive's folder is named alike from Windows and from WSL",
+    numtests: HalC2.Prop.numtests(200) do
+    forall {letter, upper?, separator, segments} <-
+             {range(?a, ?z), boolean(), oneof(["/", "\\"]), list(segment())} do
+      drive = if upper?, do: String.upcase(<<letter>>), else: <<letter>>
+      windows = drive <> ":" <> Enum.map_join(segments, &(separator <> &1))
+      mounted = "/mnt/" <> <<letter>> <> Enum.map_join(segments, &("/" <> &1))
+      named = HalC2.Usage.windows_path(windows, {:win32, :nt}, false)
+
+      (named == HalC2.Usage.windows_path(mounted, {:unix, :linux}, true) and
+         named == String.upcase(<<letter>>) <> ":" <> Enum.map_join(segments, &("\\" <> &1)) and
+         HalC2.Usage.windows_path(mounted, {:unix, :linux}, false) == nil)
+      |> when_fail(
+        IO.puts("Windows: #{inspect(windows)} WSL: #{inspect(mounted)} → #{inspect(named)}")
+      )
+    end
+  end
+
+  defp segment do
+    let chars <-
+          non_empty(list(oneof([range(?a, ?z), range(?A, ?Z), range(?0, ?9), ?., ?-, ?\s]))) do
+      List.to_string(chars)
+    end
+  end
 
   # --- reading ----------------------------------------------------------------------------------
 
