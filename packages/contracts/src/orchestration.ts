@@ -337,6 +337,11 @@ export const ThreadPullRequestSnapshot = Schema.Struct({
   checksMissingSince: Schema.optional(Schema.NullOr(IsoDateTime)),
   // That head, once it has gone 15 minutes without a check; null before then.
   noChecks: Schema.optional(Schema.NullOr(Schema.String)),
+  // GitHub only: the head a read saw checks on, which never counts as having none.
+  checksSeenHead: Schema.optional(Schema.NullOr(Schema.String)),
+  // GitHub only: when the watch ended because the host kept refusing this account the
+  // pull request; absent while it is watched. Watching it again reads it again.
+  accessRefused: Schema.optional(IsoDateTime),
 });
 export type ThreadPullRequestSnapshot = typeof ThreadPullRequestSnapshot.Type;
 

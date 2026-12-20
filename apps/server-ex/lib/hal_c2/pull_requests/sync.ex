@@ -18,6 +18,13 @@ defmodule HalC2.PullRequests.Sync do
   shows, and kept until the row's links change. An MC without automatic actions
   (`HAL_C2_MC_NO_AUTO_ACTIONS`) does not poll: its timer sweeps nothing, and only
   what is asked for (`sweep/0`, `request/1`, a link appearing) is read.
+
+  A pull request GitHub refuses this account (`{:forbidden, _}` from the read) is read
+  again at the next sweep; after 8 refused reads in a row its watch ends: its links'
+  snapshots are kept, marked `accessRefused` (when), which `HalC2.PullRequests.Wakes`
+  tells the thread once, and the sweep no longer reads it. A request (watching it again,
+  a refresh, an action) reads it again, and a read the host answers clears the mark.
+  Any other failure, an outage included, keeps the watch going (upstream #29450).
   """
 
   use GenServer
@@ -28,9 +35,11 @@ defmodule HalC2.PullRequests.Sync do
   alias HalC2.Projection.PullRequests, as: Links
 
   @interval 60_000
+  # Refused reads in a row that end a pull request's watch, as upstream's (#29450).
+  @refusal_limit 8
   @slow_interval 15 * 60_000
   @snapshot_fields ~w(state title headBranch baseBranch isDraft updatedAt closedAt mergedAt)
-  @optional_fields ~w(author headSha additions deletions changedFiles reviewDecision checksState failedChecks mergeability activity ownActivity activities ownActivities commentStamp mergeQueue mergeQueueRemoval checksMissingSince noChecks)
+  @optional_fields ~w(author headSha additions deletions changedFiles reviewDecision checksState failedChecks mergeability activity ownActivity activities ownActivities commentStamp mergeQueue mergeQueueRemoval checksMissingSince noChecks checksSeenHead)
 
   @doc "Options: `interval`, the sweep period in ms, or nil for no timer and no first sweep."
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -67,9 +76,14 @@ defmodule HalC2.PullRequests.Sync do
        requested: MapSet.new(),
        retry_stacks: MapSet.new(),
        pending: MapSet.new(),
-       omitted: %{}
+       omitted: %{},
+       refusals: %{}
      }}
   end
+
+  # A release whose state predates the refusal count starts it empty.
+  @impl true
+  def code_change(_old_vsn, state, _extra), do: {:ok, Map.put_new(state, :refusals, %{})}
 
   @impl true
   def handle_call(:sweep, _from, state), do: {:reply, :ok, sweep(state, nil), :hibernate}
@@ -271,6 +285,7 @@ defmodule HalC2.PullRequests.Sync do
     state = %{
       state
       | last_synced: Map.take(state.last_synced, live),
+        refusals: Map.take(state.refusals, live),
         requested: MapSet.intersection(state.requested, MapSet.new(live)),
         retry_stacks: MapSet.intersection(state.retry_stacks, MapSet.new(live))
     }
@@ -302,13 +317,21 @@ defmodule HalC2.PullRequests.Sync do
       )
       |> Enum.reduce({state, MapSet.new()}, fn
         {:ok, {due, summaries}}, acc ->
-          Enum.reduce(due, acc, fn {key, entries}, acc ->
-            case summaries[refs[key]] do
-              %{} = summary -> sync_group(acc, key, refs[key], entries, snapshot(summary), now)
-              # Not answered, or the read failed: left for the next sweep.
-              _ -> acc
-            end
-          end)
+          # One host's writes wake each thread once (`HalC2.PullRequests.Wakes.hold/0`).
+          HalC2.PullRequests.Wakes.hold()
+
+          try do
+            Enum.reduce(due, acc, fn {key, entries}, acc ->
+              case summaries[refs[key]] do
+                %{} = summary -> sync_group(acc, key, refs[key], entries, snapshot(summary), now)
+                {:error, {:forbidden, _}} -> refused(acc, key, entries, now)
+                # Not answered, or the read failed: left for the next sweep.
+                _ -> acc
+              end
+            end)
+          after
+            HalC2.PullRequests.Wakes.release()
+          end
       end)
 
     state
@@ -362,6 +385,10 @@ defmodule HalC2.PullRequests.Sync do
       nil in snapshots ->
         true
 
+      # A watch the host kept refusing ended; only a request reads it again.
+      Enum.all?(snapshots, &is_binary(&1["accessRefused"])) ->
+        false
+
       Enum.any?(live, &(&1["state"] == "open")) ->
         true
 
@@ -402,7 +429,8 @@ defmodule HalC2.PullRequests.Sync do
         state
         | retry_stacks: MapSet.delete(state.retry_stacks, key),
           requested: MapSet.delete(state.requested, key),
-          last_synced: Map.put(state.last_synced, key, now)
+          last_synced: Map.put(state.last_synced, key, now),
+          refusals: Map.delete(state.refusals, key)
       }
 
       Enum.reduce(entries, {state, linked}, fn {row, link}, {state, linked} ->
@@ -449,8 +477,10 @@ defmodule HalC2.PullRequests.Sync do
           end
       end
 
+    # A read the host answered ends a refusal (`refused/4`), so it is written even when
+    # nothing else changed.
     if link["snapshot"] != nil and same_snapshot?(link["snapshot"], fields) and
-         link["stack"] == next_stack do
+         link["stack"] == next_stack and link["snapshot"]["accessRefused"] == nil do
       {ok?, linked}
     else
       result =
@@ -466,6 +496,36 @@ defmodule HalC2.PullRequests.Sync do
         })
 
       {ok? and match?({:ok, _}, result), linked}
+    end
+  end
+
+  # One more read of `key` the host refused: at the limit its links' snapshots are marked
+  # `accessRefused`, which ends their watch (`due?/4`), and the count starts again.
+  defp refused({state, linked}, key, entries, now) do
+    count = Map.get(state.refusals, key, 0) + 1
+
+    if count < @refusal_limit do
+      {%{state | refusals: Map.put(state.refusals, key, count)}, linked}
+    else
+      for {row, %{"snapshot" => %{} = snapshot} = link} <- entries,
+          snapshot["accessRefused"] == nil do
+        Orchestration.dispatch(%{
+          "type" => "thread.pull-request-link.sync",
+          "commandId" => "server:pr-sync:#{row["id"]}:#{HalC2.Environment.uuid4()}",
+          "threadId" => row["id"],
+          "host" => Links.normalize(link)["host"],
+          "repository" => link["repository"],
+          "number" => link["number"],
+          "snapshot" => Map.put(snapshot, "accessRefused", HalC2.Projection.JS.iso(now)),
+          "stack" => link["stack"]
+        })
+      end
+
+      {%{
+         state
+         | refusals: Map.delete(state.refusals, key),
+           requested: MapSet.delete(state.requested, key)
+       }, linked}
     end
   end
 
@@ -525,11 +585,19 @@ defmodule HalC2.PullRequests.Sync do
   # passed: a workflow that skips the change, a docs-only one, reports nothing at all,
   # and `HalC2.PullRequests.Wakes` tells the thread once (upstream #23863). Each sweep
   # works it out again, so the snapshot changes at the deadline itself, not at the
-  # next change on the host (upstream #25437).
+  # next change on the host (upstream #25437). A head whose checks a read saw
+  # (`checksSeenHead`) has checks whatever a later read lists (upstream #23863).
   defp without_checks(fields, previous, now) do
     head = fields["headSha"]
 
-    if fields["state"] == "open" and is_binary(head) and fields["checksState"] == nil do
+    seen? =
+      is_binary(head) and
+        (fields["checksState"] != nil or previous["checksSeenHead"] == head or
+           (previous["headSha"] == head and previous["checksState"] != nil))
+
+    fields = Map.put(fields, "checksSeenHead", if(seen?, do: head))
+
+    if fields["state"] == "open" and is_binary(head) and not seen? do
       since =
         with true <- previous["headSha"] == head,
              at when is_binary(at) <- previous["checksMissingSince"],

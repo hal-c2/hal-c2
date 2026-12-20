@@ -58,7 +58,11 @@ defmodule HalC2.PullRequestWakesPropTest do
     stamp is re-baselined by its first stamped snapshot, so an edit from before the
     stamp never wakes it, and an edit after it does, even mid-subscription-change.
     Generated syncs carry the stamp or not, and may carry an edit of the newest
-    comment instead of a post, so unstamped-to-stamped sequences are exercised.
+    comment instead of a post, so unstamped-to-stamped sequences are exercised;
+  - a watch the host kept refusing (`refused`, when the sync ended it) is news once
+    per ending to a link subscribed to anything, whatever kinds, after the rest, and
+    stays to be told when the link subscribes to more; a first snapshot already
+    refused is a baseline, and a later read the host answers takes nothing back.
   """
 
   use ExUnit.Case, async: false
@@ -204,7 +208,7 @@ defmodule HalC2.PullRequestWakesPropTest do
   # else and by the signed-in account, and the newest removal from the merge queue:
   # at most one of them new, the rest as last time.
   defp sync_call(state, linked) do
-    let [n, s, checks, merge, head, missing, stamped, posted] <- [
+    let [n, s, checks, merge, head, missing, stamped, posted, refused] <- [
           oneof(linked),
           frequency([{6, "open"}, {1, "merged"}, {1, "closed"}]),
           # No checks often enough that a head long without them is told and then heard.
@@ -227,7 +231,9 @@ defmodule HalC2.PullRequestWakesPropTest do
             {1, :rem},
             {2, :comment_edit},
             {1, :own_comment_edit}
-          ])
+          ]),
+          # When the sync ended a watch the host kept refusing, mostly never.
+          frequency([{6, nil}, {1, "2030-01-02T00:00:00Z"}, {1, "2030-01-03T00:00:00Z"}])
         ] do
       previous = snapshot_of(state, n)
       last = previous || @none
@@ -251,7 +257,8 @@ defmodule HalC2.PullRequestWakesPropTest do
            merge: merge,
            head: head,
            no_checks: if(missing and s == "open" and checks == nil, do: head),
-           stamped: stamped
+           stamped: stamped,
+           refused: refused
          }
          |> Map.merge(posts)
          |> Map.merge(edits)
@@ -429,7 +436,13 @@ defmodule HalC2.PullRequestWakesPropTest do
 
   defp hear_enabled(state, %{told: told, snapshot: snapshot} = link, notify, enabled) do
     {heard, pending} = Enum.split_with(news(state, told, snapshot), &(event(&1) in enabled))
-    kept = pending |> Enum.flat_map(&fields/1) |> Map.new(&{&1, told[&1]})
+
+    kept =
+      pending
+      |> Enum.flat_map(&fields/1)
+      |> then(&if(events(link.notify) == [], do: &1, else: [:refused | &1]))
+      |> Map.new(&{&1, told[&1]})
+
     told = told |> advance(snapshot, heard) |> Map.merge(kept)
 
     # The restored comment time is the baselined one: the stamp it came with
@@ -512,7 +525,7 @@ defmodule HalC2.PullRequestWakesPropTest do
   defp hear(state, %{told: told, snapshot: snapshot} = link) do
     news = told_news(state, told, snapshot)
 
-    case subscribed(link, news) do
+    case subscribed(link, news) ++ refused(link, told, snapshot) do
       [] -> %{link | told: advance(told, snapshot, news)}
       _ when state.busy -> link
       _ -> %{link | told: advance(told, snapshot, news)}
@@ -554,9 +567,20 @@ defmodule HalC2.PullRequestWakesPropTest do
         ]),
       rem: Enum.max([told.rem, snapshot.rem]),
       no_checks: snapshot.no_checks || told.no_checks,
-      stamped: told.stamped or snapshot.stamped
+      stamped: told.stamped or snapshot.stamped,
+      refused: snapshot.refused || told[:refused]
     }
   end
+
+  # A watch the host refused is told once per ending, to a link subscribed to anything.
+  defp refused(link, told, snapshot),
+    do:
+      if(
+        snapshot.refused != nil and snapshot.refused != told[:refused] and
+          events(link.notify) != [],
+        do: [:refused],
+        else: []
+      )
 
   # What is worth telling, in the order the message tells it. Activity is told as it is
   # numbered past what was heard of its kind, someone else's oldest first, then the
@@ -622,7 +646,7 @@ defmodule HalC2.PullRequestWakesPropTest do
   defp pending(state) do
     for {n, %{told: told, snapshot: snapshot} = link} <- state.links,
         told != nil and snapshot != nil,
-        news = subscribed(link, told_news(state, told, snapshot)),
+        news = subscribed(link, told_news(state, told, snapshot)) ++ refused(link, told, snapshot),
         news != [],
         do: {n, news}
   end
@@ -687,6 +711,7 @@ defmodule HalC2.PullRequestWakesPropTest do
   defp label(:no_checks), do: "no checks reported"
   defp label({:activity, :review}), do: "new review"
   defp label({:activity, :comment}), do: "new comment"
+  defp label(:refused), do: "stopped watching, access refused"
 
   # --- the real side ----------------------------------------------------------------
 
@@ -797,7 +822,10 @@ defmodule HalC2.PullRequestWakesPropTest do
             "mergeQueue" => nil,
             "mergeQueueRemoval" => removal
           }
-          |> then(&if(snapshot.stamped, do: Map.put(&1, "commentStamp", "edited"), else: &1)),
+          |> then(&if(snapshot.stamped, do: Map.put(&1, "commentStamp", "edited"), else: &1))
+          |> then(
+            &if(snapshot.refused, do: Map.put(&1, "accessRefused", snapshot.refused), else: &1)
+          ),
         "stack" => nil
       })
     end)

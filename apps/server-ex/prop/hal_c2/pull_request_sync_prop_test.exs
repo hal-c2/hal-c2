@@ -26,7 +26,13 @@ defmodule HalC2.PullRequestSyncPropTest do
     its other links in the sweep, and no sweep fails over it;
   - a read fetches the text of the newest comment (the quote a wake carries) only
     when no link to the pull request holds that comment yet, in one batch, and a read
-    whose comments did not change fetches none.
+    whose comments did not change fetches none;
+  - a read the host refuses (GitHub's FORBIDDEN) changes no link and is asked again at
+    the next sweep, even of a pull request read lately; after 8 refused in a row its
+    links are marked refused and the sweep leaves the pull request alone, unless a link
+    has never been read; a request reads it again, and a read the host answers clears
+    the mark, except on a link the answer would take a merge away from. A restart
+    starts the count over (upstream #29450).
 
   A day passing is modelled by the host answering a pull request as closed days ago,
   since the sweep reads the age from the stored snapshot's `closedAt`.
@@ -42,6 +48,7 @@ defmodule HalC2.PullRequestSyncPropTest do
   @numbers [1, 2]
   @fake_gh Path.expand("../../test/support/fake_gh.py", __DIR__)
   @slow 15 * 60_000
+  @refusal_limit 8
 
   property "a sweep reads exactly the pull requests that are due",
     numtests: HalC2.Prop.numtests(40),
@@ -91,7 +98,9 @@ defmodule HalC2.PullRequestSyncPropTest do
   # :stale} for those read since the Sync process started, :stale once 15 minutes passed;
   # host: what the host answers now; settled: the threads settled; said: %{number =>
   # comments on the host}; held: %{{thread, number} => the comments its link's snapshot
-  # was written with}.
+  # was written with}; refusals: %{number => refused reads in a row}; requested: the
+  # numbers a request asked for that no answered read has taken yet; ended: the
+  # {thread, number} links marked refused.
   def initial_state,
     do: %{
       linked: %{},
@@ -100,7 +109,10 @@ defmodule HalC2.PullRequestSyncPropTest do
       host: Map.new(@numbers, &{&1, :open}),
       settled: MapSet.new(),
       said: %{},
-      held: %{}
+      held: %{},
+      refusals: %{},
+      requested: MapSet.new(),
+      ended: MapSet.new()
     }
 
   def command(_state) do
@@ -109,7 +121,11 @@ defmodule HalC2.PullRequestSyncPropTest do
       {6, {:call, __MODULE__, :sweep, []}},
       {4,
        {:call, __MODULE__, :host_says,
-        [oneof(@numbers), oneof([:open, :open, :merged, :merged_untimed, :closed, :old_closed])]}},
+        [
+          oneof(@numbers),
+          oneof([:open, :open, :merged, :merged_untimed, :closed, :old_closed, :refused])
+        ]}},
+      {2, {:call, __MODULE__, :sweeps, [@refusal_limit]}},
       {2, {:call, __MODULE__, :request, [oneof(@numbers)]}},
       {3, {:call, __MODULE__, :seen, [oneof(@numbers), oneof(~w(open merged closed))]}},
       {3, {:call, __MODULE__, :comment, [oneof(@numbers)]}},
@@ -131,11 +147,15 @@ defmodule HalC2.PullRequestSyncPropTest do
   def next_state(state, _result, {:call, _, :link, [thread, n]}) do
     state
     |> Map.update!(:linked, &Map.update(&1, n, [thread], fn threads -> [thread | threads] end))
-    |> read(n)
+    |> request_read(n)
   end
 
   def next_state(state, _result, {:call, _, :sweep, []}),
     do: Enum.reduce(due(state), state, &read(&2, &1))
+
+  def next_state(state, _result, {:call, _, :sweeps, [k]}),
+    do:
+      Enum.reduce(1..k, state, fn _, state -> next_state(state, nil, {:call, nil, :sweep, []}) end)
 
   def next_state(state, _result, {:call, _, :host_says, [n, answer]}),
     do: %{state | host: Map.put(state.host, n, answer)}
@@ -144,15 +164,16 @@ defmodule HalC2.PullRequestSyncPropTest do
     do: %{state | said: Map.update(state.said, n, 1, &(&1 + 1))}
 
   def next_state(state, _result, {:call, _, :request, [n]}),
-    do: if(Map.has_key?(state.linked, n), do: read(state, n), else: state)
+    do: if(Map.has_key?(state.linked, n), do: request_read(state, n), else: state)
 
   def next_state(state, _result, {:call, _, :seen, [n, seen]}),
-    do: if(seen_differs?(state, n, seen), do: read(state, n), else: state)
+    do: if(seen_differs?(state, n, seen), do: request_read(state, n), else: state)
 
   def next_state(state, _result, {:call, _, :minutes_pass, []}),
     do: %{state | read: Map.new(state.read, fn {n, _} -> {n, :stale} end)}
 
-  def next_state(state, _result, {:call, _, :restart, []}), do: %{state | read: %{}}
+  def next_state(state, _result, {:call, _, :restart, []}),
+    do: %{state | read: %{}, refusals: %{}, requested: MapSet.new()}
 
   # A link that is not an object leaves the thread's other links as they were.
   def next_state(state, _result, {:call, _, :damage, [_thread]}), do: state
@@ -165,17 +186,32 @@ defmodule HalC2.PullRequestSyncPropTest do
 
   # What the host was asked about, in order of number, and the comments whose text was
   # read: the newest of each pull request read, unless a link to it holds it already.
+  def postcondition(state, {:call, _, :sweeps, [k]}, {asked, bodies}) do
+    {expected, news, _state} =
+      Enum.reduce(1..k, {[], [], state}, fn _, {expected, news, state} ->
+        sweep = {:call, nil, :sweep, []}
+
+        {expected ++ reads(state, sweep), news ++ news(state, reads(state, sweep)),
+         next_state(state, nil, sweep)}
+      end)
+
+    asked == Enum.sort(expected) and bodies == Enum.sort(news)
+  end
+
   def postcondition(state, call, {asked, bodies}) do
     expected = reads(state, call)
+    asked == expected and bodies == Enum.sort(news(state, expected))
+  end
 
-    news =
-      for n <- expected,
-          said = Map.get(state.said, n, 0),
-          said > 0,
-          not Enum.any?(Map.get(state.linked, n, []), &(state.held[{&1, n}] == said)),
-          do: comment_id(n, said)
-
-    asked == expected and bodies == Enum.sort(news)
+  # The newest comment of each pull request in `reads` the host answers for, unless a
+  # link to it holds it already.
+  defp news(state, reads) do
+    for n <- reads,
+        state.host[n] != :refused,
+        said = Map.get(state.said, n, 0),
+        said > 0,
+        not Enum.any?(Map.get(state.linked, n, []), &(state.held[{&1, n}] == said)),
+        do: comment_id(n, said)
   end
 
   defp reads(state, {:call, _, :sweep, []}), do: due(state)
@@ -205,9 +241,36 @@ defmodule HalC2.PullRequestSyncPropTest do
     end)
   end
 
+  # A request reads `n` at once, and every sweep after until the host answers or the
+  # refusals end its watch.
+  defp request_read(state, n),
+    do: read(%{state | requested: MapSet.put(state.requested, n)}, n)
+
+  # A read the host refuses changes no link; the 8th in a row marks every link of `n`
+  # that was ever read, and drops the request.
+  defp read(%{host: host} = state, n) when :erlang.map_get(n, host) == :refused do
+    count = Map.get(state.refusals, n, 0) + 1
+
+    if count < @refusal_limit do
+      %{state | refusals: Map.put(state.refusals, n, count)}
+    else
+      %{
+        state
+        | refusals: Map.delete(state.refusals, n),
+          requested: MapSet.delete(state.requested, n),
+          ended:
+            MapSet.union(
+              state.ended,
+              MapSet.new(for t <- state.linked[n], state.shown[{t, n}] != nil, do: {t, n})
+            )
+      }
+    end
+  end
+
   # A read writes the host's answer to every link of `n`, except one that shows merged,
   # which only gains its merge time; the whole snapshot, comments included, is written
-  # unless the answer would take a merged link's merge (or merge time) away.
+  # (and the refusal mark cleared) unless the answer would take a merged link's merge
+  # (or merge time) away.
   defp read(state, n),
     do: %{
       state
@@ -225,20 +288,33 @@ defmodule HalC2.PullRequestSyncPropTest do
               do: held,
               else: Map.put(held, {thread, n}, Map.get(state.said, n, 0))
           end),
-        read: Map.put(state.read, n, :fresh)
+        ended:
+          Enum.reduce(state.linked[n], state.ended, fn thread, ended ->
+            if unmerges?(state.shown[{thread, n}], state.host[n]),
+              do: ended,
+              else: MapSet.delete(ended, {thread, n})
+          end),
+        read: Map.put(state.read, n, :fresh),
+        refusals: Map.delete(state.refusals, n),
+        requested: MapSet.delete(state.requested, n)
     }
 
   defp unmerges?(:merged, answer), do: answer != :merged
   defp unmerges?(:merged_untimed, answer), do: answer not in [:merged, :merged_untimed]
   defp unmerges?(_shown, _answer), do: false
 
-  # The pull requests a sweep must ask the host about: one an unsettled thread's link
-  # shows open, or closed lately or merged with no merge time, and not read for 15 minutes.
+  # The pull requests a sweep must ask the host about: one requested, or with a link
+  # never read; else, unless every link is marked refused, one an unsettled thread's
+  # link shows open, or closed lately or merged with no merge time, and not read for 15
+  # minutes.
   defp due(state) do
     for {n, threads} <- Enum.sort(state.linked),
         live = for(t <- threads, t not in state.settled, do: state.shown[{t, n}]),
-        :open in live or
-          ((:closed in live or :merged_untimed in live) and state.read[n] in [nil, :stale]),
+        n in state.requested or Enum.any?(threads, &(state.shown[{&1, n}] == nil)) or
+          (not Enum.all?(threads, &({&1, n} in state.ended)) and
+             (:open in live or
+                ((:closed in live or :merged_untimed in live) and
+                   state.read[n] in [nil, :stale]))),
         do: n
   end
 
@@ -267,6 +343,17 @@ defmodule HalC2.PullRequestSyncPropTest do
   def sweep do
     settle()
     asked(fn -> :ok = HalC2.PullRequests.Sync.sweep() end)
+  end
+
+  # `k` sweeps in a row, as `k` minutes pass on a live MC, each on the rows the one
+  # before wrote.
+  def sweeps(k) do
+    asked(fn ->
+      for _ <- 1..k do
+        settle()
+        :ok = HalC2.PullRequests.Sync.sweep()
+      end
+    end)
   end
 
   def host_says(n, answer) do
@@ -517,7 +604,8 @@ defmodule HalC2.PullRequestSyncPropTest do
            "author" => %{"login" => "octocat"},
            "commits" => %{"nodes" => []},
            "comments" => %{"nodes" => comments(n)},
-           "reviews" => %{"nodes" => []}
+           "reviews" => %{"nodes" => []},
+           "accessRefused" => answer == :refused
          }}
       end)
 
@@ -548,7 +636,7 @@ defmodule HalC2.PullRequestSyncPropTest do
     end
   end
 
-  defp state(:open), do: "OPEN"
+  defp state(open) when open in [:open, :refused], do: "OPEN"
   defp state(merged) when merged in [:merged, :merged_untimed], do: "MERGED"
   defp state(_closed), do: "CLOSED"
 

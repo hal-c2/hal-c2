@@ -48,8 +48,16 @@ defmodule HalC2.PullRequests.Wakes do
   the news as heard and is left to settle instead of being woken; a close it is
   subscribed to is told first (`untold_close?/2`), and the thread settles after.
 
+  A watch the host kept refusing (the snapshot's `accessRefused`, from
+  `HalC2.PullRequests.Sync`) is told once, as `:refused`, to a thread subscribed to
+  any of its news, which is told to watch it again only if it is still open.
+
   Each sidebar row whose links may hold something to hear is checked, and every
   thread once at start. `sweep/0` checks every thread now and returns when it is done.
+  While a sync pass writes one host's links (`hold/0` to `release/0`), rows are held
+  and checked once it is done, so pull requests changed in one pass share one wake
+  rather than waking with whichever was written before a row went out (upstream
+  #35109).
   """
 
   use GenServer
@@ -68,6 +76,15 @@ defmodule HalC2.PullRequests.Wakes do
   @doc "Checks every thread now."
   def sweep, do: GenServer.call(__MODULE__, :sweep, :infinity)
 
+  @doc """
+  Holds row checks until the caller calls `release/0` or exits: a sync pass about to
+  write several links. Does nothing while this process is not running.
+  """
+  def hold, do: GenServer.cast(__MODULE__, {:hold, self()})
+
+  @doc "Ends the caller's `hold/0`; the rows held meanwhile are checked now."
+  def release, do: GenServer.cast(__MODULE__, {:release, self()})
+
   @impl true
   def init(_opts) do
     :ok = HalC2.Shell.subscribe(self())
@@ -76,7 +93,7 @@ defmodule HalC2.PullRequests.Wakes do
     # for an off-to-on turn (or from not knowing, when one may have been
     # missed or rows were held while Settings was down), never for an
     # unrelated write while they are on.
-    {:ok, %{wakes_enabled: known_wakes()}, {:continue, :sweep}}
+    {:ok, %{wakes_enabled: known_wakes(), holds: %{}}, {:continue, :sweep}}
   end
 
   # Before the settings watch was kept in Settings itself, older releases held
@@ -86,13 +103,13 @@ defmodule HalC2.PullRequests.Wakes do
   @impl true
   def code_change(_old_vsn, nil, _extra) do
     send(self(), :watch_settings)
-    {:ok, %{wakes_enabled: nil}}
+    {:ok, %{wakes_enabled: nil, holds: %{}}}
   end
 
   def code_change(_old_vsn, state, _extra) do
     {monitor, state} = Map.pop(state, :settings)
     if is_reference(monitor), do: Process.demonitor(monitor, [:flush])
-    {:ok, Map.put_new(state, :wakes_enabled, nil)}
+    {:ok, state |> Map.put_new(:wakes_enabled, nil) |> Map.put_new(:holds, %{})}
   end
 
   @impl true
@@ -103,6 +120,36 @@ defmodule HalC2.PullRequests.Wakes do
   @impl true
   def handle_call(:sweep, _from, state) do
     {:reply, :ok, check_all(state), :hibernate}
+  end
+
+  @impl true
+  def handle_cast({:hold, pid}, state) do
+    if Map.has_key?(state.holds, pid),
+      do: {:noreply, state},
+      else: {:noreply, %{state | holds: Map.put(state.holds, pid, Process.monitor(pid))}}
+  end
+
+  def handle_cast({:release, pid}, state) do
+    case state.holds[pid] do
+      nil ->
+        {:noreply, state}
+
+      ref ->
+        Process.demonitor(ref, [:flush])
+        {:noreply, unhold(state, pid), :hibernate}
+    end
+  end
+
+  # The last hold ended: the rows held meanwhile are checked, the latest of each.
+  defp unhold(state, pid) do
+    state = %{state | holds: Map.delete(state.holds, pid)}
+
+    if map_size(state.holds) == 0 do
+      {held, state} = Map.pop(state, :held, %{})
+      check_rows(Map.values(held), state)
+    else
+      state
+    end
   end
 
   @impl true
@@ -120,7 +167,22 @@ defmodule HalC2.PullRequests.Wakes do
   end
 
   def handle_info({:hal_c2_shell, {:rows, mc, rows}}, state) when mc == node() do
-    {:noreply, check_rows(rows, state), :hibernate}
+    if map_size(state.holds) == 0 do
+      {:noreply, check_rows(rows, state), :hibernate}
+    else
+      held =
+        Enum.reduce(rows, Map.get(state, :held, %{}), fn {id, _} = row, held ->
+          Map.put(held, id, row)
+        end)
+
+      {:noreply, Map.put(state, :held, held)}
+    end
+  end
+
+  def handle_info({:DOWN, ref, :process, pid, _reason}, state) do
+    if state.holds[pid] == ref,
+      do: {:noreply, unhold(state, pid), :hibernate},
+      else: {:noreply, state}
   end
 
   # Deferred watch from `code_change/3` on an ancient release (or a timer
@@ -421,8 +483,12 @@ defmodule HalC2.PullRequests.Wakes do
               else: Enum.reject(changes, &(event(&1) == "comments"))
           end)
 
-        # News of a kind the thread is not subscribed to is heard without telling.
-        case Enum.filter(changes, &(event(&1) in subscribed(link))) do
+        # News of a kind the thread is not subscribed to is heard without telling; a
+        # watch the host refused is told to a thread subscribed to anything of it.
+        refused =
+          if refused?(heard, snapshot) and subscribed(link) != [], do: [:refused], else: []
+
+        case Enum.filter(changes, &(event(&1) in subscribed(link))) ++ refused do
           [] -> {Map.put(link, "heard", advance(heard, snapshot, changes)), []}
           _ when not idle? -> {link, []}
           told -> {Map.put(link, "heard", advance(heard, snapshot, changes)), told}
@@ -456,6 +522,12 @@ defmodule HalC2.PullRequests.Wakes do
       :closed in changes(heard, snapshot) and "closed" in subscribed(link) and
       host_on?(gates, link)
   end
+
+  # The host refused the pull request until its watch ended (`HalC2.PullRequests.Sync`)
+  # since the thread last heard it.
+  defp refused?(heard, snapshot),
+    do:
+      is_binary(snapshot["accessRefused"]) and snapshot["accessRefused"] != heard["accessRefused"]
 
   @doc "The kinds of news `link` wakes its thread with: its `notify`, or every kind."
   def subscribed(%{"notify" => notify}) when is_list(notify), do: notify
@@ -494,9 +566,12 @@ defmodule HalC2.PullRequests.Wakes do
     if is_map(heard) and is_map(snapshot) and enabled != [] do
       {consumed, pending} = Enum.split_with(changes(heard, snapshot), &(event(&1) in enabled))
 
+      # A refused watch (`refused?/2`) waiting to be told is news of every kind it was
+      # subscribed to, so it stays to be told too.
       kept =
         pending
         |> Enum.flat_map(&Map.fetch!(@heard_fields, event(&1)))
+        |> then(&if(before == [], do: &1, else: &1 ++ ["accessRefused"]))
         |> Map.new(&{&1, held(heard, &1)})
 
       # A conflict heard before heads were kept has no head to restore.
@@ -504,7 +579,9 @@ defmodule HalC2.PullRequests.Wakes do
         heard
         |> advance(snapshot, consumed)
         |> Map.merge(kept)
-        |> Map.reject(fn {key, value} -> key == "conflictHead" and value == nil end)
+        |> Map.reject(fn {key, value} ->
+          key in ~w(conflictHead accessRefused) and value == nil
+        end)
 
       # Restoring a pending comment's marker on a link heard before comment
       # edits were stamped must not stamp it from that edit: the marker goes
@@ -594,6 +671,16 @@ defmodule HalC2.PullRequests.Wakes do
     |> advance_removal(heard, snapshot)
     |> advance_conflict(heard, snapshot, mergeability)
     |> advance_no_checks(heard, snapshot)
+    |> advance_refused(heard, snapshot)
+  end
+
+  # `accessRefused` is when the last watch the thread heard the host refuse ended
+  # (`refused?/2`), kept once there was one.
+  defp advance_refused(next, heard, snapshot) do
+    case snapshot["accessRefused"] || heard["accessRefused"] do
+      nil -> next
+      at -> Map.put(next, "accessRefused", at)
+    end
   end
 
   # `noChecksHead` is the last head the thread heard had no checks past the deadline
@@ -795,16 +882,17 @@ defmodule HalC2.PullRequests.Wakes do
         "#{name(link)}: #{Enum.map_join(changes, ", ", &label/1)}"
       end)
 
-    names = Enum.map(news, fn {link, _} -> name(link) end)
-
-    # Upstream #24781: woken agents linked, watched or listed the pull request again.
-    {stays, them} =
-      if length(names) == 1, do: {"stays", "it"}, else: {"stay", "them"}
+    {stopped, watched} = Enum.split_with(news, fn {_link, changes} -> :refused in changes end)
 
     text =
       Enum.map_join(news, "\n\n", fn {link, changes} -> describe(link, changes) end) <>
-        "\n\n#{Enum.join(names, ", ")} #{stays} linked and watched: " <>
-        "do not link, watch or list #{them} again. " <>
+        "\n\n" <>
+        footer(watched, "linked and watched: do not link, watch or list ~s again. ") <>
+        footer(
+          stopped,
+          "linked, but no longer watched: call subscribe_pull_request on ~s again " <>
+            "only if it is still open. "
+        ) <>
         "list_thread_pull_requests lists every pull request this thread owns. " <>
         "unsubscribe_pull_request stops some or all of these messages for one; " <>
         "unlinking it (unlink_pull_request) or settling the thread stops them all."
@@ -830,6 +918,16 @@ defmodule HalC2.PullRequests.Wakes do
         "summary" => summary
       }
     }
+  end
+
+  # Upstream #24781: woken agents linked, watched or listed the pull request again.
+  # Upstream #27953: a watch that ended told the agent to watch it again, closed or not.
+  defp footer([], _says), do: ""
+
+  defp footer(news, says) do
+    names = Enum.map(news, fn {link, _} -> name(link) end)
+    {stays, them} = if length(names) == 1, do: {"stays", "it"}, else: {"stay", "them"}
+    "#{Enum.join(names, ", ")} #{stays} " <> String.replace(says, "~s", them)
   end
 
   defp describe(link, changes) do
@@ -864,6 +962,9 @@ defmodule HalC2.PullRequests.Wakes do
 
         :conflicting ->
           "- It conflicts with its base branch."
+
+        :refused ->
+          refused_line()
 
         :merged ->
           "- It was merged."
@@ -911,6 +1012,9 @@ defmodule HalC2.PullRequests.Wakes do
         :conflicting ->
           "- It conflicts with its base branch."
 
+        :refused ->
+          refused_line()
+
         :merged ->
           "- It was merged."
 
@@ -950,6 +1054,9 @@ defmodule HalC2.PullRequests.Wakes do
 
         :conflicting ->
           "- It conflicts with its base branch."
+
+        :refused ->
+          refused_line()
 
         :merged ->
           "- It was merged."
@@ -1006,6 +1113,11 @@ defmodule HalC2.PullRequests.Wakes do
   end
 
   defp left_merge_queue(_link, _repository, _number, _reason), do: "It left the merge queue."
+
+  defp refused_line,
+    do:
+      "- The host kept refusing access to it, so it is no longer watched. " <>
+        "Check it yourself, and call subscribe_pull_request only if it is still open."
 
   # Not a pass: nothing reported, which a workflow that skips the change (a docs-only
   # one) also looks like (upstream #23863).
@@ -1193,6 +1305,7 @@ defmodule HalC2.PullRequests.Wakes do
   defp label(:conflicting), do: "merge conflict"
   defp label(:merged), do: "merged"
   defp label(:closed), do: "closed"
+  defp label(:refused), do: "stopped watching, access refused"
   defp label({:left_merge_queue, _}), do: "left merge queue"
   defp label({:activity, %{"kind" => "review"}}), do: "new review"
   defp label({:activity, _}), do: "new comment"
@@ -1201,10 +1314,17 @@ defmodule HalC2.PullRequests.Wakes do
     failed_queue? = {:left_merge_queue, "failed_checks"} in changes
 
     cond do
-      failed_queue? or Enum.any?(changes, &(&1 in [:checks_failing, :conflicting])) -> "failed"
-      :closed in changes -> "cancelled"
-      Enum.any?(changes, &(&1 in [:merged, :checks_passing])) -> "completed"
-      true -> "updated"
+      failed_queue? or Enum.any?(changes, &(&1 in [:checks_failing, :conflicting, :refused])) ->
+        "failed"
+
+      :closed in changes ->
+        "cancelled"
+
+      Enum.any?(changes, &(&1 in [:merged, :checks_passing])) ->
+        "completed"
+
+      true ->
+        "updated"
     end
   end
 end

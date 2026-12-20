@@ -138,6 +138,26 @@ defmodule HalC2.PullRequests.SubscriptionsTest do
     assert Wakes.resubscribe(waiting, ["reviews"])["heard"] == @heard
   end
 
+  @refused %{"accessRefused" => "2030-01-02T00:00:00Z"}
+
+  test "a watch the host refused is told once to a link subscribed to anything" do
+    assert {_, [told], [{_, [:refused]}]} = Wakes.hear([link(["reviews"], @refused)], false, true)
+    assert told["heard"]["accessRefused"] == @refused["accessRefused"]
+    assert {_, _, []} = Wakes.hear([told], false, true)
+
+    assert {[quiet], _, []} = Wakes.hear([link([], @refused)], false, true)
+    assert quiet["heard"]["accessRefused"] == @refused["accessRefused"]
+  end
+
+  test "a refused watch waiting on a busy thread stays to be told when the link subscribes to more" do
+    waiting = link(["reviews"], @refused)
+    assert {[^waiting], _, []} = Wakes.hear([waiting], false, false)
+
+    more = Wakes.resubscribe(waiting, ["reviews", "checks"])
+    refute Map.has_key?(more["heard"], "accessRefused")
+    assert {_, _, [{_, [:refused]}]} = Wakes.hear([more], false, true)
+  end
+
   # Restoring a pending comment on a link heard before comment edits were
   # stamped must not stamp it from that edit: the next hear would tell the
   # historical edit instead of re-baselining it.

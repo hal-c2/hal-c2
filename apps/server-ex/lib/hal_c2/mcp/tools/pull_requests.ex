@@ -30,12 +30,16 @@ defmodule HalC2.Mcp.Tools.PullRequests do
 
   # Links the pull request (as link_pull_request would) and sets which of its news
   # wakes this thread: `events`, or every kind when it is omitted. They are set on the
-  # link after it is made, so they hold even when another call linked it first.
+  # link after it is made, so they hold even when another call linked it first. A link
+  # already there is read again now, which resumes a watch the host had refused
+  # (`HalC2.PullRequests.Sync`).
   def run("subscribe_pull_request", args, %{row: me}) do
     with {:ok, target} <- target(args, me),
          {:ok, notify} <- events(args["events"]),
          {:ok, already?} <- link(target, me, %{"notify" => notify}),
          {:ok, %{"events" => events}} <- set_notify(target, me, %{"notify" => notify}) do
+      if already?, do: HalC2.PullRequests.Sync.request(target)
+
       {:ok,
        target
        |> Map.put("events", events)
