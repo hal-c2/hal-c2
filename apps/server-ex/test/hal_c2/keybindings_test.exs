@@ -113,4 +113,87 @@ defmodule HalC2.KeybindingsTest do
              %{"key" => "mod+k", "command" => "commandPalette.toggle"}
            ]
   end
+
+  # A program holding the file makes the rename fail on Windows: the save waits it out
+  # for a bounded number of tries, then gives up and leaves the file as it was.
+  describe "on Windows, a program holding the file" do
+    setup do
+      put_env(:os_type, {:win32, :nt})
+      put_env(:hold_wait_ms, 0)
+      :ok
+    end
+
+    defp put_env(key, value) do
+      previous = Application.fetch_env(:hal_c2, key)
+      Application.put_env(:hal_c2, key, value)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, old} -> Application.put_env(:hal_c2, key, old)
+          :error -> Application.delete_env(:hal_c2, key)
+        end
+      end)
+    end
+
+    defp hold(count) do
+      holds = :counters.new(1, [])
+      :counters.put(holds, 1, count)
+
+      put_env(:file_rename, fn tmp, path ->
+        :counters.add(holds, 1, -1)
+        if :counters.get(holds, 1) >= 0, do: {:error, :ebusy}, else: File.rename(tmp, path)
+      end)
+    end
+
+    @rule %{"key" => "mod+j", "command" => "terminal.toggle"}
+
+    test "the save is made once it lets go", %{path: path} do
+      hold(20)
+      assert {:ok, %{"rules" => [@rule]}} = HalC2.Keybindings.upsert(@rule)
+      assert JSON.decode!(File.read!(path)) == [@rule]
+    end
+
+    test "the save gives up after about two seconds and leaves no file behind", %{path: path} do
+      hold(21)
+      assert {:error, _} = HalC2.Settings.edit_keybindings(&(&1 ++ [@rule]))
+      refute File.exists?(path)
+      assert File.ls!(Path.dirname(path)) |> Enum.filter(&(&1 =~ "keybindings")) == []
+    end
+
+    test "a file saved by someone else meanwhile is kept", %{path: path} do
+      theirs = %{"key" => "mod+k", "command" => "commandPalette.toggle"}
+
+      put_env(:file_rename, fn _tmp, _path ->
+        File.write!(path, JSON.encode!([theirs]))
+        {:error, :eacces}
+      end)
+
+      assert {:error, message} = HalC2.Settings.edit_keybindings(&(&1 ++ [@rule]))
+      assert message =~ "changed meanwhile"
+      assert JSON.decode!(File.read!(path)) == [theirs]
+    end
+  end
+
+  test "on any other system a held file fails the save at once", %{path: path} do
+    tries = :counters.new(1, [])
+    previous = Application.fetch_env(:hal_c2, :file_rename)
+
+    Application.put_env(:hal_c2, :file_rename, fn _tmp, _path ->
+      :counters.add(tries, 1, 1)
+      {:error, :eacces}
+    end)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, old} -> Application.put_env(:hal_c2, :file_rename, old)
+        :error -> Application.delete_env(:hal_c2, :file_rename)
+      end
+    end)
+
+    assert {:error, _} =
+             HalC2.Settings.edit_keybindings(&(&1 ++ [%{"key" => "a", "command" => "b"}]))
+
+    assert :counters.get(tries, 1) == 1
+    refute File.exists?(path)
+  end
 end
