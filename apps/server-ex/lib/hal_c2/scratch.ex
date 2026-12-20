@@ -30,10 +30,16 @@ defmodule HalC2.Scratch do
     Path.join(dir, "#{prefix}-#{System.pid()}-#{System.unique_integer([:positive])}#{extension}")
   end
 
-  @doc "A new scratch folder of the MC."
+  @doc """
+  A new scratch folder of the MC, readable by its owner alone. Made here or not at all:
+  one already at its path, another's, is never taken for it.
+  """
+  # `path/1` names a new folder in the MC's own scratch from a caller's fixed prefix.
+  # sobelow_skip ["Traversal.FileModule"]
   def dir(prefix) do
     dir = path(prefix)
-    File.mkdir_p!(dir)
+    File.mkdir!(dir)
+    File.chmod!(dir, 0o700)
     dir
   end
 

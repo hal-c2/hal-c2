@@ -18,7 +18,7 @@ defmodule HalC2.GitActions do
   commits, pushes or opens a pull request there.
   """
 
-  alias HalC2.{Git, GitHub, PullRequests, TextGeneration, Vcs}
+  alias HalC2.{Git, GitHub, PullRequests, Scratch, TextGeneration, Vcs}
   alias HalC2.Vcs.CheckoutLock
   alias HalC2.SourceControl.{ChangeRequests, Forgejo, HostError}
   alias HalC2.TextGeneration.Style
@@ -442,7 +442,7 @@ defmodule HalC2.GitActions do
       {subject, body} ->
         stage!(cwd, paths, whole?, [])
 
-        if staged_summary(cwd, []) != "" do
+        if committable?(cwd, staged_summary(cwd, [])) do
           %{"subject" => subject, "body" => body}
           |> then(
             &if(include_branch, do: Map.put(&1, "branch", feature_branch_name(subject)), else: &1)
@@ -454,10 +454,10 @@ defmodule HalC2.GitActions do
           with_scratch_index(cwd, fn env ->
             stage!(cwd, paths, whole?, env)
 
-            case staged_summary(cwd, env) do
-              "" -> nil
-              summary -> write_message(cwd, branch, summary, include_branch, env)
-            end
+            summary = staged_summary(cwd, env)
+
+            if committable?(cwd, summary),
+              do: write_message(cwd, branch, summary, include_branch, env)
           end)
 
         if generated, do: stage!(cwd, paths, whole?, [])
@@ -465,18 +465,32 @@ defmodule HalC2.GitActions do
     end
   end
 
+  # Something to commit: a staged change, or a merge, which records its second
+  # parent even when it was resolved to HEAD's tree (upstream #35778).
+  defp committable?(_cwd, summary) when summary != "", do: true
+  defp committable?(cwd, ""), do: ref?(cwd, "MERGE_HEAD")
+
   # Stages everything, or the picked paths alone. During a merge, cherry-pick or
-  # revert (`whole?`) the picked paths are every changed file and are added as they
-  # are; otherwise the index is first reset to HEAD. The real index is reset with
+  # revert (`whole?`) the picked paths are every changed file, and those with
+  # changes the index lacks are added as they are (a deletion already staged is
+  # in neither the index nor the working tree, and `git add` refuses its path);
+  # otherwise the index is first reset to HEAD. The real index is reset with
   # `git reset`; a scratch one (`env` names it) with `read-tree`, which leaves the
   # repository's state files (`SQUASH_MSG`, `MERGE_MSG`) alone.
   defp stage!(cwd, nil, _whole?, env), do: git!(cwd, ~w(add -A), env: env)
 
-  defp stage!(cwd, paths, whole?, env) do
-    cond do
-      whole? ->
-        :ok
+  defp stage!(cwd, paths, true, env) do
+    picked = picked(paths)
 
+    add!(
+      cwd,
+      for({[_x, y], path} <- changes(cwd, env), y != ?\s, covered?(path, picked), do: path),
+      env
+    )
+  end
+
+  defp stage!(cwd, paths, false, env) do
+    cond do
       env != [] ->
         tree = if match?({:ok, _}, Git.ok(cwd, ~w(rev-parse -q --verify HEAD))), do: "HEAD"
         git!(cwd, ["read-tree", tree || "--empty"], env: env)
@@ -491,10 +505,58 @@ defmodule HalC2.GitActions do
         end
     end
 
-    git!(cwd, ["add", "-A", "--" | Enum.map(paths, &top_literal/1)], env: env)
+    add!(cwd, paths, env)
+  end
+
+  # `git add -A` of `paths`, given on stdin: thousands of them passed as arguments
+  # pass the system's limit (E2BIG, upstream #35128). Git before 2.25 has no
+  # `--pathspec-from-file` and they go as arguments, a bounded batch at a time
+  # (upstream #28850).
+  defp add!(_cwd, [], _env), do: :ok
+
+  defp add!(cwd, paths, env) do
+    specs = Enum.map(paths, &top_literal/1)
+    args = ~w(add -A --pathspec-from-file=- --pathspec-file-nul)
+
+    case Git.run(cwd, args, env: env, input: Enum.map(specs, &(&1 <> <<0>>))) do
+      {:ok, %{status: 0}} ->
+        :ok
+
+      {:ok, %{err: err}} ->
+        if err =~ "pathspec-from-file",
+          do: Enum.each(batches(specs), &git!(cwd, ["add", "-A", "--" | &1], env: env)),
+          else: fail!("git add failed: #{last_lines(err)}")
+
+      {:error, reason} ->
+        fail!("git add failed: #{reason}")
+    end
+  end
+
+  # `specs` in runs of at most 100 kB, well inside any system's argument limit.
+  defp batches(specs) do
+    Enum.chunk_while(
+      specs,
+      {[], 0},
+      fn spec, {run, size} ->
+        if size + byte_size(spec) > 100_000 and run != [],
+          do: {:cont, Enum.reverse(run), {[spec], byte_size(spec)}},
+          else: {:cont, {[spec | run], size + byte_size(spec)}}
+      end,
+      fn {run, _size} -> {:cont, Enum.reverse(run), {[], 0}} end
+    )
   end
 
   defp top_literal(path), do: ":(top,literal)" <> path
+
+  # The picked paths as a set for `covered?/2`. A folder status collapsed (`new/`,
+  # its untracked files past the listing's bound) is the folder.
+  defp picked(paths), do: MapSet.new(paths, &String.trim_trailing(&1, "/"))
+
+  # Whether `path` (from the repository's top) is one of `picked`, or inside one.
+  defp covered?(path, picked) do
+    MapSet.member?(picked, path) or
+      (String.contains?(path, "/") and covered?(Path.dirname(path), picked))
+  end
 
   defp staged_summary(cwd, env) do
     {:ok, summary} = Git.ok(cwd, ~w(diff --cached --name-status), env: env)
@@ -518,20 +580,60 @@ defmodule HalC2.GitActions do
     end
   end
 
-  # Runs `fun` with the environment (`GIT_INDEX_FILE`) of a copy of the checkout's
-  # index, removed afterwards whatever happens.
+  # Runs `fun` with the environment of a copy of the checkout's index
+  # (`GIT_INDEX_FILE`) and an object directory of its own that reads the
+  # repository's (`GIT_OBJECT_DIRECTORY`), so the files staged there leave nothing
+  # in the repository when no commit follows (upstream #34595). Both are in a
+  # private folder of the MC's scratch (`HalC2.Scratch`), removed afterwards
+  # whatever happens.
   # sobelow_skip ["Traversal.FileModule"]
   defp with_scratch_index(cwd, fun) do
-    {:ok, index} = Git.ok(cwd, ~w(rev-parse --git-path index))
-    index = Path.expand(String.trim(index), cwd)
-    scratch = Path.join(System.tmp_dir!(), "hal-c2-index-#{System.unique_integer([:positive])}")
+    [index, objects] = git_paths(cwd, ["index", "objects"])
 
-    try do
+    # The repository's own alternates are named here, deepest first, rather than
+    # reached through its objects: that would take one level more of git's five,
+    # and git past them reads a repository with missing objects and exits 0.
+    alternates = Enum.reverse(alternates(cwd)) ++ [c_quoted(objects)]
+
+    Scratch.with_dir("hal-c2-index", fn scratch ->
+      File.mkdir!(Path.join(scratch, "objects"))
       # No index yet is an empty one.
-      File.cp(index, scratch)
-      fun.([{"GIT_INDEX_FILE", scratch}])
-    after
-      File.rm(scratch)
+      File.cp(index, Path.join(scratch, "index"))
+
+      fun.([
+        {"GIT_INDEX_FILE", Path.join(scratch, "index")},
+        {"GIT_OBJECT_DIRECTORY", Path.join(scratch, "objects")},
+        {"GIT_ALTERNATE_OBJECT_DIRECTORIES", Enum.join(alternates, ":")}
+      ])
+    end)
+  end
+
+  # Every alternate object directory the repository reads, in the order git links
+  # them, C-quoted: a `:` would split it otherwise (git 2.11.1 and later read them).
+  defp alternates(cwd) do
+    case Git.ok(cwd, ~w(count-objects -v)) do
+      {:ok, out} ->
+        for "alternate: " <> path <- String.split(out, "\n"),
+            do: if(String.starts_with?(path, ~s(")), do: path, else: c_quoted(path))
+
+      _ ->
+        []
+    end
+  end
+
+  defp c_quoted(path), do: ~s(") <> String.replace(path, ["\\", ~s(")], &("\\" <> &1)) <> ~s(")
+
+  # The absolute paths of `names` in the repository's git directory, each read on its
+  # own: a path may hold a newline. Git gives them relative to the physical folder,
+  # which a project opened through a symlink is not (upstream 49b858b8), so they are
+  # asked from the top it names.
+  defp git_paths(cwd, names) do
+    {:ok, top} = Git.ok(cwd, ~w(rev-parse --show-toplevel))
+    top = String.replace_suffix(top, "\n", "")
+
+    for name <- names do
+      {:ok, path} = Git.ok(top, ["rev-parse", "--git-path", name])
+      Path.expand(String.replace_suffix(path, "\n", ""), top)
     end
   end
 
@@ -543,10 +645,28 @@ defmodule HalC2.GitActions do
 
   # The merge, cherry-pick or revert in progress, or nil. `git reset` ends any of
   # them, and committing part of one drops the rest of it (upstream #24744, #35120).
+  # A cherry-pick or revert of several commits keeps the rest in the sequencer,
+  # also when one stopped with `--no-commit` and wrote no head (upstream #28912).
+  # sobelow_skip ["Traversal.FileModule"]
   defp operation(cwd) do
-    Enum.find_value(@operations, fn {ref, name} ->
-      match?({:ok, _}, Git.ok(cwd, ["rev-parse", "-q", "--verify", ref])) && name
-    end)
+    Enum.find_value(@operations, fn {ref, name} -> ref?(cwd, ref) && name end) ||
+      with [sequencer] <- git_paths(cwd, ["sequencer"]),
+           true <- File.dir?(sequencer) do
+        todo = File.read(Path.join(sequencer, "todo"))
+        if match?({:ok, "revert " <> _}, todo), do: "revert", else: "cherry-pick"
+      else
+        _ -> nil
+      end
+  end
+
+  # Whether the pseudoref `name` (`MERGE_HEAD`) is there; a branch or tag of that
+  # name is not it.
+  defp ref?(cwd, name) do
+    Git.ok(
+      cwd,
+      ~w(-c core.warnAmbiguousRefs=false rev-parse -q --verify --symbolic-full-name) ++ [name]
+    ) ==
+      {:ok, name <> "\n"}
   end
 
   # With an operation in progress the picked paths must hold every changed file:
@@ -573,16 +693,31 @@ defmodule HalC2.GitActions do
   # submodule whatever `diff.ignoreSubmodules` says) is not among `paths`, which are
   # relative to the repository's top.
   defp left_out?(cwd, paths) do
-    excludes = Enum.map(paths, &":(top,exclude,literal)#{&1}")
+    picked = picked(paths)
+    Enum.any?(changes(cwd, []), fn {_xy, path} -> not covered?(path, picked) end)
+  end
 
+  # Every changed path of the repository (untracked included, and a submodule
+  # whatever `diff.ignoreSubmodules` says) from its top, with its two status
+  # letters (`[index, working tree]`). A listing cut at git's output bound would
+  # hide the paths past it, so it refuses instead.
+  defp changes(cwd, env) do
     args =
-      ~w(status --porcelain -z --untracked-files=all --ignore-submodules=none --no-renames -- :\(top\)) ++
-        excludes
+      ~w(status --porcelain -z --untracked-files=all --ignore-submodules=none --no-renames -- :\(top\))
 
-    case Git.ok(cwd, args) do
-      {:ok, out} -> out != ""
-      {:error, {_status, err}} -> fail!("git status failed: #{last_lines(err)}")
-      {:error, reason} -> fail!("git status failed: #{inspect(reason)}")
+    case Git.run(cwd, args, env: env) do
+      {:ok, %{status: 0, truncated: false, out: out}} ->
+        for <<x, y, ?\s, path::binary>> <- String.split(out, <<0>>, trim: true),
+            do: {[x, y], path}
+
+      {:ok, %{status: 0}} ->
+        fail!("Too many changed files to commit some of them: commit every file instead.")
+
+      {:ok, %{err: err}} ->
+        fail!("git status failed: #{last_lines(err)}")
+
+      {:error, reason} ->
+        fail!("git status failed: #{reason}")
     end
   end
 
@@ -591,11 +726,28 @@ defmodule HalC2.GitActions do
   # staging (and before the reset of a picked-files commit, which would drop the
   # unmerged state), for the paths being committed.
   defp refuse_conflict_markers!(cwd, paths) do
-    args =
-      ~w(-c diff.relative=false diff --name-only -z --diff-filter=U --) ++
-        Enum.map(paths || [], &top_literal/1)
+    # Every unmerged path, the picked ones kept here rather than named to git: there
+    # may be more of them than fit in its arguments. A listing cut at git's output
+    # bound could hide a picked one, so it refuses instead.
+    picked = paths && picked(paths)
+    args = ~w(-c diff.relative=false diff --name-only -z --diff-filter=U)
 
-    with {:ok, out} when out != "" <- Git.ok(cwd, args),
+    out =
+      case Git.run(cwd, args) do
+        {:ok, %{status: 0, truncated: false, out: out}} ->
+          out
+
+        {:ok, %{status: 0}} ->
+          fail!("Cannot commit: too many unmerged files to check them for conflict markers.")
+
+        {:ok, %{err: err}} ->
+          fail!("git diff failed: #{last_lines(err)}")
+
+        {:error, reason} ->
+          fail!("git diff failed: #{reason}")
+      end
+
+    with true <- out != "",
          {:ok, tree} <- Git.ok(cwd, ~w(hash-object -t tree /dev/null)) do
       tree = String.trim(tree)
 
@@ -603,6 +755,7 @@ defmodule HalC2.GitActions do
         out
         |> String.split(<<0>>, trim: true)
         |> Enum.uniq()
+        |> Enum.filter(&(picked == nil or covered?(&1, picked)))
         |> Enum.filter(&unresolved?(cwd, tree, &1))
 
       if unresolved != [],
