@@ -838,20 +838,20 @@ Feature: Repository status and working tree changes
     And command-specific Git environment variables passed explicitly still apply
 
   # Upstream #35766: remote status keeps a local upstream named without a slash.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Status counts divergence from a local upstream
     Given the current branch tracks the local branch "main"
     When the user checks sync status
     Then the upstream is "main" with its ahead and behind counts
 
   # Upstream #35780: branches whose names start with a parenthesis are no longer reported as detached.
-  @backlog @mc @shared @priority-low
+  @mc @shared @priority-low @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A leading parenthesis is part of a branch name
     When the user checks status on branch "(fix)login"
     Then the branch is shown as "(fix)login" with HEAD attached
 
   # Upstream #35919: refresh sync status after agent merges.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Sync status reflects an agent merge before the forge responds
     Given an agent merged the upstream branch and an older pull request lookup is pending
     When the turn ends
@@ -859,14 +859,14 @@ Feature: Repository status and working tree changes
     And the late lookup cannot replace them with stale counts
 
   # Upstream #31781: recognize SSH remotes with a single path component.
-  @backlog @mc
+  @mc
   Scenario: A single repository name can identify an SSH remote
     Given the repository fetches from "gitserver:repo.git"
     When the MC identifies the remote
     Then it recognizes SSH with host "gitserver"
 
   # Upstream #29625: branch PRs stay matched when a remote has a second push URL.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A second remote URL leaves branch discovery on the fetch host
     Given origin lists a GitHub URL followed by a GitLab mirror
     When the user checks the current branch
