@@ -20,7 +20,7 @@ defmodule HalC2.GitActions do
 
   alias HalC2.{Git, GitHub, PullRequests, TextGeneration, Vcs}
   alias HalC2.Vcs.CheckoutLock
-  alias HalC2.SourceControl.{ChangeRequests, Forgejo}
+  alias HalC2.SourceControl.{ChangeRequests, Forgejo, HostError}
   alias HalC2.TextGeneration.Style
 
   @commit_actions ~w(commit commit_push commit_push_pr)
@@ -56,16 +56,13 @@ defmodule HalC2.GitActions do
       emit.(%{"kind" => "action_finished", "result" => result})
       {:ok, result}
     catch
-      {:git_action_error, message, cta} ->
+      {:git_action_error, message, fields} ->
         emit.(
-          Map.merge(
-            %{
-              "kind" => "action_failed",
-              "phase" => Process.get(:git_action_phase),
-              "message" => message
-            },
-            if(cta, do: %{"cta" => cta}, else: %{})
-          )
+          Map.merge(fields, %{
+            "kind" => "action_failed",
+            "phase" => Process.get(:git_action_phase),
+            "message" => message
+          })
         )
 
         {:error, message}
@@ -106,7 +103,13 @@ defmodule HalC2.GitActions do
 
   # `cta` (`GitActionFailureCta`) is what the user can do about it, for a failure
   # with a known remedy.
-  defp fail!(message, cta \\ nil), do: throw({:git_action_error, message, cta})
+  defp fail!(message, cta \\ nil),
+    do: throw({:git_action_error, message, if(cta, do: %{"cta" => cta}, else: %{})})
+
+  # A code host's refusal (`HalC2.SourceControl.HostError`): its fixed sentence, and
+  # whether trying again could help.
+  defp fail_host!(%{message: message, retryable: retryable}),
+    do: throw({:git_action_error, message, %{"retryable" => retryable}})
 
   defp phase!(emit, phase, label) do
     Process.put(:git_action_phase, phase)
@@ -858,8 +861,11 @@ defmodule HalC2.GitActions do
                 fail!("gh pr create failed: #{last_lines(out)}")
             end
 
-          {:error, {_, detail}} ->
-            fail!("gh pr create failed: #{detail}")
+          {:error, {reason, detail}} ->
+            case HostError.of_create_reason(reason) do
+              %{} = host -> fail_host!(host)
+              nil -> fail!("gh pr create failed: #{detail}")
+            end
         end
     end
   end
@@ -1356,10 +1362,13 @@ defmodule HalC2.GitActions do
       {:ok, %{err: err}} ->
         {hint, cta} = push_refusal(err, remote_repository(cwd, remote))
 
-        # A named refusal (the workflow scope cases above) keeps its hint; a plain
-        # rejection is said in fixed words, quoting none of the remote's output.
-        case {hint, push_rejection(err)} do
-          {"", message} when is_binary(message) -> fail!(message)
+        # A named refusal (the workflow scope cases above) keeps its hint; the host
+        # refusing the sign-in, a rate limit or a missing request is named for what it
+        # is; a plain rejection is said in fixed words, quoting none of the remote's
+        # output.
+        case {hint, HostError.classify(err), push_rejection(err)} do
+          {"", %{} = host, _} -> fail_host!(host)
+          {"", nil, message} when is_binary(message) -> fail!(message)
           _ -> fail!("git push failed: #{last_lines(err)}#{hint}", cta)
         end
 
