@@ -44,28 +44,34 @@ defmodule HalC2.AzureDefaultBranchPropTest do
              ) do
       Identities.forget()
 
-      result =
-        Enum.reduce_while(ops, %{cache: %{}, flight: %{}, n: 0}, fn op, model ->
+      {model, failure} =
+        Enum.reduce_while(ops, {%{cache: %{}, flight: %{}, n: 0}, nil}, fn op, {model, nil} ->
           case step(model, op) do
-            {:ok, model} -> {:cont, model}
-            {:error, why} -> {:halt, {:error, op, why}}
+            {:ok, model} -> {:cont, {model, nil}}
+            {:error, why} -> {:halt, {model, {op, why}}}
+            {:error, why, model} -> {:halt, {model, {op, why}}}
           end
         end)
 
-      # Every read still running is answered, so no lock or process outlives the case.
-      result =
-        with %{flight: flight} = model <- result do
-          Enum.reduce_while(Map.keys(flight), model, fn key, model ->
+      # Every read still running is answered, so no lock or process outlives the case:
+      # checked as any answer while the case holds, else only released, and a failed
+      # one stops none of the others.
+      failure =
+        Enum.reduce(model.flight, failure, fn {key, read}, failure ->
+          if failure do
+            send(read.pid, {:answer, nil})
+            failure
+          else
             case step(model, {:answer, key, :none}) do
-              {:ok, model} -> {:cont, model}
-              {:error, why} -> {:halt, {:error, {:cleanup, key}, why}}
+              {:ok, _model} -> nil
+              {:error, why} -> {{:cleanup, key}, why}
             end
-          end)
-        end
+          end
+        end)
 
       Identities.forget()
 
-      match?(%{}, result) |> when_fail(IO.puts("failed at: #{inspect(result)}"))
+      is_nil(failure) |> when_fail(IO.puts("failed at: #{inspect(failure)}"))
     end
   end
 
@@ -102,10 +108,14 @@ defmodule HalC2.AzureDefaultBranchPropTest do
              do: no_read(model, tag)
 
       true ->
-        with {:ok, pid} <- reading(tag),
-             {:ok, waiter} <- started_reply(tag, wait) do
-          read = %{pid: pid, monitor: Process.monitor(pid), waiter: waiter}
-          {:ok, put_in(model, [:flight, key], read)}
+        with {:ok, pid} <- reading(tag) do
+          # Held before its caller is checked, so a failed case still releases it.
+          model = put_in(model, [:flight, key], %{pid: pid, monitor: Process.monitor(pid)})
+
+          case started_reply(tag, wait) do
+            {:ok, waiter} -> {:ok, put_in(model, [:flight, key, :waiter], waiter)}
+            {:error, why} -> {:error, why, model}
+          end
         end
     end
   end
@@ -163,7 +173,7 @@ defmodule HalC2.AzureDefaultBranchPropTest do
   defp reply(tag) do
     receive do
       {:reply, ^tag, answer, took} -> {:ok, answer, took}
-      {:reading, ^tag, _pid} -> {:error, :second_read}
+      {:reading, ^tag, pid} -> second_read(pid)
     after
       @expect -> {:error, :no_reply}
     end
@@ -182,10 +192,16 @@ defmodule HalC2.AzureDefaultBranchPropTest do
   # it was quick enough.
   defp no_read(model, tag) do
     receive do
-      {:reading, ^tag, _pid} -> {:error, :second_read}
+      {:reading, ^tag, pid} -> second_read(pid)
     after
       0 -> {:ok, model}
     end
+  end
+
+  # A read the model has no place for, released at once so it outlives nothing.
+  defp second_read(pid) do
+    send(pid, {:answer, nil})
+    {:error, :second_read}
   end
 
   defp down(monitor) do

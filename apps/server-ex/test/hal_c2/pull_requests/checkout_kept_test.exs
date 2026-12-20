@@ -147,7 +147,7 @@ defmodule HalC2.PullRequests.CheckoutKeptTest do
     azure!(dir, work, az_pr(head), "#{@web}.git")
 
     assert {:error, %{"detail" => detail}} = prepare(work, "42", "local")
-    assert detail =~ "is in shop/web, not shop/web.git"
+    assert detail == "Pull request 42 of acme is in shop/web, not shop/web.git."
   end
 
   test "an Azure DevOps repository with a space is the same over SSH and the web",

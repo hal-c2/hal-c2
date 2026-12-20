@@ -261,7 +261,7 @@ defmodule HalC2.PullRequests.Checkout do
     }
 
     with {:ok, number} <- number(reference, ~r/(?:^|\/pullrequest\/)(\d+)(?:$|[\/?#])/),
-         {:ok, pr} <- PullRequests.Azure.show(project, number),
+         {:ok, pr} <- azure_show(project, number),
          :ok <- azure_linked(reference, pr) do
       case PullRequests.Hosts.azure_item(pr) do
         [item] ->
@@ -284,6 +284,15 @@ defmodule HalC2.PullRequests.Checkout do
            {:failed,
             "Azure DevOps answered pull request #{number} without its title, branches or address."}}
       end
+    end
+  end
+
+  # As the pull request's other reads show it: what Azure said, or the repository it is
+  # in when that is not this one, rather than the generic "not found".
+  defp azure_show(project, number) do
+    case PullRequests.Azure.show(project, number) do
+      {:error, {:not_found, detail}} -> {:error, {:failed, detail}}
+      result -> result
     end
   end
 
