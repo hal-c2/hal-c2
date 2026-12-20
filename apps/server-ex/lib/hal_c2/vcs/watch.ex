@@ -421,7 +421,7 @@ defmodule HalC2.Vcs.Watch do
 
     {pid, ref} =
       spawn_monitor(fn ->
-        Vcs.fetch_upstream(cwd, Git.current_branch(cwd))
+        Vcs.fetch_upstream(cwd)
         read_at = stamp()
         branch = Git.current_branch(cwd)
         remote = maybe_auto_pull(cwd, Vcs.remote_status(cwd, pr: true))

@@ -56,6 +56,9 @@ defmodule HalC2.Vcs do
     if File.dir?(cwd) and index_locked?(cwd, 5_000), do: @index_locked
   end
 
+  defp status_timeout,
+    do: Application.get_env(:hal_c2, :vcs_status_limits, [])[:timeout] || @status_timeout
+
   defp read_local_status(cwd, check_lock?) do
     limits = Application.get_env(:hal_c2, :vcs_status_limits, [])
     max = limits[:max_bytes] || @status_max_bytes
@@ -65,7 +68,7 @@ defmodule HalC2.Vcs do
         if check_lock? and index_locked?(cwd, limits[:timeout] || 5_000) do
           {:error, @index_locked}
         else
-          git_status(cwd, timeout: limits[:timeout] || @status_timeout, max_bytes: max)
+          git_status(cwd, timeout: status_timeout(), max_bytes: max)
         end
       end
 
@@ -379,12 +382,27 @@ defmodule HalC2.Vcs do
   fetch.
   """
   def fetch_upstream(cwd, branch, wait \\ status_fetch_wait()) do
+    # Read within git status's time limit: a git that hangs is not fetched for, and is
+    # left to the status read, which reports it.
+    limit = [timeout: status_timeout()]
+
     with true <- is_binary(branch),
-         %{remote: remote} when is_binary(remote) <- Git.upstream(cwd, branch) do
-      HalC2.Vcs.Fetches.fetch(cwd, remote, wait)
+         %{remote: remote} when is_binary(remote) <- Git.upstream(cwd, branch, limit) do
+      HalC2.Vcs.Fetches.fetch(cwd, remote, wait, limit)
     end
 
     :ok
+  end
+
+  @doc """
+  `fetch_upstream/2` for the branch checked out in `cwd`, read within git status's time
+  limit. Before a status read: the fetch can move the base the Changes totals are counted
+  against while the ahead and behind counts stay (upstream #28600).
+  """
+  def fetch_upstream(cwd) do
+    if File.dir?(cwd),
+      do: fetch_upstream(cwd, Git.current_branch(cwd, timeout: status_timeout())),
+      else: :ok
   end
 
   # The branch's ahead and behind counts against its upstream as the refs stand now.
@@ -404,9 +422,8 @@ defmodule HalC2.Vcs do
   git could not give (it would not start, ran too long, printed too much) is an error.
   """
   def refresh_status(%{"cwd" => cwd}) do
-    # Fetched before anything is read: the fetch can move the base the Changes totals are
-    # counted against while the ahead and behind counts stay (upstream #28600).
-    if File.dir?(cwd), do: fetch_upstream(cwd, Git.current_branch(cwd))
+    # Fetched before anything is read; a git that hangs is reported by the status read.
+    fetch_upstream(cwd)
 
     # Stamped after the fetch, before the local read: a watcher's read that began while
     # the fetch ran is older, and cannot put back the totals from before it.
