@@ -175,9 +175,13 @@ defmodule HalC2.Steps.Timeline.PlansAndSubagents do
   step "the parent receives {string} once its own run is over", %{args: [text]} = context do
     title = World.current(context)
 
-    assert %{"structuredContent" => %{"status" => "completed", "summary" => ^text}} =
+    # The wait ended with the parent's run, which nobody is left to answer: it returns
+    # without the result, and the result reaches the parent once, as its next turn
+    # (delegation.feature, Upstream #32573).
+    assert %{"structuredContent" => %{"waitEnded" => true} = reply} =
              Task.await(context.waiting, 5_000)
 
+    refute reply["summary"]
     assert_result_runs(context, title, text)
   end
 
