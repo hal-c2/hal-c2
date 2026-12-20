@@ -351,9 +351,9 @@ defmodule HalC2.Editors do
     end
   end
 
-  # Runs `fun` in a task for at most 2 s: a lookup that hangs, raises (a program path that
-  # is not valid UTF-8, a vanished executable) or exits counts as `default`, and never
-  # takes the caller down with it.
+  # Runs `fun` in a task for at most 2 s (`:editor_lookup_ms`): a lookup that hangs, raises
+  # (a program path that is not valid UTF-8, a vanished executable) or exits counts as
+  # `default`, and never takes the caller down with it.
   defp lookup(fun, default) do
     task =
       Task.async(fn ->
@@ -366,7 +366,9 @@ defmodule HalC2.Editors do
         end
       end)
 
-    case Task.yield(task, 2_000) || Task.shutdown(task, :brutal_kill) do
+    deadline = Application.get_env(:hal_c2, :editor_lookup_ms, 2_000)
+
+    case Task.yield(task, deadline) || Task.shutdown(task, :brutal_kill) do
       {:ok, value} -> value
       _ -> default
     end

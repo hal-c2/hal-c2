@@ -83,7 +83,7 @@ defmodule HalC2.Web.Socket do
 
   # The tags of the messages watched services send (`watched/3`).
   @watched ~w(hal_c2_settings hal_c2_themes hal_c2_usage_limit_sources hal_c2_keybindings
-              hal_c2_providers_changed hal_c2_usage_limits_command hal_c2_upgraded
+              hal_c2_providers_changed hal_c2_usage_limits_command hal_c2_upgraded hal_c2_discovered
               hal_c2_auth_access hal_c2_resource_telemetry hal_c2_preview hal_c2_local_servers
               hal_c2_devices hal_c2_slack hal_c2_aws hal_c2_project_clones hal_c2_openshell
               hal_c2_scheduled_tasks
@@ -2414,6 +2414,30 @@ defmodule HalC2.Web.Socket do
   # The hubs now cover other drivers: only `/usage-limits` clients see a change.
   defp watched(state, {:hal_c2_usage_limits_command, mc}, refs),
     do: push_providers(state, mc, Enum.filter(config_ids(state, mc, refs), &command?(state, &1)))
+
+  # The host's editors or SSH names were found after the config went out
+  # (`HalC2.HostDiscovery`): the config again, built now, so settings and keybindings
+  # changed meanwhile stay.
+  defp watched(state, {:hal_c2_discovered, mc}, refs) do
+    with [_ | _] = ids <- config_ids(state, mc, refs),
+         {:ok, config} <- remote(mc, HalC2.Environment, :server_config, [:cached]) do
+      frames =
+        for id <- ids do
+          config = Map.update(config, "providers", [], &providers_for(state, mc, id, &1))
+
+          Protocol.encode(%{
+            "t" => "config",
+            "id" => id,
+            "mc" => Atom.to_string(mc),
+            "config" => config
+          })
+        end
+
+      {:push, frames, state}
+    else
+      _ -> {:ok, state}
+    end
+  end
 
   # The MC moved to another version in place; clients watching it see its new
   # descriptor as a `ready`.

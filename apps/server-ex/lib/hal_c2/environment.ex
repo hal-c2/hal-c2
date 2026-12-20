@@ -327,9 +327,14 @@ defmodule HalC2.Environment do
   The client's `ServerConfig` for this MC. Only what an MC serves today is
   filled in: Codex and Claude when installed, the user's keybinding rules, the installed editors, and
   the stored settings (`HalC2.Settings`), which decode to their defaults.
+
+  The editors and SSH names are what `HalC2.HostDiscovery` found: `:read` runs it again
+  in the background, `:cached` (a config pushed after a run) does not.
   """
-  @spec server_config() :: map
-  def server_config do
+  @spec server_config(:read | :cached) :: map
+  def server_config(discovery \\ :read) do
+    found = HalC2.HostDiscovery.found(discovery)
+
     %{
       "environment" => descriptor(),
       "auth" => auth(),
@@ -340,8 +345,8 @@ defmodule HalC2.Environment do
       "keybindingRules" => HalC2.Keybindings.rules(),
       "issues" => [],
       "providers" => providers(),
-      "availableEditors" => HalC2.Editors.available(),
-      "remoteOpenTargets" => HalC2.RemoteOpenTargets.targets(),
+      "availableEditors" => found["availableEditors"],
+      "remoteOpenTargets" => found["remoteOpenTargets"],
       # Export is a plugin's job: what the running trace exporters say of
       # themselves (`HalC2.Plugins.trace_export_status/0`), or no export at all.
       "observability" =>
