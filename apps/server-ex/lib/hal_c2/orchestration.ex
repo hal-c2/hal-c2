@@ -6700,6 +6700,8 @@ defmodule HalC2.Orchestration do
   def start_next(thread_id) do
     # A session whose secrets changed during the turn stops before the next starts.
     _ = release_marked(thread_id)
+    # A queued notice of a child's request that was answered or closed meanwhile goes.
+    :ok = HalC2.Orchestration.Delegation.drop_stale_notices(thread_id)
 
     case HalC2.Streams.transact(thread_id, :thread, &decide_next(&1, thread_id)) do
       {:ok, turn} ->
