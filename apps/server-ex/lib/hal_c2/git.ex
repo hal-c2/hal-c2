@@ -783,6 +783,18 @@ defmodule HalC2.Git do
   end
 
   @doc """
+  The URL `remote` is fetched from, as configured (before any `insteadOf`), or nil. A
+  remote can list more than one URL, a push mirror after the first; git fetches from
+  the first, where `git config --get` would answer the last.
+  """
+  def remote_url(root, remote) do
+    case ok(root, ["config", "--get-all", "remote.#{remote}.url"]) do
+      {:ok, out} -> out |> String.split("\n", trim: true) |> List.first()
+      _ -> nil
+    end
+  end
+
+  @doc """
   Whether the local `branch` is the branch `name` itself: named `name`, or `name` under
   a remote's prefix ("upstream/effect-atom" for "effect-atom" when "upstream" is a
   remote). Any other prefix ("fix/main" for "main") names a branch of its own.

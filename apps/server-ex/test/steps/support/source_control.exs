@@ -336,11 +336,21 @@ defmodule HalC2.Steps.SourceControl.Shared do
         context[:pr_repository_fields] || %{}
       )
 
-    %{
-      "args" => ["api graphql"],
-      "stdin" => ["viewerCanUpdateBranch"],
-      "stdout" => %{"data" => %{"repository" => Map.put(repository, "pullRequest", pr)}}
-    }
+    answer = %{"data" => %{"repository" => Map.put(repository, "pullRequest", pr)}}
+
+    # `pr_errors`: GraphQL errors beside the data, which gh exits 1 for.
+    case context[:pr_errors] do
+      [_ | _] = errors ->
+        %{
+          "args" => ["api graphql"],
+          "stdin" => ["viewerCanUpdateBranch"],
+          "stdout" => Map.put(answer, "errors", errors),
+          "exit" => 1
+        }
+
+      _ ->
+        %{"args" => ["api graphql"], "stdin" => ["viewerCanUpdateBranch"], "stdout" => answer}
+    end
   end
 
   @doc "The `commits` connection of a pull request whose head commit ran `checks` (CheckRun fields)."

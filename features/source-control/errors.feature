@@ -138,7 +138,7 @@ Feature: When source control goes wrong
     When the user initializes Git for "shop"
     Then the error names the git command, the folder and the exit code
 
-  @backlog @mc
+  @mc
   Scenario Outline: Host failures are named for what they are
     Given the host answers a push with <condition>
     When the user pushes
@@ -165,7 +165,7 @@ Feature: When source control goes wrong
       | cannot be started              | could not be started |
 
   # Upstream #14140: Bitbucket API requests are bounded by a 30s timeout
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A Bitbucket request that stalls gives up after 30 seconds
     Given Bitbucket <stalls>
     When the MC reads a pull request from Bitbucket
@@ -179,7 +179,7 @@ Feature: When source control goes wrong
       | sends an error header and then stops sending the body   |
 
   # Upstream #23889: every queued Bitbucket lookup went out after a 429 and got its own 429.
-  @backlog @mc
+  @mc
   Scenario: Bitbucket's rate limit pauses the MC's background reads
     Given the MC is looking up the pull requests of 20 thread branches on Bitbucket
     When Bitbucket answers one lookup with "429 Too Many Requests"
@@ -188,14 +188,14 @@ Feature: When source control goes wrong
     And Bitbucket is asked again once its Retry-After has passed, or after 30 seconds doubling to at most 15 minutes
 
   # Upstream #23889: a user's own Bitbucket action goes out while background reads are paused.
-  @backlog @mc
+  @mc
   Scenario: A user's own Bitbucket action goes out while background reads are paused
     Given the MC's background reads of Bitbucket are paused by a rate limit
     When the user checks out a Bitbucket pull request
     Then the checkout reads the pull request from Bitbucket
 
   # Upstream #19564: one reviewer GitHub would not show to the app stopped the whole read.
-  @backlog @mc
+  @mc
   Scenario: A pull request with a reviewer GitHub hides from the app is still read
     Given GitHub refuses to show the app one of pull request 42's requested reviewers
     When the MC reads pull request 42 and its review threads

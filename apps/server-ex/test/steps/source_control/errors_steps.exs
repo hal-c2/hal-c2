@@ -4,6 +4,7 @@ defmodule HalC2.Steps.SourceControl.Errors do
   import ExUnit.Assertions
   import ExUnit.CaptureLog, only: [with_log: 1]
 
+  alias HalC2.Steps.SourceControl.Shared
   alias HalC2.Test.Mc.World
 
   step "the thread's folder is not a git repository", context do
@@ -42,6 +43,38 @@ defmodule HalC2.Steps.SourceControl.Errors do
     message = World.failure(context)
     assert message =~ "pr create failed"
     assert message =~ "Base branch is protected"
+    context
+  end
+
+  # --- a code host's refusal, named --------------------------------------------------
+
+  # What the host prints turning a push away, the way GitHub, `gh` and GitLab say it,
+  # and whether trying again could help.
+  @host_answers %{
+    "an authentication failure" =>
+      {"fatal: Authentication failed for 'https://github.com/acme/shop.git/'", false},
+    "a rate limit" => {"API rate limit exceeded for user ID 1.", true},
+    "a missing pull request" =>
+      {"GraphQL: Could not resolve to a PullRequest with the number of 42. (repository.pullRequest)",
+       false},
+    "a missing merge request" => {"404 Merge Request Not Found", false}
+  }
+
+  step ~r/^the host answers a push with (?<condition>.+)$/, %{args: [condition]} = context do
+    {said, retryable} = Map.fetch!(@host_answers, condition)
+    hook = Path.join([context.bare, "hooks", "pre-receive"])
+    File.write!(hook, "#!/bin/sh\necho #{inspect(said)} >&2\nexit 1\n")
+    File.chmod!(hook, 0o755)
+    File.write!(Path.join(context.cwd, "cart.ts"), "export const cart = []\n")
+    World.git!(context.cwd, ~w(add cart.ts))
+    World.git!(context.cwd, ~w(commit -q -m cart))
+    Map.put(context, :retryable, retryable)
+  end
+
+  step "the error says whether retrying could help", context do
+    failed = Enum.find(context.git_events, &(&1["kind"] == "action_failed"))
+    assert %{"retryable" => retryable} = failed
+    assert retryable == context.retryable
     context
   end
 
@@ -302,6 +335,409 @@ defmodule HalC2.Steps.SourceControl.Errors do
       {:error, message, _} -> refute message =~ "The remote has commits this branch doesn't have"
       {:ok, _} -> :ok
     end
+
+    context
+  end
+
+  # --- Bitbucket's API, through the MC's request gate ----------------------------------
+
+  alias HalC2.SourceControl
+  alias HalC2.SourceControl.BitbucketGate
+  alias HalC2.Test.FakeHttp
+
+  @bb_lookups "/2.0/repositories/acme/shop/pullrequests"
+  @bb_pr "/2.0/repositories/acme/shop/pullrequests/5"
+  @bb_pull %{
+    "id" => 5,
+    "title" => "Add the tax table",
+    "state" => "OPEN",
+    "links" => %{"html" => %{"href" => "https://bitbucket.org/acme/shop/pull-requests/5"}},
+    "source" => %{
+      "branch" => %{"name" => "feature/tax"},
+      "commit" => %{"hash" => "5f1d2c0a9e8b"},
+      "repository" => %{"full_name" => "acme/shop"}
+    },
+    "destination" => %{
+      "branch" => %{"name" => "main"},
+      "repository" => %{"full_name" => "acme/shop"}
+    }
+  }
+
+  # A fake Bitbucket in place of its API, on a clock the scenario moves. Each request
+  # answers with `answer` (`{status, headers, body}`), or, while that is nil, tells the
+  # scenario it came (`{:bitbucket_asked, handler}`) and waits for
+  # `{:bitbucket_answer, answer}`. It counts the requests out at once (`most`).
+  defp fake_bitbucket(context, routes \\ %{}) do
+    # Started for the scenario, so a pause on its clock goes with it.
+    HalC2.Test.Mc.ensure(BitbucketGate)
+    test = self()
+
+    bb =
+      ExUnit.Callbacks.start_supervised!(
+        {Agent, fn -> %{out: 0, most: 0, now: 1_000_000, answer: nil} end},
+        id: make_ref()
+      )
+
+    serve = fn conn ->
+      Agent.update(bb, &%{&1 | out: &1.out + 1, most: max(&1.most, &1.out + 1)})
+
+      {status, headers, body} =
+        Agent.get(bb, & &1.answer) ||
+          (
+            send(test, {:bitbucket_asked, self()})
+
+            receive do
+              {:bitbucket_answer, answer} -> answer
+            end
+          )
+
+      Agent.update(bb, &%{&1 | out: &1.out - 1})
+
+      headers
+      |> Enum.reduce(conn, fn {k, v}, conn -> Plug.Conn.put_resp_header(conn, k, v) end)
+      |> Plug.Conn.put_resp_content_type("application/json")
+      |> Plug.Conn.send_resp(status, JSON.encode!(body))
+    end
+
+    {base, log} = FakeHttp.start(Map.merge(%{@bb_lookups => serve, @bb_pr => serve}, routes))
+    Shared.put_env("HAL_C2_BITBUCKET_API_BASE_URL", base <> "/2.0")
+    Shared.put_env("HAL_C2_BITBUCKET_ACCESS_TOKEN", "bitbucket-test-token")
+    World.put_app_env(:bitbucket_clock, fn -> Agent.get(bb, & &1.now) end)
+    Map.merge(context, %{bb: bb, bb_log: log})
+  end
+
+  defp bb_sent(context), do: length(FakeHttp.requests(context.bb_log))
+
+  defp lookup(branch),
+    do:
+      "/repositories/acme/shop/pullrequests?q=" <>
+        URI.encode_www_form(~s(source.branch.name = "#{branch}"))
+
+  # A background read at `at` (ms on the scenario's clock): its result, and whether it
+  # reached Bitbucket.
+  defp bb_read(context, at, answer) do
+    Agent.update(context.bb, &%{&1 | now: at, answer: answer})
+    before = bb_sent(context)
+    result = SourceControl.bitbucket_request(lookup("feature/later"))
+    {result, bb_sent(context) > before}
+  end
+
+  @stalls %{
+    "sends no response" => nil,
+    "sends a success header and then stops sending the body" => 200,
+    "sends an error header and then stops sending the body" => 503
+  }
+
+  step ~r/^Bitbucket (?<stall>sends (?:no response|a success header and then stops sending the body|an error header and then stops sending the body))$/,
+       %{args: [stall]} = context do
+    status = Map.fetch!(@stalls, stall)
+
+    stalled = fn conn ->
+      conn =
+        if status do
+          {:ok, conn} = conn |> Plug.Conn.send_chunked(status) |> Plug.Conn.chunk(~s({"id": 5,))
+          conn
+        else
+          conn
+        end
+
+      receive do
+        :never -> conn
+      end
+    end
+
+    # Bitbucket's 30 seconds, shortened for the scenario.
+    World.put_app_env(:bitbucket_timeout, 300)
+    fake_bitbucket(context, %{@bb_pr => stalled})
+  end
+
+  step "the MC reads a pull request from Bitbucket", context do
+    started = System.monotonic_time(:millisecond)
+    result = SourceControl.bitbucket_request("/repositories/acme/shop/pullrequests/5")
+
+    Map.merge(context, %{
+      bb_result: result,
+      bb_took: System.monotonic_time(:millisecond) - started
+    })
+  end
+
+  step "the request fails as timed out after 30 seconds", context do
+    assert {:error, {:timeout, detail}} = context.bb_result
+    assert detail =~ "did not answer"
+    assert context.bb_took >= 300 and context.bb_took < 10_000
+    Application.delete_env(:hal_c2, :bitbucket_timeout)
+    assert SourceControl.bitbucket_timeout() == 30_000
+    context
+  end
+
+  step "nothing waits on it any longer", context do
+    assert [%{"path" => @bb_pr}] = FakeHttp.requests(context.bb_log)
+    assert %{out: 0} = BitbucketGate.state()
+    context
+  end
+
+  step "the MC is looking up the pull requests of 20 thread branches on Bitbucket", context do
+    context = fake_bitbucket(context)
+    test = self()
+
+    for i <- 1..20 do
+      Task.start_link(fn ->
+        send(
+          test,
+          {:bitbucket_looked_up, SourceControl.bitbucket_request(lookup("feature/#{i}"))}
+        )
+      end)
+    end
+
+    asked =
+      for _ <- 1..4 do
+        assert_receive {:bitbucket_asked, handler}, 5_000
+        handler
+      end
+
+    Map.put(context, :bb_asked, asked)
+  end
+
+  step "Bitbucket answers one lookup with {string}",
+       %{args: ["429 Too Many Requests"]} = context do
+    [limited | rest] = context.bb_asked
+    send(limited, {:bitbucket_answer, {429, [{"retry-after", "120"}], %{"type" => "error"}}})
+
+    # The limited lookup and the 16 waiting their turn come back before the others answer.
+    held =
+      for _ <- 1..17 do
+        assert_receive {:bitbucket_looked_up, result}, 5_000
+        result
+      end
+
+    for handler <- rest, do: send(handler, {:bitbucket_answer, {200, [], %{"values" => []}}})
+
+    answered =
+      for _ <- rest do
+        assert_receive {:bitbucket_looked_up, result}, 5_000
+        result
+      end
+
+    Map.merge(context, %{bb_held: held, bb_answered: answered})
+  end
+
+  step "no more than 4 Bitbucket requests are ever out at once", context do
+    assert Agent.get(context.bb, & &1.most) == 4
+    assert %{out: 0} = BitbucketGate.state()
+    context
+  end
+
+  step "the remaining lookups fail as rate limited without being sent", context do
+    assert Enum.all?(context.bb_held, &match?({:error, {:rate_limited, _}}, &1))
+    assert Enum.all?(context.bb_answered, &match?({:ok, %{"values" => []}}, &1))
+    assert bb_sent(context) == 4
+    context
+  end
+
+  step "Bitbucket is asked again once its Retry-After has passed, or after 30 seconds doubling to at most 15 minutes",
+       context do
+    limit = {429, [], %{"type" => "error"}}
+    limited_at = 1_000_000
+
+    # Held until the Retry-After of 120 seconds has passed.
+    assert {{:error, {:rate_limited, _}}, false} = bb_read(context, limited_at + 119_999, limit)
+    assert {{:error, {:rate_limited, _}}, true} = bb_read(context, limited_at + 120_000, limit)
+
+    # Then, with no Retry-After, 30 seconds doubling up to 15 minutes.
+    last =
+      Enum.reduce([30, 60, 120, 240, 480, 900, 900], limited_at + 120_000, fn seconds, at ->
+        due = at + seconds * 1000
+        assert {{:error, {:rate_limited, _}}, false} = bb_read(context, due - 1, limit)
+        assert {{:error, {:rate_limited, _}}, true} = bb_read(context, due, limit)
+        due
+      end)
+
+    # An answer after the pause ends the doubling.
+    ok = {200, [], %{"values" => []}}
+    assert {{:ok, _}, true} = bb_read(context, last + 900_000, ok)
+    assert {{:error, {:rate_limited, _}}, true} = bb_read(context, last + 900_001, limit)
+    assert {_, false} = bb_read(context, last + 930_000, ok)
+    assert {{:ok, _}, true} = bb_read(context, last + 930_001, ok)
+    context
+  end
+
+  step "the MC's background reads of Bitbucket are paused by a rate limit", context do
+    World.git!(context.cwd, ~w(remote set-url origin git@bitbucket.org:acme/shop.git))
+    context = fake_bitbucket(context)
+    limit = {429, [{"retry-after", "600"}], %{"type" => "error"}}
+    assert {{:error, {:rate_limited, _}}, true} = bb_read(context, 1_000_000, limit)
+    assert {{:error, {:rate_limited, _}}, false} = bb_read(context, 1_000_001, limit)
+    Agent.update(context.bb, &%{&1 | answer: {200, [], @bb_pull}})
+    context
+  end
+
+  step "the user checks out a Bitbucket pull request", context do
+    {reply, context} =
+      World.call(context, "git.resolvePullRequest", %{"cwd" => context.cwd, "reference" => "5"})
+
+    Map.put(context, :reply, reply)
+  end
+
+  step "the checkout reads the pull request from Bitbucket", context do
+    assert {:ok, %{"pullRequest" => %{"number" => 5}}} = context.reply
+    assert Enum.any?(FakeHttp.requests(context.bb_log), &(&1["path"] == @bb_pr))
+    context
+  end
+
+  # --- a requested reviewer GitHub hides from the app ---------------------------------
+
+  # GitHub answers with the reviewer null and an error beside the data (gh exits 1):
+  # a team or user the app's token may not see.
+  defp hidden_reviewer(path),
+    do: %{
+      "type" => "FORBIDDEN",
+      "path" => path ++ ["reviewRequests", "nodes", 1, "requestedReviewer"],
+      "message" => "Resource not accessible by integration"
+    }
+
+  @requests %{
+    "nodes" => [
+      %{"requestedReviewer" => %{"login" => "hubot", "name" => "Hubot", "avatarUrl" => nil}},
+      %{"requestedReviewer" => nil}
+    ]
+  }
+
+  step "GitHub refuses to show the app one of pull request 42's requested reviewers",
+       context do
+    HalC2.PullRequests.invalidate(%{})
+    pr = ["repository", "pullRequest"]
+
+    threads = %{
+      "data" => %{
+        "viewer" => %{"login" => "monalisa"},
+        "repository" => %{
+          "pullRequest" => %{
+            "reviewThreads" => %{
+              "pageInfo" => %{"hasNextPage" => false},
+              "nodes" => [review_thread("T1")]
+            },
+            "author" => %{"login" => "octocat", "avatarUrl" => nil},
+            "reactionGroups" => [],
+            "comments" => %{"nodes" => []},
+            "reviews" => %{"nodes" => []},
+            "reviewRequests" => @requests,
+            "latestReviews" => %{"nodes" => []},
+            "reviewDismissals" => %{"nodes" => []},
+            "commits" => %{"nodes" => []}
+          }
+        }
+      },
+      "errors" => [hidden_reviewer(pr)]
+    }
+
+    summary = %{
+      "number" => 42,
+      "title" => "Add the tax table",
+      "url" => "https://github.com/acme/shop/pull/42",
+      "state" => "OPEN",
+      "isDraft" => false,
+      "headRefName" => "feature/42",
+      "baseRefName" => "main",
+      "updatedAt" => "2026-09-20T00:00:00Z",
+      "author" => %{"login" => "octocat"},
+      "reviewRequests" => @requests,
+      "latestReviews" => %{"nodes" => []},
+      "commits" => %{"nodes" => []},
+      "comments" => %{"nodes" => []},
+      "reviews" => %{"nodes" => []}
+    }
+
+    context
+    |> Map.put(:pr_errors, [hidden_reviewer(pr)])
+    |> HalC2.Steps.SourceControl.Shared.open_pull_request(42, %{"reviewRequests" => @requests})
+    |> World.cli_rules([
+      %{
+        "args" => ["pr view 42", "author,comments,reviews,commits"],
+        "stdout" => %{
+          "author" => %{"login" => "octocat"},
+          "comments" => [],
+          "reviews" => [],
+          "commits" => []
+        }
+      },
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["reviewThreads(first"],
+        "stdout" => threads,
+        "exit" => 1
+      },
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["viewerViewedState"],
+        "stdout" => %{
+          "data" => %{
+            "repository" => %{
+              "pullRequest" => %{
+                "files" => %{"pageInfo" => %{"hasNextPage" => false}, "nodes" => []}
+              }
+            }
+          }
+        }
+      },
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["PullRequestSummaries"],
+        "summaries" => %{"acme/shop#42" => summary},
+        "errors" => [hidden_reviewer(["s0", "pullRequest"])],
+        "exit" => 1
+      }
+    ])
+  end
+
+  defp review_thread(id),
+    do: %{
+      "id" => id,
+      "path" => "src/cart.ts",
+      "line" => 12,
+      "diffSide" => "RIGHT",
+      "isResolved" => false,
+      "isOutdated" => false,
+      "comments" => %{
+        "totalCount" => 1,
+        "pageInfo" => %{"hasNextPage" => false},
+        "nodes" => [
+          %{
+            "id" => "RC_#{id}",
+            "author" => %{"login" => "hubot", "avatarUrl" => nil},
+            "body" => "Should this round?",
+            "createdAt" => "2026-09-03T12:00:00Z",
+            "reactionGroups" => []
+          }
+        ]
+      }
+    }
+
+  step "the MC reads pull request {int} and its review threads", %{args: [number]} = context do
+    ref = %{
+      "projectId" => World.project(context).id,
+      "repository" => context.repository,
+      "number" => number
+    }
+
+    {detail, context} = World.call(context, "pullRequests.detail", ref)
+    {activity, context} = World.call(context, "pullRequests.activity", ref)
+    Map.merge(context, %{detail: detail, activity: activity})
+  end
+
+  step "the pull request, its checks and its review threads are read", context do
+    assert {:ok, %{"title" => "Add the tax table"} = detail} = context.detail
+    assert [_ | _] = detail["checks"]
+    assert Enum.map(detail["reviewers"], & &1["login"]) == ["hubot"]
+    assert {:ok, %{"reviewThreads" => [%{"id" => "T1"}]}} = context.activity
+    context
+  end
+
+  # The watch reads its summary in the batched read the linked pull requests sync by.
+  step "watching pull request {int} goes on", %{args: [number]} = context do
+    ref = %{"host" => "github.com", "repository" => context.repository, "number" => number}
+
+    assert %{^ref => %{"number" => ^number, "state" => "open"}} =
+             HalC2.PullRequests.summaries([ref])
 
     context
   end

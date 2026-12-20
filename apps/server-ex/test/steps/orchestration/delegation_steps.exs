@@ -3060,7 +3060,9 @@ defmodule HalC2.Steps.Orchestration.Delegation do
   # The caller's checkpoint is held while the wake policy is changed, so whatever
   # the command plans is planned from a run that has not settled yet; releasing
   # the checkpoint then settles it, and the change must not put it back to
-  # running (upstream #25662 planned from such a stale read).
+  # running (upstream #25662 planned from such a stale read). The task must not
+  # wake its caller always already: a wait the message below steers gives up and
+  # switches its task to always, so the scenario's task is one that is not waited on.
   step "the run of {string} completed its checkpoint just before the wake policy is changed to always",
        %{args: [parent]} = context do
     parent_id = World.thread_id(context, parent)

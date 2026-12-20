@@ -72,7 +72,7 @@ defmodule HalC2.PullRequests.Checkout do
   # is added once the pull request is read (`host_remote/2`).
   defp host(cwd, reference) do
     host = host(cwd)
-    checkout = host.url && parse_remote(host.url)
+    checkout = host.url && PullRequests.parse_remote(host.url)
 
     with %URI{scheme: scheme, host: name, path: path} when scheme in ["http", "https"] <-
            URI.parse(String.trim(reference)),
@@ -151,13 +151,8 @@ defmodule HalC2.PullRequests.Checkout do
   defp host(cwd) do
     remote = Git.primary_remote(cwd) || "origin"
 
-    url =
-      case Git.ok(cwd, ["config", "--get", "remote.#{remote}.url"]) do
-        {:ok, url} -> String.trim(url)
-        _ -> nil
-      end
-
-    parsed = url && parse_remote(url)
+    url = Git.remote_url(cwd, remote)
+    parsed = url && PullRequests.parse_remote(url)
 
     kind =
       if parsed && parsed.kind in ~w(gitlab bitbucket forgejo), do: parsed.kind, else: "github"
@@ -227,7 +222,10 @@ defmodule HalC2.PullRequests.Checkout do
 
   defp fetch_pr(_cwd, %{kind: "bitbucket", repository: repository}, reference) do
     with {:ok, number} <- number(reference, ~r/(?:^|\/pull-requests\/)(\d+)(?:$|[\/?#])/) do
-      case SourceControl.bitbucket_get("/repositories/#{repository}/pullrequests/#{number}") do
+      # The user's own checkout goes out while background reads wait out a rate limit.
+      case SourceControl.bitbucket_get("/repositories/#{repository}/pullrequests/#{number}",
+             user: true
+           ) do
         nil -> {:error, {:not_found, @not_found}}
         pr -> {:ok, bitbucket(pr)}
       end
@@ -741,14 +739,6 @@ defmodule HalC2.PullRequests.Checkout do
   @scp_like ~r/^(?:[^\/:@]+@)?[^\/:@\\]{2,}:(?!\/\/)/
 
   defp scp_like?(url), do: String.match?(url, @scp_like)
-
-  # `PullRequests.parse_remote/1`, which wants `user@`, also for `host:owner/name.git`.
-  defp parse_remote(url) do
-    PullRequests.parse_remote(url) ||
-      if(scp_like?(url) and not String.contains?(url, "@"),
-        do: PullRequests.parse_remote("git@" <> url)
-      )
-  end
 
   # A remote already at `url` (by `HalC2.AgentSessions.remote_key/1`), else a new one
   # named after `owner`, numbered when that name is taken. As `ensureRemote`.

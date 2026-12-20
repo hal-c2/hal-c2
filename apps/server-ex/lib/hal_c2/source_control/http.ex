@@ -9,8 +9,9 @@ defmodule HalC2.SourceControl.Http do
   @max_bytes 8 * 1024 * 1024
 
   @doc """
-  `{:ok, status, headers, body}` (header names lowercased), or `{:error, detail}`
-  when no answer came. Options: `:body` (sent as JSON when not a binary),
+  `{:ok, status, headers, body}` (header names lowercased), `{:error, :timeout}` when
+  the whole answer did not come within the timeout (a body that stalls part way
+  included), or `{:error, detail}` when no answer came. Options: `:body` (sent as JSON when not a binary),
   `:timeout` (ms).
   """
   def request(method, url, headers, opts \\ []) do
@@ -33,6 +34,9 @@ defmodule HalC2.SourceControl.Http do
 
       {:ok, _} ->
         {:error, "The host answered with more than #{@max_bytes} bytes."}
+
+      {:error, :timeout} ->
+        {:error, :timeout}
 
       {:error, reason} ->
         {:error, "The host could not be reached: #{inspect(reason)}"}
