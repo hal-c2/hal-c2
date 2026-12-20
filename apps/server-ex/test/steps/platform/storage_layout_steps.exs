@@ -279,7 +279,7 @@ defmodule HalC2.Steps.Platform.StorageLayout do
 
   step "it prints a pairing link for that server", context do
     [link, _expires] = pair_lines(context.pair_output)
-    base = "http://127.0.0.1:#{context.mc.port}/?token="
+    base = "http://127.0.0.1:#{context.mc.port}/pair#token="
     assert String.starts_with?(link, base), link
     # The token is in the running server's store: it pairs a client with that server.
     token = String.replace_prefix(link, base, "")
@@ -354,7 +354,7 @@ defmodule HalC2.Steps.Platform.StorageLayout do
 
   step "it prints a Tailscale pairing link for that server", context do
     [link, _expires, _note] = pair_lines(context.pair_output)
-    base = "https://box.tail5e3a.ts.net/?token="
+    base = "https://box.tail5e3a.ts.net/pair#token="
     assert String.starts_with?(link, base), link
     token = String.replace_prefix(link, base, "")
     assert {200, %{"access_token" => access}} = Mc.exchange(context.mc, token)

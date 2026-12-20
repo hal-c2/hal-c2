@@ -1316,11 +1316,13 @@ defmodule HalC2.Auth do
         do: <<:binary.at(@pairing_alphabet, rem(b, 32))>>
       )
 
-  # A hand-typed pairing token in any letter case. Tokens minted before these were
-  # 43 case-sensitive characters, so only the twelve-character form is folded.
+  # A hand-typed pairing token in any letter case, with spaces or hyphens between groups
+  # (`k7qx-2mrp 9twd`). Tokens minted before these were 43 case-sensitive characters, and
+  # may hold hyphens of their own, so only what folds to the twelve-character form is
+  # folded; anything else is looked up as given.
   defp typed(token) do
-    upper = token |> String.trim() |> String.upcase()
-    if upper =~ ~r/\A[2-9A-HJ-NP-Z]{12}\z/, do: upper, else: token
+    folded = token |> String.replace(~r/[\s-]/u, "") |> String.upcase()
+    if folded =~ ~r/\A[2-9A-HJ-NP-Z]{12}\z/, do: folded, else: token
   end
 
   defp hash(token), do: Base.encode16(:crypto.hash(:sha256, token), case: :lower)

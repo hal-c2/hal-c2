@@ -174,7 +174,7 @@ defmodule HalC2.Steps.Connections.Pairing do
 
   step "it prints the address with a one-time token", context do
     assert [_, token] =
-             Regex.run(~r"^#{Regex.escape(context.base)}/\?token=([\w-]+)$", context.printed)
+             Regex.run(~r"^#{Regex.escape(context.base)}/pair#token=([\w-]+)$", context.printed)
 
     Map.put(context, :token, token)
   end
@@ -194,9 +194,68 @@ defmodule HalC2.Steps.Connections.Pairing do
   end
 
   step "the printed link starts with that address", context do
-    assert String.starts_with?(context.printed, context.base <> "/?token=")
-    token = String.replace_prefix(context.printed, context.base <> "/?token=", "")
+    assert String.starts_with?(context.printed, context.base <> "/pair#token=")
+    token = String.replace_prefix(context.printed, context.base <> "/pair#token=", "")
     assert {200, %{"access_token" => _}} = Mc.pair_http(context.mc, token)
+    context
+  end
+
+  step "an operator asks the MC for a pairing link", context do
+    assert [line, expires] = Mc.run_task(Mix.Tasks.HalC2.Pair, [])
+    assert_expiry_line(expires)
+    Map.put(context, :printed, line)
+  end
+
+  # What a browser, proxy or server log sees of the link stops before the "#".
+  step "the printed link carries its token after a \"#\", not in the query", context do
+    link = URI.parse(context.printed)
+    assert link.query == nil
+    assert link.path == "/pair"
+    assert %{"token" => token} = URI.decode_query(link.fragment || "")
+    refute String.split(context.printed, "#") |> hd() =~ token
+    assert {200, %{"access_token" => _}} = Mc.pair_http(context.mc, token)
+    context
+  end
+
+  # --- a code typed by hand ------------------------------------------------------------
+  # The MC's codes are random, so the scenario's code stands for the one it issues: what the
+  # user enters is the issued code written the way the scenario writes its own, letter case,
+  # spaces and hyphens included.
+
+  step "the MC issued the code {string}", %{args: [sample]} = context do
+    issue_code(context, sample)
+  end
+
+  step "an operator printed the pairing code {string}", %{args: [sample]} = context do
+    issue_code(context, sample)
+  end
+
+  step "the user enters {string}", %{args: [entered]} = context do
+    enter_code(context, entered)
+  end
+
+  step "a device pairs with the code typed as {string}", %{args: [entered]} = context do
+    enter_code(context, entered)
+  end
+
+  step "the device pairs", context do
+    assert {200, %{"access_token" => _}} = context.entered_reply
+    context
+  end
+
+  step "the device pairs using the issued code", context do
+    assert {200, %{"scope" => scope}} = context.entered_reply
+    assert String.split(scope) == HalC2.Auth.standard_scopes()
+    # It was that code: spent, however it is written next.
+    assert {400, %{"error" => "invalid_grant"}} = Mc.pair_http(context.mc, context.code)
+    context
+  end
+
+  step "the code cannot be used again in either case", context do
+    for code <- [context.code, String.downcase(context.code)] do
+      assert {400, %{"error" => "invalid_grant"}} = Mc.pair_http(context.mc, code)
+    end
+
     context
   end
 
@@ -470,6 +529,41 @@ defmodule HalC2.Steps.Connections.Pairing do
     assert [link, expires] = String.split(out, "\n", trim: true)
     assert_expiry_line(expires)
     link
+  end
+
+  defp issue_code(context, sample) do
+    assert sample =~ ~r/\A[2-9A-HJ-NP-Z]{12}\z/, "#{sample} is not a pairing code"
+
+    {:ok, %{"credential" => code}} =
+      HalC2.Auth.create_pairing_link(%{"scopes" => HalC2.Auth.standard_scopes()})
+
+    assert code =~ ~r/\A[2-9A-HJ-NP-Z]{12}\z/
+    Map.merge(context, %{sample: sample, code: code})
+  end
+
+  # `entered` with each of the sample's characters replaced by the issued code's, in the
+  # letter case the user typed it; every other character (a space, a hyphen) kept as is.
+  defp enter_code(context, entered) do
+    pairs = Enum.zip(String.graphemes(context.sample), String.graphemes(context.code))
+
+    {typed, rest} =
+      entered
+      |> String.graphemes()
+      |> Enum.map_reduce(pairs, fn
+        char, pairs when char in [" ", "-"] -> {char, pairs}
+        sample, [{sample, code} | rest] -> {code, rest}
+        char, [{sample, code} | rest] -> {lower_of(char, sample, code, entered), rest}
+        _char, [] -> flunk("#{entered} writes more than #{context.sample}")
+      end)
+
+    assert rest == [], "#{entered} does not write out #{context.sample}"
+    typed = Enum.join(typed)
+    Map.merge(context, %{typed: typed, entered_reply: Mc.pair_http(context.mc, typed)})
+  end
+
+  defp lower_of(char, sample, code, entered) do
+    assert char == String.downcase(sample), "#{entered} does not write out the sample code"
+    String.downcase(code)
   end
 
   defp create_link(context, label) do
