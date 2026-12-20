@@ -756,7 +756,19 @@ defmodule HalC2.Steps.Settings.Updates do
     esac
     """)
 
+    # Version checks on, as by default, so the update reads mise's name for the tool
+    # afresh; the latest release comes from an npm beside it, never the registry.
+    File.write!(Path.join(bin, "npm"), """
+    #!/bin/sh
+    case "$1" in
+      view) echo '"9.9.9"' ;;
+    esac
+    """)
+
     File.chmod!(Path.join(bin, "mise"), 0o755)
+    File.chmod!(Path.join(bin, "npm"), 0o755)
+    :persistent_term.erase({HalC2.ProviderUpdates, "codex"})
+    World.put_app_env(:provider_update_checks, true)
     World.put_env("PATH", bin <> ":" <> System.get_env("PATH"))
     Map.put(context, :mise_log, Path.join(bin, "mise.log"))
   end
@@ -769,7 +781,7 @@ defmodule HalC2.Steps.Settings.Updates do
 
   step "the MC matches the configured mise tool and runs the upgrade with that backend name",
        context do
-    # Listing the tools also happens whenever the update command is shown.
+    # The update lists mise's tools to find the one that holds the executable.
     lines = context.mise_log |> File.read!() |> String.split("\n", trim: true)
     assert "ls --json --installed" in lines
 

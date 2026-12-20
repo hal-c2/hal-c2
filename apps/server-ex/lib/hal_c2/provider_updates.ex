@@ -42,12 +42,18 @@ defmodule HalC2.ProviderUpdates do
   # before it is killed: a silent 300 MB download outlives five.
   @update_minutes 30
   # What the user is shown is what `run/3` runs: a mise upgrade under the name mise
-  # configures the tool by, not the provider's short name (always as `mise`).
-  defp shown_command(driver, path, instance, ["mise", "upgrade", _] = command) do
-    ["mise" | tl(mise_backend(command, path, update_env(driver, instance, command)))]
+  # configures the tool by once a version check has read it (`mise_tool/3`), else under
+  # the provider's short name (always as `mise`). Listing providers never waits on mise.
+  defp shown_command(driver, path, instance, ["mise", "upgrade", short] = command, checks?) do
+    name =
+      if checks?,
+        do: mise_tool(path, command, update_env(driver, instance, command)),
+        else: known_mise_tool(path)
+
+    ["mise", "upgrade", name || short]
   end
 
-  defp shown_command(_driver, _path, _instance, command), do: command
+  defp shown_command(_driver, _path, _instance, command, _checks?), do: command
 
   # What mise calls each provider's tool when it is not configured by a backend name.
   @mise_tools %{
@@ -69,14 +75,13 @@ defmodule HalC2.ProviderUpdates do
     instance = instance || driver
 
     update = update_command(driver, path)
-
-    latest =
-      if HalC2.Settings.settings()["enableProviderUpdateChecks"] != false,
-        do: latest_for(driver, path, update, instance)
+    checks? = HalC2.Settings.settings()["enableProviderUpdateChecks"] != false
+    latest = if checks?, do: latest_for(driver, path, update, instance)
 
     # A command the user runs by hand (WinGet) is shown, but never run for them.
     shown =
-      (update && shown_command(driver, path, instance, update)) || manual_command(driver, path)
+      (update && shown_command(driver, path, instance, update, checks?)) ||
+        manual_command(driver, path)
 
     # What the user was shown; an update checks the installation still matches it.
     if :persistent_term.get({__MODULE__, instance, :offered}, nil) != update,
@@ -435,7 +440,7 @@ defmodule HalC2.ProviderUpdates do
         argv = if target, do: targeted(command, target), else: command
         env = update_env(driver, instance, command)
 
-        case command(mise_backend(argv, path, env), env) do
+        case command(mise_named(argv, path, env), env) do
           {0, output, _line} ->
             verify(driver, instance, started, output, target)
 
@@ -565,42 +570,120 @@ defmodule HalC2.ProviderUpdates do
   end
 
   # `mise upgrade <short name>` misses a tool configured by its backend name (such as
-  # `npm:@openai/codex`): the tool whose installs hold the executable is upgraded
-  # instead. A tool mise does not list stays under its short name.
-  defp mise_backend(["mise", "upgrade", short] = argv, path, env) do
-    argv = resolve(argv, env)
-    mise = hd(argv)
+  # `npm:@openai/codex`), so an update runs under the name `run/3` was shown: read afresh
+  # while version checks are on, as the latest release is, else the one last read, else
+  # the short name.
+  defp mise_named(["mise", "upgrade", short] = argv, path, env) do
+    if HalC2.Settings.settings()["enableProviderUpdateChecks"] != false and
+         Application.get_env(:hal_c2, :provider_update_checks, true),
+       do: read_mise_tool(path, argv, env)
 
-    owner =
-      if String.contains?(path, "/mise/shims/") do
-        case run_text([mise, "which", Path.basename(path)], env) do
-          {:ok, text} -> String.trim(text)
-          :error -> nil
-        end
-      else
-        real_path(path)
-      end
+    ["mise", "upgrade", known_mise_tool(path) || short]
+  end
 
-    with true <- is_binary(owner) and owner != "",
-         {:ok, %{} = tools} <- run_json([mise, "ls", "--json", "--installed"], env, [0]),
-         {name, _} <-
-           Enum.find(tools, fn {_name, installs} ->
-             is_list(installs) and
-               Enum.any?(installs, fn
-                 %{"install_path" => root} when is_binary(root) and root != "" ->
-                   String.starts_with?(owner, String.trim_trailing(root, "/") <> "/")
+  defp mise_named(argv, _path, _env), do: argv
 
-                 _ ->
-                   false
-               end)
-           end) do
-      [mise, "upgrade", name]
-    else
-      _ -> [mise, "upgrade", short]
+  # The name mise upgrades `path`'s tool by, as last read, starting a read in the
+  # background when it is missing or stale; nil until a read has answered.
+  defp mise_tool(path, argv, env) do
+    case :persistent_term.get({__MODULE__, :mise_tool, path}, nil) do
+      {name, read_at} ->
+        if System.monotonic_time(:millisecond) - read_at > @ttl,
+          do: refresh_mise_tool(path, argv, env)
+
+        name
+
+      nil ->
+        refresh_mise_tool(path, argv, env)
+        nil
     end
   end
 
-  defp mise_backend(argv, _path, _env), do: argv
+  defp known_mise_tool(path) do
+    with {name, _read_at} <- :persistent_term.get({__MODULE__, :mise_tool, path}, nil),
+         do: name
+  end
+
+  defp refresh_mise_tool(path, argv, env) do
+    key = {__MODULE__, :mise_tool, path, :reading}
+
+    if Application.get_env(:hal_c2, :provider_update_checks, true) &&
+         :persistent_term.get(key, false) == false do
+      HalC2.PersistentTerm.put(key, true)
+
+      Task.start(fn ->
+        try do
+          read_mise_tool(path, argv, env)
+        after
+          HalC2.PersistentTerm.put(key, false)
+          # Found or not, the read ended, and open clients hear so.
+          HalC2.Settings.notify_providers()
+        end
+      end)
+    end
+  end
+
+  # Asks mise now and keeps what it said; a mise that does not answer keeps what an
+  # earlier read found.
+  defp read_mise_tool(path, ["mise", "upgrade", short] = argv, env) do
+    now = System.monotonic_time(:millisecond)
+    {last, _} = :persistent_term.get({__MODULE__, :mise_tool, path}, {nil, now})
+
+    name =
+      case mise_lookup(hd(resolve(argv, env)), path, short, env) do
+        {:ok, name} -> name
+        :error -> last
+      end
+
+    HalC2.PersistentTerm.put({__MODULE__, :mise_tool, path}, {name, now})
+    name
+  end
+
+  # The tool whose installs hold the executable, by the name mise lists it under; `short`
+  # when mise lists no such tool, `:error` when mise does not answer.
+  defp mise_lookup(mise, path, short, env) do
+    owner =
+      if String.contains?(path, "/mise/shims/") do
+        with {:ok, text} <- mise_out(mise, ["which", Path.basename(path)], env),
+             do: {:ok, String.trim(text)}
+      else
+        {:ok, real_path(path)}
+      end
+
+    with {:ok, owner} when owner != "" <- owner,
+         {:ok, text} <- mise_out(mise, ["ls", "--json", "--installed"], env),
+         {:ok, %{} = tools} <- JSON.decode(String.trim(text)) do
+      {:ok,
+       Enum.find_value(tools, short, fn {name, installs} -> holds?(installs, owner) && name end)}
+    else
+      :error -> :error
+      _ -> {:ok, short}
+    end
+  end
+
+  defp holds?(installs, owner) do
+    is_list(installs) and
+      Enum.any?(installs, fn
+        %{"install_path" => root} when is_binary(root) and root != "" ->
+          String.starts_with?(owner, String.trim_trailing(root, "/") <> "/")
+
+        _ ->
+          false
+      end)
+  end
+
+  # What mise printed when it exited 0, `:refused` when it exited otherwise, `:error`
+  # when it did not answer within `:mise_lookup_timeout` (it is stopped by then) or
+  # could not start.
+  defp mise_out(mise, args, env) do
+    timeout = Application.get_env(:hal_c2, :mise_lookup_timeout, 10_000)
+
+    case HalC2.Command.run(mise, args, env: env, timeout: timeout) do
+      {:ok, %{code: 0, stdout: out}} -> {:ok, out}
+      {:ok, _} -> :refused
+      {:error, _} -> :error
+    end
+  end
 
   # A bare program name is found on the PATH the update runs with, not the MC's own.
   defp resolve([program | args] = argv, env) do
@@ -754,7 +837,7 @@ defmodule HalC2.ProviderUpdates do
         nil
 
       # mise's own installs, or its shim: mise upgrades the tool, by the name it is
-      # configured under (`run/5` finds it).
+      # configured under (`mise_named/3` finds it).
       @mise_tools[driver] != nil and mise?(path, real) ->
         ["mise", "upgrade", @mise_tools[driver]]
 
@@ -1167,7 +1250,7 @@ defmodule HalC2.ProviderUpdates do
     end
   end
 
-  defp run_text(argv, env, statuses \\ [0]) do
+  defp run_text(argv, env, statuses) do
     argv
     |> Exile.stream(stderr: :disable, ignore_epipe: true, env: env)
     |> Enum.reduce({[], nil}, fn

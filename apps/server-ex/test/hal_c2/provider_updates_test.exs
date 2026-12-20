@@ -106,28 +106,89 @@ defmodule HalC2.ProviderUpdatesTest do
     end
   end
 
-  test "the shown mise command names the tool mise upgrades, not the short name",
-       %{tmp_dir: dir} do
+  # A mise install of Codex configured by its backend name, and a `mise` first on the PATH
+  # that runs `script` (after logging its arguments to `mise.log`) for every call.
+  defp mise_install(dir, script) do
     installs = Path.join(dir, "mise/installs/npm-openai-codex/0.1.0")
     path = install(dir, "mise/installs/npm-openai-codex/0.1.0/bin/codex", "bin/codex")
     bin = Path.join(dir, "mise-bin")
     File.mkdir_p!(bin)
 
-    File.write!(
-      Path.join(bin, "mise"),
-      """
-      #!/bin/sh
-      echo '{"npm:@openai/codex":[{"install_path":"#{installs}"}]}'
-      """
-    )
+    File.write!(Path.join(bin, "mise"), """
+    #!/bin/sh
+    echo "$@" >> "#{Path.join(dir, "mise.log")}"
+    #{String.replace(script, "INSTALLS", installs)}
+    """)
 
     File.chmod!(Path.join(bin, "mise"), 0o755)
     old = System.get_env("PATH")
     System.put_env("PATH", bin <> ":" <> old)
     on_exit(fn -> System.put_env("PATH", old) end)
 
+    # Version checks run (tests turn them off), with settings of the test's own.
+    home = Application.get_env(:hal_c2, :home)
+    Application.put_env(:hal_c2, :home, dir)
+    Application.put_env(:hal_c2, :provider_update_checks, true)
+
+    on_exit(fn ->
+      Application.put_env(:hal_c2, :home, home)
+      Application.put_env(:hal_c2, :provider_update_checks, false)
+      :persistent_term.erase({HalC2.ProviderUpdates, :mise_tool, path})
+      :persistent_term.erase({HalC2.ProviderUpdates, :mise_tool, path, :reading})
+    end)
+
+    start_supervised!(HalC2.Settings)
+    :ok = HalC2.Settings.watch(self())
+    path
+  end
+
+  @mise_lists ~s(echo '{"npm:@openai/codex":[{"install_path":"INSTALLS"}]}')
+
+  test "the shown mise command names the tool mise upgrades, once a version check read it",
+       %{tmp_dir: dir} do
+    path = mise_install(dir, @mise_lists)
+
+    # Listing providers never waits on mise: the read runs beside it.
+    assert HalC2.ProviderUpdates.advisory("codex", path, "0.1.0")["updateCommand"] ==
+             "mise upgrade codex"
+
+    assert_receive {:hal_c2_providers_changed, _}, 15_000
+
     assert HalC2.ProviderUpdates.advisory("codex", path, "0.1.0")["updateCommand"] ==
              "mise upgrade npm:@openai/codex"
+  end
+
+  test "with version checks off, listing providers runs no mise and shows the short name",
+       %{tmp_dir: dir} do
+    path = mise_install(dir, @mise_lists)
+    {:ok, _} = HalC2.Settings.put(%{"enableProviderUpdateChecks" => false}, 0)
+
+    assert HalC2.ProviderUpdates.advisory("codex", path, "0.1.0")["updateCommand"] ==
+             "mise upgrade codex"
+
+    # A read is marked before it starts; none was, so mise never runs for this listing.
+    refute :persistent_term.get({HalC2.ProviderUpdates, :mise_tool, path, :reading}, false)
+    refute File.exists?(Path.join(dir, "mise.log"))
+  end
+
+  test "a mise that never answers is stopped at the bound and the short name stays",
+       %{tmp_dir: dir} do
+    Application.put_env(:hal_c2, :mise_lookup_timeout, 500)
+    on_exit(fn -> Application.delete_env(:hal_c2, :mise_lookup_timeout) end)
+    pid_file = Path.join(dir, "mise.pid")
+    path = mise_install(dir, ~s(echo $$ > "#{pid_file}"; exec sleep 600))
+
+    assert HalC2.ProviderUpdates.advisory("codex", path, "0.1.0")["updateCommand"] ==
+             "mise upgrade codex"
+
+    # The read ends at the bound, with mise stopped and reaped by then.
+    assert_receive {:hal_c2_providers_changed, _}, 15_000
+    pid = pid_file |> File.read!() |> String.trim()
+    assert {_, code} = System.cmd("kill", ["-0", pid], stderr_to_stdout: true)
+    assert code != 0, "mise #{pid} is still running"
+
+    assert HalC2.ProviderUpdates.advisory("codex", path, "0.1.0")["updateCommand"] ==
+             "mise upgrade codex"
   end
 
   test "npm updates global packages kept in a Homebrew Node, not brew", %{tmp_dir: dir} do
