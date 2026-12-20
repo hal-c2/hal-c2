@@ -165,8 +165,9 @@ defmodule HalC2.AgentSessionsTest do
     assert texts(codex) == [{"user", "Add tests"}, {"assistant", "Added."}]
     assert %{"modelSelection" => %{"model" => "gpt-x"}} = thread_entity(codex)
 
-    # Importing again finds the threads already there.
-    assert {:ok, %{"importedCount" => 2}} = AgentSessions.import_project(%{"projectId" => "p1"})
+    # Importing again finds the threads already there, and creates none.
+    assert {:ok, %{"importedCount" => 2, "createdCount" => 0, "skippedCount" => 0}} =
+             AgentSessions.import_project(%{"projectId" => "p1"})
 
     assert {:error, %{"_tag" => "AgentSessionImportProjectChangedError"}} =
              AgentSessions.import_project(%{"projectId" => "p1", "expectedWorkspaceRoot" => "/x"})
@@ -192,6 +193,84 @@ defmodule HalC2.AgentSessionsTest do
     end
 
     assert {:ok, %{"candidates" => [%{"path" => ^app}]}} = AgentSessions.scan()
+  end
+
+  # Regression (#3231): a scratch Codex chat whose home's database Codex holds locked
+  # could not be placed, and was neither counted skipped nor marked truncated.
+  test "a scratch Codex chat whose state database is locked is skipped, and placed once it is free",
+       %{tmp_dir: dir, app: app} do
+    home = Path.join(dir, "home")
+    Application.put_env(:hal_c2, :agent_sessions_home, home)
+    on_exit(fn -> Application.delete_env(:hal_c2, :agent_sessions_home) end)
+    scratch = Path.join([home, "Documents", "Codex", "chat"])
+    File.mkdir_p!(scratch)
+    prompted_codex_session(dir, scratch, "codex-scratch", System.os_time(:second) - 60)
+
+    db = codex_projects(dir, %{"codex-scratch" => app})
+    on_exit(fn -> Exqlite.Sqlite3.close(db) end)
+    project("p1", app)
+
+    :ok = Exqlite.Sqlite3.execute(db, "BEGIN EXCLUSIVE")
+
+    assert {:ok, %{"truncated" => true}} = AgentSessions.scan()
+
+    assert {:ok, %{"importedCount" => 2, "skippedCount" => 1}} =
+             AgentSessions.import_project(%{"projectId" => "p1"})
+
+    :ok = Exqlite.Sqlite3.execute(db, "ROLLBACK")
+
+    assert {:ok, %{"candidates" => [%{"path" => ^app, "threadCount" => 3}]} = scan} =
+             AgentSessions.scan()
+
+    refute Map.has_key?(scan, "truncated")
+
+    assert {:ok, %{"importedCount" => 3, "createdCount" => 1, "skippedCount" => 0}} =
+             AgentSessions.import_project(%{"projectId" => "p1"})
+  end
+
+  # Regression (#3231): a project made at a linked worktree dropped its own sessions,
+  # as they were counted toward the main checkout it is a worktree of.
+  test "a project at a linked worktree imports the sessions that ran there", %{
+    tmp_dir: dir,
+    app: app
+  } do
+    linked = linked_worktree(dir, app, "feat")
+    prompted_codex_session(dir, linked, "linked-s", System.os_time(:second) - 60)
+    project("p1", linked)
+
+    assert {:ok, %{"importedCount" => 1, "createdCount" => 1, "skippedCount" => 0}} =
+             AgentSessions.import_project(%{"projectId" => "p1"})
+
+    assert %{"projectId" => "p1", "worktreePath" => nil} =
+             thread_entity(thread("import:codex:linked-s"))
+
+    assert {:ok, %{"candidates" => candidates}} = AgentSessions.scan()
+
+    assert [
+             %{"path" => ^app, "alreadyImported" => false, "threadCount" => 2},
+             %{"path" => ^linked, "alreadyImported" => true, "projectId" => "p1"}
+           ] = Enum.sort_by(candidates, & &1["path"])
+  end
+
+  # Regression (#3231): a scratch Codex chat that Codex moved into a linked worktree of
+  # a project's checkout was offered under the project and then skipped by its import.
+  test "a scratch Codex chat moved into a linked worktree is imported into that worktree",
+       %{tmp_dir: dir, app: app} do
+    home = Path.join(dir, "home")
+    Application.put_env(:hal_c2, :agent_sessions_home, home)
+    on_exit(fn -> Application.delete_env(:hal_c2, :agent_sessions_home) end)
+    linked = linked_worktree(dir, app, "feat")
+    scratch = Path.join([home, "Documents", "Codex", "chat"])
+    File.mkdir_p!(scratch)
+    prompted_codex_session(dir, scratch, "moved-s", System.os_time(:second) - 60)
+    dir |> codex_projects(%{"moved-s" => linked}) |> Exqlite.Sqlite3.close()
+    project("p1", app)
+
+    assert {:ok, %{"importedCount" => 3, "createdCount" => 3, "skippedCount" => 0}} =
+             AgentSessions.import_project(%{"projectId" => "p1"})
+
+    assert %{"projectId" => "p1", "worktreePath" => ^linked, "branch" => "feat"} =
+             thread_entity(thread("import:codex:moved-s"))
   end
 
   test "a left-out folder that links to home or above it leaves out no project", %{
@@ -355,9 +434,14 @@ defmodule HalC2.AgentSessionsTest do
       | for(id <- ["codex-s1" | legacy], do: "import:codex:#{id}")
     ]
 
-    assert {:ok, %{"importedCount" => 100}} = AgentSessions.import_project(%{"projectId" => "p1"})
+    assert {:ok, %{"importedCount" => 100, "createdCount" => 100}} =
+             AgentSessions.import_project(%{"projectId" => "p1"})
+
     flush_imports(ids)
-    assert {:ok, %{"importedCount" => 103}} = AgentSessions.import_project(%{"projectId" => "p1"})
+
+    assert {:ok, %{"importedCount" => 103, "createdCount" => 3}} =
+             AgentSessions.import_project(%{"projectId" => "p1"})
+
     flush_imports(ids)
 
     for id <- legacy do
@@ -377,15 +461,15 @@ defmodule HalC2.AgentSessionsTest do
     # Older than every legacy session, so it is last in the newest-first order.
     fresh = prompted_codex_session(dir, app, "fresh", now - 5 * 86_400)
 
-    # The two certified setup sessions, the new one, and the 99 checks the rest of the
-    # run's slots hold; the two checks past them count skipped.
-    assert {:ok, %{"importedCount" => 102, "skippedCount" => 2}} =
+    # The two certified setup sessions, the new one (the only one created), and the 99
+    # checks the rest of the run's slots hold; the two checks past them count skipped.
+    assert {:ok, %{"importedCount" => 102, "createdCount" => 1, "skippedCount" => 2}} =
              AgentSessions.import_project(%{"projectId" => "p1"})
 
     assert texts(thread("import:codex:#{fresh}")) == [{"user", "Task fresh"}]
 
-    # The next run checks the rest.
-    assert {:ok, %{"importedCount" => 104, "skippedCount" => 0}} =
+    # The next run checks the rest, creating nothing.
+    assert {:ok, %{"importedCount" => 104, "createdCount" => 0, "skippedCount" => 0}} =
              AgentSessions.import_project(%{"projectId" => "p1"})
   end
 
@@ -511,6 +595,55 @@ defmodule HalC2.AgentSessionsTest do
 
     File.touch!(path, mtime)
     name
+  end
+
+  # A project at `root`, once the shell lists it (where a scan looks projects up).
+  defp project(id, root) do
+    :ok = HalC2.Shell.subscribe(self())
+
+    {:ok, _} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.create",
+        "projectId" => id,
+        "workspaceRoot" => root
+      })
+
+    assert_receive {:hal_c2_shell, {:rows, _, [{^id, _}]}}, 1_000
+    :ok
+  end
+
+  # A linked worktree `work/<name>` of the checkout `main` on branch `name`, laid out
+  # as `git worktree add` leaves it.
+  defp linked_worktree(dir, main, name) do
+    admin = Path.join([main, ".git", "worktrees", name])
+    tree = Path.join([dir, "work", name])
+    File.mkdir_p!(admin)
+    File.mkdir_p!(tree)
+    File.write!(Path.join(tree, ".git"), "gitdir: #{admin}\n")
+    File.write!(Path.join(admin, "commondir"), "../..\n")
+    File.write!(Path.join(admin, "HEAD"), "ref: refs/heads/#{name}\n")
+    File.write!(Path.join(admin, "gitdir"), Path.join(tree, ".git") <> "\n")
+    tree
+  end
+
+  # Codex's state database in the test's Codex home, placing each thread id at a root.
+  defp codex_projects(dir, roots) do
+    {:ok, db} = Exqlite.Sqlite3.open(Path.join([dir, "codex", "state_5.sqlite"]))
+
+    :ok =
+      Exqlite.Sqlite3.execute(db, """
+      CREATE TABLE threads (id TEXT, project_id TEXT);
+      CREATE TABLE project_roots (project_id TEXT, position INTEGER, path TEXT);
+      """)
+
+    for {id, root} <- roots do
+      :ok = Exqlite.Sqlite3.execute(db, "INSERT INTO threads VALUES ('#{id}', '#{id}')")
+
+      :ok =
+        Exqlite.Sqlite3.execute(db, "INSERT INTO project_roots VALUES ('#{id}', 0, '#{root}')")
+    end
+
+    db
   end
 
   defp thread(id), do: HalC2.Streams.Server.state(HalC2.Streams.ensure(id))
