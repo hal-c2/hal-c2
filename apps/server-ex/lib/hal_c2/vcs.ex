@@ -36,6 +36,10 @@ defmodule HalC2.Vcs do
   @status_timeout 30_000
   @status_max_bytes 50_000_000
 
+  # How long a read waits on the host for a default branch the remote does not record
+  # (`HalC2.SourceControl.AzureDefaultBranch`); the ask goes on to answer a later read.
+  @host_default_wait 1_000
+
   @index_locked "Git index is locked. Status will resume when the index lock is removed."
 
   @doc """
@@ -159,7 +163,7 @@ defmodule HalC2.Vcs do
     branch = parse_branch(status, cwd)
     changed = changed_paths(status)
     stats = numstat(cwd)
-    default = default_branch(cwd)
+    default = default_branch(cwd, @host_default_wait)
 
     # Untracked and binary files have no line counts but are still changes.
     untracked = MapSet.new(untracked_paths(status))
@@ -293,6 +297,7 @@ defmodule HalC2.Vcs do
   # How long branch status waits on a background fetch of its upstream before it
   # answers from the refs it has (upstream #22107: within 5 s in all).
   @status_fetch_wait 4_000
+  @status_budget 5_000
   defp status_fetch_wait,
     do: Application.get_env(:hal_c2, :vcs_status_fetch_wait, @status_fetch_wait)
 
@@ -306,6 +311,8 @@ defmodule HalC2.Vcs do
   read, so git status is not read again.
   """
   def remote_status(cwd, opts \\ []) do
+    started = System.monotonic_time(:millisecond)
+
     with true <- File.dir?(cwd),
          {:ok, status} <- branch_status(cwd, opts[:status]) do
       branch = parse_branch(status, cwd)
@@ -321,7 +328,9 @@ defmodule HalC2.Vcs do
           branch
         end
 
-      default = default_branch(cwd)
+      # What is left of the budget, at most `@host_default_wait`, for asking the host.
+      left = @status_budget - (System.monotonic_time(:millisecond) - started)
+      default = default_branch(cwd, left |> min(@host_default_wait) |> max(0))
       base = branch.head && Git.base_branch(cwd, branch.head)
       ahead_of_base = if base, do: count(cwd, "#{base}..HEAD"), else: 0
       default? = default_ref?(branch.head, default)
@@ -634,13 +643,23 @@ defmodule HalC2.Vcs do
         do: {path, {ins, del, stat["previousPath"]}}
   end
 
-  defp default_branch(cwd) do
+  # What the remote's recorded HEAD names; with none recorded, an Azure DevOps remote is
+  # asked for its repository's default branch (`HalC2.SourceControl.AzureDefaultBranch`),
+  # waiting `wait` ms on the host at most.
+  defp default_branch(cwd, wait) do
     with remote when is_binary(remote) <- Git.primary_remote(cwd),
          prefix = "refs/remotes/#{remote}/",
          {:ok, ^prefix <> branch} <- Git.ok(cwd, ["symbolic-ref", prefix <> "HEAD"]) do
       String.trim(branch)
     else
-      _ -> nil
+      _ -> host_default_branch(cwd, wait)
+    end
+  end
+
+  defp host_default_branch(cwd, wait) do
+    with remote when is_binary(remote) <- Git.primary_remote(cwd),
+         url when is_binary(url) <- Git.remote_url(cwd, remote) do
+      HalC2.SourceControl.AzureDefaultBranch.lookup(cwd, url, wait)
     end
   end
 
@@ -663,7 +682,7 @@ defmodule HalC2.Vcs do
       root = String.trim(root)
       remotes = remotes(cwd)
       primary = Git.primary_remote(cwd)
-      default = default_branch(cwd)
+      default = default_branch(cwd, @host_default_wait)
       worktrees = worktree_branches(cwd)
       current = Git.current_branch(cwd)
       in_worktree = Enum.any?(worktrees, fn {_, path} -> path == root end)
@@ -1280,8 +1299,20 @@ defmodule HalC2.Vcs do
     cond do
       ref?(cwd, "refs/remotes/origin/#{branch}") -> "origin/#{branch}"
       current = Git.current_branch(cwd) -> current
-      default = default_branch(cwd) -> "origin/#{default}"
+      default = remote_default(cwd) -> default
       true -> "HEAD"
+    end
+  end
+
+  # The default branch as the primary remote's ref, when the checkout has that ref: a
+  # name the host gave need not have been fetched.
+  defp remote_default(cwd) do
+    with remote when is_binary(remote) <- Git.primary_remote(cwd),
+         default when is_binary(default) <- default_branch(cwd, @host_default_wait),
+         true <- ref?(cwd, "refs/remotes/#{remote}/#{default}") do
+      "#{remote}/#{default}"
+    else
+      _ -> nil
     end
   end
 

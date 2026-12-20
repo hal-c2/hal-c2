@@ -8,6 +8,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestActionsAzure do
   import ExUnit.Assertions
 
   alias HalC2.Steps.SourceControl.Shared
+  alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
   @repository "acme/shop/_git/shop"
@@ -224,19 +225,20 @@ defmodule HalC2.Steps.SourceControl.PullRequestActionsAzure do
 
   # --- checkout ------------------------------------------------------------------------
 
+  # Azure publishes no pull request ref, so its head is fetched as the branch it names
+  # from the checkout's remote, here a bare repository the remote is rewritten to.
   step "an Azure DevOps repository has an open pull request", context do
     context = open(context, 7)
     root = World.project(context, @repository).root
-
-    World.cli_rules(context, [
-      %{
-        "cmd" => "az",
-        "args" => ["pr checkout", "--id 7"],
-        "run" => "git checkout -q -b feature/tax",
-        "stdout" => ""
-      }
-    ])
-    |> Map.put(:cwd, root)
+    bare = Path.join(Mc.tmp_dir(context.mc, "azure"), "shop.git")
+    World.git!(root, ["init", "-q", "--bare", "-b", "main", bare])
+    World.git!(root, ~w(checkout -q -b feature/tax))
+    World.commit!(root, %{"tax.txt" => "tax\n"}, "Add the tax table")
+    World.git!(root, ["push", "-q", bare, "feature/tax"])
+    World.git!(root, ~w(checkout -q -))
+    World.git!(root, ~w(branch -q -D feature/tax))
+    World.git!(root, ["config", "url.#{bare}.insteadOf", @web])
+    Map.put(context, :cwd, root)
   end
 
   step "the user checks out that pull request locally", context do
@@ -255,8 +257,10 @@ defmodule HalC2.Steps.SourceControl.PullRequestActionsAzure do
              context.reply
 
     assert World.git!(context.cwd, ~w(branch --show-current)) == "feature/tax"
-    assert [%{"args" => args}] = World.cli_calls(context, "pr checkout")
-    assert args == ~w(repos pr checkout --id 7 --remote-name origin --only-show-errors)
+    # `az repos pr checkout`, which takes no `--detect` or `--org`, is never run: the head
+    # is fetched with git, and `az` is asked only to read the pull request.
+    assert World.cli_calls(context, "pr checkout") == []
+    assert [%{"args" => ["repos", "pr", "show" | _]}] = calls(context)
     context
   end
 end

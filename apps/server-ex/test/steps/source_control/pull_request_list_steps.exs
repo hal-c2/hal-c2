@@ -121,7 +121,11 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
 
   defp list(context, input \\ %{}) do
     {reply, context} =
-      World.call(context, "pullRequests.list", Map.put_new(input, "state", "open"))
+      World.call(
+        context,
+        "pullRequests.list",
+        Map.put_new(input, "state", context[:az_state] || "open")
+      )
 
     Map.put(context, :reply, reply)
   end
@@ -425,9 +429,33 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
 
   step ~r/^"(?<repository>[^"]+)" reports it is unavailable because (?<reason>.+)$/,
        %{args: [_repository, reason]} = context do
-    assert {:error, message, detail} = context.reply
-    assert %{"_tag" => "PullRequestUnavailableError", "provider" => "github"} = detail
+    case {reason, context.reply} do
+      {"the user should run az login", {:ok, %{"providers" => providers, "errors" => errors}}} ->
+        # Listed beside the GitHub projects, the Azure one is reported, not raised.
+        assert %{"configured" => false, "detail" => detail} =
+                 Enum.find(providers, &(&1["kind"] == "azure-devops"))
 
+        assert detail =~ "az login"
+        assert Enum.any?(errors, &(&1["message"] =~ "az login"))
+
+      {"the user should run az login", reply} ->
+        assert {:error, message, detail} = reply
+        assert %{"_tag" => "PullRequestUnavailableError"} = detail
+        assert detail["provider"] == "azure-devops"
+        assert detail["reason"] == "cli-unauthenticated"
+        assert message =~ "az login"
+
+      {_, reply} ->
+        assert {:error, message, detail} = reply
+        assert %{"_tag" => "PullRequestUnavailableError"} = detail
+        assert detail["provider"] == "github"
+        github_unavailable(reason, message, detail)
+    end
+
+    context
+  end
+
+  defp github_unavailable(reason, message, detail) do
     case reason do
       "the GitHub CLI is required and how to install it" ->
         assert detail["reason"] == "cli-missing"
@@ -437,8 +465,6 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
         assert detail["reason"] == "cli-unauthenticated"
         assert message =~ "gh auth login" and message =~ "retry"
     end
-
-    context
   end
 
   defp bad_gateway(repository) do
@@ -490,7 +516,21 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
   end
 
   step "the pull requests of {string} are listed", %{args: [repository]} = context do
-    assert Enum.map(entries(context), & &1["repository"]) |> Enum.uniq() == [repository]
+    case context[:az] do
+      # An Azure DevOps project beside the GitHub ones: its rows name the repository
+      # in its own way (`org/project/_git/name`), as its remote spelled it.
+      %{id: id} ->
+        mine = for e <- entries(context), e["projectId"] == id, uniq: true, do: e["repository"]
+        assert [_ | _] = mine
+
+        assert Enum.map(mine, &(&1 |> String.split("/") |> List.last() |> URI.decode())) == [
+                 repository
+               ]
+
+      nil ->
+        assert Enum.map(entries(context), & &1["repository"]) |> Enum.uniq() == [repository]
+    end
+
     context
   end
 
@@ -2299,6 +2339,12 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
     context = World.create_project(context, "server repo")
     project = World.project(context, "server repo")
     World.git!(project.root, ["remote", "add", "origin", remote])
+
+    context =
+      if remote =~ ~r/azure\.com|visualstudio\.com/,
+        do: HalC2.Steps.SourceControl.AzureListStatus.fake_listing(context, project, remote),
+        else: context
+
     Map.put(context, :server_project, project)
   end
 

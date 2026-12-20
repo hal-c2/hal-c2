@@ -552,7 +552,7 @@ Feature: Repository status and working tree changes
 
   # Upstream #31928: the Azure CLI sent the branch unescaped, so a "#" cut the query off and an
   # existing pull request read as none; a changed file's path holding "#" or "&" was cut the same way.
-  @backlog @mc
+  @mc
   Scenario: On Azure DevOps a branch whose name holds "#" finds its pull request
     Given "shop" has its primary remote on Azure DevOps
     And "user/feat/12-(#34)-slug" has an open pull request
@@ -562,7 +562,7 @@ Feature: Repository status and working tree changes
 
   # Upstream #29586: Azure DevOps's default-branch lookup never named the repository, so it always
   # failed and the default branch was guessed instead.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: On Azure DevOps the default branch is read from the repository the remote names
     Given the primary remote of "shop" is <remote>
     And the repository's default branch on Azure DevOps is "trunk"
@@ -576,7 +576,7 @@ Feature: Repository status and working tree changes
       | "git@ssh.dev.azure.com:v3/acme/web/shop"                  |
 
   # Upstream #29586: a name starting with "@" would make the Azure CLI read a local file instead.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: On Azure DevOps a repository named with a leading "@" falls back to guessing the default branch
     Given the primary remote of "shop" is "https://dev.azure.com/acme/web/_git/@shop"
     When status is read for "shop"
