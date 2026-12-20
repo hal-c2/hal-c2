@@ -892,7 +892,7 @@ defmodule HalC2.Codex.ThreadRuntime do
     message =
       case reason do
         {:shutdown, {:write_failed, %{"message" => message}}} -> message
-        _ -> "Codex exited unexpectedly"
+        reason -> Connection.oom_failure(reason) || "Codex exited unexpectedly"
       end
 
     # A stream the MC itself ends while shutting down is not the provider failing the

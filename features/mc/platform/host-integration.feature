@@ -780,7 +780,7 @@ Feature: The MC working with its host machine
   # Upstream #17662: systemd-oomd kills a whole cgroup, so one greedy agent took the server and
   # every other agent with it. Each agent and terminal now gets its own scope in an agents slice
   # held below the machine's memory, and the kernel picks agents before the MC.
-  @backlog @mc
+  @mc
   Scenario: An agent that runs out of memory on Linux is killed without the MC
     Given the MC runs on Linux under a systemd user manager
     And two threads each run an agent
@@ -789,7 +789,7 @@ Feature: The MC working with its host machine
     And the MC and the other agent keep running
 
   # Upstream #23913: rootless kind in an agent's session failed, asking for "Delegate=yes".
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: An agent on Linux can manage the cgroups under its own scope
     Given the MC runs on Linux under a systemd user manager with cgroup v2
     When an agent or a terminal of a thread starts a tool that makes its own cgroups, such as rootless kind
@@ -798,7 +798,7 @@ Feature: The MC working with its host machine
 
   # Upstream #27176: agents that filled their memory limit slowed the server too, since they had
   # an equal share of CPU, the whole task budget and the same reclaim as the server.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Busy agents on Linux leave the MC its share of the machine
     Given the MC runs on Linux under a systemd user manager
     When its agents use all the CPU they can and start processes as fast as they can
@@ -847,15 +847,16 @@ Feature: The MC working with its host machine
     When one of their sessions ends
     Then the server and its helpers keep running
 
-  @backlog @mc
+  @mc
   Scenario: An out-of-memory kill marks only the session it ended
     Given a thread's agent was killed for using too much memory
     When the thread starts a new agent session and that turn fails for another reason
     Then the failure does not say "Killed: out of memory."
 
   # Upstream #18329: an out-of-memory kill of one tool stopped the shared Codex app-server's
-  # scope, interrupting unrelated Codex threads; the shared scope now survives the kill.
-  @backlog @mc @plugin-codex
+  # scope, interrupting unrelated Codex threads. Each Codex thread runs an app-server in a scope
+  # of its own, so a kill ends only that thread's.
+  @mc @plugin-codex
   Scenario: A Codex tool killed for using too much memory does not stop other Codex threads
     Given the MC runs on Linux under a systemd user manager
     And two threads run turns on one Codex account
