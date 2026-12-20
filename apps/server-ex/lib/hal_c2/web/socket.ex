@@ -213,6 +213,7 @@ defmodule HalC2.Web.Socket do
       {:ok, {:sub, id, shape, offset}} ->
         state = %{state | unreached: Map.delete(state.unreached, id)}
         scope = Enum.find(List.wrap(shape_scope(shape)), &(not allowed?(state, &1)))
+        HalC2.Metrics.subscription_started(id, shape)
 
         if scope == nil,
           do: subscribe(state, id, shape, offset),
@@ -225,6 +226,7 @@ defmodule HalC2.Web.Socket do
         terminal_ack(state, id, sequence)
 
       {:ok, {:unsub, id}} ->
+        HalC2.Metrics.subscription_ended(id, "interrupt")
         {:ok, unsubscribe(state, id)}
 
       {:ok, {:rpc, id, environment, method, payload}} ->
@@ -325,6 +327,8 @@ defmodule HalC2.Web.Socket do
             {:push, Protocol.encode(frame), unsubscribe(state, id)}
 
           %{"type" => "complete"} ->
+            HalC2.Metrics.subscription_ended(id, "success")
+
             frames = [
               Protocol.encode(%{"t" => "serverUpdate", "id" => id, "event" => event}),
               Protocol.encode(%{"t" => "end", "id" => id})
@@ -359,9 +363,12 @@ defmodule HalC2.Web.Socket do
         frame = Protocol.encode(%{"t" => "gitAction", "id" => id, "event" => event})
 
         # The action's last event ends the subscription.
-        if event["kind"] in ["action_finished", "action_failed"],
-          do: {:push, frame, unsubscribe(state, id)},
-          else: {:push, frame, state}
+        if event["kind"] in ["action_finished", "action_failed"] do
+          HalC2.Metrics.subscription_ended(id, "success")
+          {:push, frame, unsubscribe(state, id)}
+        else
+          {:push, frame, state}
+        end
 
       _ ->
         {:ok, state}
@@ -390,6 +397,7 @@ defmodule HalC2.Web.Socket do
   def handle_info({:hal_c2_preview_automation, mc, client_id, event}, state) do
     case state.by_terminal do
       %{{:preview_automation, ^mc, ^client_id} => id} when event == :end ->
+        HalC2.Metrics.subscription_ended(id, "success")
         {:push, Protocol.encode(%{"t" => "end", "id" => id}), unsubscribe(state, id)}
 
       %{{:preview_automation, ^mc, ^client_id} => id} ->
@@ -530,13 +538,15 @@ defmodule HalC2.Web.Socket do
     {id, _server} = monitors[ref]
     {frames, state} = flush(state)
     shape = state.subs[id]
-    state = forget_stream(%{state | monitors: Map.delete(monitors, ref)}, id)
-    state = if reason == :noconnection, do: unreached(state, id, shape), else: state
 
+    # Before the subscription is forgotten: an unreached MC ends it as a failure.
     frame =
       if reason == :noconnection,
         do: error_frame(id, "MC unavailable: noconnection"),
         else: %{"t" => "resync", "id" => id}
+
+    state = forget_stream(%{state | monitors: Map.delete(monitors, ref)}, id)
+    state = if reason == :noconnection, do: unreached(state, id, shape), else: state
 
     {:push, frames ++ [Protocol.encode(frame)], state}
   end
@@ -581,6 +591,8 @@ defmodule HalC2.Web.Socket do
       "socket closed (trace #{state.trace || "none"}): #{close_reason(reason)} after #{held} ms, " <>
         "#{map_size(state.subs) + map_size(state.following)} subscriptions"
     )
+
+    HalC2.Metrics.subscriptions_interrupted()
 
     # Each unsubscribe sees the last one's state, so the last of several sharing
     # one watch (a terminal, an MC's config) is the one that ends it. Nothing on
@@ -742,6 +754,8 @@ defmodule HalC2.Web.Socket do
                        server.getProcessResourceHistory server.signalProcess)
 
   defp trace_rpc(method, started, reply) do
+    HalC2.Metrics.rpc(method, reply, started)
+
     with {name, attributes, exit} <- rpc_span(method, reply),
          do: HalC2.Traces.finished(name, attributes, started, exit)
   end
@@ -2170,9 +2184,11 @@ defmodule HalC2.Web.Socket do
       else: {:push, frames, %{state | lost: lost}}
   end
 
-  # Forgets the terminal's subscriptions here and tells each to `resync`.
+  # Forgets the terminal's subscriptions here and tells each to `resync`, which is not
+  # counted as their end: the client subscribes again.
   defp resync_terminal(state, key) do
     ids = Map.keys(Map.get(state.by_terminal, key, %{}))
+    Enum.each(ids, &HalC2.Metrics.subscription_dropped/1)
 
     state =
       unwatch_terminal(
@@ -2192,11 +2208,15 @@ defmodule HalC2.Web.Socket do
   defp terminal_seq(%{"snapshot" => %{"sequence" => seq}}) when is_integer(seq), do: seq
   defp terminal_seq(_event), do: nil
 
-  # A contract error's fields go in `detail`, as rpc.error carries them.
+  # A contract error's fields go in `detail`, as rpc.error carries them. An error frame
+  # ends its subscription, which is counted as a failure.
   defp error_frame(id, %{} = error),
     do: id |> error_frame(error["message"]) |> Map.put("detail", Map.delete(error, "message"))
 
-  defp error_frame(id, reason), do: %{"t" => "error", "id" => id, "reason" => to_string(reason)}
+  defp error_frame(id, reason) do
+    HalC2.Metrics.subscription_ended(id, "failure")
+    %{"t" => "error", "id" => id, "reason" => to_string(reason)}
+  end
 
   # How this socket reaches a stream subscription's server: straight to the
   # monitored server, carrying the subscription's tag, or — for one followed
@@ -2266,7 +2286,11 @@ defmodule HalC2.Web.Socket do
 
   # `ordered?` is the terminal detach's: only an unsubscribe a later attach on
   # this socket could follow pays for the ordered call.
+  # A subscription the MC lets go of without an end or error frame (a resync) is not
+  # counted (`HalC2.Metrics`).
   defp unsubscribe(state, id, ordered? \\ true) do
+    HalC2.Metrics.subscription_dropped(id)
+
     state = %{
       state
       | terminal_windows: Map.delete(state.terminal_windows, id),
@@ -2708,7 +2732,10 @@ defmodule HalC2.Web.Socket do
   defp pending_follow(state, id),
     do: Enum.find(state.following, fn {_tag, follow} -> follow.id == id end)
 
+  # Not counted as the subscription's end: a resync is followed again by the client.
   defp forget_stream(state, id) do
+    HalC2.Metrics.subscription_dropped(id)
+
     case Map.pop(state.subs, id) do
       {{:space_presence, _mc, _space, _page, _device} = shape, subs} ->
         unwatch(%{state | subs: subs}, id, shape)

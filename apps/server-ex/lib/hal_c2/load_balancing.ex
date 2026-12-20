@@ -127,9 +127,8 @@ defmodule HalC2.LoadBalancing do
   defp weight(_unset), do: @weight
 
   defp resources do
-    # Tests stand in for a machine's load.
-    with nil <- Application.get_env(:hal_c2, :host_resources),
-         {:ok, resources} <- HalC2.Diagnostics.host(),
-         do: resources
+    # Tests stand in for a machine's load. The offer has a deadline: it reads the host
+    # itself rather than queue behind the resource monitor's sampling.
+    Application.get_env(:hal_c2, :host_resources) || HalC2.Diagnostics.host_reading()
   end
 end
