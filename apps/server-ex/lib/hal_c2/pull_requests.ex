@@ -23,6 +23,7 @@ defmodule HalC2.PullRequests do
   alias HalC2.GitHub.Limits
 
   alias HalC2.PullRequests.{
+    Azure,
     Branches,
     Forgejo,
     GitHub,
@@ -1025,14 +1026,19 @@ defmodule HalC2.PullRequests do
         token = Held.token()
         read_at = now()
         gitlab? = project.kind == "gitlab"
+        github? = project.kind == "github"
 
         [detail, identity] =
           Task.await_many(
             [
               Task.async(fn ->
-                if gitlab?, do: GitLab.detail(project, ctx.number), else: GitHub.detail(ctx)
+                case project.kind do
+                  "gitlab" -> GitLab.detail(project, ctx.number)
+                  "azure-devops" -> Azure.detail(project, ctx.number)
+                  _ -> GitHub.detail(ctx)
+                end
               end),
-              Task.async(fn -> unless gitlab?, do: identity(project) end)
+              Task.async(fn -> if github?, do: identity(project) end)
             ],
             :infinity
           )
@@ -1054,7 +1060,11 @@ defmodule HalC2.PullRequests do
            |> Map.merge(%{
              "provider" => project.kind,
              "capabilities" =>
-               if(gitlab?, do: GitLab.capabilities(), else: GitHub.capabilities()),
+               case project.kind do
+                 "gitlab" -> GitLab.capabilities()
+                 "azure-devops" -> Azure.capabilities()
+                 _ -> GitHub.capabilities()
+               end,
              "projectId" => project.id,
              "projectTitle" => project.title,
              "workspaceRoot" => project.root,
@@ -1064,7 +1074,7 @@ defmodule HalC2.PullRequests do
            |> put_present("viewer", login_of(identity))}
         end
       end,
-      ["github", "gitlab"]
+      ["github", "gitlab", "azure-devops"]
     )
   end
 
@@ -1189,11 +1199,14 @@ defmodule HalC2.PullRequests do
         %{kind: "gitlab"} = project, ctx ->
           GitLab.checks(project, ctx.number)
 
+        %{kind: "azure-devops"} = project, ctx ->
+          Azure.checks(project, ctx.number)
+
         _project, ctx ->
           with {:ok, detail, _head} <- GitHub.detail(ctx),
                do: {:ok, %{"state" => detail["state"], "checks" => detail["checks"]}}
       end,
-      ["github", "gitlab"]
+      ["github", "gitlab", "azure-devops"]
     )
   end
 
@@ -1204,9 +1217,10 @@ defmodule HalC2.PullRequests do
         "activity",
         fn
           %{kind: "gitlab"} = project, ctx -> GitLab.activity(project, ctx.number)
+          %{kind: "azure-devops"} = project, ctx -> Azure.activity(project, ctx.number)
           _project, ctx -> GitHub.activity(ctx)
         end,
-        ["github", "gitlab"]
+        ["github", "gitlab", "azure-devops"]
       )
 
   @doc """
@@ -1292,10 +1306,13 @@ defmodule HalC2.PullRequests do
           %{kind: "gitlab"} = project, ctx ->
             GitLab.diff(project, ctx.number, input["cursor"], input["commit"])
 
+          %{kind: "azure-devops"} = project, ctx ->
+            Azure.diff(project, ctx.number, input["cursor"], input["commit"])
+
           _project, ctx ->
             GitHub.diff(ctx, input["cursor"], input["commit"])
         end,
-        ["github", "gitlab"]
+        ["github", "gitlab", "azure-devops"]
       )
 
   @doc "`diff/1` on the MC that holds the project, for a request that reached any MC."
@@ -1322,13 +1339,14 @@ defmodule HalC2.PullRequests do
   end
 
   @doc """
-  Summaries for pull requests on this MC's GitHub, Forgejo and Bitbucket Cloud hosts,
-  keyed by the refs asked for (`%{"host", "repository", "number"}`, with `"projectId"`
+  Summaries for pull requests on this MC's GitHub, Forgejo, Bitbucket Cloud and Azure
+  DevOps hosts, keyed by the refs asked for (`%{"host", "repository", "number"}`, with `"projectId"`
   when known, and `"knownActivities"` for GitHub activities that quote what was said,
   `HalC2.PullRequests.GitHub.summaries/3`). On GitHub they are read in one batch per host through any checkout
   there; on Forgejo through the ref's own checkout when it is on that server, else any
   checkout there (`HalC2.PullRequests.Forgejo`); on Bitbucket Cloud over its API, with
-  no checkout (`HalC2.PullRequests.Bitbucket`). A ref the host left unanswered is
+  no checkout (`HalC2.PullRequests.Bitbucket`); on Azure DevOps through a checkout of
+  the ref's repository (`HalC2.PullRequests.Azure`). A ref the host left unanswered is
   absent; one no checkout here can answer for, or whose read failed (the host
   unreachable, a rate limit), is `{:error, reason}`, so a caller can tell the host
   saying nothing from not being heard. Bitbucket answers every ref: a pull request it
@@ -1342,11 +1360,17 @@ defmodule HalC2.PullRequests do
     gates = host_plugin_gates(all_projects)
     all = Enum.filter(all_projects, &gate_on?(gates, &1.kind))
     forgejo = Enum.filter(all, &(&1.kind == "forgejo"))
+    azure = Enum.filter(all, &(&1.kind == "azure-devops"))
     {on_bitbucket, refs} = Enum.split_with(refs, &bitbucket_ref?/1)
+    {on_azure, refs} = Enum.split_with(refs, &(host_kind(&1["host"]) == "azure-devops"))
     {on_forgejo, rest} = Enum.split_with(refs, &(forgejo_route(&1, forgejo) != nil))
 
     Enum.reduce(
-      [forgejo_summaries(on_forgejo, forgejo), bitbucket_summaries(on_bitbucket)],
+      [
+        forgejo_summaries(on_forgejo, forgejo),
+        bitbucket_summaries(on_bitbucket),
+        azure_summaries(on_azure, azure)
+      ],
       github_summaries(
         rest,
         all |> Enum.filter(&(&1.kind == "github")) |> Enum.group_by(& &1.host)
@@ -1367,6 +1391,26 @@ defmodule HalC2.PullRequests do
 
     Map.new(refs, fn ref ->
       {ref, found[{String.downcase(ref["repository"]), ref["number"]}]}
+    end)
+  end
+
+  # An Azure DevOps pull request is read through a checkout of its own repository.
+  defp azure_summaries(refs, projects) do
+    Map.new(refs, fn ref ->
+      project =
+        Enum.find(
+          projects,
+          &(&1.id == ref["projectId"] and same?(&1.repository, ref["repository"]))
+        ) ||
+          Enum.find(projects, &same?(&1.repository, ref["repository"]))
+
+      number = ref["number"]
+
+      cond do
+        project == nil -> {ref, {:error, :no_checkout}}
+        not (is_integer(number) and number > 0) -> {ref, {:error, :unreadable}}
+        true -> {ref, Azure.summary(project, number)}
+      end
     end)
   end
 
@@ -2316,6 +2360,10 @@ defmodule HalC2.PullRequests do
   defp number_for(%{kind: "gitlab"}, number, operation)
        when not (is_integer(number) and number > 0),
        do: refuse(operation, "The merge request number was not a positive whole number.")
+
+  defp number_for(%{kind: "azure-devops"}, number, operation)
+       when not (is_integer(number) and number > 0),
+       do: refuse(operation, "The pull request number was not a positive whole number.")
 
   defp number_for(_project, number, _operation), do: number
 

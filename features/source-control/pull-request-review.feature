@@ -1672,7 +1672,7 @@ Feature: Reviewing a pull request
 
   # Upstream #23468: Azure DevOps wrote a file comment's path with a leading slash, so it named no
   # file in the diff and "Fix in a thread" pointed the agent at a root path.
-  @backlog @mc @desktop
+  @backlog-desktop @mc @desktop
   Scenario Outline: An Azure DevOps file comment names the path the diff shows
     Given an Azure DevOps comment on pull request 42 is pinned to the path "<azure path>"
     When the user opens pull request 42
@@ -2802,28 +2802,28 @@ Feature: Reviewing a pull request
     When a client asks for the contents of "config/secrets.yml" as a file of pull request 42
     Then it is told the file was not found
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A large Azure DevOps change arrives in slices bounded by size and effort
     Given an Azure DevOps pull request whose change is larger than one slice may carry
     When the user opens its code
     Then each slice stops at its size and effort ceiling
     And the next slice carries on from where the last one stopped
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A file too heavy to compare is listed without its changes on Azure DevOps
     Given an Azure DevOps pull request changes a file too large to compare
     When the user opens its code
     Then the file is listed in its place without its changes
     And the other files are shown with theirs
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Azure DevOps being unreachable fails the diff instead of hiding every file
     Given the connection to Azure DevOps fails while its code is being read
     When the user opens the code of an Azure DevOps pull request
     Then the read fails
     And the files are not listed as unreadable one by one
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A file Azure DevOps will not hand over keeps its place in the list
     Given Azure DevOps refuses to hand over the contents of one changed file
     When the user opens the code of the pull request
@@ -3357,7 +3357,7 @@ Feature: Reviewing a pull request
       | Forgejo      | is only the request for a review                       |
 
   # Legacy: apps/server/src/pullRequest/azureDevOpsPullRequestJson.ts (decodeThreadsJson)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: An Azure DevOps thread tied to a file is a line comment and the others are plain comments
     Given an Azure DevOps pull request with one thread on "src/cart.ts" and one thread on no file
     When the user opens its conversation
@@ -3382,7 +3382,7 @@ Feature: Reviewing a pull request
     And no review thread is made of it
 
   # Legacy: apps/server/src/pullRequest/AzureDevOpsPullRequestProvider.ts (getChangeRequestActivity)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: An Azure DevOps conversation that cannot be found or read says it was cut short
     Given Azure DevOps cannot say where the conversation of pull request 42 is kept
     When the user opens the conversation of pull request 42
@@ -3391,7 +3391,7 @@ Feature: Reviewing a pull request
     And no review threads or commits are listed
 
   # Legacy: apps/server/src/pullRequest/AzureDevOpsPullRequestProvider.ts, azureDevOpsDiff.ts (cursor)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Slices of an Azure DevOps change stay on the push they began with
     Given the user is reading the code of an Azure DevOps pull request in slices
     And the author pushes again between two slices
@@ -3400,21 +3400,21 @@ Feature: Reviewing a pull request
     And no file is repeated or skipped
 
   # Legacy: apps/server/src/pullRequest/azureDevOpsDiff.ts (cursor parsing)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A position that is not one the MC handed out starts an Azure DevOps diff from the top
     Given a client holds a diff position that did not come from Azure DevOps
     When it asks for the next slice of an Azure DevOps pull request
     Then the diff starts again from its first file
 
   # Legacy: apps/server/src/pullRequest/AzureDevOpsPullRequestCli.ts (change pages ceiling), azureDevOpsPullRequestJson.ts (folders)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: An Azure DevOps change list longer than the MC will follow says it was cut short
     Given an Azure DevOps pull request whose list of changed files runs past the longest list the MC follows
     When the user opens its code
     Then the files read are listed
     And the diff says it is incomplete
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A folder in an Azure DevOps change is not listed as a file
     Given an Azure DevOps pull request whose change includes a folder
     When the user opens its code
@@ -3874,7 +3874,7 @@ Feature: Reviewing a pull request
 
   # Upstream #35295: loading changed files in an Azure DevOps PR Code tab spawned two az
   # processes per file instead of batching blob fetches per page.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Azure DevOps PR Code tab batch-loads changed file contents
     Given an Azure DevOps pull request changes dozens of files
     When the user opens the pull request Code tab
@@ -3882,7 +3882,7 @@ Feature: Reviewing a pull request
 
   # Upstream #31146: Azure DevOps pull requests hardcoded checks as empty instead of reading
   # Build and Status policy evaluations.
-  @backlog @mc
+  @mc
   Scenario: Azure DevOps pull requests report build and status validation policies as checks
     Given an Azure DevOps pull request has Build and Status policy evaluations alongside reviewer policies
     When the MC loads pull request detail, summary or checks for a watch

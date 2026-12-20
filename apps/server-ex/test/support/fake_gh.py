@@ -31,8 +31,11 @@
 # does. A gh call with --include that no head rule matches gets "HTTP/2.0 200 OK" or,
 # when it fails, "HTTP/2.0 500 Internal Server Error", with no headers. (tea prints
 # its head to stderr, which its rules give themselves.)
-# Every call is appended to $FAKE_GH_LOG as a JSON line {"cmd", "args", "stdin", "cwd"}.
-import json, os, re, subprocess, sys, time
+# A rule with "out_file" (a path) copies that file to the call's --out-file, as
+# `az devops invoke` writes a binary answer there.
+# Every call is appended to $FAKE_GH_LOG as a JSON line {"cmd", "args", "stdin", "cwd"};
+# a call's --in-file is its stdin, there and for matching.
+import json, os, re, shutil, subprocess, sys, time
 from datetime import datetime
 
 
@@ -122,6 +125,9 @@ def reviews(out, spec):
 cmd = os.path.basename(sys.argv[0])
 args = sys.argv[1:]
 stdin = sys.stdin.read() if "-" in args else ""
+if "--in-file" in args:
+    with open(args[args.index("--in-file") + 1]) as f:
+        stdin = f.read()
 # One write per line on an appending descriptor, so calls running at once never interleave
 # their lines: a buffered file splits a long line into several writes.
 log = os.open(os.environ["FAKE_GH_LOG"], os.O_WRONLY | os.O_APPEND | os.O_CREAT)
@@ -147,6 +153,8 @@ for rule in rules:
     if "head" not in rule and matches(rule):
         if "run" in rule:
             subprocess.run(["/bin/sh", "-c", rule["run"]], check=True, stdout=sys.stderr)
+        if "out_file" in rule and rule.get("exit", 0) == 0:
+            shutil.copyfile(rule["out_file"], args[args.index("--out-file") + 1])
         time.sleep(rule.get("sleep", 0))
         out = rule.get("stdout", "")
         if rule.get("since"):
