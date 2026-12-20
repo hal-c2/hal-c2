@@ -217,17 +217,15 @@ defmodule HalC2.Web do
       nil ->
         path = token_path()
 
-        token =
+        saved =
           case File.read(path) do
-            {:ok, token} ->
-              String.trim(token)
-
-            {:error, :enoent} ->
-              token = Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false)
-              HalC2.Paths.mkdir_private!(Path.dirname(path))
-              :ok = HalC2.Paths.write_replace(path, token, 0o600)
-              token
+            {:ok, token} -> String.trim(token)
+            {:error, :enoent} -> ""
           end
+
+        # An empty file is a write that was cut short; as the token it would let in
+        # whoever sends none.
+        token = if saved == "", do: new_token(path), else: saved
 
         HalC2.PersistentTerm.put({__MODULE__, :token}, token)
         token
@@ -351,6 +349,13 @@ defmodule HalC2.Web do
 
     :crypto.mac(:hmac, :sha256, token, "hal-c2 local proof\n#{endpoint}\n" <> challenge)
     |> Base.url_encode64(padding: false)
+  end
+
+  defp new_token(path) do
+    token = Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false)
+    HalC2.Paths.mkdir_private!(Path.dirname(path))
+    :ok = HalC2.Paths.write_replace(path, token, 0o600)
+    token
   end
 
   @doc "Where `token/0` keeps the access token, for local tools that read it."

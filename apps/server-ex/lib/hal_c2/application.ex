@@ -256,13 +256,19 @@ defmodule HalC2.Application do
         :ok
 
       {:error, :held} ->
-        IO.puts(
-          :stderr,
-          "Another MC, or the doctor repairing its store, is using #{HalC2.Paths.data_dir()}."
-        )
+        IO.puts(:stderr, home_in_use_message(Application.get_env(:hal_c2, :home)))
 
         System.halt(@home_in_use)
     end
+  end
+
+  @doc """
+  What an MC refused `home` prints: who holds it, and the command that pairs a client
+  with the MC that does (`HalC2.Pair.command_line/1`).
+  """
+  def home_in_use_message(home) do
+    "Another MC, or the doctor repairing its store, is using #{HalC2.Paths.data_dir()}. " <>
+      "To pair a client with the MC there, run `#{HalC2.Pair.command_line(home)}`."
   end
 
   # The exit status of an MC whose state database is damaged (EX_DATAERR). Starting it

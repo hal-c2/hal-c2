@@ -14,6 +14,18 @@ defmodule HalC2.WebTokenTest do
     on_exit(fn -> :persistent_term.erase({HalC2.Web, :token}) end)
   end
 
+  # An empty file, left by a write cut short, would make the token one no request lacks.
+  test "an empty access token file is replaced with a new token" do
+    path = HalC2.Web.token_path()
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, "\n")
+
+    token = HalC2.Web.token()
+    assert byte_size(token) >= 32
+    assert File.read!(path) == token
+    refute HalC2.Web.access_token?("")
+  end
+
   test "the MC's access token only authenticates from this machine" do
     token = HalC2.Web.token()
 

@@ -1,8 +1,8 @@
 defmodule HalC2.LoginShellPropTest do
   @moduledoc """
   `HalC2.LoginShell.merge/2` over generated launcher and login-shell environments: the
-  MC's PATH names the login shell's folders first, then the launcher's, each once and
-  none dropped; a certificate, SSH agent or mise variable the launcher gave is kept,
+  MC's PATH names the login shell's folders first, then the launcher's, each once,
+  none dropped and each as written (POSIX allows spaces at a folder's ends); a certificate, SSH agent or mise variable the launcher gave is kept,
   one it lacks comes from the login shell, and nothing else the login shell sets is
   taken. A merge with nothing new changes nothing.
 
@@ -165,8 +165,10 @@ defmodule HalC2.LoginShellPropTest do
 
   defp windows_name, do: oneof(~w(JAVA_HOME java_home TEMP Temp FNM_DIR))
 
+  # A PATH's folders as a POSIX shell searches them: empty and blank ones are no folder,
+  # and the rest are kept byte for byte.
   defp folders(env),
-    do: env["PATH"] |> LoginShell.merge_path(nil) |> String.split(":", trim: true)
+    do: for(folder <- String.split(env["PATH"] || "", ":"), not blank?(folder), do: folder)
 
   defp blank?(value), do: value in [nil, ""] or String.trim(value) == ""
 
@@ -181,7 +183,20 @@ defmodule HalC2.LoginShellPropTest do
     oneof([
       nil,
       let(
-        dirs <- list(oneof(["/usr/bin", "/bin", "/opt/a", "/opt/b", "~/.cargo/bin", "", " "])),
+        dirs <-
+          list(
+            oneof([
+              "/usr/bin",
+              "/bin",
+              "/opt/a",
+              "/opt/b",
+              "/opt/tools ",
+              " /opt/a",
+              "~/.cargo/bin",
+              "",
+              " "
+            ])
+          ),
         do: Enum.join(dirs, ":")
       )
     ])

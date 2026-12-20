@@ -316,7 +316,7 @@ Feature: Starting the MC
   Scenario: A login shell that will not stop does not hold up the MC
     Given the user's login shell startup ignores being asked to stop and never finishes
     When the MC starts with a short PATH
-    Then the MC gives up on the login shell after 5 seconds and starts
+    Then the MC gives up on the login shell after 5 seconds, and again after 20, and starts
     And the login shell it started is not left running
 
   # Upstream #27938: on Windows a PowerShell stuck in the kernel (a drive that stopped answering)
@@ -696,14 +696,14 @@ Feature: Starting the MC
 
   # Upstream #32646: a common .bashrc DEBUG trap that echoes each command into the terminal title
   # printed the probe's markers too, so PATH and other variables read back corrupt.
-  @backlog @mc
+  @mc
   Scenario: A login shell that echoes each command it runs does not corrupt the search path
     Given the user's login shell runs a trap before each command that prints the command
     When the MC starts with a short PATH
     Then the MC reads the login shell's PATH and data folder unchanged
   # Upstream #23356: a login shell slow to print its PATH timed out, and the server started
   # without the user's folders.
-  @backlog @mc
+  @mc
   Scenario: A slow login shell is asked for its PATH once more
     Given the user's login shell takes longer than the first wait to print its PATH
     When the MC starts
@@ -711,7 +711,7 @@ Feature: Starting the MC
     And the folders it prints are on the MC's PATH
 
   # Upstream #33068: a hostname lookup that never answered held up startup on Linux.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A hostname lookup that hangs does not hold up the MC
     Given the MC runs on Linux and asking the system for its display hostname never answers
     When the MC starts
@@ -752,21 +752,21 @@ Feature: Starting the MC
     And each migration logs its "N of M" progress and commits on its own so a restart resumes at the next migration
 
   # Upstream #32053: regenerate an empty persisted secret instead of failing startup.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: An empty signing key is replaced on startup
     Given the saved signing key file is empty
     When the MC starts
     Then it saves a fresh random key and starts successfully
 
   # Upstream #31543: the already-running error names the t3 pair command that connects.
-  @backlog @mc
+  @mc
   Scenario: Starting a second MC gives a usable pairing command
     Given an MC already serves the selected home
     When the user tries to start another from a linked worktree
     Then the refusal gives the pairing command for the running MC's home
 
   # Upstream #33840: preserve whitespace in POSIX PATH directories.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Command discovery preserves spaces at the ends of POSIX search paths
     Given a provider command is installed only in the directory "/opt/tools " on PATH
     When the MC looks for the command on Linux
