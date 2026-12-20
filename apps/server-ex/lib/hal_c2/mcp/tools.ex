@@ -639,9 +639,20 @@ defmodule HalC2.Mcp.Tools do
 
   # --- scheduled tasks ----------------------------------------------------------------
 
-  def run("list_scheduled_tasks", _args, %{row: me}) do
+  # Only the calling project's tasks, narrowed to the task and project asked for:
+  # a task is found only when both match it.
+  def run("list_scheduled_tasks", args, %{row: me}) do
     {:ok, %{"tasks" => tasks}} = HalC2.ScheduledTasks.list()
-    {:ok, %{"tasks" => Enum.filter(tasks, &(&1["projectId"] == me["projectId"]))}}
+
+    tasks =
+      Enum.filter(
+        tasks,
+        &(&1["projectId"] == me["projectId"] and
+            args["projectId"] in [nil, &1["projectId"]] and
+            args["scheduledTaskId"] in [nil, &1["id"]])
+      )
+
+    {:ok, %{"tasks" => tasks}}
   end
 
   def run("schedule_task", args, %{row: me} = caller) do
