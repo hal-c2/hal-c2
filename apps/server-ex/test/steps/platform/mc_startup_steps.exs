@@ -71,6 +71,66 @@ defmodule HalC2.Steps.Platform.NodeStartup do
     Map.put(context, :boot_env, :prod)
   end
 
+  # Under WSL's default networking Windows reaches the distro through localhost, so the
+  # port the MC would take must be one no Windows program listens on (`HalC2.Wsl`).
+  step "the MC runs inside WSL with no port configured", context do
+    World.put_app_env(:wsl, true)
+    World.put_os_env("HAL_C2_MC_PORT", nil)
+    Map.put(context, :boot_env, :dev)
+  end
+
+  # `netstat.exe` as Windows prints it, on the PATH: the default port and the next one.
+  step "a Windows program already listens on the MC's default port", context do
+    default = boot_config(context.boot_env)[:port] || 3780
+    bin = Mc.tmp_dir(context.mc, "wsl-bin")
+    File.mkdir_p!(bin)
+
+    rows =
+      for port <- [default, default + 1],
+          do: "  TCP    0.0.0.0:#{port}           0.0.0.0:0              LISTENING\r\n"
+
+    listing =
+      "\r\nActive Connections\r\n\r\n  Proto  Local Address          Foreign Address        State\r\n" <>
+        Enum.join(rows) <>
+        "  TCP    127.0.0.1:50000        127.0.0.1:#{default}          ESTABLISHED\r\n"
+
+    File.write!(Path.join(bin, "netstat.exe"), """
+    #!/usr/bin/env bash
+    printf '%s' #{sh(listing)}
+    """)
+
+    File.chmod!(Path.join(bin, "netstat.exe"), 0o755)
+    World.put_os_env("PATH", bin <> ":" <> System.get_env("PATH"))
+    Map.put(context, :windows_ports, [default, default + 1])
+  end
+
+  step "it serves clients on a port that neither WSL nor Windows uses", context do
+    boot = boot_config(context.boot_env)
+
+    {port, advertised} =
+      with_app_env(
+        [port: boot[:port], port_configured: boot[:port_configured], host: boot[:host]],
+        fn ->
+          %{start: {Bandit, :start_link, [opts]}} = HalC2.Web.child_spec([])
+          {opts[:port], Application.get_env(:hal_c2, :port)}
+        end
+      )
+
+    refute port in context.windows_ports
+    assert port > hd(context.windows_ports)
+    # Nothing in the distro listens there either.
+    assert {:error, _} = :gen_tcp.connect({127, 0, 0, 1}, port, [], 1_000)
+    Map.merge(context, %{served_port: port, advertised_port: advertised})
+  end
+
+  # A running MC's pairing links take its bound port from its runtime record
+  # (`HalC2.RuntimeRecord`); one not running yet reads the port setting, which the
+  # choice updates.
+  step "its pairing link names that port", context do
+    assert context.advertised_port == context.served_port
+    context
+  end
+
   step "HAL_C2_MC_PORT is {int} and HAL_C2_HOME is {string}", %{args: [port, home]} = context do
     clear_home_env()
     World.put_os_env("HAL_C2_MC_PORT", to_string(port))
@@ -2245,7 +2305,10 @@ defmodule HalC2.Steps.Platform.NodeStartup do
   # `{ip, port}` of the listener `HalC2.Web` would start under `boot`.
   defp listener(boot) do
     %{start: {Bandit, :start_link, [opts]}} =
-      with_app_env([port: boot[:port], host: boot[:host]], fn -> HalC2.Web.child_spec([]) end)
+      with_app_env(
+        [port: boot[:port], port_configured: boot[:port_configured], host: boot[:host]],
+        fn -> HalC2.Web.child_spec([]) end
+      )
 
     {opts[:ip], opts[:port]}
   end
