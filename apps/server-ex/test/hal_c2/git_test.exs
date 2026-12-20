@@ -33,6 +33,14 @@ defmodule HalC2.GitTest do
     end)
   end
 
+  # What `key`'s runs left under `state/git` (`<os pid>-<key hash>.<run>`). Only this key's:
+  # a network git the MC runs in the background meanwhile has a run file there too.
+  defp runs_left(key) do
+    prefix = "#{System.pid()}-#{:erlang.phash2(key)}."
+    dir = Path.join(HalC2.Paths.state_dir(), "git")
+    for name <- File.ls!(dir), String.starts_with?(name, prefix), do: name
+  end
+
   test "stderr past max_bytes keeps its tail, where a push's refusal is", %{tmp_dir: dir} do
     # A chatty git: 300 KB of progress on stderr, then the line callers act on.
     git = Path.join(dir, "git")
@@ -206,8 +214,9 @@ defmodule HalC2.GitTest do
     git_dir = Path.join(HalC2.Paths.state_dir(), "git")
     File.mkdir_p!(git_dir)
 
-    assert :ok = HalC2.Git.stop_children(make_ref())
-    assert File.ls(git_dir) == {:ok, []}
+    key = make_ref()
+    assert :ok = HalC2.Git.stop_children(key)
+    assert runs_left(key) == []
   end
 
   # A stop that lands before the program has claimed its run's file (a caller killed
@@ -216,21 +225,17 @@ defmodule HalC2.GitTest do
   test "a run stopped before git starts never starts git", %{tmp_dir: dir} do
     previous = Application.fetch_env(:hal_c2, :home)
     Application.put_env(:hal_c2, :home, Path.join(dir, "home"))
-    previous_git = Application.fetch_env(:hal_c2, :git_command)
 
     on_exit(fn ->
-      for {name, value} <- [home: previous, git_command: previous_git] do
-        case value do
-          {:ok, value} -> Application.put_env(:hal_c2, name, value)
-          :error -> Application.delete_env(:hal_c2, name)
-        end
+      case previous do
+        {:ok, value} -> Application.put_env(:hal_c2, :home, value)
+        :error -> Application.delete_env(:hal_c2, :home)
       end
     end)
 
     git = Path.join(dir, "git")
     File.write!(git, "#!/bin/sh\ntouch '#{dir}/git-ran'\n")
-    File.chmod!(git, 0o755)
-    Application.put_env(:hal_c2, :git_command, git)
+    install_fake_git(dir, git)
 
     bin = Path.join(dir, "bin")
     File.mkdir_p!(bin)
@@ -272,7 +277,7 @@ defmodule HalC2.GitTest do
     assert_receive {:result, {:ok, %{status: status}}}, 10_000
     assert status != 0
     refute File.exists?(Path.join(dir, "git-ran"))
-    assert File.ls(Path.join(HalC2.Paths.state_dir(), "git")) == {:ok, []}
+    assert runs_left(key) == []
   end
 
   # A caller that stops waiting on a guard still making the run file (a slow disk) tells
