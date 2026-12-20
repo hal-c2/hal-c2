@@ -447,7 +447,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     File.write!(script, """
     #!/bin/sh
     case "$*" in
-      *"branch.#{context.temp_branch}.gh-merge-base"*)
+      *#{sh("branch.#{context.temp_branch}.gh-merge-base")}*)
         if [ ! -e #{sh(marker)} ]; then
           : > #{sh(marker)}
           #{sh(git_bin)} -C #{sh(context.cwd)} branch -m #{sh(context.temp_branch)} feature/tax
