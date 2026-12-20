@@ -908,20 +908,22 @@ defmodule HalC2.ScheduledTasksPropTest do
   end
 
   # While flows were down no run counted, failed or fired: every task showed its
-  # runs and last outcome as before, but for a fixed-time slot the clock moved well
-  # past, which the tick skipped as missed (no run, but failed) whether flows were up
-  # or not.
+  # runs and last outcome as before. A tick that saw flows up (`:during`) has also
+  # skipped a fixed-time slot the clock moved well past as missed (no run, but
+  # failed); one that saw them down (`:before`) left every flow's record waiting
+  # (`armed?/1` in `HalC2.ScheduledTasks`), so its missed slot shows once they are back.
   # A Live's stop leaves flows up, so its held runs fire again at once: the tasks and
   # the fires after the command show that no run counted twice or failed.
   defp ok?(_state, {:call, _, :flows_bounce, _}, {:flows_bounce, :live}), do: true
 
-  defp ok?(state, {:call, _, :flows_bounce, [_when, delta]}, {:flows_bounce, held, fired_down}) do
+  defp ok?(state, {:call, _, :flows_bounce, [moment, delta]}, {:flows_bounce, held, fired_down}) do
     later = %{state | now: state.now + delta}
 
     expected =
       for {id, task} <- Enum.sort(state.tasks) do
         due? = task.enabled and task.next != nil and task.next <= later.now
-        status = if due? and later.auto and missed?(later, task), do: "failed", else: task.status
+        missed? = moment == :during and due? and later.auto and missed?(later, task)
+        status = if missed?, do: "failed", else: task.status
         {id, status, task.count}
       end
 
