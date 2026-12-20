@@ -922,6 +922,19 @@ defmodule HalC2.Orchestration do
     end)
   end
 
+  # Older history brought into an active, empty thread (`HalC2.AgentSessions`).
+  def dispatch(%{"type" => "thread.history.import", "threadId" => thread_id} = command) do
+    result =
+      HalC2.Streams.transact(thread_id, :thread, fn state ->
+        case HalC2.AgentSessions.history_changes(state, thread_id, command["messages"]) do
+          {:ok, changes} -> {changes, :ok}
+          {:error, _} = error -> {[], error}
+        end
+      end)
+
+    with :ok <- result, do: {:ok, %{"sequence" => sequence(thread_id)}}
+  end
+
   # Settles a thread `HalC2.Orchestration.Settlement` found idle or done, unless it was
   # touched after the row that was judged (`snapshotAt`, the row's `updatedAt`, so the
   # stream's row time is what counts) or settled or unsettled by hand.
