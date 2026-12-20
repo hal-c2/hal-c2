@@ -76,6 +76,34 @@ defmodule HalC2.SourceControl.ForgejoTest do
   end
 
   # hal-c2/hal-c2#2556: discovery ran the machine's own fj and tea.
+  describe "head_branch/1" do
+    @pull_ref "refs/pull/7/head"
+
+    test "names the branch of a live pull request" do
+      assert Forgejo.head_branch(%{"head" => %{"ref" => "feat/x", "label" => "feat/x"}}) ==
+               "feat/x"
+    end
+
+    test "recovers the branch name from the label once the branch is deleted" do
+      pull = %{"flow" => 0, "head" => %{"ref" => @pull_ref, "label" => "feat/x", "repo" => %{}}}
+      assert Forgejo.head_branch(pull) == "feat/x"
+    end
+
+    test "an AGit pull request keeps its pull ref" do
+      pull = %{"flow" => 1, "head" => %{"ref" => @pull_ref, "label" => "topic", "repo" => %{}}}
+      assert Forgejo.head_branch(pull) == @pull_ref
+    end
+
+    test "a deleted fork keeps the pull ref" do
+      pull = %{"flow" => 0, "head" => %{"ref" => @pull_ref, "label" => "feat/x", "repo" => nil}}
+      assert Forgejo.head_branch(pull) == @pull_ref
+    end
+
+    test "a pull request without a head names no branch" do
+      assert Forgejo.head_branch(%{}) == nil
+    end
+  end
+
   describe "discover/1" do
     test "runs the fj and tea the app env names, never the ones on PATH", %{tmp_dir: tmp} do
       calls = Path.join(tmp, "calls")
