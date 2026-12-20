@@ -1414,10 +1414,17 @@ defmodule HalC2.Attachments do
 
   # `path` is `secret/0`'s `<data>/secrets/asset-signing-key`, this MC's own file. The
   # key is written owner-only beside it and linked into place whole, so a reader racing
-  # its creation never sees part of it, and the first of two creators wins.
+  # its creation never sees part of it, and the first of two creators wins. An empty
+  # file is a write that was cut short and is replaced (`HalC2.Secrets.replace_empty/2`).
   # sobelow_skip ["Traversal.FileModule"]
   defp read_or_create_key(path) do
     case File.read(path) do
+      {:ok, ""} ->
+        case HalC2.Secrets.replace_empty(path, :crypto.strong_rand_bytes(32)) do
+          :ok -> read_or_create_key(path)
+          {:error, reason} -> {:error, "The signing key could not be created: #{reason}"}
+        end
+
       {:ok, key} when byte_size(key) == 32 ->
         {:ok, key}
 
