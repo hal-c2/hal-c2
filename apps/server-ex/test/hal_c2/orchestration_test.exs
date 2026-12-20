@@ -2718,6 +2718,32 @@ defmodule HalC2.OrchestrationTest do
       assert [_, %{"status" => "cancelled", "queuePosition" => nil}] = runs(current(thread_id))
     end
 
+    # A run its provider finished that the thread has not settled ("waiting", as one
+    # imported from T3 Code can be) is over: archiving completes it and stops the
+    # session, instead of leaving it alive behind a revoked credential.
+    test "archiving a thread whose finished turn has not settled stops its session" do
+      thread_id = launch("hello")
+      [%{"id" => run_id}] = runs(await_run(thread_id, "completed"))
+      assert [%{"status" => live}] = StreamState.list(current(thread_id), "provider-session")
+      assert live != "stopped"
+
+      {:ok, _} =
+        HalC2.Streams.commit(thread_id, :thread, [
+          {"run", run_id, %{"s" => %{"status" => "waiting"}}}
+        ])
+
+      assert {:ok, _} =
+               Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => thread_id})
+
+      state = current(thread_id)
+      assert [%{"status" => "completed"}] = runs(state)
+
+      assert [%{"status" => "stopped", "stopReason" => "Thread archived."}] =
+               StreamState.list(state, "provider-session")
+
+      assert Registry.lookup(HalC2.Codex.Registry, thread_id) == []
+    end
+
     test "queued runs can be reordered, edited, and cancelled" do
       thread_id = launch("wait for it")
       _ = await_run(thread_id, "running")

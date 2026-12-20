@@ -338,6 +338,20 @@ Feature: Organizing threads in the engine
     Then the command fails because the agent is still working
     And thread "t1" is not archived
 
+  # Archiving would leave the agent waiting on an answer nobody can give, its session
+  # alive behind a revoked credential. The refusal says how to clear it, as settling's does.
+  @mc
+  Scenario Outline: The engine refuses to archive a thread waiting on the user
+    Given thread "t1" <state>
+    When a client archives "t1"
+    Then the command fails with "t1 is waiting on an approval or question. Answer it or stop the thread before archiving."
+    And thread "t1" is not archived
+
+    Examples:
+      | state                             |
+      | waits for an approval             |
+      | waits for an answer to a question |
+
   @mc
   Scenario: Archiving an archived thread is refused
     Given thread "t1" is archived

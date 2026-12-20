@@ -5878,11 +5878,23 @@ defmodule HalC2.Orchestration do
        do: {:error, "#{titled(thread, command)} is already archived."}
 
   # An archived thread keeps nothing running, and stopping a turn is the user's call:
-  # the client hides the action while the agent works, and the engine refuses it too. A
-  # run still preparing its workspace is not the agent's yet (Upstream #20073).
+  # the client hides the action while the agent works, and the engine refuses it too,
+  # saying what is in the way, as settling does. A run still preparing its workspace is
+  # not the agent's yet (Upstream #20073); one its provider finished that has not
+  # settled is over, and the archive completes it (`archived_queue/3`).
   defp refusal("thread.archive", command, thread, state) do
-    if Enum.any?(StreamState.list(state, "run"), &(&1["status"] in ~w(starting running))),
-      do: {:error, "#{titled(thread, command)} is still running. Stop it before archiving."}
+    cond do
+      blocking_request?(state) ->
+        {:error,
+         "#{titled(thread, command)} is waiting on an approval or question. " <>
+           "Answer it or stop the thread before archiving."}
+
+      Enum.any?(StreamState.list(state, "run"), &(&1["status"] in ~w(starting running))) ->
+        {:error, "#{titled(thread, command)} is still running. Stop it before archiving."}
+
+      true ->
+        nil
+    end
   end
 
   defp refusal("thread.unarchive", command, thread, _state) do
@@ -6265,16 +6277,36 @@ defmodule HalC2.Orchestration do
 
   defp future?(_), do: false
 
-  # An archived thread's queued messages will not run.
+  # An archived thread's queued messages will not run. A run its provider finished
+  # that the thread has not settled ("waiting", as a thread imported from T3 Code can
+  # hold) is over, so it completes, as a fork copies it (`HalC2.Orchestration.Fork`):
+  # left "waiting" it would keep the session the archive stops (`release_session/2`).
   defp archived_queue("thread.archive", state, at) do
-    for run <- queued_runs(state) do
-      upsert(
-        state,
-        "run",
-        run["id"],
-        &Map.merge(&1, %{"status" => "cancelled", "queuePosition" => nil, "completedAt" => at})
-      )
-    end
+    cancelled =
+      for run <- queued_runs(state) do
+        upsert(
+          state,
+          "run",
+          run["id"],
+          &Map.merge(&1, %{"status" => "cancelled", "queuePosition" => nil, "completedAt" => at})
+        )
+      end
+
+    waiting = for %{"status" => "waiting", "id" => id} <- StreamState.list(state, "run"), do: id
+
+    finished =
+      for kind <- ~w(run run-attempt node),
+          entity <- StreamState.list(state, kind),
+          entity["status"] == "waiting" and (entity["runId"] || entity["id"]) in waiting,
+          do:
+            upsert(
+              state,
+              kind,
+              entity["id"],
+              &Map.merge(&1, %{"status" => "completed", "completedAt" => &1["completedAt"] || at})
+            )
+
+    cancelled ++ finished
   end
 
   # A deleted thread stops for good: its unfinished runs, their attempts and pending

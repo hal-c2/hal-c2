@@ -920,6 +920,19 @@ defmodule HalC2.Steps.Orchestration.Threads do
     Map.put(context, :runtime, pid)
   end
 
+  # "waiting": the provider finished the run and the thread has not settled it, as a
+  # thread imported from T3 Code can hold one; this MC records none itself.
+  step "its provider finished the latest turn of {string}, which has not settled",
+       %{args: [thread]} = context do
+    [run] = World.entities(context, thread, "run")
+    World.put_entity(context, thread, "run", run["id"], %{"s" => %{"status" => "waiting"}})
+  end
+
+  step "the latest turn of {string} is completed", %{args: [thread]} = context do
+    assert [%{"status" => "completed"}] = World.entities(context, thread, "run")
+    context
+  end
+
   step "the provider session of {string} is stopped with the reason {string}",
        %{args: [thread, reason]} = context do
     assert {:ok, _} = context.reply

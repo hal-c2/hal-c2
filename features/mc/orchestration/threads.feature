@@ -174,6 +174,18 @@ Feature: Thread lifecycle in the orchestration engine
     Then the provider session of "t1" is stopped with the reason "Thread archived."
     And the background work ends with it
 
+  # A run its provider finished that the thread has not settled ("waiting", upstream's
+  # checkpoint drain, which a thread imported from T3 Code can hold) is over: archiving
+  # completes it rather than keep the session alive for it.
+  @mc
+  Scenario: Archiving a thread whose finished turn has not settled stops its session
+    Given thread "t1" is idle with a live provider session that left work running in the background
+    And its provider finished the latest turn of "t1", which has not settled
+    When a client archives "t1"
+    Then the provider session of "t1" is stopped with the reason "Thread archived."
+    And the background work ends with it
+    And the latest turn of "t1" is completed
+
   @mc
   Scenario: Unarchiving a thread makes it active again
     Given thread "t1" is archived
