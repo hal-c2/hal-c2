@@ -561,7 +561,9 @@ defmodule HalC2.Space.Files do
   # `relative` under `top`, the root's real path, its links followed.
   defp under(top, relative) do
     with {:ok, path} <- real(Path.split(relative), top, 40) do
-      if String.starts_with?(path, top <> "/"), do: {:ok, path}, else: {:error, :outside}
+      if String.starts_with?(path, top <> "/") and not Workspace.mc_protected?(path),
+        do: {:ok, path},
+        else: {:error, :outside}
     end
   end
 

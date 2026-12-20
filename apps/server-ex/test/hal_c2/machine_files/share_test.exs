@@ -105,6 +105,32 @@ defmodule HalC2.MachineFiles.ShareTest do
     assert File.read!(Path.join(private, "secret")) == "private"
   end
 
+  test "the MC's own files under a shared root are neither read nor listed", ctx do
+    previous = Application.get_env(:hal_c2, :home)
+    home = Path.join(ctx.shop, "mc")
+    Application.put_env(:hal_c2, :home, home)
+    on_exit(fn -> Application.put_env(:hal_c2, :home, previous) end)
+
+    File.mkdir_p!(Path.join(home, "secrets"))
+    File.write!(Path.join(home, "access-token"), "master-token\n")
+    File.ln_s!(Path.join(home, "access-token"), Path.join(ctx.shop, "token-link"))
+
+    for path <- [
+          home,
+          Path.join(home, "access-token"),
+          Path.join(home, "secrets"),
+          Path.join(ctx.shop, "token-link")
+        ] do
+      assert Share.read(path, 0, 100) == {:error, :enoent}, path
+      assert Share.stat(path) == {:error, :enoent}, path
+    end
+
+    assert Share.write(Path.join(home, "access-token"), 0, "x") == {:error, :enoent}
+    assert File.read!(Path.join(home, "access-token")) == "master-token\n"
+    assert {:ok, entries} = Share.list(ctx.shop)
+    assert Enum.map(entries, &elem(&1, 0)) == ["cart-link.ts", "src"]
+  end
+
   test "only regular files are opened, so nothing waits on a fifo", ctx do
     fifo = Path.join(ctx.shop, "pipe")
     {_, 0} = System.cmd("mkfifo", [fifo])
