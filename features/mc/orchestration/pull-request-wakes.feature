@@ -461,13 +461,29 @@ Feature: A thread hears when a pull request it owns needs attention
     Then the agent of "t1" is woken once to say the checks passed
 
   # Upstream #29450: repeated known permanent failures, such as access refusals, still stop
-  # the watch and notify the agent.
+  # the watch and notify the agent. Each host refuses in its own words (#3298): GitHub with
+  # FORBIDDEN, Bitbucket with a 403, Forgejo with a 404 for a repository this account cannot
+  # see (as for one that is gone), Azure DevOps with az's TF401019. A sign-in the host
+  # rejects (HTTP 401) is no refusal of the pull request, and keeps the watch.
   @mc @priority-low
-  Scenario: A watch the host keeps refusing ends and says so
-    Given "t1" watches "acme/app#12"
-    When the host refuses access to "acme/app#12" read after read
-    Then the watch of "acme/app#12" ends
+  Scenario Outline: A watch the host keeps refusing ends and says so
+    Given "t1" watches "<pull request>" on <host>
+    When the host refuses access to "<pull request>" read after read
+    Then the watch of "<pull request>" ends
     And the agent of "t1" is told the watch stopped because the host refused access
+
+    Examples:
+      | host         | pull request           |
+      | GitHub       | acme/app#12            |
+      | Forgejo      | acme/forge#7           |
+      | Bitbucket    | acme/shop#5            |
+      | Azure DevOps | acme/shop/_git/shop#42 |
+
+    # The MC reads no GitLab merge request for a watch yet.
+    @backlog
+    Examples:
+      | host   | pull request |
+      | GitLab | acme/app!12  |
 
   # Upstream #29450: a pull request the host refuses from its very first read has nothing to
   # show, and was read every minute for good, its agent never told.
