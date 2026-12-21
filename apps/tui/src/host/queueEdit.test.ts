@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 
 import type { OrchestrationThread } from "@hal-c2/contracts";
 
-import { fakeClient, thread } from "../../features/support/fakeClient.ts";
+import { fakeClient, project, shell, thread } from "../../features/support/fakeClient.ts";
 import { message } from "../../features/support/threadWorld.ts";
 import { LEADER_ACTIONS } from "../keymap.ts";
 import { createHost } from "./host.ts";
@@ -163,6 +163,49 @@ describe("a queued message's actions", () => {
     host.dispatch("composer.queue.remove", { runId: "run-a" });
     expect(calls(fake, "sendQueuedNow")).toHaveLength(0);
     expect(calls(fake, "removeQueued")).toHaveLength(0);
+  });
+});
+
+describe("a queued edit while another prompt is open", () => {
+  it("is refused while a new-thread draft owns the prompt, so its send cannot start a thread", () => {
+    const { host, get, type } = boot();
+    host.dispatch("thread.new");
+    type("a new thread's first message");
+    host.dispatch("composer.queue.edit", { runId: "run-a" });
+    expect(get("composer").text).toBe("a new thread's first message");
+    expect(get("composer").noticeLines.join(" ")).not.toContain("Esc to cancel");
+  });
+});
+
+describe("a searchable picker", () => {
+  it("keeps its search field inside the rows it was given", () => {
+    // Labels that are their own description take one row each, as the queue picker's do.
+    const projects = Array.from({ length: 30 }, (_, at) => ({
+      ...project,
+      id: `p${at + 1}`,
+      title: `/workspace/project-${at + 1}`,
+      workspaceRoot: `/workspace/project-${at + 1}`,
+    }));
+    const fake = fakeClient({
+      detail: withQueued(false),
+      shellSnapshot: shell(undefined, projects as never),
+    });
+    const host = createHost({
+      client: fake.client,
+      size: { columns: 140, rows: 24 },
+      log: () => {},
+      now: () => "2026-07-14T00:00:00.000Z",
+    });
+    fake.connect();
+    const get = (key: string) => host.state.get(key) as any;
+    host.dispatch("thread.new");
+    host.dispatch("composer.projectPicker.toggle");
+    const select = get("select");
+    expect(select.searchable).toBe(true);
+    // Borders and title take three of the popover's rows, the search field one.
+    expect(select.rows.length).toBeGreaterThan(0);
+    expect(select.rows.length).toBeLessThanOrEqual(get("layout").popoverRows - 4);
+    host.destroy();
   });
 });
 

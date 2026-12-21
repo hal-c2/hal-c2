@@ -1443,7 +1443,9 @@ export function createComposer(options: ComposerOptions): Composer {
     if (current.status !== "ready") return [];
     const viewport = options.popover?.() ?? { width: 80, maxRows: 10 };
     const labelRoom = Math.max(8, viewport.width - 6);
-    const window = Math.max(1, Math.floor(viewport.maxRows / rowsPerOption(current)));
+    // A searchable list's field takes a row of the budget too.
+    const searchRow = current.request?.searchable ? 1 : 0;
+    const window = Math.max(1, Math.floor((viewport.maxRows - searchRow) / rowsPerOption(current)));
     const start = Math.min(
       Math.max(0, current.index - Math.floor(window / 2)),
       Math.max(0, current.options.length - window),
@@ -2834,6 +2836,12 @@ export function createComposer(options: ComposerOptions): Composer {
     const detail = selectedDetail();
     if (!detail) return;
     const given = (payload as { runId?: unknown } | null)?.runId;
+    // A new-thread draft or a Space page owns the prompt, so an edit would load into it and
+    // its send would start a thread or ask the page instead of saving the queued message.
+    if (kind === "edit" && (newDraft || openPage())) {
+      store.setStatus("Close the new thread or the page to edit a queued message.", "info");
+      return;
+    }
     const queuedMessages = detail.messages.flatMap((m) => {
       const queued = (m as { queued?: TuiQueuedMessage }).queued;
       return queued ? [{ text: m.text, runId: queued.runId }] : [];
