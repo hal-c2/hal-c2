@@ -1044,11 +1044,17 @@ defmodule HalC2.Orchestration.Handoff do
   With `captured: false` a message's context references read as their markers alone,
   without what they captured (a terminal's output, a review comment), for a reader whose
   words are published and which is told the history is the thread's own work.
+
+  The history starts after the latest native `/clear` (`cleared?/2`), as the provider's
+  own session does after it: a conversation the user cleared is not handed back (#3397).
+  With `cleared: true` it reaches back past it, for a reader of the thread's work (the PR
+  description writer), which a `/clear` did not undo.
   """
   def transcript(state, ordinal, after_ordinal \\ 0, max_chars \\ @max_chars, opts \\ []) do
     statuses = if opts[:running], do: ["running" | @finished], else: @finished
     captured? = Keyword.get(opts, :captured, true)
-    transcript_of(state, ordinal, after_ordinal, max_chars, statuses, captured?, fn _ -> true end)
+    keep = %{captured?: captured?, cleared?: Keyword.get(opts, :cleared, false)}
+    transcript_of(state, ordinal, after_ordinal, max_chars, statuses, keep, fn _ -> true end)
   end
 
   # The transcript of the runs between `after_ordinal` and `ordinal` that
@@ -1057,7 +1063,9 @@ defmodule HalC2.Orchestration.Handoff do
   defp missed(state, provider_thread, ordinal, after_ordinal) do
     own = provider_thread["id"]
 
-    transcript_of(state, ordinal, after_ordinal, @max_chars, @finished, true, fn run ->
+    keep = %{captured?: true, cleared?: false}
+
+    transcript_of(state, ordinal, after_ordinal, @max_chars, @finished, keep, fn run ->
       run["providerThreadId"] != own or run["status"] != "completed"
     end)
   end
@@ -1067,8 +1075,9 @@ defmodule HalC2.Orchestration.Handoff do
   @order %{user: 0, agent: 0, notice: 0, answer: 1, command: 1, assistant: 2, files: 3}
 
   # A run refused before it reached a provider (`plan/6`'s refusal) was said to no one,
-  # and a run a rewind dropped (`rolled_back`) is not part of the conversation.
-  defp transcript_of(state, ordinal, after_ordinal, max_chars, statuses, captured?, keep?) do
+  # and a run a rewind dropped (`rolled_back`) is not part of the conversation. Unless
+  # `keep.cleared?`, neither is a run up to the latest native `/clear`.
+  defp transcript_of(state, ordinal, after_ordinal, max_chars, statuses, keep, keep?) do
     runs =
       state
       |> StreamState.list("run")
@@ -1079,14 +1088,29 @@ defmodule HalC2.Orchestration.Handoff do
       |> Enum.sort_by(& &1["ordinal"])
 
     # Older runs' entities are read from disk a page at a time, keeping only entries.
-    entries =
+    {entries, clears} =
       state
       |> StreamState.run_rows(Enum.map(runs, & &1["id"]))
-      |> Enum.flat_map(&entry(&1, captured?))
+      |> Enum.flat_map_reduce(MapSet.new(), fn row, clears ->
+        {entry(row, keep.captured?),
+         if(clear?(row), do: MapSet.put(clears, run_of(row)), else: clears)}
+      end)
+
+    entries =
+      entries
       |> Enum.sort_by(fn {_run, at, kind, _value} -> {at, @order[kind]} end)
       |> Enum.group_by(&elem(&1, 0), fn {_run, _at, kind, value} -> {kind, value} end)
 
+    since =
+      if keep.cleared?,
+        do: after_ordinal,
+        else:
+          runs
+          |> Enum.filter(&(MapSet.member?(clears, &1["id"]) and cleared?(state, &1)))
+          |> Enum.reduce(after_ordinal, &max(&1["ordinal"], &2))
+
     runs
+    |> Enum.filter(&(&1["ordinal"] > since))
     |> Enum.map(fn run ->
       {files, entries} =
         entries |> Map.get(run["id"], []) |> Enum.split_with(&match?({:files, _}, &1))
@@ -1113,6 +1137,27 @@ defmodule HalC2.Orchestration.Handoff do
   end
 
   defp entry(row, _captured?), do: entry(row)
+
+  # A user's bare `/clear`, which Claude runs as its own command: the conversation goes on
+  # in a new session holding none of what came before (Upstream #35054).
+  defp clear?({"message", _, %{"role" => "user", "text" => text}}) when is_binary(text),
+    do: String.trim(text) == "/clear"
+
+  defp clear?(_row), do: false
+
+  defp run_of({_kind, _id, entity}), do: entity["runId"]
+
+  # Whether run `run`, which the user sent a bare `/clear`, cleared its conversation: a
+  # Claude one that completed did. The other providers have no native clear the MC
+  # knows of: Codex's app server sends the text to the model, and an ACP agent or Pi
+  # that ran one could not say it went on in a new session, so their conversation
+  # still holds what came before.
+  defp cleared?(state, %{"status" => "completed"} = run) do
+    provider_thread = StreamState.get(state, "provider-thread")[run["providerThreadId"]] || %{}
+    (provider_thread["driver"] || run["providerInstanceId"]) == "claudeAgent"
+  end
+
+  defp cleared?(_state, _run), do: false
 
   defp entry({"turn-item", _, %{"type" => "command_execution", "input" => input} = item})
        when is_binary(input) do

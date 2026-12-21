@@ -160,6 +160,61 @@ defmodule HalC2.Orchestration.HandoffTest do
              "## Run 2\n\nUser: hi\n\nAssistant: hello"
   end
 
+  # #3397: a new conversation was handed the history from before a native `/clear`, the
+  # conversation the user had cleared.
+  test "a handoff starts after the latest Claude /clear, not a Codex one or one rolled back" do
+    on = fn rows, instance, status ->
+      Enum.map(rows, fn
+        {"run", run} ->
+          {"run", Map.merge(run, %{"providerInstanceId" => instance, "status" => status})}
+
+        row ->
+          row
+      end)
+    end
+
+    rows =
+      on.(turn(1, "before the clear", "noted"), "claudeAgent", "completed") ++
+        on.(turn(2, " /clear ", ""), "claudeAgent", "completed") ++
+        on.(turn(3, "after the clear", "fresh"), "claudeAgent", "completed") ++
+        on.(turn(4, "/clear", "a Codex reply"), "codex", "completed")
+
+    transcript = Handoff.transcript(state(rows), 5)
+    assert transcript =~ "User: after the clear"
+    assert transcript =~ "User: /clear\n\nAssistant: a Codex reply"
+    refute transcript =~ "before the clear"
+    refute transcript =~ "## Run 2"
+
+    # The PR writer reads the thread's work, which the `/clear` did not undo.
+    assert Handoff.transcript(state(rows), 5, 0, 60_000, cleared: true) =~ "before the clear"
+
+    # A revert past the `/clear` takes it back, and a failed one cleared nothing.
+    for status <- ~w(rolled_back failed) do
+      rows =
+        List.update_at(
+          rows,
+          Enum.find_index(rows, &match?({"run", %{"ordinal" => 2}}, &1)),
+          fn {"run", run} -> {"run", %{run | "status" => status}} end
+        )
+
+      assert Handoff.transcript(state(rows), 5) =~ "before the clear"
+    end
+
+    # A Claude instance of the settings' own clears too: its provider thread says so.
+    work =
+      on.(turn(1, "before the clear", "noted"), "claude-work", "completed") ++
+        (turn(2, "/clear", "")
+         |> on.("claude-work", "completed")
+         |> Enum.map(fn
+           {"run", run} -> {"run", Map.put(run, "providerThreadId", "pt-work")}
+           row -> row
+         end)) ++
+        [{"provider-thread", %{"id" => "pt-work", "driver" => "claudeAgent"}}] ++
+        turn(3, "after the clear", "fresh")
+
+    refute Handoff.transcript(state(work), 4) =~ "before the clear"
+  end
+
   # Found by the Claude goal property: a refused `/goal resume` handed "User: /goal
   # resume" to the thread's next turn, which Claude then got wrapped in that history.
   test "a goal control is not handed over as conversation, a goal's objective is" do

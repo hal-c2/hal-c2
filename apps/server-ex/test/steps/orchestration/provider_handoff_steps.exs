@@ -699,6 +699,20 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     run(context, thread, text, %{"context" => %{"version" => 1, "records" => records}})
   end
 
+  # The fake Claude goes on in a new session on a bare "/clear", as Claude Code does.
+  step "Claude answered {string} in {string}, ran native {string} and answered {string}",
+       %{args: [before, thread, command, later]} = context do
+    context = run(context, thread, before)
+    cleared = claude_session(context, thread)
+    context = run(context, thread, command)
+
+    assert %{"status" => "completed", "providerInstanceId" => "claudeAgent"} =
+             World.latest_run(context, thread)
+
+    assert claude_session(context, thread) not in [nil, cleared]
+    run(context, thread, later)
+  end
+
   step "the handoff reads each reference as the marker its provider read, not as its link",
        context do
     transcript = transcript(context.prompt)
@@ -715,6 +729,17 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     transcript = transcript(context.prompt)
     assert transcript =~ "7 | error: cart total is negative"
     assert transcript =~ "  Discounts can exceed the total"
+    context
+  end
+
+  step "the handoff carries {string} and nothing from before the /clear",
+       %{args: [text]} = context do
+    transcript = transcript(context.prompt)
+    assert transcript =~ "User: #{text}"
+
+    for before <- ["repeat one", "repeat two", "before the clear", "/clear"],
+        do: refute(transcript =~ before)
+
     context
   end
 
@@ -2164,6 +2189,15 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
 
   defp provider_thread(context, thread, run),
     do: World.state(context, thread).entities["provider-thread"][run["providerThreadId"]]
+
+  # The Claude session the thread's `claudeAgent` provider thread is in.
+  defp claude_session(context, thread) do
+    context
+    |> World.entities(thread, "provider-thread")
+    |> Enum.find_value(
+      &(&1["providerInstanceId"] == "claudeAgent" && get_in(&1, ["nativeThreadRef", "nativeId"]))
+    )
+  end
 
   defp switch(context, thread, provider, model) do
     context

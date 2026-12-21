@@ -12,6 +12,8 @@
 #   https://github.com/pingdotgg/t3code/pull/34016
 #   https://github.com/hal-c2/hal-c2/issues/1342
 #   https://github.com/hal-c2/hal-c2/issues/3378
+#   https://github.com/hal-c2/hal-c2/issues/3397
+#   features/providers/claude.feature ("A Claude thread resumes the new session started by native /clear")
 #   packages/contracts/src/orchestrationV2.ts (thread.model-selection.set, thread.model-selection-updated,
 #     provider.switch, thread.provider-switched, context-handoff.updated, provider-thread.updated,
 #     provider-session.updated)
@@ -299,6 +301,17 @@ Feature: Changing model and provider mid-thread
     When the user switches "t1" to "claudeAgent" and sends a message
     Then the handoff reads each reference as the marker its provider read, not as its link
     And it carries the text of the terminal excerpt and the comment
+
+  # #3397: a new conversation was handed the thread's history from its start, past a native
+  # /clear, so the conversation the user had cleared came back. The history starts after the
+  # latest /clear, as Claude's own session does.
+  @mc
+  Scenario: A handoff after a native /clear leaves the cleared history behind
+    Given the user switched "t1" to "claudeAgent"
+    And Claude answered "repeat before the clear" in "t1", ran native "/clear" and answered "repeat after the clear"
+    And a second Claude instance "claude-work" with its own home
+    When the user switches "t1" to "claude-work" and sends a message
+    Then the handoff carries "repeat after the clear" and nothing from before the /clear
 
   # A delegated task's result and another agent's message reach a thread as user messages;
   # handed over as the user's, the next agent took them for the user's requests.
