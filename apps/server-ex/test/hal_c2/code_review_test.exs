@@ -4048,6 +4048,37 @@ defmodule HalC2.CodeReviewTest do
     send(held, :release)
   end
 
+  # #2579 (the claims property's counter-example): the user stopped the review while
+  # the laptop held its take, and the laptop was cut off before it answered, so it
+  # never heard of the Stop (told only once the take is answered) and took the review
+  # all the same. The review was discarded meanwhile: what it still owes the laptop is
+  # kept apart from it, and the laptop connecting again is told.
+  @tag :laptop
+  test "a review stopped and discarded while its take went unanswered is untaken there once that machine connects",
+       %{laptop: laptop} = context do
+    for {key, value} <- [notify: self(), takes: :unanswered, take_hold: true, untakes: false],
+        do: :ok = :erpc.call(laptop.node, :persistent_term, :put, [key, value])
+
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    assert_receive {:take_held, held}, Wait.ms()
+    %{"status" => "running", "threadId" => ask} = review()
+    {:ok, _} = call("stop", %{"key" => @key})
+    {:ok, _} = call("discard", %{"key" => @key})
+    refute_received {:untaken, _}
+    send(held, :release)
+    assert_receive {:untake_unanswered, %{"ask" => ^ask}}, Wait.ms()
+
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:untakes, true])
+    send(@server, {:nodeup, laptop.node})
+
+    assert_receive {:untaken, %{"repository" => "acme/api", "number" => 1, "ask" => ^ask}},
+                   Wait.ms()
+
+    settle()
+    assert :sys.get_state(@server).discarded == %{}
+  end
+
   # #2755: the laptop's take went unanswered after the user stopped and discarded the
   # review, and after what Stop withdrew was told and forgotten: the run gives the
   # take up (`withdraw/3`) with the review's row gone. The laptop does not answer
