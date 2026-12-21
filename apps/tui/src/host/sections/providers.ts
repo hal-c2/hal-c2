@@ -218,6 +218,8 @@ export function providersSection(host: SectionHost): SettingsSection {
           // The sign-in's own stream tells how it goes; the reply only starts it.
           load,
           (cause) => {
+            // A failure lands on the page it started on, not on one opened since.
+            if (visit !== at) return;
             signIn = { message: errorText(cause), tone: "warning" };
             host.refresh();
           },
