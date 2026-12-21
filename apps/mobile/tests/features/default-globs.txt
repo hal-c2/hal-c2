@@ -21,6 +21,7 @@ composer/model-and-mode.feature:A started thread always names its permissions
 composer/model-and-mode.feature:A new thread says which permissions*
 composer/model-and-mode.feature:The phone's back leaves the permissions menu*
 composer/model-and-mode.feature:Typing after choosing a new thread's permissions*
+composer/model-and-mode.feature:A model picked in the composer runs the next turn however it starts*
 files/adding-projects.feature
 flows/mobile.feature
 flows/editor.feature

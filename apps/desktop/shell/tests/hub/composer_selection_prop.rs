@@ -7,7 +7,11 @@
 //!
 //! The property: a send carries exactly what the composer showed, and never
 //! a model the user did not pick against the current revision; mode changes
-//! go out at once and name no revision. Picks, sends, this client's own
+//! go out at once and name no revision. A pick is saved to the thread when
+//! it is made (upstream #31739), against the revision it was made on and
+//! past this client's own changes, so once everything is answered the
+//! thread runs the user's latest pick unless another client changed it
+//! since. Picks, sends, this client's own
 //! access and interaction mode changes, changes made on another client,
 //! held answers, rows that come before or after an answer or lag behind
 //! them, refusals and reconnects are interleaved. Two MCs: one whose
@@ -130,6 +134,8 @@ struct Sut {
     ack_first: bool,
     /// The revision this client had when the user picked a model.
     picked_at: Option<i64>,
+    /// The user's latest pick, instance/model.
+    last_pick: Option<String>,
     submission: Option<Submission>,
     decided: Vec<usize>,
     sent: u32,
@@ -162,6 +168,7 @@ impl Sut {
             lagged: Vec::new(),
             ack_first: true,
             picked_at: None,
+            last_pick: None,
             submission: None,
             decided: Vec::new(),
             sent: 0,
@@ -297,8 +304,8 @@ impl Sut {
         if base.is_some() && (access.is_some() || mode.is_some()) {
             self.violate(format!("{kind} carries a base: a mode change goes as made"));
         }
-        if kind == "thread.model-selection.set" && self.kind != Kind::Old {
-            self.violate("a model saved apart from the send to an MC that counts revisions".into());
+        if kind == "thread.model-selection.set" && self.kind != Kind::Old && base.is_none() {
+            self.violate("a pick saved with no base to an MC that counts revisions".into());
         }
         if let Some(base) = base
             && base != self.revision
@@ -311,7 +318,10 @@ impl Sut {
                     self.revision
                 ));
             }
-            if let Some(submission) = &mut self.submission {
+            // A pick's own save is refused apart from any send.
+            if kind != "thread.model-selection.set"
+                && let Some(submission) = &mut self.submission
+            {
                 submission.refused = true;
             }
             let error = McError {
@@ -468,6 +478,7 @@ impl Sut {
             Op::PickModel(index) => {
                 let (instance, model) = MODELS[index];
                 self.picked_at = Some(self.seen());
+                self.last_pick = Some(format!("{instance}/{model}"));
                 self.hub.dispatch(
                     "composer.model.select",
                     json!({"instanceId": instance, "model": model}),
@@ -535,6 +546,18 @@ impl Sut {
         // has gone by now.
         if self.submission.as_ref().is_some_and(|s| !s.refused) {
             self.answer_all();
+        }
+        // The thread runs the latest pick, however its next turn starts.
+        if self.kind == Kind::Named
+            && let (Some(pick), Some(at)) = (self.last_pick.clone(), self.picked_at)
+            && pick != name_of(&self.selection)
+            && !self.foreign_within(at, self.revision)
+        {
+            self.violate(format!(
+                "the user picked {pick} at {at} and the thread runs {} at {}",
+                name_of(&self.selection),
+                self.revision
+            ));
         }
     }
 }
@@ -613,6 +636,30 @@ fn a_held_send_goes_past_an_own_change_its_row_already_showed() {
         Op::PickModel(0),
         Op::PickInteraction(1, false),
     ];
+    run(Kind::Named, ops).unwrap();
+}
+
+/// Found by the property: a pick saved while answers are held, picked again
+/// past a change made elsewhere; the first save's refusal dropped the
+/// second pick, made after the change was seen.
+#[test]
+fn a_refused_save_keeps_a_newer_pick_of_the_same_model() {
+    let ops = vec![
+        Op::Hold,
+        Op::PickModel(1),
+        Op::PickModel(0),
+        Op::Elsewhere(1, 0),
+        Op::PickModel(1),
+    ];
+    run(Kind::Named, ops).unwrap();
+}
+
+/// Found by the property: a send refused for a change made elsewhere
+/// dropped a pick the user made after it went, past that change.
+#[test]
+fn a_refused_send_keeps_a_pick_made_after_it_went() {
+    let mut ops = unanswered_own_change();
+    ops.extend([Op::Elsewhere(1, 0), Op::PickModel(2)]);
     run(Kind::Named, ops).unwrap();
 }
 

@@ -526,6 +526,8 @@ impl Composer {
             );
             return true;
         }
+        // The send carries the pick, so no save of it is due (`save_pick`).
+        self.unsaved_picks.remove(target);
         let shown_selection = self.selection(engine, target);
         let model_selection = if model_picked {
             shown_selection.clone()
@@ -818,16 +820,7 @@ impl Composer {
             {
                 base = moved;
             }
-            let named: HashSet<i64> = self
-                .own
-                .get(&send.target)
-                .into_iter()
-                .flatten()
-                .filter_map(|change| change.borrow().revision)
-                .collect();
-            while named.contains(&(base + 1)) {
-                base += 1;
-            }
+            base = self.standing_base(&send.target, base);
             if base != sent_base {
                 rebase(&mut send, index, base);
                 return self.dispatch_all(engine, send, index);
@@ -870,8 +863,15 @@ impl Composer {
         );
     }
 
-    /// The thread's oldest send was answered.
+    /// The thread's oldest send was answered. A pick made while the thread's
+    /// sends were on their way is saved once the last of them is answered,
+    /// so it never moves the revision a send was made against.
     fn finish_send(&mut self, engine: &Engine, target: &str, error: Option<McError>) {
+        self.end_send(engine, target, error);
+        self.save_pick(engine, target);
+    }
+
+    fn end_send(&mut self, engine: &Engine, target: &str, error: Option<McError>) {
         if let Some(error) = error {
             // The sends queued behind it would reach the MC out of order, so
             // they stop too and come back with it.
@@ -994,18 +994,28 @@ impl Composer {
             excerpts.extend(queued.excerpts);
             self.forget_unsent(engine, &queued.message_id);
         }
-        self.toast_stale(engine, detail);
+        self.toast_stale(
+            engine,
+            detail,
+            "Message not sent",
+            "Check it and send again.",
+        );
         let typed = kept::draft(engine, target);
         if !typed.is_empty() {
             prompts.push(typed.clone());
         }
         let restored = prompts.join("\n\n");
+        // A pick made after the send went is the user's newer choice: it is
+        // saved on its own (`save_pick`), judged against its own base.
+        let newer_pick = self.unsaved_picks.contains(target);
         kept::edit_draft(engine, target, |kept| {
             attachments.append(&mut kept.attachments);
             kept.attachments = attachments;
             excerpts.append(&mut kept.excerpts);
             kept.excerpts = excerpts;
-            kept.drop_picks();
+            if !newer_pick {
+                kept.drop_picks();
+            }
         });
         if restored != typed {
             self.set_text_end(engine, target, &restored);
