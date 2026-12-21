@@ -1864,11 +1864,11 @@ preview/devices.feature: The Agent access step says what it is doing [starting a
 preview/devices.feature: The Agent access step says what it is doing [updating, Updating agent access…]
 preview/devices.feature: The Simulators step says what each platform needs [Android is not detected and the machine gives no reason, Android, Android support was not detected.]
 preview/devices.feature: The Simulators step says what each platform needs [Xcode has an iOS Simulator, iOS, Xcode and iOS Simulator are available.]
-preview/devices.feature: The Simulators step says what each platform needs [Xcode is installed with no iOS Simulator runtime, iOS, Xcode is installed, but no iOS Simulator is available. Install a runtime in Xcode Settings → Components.]
+preview/devices.feature: The Simulators step says what each platform needs [Xcode is installed with no iOS Simulator runtime, iOS, Xcode is installed, but no iOS Simulator is available. Install a runtime in Xcode Settings › Components.]
 preview/devices.feature: The Simulators step says what each platform needs [iOS is not detected and the machine gives no reason, iOS, iOS support was not detected.]
 preview/devices.feature: The Simulators step says what each platform needs [iOS is unavailable because "Xcode is not installed", iOS, Xcode is not installed]
 preview/devices.feature: The Simulators step says what each platform needs [the Android SDK has an emulator, Android, The Android SDK and Emulator are available.]
-preview/devices.feature: The Simulators step says what each platform needs [the Android SDK is installed with no virtual device, Android, The Android SDK is installed, but no virtual device exists. Create one in Android Studio → Device Manager.]
+preview/devices.feature: The Simulators step says what each platform needs [the Android SDK is installed with no virtual device, Android, The Android SDK is installed, but no virtual device exists. Create one in Android Studio › Device Manager.]
 preview/devices.feature: The device can be shown as a 3D body the user turns
 preview/devices.feature: The device keeps its shape in a panel of any size
 preview/devices.feature: The device list is refreshed by hand
@@ -4125,8 +4125,8 @@ timeline/plans-and-subagents.feature: A context compaction says how it stands [f
 timeline/plans-and-subagents.feature: A context compaction says how it stands [is cancelled, Context compaction stopped]
 timeline/plans-and-subagents.feature: A context compaction says how it stands [is in progress, Compacting context]
 timeline/plans-and-subagents.feature: A context compaction says how it stands [is interrupted, Context compaction stopped]
-timeline/plans-and-subagents.feature: A context compaction says what it did [from 120000 to 30000 tokens, 120000 → 30000 tokens]
-timeline/plans-and-subagents.feature: A context compaction says what it did [knowing only that it ended at 30000 tokens, ? → 30000 tokens]
+timeline/plans-and-subagents.feature: A context compaction says what it did [from 120000 to 30000 tokens, 120000 › 30000 tokens]
+timeline/plans-and-subagents.feature: A context compaction says what it did [knowing only that it ended at 30000 tokens, ? › 30000 tokens]
 timeline/plans-and-subagents.feature: A context compaction says what it did [with the summary "Dropped old tool output", Dropped old tool output]
 timeline/plans-and-subagents.feature: A context handoff shows where the context came from and went
 timeline/plans-and-subagents.feature: A context handoff that failed is marked as failed

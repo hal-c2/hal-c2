@@ -389,7 +389,7 @@ Item {
                                 spacing: Theme.space.sm
 
                                 Detail {
-                                    text: qsTr("On the computer with your code, make an invite in Settings → Cluster, or run:")
+                                    text: qsTr("On the computer with your code, make an invite in Settings › Cluster, or run:")
                                 }
                                 TextEdit {
                                     Layout.fillWidth: true

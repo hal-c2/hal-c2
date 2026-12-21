@@ -249,7 +249,7 @@ pub fn register(steps: &mut Steps) {
             );
             world.wait_for("the card to say where the worktree is", move |w| {
                 brick
-                    .shows(w, "main → hal-c2/cart-totals · /work/worktrees/cart-totals")
+                    .shows(w, "main › hal-c2/cart-totals · /work/worktrees/cart-totals")
                     .unwrap_or(false)
             })?;
             for label in [

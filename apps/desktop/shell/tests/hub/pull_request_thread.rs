@@ -62,7 +62,7 @@ fn a_named_pull_request_is_shown_then_started_in_a_worktree() {
     let shown = dialog(&hub);
     assert_eq!(shown["step"], "choose");
     assert_eq!(shown["pullRequest"]["number"], 42);
-    assert_eq!(shown["pullRequest"]["branches"], "feature/tax → main");
+    assert_eq!(shown["pullRequest"]["branches"], "feature/tax › main");
     // Nothing is checked out before the user chooses.
     assert_eq!(count(&hub, PREPARE), 0);
     hub.dispatch("pullRequestThread.start", json!({"mode": "worktree"}));

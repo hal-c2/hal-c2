@@ -253,7 +253,7 @@ fn a_row_shows_what_the_host_last_said() {
     assert_eq!(s("conflicting"), Value::Bool(true));
     assert_eq!(s("additions"), Value::Int(10));
     assert_eq!(s("deletions"), Value::Int(-1));
-    assert_eq!(s("branches"), Value::from("fast → main"));
+    assert_eq!(s("branches"), Value::from("fast › main"));
     assert_eq!(s("sourceLabel"), Value::from("Found in the stack"));
     assert_eq!(s("stackLabel"), Value::from("Layer 2 of 3"));
     assert_eq!(s("unlinkLabel"), Value::from("Dismiss from thread"));
@@ -462,7 +462,7 @@ fn the_projects_open_pull_requests_leave_out_the_linked_ones() {
             "number": 2,
             "title": "PR 2",
             "author": "ada",
-            "branches": "b → main",
+            "branches": "b › main",
             "draft": true,
             "url": "https://github.com/acme/app/pull/2",
         })]
