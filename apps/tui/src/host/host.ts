@@ -485,6 +485,7 @@ export function createHost(options: HostOptions): Host {
     composerWidth: () => composerSurfaceWidth(layout.chatWidth),
     paneReplacedChanged: () => publishLayout(),
     onQuestionChange: () => composer?.sync(),
+    ownChangesSettled: (threadId) => composer?.ownChangesSettled(threadId) ?? Promise.resolve(),
     copyToClipboard: options.copyToClipboard,
     mutedThreads: options.mutedThreads,
   });

@@ -666,7 +666,7 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     context?: OrchestrationMessageContext,
     /** The thread's selectionRevision the pick was made against (refused as selection-stale once moved past). */
     selectionBase?: number,
-  ) => Promise<void>;
+  ) => Promise<number | undefined>;
   /** Register a local workspace as a project and return its generated id. */
   readonly createProject: (workspaceRoot: string) => Promise<ProjectId>;
   readonly createThread: (input: TuiCreateThreadInput) => Promise<ThreadId>;
@@ -710,10 +710,17 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     mode: ProviderInteractionMode,
   ) => Promise<number | undefined>;
   /**
-   * Make a model the thread's own, for an MC that keeps no selectionRevision: it
+   * Make a model the thread's own (`thread.model-selection.set`). With `selectionBase`,
+   * the revision the pick was made against, the MC refuses it as selection-stale once the
+   * thread moved past; without, it is for an MC that keeps no selectionRevision, which
    * takes a message's model into the thread only on a steer or a provider switch.
+   * Resolves to the selectionRevision the change moved the thread to, when the MC names one.
    */
-  readonly setThreadModel: (threadId: ThreadId, modelSelection: ModelSelection) => Promise<void>;
+  readonly setThreadModel: (
+    threadId: ThreadId,
+    modelSelection: ModelSelection,
+    selectionBase?: number,
+  ) => Promise<number | undefined>;
   readonly renameThread: (threadId: ThreadId, title: string) => Promise<void>;
   readonly archiveThread: (threadId: ThreadId) => Promise<void>;
   readonly unarchiveThread: (threadId: ThreadId) => Promise<void>;
@@ -1140,7 +1147,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
       runtime.runPromise(
         Effect.gen(function* () {
           const messageId = MessageIdSchema.make(yield* randomUuid);
-          yield* startThreadTurn(
+          const result = yield* startThreadTurn(
             buildThreadReplyTurn({
               thread,
               messageId,
@@ -1151,6 +1158,10 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
               ...(context ? { context } : {}),
             }),
           );
+          // The revision the message moved the thread's selection to, when it moved it.
+          return "selectionRevision" in result && typeof result.selectionRevision === "number"
+            ? result.selectionRevision
+            : undefined;
         }),
       ),
 
@@ -1297,8 +1308,18 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         ),
       ),
 
-    setThreadModel: (threadId, modelSelection) =>
-      runtime.runPromise(updateThreadMetadata({ threadId, modelSelection }).pipe(Effect.asVoid)),
+    setThreadModel: (threadId, modelSelection, selectionBase) =>
+      runtime.runPromise(
+        updateThreadMetadata({
+          threadId,
+          modelSelection,
+          ...(selectionBase === undefined ? {} : { selectionBase }),
+        }).pipe(
+          Effect.map((result) =>
+            "selectionRevision" in result ? result.selectionRevision : undefined,
+          ),
+        ),
+      ),
 
     renameThread: (threadId, title) =>
       runtime.runPromise(

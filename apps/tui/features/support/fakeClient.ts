@@ -197,7 +197,7 @@ const UNRECORDED = new Set([
 export function fakeClient({
   detail: initialDetail,
   shellSnapshot = shell(),
-  sendReply = () => Promise.resolve(),
+  sendReply = () => Promise.resolve(undefined),
   respondUserInput = () => Promise.resolve(),
   browseFilesystem = async (partialPath) => ({ parentPath: partialPath, entries: [] }) as never,
   discoverSourceControl = async () =>
