@@ -11,9 +11,10 @@ import HalC2.Bricks
 // the desktop's own (DefaultLayout) wherever its thread list and thread fit
 // side by side, and below that the phone layout, one screen at a time for
 // where the window is (`route`, NavigationController): the thread list at
-// home, a thread or a new thread's draft, settings, or the Spaces. Both
-// follow the same route and controllers, so a window that is resized, rotated
-// or unfolded stays where it was.
+// home, a thread or a new thread's draft, settings, or the Spaces, under the
+// desktop's tabs while an MC plugin adds a page, whose tab shows that page in
+// their place. Both follow the same route and controllers, so a window that
+// is resized, rotated or unfolded stays where it was.
 ShellWindow {
     id: root
 
@@ -72,12 +73,22 @@ ShellWindow {
     // The settings section the route names; none on the bare settings route,
     // which is the list of them in the phone layout.
     readonly property string openSection: screen === "settings" && route.section && route.section !== "/settings" ? route.section : ""
+    // The pages MC plugins add, each a tab beside the threads (ShellTabs), as
+    // on the desktop; a page's tab shows it over every screen but settings,
+    // which show over any tab there too.
+    readonly property bool hasPages: (Shell.state.mcPlugins?.pages ?? []).length > 0
+    readonly property bool pluginTab: route !== null && (route.tab ?? "threads") !== "threads" && screen !== "settings"
+    // The tabs, where the desktop has them, except while the keyboard is up:
+    // then the screen's room is the composer's.
+    readonly property bool tabsShown: hasPages && screen !== "settings" && !keyboardUp
+    // A thread's terminal is behind another screen or a plugin's page.
+    readonly property bool terminalCovered: screen !== "thread" || pluginTab
     // The two popups of the bricks that do not close on the system's back
     // by themselves (they keep Escape for their own keys).
     readonly property bool popupOpen: PaletteModel.open || Keybindings.modelPickerOpen
     // The phone layout's home is where its steps back end; the desktop
     // layout has no such screen, and ends where the route has nothing before it.
-    readonly property bool canStepBack: scanning || adding || (paired && (popupOpen || (roomy ? route !== null && route.canGoBack === true : routeKind !== "home")))
+    readonly property bool canStepBack: scanning || adding || (paired && (popupOpen || (roomy ? route !== null && route.canGoBack === true : routeKind !== "home" || pluginTab)))
 
     // The phone layout's thread screen while it shows, which can have a tab
     // of the right panel over the thread.
@@ -94,14 +105,15 @@ ShellWindow {
     // The step the phone's Space screen is on, kept while a wide layout replaces it.
     property var spaceStep: null
     onScreenChanged: {
-        Shell.dispatch("mobileTerminal.covered", { covered: screen !== "thread" });
         if (screen !== "space")
             spaceStep = null;
     }
+    onTerminalCoveredChanged: Shell.dispatch("mobileTerminal.covered", { covered: terminalCovered })
 
     // One step back: out of the scanner, from pairing with another
     // environment to the one the device has, out of an open popup, in the
-    // phone layout from a settings section to the sections, from a thread's
+    // phone layout from a plugin's page to the threads, from a settings
+    // section to the sections, from a thread's
     // terminal to what it covers, from its files, diff or pull requests to the
     // thread and from a step of
     // the Spaces to the one before it, and from anything
@@ -116,6 +128,8 @@ ShellWindow {
             PaletteModel.dismiss();
         else if (Keybindings.modelPickerOpen)
             Shell.dispatch("composer.modelPicker.back");
+        else if (layout === "phone" && pluginTab)
+            Shell.dispatch("tabs.select", { key: "threads" });
         else if (layout === "phone" && openSection.length > 0)
             Shell.dispatch("settings.navigate", { to: "/settings" });
         else if (layout === "phone" && screen === "thread" && Terminals.open)
@@ -255,94 +269,122 @@ ShellWindow {
             Loader {
                 anchors.fill: parent
                 active: root.layout === "phone"
-                sourceComponent: Item {
+                sourceComponent: ColumnLayout {
                     objectName: "phoneLayout"
+                    spacing: 0
 
-                    // Kept while the layout is, so the list is where the user left it.
-                    HomeScreen {
-                        anchors.fill: parent
-                        visible: root.screen === "home"
+                    // Threads and a tab for each page an MC plugin adds.
+                    ShellTabs {
+                        objectName: "shellTabs"
+                        Layout.fillWidth: true
+                        visible: root.tabsShown
+                        touch: true
                     }
 
-                    Loader {
-                        anchors.fill: parent
-                        active: root.screen === "thread"
-                        onItemChanged: root.threadScreen = item
-                        sourceComponent: ThreadScreen {
-                            visible: !Terminals.open
-                            onBackRequested: root.stepBack()
-                        }
-                    }
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
 
-                    // By its file, loaded only when shown: it draws with the
-                    // Ghostty module, which a build without the terminal lacks.
-                    Loader {
-                        id: terminalScreen
+                        // The screens, kept under a plugin's page so the thread
+                        // or the list is where the user left it.
+                        Item {
+                            anchors.fill: parent
+                            visible: !root.pluginTab
 
-                        readonly property bool wanted: Terminals.supported && Terminals.open && root.screen === "thread"
+                            // Kept while the layout is, so the list is where the user left it.
+                            HomeScreen {
+                                anchors.fill: parent
+                                visible: root.screen === "home"
+                            }
 
-                        anchors.fill: parent
-                        active: wanted
-                        source: wanted ? "TerminalScreen.qml" : ""
+                            Loader {
+                                anchors.fill: parent
+                                active: root.screen === "thread"
+                                onItemChanged: root.threadScreen = item
+                                sourceComponent: ThreadScreen {
+                                    visible: !Terminals.open
+                                    onBackRequested: root.stepBack()
+                                }
+                            }
 
-                        Connections {
-                            target: terminalScreen.item
-                            ignoreUnknownSignals: true
-                            function onBackRequested() {
-                                root.stepBack();
+                            // By its file, loaded only when shown: it draws with the
+                            // Ghostty module, which a build without the terminal lacks.
+                            Loader {
+                                id: terminalScreen
+
+                                readonly property bool wanted: Terminals.supported && Terminals.open && root.screen === "thread"
+
+                                anchors.fill: parent
+                                active: wanted
+                                source: wanted ? "TerminalScreen.qml" : ""
+
+                                Connections {
+                                    target: terminalScreen.item
+                                    ignoreUnknownSignals: true
+                                    function onBackRequested() {
+                                        root.stepBack();
+                                    }
+                                }
+                            }
+
+                            Loader {
+                                anchors.fill: parent
+                                active: root.screen === "settings"
+                                sourceComponent: SettingsScreen {
+                                    section: root.openSection
+                                    onBackRequested: root.stepBack()
+                                }
+                            }
+
+                            Loader {
+                                anchors.fill: parent
+                                active: root.screen === "space"
+                                onItemChanged: root.spaceScreen = item
+                                sourceComponent: SpaceScreen {
+                                    awaitedPageId: root.spacePageComing
+                                    onPageArrived: root.spacePageComing = ""
+                                    onAwaitDropped: root.spacePageComing = ""
+                                    resumeStep: root.spaceStep
+                                    onStepMoved: step => root.spaceStep = step
+                                    onBackRequested: root.stepBack()
+                                }
+                            }
+
+                            Loader {
+                                anchors.fill: parent
+                                active: root.screen === "flows"
+                                onItemChanged: root.flowsScreen = item
+                                sourceComponent: FlowsScreen {
+                                    onBackRequested: root.stepBack()
+                                }
                             }
                         }
-                    }
 
-                    Loader {
-                        anchors.fill: parent
-                        active: root.screen === "settings"
-                        sourceComponent: SettingsScreen {
-                            section: root.openSection
-                            onBackRequested: root.stepBack()
+                        // The desktop's pages, one column at the phone's width.
+                        PluginPages {
+                            objectName: "pluginPages"
+                            anchors.fill: parent
+                            visible: root.pluginTab
                         }
-                    }
 
-                    Loader {
-                        anchors.fill: parent
-                        active: root.screen === "space"
-                        onItemChanged: root.spaceScreen = item
-                        sourceComponent: SpaceScreen {
-                            awaitedPageId: root.spacePageComing
-                            onPageArrived: root.spacePageComing = ""
-                            onAwaitDropped: root.spacePageComing = ""
-                            resumeStep: root.spaceStep
-                            onStepMoved: step => root.spaceStep = step
-                            onBackRequested: root.stepBack()
+                        // Toasts rise from the bottom, where a thumb is, above
+                        // the composer on a thread: the layout already stops
+                        // short of the keyboard and the system's bars.
+                        Notifications {
+                            objectName: "toasts"
+                            anchors.bottom: parent.bottom
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            anchors.bottomMargin: 12 + (root.screen === "thread" && !root.pluginTab && root.threadScreen !== null && !Terminals.open ? root.threadScreen.composerHeight : 0)
+                            cardWidth: Math.min(340, parent.width - 24)
+                            maximumHeight: parent.height - anchors.bottomMargin - 64
+                            fromBottom: true
+                            opaque: true
                         }
+
+                        RenameThreadDialog {}
+
+                        MobileMenu {}
                     }
-
-                    Loader {
-                        anchors.fill: parent
-                        active: root.screen === "flows"
-                        onItemChanged: root.flowsScreen = item
-                        sourceComponent: FlowsScreen {
-                            onBackRequested: root.stepBack()
-                        }
-                    }
-
-                    // Toasts rise from the bottom, where a thumb is, above
-                    // the composer on a thread: the layout already stops
-                    // short of the keyboard and the system's bars.
-                    Notifications {
-                        objectName: "toasts"
-                        anchors.bottom: parent.bottom
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        anchors.bottomMargin: 12 + (root.screen === "thread" && root.threadScreen !== null && !Terminals.open ? root.threadScreen.composerHeight : 0)
-                        cardWidth: Math.min(340, parent.width - 24)
-                        maximumHeight: parent.height - anchors.bottomMargin - 64
-                        fromBottom: true
-                        opaque: true
-                    }
-
-                    RenameThreadDialog {}
-
-                    MobileMenu {}
                 }
             }
         }

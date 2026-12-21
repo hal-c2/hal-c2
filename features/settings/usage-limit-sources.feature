@@ -27,9 +27,9 @@ Feature: Usage limit sources
   the proxy it runs or connects to, and its hubs, as usage sources, putting
   their accounts' limits next to the machine's own in Limits. Without the
   plugin there are none; the MC's own providers report as they always did.
-  Hubs are managed on the plugin's page, which phones and the terminal client
-  do not show yet. Clients pool the plugin's own proxy's accounts exactly as a
-  hub's (the @shared scenarios below).
+  Hubs are managed on the plugin's page, which the terminal client does not
+  show yet. Clients pool the plugin's own proxy's accounts exactly as a hub's
+  (the @shared scenarios below).
 
   Background:
     Given an MC the user administers
@@ -68,7 +68,7 @@ Feature: Usage limit sources
   # Hubs are managed on the plugin's page; proved by
   # plugins/cliproxyapi/test/tst_CliProxyApiPage.qml until this file's desktop
   # runner drives plugin pages.
-  @desktop @backlog-desktop
+  @desktop @mobile @backlog-desktop @backlog-mobile
   Scenario: The plugin's page shows a hub without its key
     Given the user added a hub with its management key
     When the user opens the CLIProxyAPI page
@@ -89,10 +89,11 @@ Feature: Usage limit sources
     And the hub's accounts appear in limits
     And core settings no longer hold the hub
 
-  # Phones and the terminal client show no plugin pages yet, so hubs cannot be
-  # managed there; their accounts still appear in Limits (the scenarios below).
-  @backlog @mobile @tui
-  Scenario: Hubs are managed from a phone and the terminal client
+  # The terminal client shows no plugin pages yet, so hubs cannot be managed
+  # there; their accounts still appear in Limits (the scenarios below). Phones
+  # show the page, so they manage hubs as the desktop does (the page's scenarios).
+  @backlog @tui
+  Scenario: Hubs are managed from the terminal client
     When the user opens the CLIProxyAPI page
     Then the user can add and remove hubs
 
@@ -168,7 +169,7 @@ Feature: Usage limit sources
   # Hubs are managed on the plugin's page; proved by
   # plugins/cliproxyapi/test/tst_CliProxyApiPage.qml until this file's desktop
   # runner drives plugin pages.
-  @desktop @backlog-desktop
+  @desktop @mobile @backlog-desktop @backlog-mobile
   Scenario: The user adds a hub
     When the user adds a hub with a URL and management key but no label
     Then the hub is listed under the hub's host name
@@ -188,12 +189,12 @@ Feature: Usage limit sources
     Then it reads them from under "/cliproxy"
     And the hub's accounts appear in limits
 
-  @desktop @backlog-desktop
+  @desktop @mobile @backlog-desktop @backlog-mobile
   Scenario: A hub cannot be added without a URL and key
     When the user fills in a URL but no management key
     Then the user cannot add the hub
 
-  @desktop @backlog-desktop
+  @desktop @mobile @backlog-desktop @backlog-mobile
   Scenario: The user removes a hub
     Given a hub "Team hub"
     When the user removes "Team hub" and confirms

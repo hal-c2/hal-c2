@@ -17,7 +17,7 @@
 # (test/support/fake_studio.py), as CI has no Ljós Studio. The page is covered by
 # plugins/ljos-studio/test/tst_StudioPage.qml against a fake MC part; desktop
 # tst_Features steps are the follow-up that takes the @backlog-desktop tags off,
-# and phones show no plugin pages yet (@backlog-mobile). The terminal client has
+# and the phone's runner takes the same steps for the @backlog-mobile ones. The terminal client has
 # no plugin pages, and a canvas tool does not belong in a terminal, so there is no
 # @tui page; agents in every client get Studio's tools all the same, from the MC.
 

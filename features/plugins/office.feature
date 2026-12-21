@@ -16,7 +16,7 @@
 #   mise exec -- mix features plugins/office.feature
 # The page is covered by plugins/office/test/tst_OfficePage.qml against a fake MC
 # part; desktop tst_Features steps are the follow-up that takes the @backlog-desktop
-# tags off. Phones show no plugin pages yet (@backlog-mobile). The terminal client
+# tags off, and the phone's runner takes the same steps for @backlog-mobile. The terminal client
 # draws no pixel art, so the page has no @tui scenarios.
 
 @plugin-office

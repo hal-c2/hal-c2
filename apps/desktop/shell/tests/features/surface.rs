@@ -119,3 +119,9 @@ pub fn composer_now(_world: &World) -> Option<crate::brick::Brick> {
 pub fn composer(_world: &mut World) -> crate::harness::Outcome<Option<crate::brick::Brick>> {
     Ok(None)
 }
+
+/// The window the plugin steps look in: none of the surface's own here,
+/// so they show DefaultShell as the desktop app does.
+pub fn plugin_window(_world: &mut World) -> crate::harness::Outcome<Option<crate::brick::Brick>> {
+    Ok(None)
+}

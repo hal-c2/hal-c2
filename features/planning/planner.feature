@@ -129,19 +129,19 @@ Feature: Planner
       When the user sets "Rate limits" to 80% done
       Then "Rate limits" is 80% done
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-tui @priority-low
     Scenario: A task that ends before its baseline says how many days early
       Given the plan has "API" ending 3 days before its baseline
       When the user opens the task "API"
       Then its panel says it ends 3 days before its baseline
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-tui @priority-low
     Scenario: The chart reaches back to a baseline long before the plan
       Given the plan has the milestone "Launch" due 200 days after its baseline
       When the user is on the view "Timeline"
       Then the chart reaches back to the baseline of "Launch"
 
-    @desktop @mobile @tui @backlog-mobile @priority-low
+    @desktop @mobile @tui @priority-low
     Scenario: A task names a project the MC no longer offers
       Given the plan has "API" in the project "gone"
       When the user opens the task "API"
@@ -189,7 +189,7 @@ Feature: Planner
       When the user removes "Backend this month"
       Then no client has the view "Backend this month"
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-high
+    @desktop @mobile @tui @backlog-tui @priority-high
     Scenario: The Gantt chart draws tasks, milestones, dependencies and today
       Given the plan has "Schema" from "2026-10-19" to "2026-10-23", "API" waiting for it, and the milestone "Beta"
       When the user switches to the "Planner" tab with the view "Timeline"
@@ -202,7 +202,7 @@ Feature: Planner
       When the user drags the bar of "API" one week later on the "Timeline"
       Then "API" is moved to "2026-10-28" to "2026-11-06"
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-tui @priority-low
     Scenario: A milestone without a date has no marker
       Given the plan has the milestone "Beta" without a due date
       When the user switches to the "Planner" tab with the view "Timeline"
@@ -214,65 +214,65 @@ Feature: Planner
       When the user drags the end of the bar of "API" to "2026-11-03"
       Then "API" ends on "2026-11-03"
 
-    @desktop @mobile @tui @backlog-mobile @priority-high
+    @desktop @mobile @tui @priority-high
     Scenario: The board moves a task between states
       Given the plan has "API" not started
       When the user drags "API" to "In progress" on the "Board"
       Then "API" is in progress
 
-    @desktop @mobile @tui @backlog-mobile @priority-low
+    @desktop @mobile @tui @priority-low
     Scenario: The board shows dropped work
       Given the plan has "Docs" dropped
       When the user switches to the "Planner" tab with the view "Board"
       Then "Docs" is under "Dropped" on the board
 
-    @desktop @mobile @tui @backlog-mobile @priority-low
+    @desktop @mobile @tui @priority-low
     Scenario: The board grouped by parent moves a subtask to another parent
       Given the plan has "Routes" under "API" and "Pages" under "Web"
       And the "Board" is grouped by "parent"
       When the user drags "Routes" to "Web" on the "Board"
       Then "Routes" is moved under "Web"
 
-    @desktop @mobile @tui @backlog-mobile @priority-low
+    @desktop @mobile @tui @priority-low
     Scenario: The board grouped by milestone moves a task to another milestone
       Given the milestones "Beta" and "Launch", with "Beta" waiting for "API"
       And the "Board" is grouped by "milestone"
       When the user drags "API" to "Launch" on the "Board"
       Then "Launch" waits for "API" and "Beta" no longer does
 
-    @desktop @mobile @tui @backlog-mobile
+    @desktop @mobile @tui
     Scenario: The board not grouped shows every task in one column
       Given the plan has "API" not started and "Docs" dropped
       And the "Board" is grouped by "none"
       When the user switches to the "Planner" tab with the view "Board"
       Then "API" and "Docs" are in the one column of the board
 
-    @desktop @mobile @tui @backlog-mobile
+    @desktop @mobile @tui
     Scenario: The list shows the fields the view picks
       Given the view "All tasks" shows the owner and the due date
       When the user opens "All tasks"
       Then each task's owner and due date are columns of the list
 
-    @desktop @mobile @tui @backlog-mobile
+    @desktop @mobile @tui
     Scenario: The user edits a view and saves it
       Given the user is on the view "Timeline"
       When the user groups it by project, zooms to months and saves it
       Then "Timeline" is grouped by project at months on every client
 
-    @desktop @mobile @tui @backlog-mobile
+    @desktop @mobile @tui
     Scenario: The user filters a view without saving it
       Given the user is on the view "All tasks"
       When the user types "limits" in the filter
       Then only tasks matching "limits" are shown
       And "All tasks" is marked as changed until it is saved or reverted
 
-    @desktop @mobile @tui @backlog-mobile
+    @desktop @mobile @tui
     Scenario: The user picks a view with the keyboard
       Given the user is on the view "Timeline"
       When the user tabs from the view "Timeline" to "Board" and presses Enter
       Then the planner shows the view "Board"
 
-    @desktop @mobile @tui @backlog-mobile
+    @desktop @mobile @tui
     Scenario Outline: The user opens a task from the keyboard on <view>
       Given the plan has "API"
       When the user focuses "API" on "<view>" and presses Enter
@@ -284,20 +284,20 @@ Feature: Planner
         | Board     |
         | All tasks |
 
-    @desktop @mobile @tui @backlog-mobile
+    @desktop @mobile @tui
     Scenario: A group folds and unfolds from the keyboard
       Given the plan has "API"
       And the "All tasks" is grouped by "status"
       When the user focuses the group "To do" on "All tasks" and presses Space
       Then "API" is hidden until the user presses Space again
 
-    @desktop @mobile @tui @backlog-mobile
+    @desktop @mobile @tui
     Scenario: The list scrolls sideways to columns wider than it
       Given the view "All tasks" shows every field
       When the user scrolls the list sideways to its end
       Then the column of the last field is shown
 
-    @desktop @mobile @tui @backlog-mobile @priority-high
+    @desktop @mobile @tui @priority-high
     Scenario: The user edits a task from any view
       Given the plan has "API"
       When the user opens "API" and sets its owner to "dana" and its due date to "2026-11-06"
@@ -345,7 +345,7 @@ Feature: Planner
       Then the Planner page offers "Validate progress" as unable to run until it has a prompt
       And running "Validate progress" on "API" is refused saying it has no prompt
 
-    @desktop @mobile @tui @backlog-mobile @priority-low
+    @desktop @mobile @tui @priority-low
     Scenario: An action the canvas left without a prompt cannot be picked on the Planner page
       Given the canvas left "Reschedule" without a prompt
       When the user opens the actions of the plan
@@ -505,8 +505,7 @@ Feature: Planner
       Then nothing opens
 
     # #1815: a finger has no hover, so on a phone a link tapped in a run's summary shows its
-    # address, its host set apart, before it opens. The phone has no plugin pages to show
-    # the planner on yet: #2002.
+    # address, its host set apart, before it opens.
     @mobile @backlog @priority-high
     Scenario: A link tapped in a run's summary on the phone shows where it goes before it opens
       Given the run of "Give feedback" finished with a summary that links "the plan" to "https://example.com/plan"
@@ -533,7 +532,7 @@ Feature: Planner
       When the user posts the update "on track" with "Beta still holds"
       Then the plan's latest update is "on track" with "Beta still holds"
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-tui
     Scenario: A proposal shows on the Gantt chart before it is applied
       Given the run of "Reschedule" proposes moving "API" to end on "2026-11-06"
       When the user opens the run on the "Planner" tab
@@ -541,20 +540,20 @@ Feature: Planner
       And the run list counts only the changes the user keeps
       And the user can dismiss the change, apply the run or discard it
 
-    @desktop @mobile @tui @backlog-mobile
+    @desktop @mobile @tui
     Scenario: An action's thread shows its run above the conversation
       Given the run of "Reschedule" proposes moving "API"
       When the user opens the run's thread
       Then the action, the state of its run and the apply action are shown above the conversation
 
-    @desktop @mobile @tui @backlog-mobile @priority-high
+    @desktop @mobile @tui @priority-high
     Scenario: A proposal of only a status update can be applied
       Given the run of "Write status update" proposes only that the plan is "at-risk"
       When the user opens the run's thread
       Then the run can be applied from its thread and from the "Planner" tab
       And the run list says it proposes a status update
 
-    @desktop @mobile @tui @backlog-mobile
+    @desktop @mobile @tui
     Scenario: A late answer to an apply stays with the run it applied
       Given the run of "Reschedule" proposes moving "API"
       And the run of "Validate progress" proposes moving "API"
@@ -562,7 +561,7 @@ Feature: Planner
       And the MC refuses to apply "Reschedule"
       Then the thread of "Validate progress" can be applied and shows no problem
 
-    @desktop @mobile @tui @backlog-mobile
+    @desktop @mobile @tui
     Scenario: A run on another MC names that MC's task
       Given a second MC also runs "planner", whose run of "Validate progress" proposes moving its own "Rollout"
       When the user opens that MC's run on the "Planner" tab
@@ -576,14 +575,14 @@ Feature: Planner
       Then its thread is listed with the planner mark and the state of its run
       And its mark says so when the run proposes only a status update
 
-    @desktop @mobile @tui @backlog-mobile
+    @desktop @mobile @tui
     Scenario: A task's thread keeps the task mark once its run is discarded
       Given "planner" shows its threads in the thread list
       And the work on "API" is done
       When its run is discarded
       Then its thread is listed with the mark "Task"
 
-    @desktop @mobile @tui @backlog-mobile
+    @desktop @mobile @tui
     Scenario Outline: A task's thread stops following the plan once it no longer shows the task
       Given the agent works on "API" in its thread, which shows the task above the conversation
       When <change>
@@ -594,67 +593,67 @@ Feature: Planner
         | the user opens the thread of a run of "Reschedule" |
         | the work on "API" is discarded                     |
 
-    @desktop @mobile @tui @backlog-mobile
+    @desktop @mobile @tui
     Scenario: The settings edit each action's prompt and reset it
       Given the user opens the settings of "planner"
       When the user changes the prompt of "Reschedule" and resets "Give feedback"
       Then the prompt of "Reschedule" is saved as changed and "Give feedback" as the plugin's
 
-    @desktop @mobile @tui @backlog-mobile @priority-low
+    @desktop @mobile @tui @priority-low
     Scenario: Saving an action's label keeps the prompt the canvas changed since the settings were read
       Given the user opens the settings of "planner"
       When the canvas changes the prompt of "Reschedule", then the user changes its label in the settings and saves
       Then "Reschedule" is labelled "Move it" with the canvas's prompt
 
-    @desktop @mobile @tui @backlog-mobile @priority-low
+    @desktop @mobile @tui @priority-low
     Scenario: Changing an action's label again while its save is read back keeps the prompt the canvas changed
       Given the user opens the settings of "planner"
       When the canvas changes the prompt of "Reschedule", then the user changes its label and saves, then changes it again before the settings are read back
       Then saving again labels it "Move it later" and keeps the canvas's prompt
 
-    @desktop @mobile @tui @backlog-mobile @priority-low
+    @desktop @mobile @tui @priority-low
     Scenario: A reset made while the settings save is kept for the next save
       Given the user opens the settings of "planner"
       When the user resets "Reschedule", changes its prompt and saves, then resets it again before the save is answered
       Then saving again resets "Reschedule"
 
-    @desktop @mobile @tui @backlog-mobile @priority-low
+    @desktop @mobile @tui @priority-low
     Scenario: What the user changes while the settings save is kept
       Given the user opens the settings of "planner"
       When the user changes the prompt of "Reschedule" and saves, then changes it again before the settings are read back
       Then the prompt of "Reschedule" holds the second change, left to save
 
-    @desktop @mobile @tui @backlog-mobile @priority-low
+    @desktop @mobile @tui @priority-low
     Scenario: The settings save again only once the last save is read back
       Given the user opens the settings of "planner"
       When the user saves a change to the prompt of "Reschedule", then undoes it and tries to save again before the settings are read back
       Then the prompt of "Reschedule" is the plugin's again, left to save
 
-    @desktop @mobile @tui @backlog-mobile @priority-low
+    @desktop @mobile @tui @priority-low
     Scenario: A save whose read-back fails is what the next save starts from
       Given the user opens the settings of "planner"
       When the user saves a change to the prompt of "Reschedule", then undoes it before a read-back that fails
       Then the prompt of "Reschedule" is the plugin's again, left to save
 
-    @desktop @mobile @tui @backlog-mobile @priority-low
+    @desktop @mobile @tui @priority-low
     Scenario: The settings name a model and project the MC no longer offers
       Given "planner" runs its actions on the model "claude-retired" in the project "gone"
       When the user opens the planner's settings
       Then the planner's model reads "claude-retired" and its default project "gone"
 
-    @desktop @mobile @tui @backlog-mobile @priority-low
+    @desktop @mobile @tui @priority-low
     Scenario: The settings take no count the MC refuses
       Given the user opens the planner's settings
       When the user types "0" as the actions at once and as the minutes between looks at GitHub
       Then neither setting is changed
 
-    @desktop @mobile @tui @backlog-mobile @priority-low
+    @desktop @mobile @tui @priority-low
     Scenario: The settings do not save while a count reads what it cannot be
       Given the user opens the planner's settings
       When the user changes the prompt of "Reschedule", clears the actions at once and saves
       Then nothing is saved, and the settings say "Actions at once must be a whole number of at least 1."
 
-    @desktop @mobile @tui @backlog-mobile
+    @desktop @mobile @tui
     Scenario: Starting work is always on one task
       When the user opens the planner's settings
       Then "Start work" can only be on a task, while "Reschedule" can be on a task or the plan
@@ -835,7 +834,7 @@ Feature: Planner
       Then "API" is done
 
     # Pasting the address again is also how a link to the wrong host is corrected.
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-tui @priority-low
     Scenario: A user links a pull request of a GitHub Enterprise host by its web address
       Given the plan has "API"
       When the user opens the task "API"
@@ -843,7 +842,7 @@ Feature: Planner
       Then the MC is asked to link "API" to #12 of "acme/other" at "https://github.example.com:8443/acme/other/pull/12/files"
 
     # The MC would drop these addresses and link the pull request on github.com.
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-tui @priority-low
     Scenario Outline: The address <address> is not a pull request's and cannot be linked
       Given the plan has "API"
       When the user opens the task "API"
@@ -1222,14 +1221,14 @@ Feature: Planner
       When the settings of "planner" list the boards
       Then they say gh needs the "project" scope
 
-    @desktop @mobile @tui @backlog-mobile @priority-low
+    @desktop @mobile @tui @priority-low
     Scenario: The user picks the board and its date fields from lists in the settings
       Given "acme" has the board "acme/3" "Roadmap" with the date fields "Begins" and "Ends"
       When the user opens the planner's settings
       And the user picks the board "Roadmap" with "Begins" and "Ends" as its dates
       Then "planner" is saved following "acme/3" with "Begins" and "Ends" as its dates
 
-    @desktop @mobile @tui @backlog-mobile
+    @desktop @mobile @tui
     Scenario: The settings unmap a date field of the board
       Given "acme" has the board "acme/3" "Roadmap" with the date fields "Begins" and "Ends"
       And "planner" follows the board "acme/3" with "Begins" and "Ends" as its dates
@@ -1237,7 +1236,7 @@ Feature: Planner
       And the user picks None for the board's start date
       Then "planner" is saved with no field for its start date
 
-    @desktop @mobile @tui @backlog-mobile
+    @desktop @mobile @tui
     Scenario: The settings say why the board's date fields could not be read
       Given "planner" follows the board "acme/9" with "Begins" and "Ends" as its dates
       When the user opens the planner's settings
@@ -1247,7 +1246,7 @@ Feature: Planner
     # Not @tui: opentui-qml has no accessible names. `Accessible.name` is accepted and ignored,
     # and a terminal frame carries only the painted cells (hal-c2/opentui-qml#5, hal-c2/hal-c2#2953).
     # The rows' painted labels are the planner's TUI names. Restore @tui when opentui-qml can carry one.
-    @desktop @mobile @backlog-mobile @priority-low
+    @desktop @mobile @priority-low
     Scenario Outline: A screen reader names the planner's settings when the board's date fields are <dates>
       Given "acme" has the board "acme/3" "Roadmap" with the date fields "Begins" and "Ends"
       And "planner" follows the board "<board>" with "Begins" and "Ends" as its dates
@@ -2120,7 +2119,7 @@ Feature: Planner
       Then the plan has the update "Docs slip a week"
       And the plugin reports that Slack is not connected
 
-    @desktop @mobile @tui @backlog-mobile @priority-low
+    @desktop @mobile @tui @priority-low
     Scenario: The user picks the planner's Slack channel in its settings
       Given the MC is connected to Slack
       When the user opens the planner's settings
