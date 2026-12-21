@@ -330,6 +330,15 @@ defmodule HalC2.JsonRpc.Connection do
     :exit, _ -> {:stop, :normal, state}
   end
 
+  # A program the MC keeps learns of a write it could not take only afterwards.
+  def handle_info({:subprocess_write_failed, _reader, reason}, state) do
+    cond do
+      state.broken -> {:noreply, state}
+      state.program -> {:noreply, write_failed(reason, state)}
+      true -> {:stop, :normal, state}
+    end
+  end
+
   def handle_info(:write_failed, %{broken: error} = state),
     do: {:stop, {:shutdown, {:write_failed, error}}, state}
 

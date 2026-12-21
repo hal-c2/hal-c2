@@ -5,11 +5,15 @@ defmodule HalC2.Subprocess.Durable do
   Each program runs under a small `sh` shim, detached from the VM, in a private dir
   under `<state dir>/durable/`:
 
-    * `in`, a FIFO the shim holds open read-write, so the program never reads end of
-      file because an MC went away;
-    * `out`, an append-only file of the program's stdout. A file rather than a second
-      FIFO because reading a FIFO consumes it: what a dying MC had read but not yet
-      recorded would be gone. A program never blocks on it or gets SIGPIPE;
+    * `in`, a FIFO the shim holds open for writing, so the program never reads end of
+      file because an MC went away. The program is its only reader: a write the helper
+      makes once the program has closed its stdin fails, and the helper leaves `deaf`
+      behind it, which the MC takes for the failed write a pipe of its own gives;
+    * `out`, an append-only file of the program's stdout. A file rather than a FIFO the
+      MC reads because reading a FIFO consumes it: what a dying MC had read but not yet
+      recorded would be gone. The program writes to the FIFO `stdout`, which the shim
+      copies to `out` and which only the program holds: once the program has closed it,
+      `out` says so in a line of its own, as a pipe's end of file would;
     * `err`, likewise for stderr, only when the caller asked for a prefix or its tail;
     * `status`, and a last line in `out`, once the program has ended;
     * `alive`, which the attached helper touches; a shim that sees it go stale ends
@@ -46,6 +50,7 @@ defmodule HalC2.Subprocess.Durable do
   alias HalC2.Subprocess.Scopes
 
   @exit_mark "\x01hal-c2-exit "
+  @closed_mark "\x01hal-c2-closed"
   # How long a program waits for an MC, in minutes.
   @wait_minutes 10
   @save_ms 100
@@ -82,15 +87,24 @@ defmodule HalC2.Subprocess.Durable do
   # detached helpers in sessions of their own end with it. The watcher reads its interval
   # and the shim then unsets it, so the program never inherits it (an MC started under
   # one would pass it on). Assigning a variable that came in exported changes it for the
-  # program, so the shim assigns none: it keeps its values in `$1`..`$5` (the function's
-  # `shift` leaves them), and `command` keeps a program named `program` off the function.
+  # program, so the shim assigns none: it keeps the pids it needs in front of its
+  # arguments (`set --`), and the program's subshell shifts them all away.
   # A program that ends on the watcher's TERM must not take the watcher with it before
   # it has ended the scope: the watcher marks `stale` first, and the shim then leaves it
   # to finish (it kills the shim's group last) instead of killing it.
   # `kill -s`, because dash reads `kill -TERM -- -1` as a bad pid.
+  #
+  # The program alone reads `in` and writes `stdout`: both are opened in its subshell,
+  # after the fork. Until it has `in` open, a reader the shim started holds it, so a
+  # helper's early write waits in the FIFO rather than failing. The copier of `stdout`
+  # outlives the polite signals, so a program writing as it stops gets no SIGPIPE; the
+  # shim waits a second at most for it after the program, so the end of the output comes
+  # before its report even when what the program left behind holds `stdout` open. A
+  # polite signal cuts that wait short, then the shim ignores the rest, as does what it
+  # runs to report, so a stop that comes as the output ends still gets the status.
   @shim ~S"""
   exec </dev/null >/dev/null 2>&1
-  exec 3<>"$1/in"
+  exec 3<>"$1/in" 4>"$1/in"
   touch "$1/alive"
   trap : TERM INT HUP
   (
@@ -126,35 +140,47 @@ defmodule HalC2.Subprocess.Durable do
         exit 0
       fi
     done
-  ) 3<&- &
+  ) 3<&- 4>&- &
   unset HAL_C2_DURABLE_LOOK
-  program() { shift 5; command "$@"; }
-  report() {
-    printf '%s' "$1" >"$2/status.tmp"
-    mv "$2/status.tmp" "$2/status"
-    printf '\n\001hal-c2-exit %s\n' "$1" >>"$2/out"
-  }
-  program "$@" <&3 >>"$1/out" 2>>"$3" 3<&-
-  set -- "$?" "$1"
-  [ -e "$2/stale" ] || kill -KILL "$!" 2>/dev/null
-  report "$1" "$2"
+  set -- "$!" "$@"
+  (
+    trap '' TERM INT HUP
+    cat
+    printf '\n\001hal-c2-closed\n'
+  ) <"$2/stdout" >>"$2/out" 3<&- 4>&- &
+  set -- "$!" "$@"
+  sleep 2147483647 <&3 3<&- 4>&- &
+  exec 3<&-
+  ( kill -s KILL "$!"; shift 7; exec "$@" ) <"$3/in" >"$3/stdout" 2>>"$5" 4>&-
+  set -- "$?" "$3" "$2" "$1"
+  ( sleep 1; kill -s TERM "$$" ) &
+  wait "$4"
+  trap '' TERM INT HUP
+  kill -s KILL "$!" 2>/dev/null
+  [ -e "$2/stale" ] || kill -s KILL "$3" 2>/dev/null
+  printf '%s' "$1" >"$2/status.tmp"
+  mv "$2/status.tmp" "$2/status"
+  printf '\n\001hal-c2-exit %s\n' "$1" >>"$2/out"
   """
 
-  # `in` opened read-write, so the open cannot block once the shim is gone. A shim gone
-  # without its report (a kill of its whole group) gets one written here, so what is
-  # left of the output is still read to its end, however much that is. Stderr is read
-  # from its start by a helper that reads the output from its start too: a program
-  # the spawner could not exec has written its line before any helper attached.
+  # `in` opened for writing only, so a program that closed its stdin fails the write.
+  # Once the shim has touched `alive` it has a reader on `in`, and a helper opens it
+  # without waiting (a read-write open first); before that it waits for one, which a
+  # shim that never gets that far leaves to the beat. A shim gone without its report (a
+  # kill of its whole group) gets one written here, so what is left of the output is
+  # still read to its end, however much that is. Stderr is read from its start by a
+  # helper that reads the output from its start too: a program the spawner could not
+  # exec has written its line before any helper attached.
   @helper ~S"""
-  dir=$1; offset=$2; prefix=$3; shim=$4
-  exec 3<>"$dir/in"
-  tail -c +"$((offset + 1))" -f "$dir/out" 3<&- &
+  dir=$1; offset=$2; prefix=$3; shim=$4; ready=
+  if [ -e "$dir/alive" ]; then ready=1; fi
+  tail -c +"$((offset + 1))" -f "$dir/out" &
   out=$!
   err=
   if [ -n "$prefix" ]; then
     from=0
     if [ "$offset" = 0 ]; then from=+1; fi
-    tail -n "$from" -f "$dir/err" >&2 3<&- &
+    tail -n "$from" -f "$dir/err" >&2 &
     err=$!
   fi
   (
@@ -165,9 +191,12 @@ defmodule HalC2.Subprocess.Durable do
     if [ ! -e "$dir/status" ]; then
       printf '\n\001hal-c2-exit 137\n' >>"$dir/out"
     fi
-  ) </dev/null >/dev/null 2>&1 3<&- &
+    if [ -p "$dir/in" ]; then : <>"$dir/in"; fi
+  ) </dev/null >/dev/null 2>&1 &
   beat=$!
-  cat >&3
+  if [ -n "$ready" ]; then exec 4<>"$dir/in"; fi
+  exec 3>"$dir/in" 4<&-
+  cat >&3 || : >"$dir/deaf"
   kill "$out" $err "$beat" 2>/dev/null
   """
 
@@ -271,7 +300,7 @@ defmodule HalC2.Subprocess.Durable do
   end
 
   defp touch_files(dir) do
-    with {_, 0} <- shell("mkfifo", [Path.join(dir, "in")]),
+    with {_, 0} <- shell("mkfifo", [Path.join(dir, "in"), Path.join(dir, "stdout")]),
          :ok <- File.touch(Path.join(dir, "out")),
          :ok <- File.touch(Path.join(dir, "err")),
          :ok <- File.touch(Path.join(dir, "mcp")) do
@@ -343,8 +372,22 @@ defmodule HalC2.Subprocess.Durable do
     ["sh", "-c", @helper, "helper", dir, "#{offset}", prefix || "", "#{shim}"]
   end
 
-  @doc "Whether a line of output is the shim's report that the program ended."
-  def exit_line?(line), do: String.starts_with?(line, @exit_mark)
+  @doc """
+  What a line of output reports, if it is the shim's: `{:exit, status}` once the program
+  ended (`status` nil when unreadable), `:closed` once it closed its stdout, else nil.
+  """
+  def mark(@exit_mark <> status) do
+    case Integer.parse(status) do
+      {status, _} -> {:exit, status}
+      :error -> {:exit, nil}
+    end
+  end
+
+  def mark(@closed_mark), do: :closed
+  def mark(_line), do: nil
+
+  @doc "Whether a helper of `dir` found the program's stdin closed when it wrote to it."
+  def deaf?(dir), do: File.exists?(Path.join(dir, "deaf"))
 
   @doc """
   A runtime heard a checkpoint from its connection or session; returns its state. What
@@ -917,7 +960,8 @@ defmodule HalC2.Subprocess.Durable do
       File.regular?(Path.join(dir, "out"))
   end
 
-  defp running?(dir) do
+  @doc "Whether the shim of `dir` still runs: the program, or its report, is on its way."
+  def running?(dir) do
     case meta(dir) do
       # A zombie keeps its pid and start time, and runs nothing.
       %{"pid" => pid, "started" => started} ->

@@ -5,7 +5,8 @@ defmodule HalC2.SubprocessDurablePropTest do
   and every line it wrote reaches the MC once, in order, from the last checkpoint.
   Files made in its launch directory survive those same restarts and go with its final
   stop, or with the uninstall that stops what a leaving MC kept in the service's home.
-  A program another MC keeps in another home outlives both.
+  A program another MC keeps in another home outlives both. What the program does to its
+  own pipes reaches the MC within a bound, as a pipe of its own would tell it.
   """
 
   use ExUnit.Case, async: false
@@ -19,6 +20,22 @@ defmodule HalC2.SubprocessDurablePropTest do
   @moduletag timeout: :infinity
   @moduletag capture_log: true
   @echo ["sh", "-c", ~s(while read l; do echo "$l"; done)]
+  # The echo, which closes its stdout or its stdin and runs on, or exits, when told to.
+  @closer [
+    "sh",
+    "-c",
+    ~S"""
+    while read l; do
+      case "$l" in
+        out) exec >&-; sleep 30 ;;
+        in) exec <&-; echo closed-in; sleep 30 ;;
+        exit) exit 3 ;;
+        *) echo "$l" ;;
+      esac
+    done
+    """
+  ]
+  @bound 2_000
 
   property "lines and launch files survive restarts, and final stop or uninstall removes them",
     numtests: HalC2.Prop.numtests(15) do
@@ -61,6 +78,95 @@ defmodule HalC2.SubprocessDurablePropTest do
             "read #{inspect(world.read)}, sent #{world.n}"
         )
       )
+    end
+  end
+
+  # Whatever came before: a closed stdout ends the output while the program runs on, a
+  # closed stdin fails the next write rather than leaving it to wait forever, and an exit
+  # ends the output with its code.
+  property "a closed stdout or stdin, or an exit, is reported within the bound",
+    numtests: HalC2.Prop.numtests(10) do
+    forall {ops, closing} <- {list(oneof([:send, :drain, :restart])), oneof([:out, :in, :exit])} do
+      home = HalC2.Prop.scratch_home("durable-closed")
+      flush()
+      Application.put_env(:hal_c2, :durable_programs, true)
+      Application.put_env(:hal_c2, :home, home)
+      {:ok, sub} = Subprocess.start(@closer, durable: "t3")
+      world = Enum.reduce(ops ++ [:drain], %{sub: sub, n: 0, read: [], offset: 0}, &step/2)
+      told = close(closing, world.sub)
+      Subprocess.stop(world.sub)
+      Application.put_env(:hal_c2, :durable_programs, false)
+
+      (told == :ok and world.read == Enum.map(1..world.n//1, &"#{&1}"))
+      |> when_fail(IO.puts("#{closing} after #{inspect(ops)}: #{inspect(told)}"))
+    end
+  end
+
+  defp close(:out, sub) do
+    :ok = Subprocess.write_line(sub, "out")
+
+    case told(sub, deadline()) do
+      :eof -> if Subprocess.exited(sub, 0) == :running, do: :ok, else: :not_running
+      other -> other
+    end
+  end
+
+  defp close(:in, sub) do
+    :ok = Subprocess.write_line(sub, "in")
+    deadline = deadline()
+
+    with :ok <- line(sub, "closed-in", deadline) do
+      :ok = Subprocess.write_line(sub, "after")
+
+      case told(sub, deadline) do
+        {:write_failed, :epipe} -> :ok
+        other -> other
+      end
+    end
+  end
+
+  defp close(:exit, sub) do
+    :ok = Subprocess.write_line(sub, "exit")
+
+    case told(sub, deadline()) do
+      :eof -> if Subprocess.exited(sub, @bound) == {:ok, 3}, do: :ok, else: :no_code
+      other -> other
+    end
+  end
+
+  defp deadline, do: System.monotonic_time(:millisecond) + @bound
+  defp left(deadline), do: max(deadline - System.monotonic_time(:millisecond), 0)
+
+  # The first thing that ends what the MC hears of the program, by `deadline`.
+  defp told(%{reader: reader} = sub, deadline) do
+    receive do
+      {:subprocess_lines, ^reader, _lines} ->
+        Subprocess.ack(sub)
+        told(sub, deadline)
+
+      {:subprocess_offset, ^reader, _offset} ->
+        told(sub, deadline)
+
+      {:subprocess_eof, ^reader} ->
+        :eof
+
+      {:subprocess_write_failed, ^reader, reason} ->
+        {:write_failed, reason}
+    after
+      left(deadline) -> :not_told
+    end
+  end
+
+  defp line(%{reader: reader} = sub, line, deadline) do
+    receive do
+      {:subprocess_lines, ^reader, lines} ->
+        Subprocess.ack(sub)
+        if line in lines, do: :ok, else: line(sub, line, deadline)
+
+      {:subprocess_offset, ^reader, _offset} ->
+        line(sub, line, deadline)
+    after
+      left(deadline) -> {:no_line, line}
     end
   end
 
@@ -142,6 +248,7 @@ defmodule HalC2.SubprocessDurablePropTest do
   defp flush do
     receive do
       {tag, _, _} when tag in [:subprocess_lines, :subprocess_offset] -> flush()
+      {tag, _, _} when tag in [:subprocess_write_failed, :subprocess_exited] -> flush()
       {:subprocess_eof, _} -> flush()
     after
       0 -> :ok
