@@ -579,6 +579,11 @@ pub struct Palette {
     /// Threads whose messages match the query: key to snippet.
     message_matches: HashMap<String, String>,
     message_query: String,
+    /// The environments asked for `message_query`'s matches.
+    message_asked: HashSet<String>,
+    /// What each environment last found, and for which query: shown for
+    /// that query while the environment cannot be asked.
+    message_found: HashMap<String, (String, Vec<(String, String)>)>,
     /// Browse mode: the environment, its answer, and what adding does.
     browse_environment: String,
     browse_query: String,
@@ -722,6 +727,8 @@ impl Controller for Palette {
             use_regex: false,
             message_matches: HashMap::new(),
             message_query: String::new(),
+            message_asked: HashSet::new(),
+            message_found: HashMap::new(),
             browse_environment: String::new(),
             browse_query: String::new(),
             browse_parent: String::new(),
@@ -793,6 +800,7 @@ impl Controller for Palette {
         let follow = |engine: &Engine| {
             later(engine, |c, engine| {
                 c.follow_target(engine);
+                c.search_reconnected(engine);
                 c.rebuild(engine);
             });
         };
@@ -1053,6 +1061,7 @@ impl Palette {
         self.truncated = false;
         self.message_matches.clear();
         self.message_query.clear();
+        self.message_asked.clear();
         self.browse_query.clear();
         self.browse_parent.clear();
         self.browse_entries.clear();
@@ -2151,6 +2160,7 @@ impl Palette {
             if !self.message_query.is_empty() {
                 self.message_query.clear();
                 self.message_matches.clear();
+                self.message_asked.clear();
                 self.refilter(engine, true);
             }
             return;
@@ -2162,40 +2172,90 @@ impl Palette {
                 .filter(|e| s.environment_online(e))
                 .collect()
         });
-        if online.is_empty() {
-            return;
+        // What an environment out of reach found for this query stays; it
+        // is asked again once it connects (search_reconnected).
+        self.message_matches.clear();
+        for (environment, (asked, found)) in &self.message_found {
+            if *asked == query && !online.contains(environment) {
+                self.message_matches.extend(found.iter().cloned());
+            }
         }
         self.message_query = query;
-        self.message_matches.clear();
-        self.pending = online.len();
-        let raw: String = self.query.trim().chars().take(200).collect();
+        self.message_asked.clear();
         for environment in online {
-            let payload = json!({"query": raw, "limit": MESSAGE_LIMIT});
-            let env = environment.clone();
-            self.ask_mc(
-                &environment,
-                "orchestration.searchThreads",
-                payload,
-                move |c, engine, result| {
-                    if generation != c.generation || c.mode != Mode::Command {
-                        return;
-                    }
-                    c.pending = c.pending.saturating_sub(1);
-                    if let Ok(answer) = result {
-                        for found in answer["matches"]
-                            .as_array()
-                            .map(Vec::as_slice)
-                            .unwrap_or_default()
-                        {
+            self.search_messages_on(environment, generation);
+        }
+    }
+
+    /// Asks `environment` for the threads whose messages match the query.
+    fn search_messages_on(&mut self, environment: String, generation: u64) {
+        let raw: String = self.query.trim().chars().take(200).collect();
+        let payload = json!({"query": raw, "limit": MESSAGE_LIMIT});
+        self.pending += 1;
+        self.message_asked.insert(environment.clone());
+        let env = environment.clone();
+        let query = self.message_query.clone();
+        self.ask_mc(
+            &environment,
+            "orchestration.searchThreads",
+            payload,
+            move |c, engine, result| {
+                if generation != c.generation || c.mode != Mode::Command {
+                    return;
+                }
+                c.pending = c.pending.saturating_sub(1);
+                if let Ok(answer) = result {
+                    let found: Vec<(String, String)> = answer["matches"]
+                        .as_array()
+                        .map(Vec::as_slice)
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|found| {
                             let key = format!("{env}:{}", text(found, "threadId"));
-                            c.message_matches
-                                .entry(key)
-                                .or_insert_with(|| text(found, "snippet").to_owned());
+                            (key, text(found, "snippet").to_owned())
+                        })
+                        .collect();
+                    // Those it found before give way to its answer now.
+                    if let Some((_, before)) = c.message_found.get(&env) {
+                        for (key, _) in before {
+                            c.message_matches.remove(key);
                         }
                     }
-                    c.refilter(engine, true);
-                },
-            );
+                    for (key, snippet) in &found {
+                        c.message_matches
+                            .entry(key.clone())
+                            .or_insert_with(|| snippet.clone());
+                    }
+                    c.message_found.insert(env, (query, found));
+                }
+                c.refilter(engine, true);
+            },
+        );
+    }
+
+    /// An environment that connects while a thread search shows is searched
+    /// too, or again.
+    fn search_reconnected(&mut self, engine: &Engine) {
+        if !self.open
+            || self.mode != Mode::Command
+            || self.message_query.is_empty()
+            || self.timer.is_some()
+        {
+            return;
+        }
+        let mut joined: Vec<String> = store::with(engine, |s| {
+            s.environments()
+                .into_iter()
+                .filter(|e| s.environment_online(e))
+                .collect()
+        });
+        // One that went away meanwhile is asked again when it is back.
+        self.message_asked.retain(|e| joined.contains(e));
+        joined.retain(|e| !self.message_asked.contains(e));
+        joined.sort();
+        let generation = self.generation;
+        for environment in joined {
+            self.search_messages_on(environment, generation);
         }
     }
 
