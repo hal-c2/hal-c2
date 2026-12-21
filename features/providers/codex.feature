@@ -755,7 +755,7 @@ Feature: Codex
     When Codex's account is read
     Then Codex shows as signed in and its plan is shown by the plan's own name
 
-  @shared @priority-low @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @priority-low @backlog-desktop @backlog-mobile
   Scenario: The Ultrafast service tier is offered for a model that lists it
     Given the selected Codex model lists the "ultrafast" service tier
     When the user opens the service tier choices
@@ -779,7 +779,7 @@ Feature: Codex
     Then the models no longer list the Ultrafast tier
 
   # Upstream #15623: Codex inheriting Fast from its global config showed the catalog's Standard default.
-  @shared @priority-low @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @priority-low @backlog-desktop @backlog-mobile
   Scenario: A Fast tier set in Codex's own config shows as selected
     Given Codex's global config sets the service tier to fast
     When the user opens the service tier choices for a model that offers Fast
@@ -855,7 +855,7 @@ Feature: Codex
     Then Codex on that environment is no longer signed in with it
 
   # Upstream #23160: a signed-out HAL-C2-managed Codex can switch to the Codex CLI's own login from Settings.
-  @shared @mc @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @mc @backlog-desktop @backlog-mobile
   Scenario: A signed-out managed Codex can switch to the Codex CLI's own login
     Given a Codex instance whose ChatGPT account was connected through HAL-C2
     And its account is remembered but no longer signed in
@@ -864,14 +864,14 @@ Feature: Codex
 
   # The MC carries the email apart from every text a client shows as is (the account's
   # `email`, the sign-in method's `accountEmail`), so the clients can hide it.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A connected ChatGPT account's email is hidden until the user reveals it
     Given Codex is connected with a ChatGPT account
     Then the account's email is not shown
     When the user asks to show it
     Then the email is shown
 
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: The first ChatGPT connection explains that plan usage counts against the plan
     Given the user has never connected a ChatGPT account
     When the user connects one
@@ -2077,14 +2077,14 @@ Feature: Codex
     Then the user sees the hook's stop reason
 
   # Upstream #35886: Codex question answers keep their native question id.
-  @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @priority-high
   Scenario: Codex receives answers under its exact question identifiers
     Given Codex asks a question with the identifier " choice "
     When the user submits an answer
     Then Codex receives the answer under " choice " including the spaces
 
   # Upstream #35912: Codex shadow home shares the instance environment CODEX_HOME.
-  @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @priority-high
   Scenario: A Codex shadow home uses its instance's session directory
     Given a Codex instance specifies CODEX_HOME and uses a shadow home
     When the user runs a turn and checks usage
@@ -2097,7 +2097,7 @@ Feature: Codex
     Then Codex continues its saved session with an empty prompt
 
   # Upstream #26555: a hung Codex app-server no longer blocks every later Codex run.
-  @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @priority-high
   Scenario: An unresponsive Codex startup releases later runs
     When the Codex app-server fails to initialise within 30 seconds
     Then the waiting run fails
@@ -2114,7 +2114,7 @@ Feature: Codex
     Then the thread offers Force stop without reporting the turn as stopped
 
   # Upstream #31192: crashed handlers and transport workers no longer hang silently.
-  @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @priority-high
   Scenario: A crash while handling Codex traffic ends the session
     Given a request to Codex is pending
     When the Codex adapter crashes while reading, writing or handling a Codex message
