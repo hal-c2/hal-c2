@@ -26,8 +26,8 @@ fn project(mc: &str, id: &str) -> Json {
 
 /// This machine (`env-1`) and `box` (`id-b`), each with a checkout `p1`; a
 /// draft on this machine's, on branch `main`, for Codex and Claude, in a
-/// new worktree.
-fn written() -> Hub {
+/// new worktree, or (`root`) in the checkout itself.
+fn written(root: bool) -> Hub {
     let hub = Hub::clustered();
     hub.mc.set_ready(&hub.engine, true);
     let mcs = json!([
@@ -63,10 +63,14 @@ fn written() -> Hub {
     crate::workspace::snapshot(&hub, "main", json!(null));
     // Left to balancing: a new worktree, off the checkout's branch.
     let checkout = Checkout {
-        env_mode: "worktree".into(),
+        env_mode: if root { "local" } else { "worktree" }.into(),
         ..Checkout::default()
     };
-    workspace::set_checkout(&hub.engine, &id, checkout);
+    // Choosing a second model puts the draft in a new worktree, so a draft
+    // left in its checkout is set after the choice.
+    if !root {
+        workspace::set_checkout(&hub.engine, &id, checkout.clone());
+    }
     hub.dispatch(
         "composer.model.select",
         json!({"instanceId": "codex", "model": "gpt-a"}),
@@ -75,6 +79,9 @@ fn written() -> Hub {
         "composer.model.multiple.toggle",
         json!({"instanceId": "claudeAgent", "model": "opus"}),
     );
+    if root {
+        workspace::set_checkout(&hub.engine, &id, checkout);
+    }
     hub.dispatch(
         "composer.text.set",
         json!({"target": id, "text": "two models", "cursor": 10}),
@@ -132,9 +139,10 @@ proptest! {
 
     #[test]
     fn every_models_thread_starts_where_the_mc_chose_at_the_send(
+        root in any::<bool>(),
         steps in proptest::collection::vec(step(), 1..12),
     ) {
-        let hub = written();
+        let hub = written(root);
         let mut model = Model::default();
         for step in steps {
             match step {
@@ -192,10 +200,14 @@ proptest! {
                     for (machine, launch) in &launches {
                         prop_assert_eq!(machine.as_str(), on);
                         prop_assert_eq!(&launch["projectId"], &json!("p1"));
-                        prop_assert_eq!(
-                            &launch["workspaceStrategy"],
-                            &json!({"type": "worktree", "baseRef": "main"})
-                        );
+                        // A checkout's branch may be local to its machine: on
+                        // another, the base gives way to the default branch.
+                        let base = if root && on != "env-1" {
+                            json!({"type": "worktree", "baseRef": "main", "fallbackBase": true})
+                        } else {
+                            json!({"type": "worktree", "baseRef": "main"})
+                        };
+                        prop_assert_eq!(&launch["workspaceStrategy"], &base);
                     }
                 }
             }

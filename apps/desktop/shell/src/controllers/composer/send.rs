@@ -140,8 +140,10 @@ type Placed = Box<dyn FnOnce(&mut Composer, &Engine, String, String)>;
 
 /// The worktree each model of a several-model first message starts in: off
 /// the draft's base, the new worktree's or the checkout's branch. None
-/// without one.
-fn models_worktree(strategy: &Obj) -> Option<Json> {
+/// without one. A checkout's branch may be local to its machine: where the
+/// threads land on another, the base gives way (`fallbackBase`) to that
+/// repository's default branch when it has no such branch.
+fn models_worktree(strategy: &Obj, moved: bool) -> Option<Json> {
     let base = match field(strategy, "type") {
         "worktree" => field(strategy, "baseRef"),
         "root" => field(strategy, "branch"),
@@ -151,6 +153,9 @@ fn models_worktree(strategy: &Obj) -> Option<Json> {
         return None;
     }
     let mut worktree = json!({"type": "worktree", "baseRef": base});
+    if moved && field(strategy, "type") == "root" {
+        worktree["fallbackBase"] = json!(true);
+    }
     if strategy
         .get("startFromOrigin")
         .and_then(Json::as_bool)
@@ -1271,7 +1276,7 @@ impl Composer {
         };
 
         if let Some(models) = multiple {
-            let Some(worktree) = models_worktree(&place.strategy) else {
+            if models_worktree(&place.strategy, false).is_none() {
                 toast(
                     engine,
                     "warning",
@@ -1279,7 +1284,7 @@ impl Composer {
                     MULTIPLE_NEED_GIT,
                 );
                 return true;
-            };
+            }
             // Placed as one thread is: every model's thread starts on the
             // machine chosen, each a worktree off the same base.
             self.launching.insert(draft_id.to_owned());
@@ -1291,6 +1296,7 @@ impl Composer {
                 .collect();
             let instances: Vec<&str> = instances.iter().map(String::as_str).collect();
             let draft_id = draft_id.to_owned();
+            let picked = place.clone();
             self.place(
                 engine,
                 &place.environment_id,
@@ -1299,6 +1305,9 @@ impl Composer {
                 &instances,
                 Box::new(move |c, engine, environment_id, project_id| {
                     c.launching.remove(&draft_id);
+                    let moved =
+                        environment_id != picked.environment_id || project_id != picked.project_id;
+                    let worktree = models_worktree(&picked.strategy, moved).unwrap_or(Json::Null);
                     let mut input = input;
                     input.insert("projectId".into(), json!(project_id));
                     c.submit_to_models(
