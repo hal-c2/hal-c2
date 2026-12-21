@@ -1,4 +1,4 @@
-import type { UsageSummary } from "@hal-c2/contracts";
+import type { UsageSourceAccount, UsageSummary } from "@hal-c2/contracts";
 import { formatTokens, formatUsd } from "@hal-c2/shared/usageFormat";
 
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
@@ -17,6 +17,8 @@ interface ProviderTotal {
   readonly label: string;
   /** False for a plugin's source that other sources already count. */
   readonly inTotals: boolean;
+  /** What each account the source pools used, most tokens first, as the MC sums them. */
+  readonly accounts: readonly UsageSourceAccount[];
   requests: number;
   inputTokens: number;
   outputTokens: number;
@@ -37,6 +39,7 @@ export function usageByProvider(summary: UsageSummary): ProviderTotal[] {
       provider: bucket.provider,
       label: source?.label ?? PROVIDERS[bucket.provider] ?? bucket.provider,
       inTotals: source?.countsInTotals !== false,
+      accounts: source?.accounts ?? [],
       requests: 0,
       inputTokens: 0,
       outputTokens: 0,
@@ -155,6 +158,12 @@ export function usageSection(host: SectionHost): SettingsSection {
               .filter(Boolean)
               .join(" · "),
           });
+          for (const account of total.accounts)
+            items.push({
+              kind: "note",
+              tone: "text",
+              text: `  ${account.account} · ${plural(account.requests, "request")} · ${formatTokens(account.totalTokens)} tokens · ${formatUsd(account.costUsd)}`,
+            });
         }
         if (totals.length > 1 || all.length > totals.length) {
           items.push({ kind: "blank" });

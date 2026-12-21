@@ -30,6 +30,8 @@ struct FakeUsage {
     /// Requests the MC's own CLIProxyAPI plugin handed out, which its
     /// summary reports beside the totals.
     proxied: u64,
+    /// What each account the proxy pools used, as the MC sums them.
+    proxy_accounts: Vec<Value>,
     /// Environments that never answer.
     scanning: HashSet<String>,
     /// The MC's own summary fails so.
@@ -53,6 +55,7 @@ impl Default for FakeUsage {
             providers: HashMap::new(),
             versions: HashMap::new(),
             proxied: 0,
+            proxy_accounts: Vec::new(),
             scanning: HashSet::new(),
             refusal: String::new(),
             summaries: Vec::new(),
@@ -158,6 +161,12 @@ fn summary(mc: &FakeMc, environment: &str, input: &Value) -> Value {
     let mut buckets = vec![bucket.clone()];
     let mut sources = vec![source];
     let proxied = mc.peek::<FakeUsage>().map_or(0, |f| f.proxied);
+    let mut accounts = mc
+        .peek::<FakeUsage>()
+        .map(|f| f.proxy_accounts.clone())
+        .unwrap_or_default();
+    // The MC sends them the most tokens first.
+    accounts.sort_by_key(|a| std::cmp::Reverse(a["totalTokens"].as_u64().unwrap_or(0)));
     if proxied > 0 && environment == mc.environment_id {
         let mut requests = bucket;
         requests["provider"] = json!("cliproxyapi");
@@ -174,6 +183,7 @@ fn summary(mc: &FakeMc, environment: &str, input: &Value) -> Value {
             "distinctSessions": 0,
             "label": "CLIProxyAPI",
             "countsInTotals": false,
+            "accounts": accounts,
         }));
     }
     json!({
@@ -535,6 +545,30 @@ fn prices_brick(world: &mut World) -> Outcome<Brick> {
     Ok(brick)
 }
 
+fn usage_brick(world: &mut World) -> Outcome<Brick> {
+    let brick = Brick::new(
+        world,
+        "import QtQuick\nimport HalC2.Bricks\nUsagePage { width: 900; height: 700 }\n",
+        900.0,
+        700.0,
+    )?;
+    world.part::<Shown>().0 = Some(brick);
+    Ok(brick)
+}
+
+/// An account's requests as the page words them, from the table's row for it.
+fn requests_text(table: &[Vec<String>], account: &str) -> String {
+    let n = table
+        .iter()
+        .find(|row| row[0] == account)
+        .map_or("0", |row| row[1].as_str());
+    if n == "1" {
+        "1 request".into()
+    } else {
+        format!("{n} requests")
+    }
+}
+
 /// The window's local day, as the page reads it (this machine's zone).
 fn local_today(world: &World) -> NaiveDate {
     world.now().with_timezone(&Local).date_naive()
@@ -685,6 +719,62 @@ pub fn register(steps: &mut Steps) {
                     )
                 },
             )
+        },
+    );
+    steps.step(
+        "a connected environment whose CLIProxyAPI pooled these accounts:",
+        |world, _, table| {
+            ensure_connected(world)?;
+            let accounts: Vec<Value> = table
+                .iter()
+                .skip(1)
+                .map(|row| {
+                    json!({
+                        "account": row[0],
+                        "requests": row[1].parse::<u64>().unwrap_or(0),
+                        "totalTokens": row[2].parse::<u64>().unwrap_or(0),
+                        "costUsd": row[3].parse::<f64>().unwrap_or(0.0),
+                    })
+                })
+                .collect();
+            let fake = fake(world);
+            fake.proxied = accounts.iter().filter_map(|a| a["requests"].as_u64()).sum();
+            fake.proxy_accounts = accounts;
+            Ok(())
+        },
+    );
+    steps.step(
+        "the proxy's accounts show under it, the most used first:",
+        |world, _, table| {
+            let wanted: Vec<(String, f64)> = table
+                .iter()
+                .skip(1)
+                .map(|row| (row[0].clone(), row[1].parse().unwrap_or(0.0)))
+                .collect();
+            world.wait_for_with(
+                |w| {
+                    let accounts = at(&usage(w), "summary.beside")[0]["accounts"].clone();
+                    let shown: Vec<(String, f64)> = accounts
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|a| (text(&a["label"]), a["requests"].as_f64().unwrap_or(-1.0)))
+                        .collect();
+                    shown == wanted
+                },
+                |w| format!("the proxy's accounts; the page is {}", show(&usage(w))),
+            )?;
+            let brick = usage_brick(world)?;
+            for (account, _) in &wanted {
+                expect!(
+                    brick.shows(
+                        world,
+                        &format!("{account}  {}", requests_text(table, account))
+                    )?,
+                    "the Usage page does not show {account}"
+                );
+            }
+            Ok(())
         },
     );
     steps.step(

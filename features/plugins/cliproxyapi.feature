@@ -448,6 +448,7 @@ Feature: CLIProxyAPI
     Scenario: Usage shows the proxy's requests beside the totals
       Given the CLIProxyAPI plugin runs the fake binary
       And no agent has a transcript on this machine
+      And the proxy has the "claude" account "user@example.com"
       And the proxy handed out these requests today:
         | account                      | model           | input | output | failed |
         | claude-user@example.com.json | claude-sonnet-4 | 100   | 20     | false  |
@@ -456,8 +457,30 @@ Feature: CLIProxyAPI
       When the page refreshes
       And the user opens Usage
       Then Usage shows "CLIProxyAPI" beside the totals with 3 requests and 186 tokens
+      And Usage shows what each of the proxy's accounts used, the most tokens first:
+        | account          | requests | tokens |
+        | user@example.com | 2        | 175    |
+        | codex-other.json | 1        | 11     |
       And the proxy's "claude-sonnet-4" requests are in the hour they were handed out
       And Usage marks the proxy as counted by the agents' own transcripts
+
+    # A Claude and a Codex sign-in of one email are two accounts, told apart by provider.
+    @mc
+    Scenario: Two accounts of one email are told apart in Usage
+      Given the CLIProxyAPI plugin runs the fake binary
+      And no agent has a transcript on this machine
+      And the proxy has the "claude" account "user@example.com"
+      And the proxy has the "codex" account "user@example.com"
+      And the proxy handed out these requests today:
+        | account                      | model           | input | output | failed |
+        | claude-user@example.com.json | claude-sonnet-4 | 100   | 20     | false  |
+        | codex-user@example.com.json  | gpt-5           | 10    | 1      | false  |
+      When the page refreshes
+      And the user opens Usage
+      Then Usage shows what each of the proxy's accounts used, the most tokens first:
+        | account                   | requests | tokens |
+        | user@example.com (Claude) | 1        | 120    |
+        | user@example.com (Codex)  | 1        | 11     |
 
   Rule: Upstream API keys are kept on the proxy and shown masked
 

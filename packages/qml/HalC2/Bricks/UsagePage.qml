@@ -56,6 +56,11 @@ Rectangle {
         return count === 1 ? qsTr("1 session") : qsTr("%1 sessions").arg(Math.round(count));
     }
 
+    function requests(count) {
+        const n = Math.round(count);
+        return n === 1 ? qsTr("1 request") : qsTr("%1 requests").arg(n);
+    }
+
     // How long until `iso`: `2d 3h`, `3h 20m` or `5m`; "" once it has passed.
     function until(iso) {
         const minutes = Math.max(0, Math.round((Date.parse(iso) - Date.now()) / 60000));
@@ -504,34 +509,64 @@ Rectangle {
 
                     // What a plugin saw that the rows above already count,
                     // such as the requests CLIProxyAPI handed out: shown, not
-                    // added in.
+                    // added in, with each account it pools under it.
                     Repeater {
                         model: page.summary ? (page.summary.beside ?? []) : []
 
-                        delegate: RowLayout {
+                        delegate: ColumnLayout {
                             id: besideRow
 
                             required property var modelData
 
                             Layout.fillWidth: true
-                            spacing: Theme.space.sm
+                            spacing: Theme.space.xs
 
-                            Label {
+                            RowLayout {
                                 Layout.fillWidth: true
-                                text: {
-                                    const count = Math.round(besideRow.modelData.requests);
-                                    const requests = count === 1 ? qsTr("1 request") : qsTr("%1 requests").arg(count);
-                                    return qsTr("%1  %2 · not in the total").arg(besideRow.modelData.label).arg(requests);
+                                spacing: Theme.space.sm
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("%1  %2 · not in the total").arg(besideRow.modelData.label).arg(page.requests(besideRow.modelData.requests))
+                                    color: page.muted
+                                    font.pixelSize: Theme.type.body.size
+                                    elide: Text.ElideRight
                                 }
-                                color: page.muted
-                                font.pixelSize: Theme.type.body.size
-                                elide: Text.ElideRight
+
+                                Label {
+                                    text: page.amount(besideRow.modelData)
+                                    color: page.muted
+                                    font.pixelSize: Theme.type.body.size
+                                }
                             }
 
-                            Label {
-                                text: page.amount(besideRow.modelData)
-                                color: page.muted
-                                font.pixelSize: Theme.type.body.size
+                            Repeater {
+                                model: besideRow.modelData.accounts ?? []
+
+                                delegate: RowLayout {
+                                    id: accountRow
+
+                                    required property var modelData
+
+                                    objectName: "besideAccount"
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: Theme.space.lg
+                                    spacing: Theme.space.sm
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: qsTr("%1  %2").arg(accountRow.modelData.label).arg(page.requests(accountRow.modelData.requests))
+                                        color: page.muted
+                                        font.pixelSize: Theme.type.caption.size
+                                        elide: Text.ElideMiddle
+                                    }
+
+                                    Label {
+                                        text: page.amount(accountRow.modelData)
+                                        color: page.muted
+                                        font.pixelSize: Theme.type.caption.size
+                                    }
+                                }
                             }
                         }
                     }

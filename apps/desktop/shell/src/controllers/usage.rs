@@ -27,11 +27,12 @@
 //! summary {costUsd, totalTokens, sessions, unpricedShare, cacheSavingsUsd,
 //! cachedInputTokens, uncachedInputTokens, cacheCreationTokens, outputTokens,
 //! providers [{id, label, costUsd, totalTokens, sessions}], beside [{id,
-//! label, costUsd, totalTokens, requests}] (not in the totals), models
-//! [{provider, model, costUsd, totalTokens, unpriced}], periods [{key, label,
-//! costUsd, totalTokens}] newest first, chart [{key, label, heading, costUsd
-//! [one per provider], totalTokens [one per provider]}] every period of the
-//! window, oldest first} | null, limits {pools [{driver, label, windows [{key,
+//! label, costUsd, totalTokens, requests, accounts [{label, costUsd,
+//! totalTokens, requests}] the metric's biggest first}] (not in the totals),
+//! models [{provider, model, costUsd, totalTokens, unpriced}], periods [{key,
+//! label, costUsd, totalTokens}] newest first, chart [{key, label, heading,
+//! costUsd [one per provider], totalTokens [one per provider]}] every period
+//! of the window, oldest first} | null, limits {pools [{driver, label, windows [{key,
 //! label, remainingPercent, resetsAt, accounts [{name, usedPercent,
 //! resetsAt}]}], credits [{key, name, available, nextExpiresAt, busy,
 //! status}]}], notices [text]} ({} unless limits show)}.
@@ -978,6 +979,8 @@ impl Usage {
         // Plugin sources: their names, and those other sources already count.
         let mut labels: BTreeMap<String, String> = BTreeMap::new();
         let mut beside: BTreeMap<String, Sum> = BTreeMap::new();
+        // Their accounts, by name: a proxy pooling several says what each used.
+        let mut beside_accounts: BTreeMap<String, BTreeMap<String, Sum>> = BTreeMap::new();
         let hourly = self.window_days == 1;
         for contribution in &current {
             let mut owned: HashSet<String> = HashSet::new();
@@ -994,6 +997,19 @@ impl Usage {
                     labels.insert(provider.clone(), label);
                 }
                 if source.get("countsInTotals").and_then(Json::as_bool) == Some(false) {
+                    let accounts = beside_accounts.entry(provider.clone()).or_default();
+                    for account in array(&source, "accounts") {
+                        let name = text(&account, "account");
+                        if name.is_empty() {
+                            continue;
+                        }
+                        accounts.entry(name).or_default().add(
+                            number(&account, "costUsd"),
+                            number(&account, "totalTokens"),
+                            number(&account, "requests"),
+                            0.0,
+                        );
+                    }
                     aside.insert(provider);
                     continue;
                 }
@@ -1083,30 +1099,52 @@ impl Usage {
                 "sessions": sum.sessions,
             }));
         }
+        let by_tokens = self.metric == "tokens";
+        // The metric's biggest first, as the models are.
+        let biggest = |a: &Sum, b: &Sum| {
+            if by_tokens || a.cost == b.cost {
+                b.tokens.total_cmp(&a.tokens)
+            } else {
+                b.cost.total_cmp(&a.cost)
+            }
+        };
         let beside_rows: Vec<Json> = beside
             .iter()
             .filter(|(_, sum)| sum.records > 0.0 || sum.tokens > 0.0)
             .map(|(id, sum)| {
+                let mut accounts: Vec<(&String, &Sum)> = beside_accounts
+                    .get(id)
+                    .map(|accounts| {
+                        accounts
+                            .iter()
+                            .filter(|(_, sum)| sum.records > 0.0 || sum.tokens > 0.0)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                accounts.sort_by(|(_, a), (_, b)| biggest(a, b));
+                let accounts: Vec<Json> = accounts
+                    .into_iter()
+                    .map(|(name, sum)| {
+                        json!({
+                            "label": name,
+                            "costUsd": sum.cost,
+                            "totalTokens": sum.tokens,
+                            "requests": sum.records,
+                        })
+                    })
+                    .collect();
                 json!({
                     "id": id,
                     "label": labels.get(id).cloned().unwrap_or_else(|| id.clone()),
                     "costUsd": sum.cost,
                     "totalTokens": sum.tokens,
                     "requests": sum.records,
+                    "accounts": accounts,
                 })
             })
             .collect();
         let mut model_list: Vec<((String, String), Sum)> = models.into_iter().collect();
-        let by_tokens = self.metric == "tokens";
-        model_list.sort_by(|(_, a), (_, b)| {
-            if by_tokens {
-                return b.tokens.total_cmp(&a.tokens);
-            }
-            if a.cost != b.cost {
-                return b.cost.total_cmp(&a.cost);
-            }
-            b.tokens.total_cmp(&a.tokens)
-        });
+        model_list.sort_by(|(_, a), (_, b)| biggest(a, b));
         let model_rows: Vec<Json> = model_list
             .iter()
             .map(|((provider, model), sum)| {
