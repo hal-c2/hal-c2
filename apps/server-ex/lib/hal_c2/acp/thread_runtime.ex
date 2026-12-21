@@ -1260,7 +1260,9 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # The tokens a turn used, from ACP's prompt answer, beside the context fill its
   # `usage_update` left on the provider turn. Only Cursor's sidecar is known to count a
-  # whole run there (upstream #36323); other agents' counts are not guessed at.
+  # whole run there (upstream #36323); other agents' counts are not guessed at. A turn
+  # with no fill gets none: a run's total is not how full the context is, which is what
+  # `usedTokens` tells `HalC2.Orchestration.Handoff`.
   defp prompt_usage(%{turn: %{ids: ids}} = state, {:ok, %{"usage" => %{} = usage}}) do
     if HalC2.Acp.driver(state.agent) == "cursor" do
       count = fn key -> if is_integer(usage[key]) and usage[key] >= 0, do: usage[key] end
@@ -1278,16 +1280,16 @@ defmodule HalC2.Acp.ThreadRuntime do
 
       commit(state, fn stream ->
         [
-          HalC2.StreamState.get(stream, "provider-turn")[ids[:provider_turn]] &&
-            Orchestration.upsert(stream, "provider-turn", ids.provider_turn, fn turn ->
-              base = turn["tokenUsage"] || %{"usedTokens" => count.("totalTokens") || 0}
-
-              Map.put(
-                turn,
-                "tokenUsage",
-                base |> Map.merge(totals) |> Map.put("updatedAt", Entities.now())
-              )
-            end)
+          match?(
+            %{"tokenUsage" => %{"usedTokens" => _}},
+            HalC2.StreamState.get(stream, "provider-turn")[ids[:provider_turn]]
+          ) &&
+            Orchestration.upsert(
+              stream,
+              "provider-turn",
+              ids.provider_turn,
+              &Map.update!(&1, "tokenUsage", fn usage -> Map.merge(usage, totals) end)
+            )
         ]
       end)
 

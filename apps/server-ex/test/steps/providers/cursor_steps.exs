@@ -2842,6 +2842,18 @@ defmodule HalC2.Steps.Providers.Cursor do
     launch_cursor(ctx, "use some tokens")
   end
 
+  step "a Cursor turn reports token counts but no context fill", context do
+    ctx = ready_cursor(context)
+
+    Acp.control(ctx, "cursor-cursor", %{
+      "turnUsage" => [
+        %{"inputTokens" => 120_000, "outputTokens" => 340, "cacheReadTokens" => 100_000}
+      ]
+    })
+
+    launch_cursor(ctx, "use some tokens")
+  end
+
   step "the user checks the thread's usage", context do
     assert [%{"status" => "completed"}] = Acp.await_runs(context.threads["Cursor"], 1)
     state = Acp.stream(context.threads["Cursor"])
@@ -2866,6 +2878,23 @@ defmodule HalC2.Steps.Providers.Cursor do
            } = turn["tokenUsage"]
 
     assert %{"usedTokens" => 9150, "maxTokens" => 200_000} = thread["contextUsage"]
+    context
+  end
+
+  step "the turn has no token usage and the thread's room is estimated from what was sent",
+       context do
+    %{turn: turn, thread: thread} = context.usage
+    refute Map.has_key?(turn, "tokenUsage")
+    refute Map.has_key?(thread, "contextUsage")
+
+    state = Acp.stream(context.threads["Cursor"])
+    [run] = HalC2.StreamState.list(state, "run")
+
+    room =
+      HalC2.Orchestration.Handoff.room(state, thread, %{text: "", attachments: []})
+
+    refute room.reported
+    assert room.held == run["sentTokens"] + room.reserve
     context
   end
 end

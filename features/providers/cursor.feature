@@ -940,6 +940,15 @@ Feature: Cursor
     When the user checks the thread's usage
     Then the user sees the token totals and how much of the context window is in use
 
+  # Upstream #36323: a run's token totals are not how full the context is. A run Cursor
+  # saved no context fill for leaves its turn without usage, and the thread's room for
+  # the next message is estimated from what was sent, as before.
+  @mc @priority-high
+  Scenario: Cursor's token totals are not taken for its context fill
+    Given a Cursor turn reports token counts but no context fill
+    When the user checks the thread's usage
+    Then the turn has no token usage and the thread's room is estimated from what was sent
+
   # Upstream #28722: Cursor runs and text generation omitted the model catalog's default model
   # parameters unless the user explicitly changed them.
   @backlog @mc

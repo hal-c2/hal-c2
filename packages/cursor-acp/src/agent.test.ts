@@ -54,13 +54,12 @@ function fakeSdk(updates: ReadonlyArray<InteractionUpdate>) {
       const message = typeof given === "string" ? given : given.text;
       sent.push({ message, options });
       for (const update of updates) await options.onDelta?.({ update });
+      // A run cancelled before anyone waits on it still ends cancelled.
+      const stopped = new Promise<{ status: string }>((resolve) => {
+        cancelled = () => resolve({ status: "cancelled" });
+      });
       return {
-        wait: () =>
-          message.includes("wait")
-            ? new Promise<{ status: string }>((resolve) => {
-                cancelled = () => resolve({ status: "cancelled" });
-              })
-            : Promise.resolve({ status: "finished" }),
+        wait: () => (message.includes("wait") ? stopped : Promise.resolve({ status: "finished" })),
         cancel: async () => cancelled?.(),
       };
     },
@@ -589,6 +588,37 @@ describe("Cursor over ACP", () => {
     await running;
     expect(out.find((m) => m.id === 50)).toMatchObject({ result: { stopReason: "cancelled" } });
   });
+
+  it("stops a run that a Stop came for while it was being sent", async () => {
+    const { sdk: base, sent } = fakeSdk([]);
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const slow = async (options: AgentOptions) => {
+      const agent = await base.createAgent(options);
+      return {
+        ...agent,
+        send: async (message: string | { text: string }, sendOptions: SendOptions) => {
+          await gate;
+          return agent.send(message as string, sendOptions);
+        },
+      };
+    };
+    const sdk = { ...base, createAgent: slow };
+    await sdk.store.save(credentials);
+    const { acp, out, call } = client(sdk);
+    await call("session/new", { cwd: "/work" });
+    const running = acp.receive({
+      id: 50,
+      method: "session/prompt",
+      params: { sessionId: "agent-1", prompt: [{ type: "text", text: "wait here" }] },
+    });
+    await settle();
+    await acp.receive({ method: "session/cancel", params: { sessionId: "agent-1" } });
+    release();
+    await running;
+    expect(sent.map((s) => s.message)).toEqual(["wait here"]);
+    expect(out.find((m) => m.id === 50)).toMatchObject({ result: { stopReason: "cancelled" } });
+  });
 });
 
 /** A run list of `runs` in pages of `size`, with cursors that are page offsets. */
@@ -659,8 +689,11 @@ describe("finding the run a restart left running", () => {
 });
 
 describe("a resumed Cursor session whose run outlived its process", () => {
-  /** An agent whose store still lists `orphan` as running among `older` runs. */
-  function blocked(older: number) {
+  /**
+   * An agent whose store still lists `orphan` as running among `older` runs; each
+   * cancel of a run first waits for `cancelling`.
+   */
+  function blocked(older: number, cancelling: () => Promise<void> = async () => {}) {
     const { sdk, sent } = fakeSdk([]);
     const runs = [
       ...Array.from({ length: older }, (_, i) => ({ id: `old-${i}`, status: "finished" })),
@@ -678,6 +711,7 @@ describe("a resumed Cursor session whose run outlived its process", () => {
         },
         listRuns: pagedRuns(runs, 50).list,
         cancelRun: async (runId: string) => {
+          await cancelling();
           cancelled.push(runId);
           for (const run of runs) if (run.id === runId) run.status = "cancelled";
         },
@@ -696,6 +730,23 @@ describe("a resumed Cursor session whose run outlived its process", () => {
     expect((await call("session/prompt", prompt)).result).toEqual({ stopReason: "end_turn" });
     expect(cancelled).toEqual(["orphan"]);
     expect(sent.map((s) => s.message)).toEqual(["hello"]);
+  });
+
+  it("does not send again after a Stop that came while the old run was cancelled", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const { sdk, sent, cancelled } = blocked(60, () => gate);
+    await sdk.store.save(credentials);
+    const { acp, out, call } = client(sdk);
+    await call("session/resume", { sessionId: "agent-1", cwd: "/work" });
+    const running = acp.receive({ id: 50, method: "session/prompt", params: prompt });
+    await settle();
+    await acp.receive({ method: "session/cancel", params: { sessionId: "agent-1" } });
+    release();
+    await running;
+    expect(out.find((m) => m.id === 50)).toMatchObject({ result: { stopReason: "cancelled" } });
+    expect(cancelled).toEqual(["orphan"]);
+    expect(sent).toEqual([]);
   });
 
   it("leaves a new session's refused send to fail", async () => {
@@ -784,7 +835,7 @@ describe("a Cursor run's token usage", () => {
     expect(answer.result).toEqual({
       stopReason: "end_turn",
       usage: {
-        totalTokens: 3_720,
+        totalTokens: 3_500,
         inputTokens: 3_000,
         outputTokens: 500,
         cachedReadTokens: 200,
@@ -806,7 +857,7 @@ describe("a Cursor run's token usage", () => {
     await sdk.store.save(credentials);
     const { call, out } = client(sdk);
     await call("session/new", { cwd: "/work" });
-    expect((await call("session/prompt", prompt)).result.usage.totalTokens).toBe(3_720);
+    expect((await call("session/prompt", prompt)).result.usage.totalTokens).toBe(3_500);
     expect(out.some((m: any) => m.params?.update?.sessionUpdate === "usage_update")).toBe(false);
   });
 });

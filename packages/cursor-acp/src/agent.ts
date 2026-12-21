@@ -89,7 +89,9 @@ export const addUsage = (turns: ReadonlyArray<TurnUsage>) => {
   const cachedWriteTokens = sum((t) => t.cacheWriteTokens);
   const reasoned = turns.some((t) => t.reasoningTokens !== undefined);
   return {
-    totalTokens: inputTokens + outputTokens + cachedReadTokens + cachedWriteTokens,
+    // Input and output, as Cursor's SDK totals a turn (`toTokenUsage`) and ACP counts
+    // it; the cache counts are reported beside them, not added.
+    totalTokens: inputTokens + outputTokens,
     inputTokens,
     outputTokens,
     cachedReadTokens,
@@ -183,6 +185,11 @@ interface Session {
    * resumed agent's first send, whose run an earlier process left behind.
    */
   recoverActiveRun: boolean;
+  /**
+   * Whether a Stop came for the prompt in flight, which may have no run to cancel yet:
+   * one still being sent, or one recovering from a run an earlier process left behind.
+   */
+  stopped: boolean;
 }
 
 export function makeCursorAcp(input: {
@@ -416,6 +423,7 @@ export function makeCursorAcp(input: {
       run: undefined,
       warnedNoSandbox: false,
       recoverActiveRun: agentId !== undefined,
+      stopped: false,
     });
     return {
       ...(agentId === undefined ? { sessionId: agent.agentId } : {}),
@@ -506,6 +514,7 @@ export function makeCursorAcp(input: {
       );
     const recover = current.recoverActiveRun;
     current.recoverActiveRun = false;
+    current.stopped = false;
     const run = await send().catch(async (cause: unknown) => {
       // A run an earlier process left running blocks the resumed agent's sends
       // until it is cancelled; it is cancelled once, and the send tried again.
@@ -516,9 +525,13 @@ export function makeCursorAcp(input: {
       const active = await findActiveRun(listRuns);
       if (active === undefined) throw cause;
       await cancelRun(active.id);
-      return send();
+      // A Stop while the old run was found and cancelled is not undone by a resend.
+      return current.stopped ? undefined : send();
     });
+    if (run === undefined) return { stopReason: "cancelled" };
     current.run = run;
+    // A Stop that came while the run was being sent stops it now that it exists.
+    if (current.stopped) await run.cancel();
     try {
       const result = await run.wait();
       const failure = updates.finish(result);
@@ -648,7 +661,10 @@ export function makeCursorAcp(input: {
       return;
     }
     if (message.method === "session/cancel") {
-      await sessions.get(String(message.params?.sessionId))?.run?.cancel();
+      const found = sessions.get(String(message.params?.sessionId));
+      if (found === undefined) return;
+      found.stopped = true;
+      await found.run?.cancel();
       return;
     }
     if (message.id === undefined) return;
