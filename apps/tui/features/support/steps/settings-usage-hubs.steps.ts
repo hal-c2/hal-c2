@@ -9,7 +9,9 @@ import { runPaletteCommand } from "./controls.steps.ts";
 import {
   chooseRow,
   connected,
+  openSection,
   fixture,
+  mc,
   pageText,
   paneWords,
   sectionState,
@@ -102,9 +104,12 @@ function codexLines(ctx: SettingsWorld): string[] {
   return end < 0 ? rest : rest.slice(0, end);
 }
 
+/** Worlds whose clock a step moved on since limits were last opened: a re-open keeps it. */
+const clockMoved = new WeakSet<SettingsWorld>();
+
 async function openLimits(ctx: SettingsWorld): Promise<void> {
   fixture(ctx);
-  ctx.nowMs = NOW_MS;
+  if (!clockMoved.delete(ctx)) ctx.nowMs = NOW_MS;
   await connected(ctx);
   await runPaletteCommand(ctx, "Usage limits");
   expect(sectionState(ctx).id).toBe("usageLimits");
@@ -151,6 +156,7 @@ step("Codex has a reset credit banked", (ctx: SettingsWorld) => {
 
 step("the user views limits", openLimits);
 step("the user opens Limits", openLimits);
+step("the user opens limits", openLimits);
 
 // providers/usage-limits.feature: xAI leaves out the usage percentage until the
 // account has metered use, so the MC reports no windows and nothing unavailable.
@@ -409,4 +415,101 @@ step("the credit is spent through the hub", (ctx: SettingsWorld) => {
   expect((ctx.host!.state.get("status") as { text: string }).text).toBe(
     "Reset applied. Your windows have cleared.",
   );
+});
+
+// --- Reading usage again, and checking limits -------------------------------------------------
+// The one "refresh" the scenarios name is the open page's own row.
+
+step("the user views cost for the past 7 days", async (ctx: SettingsWorld) => {
+  await openSection(ctx, "usage");
+});
+
+step("the MC cannot read usage", (ctx: SettingsWorld) => {
+  mc(ctx).on("server.getUsageSummary", () => {
+    throw new Error("scan failed");
+  });
+});
+
+step("the MC can read usage again", (ctx: SettingsWorld) => {
+  mc(ctx).on("server.getUsageSummary", (payload) => ({
+    contractVersion: 6,
+    readAt: new Date(ctx.nowMs ?? Date.now()).toISOString(),
+    ...(payload as object),
+    buckets: [],
+    sources: [],
+    pricing: { status: "fresh", source: "litellm", knownModels: 0 },
+    scanDurationMs: 1,
+  }));
+});
+
+step("the user refreshes usage", async (ctx: SettingsWorld) => {
+  await chooseRow(
+    ctx,
+    sectionState(ctx).id === "usageLimits" ? "Check limits now" : "Read usage again",
+  );
+});
+
+step("the usage of this environment is shown", (ctx: SettingsWorld) => {
+  expect(pageText(ctx)).toContain("No usage in this window.");
+  expect(pageText(ctx)).not.toContain("could not report usage");
+});
+
+step("the MC is asked for the latest model prices", (ctx: SettingsWorld) => {
+  expect(ctx.fake!.settings.callsTo("server.refreshUsageRates")).toHaveLength(1);
+});
+
+step("usage is read again", async (ctx: SettingsWorld) => {
+  await settle(ctx);
+  expect(ctx.fake!.settings.callsTo("server.getUsageSummary")).toHaveLength(2);
+});
+
+step("limits were checked two minutes ago", async (ctx: SettingsWorld) => {
+  await openLimits(ctx);
+  expect(ctx.fake!.settings.callsTo("server.refreshProviders")).toHaveLength(1);
+  await pressKey(ctx, "Esc");
+  await settle(ctx);
+  ctx.nowMs = (ctx.nowMs ?? NOW_MS) + 2 * 60_000;
+  clockMoved.add(ctx);
+});
+
+step("the limits are not checked again", async (ctx: SettingsWorld) => {
+  await settle(ctx);
+  expect(ctx.fake!.settings.callsTo("server.refreshProviders")).toHaveLength(1);
+});
+
+step("the limits are checked again", async (ctx: SettingsWorld) => {
+  await settle(ctx);
+  expect(ctx.fake!.settings.callsTo("server.refreshProviders")).toHaveLength(2);
+});
+
+step("two Codex accounts", (ctx: SettingsWorld) => {
+  // The later reset is the first account's instance, so the order is the page's own.
+  setProviders(ctx, [
+    codexHere("late@example.com", {
+      checkedAt: iso(NOW_MS),
+      windows: [limitsWindow(60, 3 * 3_600_000)],
+    }),
+    {
+      ...codexHere("soon@example.com", {
+        checkedAt: iso(NOW_MS),
+        windows: [limitsWindow(40, 3_600_000)],
+      }),
+      instanceId: "codex-work",
+    },
+  ]);
+});
+
+step("Codex shows one 5-hour number made up of both accounts", async (ctx: SettingsWorld) => {
+  const codex = codexLines(ctx).map((line) => line.trim());
+  expect(codex[0]).toBe("Codex · 2 accounts");
+  expect(codex.filter((line) => line.startsWith("5-hour:"))).toHaveLength(1);
+  expect(codex.find((line) => line.startsWith("5-hour:"))).toStartWith("5-hour: 50% left");
+  expect(await paneWords(ctx)).toContain("5-hour: 50% left");
+});
+
+step("the account that resets soonest comes first", (ctx: SettingsWorld) => {
+  const resets = codexLines(ctx)
+    .filter((line) => line.includes("% left · resets"))
+    .map((line) => line.trim().split(" · ").at(-1));
+  expect(resets).toEqual(["resets in 1h 0m", "resets in 3h 0m"]);
 });

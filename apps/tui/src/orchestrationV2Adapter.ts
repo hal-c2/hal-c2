@@ -50,6 +50,8 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     /** Why the latest run failed, its class, and when a usage limit resets. */
     readonly lastErrorClass?: OrchestrationV2ThreadShell["lastErrorClass"];
     readonly usageLimitResetAt?: string | null;
+    /** ChatGPT's code for a plan limit: which recovery the thread offers. */
+    readonly lastErrorCode?: string | null;
     /** The machine an MC is moving the thread to, until it arrives. */
     readonly moving?: OrchestrationV2ThreadMoveTarget | null;
     /** Set on the row a machine keeps for a thread that moved away (clusterClient.ts drops it). */
@@ -196,6 +198,7 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
     session: shellSession(thread),
     ...(thread.lastErrorClass ? { lastErrorClass: thread.lastErrorClass } : {}),
     ...(thread.usageLimitResetAt ? { usageLimitResetAt: thread.usageLimitResetAt } : {}),
+    ...(thread.lastErrorCode ? { lastErrorCode: thread.lastErrorCode } : {}),
     latestUserMessageAt: nullableIso(thread.latestUserMessageAt),
     hasPendingApprovals:
       thread.pendingRuntimeRequest !== null &&
@@ -509,6 +512,9 @@ function itemPayload(
         ...(item.feedback ? { feedback: item.feedback } : {}),
         ...(item.options ? { options: item.options } : {}),
         ...(item.appName ? { appName: item.appName } : {}),
+        // Why the provider asked, and in Full access which check still did.
+        ...(item.reason ? { reason: item.reason } : {}),
+        ...(item.fullAccessOverride ? { fullAccessOverride: item.fullAccessOverride } : {}),
         // The provider process that asked is gone: nothing can take the answer.
         ...(request?.responseCapability.type === "not_resumable" ? { notResumable: true } : {}),
       };

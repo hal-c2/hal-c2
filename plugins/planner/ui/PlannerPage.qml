@@ -669,7 +669,7 @@ Item {
                 for (const key of Object.keys(fields)) {
                     const was = item ? item[key] : undefined;
                     const show = value => Array.isArray(value) ? value.map(id => page.itemIn(environment, id)?.title ?? id).join(", ") : String(value ?? "—");
-                    parts.push(qsTr("%1 %2 → %3").arg(key).arg(show(was)).arg(show(fields[key])));
+                    parts.push(qsTr("%1 %2 › %3").arg(key).arg(show(was)).arg(show(fields[key])));
                 }
                 return title + ": " + parts.join(", ");
             }

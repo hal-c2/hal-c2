@@ -103,19 +103,20 @@ async function expectStartedOn(ctx: BalancingWorld, machine: string, project?: s
 
 // --- Settings --------------------------------------------------------------------
 
-step("load balancing is on", async (ctx: World) => {
+/** A cluster of "laptop" and "server", each with a checkout of "api". */
+function apiOnTwoMachines(ctx: World): void {
   const environment = env(ctx);
-  if (environment.machines.length === 0) {
-    // A scenario that names no cluster: one where a thread started on "laptop"
-    // would go to "server".
-    environment.machines = ["laptop", "server"].map((label) => ({
-      id: `env-${label}`,
-      label,
-      online: true,
-    }));
-    for (const machine of environment.machines) addProject(ctx, "api", machine.label);
-    environment.loads.laptop = { cpu: 0.9, free: 0.2 };
-  }
+  environment.machines = ["laptop", "server"].map((label) => ({
+    id: `env-${label}`,
+    label,
+    online: true,
+  }));
+  for (const machine of environment.machines) addProject(ctx, "api", machine.label);
+}
+
+/** Turn balancing on from the palette, as the settings say it is off. */
+async function turnOn(ctx: World): Promise<void> {
+  const environment = env(ctx);
   await ui(ctx);
   expect(await settingsShown(ctx)).toMatchObject({ "balance load": "Off" });
   await runPaletteCommand(ctx, "Turn on load balancing");
@@ -124,6 +125,16 @@ step("load balancing is on", async (ctx: World) => {
     "balance load": "On",
     ...Object.fromEntries(environment.machines.map((machine) => [machine.label, "Normal"])),
   });
+}
+
+step("load balancing is on", async (ctx: World) => {
+  if (env(ctx).machines.length === 0) {
+    // A scenario that names no cluster: one where a thread started on "laptop"
+    // would go to "server".
+    apiOnTwoMachines(ctx);
+    env(ctx).loads.laptop = { cpu: 0.9, free: 0.2 };
+  }
+  await turnOn(ctx);
 });
 
 step("{string} is set to manual only", async (ctx: World, machine: string) => {
@@ -292,3 +303,45 @@ step(
   "the thread starts on {string} in its checkout of {string}",
   (ctx: BalancingWorld, machine: string, project: string) => expectStartedOn(ctx, machine, project),
 );
+
+// --- composer/model-and-mode.feature: the machine is chosen at first send ------------
+
+step(
+  "another eligible machine became less busy while the user wrote an automatic draft",
+  async (ctx: BalancingWorld) => {
+    // The Background opened a thread on a machine alone; this draft is written in a cluster.
+    for (const cleanup of ctx.cleanups.splice(0).reverse()) await cleanup();
+    delete ctx.app;
+    delete ctx.host;
+    delete ctx.fake;
+    apiOnTwoMachines(ctx);
+    // New threads get a worktree, so the draft has a base branch and no machine of its own.
+    env(ctx).defaultThreadEnvMode = "worktree";
+    env(ctx).loads.laptop = { ...IDLE };
+    env(ctx).loads.server = { cpu: 0.9, free: 0.2 };
+    await turnOn(ctx);
+    await openDraft(ctx, "api", "laptop");
+    await settle(ctx);
+    expect(newThread(ctx)).toMatchObject({ workspaceMode: "new-worktree", branch: "main" });
+    // Nothing was decided while the draft was written: "laptop" had the room then.
+    expect(callsTo(ctx, "placeThread")).toEqual([]);
+    env(ctx).loads.laptop = { cpu: 0.9, free: 0.2 };
+    env(ctx).loads.server = { ...IDLE };
+  },
+);
+
+step(
+  "the choice uses fresh load readings and the chosen machine's context",
+  (ctx: BalancingWorld) => expectStartedOn(ctx, "server"),
+);
+
+step("the selected models and worktree base are preserved", (ctx: BalancingWorld) => {
+  expect(callsTo(ctx, "createThread").map((call) => call.args[0])).toMatchObject([
+    {
+      modelSelection: ctx.picked!.defaultModelSelection,
+      createWorktree: true,
+      branch: "main",
+      worktreePath: null,
+    },
+  ]);
+});

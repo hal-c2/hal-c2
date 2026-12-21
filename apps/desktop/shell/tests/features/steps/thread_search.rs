@@ -32,7 +32,7 @@ fn count(world: &World) -> i32 {
     world.with::<Palette, _>(|p, _| p.count()).unwrap_or(0)
 }
 
-fn search(world: &mut World, text: &str) -> Outcome {
+pub fn search(world: &mut World, text: &str) -> Outcome {
     world.sync()?;
     if !open(world) {
         world.with::<Palette, _>(|p, engine| p.show(engine))?;
@@ -45,7 +45,7 @@ fn search(world: &mut World, text: &str) -> Outcome {
 }
 
 /// The threads the palette lists, in order.
-fn found(world: &World) -> Vec<String> {
+pub fn found(world: &World) -> Vec<String> {
     world
         .with::<Palette, _>(|p, _| {
             (0..p.count())

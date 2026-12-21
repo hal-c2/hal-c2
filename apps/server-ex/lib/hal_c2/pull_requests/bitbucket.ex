@@ -6,8 +6,9 @@ defmodule HalC2.PullRequests.Bitbucket do
   (`HalC2.Orchestration.Settlement`).
 
   Only what settling and the link's chip need is read: state, branches, title and times.
-  Each pull request is one read of Bitbucket's REST API (`HalC2.SourceControl.bitbucket_get/1`,
-  signed in through the server's environment).
+  Each pull request is one read of Bitbucket's REST API
+  (`HalC2.SourceControl.bitbucket_request/2`, signed in through the server's
+  environment).
 
   A merge or decline is timed by `closed_on`, which Bitbucket leaves out unless asked for
   (`fields=+closed_on`, upstream #19937). `updated_on` is never a terminal time: a comment
@@ -20,8 +21,11 @@ defmodule HalC2.PullRequests.Bitbucket do
 
   @doc """
   Summaries of `refs` (`[{"workspace/repository", number}]`), keyed `{downcased repository,
-  number}`. A pull request that could not be read (Bitbucket unreachable, no credentials, or
-  a refusal: its answer does not say which) is `{:error, :unreadable}`.
+  number}`. A pull request in a private repository this account may not read (Bitbucket's
+  HTTP 403) is `{:error, {:forbidden, message}}`, which ends its watch
+  (`HalC2.PullRequests.Sync`). One that could not be read otherwise (Bitbucket unreachable,
+  the credentials refused, or no such pull request, which Bitbucket's 404 tells apart from
+  a refusal) is `{:error, :unreadable}`.
   """
   def summaries(refs) do
     Map.new(refs, fn {repository, number} ->
@@ -31,8 +35,8 @@ defmodule HalC2.PullRequests.Bitbucket do
 
   defp summary(repository, number) do
     with [workspace, slug] <- String.split(repository, "/", parts: 2),
-         %{"id" => ^number, "title" => title} = raw <-
-           SourceControl.bitbucket_get(
+         {:ok, %{"id" => ^number, "title" => title} = raw} <-
+           SourceControl.bitbucket_request(
              "/repositories/#{URI.encode(workspace)}/#{URI.encode(slug)}/pullrequests/#{number}" <>
                "?fields=%2Bclosed_on"
            ) do
@@ -54,7 +58,11 @@ defmodule HalC2.PullRequests.Bitbucket do
         "mergeQueueRemoval" => nil
       }
     else
-      _ -> {:error, :unreadable}
+      {:error, {:forbidden, said}} ->
+        {:error, {:forbidden, "#{repository}##{number}: #{said}"}}
+
+      _ ->
+        {:error, :unreadable}
     end
   end
 

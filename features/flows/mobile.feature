@@ -32,13 +32,13 @@ Feature: Flows on a phone
     Scenario: Each node says what feeds it and what it feeds
       Given the flow "Triage" has a "Manual trigger" node wired to a "Template" node
       When the user opens the flow "Triage"
-      Then the "Template" node says "Input ← Manual trigger · Event"
-      And the "Manual trigger" node says "Event → Template · Input"
+      Then the "Template" node says "Input ‹ Manual trigger · Event"
+      And the "Manual trigger" node says "Event › Template · Input"
 
     Scenario: An input with several feeders lists each in the order they run
       Given the flow "Triage" has a "Template" node fed by a "Manual trigger" node below a "Schedule" node
       When the user opens the flow "Triage"
-      Then the "Template" node's feeders read "Input ← Schedule · Event, Input ← Manual trigger · Event"
+      Then the "Template" node's feeders read "Input ‹ Schedule · Event, Input ‹ Manual trigger · Event"
 
     Scenario: Back from an open flow goes to the list of flows, and back again leaves it
       Given the user has the flow "Triage" open

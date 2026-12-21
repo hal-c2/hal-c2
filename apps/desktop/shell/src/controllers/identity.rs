@@ -26,16 +26,23 @@
 //! kinds: [{kind, label, icon}]}. `environmentIcon.set {environmentId, kind}`
 //! saves the `environmentIcon` setting there; the detected kind clears it.
 //! The session's own scopes come from the MC's `/api/auth/session`, asked
-//! once an icon is about to change.
+//! when settings open and once an icon is about to change (auth_session: a
+//! slow host is asked again, with longer waits). While that is out the icon
+//! stays changeable, and a change made then goes to the MC, which checks it. A
+//! session refused, or still not described once the last wait runs out, then
+//! locks the MC's own icon with why, until settings open again.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use ljos::prelude::Engine;
 use serde_json::json;
 
+use crate::auth_session;
 use crate::bridge::Bridge;
 use crate::controller::{self, Controller, Init, Me};
+use crate::controllers::navigation::at_kind;
 use crate::controllers::toasts::Toasts;
 use crate::environment_settings::{self, EnvironmentSettings, Outcome};
 use crate::json::Json;
@@ -166,6 +173,17 @@ pub struct Identity {
     /// Whether this session may change the MC's own environment; unknown
     /// until asked.
     may_operate: Option<bool>,
+    /// What waits on the session being read, while it is.
+    session_waiting: Option<Vec<Then>>,
+    /// Why the last read did not describe the session.
+    session_failure: Option<String>,
+    /// Bumped as the connection drops, so a read the last one started is
+    /// dropped.
+    session_read: u64,
+    /// The read under way, ended as the connection drops.
+    session_reader: Option<auth_session::Reader>,
+    /// Whether the route was settings.
+    in_settings: bool,
 }
 
 impl Controller for Identity {
@@ -184,6 +202,11 @@ impl Controller for Identity {
             descriptors: HashMap::new(),
             environment_icons: None,
             may_operate: None,
+            session_waiting: None,
+            session_failure: None,
+            session_read: 0,
+            session_reader: None,
+            in_settings: false,
         }
     }
 
@@ -232,12 +255,32 @@ impl Controller for Identity {
                 // Another connection is another session.
                 if !ready {
                     c.may_operate = None;
+                    c.session_failure = None;
+                    c.session_read += 1;
+                    if let Some(reader) = c.session_reader.take() {
+                        reader.cancel(engine);
+                    }
+                    // What waited finds the environment unreachable.
+                    for then in c.session_waiting.take().unwrap_or_default() {
+                        then(c, engine);
+                    }
                 }
                 c.refresh_environments(engine);
             });
         }));
+        // Settings opening read what the session may change.
+        let me = self.me.clone();
+        self.bridge.watch(engine, "route", move |engine, route| {
+            let open = at_kind(route, "settings");
+            me.run_after(engine, move |c, engine| c.settings_shown(engine, open));
+        });
         self.refresh_projects(engine);
         self.refresh_environments(engine);
+        let open = self
+            .bridge
+            .published(engine, "route")
+            .is_some_and(|r| at_kind(&r, "settings"));
+        self.settings_shown(engine, open);
     }
 
     fn handle(&mut self, engine: &Engine, action: &str, payload: &Json) -> bool {
@@ -661,10 +704,10 @@ impl Identity {
             .unwrap_or_default()
     }
 
-    fn lock_of(&self, engine: &Engine, environment_id: &str) -> &'static str {
+    fn lock_of(&self, engine: &Engine, environment_id: &str) -> Cow<'static, str> {
         let online = store::with(engine, |s| s.environment_online(environment_id));
         if !self.mc.is_ready() || !online || self.settings.settings(environment_id).is_none() {
-            return "Connect to this environment to change its icon.";
+            return "Connect to this environment to change its icon.".into();
         }
         let keeps_icons = self
             .descriptors
@@ -672,13 +715,33 @@ impl Identity {
             .and_then(|d| environment_settings::at(d, "capabilities.environmentIcon"))
             == Some(&Json::Bool(true));
         if !keeps_icons {
-            return "This environment's server is too old to keep an icon. Update it to choose one.";
+            return "This environment's server is too old to keep an icon. Update it to choose one."
+                .into();
         }
         let own = environment_id == self.mc.environment();
         if own && self.may_operate == Some(false) {
-            return "Your session on this environment cannot change its settings.";
+            return "Your session on this environment cannot change its settings.".into();
         }
-        ""
+        if own
+            && self.may_operate.is_none()
+            && let Some(why) = &self.session_failure
+        {
+            return format!("{why} Open settings again to ask it again.").into();
+        }
+        "".into()
+    }
+
+    /// Settings opening ask again for a session not described yet.
+    fn settings_shown(&mut self, engine: &Engine, open: bool) {
+        let opened = open && !self.in_settings;
+        self.in_settings = open;
+        if !opened || self.may_operate.is_some() {
+            return;
+        }
+        if self.session_failure.take().is_some() {
+            self.refresh_environments(engine);
+        }
+        self.with_session(engine, Box::new(|_, _| {}));
     }
 
     fn refresh_environments(&mut self, engine: &Engine) {
@@ -725,26 +788,50 @@ impl Identity {
             then(self, engine);
             return;
         }
+        if let Some(waiting) = &mut self.session_waiting {
+            waiting.push(then);
+            return;
+        }
+        self.session_waiting = Some(vec![then]);
         let me = self.me.clone();
-        self.mc.get(
-            "/api/auth/session",
-            Box::new(move |engine, result: Result<Json, McError>| {
-                me.run(engine, move |c, engine| {
+        let read = self.session_read;
+        let reader = auth_session::read(engine, &self.mc, move |engine, answer| {
+            me.run_after(engine, move |c, engine| {
+                if c.session_read != read {
+                    return;
+                }
+                c.session_reader = None;
+                let waiting = c.session_waiting.take().unwrap_or_default();
+                match answer {
                     // A session that lists its scopes and lacks this one may
-                    // only look; an MC that says nothing checks the write
-                    // itself.
-                    let may = match result.ok().as_ref().and_then(|s| s.get("scopes")) {
-                        Some(Json::Array(scopes)) => {
-                            scopes.iter().any(|s| s == "orchestration:operate")
+                    // only look; one that lists none leaves the write to the
+                    // MC to check.
+                    Ok(session) => {
+                        c.may_operate = Some(match session.get("scopes") {
+                            Some(Json::Array(scopes)) => {
+                                scopes.iter().any(|s| s == "orchestration:operate")
+                            }
+                            _ => true,
+                        });
+                        c.session_failure = None;
+                        for then in waiting {
+                            then(c, engine);
                         }
-                        _ => true,
-                    };
-                    c.may_operate = Some(may);
-                    c.refresh_environments(engine);
-                    then(c, engine);
-                });
-            }),
-        );
+                    }
+                    // What the user asked while the icon was changeable goes
+                    // to the MC, which checks it; the failure locks only
+                    // what comes after.
+                    Err(why) => {
+                        for then in waiting {
+                            then(c, engine);
+                        }
+                        c.session_failure = Some(why);
+                    }
+                }
+                c.refresh_environments(engine);
+            });
+        });
+        self.session_reader = Some(reader);
     }
 
     fn set_environment_kind(&mut self, engine: &Engine, environment_id: &str, kind: &str) {
@@ -753,7 +840,7 @@ impl Identity {
         }
         let lock = self.lock_of(engine, environment_id);
         if !lock.is_empty() {
-            not_changed(engine, lock);
+            not_changed(engine, &lock);
             return;
         }
         // With nothing detected the MC shows a server, so that kind clears

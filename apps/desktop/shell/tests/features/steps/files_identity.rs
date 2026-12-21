@@ -29,6 +29,13 @@ struct FakeIdentity {
     /// When the MC signs an icon's link: later than the scenarios' time
     /// once an hour has passed.
     at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The `/api/auth/session` requests waiting for an answer, while the
+    /// MC is slow to describe the session (Some).
+    held: Option<Vec<std::net::TcpStream>>,
+    /// Whether the MC refuses to describe the session.
+    refuses: bool,
+    /// How often the session was asked for.
+    asked: usize,
 }
 
 impl Default for FakeIdentity {
@@ -42,6 +49,9 @@ impl Default for FakeIdentity {
             ],
             project: String::new(),
             at: None,
+            held: None,
+            refuses: false,
+            asked: 0,
         }
     }
 }
@@ -49,6 +59,30 @@ impl Default for FakeIdentity {
 /// What this session may do, as `/api/auth/session` lists it.
 pub fn set_scopes(mc: &mut FakeMc, scopes: Vec<String>) {
     mc.part::<FakeIdentity>().scopes = scopes;
+}
+
+/// The MC is slow to describe the session: its requests wait until
+/// [`answer_sessions`], or stay unanswered.
+pub fn hold_sessions(mc: &mut FakeMc) {
+    mc.part::<FakeIdentity>().held.get_or_insert_with(Vec::new);
+}
+
+/// Answers the session requests that wait, and the next ones at once.
+pub fn answer_sessions(mc: &mut FakeMc) {
+    let fake = mc.part::<FakeIdentity>();
+    for stream in fake.held.take().unwrap_or_default() {
+        answer_session(fake, stream);
+    }
+}
+
+/// Whether the MC refuses to describe the session from now on.
+pub fn refuse_sessions(mc: &mut FakeMc, refuses: bool) {
+    mc.part::<FakeIdentity>().refuses = refuses;
+}
+
+/// How often the session was asked for.
+pub fn sessions_asked(mc: &FakeMc) -> usize {
+    mc.peek::<FakeIdentity>().map_or(0, |fake| fake.asked)
 }
 
 fn icon_of(world: &World, project: &str) -> Json {
@@ -78,7 +112,7 @@ fn picker(world: &World) -> Json {
     world.state("projectIconPicker")
 }
 
-fn machine(world: &World, environment: &str) -> Json {
+pub fn machine(world: &World, environment: &str) -> Json {
     world.state("environmentIcons")[environment].clone()
 }
 
@@ -379,7 +413,7 @@ fn expect_shown(world: &mut World, project: &str, what: &str) -> Outcome {
 }
 
 /// The MC's `environment` descriptor of its own config, announced as it changes.
-fn describe_environment(world: &mut World, machine_kind: &str, keeps_icon: bool) -> Outcome {
+pub fn describe_environment(world: &mut World, machine_kind: &str, keeps_icon: bool) -> Outcome {
     let environment = world.mc.environment_id.clone();
     let mut descriptor = json!({
         "environmentId": environment,
@@ -405,7 +439,7 @@ fn describe_environment(world: &mut World, machine_kind: &str, keeps_icon: bool)
 }
 
 /// Picks `kind` in the environment's picker, as Settings → Connections shows it.
-fn mark(world: &mut World, environment: &str, kind: &str) -> Outcome {
+pub fn mark(world: &mut World, environment: &str, kind: &str) -> Outcome {
     let name = environment.to_owned();
     world.wait_for_with(
         {
@@ -446,7 +480,7 @@ fn mark(world: &mut World, environment: &str, kind: &str) -> Outcome {
     world.sync()
 }
 
-fn settings_writes(world: &mut World) -> usize {
+pub fn settings_writes(world: &mut World) -> usize {
     fake_config(&mut world.mc).writes.len()
 }
 
@@ -488,11 +522,31 @@ pub fn check_icon_image_offered(world: &mut World, path: &str, offered: bool) ->
 fn serve_session(mc: &mut FakeMc, mut stream: std::net::TcpStream, head: &str) {
     let mut request = vec![0u8; head.len()];
     let _ = stream.read(&mut request);
-    let body =
-        json!({"authenticated": true, "scopes": mc.part::<FakeIdentity>().scopes}).to_string();
+    let fake = mc.part::<FakeIdentity>();
+    fake.asked += 1;
+    if let Some(held) = &mut fake.held {
+        held.push(stream);
+        return;
+    }
+    answer_session(fake, stream);
+}
+
+fn answer_session(fake: &FakeIdentity, mut stream: std::net::TcpStream) {
+    let (status, body) = if fake.refuses {
+        (
+            "403 Forbidden",
+            json!({"message": "This session may not be described."}),
+        )
+    } else {
+        (
+            "200 OK",
+            json!({"authenticated": true, "scopes": fake.scopes}),
+        )
+    };
+    let body = body.to_string();
     let _ = write!(
         stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
     let _ = stream.flush();

@@ -79,6 +79,7 @@ use crate::composer_model::{self as model, Instance};
 use crate::controller::{self, Controller, Init, Me};
 use crate::controllers::drafts;
 use crate::controllers::keybindings::Keymap;
+use crate::controllers::menus::{Answer, Menus};
 use crate::controllers::navigation::{self, Route};
 use crate::controllers::settings::Settings;
 use crate::controllers::sidebar::{self, Sidebar};
@@ -1425,6 +1426,52 @@ pub fn set_store_path(engine: &Engine, path: Option<PathBuf>) {
 /// with no thread or draft open, or while the composer is busy.
 pub fn insert_at_end(engine: &Engine, text: &str) -> bool {
     controller::with::<Composer, _>(engine, |c, e| c.insert_at_end(e, text)).unwrap_or(false)
+}
+
+/// A prompt link's prompt becomes `target`'s text (a thread key or a draft
+/// id), unsent. Text the user wrote there is replaced only once they say so.
+pub fn place_prompt(engine: &Engine, target: &str, prompt: &crate::prompt_links::Prompt) {
+    let current = kept::draft(engine, target);
+    let place: Answer = {
+        let (target, prompt) = (target.to_owned(), prompt.clone());
+        Rc::new(move |engine: &Engine| {
+            controller::with::<Composer, _>(engine, |c, e| {
+                c.set_text_end(e, &target, &prompt.text);
+            });
+            let mut notes = vec!["Read it before you send.".to_owned()];
+            if prompt.hidden > 0 {
+                notes.push(format!("{} hidden characters were removed.", prompt.hidden));
+            }
+            if prompt.truncated {
+                notes.push("It was cut to fit.".to_owned());
+            }
+            controller::with::<Toasts, _>(engine, |t, e| {
+                t.show(
+                    e,
+                    "info",
+                    "Prompt added from a link",
+                    &notes.join(" "),
+                    None,
+                    DEFAULT_TIMEOUT_MS,
+                );
+            });
+        })
+    };
+    if current.trim().is_empty() || current == prompt.text {
+        place(engine);
+        return;
+    }
+    controller::with::<Menus, _>(engine, |menus, e| {
+        menus.confirm(
+            e,
+            "Replace the draft with the linked prompt?",
+            "This thread already has a draft. Declining keeps it as it is.",
+            "Replace draft",
+            true,
+            Some(place),
+            None,
+        );
+    });
 }
 
 /// An image (a snapshot) joins `target`'s draft: a thread key or a draft

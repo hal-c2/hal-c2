@@ -90,15 +90,16 @@ defmodule HalC2.Acp.Antigravity.Session do
   @doc "The stderr lines a thread's agent connection passes on: Antigravity's sign-in link."
   def stderr_prefix(instance), do: if(antigravity?(instance), do: Antigravity.auth_prefix())
 
-  @doc "Authenticates a new connection with the instance's method: `:ok` or `{:error, message}`."
+  @doc """
+  Authenticates a new connection with the instance's method: `:ok` or `{:error,
+  message}`; a runtime that died meanwhile fails with how its connection ended
+  (`{:error, :closed}`, or the connection's `"ended"` failure), and its sign-in stands.
+  """
   def authenticate(conn, instance) do
     if antigravity?(instance) do
       method = Antigravity.config(instance)["authMethod"]
 
-      task =
-        Task.async(fn ->
-          Connection.call(conn, "authenticate", %{"methodId" => method}, 60_000)
-        end)
+      task = Task.async(fn -> call_authenticate(conn, method) end)
 
       case await(conn, task) do
         {:ok, _} ->
@@ -107,6 +108,12 @@ defmodule HalC2.Acp.Antigravity.Session do
         :sign_in ->
           Antigravity.drop_account(instance)
           {:error, Antigravity.sign_in_required()}
+
+        {:error, %{"ended" => true}} = ended ->
+          ended
+
+        {:error, :closed} = closed ->
+          closed
 
         {:error, _reason} ->
           if Antigravity.browser?(method) do
@@ -121,6 +128,13 @@ defmodule HalC2.Acp.Antigravity.Session do
     end
   end
 
+  # A runtime that died before the call reached it stopped its connection already.
+  defp call_authenticate(conn, method) do
+    Connection.call(conn, "authenticate", %{"methodId" => method}, 60_000)
+  catch
+    :exit, reason -> Connection.gone(conn, reason)
+  end
+
   defp await(conn, task) do
     prefix = Antigravity.auth_prefix()
 
@@ -128,6 +142,11 @@ defmodule HalC2.Acp.Antigravity.Session do
       {ref, result} when ref == task.ref ->
         Process.demonitor(ref, [:flush])
         result
+
+      # A caller that traps exits (`HalC2.Acp.with_agent/5`) is not stopped by the
+      # task's link: it stops as it would have.
+      {:DOWN, ref, :process, _pid, reason} when ref == task.ref ->
+        exit(reason)
 
       {:json_rpc, ^conn, {:invalid, line}} when is_binary(line) ->
         if String.starts_with?(line, prefix) do

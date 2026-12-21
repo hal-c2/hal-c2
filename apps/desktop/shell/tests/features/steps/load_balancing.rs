@@ -53,7 +53,7 @@ fn repository_of(project: &str) -> String {
 }
 
 /// The id of `machine`'s checkout of the shared project `name`.
-fn checkout_id(mc: &FakeMc, machine: &str, name: &str) -> String {
+pub(crate) fn checkout_id(mc: &FakeMc, machine: &str, name: &str) -> String {
     if machine == mc.environment_id {
         name.to_owned()
     } else {

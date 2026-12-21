@@ -332,7 +332,7 @@ impl Scanner {
                 return;
             }
         }
-        self.message = "That is not a HAL-C2 pairing code. Scan the code under Settings → Connections on the machine that runs HAL-C2.".into();
+        self.message = "That is not a HAL-C2 pairing code. Scan the code under Settings › Connections on the machine that runs HAL-C2.".into();
         self.publish(engine);
     }
 

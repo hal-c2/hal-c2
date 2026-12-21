@@ -238,6 +238,19 @@ pub fn place(engine: &Engine) -> Option<Place> {
     shared(engine).place.borrow().clone()
 }
 
+/// A changed file's path as the status lists it, as a filesystem path. Status
+/// paths start at the repository's top (`workingTree.rootPath`), which a
+/// project in a subfolder is not; an MC that sends no `rootPath` leaves the
+/// checkout's folder to resolve against.
+pub fn status_file_path(root: &str, cwd: &str, path: &str) -> String {
+    let base = if root.is_empty() { cwd } else { root };
+    if path.starts_with('/') || base.is_empty() {
+        path.to_owned()
+    } else {
+        format!("{}/{path}", base.trim_end_matches('/'))
+    }
+}
+
 /// The route's checkout status; none while unknown or not followed.
 pub fn git(engine: &Engine) -> Option<Git> {
     shared(engine).git.borrow().clone()
@@ -2358,11 +2371,16 @@ impl Workspace {
             return;
         }
         let cwd = here.cwd();
-        let target = if path.starts_with('/') || cwd.is_empty() {
-            path.to_owned()
-        } else {
-            format!("{cwd}/{path}")
-        };
+        let root = git(engine)
+            .and_then(|git| {
+                git.local
+                    .get("workingTree")?
+                    .get("rootPath")?
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default();
+        let target = status_file_path(&root, cwd, path);
         // The same way the Files tab opens one; with no editor it says so.
         if cwd.is_empty() || !self.open_in_editor(engine, "", &target, false) {
             controller::with::<Toasts, _>(engine, |t, engine| {

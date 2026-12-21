@@ -29,6 +29,10 @@ interface WireProvider {
   readonly driver: string;
   readonly displayName?: string;
   readonly enabled?: boolean;
+  /** The runtime's reading of the provider: "warning" keeps a signed-in account signed in. */
+  readonly status?: string;
+  readonly auth?: { readonly status?: string };
+  readonly message?: string;
   readonly instanceSettings?: ReadonlyArray<WireField>;
 }
 
@@ -127,6 +131,13 @@ const LOCAL: Machine = {
   capabilities: null,
   host: null,
 };
+
+/** What the list says about an instance: on or off, whether it is signed in, and a warning. */
+function stateText(provider: WireProvider): string {
+  if (provider.enabled === false) return "off";
+  const signedIn = provider.auth?.status === "authenticated" ? " · signed in" : "";
+  return `on${signedIn}${provider.status === "warning" ? " · ⚠ warning" : ""}`;
+}
 
 export function providersSection(host: SectionHost): SettingsSection {
   const { client } = host;
@@ -246,8 +257,8 @@ export function providersSection(host: SectionHost): SettingsSection {
             kind: "row",
             id: `provider-${entry.instanceId}`,
             label: entry.displayName ?? entry.instanceId,
-            value: entry.enabled === false ? "off" : "on",
-            tone: entry.enabled === false ? "dim" : "text",
+            value: stateText(entry),
+            tone: entry.enabled === false ? "dim" : entry.status === "warning" ? "warning" : "text",
             run: () => {
               openId = entry.instanceId;
               host.refresh();
@@ -269,6 +280,9 @@ export function providersSection(host: SectionHost): SettingsSection {
         run: () =>
           edit(provider, (current) => ({ ...current, enabled: provider.enabled === false })),
       });
+      if (provider.status === "warning" && provider.message) {
+        items.push({ kind: "note", text: provider.message, tone: "warning" });
+      }
       if (fields.length === 0) {
         items.push({ kind: "note", text: "This provider declares no settings." });
       }

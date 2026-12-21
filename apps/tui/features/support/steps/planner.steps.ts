@@ -25,6 +25,8 @@ interface Item {
   start: string | null;
   due: string | null;
   order: number;
+  /** Days past its baseline, as the MC counts it. */
+  slip?: number;
 }
 
 interface View {
@@ -149,7 +151,7 @@ const viewNamed = (ctx: PlannerWorld, name: string) => {
   expect(found, `no view "${name}"`).toBeDefined();
   return found!;
 };
-const add = (ctx: PlannerWorld, title: string, extra: Partial<Item> = {}) => {
+export const add = (ctx: PlannerWorld, title: string, extra: Partial<Item> = {}) => {
   const state = planner(ctx);
   const known = state.items.find((each) => each.title === title);
   if (known) Object.assign(known, extra);

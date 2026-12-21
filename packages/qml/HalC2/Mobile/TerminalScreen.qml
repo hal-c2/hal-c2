@@ -384,10 +384,23 @@ ColumnLayout {
         clip: true
 
         component RowKey: ToolButton {
+            id: key
+
             property string name: ""
+            // A lucide id for the arrow keys: the font's arrows sit low on the line.
+            property string iconName: ""
 
             objectName: "terminalKey:" + name
-            text: name
+            text: iconName.length > 0 ? "" : name
+            Accessible.name: name
+
+            ShellIcon {
+                anchors.centerIn: parent
+                visible: key.iconName.length > 0
+                name: key.iconName
+                size: 18
+                color: key.palette.buttonText
+            }
             implicitWidth: 44
             implicitHeight: 48
             focusPolicy: Qt.NoFocus
@@ -427,22 +440,22 @@ ColumnLayout {
             }
             RowKey {
                 name: "up"
-                text: "↑"
+                iconName: "arrow-up"
                 onClicked: events.key(screen.term, Qt.Key_Up, 0)
             }
             RowKey {
                 name: "down"
-                text: "↓"
+                iconName: "arrow-down"
                 onClicked: events.key(screen.term, Qt.Key_Down, 0)
             }
             RowKey {
                 name: "left"
-                text: "←"
+                iconName: "arrow-left"
                 onClicked: events.key(screen.term, Qt.Key_Left, 0)
             }
             RowKey {
                 name: "right"
-                text: "→"
+                iconName: "arrow-right"
                 onClicked: events.key(screen.term, Qt.Key_Right, 0)
             }
             Repeater {

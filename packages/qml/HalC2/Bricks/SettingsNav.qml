@@ -138,7 +138,7 @@ Rectangle {
             ShellButton {
                 visible: nav.backButton
                 subtle: true
-                text: "←"
+                iconName: "arrow-left"
                 Accessible.name: qsTr("Back")
                 onClicked: Shell.dispatch("settings.back")
             }

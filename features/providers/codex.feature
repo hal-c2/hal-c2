@@ -4,6 +4,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35885
 #   https://github.com/pingdotgg/t3code/pull/26555
 #   https://github.com/hal-c2/hal-c2/issues/3367 (a kept app-server that died at a write lost how it ended)
+#   https://github.com/hal-c2/hal-c2/issues/3437 (a failed turn dropped the steers Codex never read)
 #   https://github.com/pingdotgg/t3code/pull/36526
 #   https://github.com/pingdotgg/t3code/pull/36331
 #   https://github.com/pingdotgg/t3code/pull/30019
@@ -328,6 +329,16 @@ Feature: Codex
     Then Codex's own thread is rolled back to that point
     And the revert is reported as complete
 
+  # #3415: a fresh session (a scheduled task's, say) moves the thread to a new Codex thread
+  # and keeps the one before it. Reverting to a turn from before it goes back to the Codex
+  # thread that turn ran in, rewound by its own turns, rather than the newest one.
+  Scenario: Reverting to a Codex turn from before a fresh session resumes the Codex thread it ran in
+    Given a Codex thread with two turns kept in Codex's sessions
+    And a message to the thread started a fresh Codex session
+    When the user reverts to the end of the first turn
+    Then Codex resumes the thread the first turn ran in and rewinds it to that point
+    And the next turn continues in it without being handed the conversation
+
   Scenario: Forking a Codex thread forks Codex's thread
     Given a Codex thread with three turns
     When the user forks from the second turn
@@ -516,6 +527,22 @@ Feature: Codex
     Then the retried turn receives "use the staging database"
     And the Codex thread shows no notice of unread steers
 
+  # hal-c2#3437: a turn that fails for good drops the steers Codex accepted and never
+  # read, as a stopped one does, and the user's text was lost without a word.
+  Scenario: A Codex turn that fails says which steers it never read
+    Given a Codex turn is running
+    And the user steers the Codex turn with "use the staging database" before Codex reads it
+    When Codex ends the turn with an error
+    Then the Codex thread shows a notice quoting "use the staging database"
+    And the notice asks the user to send it again if it is needed
+
+  Scenario: A Codex turn overloaded once too often says which steers it never read
+    Given a Codex turn is running its fifth retry after Codex was overloaded
+    And the user steers the Codex turn with "use the staging database" before Codex reads it
+    When Codex ends the retried turn as overloaded once more
+    Then the Codex thread shows a notice quoting "use the staging database"
+    And the notice asks the user to send it again if it is needed
+
   # Upstream #19733: the reader ends the session on a line above 128 MiB.
   @backlog
   Scenario: A Codex message larger than 128 MiB ends the session
@@ -666,7 +693,7 @@ Feature: Codex
 
   # Upstream #23361: a turn stopped by a ChatGPT sharing limit showed Codex's raw error. OpenAI's
   # partner guidelines give each limit its own recovery.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A turn stopped by a ChatGPT plan limit says how to recover
     Given Codex is signed in with <plan>
     When a turn stops because the plan's limit for other apps is reached
@@ -760,6 +787,7 @@ Feature: Codex
     And a model that does not offer Fast keeps its own default
 
   # Upstream #20537: slow model discovery threw away a successful account check.
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A signed-in Codex stays signed in when its model list is slow to arrive
     Given Codex's account check succeeds
     And Codex's model list does not arrive before the check's deadline
@@ -887,7 +915,7 @@ Feature: Codex
       | "example.com:1455/auth/callback?code=abc"              | the address is refused as not the callback |
 
   # Upstream #22541: a patch touching several files listed only the first.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A Codex change to several files lists every file
     When Codex applies one patch that edits "a.ts", adds "b.ts", deletes "e.ts" and renames "c.ts" to "d.ts"
     Then the change in the timeline lists "a.ts", "b.ts", "e.ts" and "d.ts"

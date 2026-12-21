@@ -260,6 +260,53 @@ defmodule HalC2.GitTest do
     assert runs_left(key) == []
   end
 
+  # hal-c2/hal-c2#3399: a stop killed the group a run's claim named by its id alone, which
+  # once git was reaped could be another program's. The claim here names a stranger's
+  # group, as a run's would once the stranger took git's id: nothing in it has the run's
+  # mark, so it is left alone.
+  @tag skip: if(File.dir?("/proc/self"), do: false, else: "marks are read from /proc")
+  test "a stop leaves alone a group its run's claim names that is not the run's",
+       %{tmp_dir: dir} do
+    previous = Application.fetch_env(:hal_c2, :home)
+    Application.put_env(:hal_c2, :home, dir)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:hal_c2, :home, value)
+        :error -> Application.delete_env(:hal_c2, :home)
+      end
+    end)
+
+    {:ok, stranger} =
+      HalC2.Subprocess.start(["sh", "-c", "echo $$; while read l; do :; done"], scope: false)
+
+    reader = stranger.reader
+    assert_receive {:subprocess_lines, ^reader, [line]}, 5_000
+    pid = line |> String.trim() |> String.to_integer()
+
+    key = {__MODULE__, make_ref()}
+    {mark, _} = HalC2.Subprocess.Orphans.new_mark()
+    git_dir = Path.join(HalC2.Paths.state_dir(), "git")
+    File.mkdir_p!(git_dir)
+    claim = Path.join(git_dir, "#{System.pid()}-#{:erlang.phash2(key)}.#{mark}.#{pid}")
+    File.write!(claim, "")
+
+    assert :ok = HalC2.Git.stop_children(key)
+    refute HalC2.Subprocess.Orphans.gone?(pid)
+    assert runs_left(key) == []
+    assert {:ok, _} = HalC2.Subprocess.stop(stranger)
+  end
+
+  test "a claim reads as the group it names, with the leader's start where it has one" do
+    assert %{id: 12, leader: nil, mark: "m", seen: nil} = HalC2.Git.claimed_group("12", "m")
+
+    assert %{id: 12, leader: "Tue Dec  1 09:00:00 2026", mark: "m"} =
+             HalC2.Git.claimed_group("12._Tue_Dec__1_09:00:00_2026", "m")
+
+    assert HalC2.Git.claimed_group("x", "m") == nil
+    assert HalC2.Git.claimed_group("0", "m") == nil
+  end
+
   # A stop that lands before the program has claimed its run's file (a caller killed
   # while Exile is still starting it) must keep it from becoming git at all. A `mv`
   # first on the program's `PATH` holds the claim until the stop is done.

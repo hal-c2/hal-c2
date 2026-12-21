@@ -614,8 +614,8 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   # Codex refuses the steer if its turn has moved on, so a late steer fails cleanly.
   # One it accepts waits until the turn's next step records it as a `userMessage`; a
-  # stop before that drops it (`announce_unread/1`), and an overloaded end carries it
-  # into the retry (`hold_for_overload/2`).
+  # stop or a failure before that drops it (`announce_unread/2`), and an overloaded end
+  # carries it into the retry (`hold_for_overload/2`).
   def handle_call(
         {:steer, run_id, message},
         _from,
@@ -645,6 +645,12 @@ defmodule HalC2.Codex.ThreadRuntime do
   def handle_call({:rollback, plan}, _from, state) do
     state = end_background(state, "interrupted")
 
+    # A rewind to a turn of an older native thread resumes that one (`Rollback`, #3415).
+    state =
+      if is_binary(plan.native_thread_id) and state.native_thread_id != plan.native_thread_id,
+        do: %{state | native_thread_id: nil},
+        else: state
+
     # A session carried from another machine is forked from its copy before rewinding.
     turn = %{
       cwd: plan.cwd,
@@ -659,10 +665,9 @@ defmodule HalC2.Codex.ThreadRuntime do
            HalC2.ProjectEnvironment.once(fn ->
              with {:ok, state} <- connect(state, turn), do: ensure_native_thread(state, turn)
            end),
-         state = Map.delete(state, :fresh_start),
-         {:ok, %{"thread" => %{"id" => id}}} <- rewind(state, plan) do
-      {:reply, {:ok, %{"nativeThreadRef" => Entities.provider_ref(id)}},
-       %{state | native_thread_id: id}}
+         {fresh, state} = Map.pop(state, :fresh_start, false),
+         {:ok, %{"thread" => %{"id" => id}}} <- rewind(state, plan, fresh) do
+      {:reply, {:ok, rewound(id, plan)}, %{state | native_thread_id: id}}
     else
       {:error, reason, state} -> {:reply, {:error, rpc_message(reason)}, state}
       {:error, reason} -> {:reply, {:error, rpc_message(reason)}, state}
@@ -1492,7 +1497,7 @@ defmodule HalC2.Codex.ThreadRuntime do
         Orchestration.create(
           "provider-turn",
           ids.provider_turn,
-          Entities.provider_turn(ids, native_turn, turn.run_ordinal, at)
+          provider_turn(state, ids, native_turn, turn.run_ordinal, at)
         ),
         Orchestration.upsert(
           stream,
@@ -1576,6 +1581,40 @@ defmodule HalC2.Codex.ThreadRuntime do
         {:ok, %{state | turn: nil, native_thread_id: native}}
     end
   end
+
+  # The provider turn of Codex's turn `native`, with the native thread it ran in, which
+  # a rewind to it resumes once the thread has gone on in another (`Rollback`, #3415).
+  defp provider_turn(state, ids, native, ordinal, at) do
+    ids
+    |> Entities.provider_turn(native, ordinal, at)
+    |> then(
+      &if(is_binary(state.native_thread_id),
+        do: Map.put(&1, "nativeThreadRef", Entities.provider_ref(state.native_thread_id)),
+        else: &1
+      )
+    )
+  end
+
+  # Where the provider thread stands after a rewind: in an older native thread it went
+  # back to, its runs begin where that thread's did.
+  defp rewound(nil, _plan), do: %{"nativeThreadRef" => nil}
+
+  defp rewound(id, %{head_since: since}) when is_integer(since),
+    do: %{"nativeThreadRef" => Entities.provider_ref(id), "nativeSinceRunOrdinal" => since}
+
+  defp rewound(id, _plan), do: %{"nativeThreadRef" => Entities.provider_ref(id)}
+
+  # An older native thread Codex no longer has gave way to a new, empty one: the
+  # provider thread leaves it, and the next run hands the new conversation the thread
+  # (`HalC2.Orchestration.Handoff`). Back in one that has no turns after the target,
+  # nothing is dropped.
+  defp rewind(_state, %{head_since: since}, true) when is_integer(since),
+    do: {:ok, %{"thread" => %{"id" => nil}}}
+
+  defp rewind(state, %{drop: 0}, _fresh),
+    do: {:ok, %{"thread" => %{"id" => state.native_thread_id}}}
+
+  defp rewind(state, plan, _fresh), do: rewind(state, plan)
 
   # Paginated threads (current Codex) cut history before a turn; legacy threads
   # only take a count of turns to drop.
@@ -1713,10 +1752,11 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   defp steer_read(state, _key), do: state
 
-  # A turn stopped before Codex took in the steers it accepted drops them, as does one
-  # stopped while it waited to retry an overloaded turn with them, and the next turn
-  # never sees them (hal-c2#3331): the thread quotes each and asks for it again.
-  defp announce_unread(%{turn: turn} = state) do
+  # A turn stopped or failed before Codex took in the steers it accepted drops them, as
+  # does one that ended while it waited to retry an overloaded turn with them, and the
+  # next turn never sees them (hal-c2#3331, hal-c2#3437): the thread quotes each and asks
+  # for it again.
+  defp announce_unread(%{turn: turn} = state, status) do
     held = (state[:overload] || %{})[:steers] || []
     texts = for message <- unread_messages(turn) ++ held, do: message.text
 
@@ -1724,7 +1764,8 @@ defmodule HalC2.Codex.ThreadRuntime do
       state
     else
       titles = {"Codex never read your steer", "Codex never read your steers"}
-      fields = UnreadSteers.notice(texts, titles, "The turn stopped before Codex read")
+      ended = if status == "failed", do: "failed", else: "stopped"
+      fields = UnreadSteers.notice(texts, titles, "The turn #{ended} before Codex read")
       native = "unread-steers:#{turn.ids.run}:#{System.unique_integer([:positive])}"
 
       state
@@ -3746,7 +3787,9 @@ defmodule HalC2.Codex.ThreadRuntime do
   # it the event stream) is gone, not because Codex reported the turn's end.
   defp end_turn(state, status, failure, stream \\ :open) do
     state = flush(state)
-    state = if status == "interrupted", do: announce_unread(state), else: state
+
+    state =
+      if status in ["interrupted", "failed"], do: announce_unread(state, status), else: state
 
     state =
       Enum.reduce(Map.keys(state.requests), state, &resolve_request(&2, &1, nil, "cancelled"))
@@ -4209,7 +4252,7 @@ defmodule HalC2.Codex.ThreadRuntime do
         Orchestration.create(
           "provider-turn",
           ids.provider_turn,
-          Entities.provider_turn(ids, native, turn.run_ordinal, at)
+          provider_turn(state, ids, native, turn.run_ordinal, at)
         ),
         Orchestration.upsert(
           stream,
@@ -4449,9 +4492,7 @@ defmodule HalC2.Codex.ThreadRuntime do
       {:error, reason, state} ->
         Logger.warning("codex overloaded turn not retried: #{inspect(reason)}")
 
-        %{state | overload: %{overload | hold: nil}}
-        |> announce_unread()
-        |> end_turn("failed", overload.failure)
+        end_turn(%{state | overload: %{overload | hold: nil}}, "failed", overload.failure)
     end
   end
 

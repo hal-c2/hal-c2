@@ -241,7 +241,7 @@ Feature: Connection health
     And a route that fails while waiting for its snapshot leaves the next route its own time
 
   # Upstream #25526: a slow answer to the session request read as no access, so settings were read-only.
-  @backlog @shared
+  @shared @backlog-tui
   Scenario: A host slow to describe the user's session does not make settings read-only
     Given the environment takes 10 seconds to describe the user's session
     When the user opens settings
@@ -250,7 +250,7 @@ Feature: Connection health
     And only a session that is still unanswered after 60 seconds, or refused, is reported as a failure
 
   # Upstream #25703: a search or refresh waited on an environment that was retrying.
-  @backlog @shared
+  @shared @backlog-tui
   Scenario: A search does not wait on an environment that is retrying
     Given "Office Mac" failed to connect and is retrying
     When the user searches threads or pull requests, or refreshes the pull request list

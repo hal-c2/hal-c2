@@ -11,6 +11,7 @@
 #   apps/tui/src/host/composerState.ts (submitNewThread)
 #   apps/desktop-qt/src/native/ComposerController.cpp (place: a new thread's first send asks the MC)
 #   apps/desktop-qt/src/native/WorkspaceController.cpp (launch: a draft tied to its machine)
+#   apps/desktop/shell/src/controllers/composer/send.rs (place: every model's agent of a first send)
 #   apps/desktop-qt/src/native/LoadBalancingController.cpp
 #   packages/qml/HalC2/Bricks/LoadBalancingGroup.qml
 #   apps/desktop-qt/tests/native/features/LoadBalancingSteps.cpp
@@ -84,6 +85,18 @@ Feature: Load balancing new threads across machines
       | has 5% of memory free                       |
       | does not have the chosen provider signed in |
       | instead has no checkout of the repository   |
+
+  # A first message sent to several models at once starts a thread for each on the machine
+  # chosen, so every one of their agents has to be ready there.
+  @mc
+  Scenario: A first message to several models starts where every one can run
+    Given a cluster of the machines "laptop" and "server"
+    And the project "api" on each machine is a checkout of the same repository
+    And load balancing is on
+    And "laptop" is busy and "server" is idle
+    And "server" does not have the chosen provider signed in
+    When the user starts a new thread in "api" on "laptop" with Codex and the chosen provider at once
+    Then the thread starts on "laptop"
 
   @mc @desktop @tui
   Scenario: Preferring a machine sends it more new threads
