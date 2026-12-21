@@ -76,6 +76,62 @@ describe("editing a queued message", () => {
   });
 });
 
+describe("a queued message's actions", () => {
+  const calls = (fake: ReturnType<typeof boot>["fake"], method: string) =>
+    fake.calls.filter((call) => call.method === method).map((call) => call.args);
+
+  it("Remove cancels the queued run", async () => {
+    const { fake, host } = boot();
+    host.dispatch("composer.queue.remove", { runId: "run-a" });
+    await host.idle();
+    expect(calls(fake, "removeQueued")).toEqual([["t1", "run-a"]]);
+  });
+
+  it("without a payload (the palette) acts on the first queued run", async () => {
+    const { fake, host } = boot();
+    host.dispatch("composer.queue.remove");
+    await host.idle();
+    expect(calls(fake, "removeQueued")).toEqual([["t1", "run-a"]]);
+  });
+
+  it("Edit loads the text, and sending saves it in place and gives the draft back", async () => {
+    const { fake, host, get, type } = boot();
+    type("unrelated draft");
+    host.dispatch("composer.queue.edit");
+    expect(get("composer").text).toBe("fix typo");
+    type("fix all typos");
+    host.dispatch("composer.submit");
+    await host.idle();
+    expect(calls(fake, "editQueued")).toEqual([["t1", "run-a", "fix all typos"]]);
+    expect(calls(fake, "sendTurn")).toEqual([]);
+    expect(get("composer").text).toBe("unrelated draft");
+  });
+
+  it("waits for the MC before a second action on the thread", async () => {
+    const { fake, host } = boot();
+    let answer = () => {};
+    fake.override("sendQueuedNow", () => new Promise<void>((resolve) => (answer = resolve)));
+    host.dispatch("composer.queue.sendNow", { runId: "run-a" });
+    host.dispatch("composer.queue.sendNow", { runId: "run-a" });
+    host.dispatch("composer.queue.remove", { runId: "run-a" });
+    expect(calls(fake, "sendQueuedNow")).toHaveLength(1);
+    expect(calls(fake, "removeQueued")).toHaveLength(0);
+    answer();
+    await host.idle();
+    host.dispatch("composer.queue.remove", { runId: "run-a" });
+    expect(calls(fake, "removeQueued")).toHaveLength(1);
+  });
+
+  it("does not send or remove the message while it is being edited", () => {
+    const { fake, host } = boot();
+    host.dispatch("composer.queue.edit", { runId: "run-a" });
+    host.dispatch("composer.queue.sendNow", { runId: "run-a" });
+    host.dispatch("composer.queue.remove", { runId: "run-a" });
+    expect(calls(fake, "sendQueuedNow")).toHaveLength(0);
+    expect(calls(fake, "removeQueued")).toHaveLength(0);
+  });
+});
+
 describe("the palette during a queued edit", () => {
   it("offers to cancel it only while one is open", () => {
     const titles = (editingQueued: boolean) =>

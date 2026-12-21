@@ -2657,6 +2657,7 @@ export function createComposer(options: ComposerOptions): Composer {
     );
   };
 
+  const queueBusy = new Set<string>();
   // A queued message's row controls and the palette (the oldest queued one without a run).
   // Send now joins or replaces the running turn, or starts first on a stopped thread. Remove
   // drops it. Edit loads it into the prompt; sending then saves it in its place in line
@@ -2688,17 +2689,32 @@ export function createComposer(options: ComposerOptions): Composer {
       store.setStatus("Editing the queued message. Send saves it, Esc cancels.", "info");
       return;
     }
+    // The message being edited is not sent or removed from under its edit.
+    if (draftFor(target()).editing?.runId === picked.runId) {
+      store.setStatus("Save or cancel the edit first.", "info");
+      return;
+    }
+    // One queue action at a time per thread, as on the desktop: a second waits for the MC's
+    // answer instead of racing the first at the same run.
+    if (queueBusy.has(detail.id)) {
+      store.setStatus("Wait for the queue to answer.", "info");
+      return;
+    }
+    const threadId = detail.id;
+    queueBusy.add(threadId);
     const active = detail.session?.activeTurnId ?? null;
     const done = { now: "Sent now.", remove: "Removed from the queue." }[kind];
     void track(
       (kind === "now"
-        ? client.sendQueuedNow(detail.id, picked.runId, active === null ? null : String(active))
-        : client.removeQueued(detail.id, picked.runId)
-      ).then(
-        () => store.setStatus(done, "success"),
-        (error: unknown) =>
-          store.setStatus(`Failed to change the queue. ${errorText(error)}`, "error"),
-      ),
+        ? client.sendQueuedNow(threadId, picked.runId, active === null ? null : String(active))
+        : client.removeQueued(threadId, picked.runId)
+      )
+        .then(
+          () => store.setStatus(done, "success"),
+          (error: unknown) =>
+            store.setStatus(`Failed to change the queue. ${errorText(error)}`, "error"),
+        )
+        .finally(() => queueBusy.delete(threadId)),
     );
   };
 
