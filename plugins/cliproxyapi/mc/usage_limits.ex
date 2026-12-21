@@ -54,8 +54,14 @@ defmodule HalC2Plugins.CliProxyApi.UsageLimits do
       zip_input_on_exit: true
     )
     |> Enum.map(fn
-      {:ok, snapshot} -> snapshot
-      {:exit, {target, _}} -> failed(target, "The hub management request failed.")
+      {:ok, snapshot} ->
+        snapshot
+
+      {:exit, {{:own, _} = target, _}} ->
+        failed(target, "The CLIProxyAPI management request failed.")
+
+      {:exit, {target, _}} ->
+        failed(target, "The hub management request failed.")
     end)
   end
 
