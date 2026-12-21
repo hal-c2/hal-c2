@@ -317,7 +317,13 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   end
 
   step "the user sends a follow-up in that thread", context do
-    step_follow_up(context)
+    if context[:cursor_world] do
+      # A Cursor thread on the AcpFixtures world takes its follow-up the same way.
+      HalC2.Test.AcpFixtures.follow_up(context, context.thread, "hello again")
+      context
+    else
+      step_follow_up(context)
+    end
   end
 
   defp step_follow_up(context) do

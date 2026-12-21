@@ -906,7 +906,7 @@ Feature: Cursor
     And if the Cursor runtime declines steering, the message is queued as a normal follow-up
 
   # Upstream #24540: Cursor recovery listed only the first 50 runs, losing threads with longer history.
-  @backlog @priority-high
+  @priority-high
   Scenario: Cursor recovers a restarted thread with more than 50 older runs
     Given a Cursor thread has more than 50 previous runs
     When the MC restarts and reconnects to that thread
@@ -914,7 +914,7 @@ Feature: Cursor
 
   # Upstream #34794: a Cursor thread moved into a worktree could not resume because Cursor looked
   # up sessions by the new worktree path instead of the original session store directory.
-  @backlog @priority-high
+  @priority-high
   Scenario: Cursor resumes a thread moved to a worktree from its original session directory
     Given a Cursor thread started in the project folder and was later moved into a worktree
     When the user sends a follow-up in that thread
@@ -934,11 +934,20 @@ Feature: Cursor
     Then the Cursor prompt includes the skill's instructions with its frontmatter removed
 
   # Upstream #36323: Cursor shows token usage and context fill.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Cursor shows token usage and context fill
     Given a Cursor turn reports token counts and the model's context limit
     When the user checks the thread's usage
     Then the user sees the token totals and how much of the context window is in use
+
+  # Upstream #36323: a run's token totals are not how full the context is. A run Cursor
+  # saved no context fill for leaves its turn without usage, and the thread's room for
+  # the next message is estimated from what was sent, as before.
+  @mc @priority-high
+  Scenario: Cursor's token totals are not taken for its context fill
+    Given a Cursor turn reports token counts but no context fill
+    When the user checks the thread's usage
+    Then the turn has no token usage and the thread's room is estimated from what was sent
 
   # Upstream #28722: Cursor runs and text generation omitted the model catalog's default model
   # parameters unless the user explicitly changed them.

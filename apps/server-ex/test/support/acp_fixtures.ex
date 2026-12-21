@@ -479,6 +479,39 @@ defmodule HalC2.Test.AcpFixtures do
     ctx
   end
 
+  @doc """
+  Moves the thread `title` into a new worktree of the context's first project, on
+  `branch`; returns the project folder and the worktree's.
+  """
+  def move_to_worktree(ctx, title, branch) do
+    HalC2.Test.Mc.ensure(
+      Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Vcs.Registry},
+        id: HalC2.Vcs.Registry
+      )
+    )
+
+    {_, project} = Enum.at(ctx.projects, 0)
+
+    {:ok, %{"worktree" => %{"path" => path}}} =
+      HalC2.Vcs.create_worktree(%{
+        "cwd" => project.root,
+        "refName" => "main",
+        "newRefName" => branch
+      })
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "thread.metadata.update",
+        "commandId" => "cmd-#{System.unique_integer([:positive])}",
+        "threadId" => ctx.threads[title],
+        "branch" => branch,
+        "worktreePath" => path,
+        "expectedWorktreePath" => nil
+      })
+
+    %{root: project.root, worktree: path}
+  end
+
   @doc "A thread's current stream state."
   def stream(thread_id), do: HalC2.Streams.Server.state(HalC2.Streams.ensure(thread_id))
 
