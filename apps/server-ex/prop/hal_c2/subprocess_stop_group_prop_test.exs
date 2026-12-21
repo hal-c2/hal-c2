@@ -4,8 +4,9 @@ defmodule HalC2.SubprocessStopGroupPropTest do
   the helpers the programs started ignore SIGTERM, stopping one program leaves nothing of
   its process group running, and every other program and its helper still run. Each
   program leaves its helper in its own group, as a provider's app-server does, a helper
-  may scrub the program's mark from its environment, and one may keep the port's fds 3
-  and 4, as a helper started without close-on-exec does (hal-c2/hal-c2#3301).
+  may scrub the program's mark from its environment, one may keep the port's fds 3
+  and 4, as a helper started without close-on-exec does (hal-c2/hal-c2#3301), and one
+  may keep the program's stdout.
 
   The stopped program's handle on its group, given the id of a program started after it
   (as a group that took the id once the program was reaped would have, hal-c2/hal-c2#3305),
@@ -19,6 +20,11 @@ defmodule HalC2.SubprocessStopGroupPropTest do
   shows a helper is the shell's, so a scrubbed helper that started after is left. Each
   given the id of a later program signals nothing: git's through a claim with the run's
   mark that names it.
+
+  A program may also exit on its own, its owner taking the exit as the MC's owners do
+  (`Subprocess.exit_status/2`): what it left in its group goes then, as after a login
+  shell's exit, so a helper that kept its stdout no longer keeps its reader going
+  (hal-c2/hal-c2#3441). A stop after either exit returns at once (hal-c2/hal-c2#3444).
   """
 
   use ExUnit.Case, async: false
@@ -34,9 +40,11 @@ defmodule HalC2.SubprocessStopGroupPropTest do
   # to ($1 = 1), then reads stdin until it closes. The helper lets go of the program's
   # pipes, so only the group ties it to the program. A scrubbed helper ($2 = 1) runs
   # without the program's mark; one that keeps the fds ($3 = 1) holds the port's fds 3
-  # and 4, which Exile waits on for the exit of a program that kept them.
+  # and 4, which Exile waits on for the exit of a program that kept them; one that keeps
+  # stdout ($4 = 1) holds the pipe the program's reader reads.
   @program """
-  helper='[ "$0" = 1 ] && trap "" TERM; echo $$; exec sleep 1000 </dev/null >/dev/null 2>&1'
+  helper='[ "$0" = 1 ] && trap "" TERM; echo $$; exec sleep 1000 </dev/null 2>/dev/null'
+  [ "$4" = 1 ] || helper="$helper >/dev/null"
   [ "$3" = 1 ] || helper="$helper 3>&- 4>&-"
   if [ "$2" = 1 ]; then env -u HAL_C2_PROGRAM_ID sh -c "$helper" "$1" &
   else sh -c "$helper" "$1" &
@@ -47,23 +55,25 @@ defmodule HalC2.SubprocessStopGroupPropTest do
   property "a stopped program's group is gone, and no other program's is touched",
     numtests: HalC2.Prop.numtests(10) do
     forall {helpers, pick, how} <-
-             {resize(3, non_empty(list({boolean(), boolean(), boolean()}))), nat(),
-              oneof([:stop, :git, :clone, :login])} do
+             {resize(3, non_empty(list({boolean(), boolean(), boolean(), boolean()}))), nat(),
+              oneof([:stop, :git, :clone, :login, :exits])} do
       HalC2.Prop.scratch_home("stop-group")
       programs = Enum.map(helpers, &start/1)
       stopped = rem(pick, length(programs))
       {sub, pid, helper} = Enum.at(programs, stopped)
-      {_, scrubbed, _} = Enum.at(helpers, stopped)
+      {_, scrubbed, _, _} = Enum.at(helpers, stopped)
       handle = sub.group
 
       # Only a start before the stop last saw the program proves a scrubbed helper is its,
       # so the stop comes ticks after every helper's.
       for {_, _, helper} <- programs, do: past(Orphans.started(helper))
 
-      # A login shell is last seen as it starts: a scrubbed helper that started after is
-      # not provably its, and is left.
+      # A login shell, or a program that exited on its own, is last seen as it starts: a
+      # scrubbed helper that started after is not provably its, and is left.
+      started_before_seen = Orphans.older?(Orphans.started(helper), handle.seen)
+
       kept =
-        if how == :login and scrubbed and not Orphans.older?(Orphans.started(helper), handle.seen),
+        if how in [:login, :exits] and scrubbed and not started_before_seen,
           do: [helper],
           else: []
 
@@ -83,7 +93,8 @@ defmodule HalC2.SubprocessStopGroupPropTest do
       killed = for {_, p, h} <- others, q <- [p, h], Orphans.gone?(q), do: q
 
       for p <- kept, do: System.cmd("kill", ["-KILL", "#{p}"])
-      # The login stop took the shell's exit already, which this stop returns at once on.
+      # The login and exit stops took the program's exit already, which this stop returns
+      # at once on.
       if how != :stop, do: Subprocess.stop(sub)
       for {other, _, _} <- others, do: Subprocess.stop(other)
       HalC2.Prop.restore_env()
@@ -91,7 +102,8 @@ defmodule HalC2.SubprocessStopGroupPropTest do
       (left == kept and signalled == [] and killed == [])
       |> when_fail(
         IO.puts(
-          "helpers {ignores TERM, scrubbed, keeps fds}: #{inspect(helpers)}, stopped #{stopped} " <>
+          "helpers {ignores TERM, scrubbed, keeps fds, keeps stdout}: #{inspect(helpers)}, " <>
+            "stopped #{stopped} " <>
             "by #{how}; left running: #{inspect(left)} (kept #{inspect(kept)}), " <>
             "reused groups signalled: #{inspect(signalled)}, others killed: #{inspect(killed)}"
         )
@@ -123,6 +135,32 @@ defmodule HalC2.SubprocessStopGroupPropTest do
       do: Subprocess.group_gone?(sub.group, System.monotonic_time(:millisecond) + 5_000)
   end
 
+  # The program ends once its input does, and its owner takes the exit as the MC's owners
+  # do; its reader then ends, unless a helper that is not provably the program's (`kept`)
+  # keeps its stdout.
+  defp stop(:exits, sub, _pid, kept) do
+    ref = sub.proc.exit_ref
+    reader = sub.reader
+    Subprocess.ack(sub)
+    Exile.Process.close_stdin(sub.proc)
+
+    receive do
+      {^ref, _} = exit -> {:ok, _} = Subprocess.exit_status(sub, exit)
+    after
+      5_000 -> raise "the program did not exit"
+    end
+
+    if kept == [] do
+      receive do
+        {:subprocess_eof, ^reader} -> :ok
+      after
+        5_000 -> raise "its reader kept reading after the program exited"
+      end
+
+      Subprocess.group_gone?(sub.group, System.monotonic_time(:millisecond) + 5_000)
+    end
+  end
+
   # What the stopped program's stop does to a group that took the id `p`: `:gone` when it
   # leaves it alone.
   defp reused(:git, sub, p) do
@@ -148,10 +186,10 @@ defmodule HalC2.SubprocessStopGroupPropTest do
 
   # Starts a program, ticks after the last one, as a program that has a pid next starts
   # after the one before had it; returns it with its pid and its helper's.
-  defp start({ignores, scrubbed, keeps_fds}) do
+  defp start({ignores, scrubbed, keeps_fds, keeps_stdout}) do
     past(Process.get(:last_seen))
 
-    flags = Enum.map([ignores, scrubbed, keeps_fds], &flag/1)
+    flags = Enum.map([ignores, scrubbed, keeps_fds, keeps_stdout], &flag/1)
     {:ok, sub} = Subprocess.start(["sh", "-c", @program, "program" | flags])
 
     Process.put(:last_seen, sub.group.seen)

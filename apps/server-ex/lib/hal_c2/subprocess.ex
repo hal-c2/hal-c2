@@ -613,15 +613,22 @@ defmodule HalC2.Subprocess do
   the owner has taken it from its mailbox, so an owner that receives every message
   keeps it from here.
 
-  A program run in a scope has ended, so the scope ends too (without waiting): a helper
-  it left holding its stdout would otherwise keep the scope, and the reader, going.
+  The program has ended, so what it left ends too, without waiting: its scope, or for
+  one run without a scope, its process group, as `stop/2` ends it (`end_group/1`, which
+  leaves a group that is no longer the program's). A helper it left holding its stdout
+  would otherwise keep the reader going (hal-c2/hal-c2#3441).
   """
   @spec exit_status(t, term) :: {:ok, non_neg_integer} | :error
   def exit_status(
-        %__MODULE__{durable: nil, proc: %Proc{exit_ref: ref}, scope: scope},
+        %__MODULE__{durable: nil, proc: %Proc{exit_ref: ref}, scope: scope, group: group},
         {ref, {:ok, status}}
       ) do
-    if scope, do: Scopes.stop(scope, :no_block)
+    cond do
+      scope -> Scopes.stop(scope, :no_block)
+      group && group_alive?(group.id) -> Task.start(fn -> end_group(group) end)
+      true -> :ok
+    end
+
     {:ok, status}
   end
 
