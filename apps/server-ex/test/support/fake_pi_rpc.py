@@ -38,14 +38,21 @@
 #                    saying "queue it") is answered and kept in
 #                    Pi's own queue (logged as `queued`); `clear_queue` hands the queue back
 #                    and empties it (logged as `cleared`), and an aborted run goes on to
-#                    what is left in it once it settles (each logged as `delivered`)
+#                    what is left in it once it settles (each logged as `delivered`); a
+#                    steer saying "slow to queue" joins the queue (and is answered) only
+#                    once Pi handled the next command it reads, or after half a second, as
+#                    Pi's input handlers can still be at it while a `clear_queue` runs
+#   stuck            Pi reads commands but answers none until an abort reaches it,
+#                    then answers them in order (each held one logged as `stuck`); once
+#                    per value it is set to
 #
 # Turn steps: {"compactFor": n} (a compaction of n seconds, taking aborts and rejecting
 # every prompt as Pi 1.4 does),
 # {"text": s[, "usage": {...}]}, {"thinking": s}, {"tool": name, "args": {},
 # "output": s} (HAL-C2's extension gate first: see `allowed`), {"select": {"title",
 # "options"}} (waits for the answer, then says it), {"event": {...}} (sent as is),
-# {"mcp": {"name", "arguments"}} (a HAL-C2 MCP tool call), {"waitAbort": true} (until an
+# {"mcp": {"name", "arguments"}} (a HAL-C2 MCP tool call), {"queuedSteers": n} (until n
+# steers wait in Pi's own queue, `queueSteers`, or an abort), {"waitAbort": true} (until an
 # abort, or a steer prompt, which it answers), {"settleOnSteer": true | n} (until an abort,
 # or n steer prompts, which reach Pi only once this run has settled, in the order of their
 # text, and each start a run of its own), {"exit": code}, {"waitFollowUp": true} (until a
@@ -287,6 +294,11 @@ follow_ups = []
 unanswered = []
 # Steers Pi took into its own queue (`queueSteers`).
 steer_queue = []
+# "slow to queue" steers Pi has read but not yet queued, and the lock that queues each once.
+slow_steers = []
+SLOW_LOCK = threading.Lock()
+# The `stuck` values Pi was already stuck for.
+was_stuck = []
 woken = set()
 BUSY_ERROR = ("Agent is already processing. Specify streamingBehavior ('steer' or "
               "'followUp') to queue the message.")
@@ -348,11 +360,45 @@ def rejected(msg, compacting=False):
     return False
 
 
+def queue_slow_steers():
+    """Queues and answers the "slow to queue" steers read so far."""
+    with SLOW_LOCK:
+        while slow_steers:
+            msg = slow_steers.pop(0)
+            log({"queued": msg.get("message"), "steer": True})
+            steer_queue.append(msg.get("message", ""))
+            respond(msg)
+
+
+def stuck_until_abort(msg):
+    """Holds `msg` and every command after it unanswered until an abort reaches Pi
+    (`stuck`), then answers them."""
+    held = []
+    while msg.get("type") != "abort":
+        log({"stuck": msg.get("type")})
+        held.append(msg)
+        msg = read()
+    for msg in held:
+        if msg.get("type") == "prompt":
+            respond(msg, error=BUSY_ERROR)
+        else:
+            command(msg)
+    aborted[0] = True
+
+
 def wait_for(pred):
     """Reads until `pred(msg)`: dialog answers and aborts are noted, other commands answered."""
     while True:
         msg = read()
         kind = msg.get("type")
+        stuck = config().get("stuck")
+        if kind != "abort" and stuck and stuck not in was_stuck:
+            was_stuck.append(stuck)
+            stuck_until_abort(msg)
+            msg = {"type": "abort"}
+            if pred(msg):
+                return msg
+            continue
         if kind == "abort":
             aborted[0] = True
         elif kind == "extension_ui_response":
@@ -363,6 +409,11 @@ def wait_for(pred):
             busy_prompt(msg)
         elif kind != "prompt":
             command(msg)
+            queue_slow_steers()
+        elif steer(msg) and "slow to queue" in msg.get("message", ""):
+            slow_steers.append(msg)
+            threading.Timer(0.5, queue_slow_steers).start()
+            continue
         elif steer(msg) and "refuse" in msg.get("message", ""):
             # A steer saying "refuse" is rejected before Pi accepts it.
             respond(msg, error="Pi cannot take this message now")
@@ -378,6 +429,8 @@ def wait_for(pred):
             log({"queued": msg.get("message"), "steer": True})
             respond(msg)
             steer_queue.append(msg.get("message", ""))
+            if pred({"type": "queued"}):
+                return {"type": "queued"}
             continue
         if pred(msg):
             return msg
@@ -659,6 +712,9 @@ def run_turn(text, wake=None):
             send({"type": "compaction_end", "aborted": False,
                   "result": {"summary": "Compacted mid-turn.", "tokensBefore": 1000,
                              "estimatedTokensAfter": 200}})
+        elif "queuedSteers" in step:
+            while len(steer_queue) < int(step["queuedSteers"]) and not aborted[0]:
+                wait_for(lambda m: m.get("type") in ("abort", "queued"))
         elif "waitFollowUp" in step:
             if not follow_ups and not unanswered and not aborted[0]:
                 wait_for(lambda m: follow_ups or unanswered or aborted[0])

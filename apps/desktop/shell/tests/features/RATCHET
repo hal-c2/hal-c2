@@ -250,6 +250,7 @@ composer/model-and-mode.feature: A thread whose saved permissions its provider n
 composer/model-and-mode.feature: An agent's own options do not crowd the model control
 composer/model-and-mode.feature: An effort outside the model's levels steps from the model's default
 composer/model-and-mode.feature: At the default chat width the machine, workspace and branch each have their own control
+composer/model-and-mode.feature: Auto balance checks load again at first send
 composer/model-and-mode.feature: Auto balance is refused while the draft has attachments
 composer/model-and-mode.feature: Checkouts of one repository are one project in the new-thread picker
 composer/model-and-mode.feature: Choosing another effort takes Ultrathink off the prompt
@@ -320,6 +321,11 @@ composer/model-and-mode.feature: The user's own access change keeps their unsent
 composer/model-and-mode.feature: Typing after choosing a new thread's permissions writes the prompt
 composer/model-and-mode.feature: Ultrathink is typed, not picked
 composer/model-and-mode.feature: Unavailable providers stay listed with the reason
+composer/prompt-links.feature: A prompt link asks before replacing what the user already wrote
+composer/prompt-links.feature: A prompt link cannot change how the thread runs [a new worktree, workspace choice]
+composer/prompt-links.feature: A prompt link cannot change how the thread runs [full access, access mode]
+composer/prompt-links.feature: A prompt link cannot change how the thread runs [the branch "release", branch]
+composer/prompt-links.feature: A prompt link opens a draft and never sends it
 composer/qt-scenarios.feature: A disabled model shows its reason and cannot be chosen
 composer/qt-scenarios.feature: A jump shortcut chooses the numbered model
 composer/qt-scenarios.feature: An unavailable provider is shown but cannot be chosen
@@ -476,6 +482,7 @@ connections/connection-health.feature: A dropped connection is reported once, wi
 connections/connection-health.feature: A dropped connection retries with growing delays
 connections/connection-health.feature: A failed renewal affects only its request
 connections/connection-health.feature: A failed shell subscription is not shown as reconnecting
+connections/connection-health.feature: A host slow to describe the user's session does not make settings read-only
 connections/connection-health.feature: A kept copy the client cannot read is dropped and never blocks live data
 connections/connection-health.feature: A network that comes back is tried at once
 connections/connection-health.feature: A new task offline still offers the models the environment last reported
@@ -487,6 +494,7 @@ connections/connection-health.feature: A refused credential waits for the user
 connections/connection-health.feature: A request the MC has not answered within 15 seconds is shown in the window's status
 connections/connection-health.feature: A saved environment whose record or credential has gone is blocked, not retried [its connection record is gone, Connection profile studio is unavailable.]
 connections/connection-health.feature: A saved environment whose record or credential has gone is blocked, not retried [its credential is gone, Connection credential studio is unavailable.]
+connections/connection-health.feature: A search does not wait on an environment that is retrying
 connections/connection-health.feature: A server on another HAL-C2 version warns only when it is behind [1.3.2, 1.4.0, does not warn]
 connections/connection-health.feature: A server on another HAL-C2 version warns only when it is behind [1.4.0, 1.3.2, warns of a version mismatch]
 connections/connection-health.feature: A server on another HAL-C2 version warns only when it is behind [1.4.0, 1.4.0-nightly.20260901, does not warn]
@@ -1857,11 +1865,11 @@ preview/devices.feature: The Agent access step says what it is doing [starting a
 preview/devices.feature: The Agent access step says what it is doing [updating, Updating agent access…]
 preview/devices.feature: The Simulators step says what each platform needs [Android is not detected and the machine gives no reason, Android, Android support was not detected.]
 preview/devices.feature: The Simulators step says what each platform needs [Xcode has an iOS Simulator, iOS, Xcode and iOS Simulator are available.]
-preview/devices.feature: The Simulators step says what each platform needs [Xcode is installed with no iOS Simulator runtime, iOS, Xcode is installed, but no iOS Simulator is available. Install a runtime in Xcode Settings → Components.]
+preview/devices.feature: The Simulators step says what each platform needs [Xcode is installed with no iOS Simulator runtime, iOS, Xcode is installed, but no iOS Simulator is available. Install a runtime in Xcode Settings › Components.]
 preview/devices.feature: The Simulators step says what each platform needs [iOS is not detected and the machine gives no reason, iOS, iOS support was not detected.]
 preview/devices.feature: The Simulators step says what each platform needs [iOS is unavailable because "Xcode is not installed", iOS, Xcode is not installed]
 preview/devices.feature: The Simulators step says what each platform needs [the Android SDK has an emulator, Android, The Android SDK and Emulator are available.]
-preview/devices.feature: The Simulators step says what each platform needs [the Android SDK is installed with no virtual device, Android, The Android SDK is installed, but no virtual device exists. Create one in Android Studio → Device Manager.]
+preview/devices.feature: The Simulators step says what each platform needs [the Android SDK is installed with no virtual device, Android, The Android SDK is installed, but no virtual device exists. Create one in Android Studio › Device Manager.]
 preview/devices.feature: The device can be shown as a 3D body the user turns
 preview/devices.feature: The device keeps its shape in a panel of any size
 preview/devices.feature: The device list is refreshed by hand
@@ -4118,8 +4126,8 @@ timeline/plans-and-subagents.feature: A context compaction says how it stands [f
 timeline/plans-and-subagents.feature: A context compaction says how it stands [is cancelled, Context compaction stopped]
 timeline/plans-and-subagents.feature: A context compaction says how it stands [is in progress, Compacting context]
 timeline/plans-and-subagents.feature: A context compaction says how it stands [is interrupted, Context compaction stopped]
-timeline/plans-and-subagents.feature: A context compaction says what it did [from 120000 to 30000 tokens, 120000 → 30000 tokens]
-timeline/plans-and-subagents.feature: A context compaction says what it did [knowing only that it ended at 30000 tokens, ? → 30000 tokens]
+timeline/plans-and-subagents.feature: A context compaction says what it did [from 120000 to 30000 tokens, 120000 › 30000 tokens]
+timeline/plans-and-subagents.feature: A context compaction says what it did [knowing only that it ended at 30000 tokens, ? › 30000 tokens]
 timeline/plans-and-subagents.feature: A context compaction says what it did [with the summary "Dropped old tool output", Dropped old tool output]
 timeline/plans-and-subagents.feature: A context handoff shows where the context came from and went
 timeline/plans-and-subagents.feature: A context handoff that failed is marked as failed

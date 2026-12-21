@@ -9,6 +9,7 @@ use ljos_dylib as _;
 
 pub mod assets;
 pub mod attachment_files;
+pub mod auth_session;
 pub mod bridge;
 pub mod browser;
 pub mod cache;
@@ -33,6 +34,7 @@ pub mod macos_window;
 pub mod mc;
 pub mod mc_launcher;
 pub mod project;
+pub mod prompt_links;
 pub mod provider;
 pub mod provider_updates;
 // The desktop's notification service is D-Bus's; elsewhere system

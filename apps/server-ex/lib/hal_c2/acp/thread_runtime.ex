@@ -1244,13 +1244,12 @@ defmodule HalC2.Acp.ThreadRuntime do
         # A registry agent's exit (`exits/1`), with what it last wrote to its error output.
         # The log keeps all of it; the failure the end that fits beside the exit, in the
         # 4,096 characters a thread keeps of one (`HalC2.Orchestration.UserFacingErrors`).
-        {:error, %{"message" => message, "stderr" => stderr}} ->
+        {:error, %{"message" => message, "stderr" => stderr} = error} ->
           Logger.warning(
             "#{HalC2.Acp.label(state.agent)} failed: #{message}\n#{HalC2.Acp.Stderr.redact(stderr)}"
           )
 
-          room = HalC2.Acp.Stderr.max() - String.length(message) - 1
-          {"failed", String.trim("#{message}\n#{HalC2.Acp.Stderr.sanitize(stderr, room)}")}
+          {"failed", HalC2.Acp.Stderr.last_words(message, error)}
 
         {:error, %{"message" => message} = error} when is_binary(message) ->
           {"failed",

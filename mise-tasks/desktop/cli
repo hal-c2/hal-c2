@@ -3,6 +3,9 @@
 #MISE dir="{{config_root}}/apps/desktop"
 set -euo pipefail
 root="$(cd ../.. && pwd)"
+# CI has the toolchain on its path and no mise.
+cargo=(mise exec -- cargo)
+[[ -z "${CI:-}" ]] || cargo=(cargo)
 # Every ljos crate is pinned to one full rev; refuse to guess if one is not,
 # or if they ever disagree. A crate on ljos-ui without a rev reads as "no rev".
 # Comments go first (no value here holds a '#'); pins are one-line tables.
@@ -17,6 +20,11 @@ if [[ ! "$rev" =~ ^[0-9a-f]{40}$ ]]; then
   echo "${rev:-none}" >&2
   exit 1
 fi
+# The pin alone, for whatever keys on it (desktop.yml's cache of the built ljos).
+if [[ "${1:-}" == "--pinned-rev" ]]; then
+  echo "$rev"
+  exit 0
+fi
 prefix="$root/.hal-c2/ljos-cli"
 # Built again only when the pin moves; the first build compiles Ljós (minutes).
 if [[ "$(cat "$prefix/rev" 2>/dev/null)" != "$rev" ]]; then
@@ -29,7 +37,7 @@ if [[ "$(cat "$prefix/rev" 2>/dev/null)" != "$rev" ]]; then
     mkdir -p target/ljos-cli
     echo "$rev" >target/ljos-cli/rev
   fi
-  mise exec -- cargo install -q --locked --git https://github.com/hal-c2/ljos-ui --rev "$rev" \
+  "${cargo[@]}" install -q --locked --git https://github.com/hal-c2/ljos-ui --rev "$rev" \
     ljos_cli --root "$prefix" --target-dir target/ljos-cli
   echo "$rev" >"$prefix/rev"
 fi

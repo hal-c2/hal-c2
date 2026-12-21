@@ -64,6 +64,8 @@ export interface PaletteContext {
   readonly forceStoppable: boolean;
   /** The selected thread's latest run was stopped and nothing runs. */
   readonly resumable: boolean;
+  /** The host a sandbox refusal notice offers to allow, if one does. */
+  readonly allowableHost?: string | false | undefined;
   readonly attachmentCount: number;
   readonly referenceCount: number;
 }
@@ -229,6 +231,15 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
       hint: "^X r",
       keywords: "stopped turn continue run",
       action: "composer.run.resume",
+    });
+  }
+  if (context.threadId !== null && context.allowableHost) {
+    list.push({
+      id: "allow-host",
+      title: `Allow ${context.allowableHost}`,
+      hint: "^X w",
+      keywords: "sandbox refused host network",
+      action: "composer.notice.allowHost",
     });
   }
   if (composing && context.referenceCount > 0) {

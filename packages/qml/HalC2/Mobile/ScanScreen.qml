@@ -123,7 +123,7 @@ Rectangle {
                 wrapMode: Text.Wrap
                 color: screen.message.length > 0 ? Theme.palette.color("error", "#f87171") : Theme.palette.color("textMuted", "#a1a1aa")
                 font.pixelSize: Math.round(13 * Theme.fontScale)
-                text: screen.message.length > 0 ? screen.message : screen.adding ? qsTr("Point the camera at the QR code under Settings → Connections on the machine that runs HAL-C2. Pairing with it adds it beside %1.").arg(screen.environment) : qsTr("Point the camera at the QR code under Settings → Connections on the machine that runs HAL-C2.")
+                text: screen.message.length > 0 ? screen.message : screen.adding ? qsTr("Point the camera at the QR code under Settings › Connections on the machine that runs HAL-C2. Pairing with it adds it beside %1.").arg(screen.environment) : qsTr("Point the camera at the QR code under Settings › Connections on the machine that runs HAL-C2.")
             }
         }
     }

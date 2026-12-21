@@ -169,6 +169,8 @@ export const ThreadPlacementInput = Schema.Struct({
   projectId: Schema.String,
   /** The agent the thread will run on; machines that cannot run it are passed over. */
   instanceId: Schema.optional(Schema.String),
+  /** Every agent of a first message sent to several models; in place of `instanceId`. */
+  instanceIds: Schema.optional(Schema.Array(Schema.String)),
 });
 export type ThreadPlacementInput = typeof ThreadPlacementInput.Type;
 

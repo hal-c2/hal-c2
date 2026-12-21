@@ -414,6 +414,16 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
           set({
             gitBusy: false,
             gitProgress: null,
+            // The pull request's link (a new one, or the one the branch already had), which
+            // the desktop offers as "View PR".
+            ...(result?.toast.cta.kind === "open_pr"
+              ? {
+                  gitLog: [
+                    ...state.gitLog,
+                    { kind: "output" as const, text: result.toast.cta.url },
+                  ],
+                }
+              : {}),
             // The server's own summary ("Committed 1a2b3c4", "Pushed to origin/x").
             status: result?.toast.title ?? "Git action complete.",
             statusKind: "success",

@@ -313,17 +313,24 @@ defmodule HalC2.Acp.Sessions do
   defp call(instance, cwd, method, params, op) do
     {path, {unsupported, unsupported_message}, failed, request, could_not} = @needs[op]
 
+    # An agent that dies says why (hal-c2#3362): its exit and last lines are the cause.
     result =
-      HalC2.Acp.with_agent(instance, cwd, fn conn, init ->
-        caps = init["agentCapabilities"] || %{}
+      HalC2.Acp.with_agent(
+        instance,
+        cwd,
+        fn conn, init ->
+          caps = init["agentCapabilities"] || %{}
 
-        if is_map(get_in(caps, path)) do
-          with {:ok, result} <- call_in_time(conn, method, params),
-               do: {:ok, {result || %{}, caps}}
-        else
-          {:unsupported, unsupported_message || "The ACP agent does not support #{method}."}
-        end
-      end)
+          if is_map(get_in(caps, path)) do
+            with {:ok, result} <- call_in_time(conn, method, params),
+                 do: {:ok, {result || %{}, caps}}
+          else
+            {:unsupported, unsupported_message || "The ACP agent does not support #{method}."}
+          end
+        end,
+        nil,
+        last_words: true
+      )
 
     case result do
       {:ok, _} = ok ->
@@ -341,21 +348,34 @@ defmodule HalC2.Acp.Sessions do
       {:error, reason} ->
         case reason_for(reason, failed) do
           ^failed when is_binary(could_not) -> error(failed, could_not, cause(reason))
-          tag -> error(tag, message(reason))
+          tag -> error(tag, message(reason), last_words(reason))
         end
     end
   end
 
   # The call's reply arrives at a process alias, so one given up on leaves nothing behind.
+  # A call that reaches the connection after the agent died fails with how it ended.
   defp call_in_time(conn, method, params) do
     Connection.call(conn, method, params, timeout())
   catch
     :exit, {:timeout, _} -> :timeout
+    :exit, reason -> Connection.gone(conn, reason)
   end
 
-  # What the agent said, kept with the failure for the curious, its secrets redacted.
+  # What the agent said, kept with the failure for the curious, its secrets redacted:
+  # its error, or how it ended and the last lines it printed.
+  defp cause(%{"stderr" => stderr} = reason) when is_binary(stderr) and stderr != "",
+    do: "#{message(reason)}\n#{stderr}" |> HalC2.Acp.Stderr.redact() |> String.slice(0, 1_000)
+
   defp cause(reason),
     do: reason |> message() |> HalC2.Acp.Stderr.redact() |> String.slice(0, 1_000)
+
+  # The cause of a failure that passes on the agent's own message: only the lines an
+  # agent that died printed add to it.
+  defp last_words(%{"stderr" => stderr} = reason) when is_binary(stderr) and stderr != "",
+    do: cause(reason)
+
+  defp last_words(_reason), do: nil
 
   # ACP reports a missing sign-in as error -32000.
   defp reason_for(%{"code" => -32000}, _failed), do: "authentication_failed"
@@ -371,6 +391,8 @@ defmodule HalC2.Acp.Sessions do
   defp error(reason, message),
     do:
       {:error, %{"_tag" => "AcpRegistryOperationError", "reason" => reason, "message" => message}}
+
+  defp error(reason, message, nil), do: error(reason, message)
 
   defp error(reason, message, cause),
     do:

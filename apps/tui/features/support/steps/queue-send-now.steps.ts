@@ -233,7 +233,7 @@ step("the queued message still reads {string}", async (ctx: World, text: string)
 // --- Reaching any queued message from the keyboard ----------------------------------------
 
 const LEADER_KEYS: Record<string, string> = {
-  "Send a queued message now": "w",
+  "Send a queued message now": "g",
   "Edit a queued message": "m",
   "Remove a queued message": "d",
 };

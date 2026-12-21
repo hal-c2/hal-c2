@@ -50,6 +50,20 @@ Rectangle {
             }
         }
     }
+    Text {
+        objectName: "approvalReason"
+        visible: panel.approvals.reason !== ""
+        wrapMode: "word"
+        text: panel.approvals.reason
+        color: Theme.colors.dim
+    }
+    Text {
+        objectName: "approvalWhy"
+        visible: panel.approvals.why !== ""
+        wrapMode: "word"
+        text: panel.approvals.why
+        color: Theme.colors.warning
+    }
     Repeater {
         model: panel.approvals.warnings
         delegate: Text {

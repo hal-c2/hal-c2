@@ -148,7 +148,7 @@ fn the_platforms_show_once_the_hub_is_ready_and_say_what_is_missing() {
     devices(&hub, empty);
     assert_eq!(
         page(&hub)["platforms"][1]["message"],
-        "The Android SDK is installed, but no virtual device exists. Create one in Android Studio → Device Manager."
+        "The Android SDK is installed, but no virtual device exists. Create one in Android Studio › Device Manager."
     );
 }
 

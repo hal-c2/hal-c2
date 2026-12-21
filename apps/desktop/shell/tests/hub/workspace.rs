@@ -270,6 +270,29 @@ fn open_in_editor_uses_the_environments_editors_and_remembers_the_choice() {
 }
 
 #[test]
+fn a_changed_file_of_a_nested_project_opens_from_the_repository_top() {
+    let hub = on_thread("main", None);
+    hub.mc.set_ready(&hub.engine, true);
+    editors(&hub, &["zed"]);
+    hub.mc.frame(
+        &hub.engine,
+        "vcs",
+        "env-1",
+        json!({"t": "vcs", "event": {"_tag": "snapshot",
+            "local": {"isRepo": true, "refName": "main",
+                      "workingTree": {"rootPath": "/w", "files": [
+                          {"path": "p/src/a.rs", "insertions": 1, "deletions": 0}],
+                          "insertions": 1, "deletions": 0}},
+            "remote": {}}}),
+    );
+    hub.dispatch("workspace.openFile", json!({"path": "p/src/a.rs"}));
+    assert_eq!(
+        last(&hub, "env-1", "shell.openInEditor"),
+        json!({"cwd": "/w/p/src/a.rs", "editor": "zed"})
+    );
+}
+
+#[test]
 fn a_file_with_no_editor_to_open_it_says_so() {
     let hub = on_thread("main", None);
     editors(&hub, &[]);

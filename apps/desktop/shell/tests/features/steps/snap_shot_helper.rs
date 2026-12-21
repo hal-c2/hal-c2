@@ -865,7 +865,7 @@ pub fn register(steps: &mut Steps) {
         |world, _, _| {
             expect_toast_containing(
                 world,
-                "Install the bundled helper to capture the window you're using without a picker. Open Settings → SnapShots to continue setup.",
+                "Install the bundled helper to capture the window you're using without a picker. Open Settings › SnapShots to continue setup.",
             )
         },
     );

@@ -311,9 +311,14 @@ defmodule HalC2.Test.FakeAcp do
     end
   end
 
-  @doc "How the fake was started, each time: `%{\"argv\", \"cwd\", \"env\"}`."
-  def starts(context, instance \\ nil),
-    do: for(%{"start" => start} <- log(context, instance), do: start)
+  @doc """
+  How the fake was started, each time: `%{"argv", "cwd", "env"}`. The `cwd` is spelled
+  as the steps spell paths, as a symlinked TMPDIR resolves in the fake's own.
+  """
+  def starts(context, instance \\ nil) do
+    for %{"start" => start} <- log(context, instance),
+        do: Map.update(start, "cwd", nil, &HalC2.Test.Mc.World.logical/1)
+  end
 
   @doc "The messages the fake received with `method` (or answers, for `nil`)."
   def received(context, method, instance \\ nil),

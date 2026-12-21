@@ -52,7 +52,10 @@ TestCase {
             { tag: "definition", text: "[shot][s]\n\n[s]: C:\\Users\\me\\.t3\\shot.png", href: "C:\\Users\\me\\.t3\\shot.png" },
             { tag: "forward slashes", text: "[x](C:/work/a.ts)", href: "C:/work/a.ts" },
             { tag: "escapes elsewhere", text: "[x](src/a\\_b.ts)", href: "src/a_b.ts" },
-            { tag: "references elsewhere", text: "[x](docs/R&amp;D.md)", href: "docs/R&D.md" }
+            { tag: "references elsewhere", text: "[x](docs/R&amp;D.md)", href: "docs/R&D.md" },
+            { tag: "escaped ampersand stays literal", text: "[x](a\\&amp;b)", href: "a&amp;b" },
+            { tag: "escaped ampersand before named references", text: "[x](/f\\&ouml;\\&auml;)", href: "/f&ouml;&auml;" },
+            { tag: "escaped ampersand on a drive path", text: "[x](<C:\\R\\&amp;D\\a.png>)", href: "C:\\R\\&amp;D\\a.png" }
         ];
     }
     function test_destinations_keep_separators(data) {

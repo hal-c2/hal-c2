@@ -19,8 +19,8 @@ defmodule HalC2.PullRequests.Sync do
   (`HAL_C2_MC_NO_AUTO_ACTIONS`) does not poll: its timer sweeps nothing, and only
   what is asked for (`sweep/0`, `request/1`, a link appearing) is read.
 
-  A pull request GitHub refuses this account (`{:forbidden, _}` from the read) is read
-  again at the next sweep; after 8 refused reads in a row its watch ends: its links are
+  A pull request its host refuses this account (`{:forbidden, message}` from the read,
+  which each host's reader answers for its own refusal) is read again at the next sweep; after 8 refused reads in a row its watch ends: its links are
   marked `accessRefused` (when), snapshots kept as they were or still null if it was
   never read, which `HalC2.PullRequests.Wakes` tells the thread once, and the sweep no
   longer reads it. A request (watching it again, a refresh, an action) reads it again,
@@ -325,7 +325,7 @@ defmodule HalC2.PullRequests.Sync do
             Enum.reduce(due, acc, fn {key, entries}, acc ->
               case summaries[refs[key]] do
                 %{} = summary -> sync_group(acc, key, refs[key], entries, snapshot(summary), now)
-                {:error, {:forbidden, _}} -> refused(acc, key, entries, now)
+                {:error, {:forbidden, said}} -> refused(acc, key, entries, now, said)
                 # Not answered, or the read failed: left for the next sweep.
                 _ -> acc
               end
@@ -504,12 +504,14 @@ defmodule HalC2.PullRequests.Sync do
   # One more read of `key` the host refused: at the limit its links are marked
   # `accessRefused`, snapshot and stack as they were (null for one never read), which
   # ends their watch (`due?/4`), and the count starts again.
-  defp refused({state, linked}, key, entries, now) do
+  defp refused({state, linked}, key, entries, now, said) do
     count = Map.get(state.refusals, key, 0) + 1
 
     if count < @refusal_limit do
       {%{state | refusals: Map.put(state.refusals, key, count)}, linked}
     else
+      Logger.info("pull request #{key}: watch ended, the host refused access: #{inspect(said)}")
+
       for {row, link} <- entries, link["accessRefused"] == nil do
         Orchestration.dispatch(%{
           "type" => "thread.pull-request-link.sync",

@@ -129,12 +129,18 @@ impl Status {
 
 /// Why a call failed: the MC's message, or "not connected" / "disconnected"
 /// when the socket was not there to carry it. `detail` is the contract error
-/// (`{"_tag", ...fields}`) when the MC sent one, or the refused HTTP body.
+/// (`{"_tag", ...fields}`) when the MC sent one, or the refused HTTP body; an
+/// HTTP request nothing answered has the `_tag` [`NO_ANSWER`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct CallError {
     pub message: String,
     pub detail: Value,
 }
+
+/// The `_tag` of an HTTP request's error when no answer came: it never
+/// reached the MC, or the connection closed before the MC answered. Worth
+/// asking again, unlike a refusal.
+pub const NO_ANSWER: &str = "NoAnswer";
 
 impl CallError {
     pub(crate) fn new(message: impl Into<String>) -> Self {
@@ -142,6 +148,19 @@ impl CallError {
             message: message.into(),
             detail: Value::Null,
         }
+    }
+
+    /// An HTTP request nothing answered, and why ([`NO_ANSWER`]).
+    pub(crate) fn no_answer(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            detail: serde_json::json!({"_tag": NO_ANSWER}),
+        }
+    }
+
+    /// Whether this is an HTTP request nothing answered ([`NO_ANSWER`]).
+    pub fn unanswered(&self) -> bool {
+        self.detail.get("_tag").and_then(Value::as_str) == Some(NO_ANSWER)
     }
 
     pub(crate) fn not_connected() -> Self {

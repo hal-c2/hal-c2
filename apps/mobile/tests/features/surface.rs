@@ -217,3 +217,18 @@ pub fn plugin_window(world: &mut World) -> crate::harness::Outcome<Option<crate:
     }
     Ok(phone::root(world.engine()).map(crate::brick::Brick::over))
 }
+
+/// The phone is paired with the MC of the machine named `label`, on its
+/// thread list.
+pub fn connect_to(world: &mut World, label: &str) -> crate::harness::Outcome {
+    world.mc.label = label.to_owned();
+    phone::pairing::pair_with_environment(world, true)
+}
+
+/// The system opens the phone with the `hal-c2:` link `url`
+/// (main.rs's `notifications::open_link`).
+pub fn open_link(world: &mut World, url: &str) -> crate::harness::Outcome {
+    use crate::phone::PhoneWorld;
+    world.follow_link(url)?;
+    world.sync()
+}

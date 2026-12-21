@@ -72,6 +72,45 @@ defmodule HalC2.ComposerContextTest do
     assert projected =~ ~s(<context kind="terminal" id="ctx_t">)
   end
 
+  # #3406's review: an earlier install's import keeps a record by its identity alone, and
+  # nothing checks the records a client sends, so a terminal record without its line
+  # bounds raised. Each is a field its kind's payload reads, missing or of another type.
+  @damaged [
+    {"image", %{"name" => %{}}},
+    {"file", %{"sizeBytes" => [%{}]}},
+    {"terminal", %{"terminalLabel" => "Build"}},
+    {"terminal", %{"lineStart" => 1, "lineEnd" => 1, "text" => 7}},
+    {"element", %{"htmlPreview" => %{}}},
+    {"element", %{"source" => %{"fileName" => %{}}}},
+    {"preview-annotation", %{"styleChanges" => "wide"}},
+    {"preview-annotation", %{"elements" => ["div"]}},
+    {"review-comment", %{"text" => 3}},
+    {"mention", %{"path" => %{}}},
+    {"skill", %{"name" => [%{}]}},
+    {"thread", %{"title" => %{}}}
+  ]
+
+  test "a record its kind's payload cannot read is unavailable, and the rest still goes out" do
+    for {kind, fields} <- @damaged do
+      record = Map.merge(%{"version" => 1, "contextId" => "ctx_d", "kind" => kind}, fields)
+
+      text =
+        "Why [D](hal-c2-context://v1/#{kind}/ctx_d) and [$pinchtab](hal-c2-context://v1/skill/ctx_s)?"
+
+      context = %{"records" => [record, @skill]}
+
+      for {words, captured} <- [
+            {ComposerContext.for_provider(text, context), ""},
+            ComposerContext.for_history(text, context, & &1)
+          ] do
+        handed = words <> captured
+        assert handed =~ "; ref=ctx_d] and [Skill: $pinchtab; ref=ctx_s]?", kind
+        assert handed =~ ~s(<context kind="#{kind}" id="ctx_d" unavailable="true"/>), kind
+        assert handed =~ ~s(<context kind="skill" id="ctx_s">\nname: pinchtab\n</context>), kind
+      end
+    end
+  end
+
   test "links whose href does not parse are plain text" do
     text = "[x](hal-c2-context://v1/image/ctx_1?y) and [y](hal-c2-context://v1/Image/ctx_1)"
     assert ComposerContext.for_provider(text, nil) == text
@@ -128,6 +167,33 @@ defmodule HalC2.ComposerContextTest do
                  }
                }
              ]
+    end
+
+    # #3406's review: the history expanded a quote, then read the link in its words as one
+    # of this message's references, bound to this message's record.
+    test "the history reads a quote's words as they are, a link among them included" do
+      quoted = "see [log](hal-c2-context://v1/terminal/ctx_t)"
+
+      link =
+        "[Assistant quote](hal-c2-citation://v1/env/thread/msg?text=#{URI.encode_www_form(quoted)}&start=0&end=5&prefix=&suffix=)"
+
+      captured_link = "[Assistant quote](#{@href})"
+      terminal = Map.put(@terminal, "text", captured_link)
+
+      assert {words, captured} =
+               ComposerContext.for_history(
+                 "Why #{link}? And [T1](hal-c2-context://v1/terminal/ctx_t).",
+                 %{"records" => [terminal]},
+                 & &1
+               )
+
+      assert words == "Why #{quoted}? And [Terminal: T1; ref=ctx_t]."
+      assert [_] = Regex.scan(~r/<context /, captured)
+      # What a reference captured is not read again: a quote link in it stays a link.
+      assert captured =~ "3 | #{captured_link}"
+
+      assert ComposerContext.for_history("Why #{link}?", %{"records" => [terminal]}, & &1) ==
+               {"Why #{quoted}?", ""}
     end
 
     test "a link that is not a quote is left as written" do

@@ -967,7 +967,8 @@ defmodule HalC2.TextGeneration do
                 fn conn, _init ->
                   acp_prompt(conn, dir, selection["model"], prompt, false, attachments, caller)
                 end,
-                mode
+                mode,
+                last_words: true
               )
           end
         catch
@@ -975,12 +976,24 @@ defmodule HalC2.TextGeneration do
         end
       end)
 
-    case Task.yield(task, timeout()) || Task.shutdown(task, :brutal_kill) do
+    result = Task.yield(task, timeout()) || Task.shutdown(task, :brutal_kill)
+
+    result =
+      with {:ok, {:error, reason}} <- result,
+           %{} = error <- died(reason),
+           do: {:ok, {:error, error}},
+           else: (_ -> result)
+
+    case result do
       {:ok, {:ok, text}} ->
         case JSON.decode(json_object(text)) do
           {:ok, %{} = out} -> {:ok, out}
           _ -> {:error, "#{label} returned invalid structured output."}
         end
+
+      # The agent died (`with_agent/5`'s `last_words`): how, and what it printed.
+      {:ok, {:error, %{"ended" => true, "message" => message} = error}} ->
+        {:error, HalC2.Acp.Stderr.last_words("#{label} request failed: #{message}", error)}
 
       # Cursor's run that ended badly gives nothing, whatever it printed first.
       {:ok, {:error, "The request was cancelled."}} when cursor ->
@@ -1044,6 +1057,12 @@ defmodule HalC2.TextGeneration do
     retried == nil && driver(selection["instanceId"]) == "cursor" &&
       String.contains?(String.downcase(message), "sandbox")
   end
+
+  # How an agent that died ended (`HalC2.Acp.with_agent/5`'s `last_words`): the failure
+  # its calls met, or the exit of a call that found its connection already stopped.
+  defp died(%{"ended" => true, "message" => message} = error) when is_binary(message), do: error
+  defp died({{:shutdown, {:ended, error}}, _call}), do: died(error)
+  defp died(_reason), do: nil
 
   # An OpenCode generation the model provider failed, in fixed plain words: the
   # provider's own text (sometimes only "<none>") never reaches the user.
@@ -1241,10 +1260,16 @@ defmodule HalC2.TextGeneration do
           "Return only the requested JSON object.\n\n" <> prompt
 
       result =
-        HalC2.Acp.with_agent(id, dir, fn conn, _init ->
-          with :ok <- AntigravitySession.authenticate(conn, id),
-               do: acp_prompt(conn, dir, model, prompt, true, [], caller)
-        end)
+        HalC2.Acp.with_agent(
+          id,
+          dir,
+          fn conn, _init ->
+            with :ok <- AntigravitySession.authenticate(conn, id),
+                 do: acp_prompt(conn, dir, model, prompt, true, [], caller)
+          end,
+          nil,
+          last_words: true
+        )
 
       remove_antigravity_session(id, dir)
 

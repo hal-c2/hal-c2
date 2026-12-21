@@ -29,15 +29,25 @@ const OUTCOME: Record<string, string> = {
   alreadyRedeemed: "That credit was already redeemed.",
 };
 
+/** Limits are asked for afresh on opening at most this often, unless the user asks. */
+const CHECK_EVERY_MS = 5 * 60_000;
+
 /**
  * Limits: what is left of each subscription's rolling windows, pooled per
  * provider over this machine's accounts and the accounts its usage hubs
  * report. An account both report counts once. A banked reset credit is spent
  * from here, after a confirmation, through the hub when a hub holds it.
- * Limits are followed only while the page is open.
+ * Limits are followed only while the page is open, and checked on opening when
+ * the last check is over five minutes old.
  */
 export function usageLimitsSection(host: SectionHost): SettingsSection {
   const { client } = host;
+  let checkedAt = Number.NEGATIVE_INFINITY;
+
+  const check = () => {
+    checkedAt = host.now();
+    return client.mcCall("server.refreshProviders", {});
+  };
   let snapshot: UsageLimitsSnapshot | null = null;
   let label = "This machine";
   let environmentId = "local";
@@ -99,6 +109,7 @@ export function usageLimitsSection(host: SectionHost): SettingsSection {
         snapshot = next;
         host.refresh();
       });
+      if (host.now() - checkedAt >= CHECK_EVERY_MS) void host.track(check().catch(() => {}));
       void host.track(
         client.getServerConfig().then(
           (config) => {
@@ -193,7 +204,7 @@ export function usageLimitsSection(host: SectionHost): SettingsSection {
         label: "Check limits now",
         run: () =>
           void host.track(
-            client.mcCall("server.refreshProviders", {}).then(
+            check().then(
               () => host.status("Limits checked.", "success"),
               (cause: unknown) =>
                 host.status(`Could not check limits: ${errorText(cause)}`, "error"),

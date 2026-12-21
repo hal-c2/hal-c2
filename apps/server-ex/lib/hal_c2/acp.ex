@@ -938,6 +938,13 @@ defmodule HalC2.Acp do
   defp error_message(_id, {:error, :antigravity_health_failed}),
     do: "Antigravity could not complete its local health check."
 
+  defp error_message(_id, {:error, {:antigravity_health_failed, %{"message" => ended} = reason}}),
+    do:
+      HalC2.Acp.Stderr.last_words(
+        "Antigravity could not complete its local health check. #{ended}.",
+        reason
+      )
+
   defp error_message(_id, {:error, :cursor_catalog_failed}),
     do: "Cursor SDK catalog request failed. Check server logs for details."
 
@@ -1052,6 +1059,8 @@ defmodule HalC2.Acp do
     Connection.call(conn, method, params, timeout)
   catch
     :exit, {reason, _} when reason in [:noproc, :normal] -> {:error, :closed}
+    # One that died saying why (`with_agent/5`'s `last_words`) failed the call so.
+    :exit, {{:shutdown, {:ended, error}}, _} -> {:error, error}
   end
 
   defp serve(conn, id, task) do
@@ -1094,7 +1103,9 @@ defmodule HalC2.Acp do
     end
   end
 
-  defp describe(%{"message" => message}) when is_binary(message), do: message
+  defp describe(%{"message" => message} = reason) when is_binary(message),
+    do: HalC2.Acp.Stderr.last_words(message, reason)
+
   defp describe(reason) when is_binary(reason), do: reason
   defp describe(reason), do: inspect(reason)
 
@@ -1256,57 +1267,63 @@ defmodule HalC2.Acp do
   end
 
   defp probe_session(id, dir, driver) do
-    with_agent(id, dir, fn conn, init ->
-      stage(
-        id,
-        :version,
-        get_in(init, ["agentInfo", "version"]) || "unknown"
-      )
+    with_agent(
+      id,
+      dir,
+      fn conn, init ->
+        stage(
+          id,
+          :version,
+          get_in(init, ["agentInfo", "version"]) || "unknown"
+        )
 
-      stage(id, :capabilities, init["agentCapabilities"] || %{})
-      stage(id, :auth_methods, length(init["authMethods"] || []))
-      stage(id, :meta, init["_meta"] || %{})
+        stage(id, :capabilities, init["agentCapabilities"] || %{})
+        stage(id, :auth_methods, length(init["authMethods"] || []))
+        stage(id, :meta, init["_meta"] || %{})
 
-      read_stage(id, :session)
+        read_stage(id, :session)
 
-      # Antigravity's models come from its sign-in and sessions
-      # (`HalC2.Acp.Antigravity.account/1`); a probe session would need a Google login.
-      case if(driver == "antigravity",
-             do: {:ok, %{}},
-             else: new_probe_session(conn, id, dir, driver)
-           ) do
-        {:ok, session} ->
-          session =
-            case Process.delete({__MODULE__, :settled, id}) do
-              [_ | _] = settled -> Map.put(session, "configOptions", settled)
-              _ -> session
+        # Antigravity's models come from its sign-in and sessions
+        # (`HalC2.Acp.Antigravity.account/1`); a probe session would need a Google login.
+        case if(driver == "antigravity",
+               do: {:ok, %{}},
+               else: new_probe_session(conn, id, dir, driver)
+             ) do
+          {:ok, session} ->
+            session =
+              case Process.delete({__MODULE__, :settled, id}) do
+                [_ | _] = settled -> Map.put(session, "configOptions", settled)
+                _ -> session
+              end
+
+            stage(id, :config, session_config(session))
+            stage(id, :models, models(session))
+            # Antigravity skips `session/new`, so its success proves no sign-in;
+            # its signed-out flag is owned by `HalC2.Acp.Antigravity` instead.
+            if driver != "antigravity", do: stage(id, :unauthenticated, false)
+
+            # Cursor's agent says who its key belongs to, and whether the
+            # catalog itself failed, on the session it opened.
+            if driver == "cursor" && is_map(get_in(session, ["_meta", "account"])),
+              do: stage(id, :account, get_in(session, ["_meta", "account"]))
+
+            case {driver, get_in(session, ["_meta", "catalogError"])} do
+              {"cursor", "timeout"} -> {:error, :cursor_catalog_timeout}
+              {"cursor", "failed"} -> {:error, :cursor_catalog_failed}
+              _ -> :ok
             end
 
-          stage(id, :config, session_config(session))
-          stage(id, :models, models(session))
-          # Antigravity skips `session/new`, so its success proves no sign-in;
-          # its signed-out flag is owned by `HalC2.Acp.Antigravity` instead.
-          if driver != "antigravity", do: stage(id, :unauthenticated, false)
+          # ACP's "authentication required".
+          {:error, %{"code" => -32000}} ->
+            {:error, :unauthenticated}
 
-          # Cursor's agent says who its key belongs to, and whether the
-          # catalog itself failed, on the session it opened.
-          if driver == "cursor" && is_map(get_in(session, ["_meta", "account"])),
-            do: stage(id, :account, get_in(session, ["_meta", "account"]))
-
-          case {driver, get_in(session, ["_meta", "catalogError"])} do
-            {"cursor", "timeout"} -> {:error, :cursor_catalog_timeout}
-            {"cursor", "failed"} -> {:error, :cursor_catalog_failed}
-            _ -> :ok
-          end
-
-        # ACP's "authentication required".
-        {:error, %{"code" => -32000}} ->
-          {:error, :unauthenticated}
-
-        {:error, _} = error ->
-          error
-      end
-    end)
+          {:error, _} = error ->
+            error
+        end
+      end,
+      nil,
+      last_words: true
+    )
     |> case do
       {:error, reason} -> {:error, start_failure(id, reason)}
       other -> other
@@ -1496,45 +1513,30 @@ defmodule HalC2.Acp do
 
   # A manual read does start the runtime: only `initialize`, as a session
   # would need a Google login. Ninety seconds without an answer, or any
-  # other failure to start, is the health check failing.
+  # other failure to start, is the health check failing; a runtime that died
+  # says how, with what it printed.
   defp antigravity_probe(id, dir) do
-    with {:ok, command, env} <- command(id),
-         {:ok, conn} <-
-           Connection.start_link(cmd: command, handler: self(), cd: dir, env: env, dialect: :v2) do
-      try do
-        case call_health(conn) do
-          {:ok, init} ->
-            stage(id, :version, get_in(init, ["agentInfo", "version"]) || "unknown")
-            stage(id, :capabilities, init["agentCapabilities"] || %{})
-            stage(id, :auth_methods, length(init["authMethods"] || []))
-            stage(id, :meta, init["_meta"] || %{})
-            stage(id, :config, [])
-            stage(id, :models, [])
-            :ok
-
-          {:error, _} = error ->
-            error
-        end
-      after
-        Connection.stop(conn)
-        HalC2.Acp.Antigravity.SessionFiles.release(HalC2.Acp.Antigravity.runtime_tmp(env))
-      end
-    else
-      {:error, detail} when is_binary(detail) -> {:error, detail}
-      {:error, _} -> {:error, :antigravity_health_failed}
-    end
-  end
-
-  defp call_health(conn) do
-    Connection.call(
-      conn,
-      "initialize",
-      initialize_params(),
-      HalC2.Acp.Antigravity.health_timeout()
+    with_agent(
+      id,
+      dir,
+      fn _conn, init ->
+        stage(id, :version, get_in(init, ["agentInfo", "version"]) || "unknown")
+        stage(id, :capabilities, init["agentCapabilities"] || %{})
+        stage(id, :auth_methods, length(init["authMethods"] || []))
+        stage(id, :meta, init["_meta"] || %{})
+        stage(id, :config, [])
+        stage(id, :models, [])
+        :ok
+      end,
+      nil,
+      last_words: true,
+      initialize_timeout: HalC2.Acp.Antigravity.health_timeout()
     )
     |> case do
-      {:ok, _} = ok -> ok
-      _ -> {:error, :antigravity_health_failed}
+      :ok -> :ok
+      {:error, detail} when is_binary(detail) -> {:error, detail}
+      {:error, %{"ended" => true} = ended} -> {:error, {:antigravity_health_failed, ended}}
+      {:error, _} -> {:error, :antigravity_health_failed}
     end
   catch
     :exit, {:timeout, _} -> {:error, :antigravity_health_timeout}
@@ -2285,27 +2287,86 @@ defmodule HalC2.Acp do
   @doc """
   Starts an instance's agent in `cwd` (for `runtime_mode`, see `command/2`),
   initializes it, and calls `fun.(conn, initialize_result)`; the agent stops when
-  `fun` returns.
+  `fun` returns. With `last_words: true` an agent that dies fails its calls with how
+  it ended and the last lines it printed (`"stderr"`, unredacted; show them with
+  `HalC2.Acp.Stderr.last_words/2`), as a thread's runtime does, for a failure the
+  user is shown; the caller traps exits meanwhile, as the connection then stops with
+  that failure. `initialize_timeout:` bounds `initialize` (30 seconds by default).
   """
-  def with_agent(id, cwd, fun, runtime_mode \\ nil) do
-    with {:ok, command, env} <- command(id, runtime_mode),
-         {:ok, conn} <-
-           Connection.start_link(cmd: command, handler: self(), cd: cwd, env: env, dialect: :v2) do
-      try do
-        with {:ok, init} <-
-               call_open(
-                 conn,
-                 "initialize",
-                 initialize_params(),
-                 Application.get_env(:hal_c2, :acp_initialize_timeout, 30_000)
-               ),
-             do: fun.(conn, init)
-      after
-        Connection.stop(conn)
+  def with_agent(id, cwd, fun, runtime_mode \\ nil, opts \\ []) do
+    last_words = Keyword.get(opts, :last_words, false)
 
-        if driver(id) == "antigravity",
-          do: HalC2.Acp.Antigravity.SessionFiles.release(HalC2.Acp.Antigravity.runtime_tmp(env))
+    with {:ok, command, env} <- command(id, runtime_mode) do
+      trapping(last_words, fn ->
+        conn_opts = [cmd: command, handler: self(), cd: cwd, env: env, dialect: :v2]
+
+        conn_opts =
+          if last_words,
+            do: conn_opts ++ [program: program(id), stderr_tail: true],
+            else: conn_opts
+
+        with {:ok, conn} <- Connection.start_link(conn_opts) do
+          try do
+            timeout =
+              Keyword.get_lazy(opts, :initialize_timeout, fn ->
+                Application.get_env(:hal_c2, :acp_initialize_timeout, 30_000)
+              end)
+
+            with {:ok, init} <- initialize(conn, last_words, timeout), do: fun.(conn, init)
+          after
+            Connection.stop(conn)
+            if last_words, do: flush_exit(conn)
+
+            if driver(id) == "antigravity",
+              do:
+                HalC2.Acp.Antigravity.SessionFiles.release(HalC2.Acp.Antigravity.runtime_tmp(env))
+          end
+        end
+      end)
+    end
+  end
+
+  # What a connection's failures name the agent as: a thread's runtime's names.
+  defp program(id), do: if(driver(id) == @registry, do: "ACP", else: label(id))
+
+  # An agent that dies as it starts stops its connection before the call reaches it.
+  defp initialize(conn, false, timeout),
+    do: call_open(conn, "initialize", initialize_params(), timeout)
+
+  defp initialize(conn, true, timeout) do
+    Connection.call(conn, "initialize", initialize_params(), timeout)
+  catch
+    :exit, reason -> Connection.gone(conn, reason)
+  end
+
+  defp trapping(false, fun), do: fun.()
+
+  defp trapping(true, fun) do
+    trap = Process.flag(:trap_exit, true)
+
+    try do
+      fun.()
+    after
+      Process.flag(:trap_exit, trap)
+
+      # A linked process that failed meanwhile left a message; a caller that did not
+      # trap exits stops on it as it would have.
+      unless trap do
+        receive do
+          {:EXIT, _from, reason} when reason != :normal -> exit(reason)
+        after
+          0 -> :ok
+        end
       end
+    end
+  end
+
+  # The stopped connection's exit, once its link has delivered it.
+  defp flush_exit(conn) do
+    receive do
+      {:EXIT, ^conn, _reason} -> :ok
+    after
+      1_000 -> :ok
     end
   end
 

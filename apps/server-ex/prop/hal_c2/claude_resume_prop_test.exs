@@ -62,7 +62,6 @@ defmodule HalC2.ClaudeResumePropTest do
             HalC2.Prop.stop_services()
             System.delete_env("FAKE_CLAUDE_USAGE")
             System.delete_env("FAKE_CLAUDE_ARGV_LOG")
-            System.delete_env("FAKE_CLAUDE_KEEPS_SESSION")
 
             (result == :ok)
             |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
@@ -86,9 +85,6 @@ defmodule HalC2.ClaudeResumePropTest do
     System.put_env("FAKE_CLAUDE_USAGE", "1")
     # Every start's arguments, for how many resumed a session (`resumes/0`).
     System.put_env("FAKE_CLAUDE_ARGV_LOG", Path.join(home, "claude-argv.log"))
-    # A resumed process is in the session it resumed, so a rewind to a turn from before a
-    # `/clear` goes on in the cleared session (#3396).
-    System.put_env("FAKE_CLAUDE_KEEPS_SESSION", "1")
 
     HalC2.Prop.start_services([
       {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},

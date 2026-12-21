@@ -29,6 +29,32 @@ struct FakeList {
     linked: HashMap<i64, Vec<Value>>,
     revision: i64,
     calls: Vec<(String, Value)>,
+    /// Another member's pull requests, by its environment.
+    peers: HashMap<String, Vec<Value>>,
+    /// The environment each `pullRequests.list` asked, in order.
+    listed_on: Vec<String>,
+}
+
+/// A pull request, as the MC of `environment` lists it.
+pub fn list_on(mc: &mut FakeMc, environment: &str, project: &str, number: i64, title: &str) {
+    let pr = entry(project, number, title, "octo", "open", false, false);
+    if environment == mc.environment_id {
+        mc.part::<FakeList>().entries.push(pr);
+        return;
+    }
+    mc.part::<FakeList>()
+        .peers
+        .entry(environment.to_owned())
+        .or_default()
+        .push(pr);
+}
+
+/// How often `environment` was asked for its pull requests.
+pub fn listed_on(mc: &FakeMc, environment: &str) -> usize {
+    let Some(fake) = mc.peek::<FakeList>() else {
+        return 0;
+    };
+    fake.listed_on.iter().filter(|e| *e == environment).count()
 }
 
 fn entry(
@@ -63,8 +89,13 @@ fn list(mc: &mut FakeMc, rpc: &Rpc) -> Value {
     let draft = text(&rpc.payload["filters"]["draft"]);
     let project = text(&rpc.payload["projectId"]);
     let mut entries = Vec::new();
-    if rpc.environment == environment {
-        for pr in &fake.entries {
+    let listed = if rpc.environment == environment {
+        Some(&fake.entries)
+    } else {
+        fake.peers.get(&rpc.environment)
+    };
+    {
+        for pr in listed.into_iter().flatten() {
             let is_draft = pr["isDraft"].as_bool() == Some(true);
             if state != "all" && text(&pr["state"]) != state {
                 continue;
@@ -99,6 +130,9 @@ fn extension(mc: &mut FakeMc) {
             .push((rpc.method.clone(), rpc.payload.clone()));
         match rpc.method.as_str() {
             "pullRequests.list" => {
+                mc.part::<FakeList>()
+                    .listed_on
+                    .push(rpc.environment.clone());
                 let refusal = mc.part::<FakeList>().refusal.clone();
                 if !refusal.is_empty() && rpc.environment == mc.environment_id {
                     mc.refuse_with(
@@ -141,7 +175,7 @@ fn extension(mc: &mut FakeMc) {
     });
 }
 
-fn page(world: &World) -> Value {
+pub fn page(world: &World) -> Value {
     world.state("pullRequestList")
 }
 
@@ -337,7 +371,7 @@ pub fn register(steps: &mut Steps) {
                     && brick.shows(w, "Fix tax rounding").unwrap_or(false)
             })?;
             expect!(
-                brick.shows(world, "#12 · octocat · topic-12 → main")?,
+                brick.shows(world, "#12 · octocat · topic-12 › main")?,
                 "the pull request's number, author and branches are not drawn"
             );
             Ok(())
