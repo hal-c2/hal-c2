@@ -32,6 +32,13 @@ defmodule HalC2.Vcs.Watch do
   thread whose worktree is this checkout, by any path to it, takes that branch (upstream
   #31599, #23422). A detached HEAD names no branch and moves none. Each time is a
   receipt, `[:hal_c2, :vcs, :branch_followed]` telemetry with `%{cwd:, branch:}`.
+
+  No git the watcher runs is without a time limit, so a git that hangs (a stuck credential
+  helper, an fsmonitor, a network filesystem) holds neither the watcher nor its subscribers
+  (hal-c2#3312). Each read, the first one included, gets git status's limit as a whole
+  (`Vcs.status_timeout/0`), and HEAD, read on this process, a few seconds. A read that runs
+  past it is dropped: the status held stands until the next refresh or timed fetch reads
+  the checkout again.
   """
 
   use GenServer, restart: :temporary
@@ -46,10 +53,14 @@ defmodule HalC2.Vcs.Watch do
   @doc "Adds `pid` as a subscriber under `ref` (`HalC2.Watchers`); returns the snapshot event."
   def subscribe(cwd, pid, ref \\ nil) do
     case DynamicSupervisor.start_child(@supervisor, {__MODULE__, cwd}) do
-      {:ok, watch} -> GenServer.call(watch, {:subscribe, pid, ref}, 30_000)
-      {:error, {:already_started, watch}} -> GenServer.call(watch, {:subscribe, pid, ref}, 30_000)
+      {:ok, watch} -> call_subscribe(watch, pid, ref)
+      {:error, {:already_started, watch}} -> call_subscribe(watch, pid, ref)
     end
   end
+
+  # A new watcher answers once its first read, bounded by the status limit, is done.
+  defp call_subscribe(watch, pid, ref),
+    do: GenServer.call(watch, {:subscribe, pid, ref}, Vcs.status_timeout() + 5_000)
 
   def unsubscribe(cwd, pid, ref \\ nil) do
     if watch = lookup(cwd), do: GenServer.cast(watch, {:unsubscribe, pid, ref})
@@ -134,6 +145,8 @@ defmodule HalC2.Vcs.Watch do
     ArgumentError -> nil
   end
 
+  # The first read runs after `init/1`, so the supervisor starting watchers for other
+  # checkouts is not held behind it.
   @impl true
   def init(cwd) do
     read = stamp()
@@ -142,20 +155,32 @@ defmodule HalC2.Vcs.Watch do
      %{
        cwd: cwd,
        subscribers: %{},
-       local: Vcs.local_status(cwd),
-       remote: Vcs.remote_status(cwd, pr: true),
+       local: nil,
+       remote: nil,
        timer: schedule_fetch(),
-       pr_branch: Git.current_branch(cwd),
+       pr_branch: nil,
        read: read,
        pr_read: read,
        lookup: nil,
        reading: nil,
        followed: nil
-     }, {:continue, :follow}}
+     }, {:continue, :read}}
   end
 
+  # One that runs past the limit shows the checkout as one whose status cannot be read
+  # (`Vcs.local_status/1`) until the next refresh or timed fetch reads it.
   @impl true
-  def handle_continue(:follow, state), do: {:noreply, follow(state)}
+  def handle_continue(:read, %{cwd: cwd} = state) do
+    {local, remote, branch} =
+      case bounded(fn ->
+             {Vcs.local_status(cwd), Vcs.remote_status(cwd, pr: true), Git.current_branch(cwd)}
+           end) do
+        {:ok, read} -> read
+        _ -> {Vcs.not_a_repo(), nil, nil}
+      end
+
+    {:noreply, follow(%{state | local: local, remote: remote, pr_branch: branch})}
+  end
 
   @impl true
   def handle_call({:subscribe, pid, ref}, _from, state) do
@@ -179,23 +204,13 @@ defmodule HalC2.Vcs.Watch do
   end
 
   # HEAD is read here and a new branch published at once; the rest is read off this
-  # process (`start_read/2`). Every read that began before this one loses to it.
+  # process (`start_read/2`). Every read that began before this one loses to it. A HEAD
+  # git does not give in time leaves what is held to the full read.
   def handle_cast(:refresh, state) do
-    read_at = stamp()
-    branch = Git.current_branch(state.cwd)
-    same? = branch == state.pr_branch
-
-    # A switched branch has no pull request yet; none read before the switch is its.
-    pr_read = if same?, do: state.pr_read, else: read_at
-    state = %{state | pr_branch: branch, read: read_at, pr_read: pr_read}
-
-    state =
-      case on_branch(state.local, branch) do
-        same when same == state.local -> state
-        local -> update(state, local, state.remote && Map.put(state.remote, "pr", nil))
-      end
-
-    {:noreply, read(state, :read)}
+    case head(state.cwd) do
+      {:ok, branch} -> {:noreply, read(on_head(state, branch), :read)}
+      :error -> {:noreply, read(state, :read)}
+    end
   end
 
   # The full read lands when nothing began after it. A local change keeps the pull
@@ -360,8 +375,8 @@ defmodule HalC2.Vcs.Watch do
     # The counts first: the working tree is read only for a branch that fell behind.
     with %{"hasUpstream" => true, "aheadCount" => 0, "behindCount" => behind} when behind > 0 <-
            remote,
-         %{"isRepo" => true, "isDefaultRef" => true, "hasWorkingTreeChanges" => false} <-
-           Vcs.local_status(cwd),
+         {:ok, %{"isRepo" => true, "isDefaultRef" => true, "hasWorkingTreeChanges" => false}} <-
+           bounded(fn -> Vcs.local_status(cwd) end),
          id when is_binary(id) <- HalC2.Projects.at(cwd),
          true <- HalC2.Settings.for_project(id)["defaultAutoPull"] == true,
          pulled <- Vcs.pull(%{"cwd" => cwd}) do
@@ -373,7 +388,10 @@ defmodule HalC2.Vcs.Watch do
 
         # The pre-pull status is stale (still behind): read the repository again.
         _ ->
-          Vcs.remote_status(cwd, pr: true) || remote
+          case bounded(fn -> Vcs.remote_status(cwd, pr: true) end) do
+            {:ok, %{} = pulled} -> pulled
+            _ -> remote
+          end
       end
     else
       _ -> remote
@@ -386,8 +404,8 @@ defmodule HalC2.Vcs.Watch do
 
     {pid, ref} =
       spawn_monitor(fn ->
-        if remote = Vcs.remote_status(cwd, pr: :fresh),
-          do: GenServer.cast(watcher, {:pr_found, branch, remote, read_at})
+        with {:ok, %{} = remote} <- bounded(fn -> Vcs.remote_status(cwd, pr: :fresh) end),
+             do: GenServer.cast(watcher, {:pr_found, branch, remote, read_at})
       end)
 
     %{state | lookup: {ref, false, pid}}
@@ -406,15 +424,17 @@ defmodule HalC2.Vcs.Watch do
 
     {pid, ref} =
       spawn_monitor(fn ->
-        remote = Vcs.remote_status(cwd)
-        GenServer.cast(watcher, {:read, read_at, Vcs.read_status(cwd), remote})
+        with {:ok, {local, remote}} <-
+               bounded(fn -> {Vcs.read_status(cwd), Vcs.remote_status(cwd)} end),
+             do: GenServer.cast(watcher, {:read, read_at, local, remote})
       end)
 
     %{state | reading: {ref, false, pid}}
   end
 
   # Fetched first, then stamped: the fetch can move the base the Changes totals are
-  # counted against, and a read that began while it ran is older (upstream #28600).
+  # counted against, and a read that began while it ran is older (upstream #28600). The
+  # automatic pull is a git action, not a read, and is left to run out.
   defp start_read(state, :fetch) do
     watcher = self()
     cwd = state.cwd
@@ -423,13 +443,46 @@ defmodule HalC2.Vcs.Watch do
       spawn_monitor(fn ->
         Vcs.fetch_upstream(cwd)
         read_at = stamp()
-        branch = Git.current_branch(cwd)
-        remote = maybe_auto_pull(cwd, Vcs.remote_status(cwd, pr: true))
-        GenServer.cast(watcher, {:fetched, read_at, branch, Vcs.read_status(cwd), remote})
+
+        with {:ok, {branch, remote}} <-
+               bounded(fn -> {Git.current_branch(cwd), Vcs.remote_status(cwd, pr: true)} end),
+             remote = maybe_auto_pull(cwd, remote),
+             {:ok, local} <- bounded(fn -> Vcs.read_status(cwd) end),
+             do: GenServer.cast(watcher, {:fetched, read_at, branch, local, remote})
       end)
 
     %{state | reading: {ref, false, pid}}
   end
+
+  defp on_head(state, branch) do
+    read_at = stamp()
+    same? = branch == state.pr_branch
+
+    # A switched branch has no pull request yet; none read before the switch is its.
+    pr_read = if same?, do: state.pr_read, else: read_at
+    state = %{state | pr_branch: branch, read: read_at, pr_read: pr_read}
+
+    case on_branch(state.local, branch) do
+      same when same == state.local -> state
+      local -> update(state, local, state.remote && Map.put(state.remote, "pr", nil))
+    end
+  end
+
+  # HEAD's branch, nil when detached; `:error` when git did not answer within the few
+  # seconds the index lock check gets (`:vcs_status_limits` overrides them).
+  defp head(cwd) do
+    limit = Application.get_env(:hal_c2, :vcs_status_limits, [])[:timeout] || 5_000
+
+    case Git.ok(cwd, ~w(symbolic-ref -q HEAD), timeout: limit) do
+      {:ok, "refs/heads/" <> branch} -> {:ok, String.trim(branch)}
+      {:ok, _} -> {:ok, nil}
+      {:error, {_status, _err}} -> {:ok, nil}
+      {:error, _not_answered} -> :error
+    end
+  end
+
+  # Runs one of the watcher's reads within git status's time limit (`Git.within/2`).
+  defp bounded(fun), do: Git.within(Vcs.status_timeout(), fun)
 
   # The status held, naming `branch` (HEAD, read alone) as the one checked out.
   defp on_branch(%{"isRepo" => true, "refName" => shown} = local, branch)

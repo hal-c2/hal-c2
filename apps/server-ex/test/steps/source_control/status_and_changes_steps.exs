@@ -126,6 +126,75 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     context
   end
 
+  # Git in the MC's place (`:git_command`) that, in the project's checkout, never answers
+  # while `hang` exists; every read there gets half a second (`:vcs_status_limits`).
+  step "git stops answering in {string}", %{args: [title]} = context do
+    root = World.project(context, title).root
+    dir = HalC2.Test.Mc.tmp_dir(context.mc, "hanging-git")
+    script = Path.join(dir, "git")
+    real = System.find_executable("git")
+    checkout = HalC2.Paths.canonical(root) || root
+
+    File.write!(script, """
+    #!/bin/sh
+    if [ -e #{sh(Path.join(dir, "hang"))} ] && [ "$(pwd -P)" = #{sh(checkout)} ]; then exec sleep 120; fi
+    exec #{sh(real)} "$@"
+    """)
+
+    File.chmod!(script, 0o755)
+    File.write!(Path.join(dir, "hang"), "")
+    limits = Application.get_env(:hal_c2, :vcs_status_limits, [])
+    World.put_app_env(:git_command, script)
+    World.put_app_env(:vcs_status_limits, Keyword.put(limits, :timeout, 500))
+    Map.merge(context, %{hanging_git: dir, status_limits: limits})
+  end
+
+  step "{string} changes in {string} and its status is read again",
+       %{args: [path, title]} = context do
+    root = World.project(context, title).root
+    File.mkdir_p!(Path.dirname(Path.join(root, path)))
+    File.write!(Path.join(root, path), "export const cart = 1\n")
+    :ok = HalC2.Vcs.Watch.refresh(root)
+    context
+  end
+
+  # Answered while the watcher's read waits on git, with what it held before.
+  step "another client opening {string} is shown its status as it was",
+       %{args: [title]} = context do
+    root = World.project(context, title).root
+    first = context.vcs
+    second = World.watch_vcs(context, root, "second").vcs
+    assert second.local == first.local
+    Map.put(context, :vcs, first)
+  end
+
+  # The read's end is the receipt: it ran past its limit and published nothing.
+  step "the read that did not finish leaves the status shown as it was", context do
+    assert HalC2.Test.VcsWatch.settle_cwd(context.vcs.cwd).local == context.vcs.local
+    context
+  end
+
+  step "git answers again and the status of {string} is read again",
+       %{args: [title]} = context do
+    File.rm!(Path.join(context.hanging_git, "hang"))
+    Application.put_env(:hal_c2, :vcs_status_limits, context.status_limits)
+    :ok = HalC2.Vcs.Watch.refresh(World.project(context, title).root)
+    context
+  end
+
+  step "the thread's status shows the change to {string}", %{args: [path]} = context do
+    {event, context} =
+      World.await_vcs(
+        context,
+        &(&1["_tag"] == "localUpdated" and
+            Enum.any?(&1["local"]["workingTree"]["files"], fn f -> f["path"] == path end)),
+        10_000
+      )
+
+    assert event["local"]["hasWorkingTreeChanges"]
+    context
+  end
+
   # --- background fetches -----------------------------------------------------------
 
   defp fetch_interval(context, seconds) do
