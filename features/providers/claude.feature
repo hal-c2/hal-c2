@@ -1687,16 +1687,17 @@ Feature: Claude
     Then the subagent stays running until Claude reports it finished
 
   # Upstream #19464: a background subagent stayed running after Claude's process exited without
-  # reporting it; the exit now settles it.
+  # reporting it; the exit now settles it. hal-c2#3319: one the exit cut off reads as interrupted,
+  # as after a release, not as failed.
   Scenario Outline: A Claude background subagent is settled when Claude's process ends
     Given Claude launched a subagent in the background and the launching turn completed
     When Claude's process <ends> without reporting the subagent finished
     Then the subagent is <status>
 
     Examples:
-      | ends                   | status    |
-      | exits unexpectedly     | failed    |
-      | is stopped by the user | cancelled |
+      | ends                   | status      |
+      | exits unexpectedly     | interrupted |
+      | is stopped by the user | cancelled   |
 
   # Upstream #28356: a Stop that closed a Claude process still running a background subagent,
   # followed by a new turn before the old process exited, left the subagent running for good.
@@ -3284,6 +3285,12 @@ Feature: Claude
   @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Releasing a Claude session ends its background subagents
     When the MC releases a Claude session with background subagents still running
+    Then the thread shows those subagents as interrupted
+
+  # hal-c2#3319: Force stop killed the runtime before it could end the background subagents it ran,
+  # so they never read as interrupted.
+  Scenario: Force stopping a Claude turn ends its background subagents
+    When the user force stops a Claude turn while an earlier turn's background subagents still run
     Then the thread shows those subagents as interrupted
 
   # Upstream #35333: subagent hover cards show reasoning effort again.

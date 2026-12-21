@@ -745,7 +745,11 @@ defmodule HalC2.Orchestration do
       kill_runtimes(thread_id)
       if plugin_runtime, do: kill_process(plugin_runtime)
       HalC2.Subprocess.kill_thread(thread_id, programs)
-      :ok = HalC2.Orchestration.TurnWriter.abandon(thread_id, run_id, "interrupted", nil)
+      # Its runtime went with what it kept running from earlier turns: background
+      # subagents and commands end with the run (`lost`), as a release ends them.
+      :ok =
+        HalC2.Orchestration.TurnWriter.abandon(thread_id, run_id, "interrupted", nil, lost: true)
+
       HalC2.Orchestration.Delegation.stop_wakes(thread_id, run_id, stop: false)
       HalC2.Orchestration.Delegation.child_stopped(thread_id)
       {:ok, %{"sequence" => sequence(thread_id)}}

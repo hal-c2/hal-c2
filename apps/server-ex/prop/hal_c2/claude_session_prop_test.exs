@@ -30,7 +30,10 @@ defmodule HalC2.ClaudeSessionPropTest do
   unless Claude started the turn and it failed: that ends the work and keeps the
   process. Stopping between turns ends the background work with its process, and so
   does the MC letting go of the runtime: no subagent of the thread is left running
-  (Upstream #36569). Plan
+  (Upstream #36569). Claude's process exiting between turns ends that work too, and so
+  does the user force stopping a later turn on the same process, which kills the
+  runtime: the subagents read as interrupted, not running and not failed
+  (hal-c2#3319). Plan
   mode Claude entered itself lasts one turn: the next one runs in the thread's mode. A
   prompt Claude acknowledges but never starts a turn for fails, keeps the process, and
   keeps no room in the conversation for an answer that is not coming (#1735), unless
@@ -93,7 +96,8 @@ defmodule HalC2.ClaudeSessionPropTest do
     never_start_streaming: "never start a turn, mid-answer",
     start_failing: "start a turn, then fail",
     which_tools: "which tools",
-    halfway: "answer halfway"
+    halfway: "answer halfway",
+    waiting: "wait for me"
   }
   @fake_claude Path.expand("../../test/support/fake_claude.py", __DIR__)
   @wait_ms 15_000
@@ -207,6 +211,31 @@ defmodule HalC2.ClaudeSessionPropTest do
                 1
               ),
             do: {:set, {:var, n}, {:call, __MODULE__, :turn, [n, model, true, text]}}
+
+      {history, state, result} = run_commands(__MODULE__, commands)
+      assert result == :ok, HalC2.Prop.report(commands, history, state, result)
+    after
+      stop_case()
+    end
+  end
+
+  # hal-c2#3319, checked by the model on every run, rare as PropEr draws it: background
+  # work Force stop cuts off, and then work Claude's process exiting between turns cuts
+  # off, reads as interrupted.
+  test "background work cut off by Force stop or an exit reads as interrupted" do
+    start(false, true)
+
+    try do
+      calls = [
+        {:turn, [1, "claude-opus-4-6", true, :background]},
+        {:force_stop, [2, "claude-opus-4-6", true]},
+        {:turn, [3, "claude-opus-4-6", true, :background]},
+        {:exit_between_turns, []}
+      ]
+
+      commands =
+        for {{name, args}, n} <- Enum.with_index(calls, 1),
+            do: {:set, {:var, n}, {:call, __MODULE__, name, args}}
 
       {history, state, result} = run_commands(__MODULE__, commands)
       assert result == :ok, HalC2.Prop.report(commands, history, state, result)
@@ -378,7 +407,7 @@ defmodule HalC2.ClaudeSessionPropTest do
       n: 1
     }
 
-  @turn_texts Map.keys(@texts) -- [:halfway]
+  @turn_texts Map.keys(@texts) -- [:halfway, :waiting]
   @unstarted [:never_start, :never_start_streaming]
   # Texts whose turn fails. None is refused: the next message would quote it to the fake.
   @failing [:start_failing | @unstarted]
@@ -403,6 +432,7 @@ defmodule HalC2.ClaudeSessionPropTest do
         [n, oneof(@models), oneof([:unset, false, true]), oneof(@held_texts)]}},
       {2, {:call, __MODULE__, :let_go, []}},
       {2, {:call, __MODULE__, :lose, [oneof([:messages, :file, :head])]}}
+      | cut_off(state)
     ])
   end
 
@@ -419,6 +449,16 @@ defmodule HalC2.ClaudeSessionPropTest do
         {2, {:call, __MODULE__, :release, [held.n]}},
         {1, {:call, __MODULE__, :adopt, [oneof([:current, :older])]}}
       ])
+
+  # What cuts off background work while it runs is drawn often then, rare as it is.
+  # Force stop runs a turn on the selection the process up runs, so it reuses it.
+  defp cut_off(%{session: true, background: true, launch: {model, fast}, n: n}),
+    do: [
+      {4, {:call, __MODULE__, :exit_between_turns, []}},
+      {4, {:call, __MODULE__, :force_stop, [n, model, fast]}}
+    ]
+
+  defp cut_off(_state), do: []
 
   defp model(%{launch: {model, _fast}}), do: frequency([{2, model}, {1, oneof(@models)}])
   defp model(_state), do: oneof(@models)
@@ -443,11 +483,22 @@ defmodule HalC2.ClaudeSessionPropTest do
       not (refused?(state, model, fast) and text in @failing) and
         not (text == :compact and (state.marked or state.lost))
 
-  # The MC lets go of an idle runtime only; a transcript is lost with no process up.
+  # The MC lets go of an idle runtime only; a transcript is lost with no process up,
+  # and only one Claude wrote: not that of a new session it never started.
   def precondition(%{held: nil} = state, {:call, _, :let_go, []}), do: state.session
 
+  # Force stop and an exit between turns cut off background work the process runs. The
+  # turn force stopped carries no refused messages: the fake would answer those first.
+  def precondition(%{held: nil} = state, {:call, _, :exit_between_turns, []}),
+    do: state.session and state.background
+
+  def precondition(%{held: nil} = state, {:call, _, :force_stop, [_n, model, fast]}),
+    do:
+      state.session and state.background and reused?(state, model, fast) and
+        state.missed == [] and not state.marked
+
   def precondition(%{held: nil} = state, {:call, _, :lose, [_]}),
-    do: state.launch != nil and not state.session and not state.lost
+    do: state.launch != nil and not state.session and not state.lost and not state.marked
 
   def precondition(%{held: nil}, {:call, _, name, _}),
     do: name in [:turn, :stop, :refuse_tools, :policy, :trust, :unreadable, :break_command]
@@ -506,6 +557,12 @@ defmodule HalC2.ClaudeSessionPropTest do
 
   def next_state(state, _result, {:call, _, :let_go, []}),
     do: %{state | session: false, background: false}
+
+  def next_state(state, _result, {:call, _, :exit_between_turns, []}),
+    do: %{state | session: false, background: false}
+
+  def next_state(state, _result, {:call, _, :force_stop, [_n, _model, _fast]}),
+    do: %{state | n: state.n + 1, session: false, background: false}
 
   def next_state(state, _result, {:call, _, :lose, [_]}), do: %{state | lost: true}
 
@@ -688,6 +745,14 @@ defmodule HalC2.ClaudeSessionPropTest do
   def postcondition(_state, {:call, _, :unreadable, [_]}, seen), do: seen == :ok
   def postcondition(_state, {:call, _, :break_command, [_]}, seen), do: seen == :ok
   def postcondition(_state, {:call, _, :let_go, []}, seen), do: seen == %{running: []}
+
+  # The background subagents it cut off read as interrupted, never running or failed
+  # (hal-c2#3319).
+  def postcondition(_state, {:call, _, :exit_between_turns, []}, seen),
+    do: interrupted?(seen.ended)
+
+  def postcondition(_state, {:call, _, :force_stop, _}, seen),
+    do: seen.status == "interrupted" and interrupted?(seen.ended)
   def postcondition(_state, {:call, _, :lose, [_]}, _seen), do: true
 
   # Nothing reaches Claude before it has answered about the server.
@@ -717,6 +782,8 @@ defmodule HalC2.ClaudeSessionPropTest do
 
   def postcondition(_state, {:call, _, :adopt, [_]}, seen),
     do: seen == %{adopted: :ok, held: true}
+
+  defp interrupted?(statuses), do: statuses != [] and Enum.all?(statuses, &(&1 == "interrupted"))
 
   # What reached Claude for a turn that ran: its text, after those of the turns refused
   # before it, oldest first, and the thread's history when handed it; a `/compact` alone.
@@ -983,6 +1050,99 @@ defmodule HalC2.ClaudeSessionPropTest do
     %{running: running}
   end
 
+  # Claude's process exits between turns, killed, with background work it ran still
+  # running: how the subagents it ran ended.
+  def exit_between_turns do
+    running = running_subagents()
+    [pid | _] = for %{"argv" => _, "pid" => pid} <- Enum.reverse(trace()), do: pid
+    {_, 0} = System.cmd("kill", ["-9", to_string(pid)])
+    %{ended: settled(running)}
+  end
+
+  # The user force stops a turn Claude holds open on the process up while background
+  # work an earlier turn left still runs on it: the MC kills the runtime and its
+  # process. How the turn and the subagents ended.
+  def force_stop(n, model, fast) do
+    running = running_subagents()
+    runs = MapSet.new(StreamState.list(current(@tid), "run"), & &1["id"])
+    dispatch(n, model, fast, :waiting)
+
+    %{"id" => run_id} =
+      await(
+        fn state ->
+          Enum.find(
+            StreamState.list(state, "run"),
+            &(not MapSet.member?(runs, &1["id"]) and &1["status"] == "running")
+          )
+        end,
+        "the turn never ran"
+      )
+
+    # Force stop ends the work itself: `TurnWatch`, which would end it with the runtime
+    # it saw go, waits until it has.
+    :ok = :sys.suspend(HalC2.Orchestration.TurnWatch)
+
+    try do
+      {:ok, _} =
+        Orchestration.dispatch(%{
+          "type" => "run.force-stop",
+          "threadId" => @tid,
+          "runId" => run_id
+        })
+    after
+      :sys.resume(HalC2.Orchestration.TurnWatch)
+    end
+
+    run =
+      await(
+        fn state ->
+          Enum.find(
+            StreamState.list(state, "run"),
+            &(&1["id"] == run_id and &1["status"] in ["completed", "failed", "interrupted"])
+          )
+        end,
+        "the turn never ended"
+      )
+
+    %{status: run["status"], ended: settled(running)}
+  end
+
+  defp running_subagents do
+    for %{"status" => status} = subagent <- StreamState.list(current(@tid), "subagent"),
+        status in ["running", "waiting"],
+        do: subagent["id"]
+  end
+
+  # Until none of the subagents `ids` runs: how each ended.
+  defp settled(ids) do
+    await(
+      fn state ->
+        ended =
+          for %{"id" => id} = subagent <- StreamState.list(state, "subagent"),
+              id in ids,
+              do: subagent["status"]
+
+        if not Enum.any?(ended, &(&1 in ["running", "waiting"])), do: ended
+      end,
+      "the subagents were left running"
+    )
+  end
+
+  # Until `fun` finds what it looks for in the thread's stream, re-read on each change.
+  defp await(fun, what, deadline \\ System.monotonic_time(:millisecond) + @wait_ms) do
+    case fun.(current(@tid)) do
+      nil ->
+        receive do
+          {:hal_c2_stream, @tid, _} -> await(fun, what, deadline)
+        after
+          max(deadline - System.monotonic_time(:millisecond), 0) -> raise what
+        end
+
+      found ->
+        found
+    end
+  end
+
   # Claude loses what the thread's session saved: its messages, or the transcript; or
   # the thread resumes it at a message Claude cannot resume at, a subagent's, with the
   # transcript kept.
@@ -1031,7 +1191,7 @@ defmodule HalC2.ClaudeSessionPropTest do
 
   defp runtime do
     case Registry.lookup(HalC2.Claude.Registry, @tid) do
-      [{pid, _}] -> :sys.get_state(pid)
+      [{pid, _}] -> if Process.alive?(pid), do: :sys.get_state(pid)
       [] -> nil
     end
   end
