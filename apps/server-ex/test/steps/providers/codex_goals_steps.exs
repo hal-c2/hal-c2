@@ -114,17 +114,18 @@ defmodule HalC2.Steps.Providers.CodexGoals do
     context
   end
 
+  # The goal's first turn stays open, with a command it started left running in the
+  # background (cmd-goal-bg), until the gate "goal-first-turn" opens; each turn Codex
+  # then starts for the goal waits for the gate "goal-turn-N" (fake_codex_goals.py).
   step "a Codex thread is working toward a goal", context do
-    context = World.fake_providers(context)
-    World.put_env("FAKE_CODEX_GOAL_STALL", "1")
-    World.put_app_env(:codex_goal_grace_ms, 200)
-    context = World.launch_on(context, @thread, "codex", "/goal #{@objective}")
-    World.await_provider_log(context, "codex", &goal_set?(&1, "active"))
-    context
+    step_working_toward_goal(context)
   end
 
   # The grace is cut short for the test; the run waits it out on the runtime's timer.
+  # Codex never starts its next turn: its gate stays shut.
   step "the run ends and Codex does not continue the goal within five seconds", context do
+    World.put_app_env(:codex_goal_grace_ms, 200)
+    World.open_gate(context, "goal-first-turn")
     state = World.await_runs(context, @thread, ["completed"])
     assert [_first_turn] = StreamState.list(state, "provider-turn")
     Map.put(context, :goal_state, state)
@@ -230,7 +231,127 @@ defmodule HalC2.Steps.Providers.CodexGoals do
     context
   end
 
+  # Codex starts the goal's next turn as the first ends; the command the first turn
+  # left running finishes during it.
+  step "a background command the agent started finishes", context do
+    World.open_gate(context, "goal-turn-1")
+    World.open_gate(context, "goal-first-turn")
+
+    state =
+      World.await_state(context, @thread, fn state ->
+        Enum.any?(
+          StreamState.list(state, "provider-turn"),
+          &(get_in(&1, ["nativeTurnRef", "nativeId"]) == "goal-turn-1" and
+              &1["status"] == "running")
+        )
+      end)
+
+    [first | _] =
+      state
+      |> StreamState.list("provider-turn")
+      |> Enum.map(&get_in(&1, ["nativeTurnRef", "nativeId"]))
+
+    finish_command(context, @thread, first, "cmd-goal-bg", "npm test -- --watch")
+    context
+  end
+
+  step "its result is steered into the running turn", context do
+    steer =
+      World.await_provider_log(
+        context,
+        "codex",
+        &match?(%{"in" => %{"method" => "turn/steer"}}, &1),
+        10_000
+      )
+
+    assert %{"expectedTurnId" => "goal-turn-1", "input" => [%{"text" => text} | _]} =
+             steer["in"]["params"]
+
+    assert text =~ "npm test -- --watch"
+
+    # It joined the goal's run instead of waiting behind it.
+    state =
+      World.await_state(context, @thread, fn state ->
+        Enum.any?(assistant_texts(state), &String.starts_with?(&1, "steered: "))
+      end)
+
+    assert ["running"] = state |> StreamState.list("run") |> statuses()
+    :ok = HalC2.Orchestration.Wake.drain()
+    assert [_once] = steers(context)
+    context
+  end
+
+  # The same command in a thread with no goal: its result waits for the turn that is
+  # running to end, and is not steered into it.
+  step "outside a goal the same result waits for the run to end", context do
+    title = "Codex without a goal"
+
+    # The command outlives the turn that started it; another turn runs when it ends.
+    context = World.launch_on(context, title, "codex", "start the dev server in the background")
+    World.await_runs(context, title, ["completed"])
+    await_item(context, title, "cmd-bg", "running")
+
+    [%{"nativeTurnRef" => %{"nativeId" => turn}}] =
+      World.stream(context, title) |> StreamState.list("provider-turn")
+
+    {{:ok, _}, context} = World.send_message(context, title, "wait")
+    World.await_runs(context, title, ["completed", "running"])
+    steers = length(steers(context))
+    finish_command(context, title, turn, "cmd-bg", "npm run dev")
+
+    # The wake waits as a run of its own behind the turn that runs.
+    World.await_runs(context, title, ["completed", "running", "queued"])
+    :ok = HalC2.Orchestration.Wake.drain()
+    assert length(steers(context)) == steers
+    context
+  end
+
   # --- helpers ------------------------------------------------------------------------
+
+  defp step_working_toward_goal(context) do
+    context = World.fake_providers(context)
+    World.put_env("FAKE_CODEX_GOAL_GATED", "1")
+    World.put_env("FAKE_CODEX_GATE", Path.join(context.mc.home, "gate"))
+    World.put_app_env(:codex_goal_grace_ms, 3_600_000)
+    context = World.launch_on(context, @thread, "codex", "/goal #{@objective}")
+    World.await_provider_log(context, "codex", &goal_set?(&1, "active"))
+    await_item(context, @thread, "cmd-goal-bg", "running")
+    context
+  end
+
+  defp await_item(context, title, native, status) do
+    World.await_state(context, title, fn state ->
+      Enum.any?(
+        StreamState.list(state, "turn-item"),
+        &(get_in(&1, ["nativeItemRef", "nativeId"]) == native and &1["status"] == status)
+      )
+    end)
+  end
+
+  # Codex reports the command the turn `turn` left running as finished.
+  defp finish_command(context, title, turn, item, command) do
+    {_pid, runtime} = World.codex_runtime(context, title)
+
+    World.codex_notify(context, title, "item/completed", %{
+      "threadId" => runtime.native_thread_id,
+      "turnId" => turn,
+      "item" => %{
+        "type" => "commandExecution",
+        "id" => item,
+        "command" => command,
+        "status" => "completed",
+        "aggregatedOutput" => "done",
+        "exitCode" => 0
+      }
+    })
+  end
+
+  defp steers(context),
+    do:
+      for(
+        %{"in" => %{"method" => "turn/steer"}} = entry <- World.provider_log(context, "codex"),
+        do: entry
+      )
 
   defp goal_calls(context) do
     for %{"in" => %{"method" => "thread/goal/" <> _ = method} = msg} <-

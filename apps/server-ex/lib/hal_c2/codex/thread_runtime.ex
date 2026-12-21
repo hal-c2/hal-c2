@@ -3675,6 +3675,20 @@ defmodule HalC2.Codex.ThreadRuntime do
   # moment after each one ends: those turns are the same run, which stays Working
   # until the goal stops being active, or Codex does not go on within the grace.
 
+  # The run Codex works toward an active goal in while one of its turns runs, unless
+  # the user stopped it. Between the goal's turns there is no turn to steer into.
+  defp goal_run(%{
+         turn: %{ids: %{run: run}, native_turn_id: turn},
+         stopped: false,
+         goal_stop: false,
+         goal: goal
+       })
+       when is_binary(turn) do
+    if Goals.active?(goal), do: run
+  end
+
+  defp goal_run(_state), do: nil
+
   # How long a goal's run waits for Codex's next turn (upstream's
   # CODEX_GOAL_CONTINUATION_GRACE).
   defp goal_grace_ms, do: Application.get_env(:hal_c2, :codex_goal_grace_ms, 5_000)
@@ -4506,13 +4520,20 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   # A turn telling Codex that a command it left in the background ended
-  # (apps/server CodexAdapterV2.ts).
+  # (apps/server CodexAdapterV2.ts). It waits for the running turn to end, but a goal's
+  # run ends only with the goal, so while Codex works toward one it is steered into the
+  # run (upstream #33268); the engine queues it still when the run cannot take it.
   defp wake(state, item, origin_run_id) do
     code = item["exitCode"]
 
     HalC2.Orchestration.Wake.deliver(
       state.thread_id,
       %{
+        "dispatchMode" =>
+          case goal_run(state) do
+            nil -> %{"type" => "queue_after_active"}
+            run -> %{"type" => "steer_active", "targetRunId" => run}
+          end,
         "text" => background_detail(item),
         "notification" => %{
           "source" => %{"kind" => "background_command"},
