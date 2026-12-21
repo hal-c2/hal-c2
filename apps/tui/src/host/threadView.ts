@@ -1288,9 +1288,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       }
       case "timeline.error.recover": {
         const recovery = planLimitRecovery(threadError()?.usageLimit?.code);
-        if (recovery && copy(recovery.copies, "Text")) {
-          store.setStatus(recovery.notice, "success");
-        }
+        if (!recovery) return true;
+        // The notice says what was copied, so it is the status line on success.
+        if (options.copyToClipboard?.(recovery.copies)) store.setStatus(recovery.notice, "success");
+        else store.setStatus("Clipboard not supported by this terminal.", "warning");
         return true;
       }
       case "timeline.message.toggle":
