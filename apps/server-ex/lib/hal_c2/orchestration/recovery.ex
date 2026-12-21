@@ -301,8 +301,11 @@ defmodule HalC2.Orchestration.Recovery do
     end
   end
 
+  # A stop the earlier MC was watching when it went is watched again, for every provider:
+  # its deadline went with that MC (hal-c2#3374).
   defp adopt(thread_id, survivor) do
-    survivor.snapshot.runtime.adopt(thread_id, survivor)
+    with :ok <- survivor.snapshot.runtime.adopt(thread_id, survivor),
+         do: HalC2.Orchestration.rewatch_stops(thread_id)
   catch
     kind, reason -> {kind, reason}
   end

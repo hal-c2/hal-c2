@@ -335,7 +335,10 @@ defmodule HalC2.Acp.ThreadRuntime do
       Registry.update_value(@registry, restored.thread_id, fn _ -> restored.agent end)
       if restored.temp_dir, do: HalC2.Acp.Antigravity.SessionFiles.keep(restored.temp_dir)
 
-      # A stop that was out when the MC went keeps its deadline.
+      # A stop that was out when the MC went keeps its agent's deadline, if it has one
+      # (`arm_cancel_timeout/1`); OpenCode has none, and the MC watches the stop again
+      # for every agent, marking it unanswered once its time is up
+      # (`HalC2.Orchestration.rewatch_stops/1`, hal-c2#3374).
       if restored.interrupted and restored.turn != nil, do: arm_cancel_timeout(restored)
 
       {:reply, :ok,
