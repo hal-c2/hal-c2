@@ -386,7 +386,7 @@ formed = {}
 for line in sys.stdin:
     msg = json.loads(line)
     method, params, mid = msg.get("method"), msg.get("params") or {}, msg.get("id")
-    log({"event": "request" if method else "response", "method": method, "id": mid,
+    log({"event": "request" if method else "response", "method": method, "id": mid, "pid": os.getpid(),
          "params": params, "result": msg.get("result"), "error": msg.get("error")})
 
     # Requests left unanswered, or answered with an error.

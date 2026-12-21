@@ -2787,34 +2787,7 @@ defmodule HalC2.Steps.Providers.Cursor do
     Acp.control(ctx, "cursor-cursor", %{"storeByCwd" => true})
     ctx = launch_cursor(ctx, "hello")
     assert [%{"status" => "completed"}] = Acp.await_runs(ctx.threads["Cursor"], 1)
-
-    Mc.ensure(
-      Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Vcs.Registry},
-        id: HalC2.Vcs.Registry
-      )
-    )
-
-    {_, project} = Enum.at(ctx.projects, 0)
-    branch = "hal-c2/cursor-moved"
-
-    {:ok, %{"worktree" => %{"path" => path}}} =
-      HalC2.Vcs.create_worktree(%{
-        "cwd" => project.root,
-        "refName" => "main",
-        "newRefName" => branch
-      })
-
-    {:ok, _} =
-      HalC2.Orchestration.dispatch(%{
-        "type" => "thread.metadata.update",
-        "commandId" => "cmd-#{System.unique_integer([:positive])}",
-        "threadId" => ctx.threads["Cursor"],
-        "branch" => branch,
-        "worktreePath" => path,
-        "expectedWorktreePath" => nil
-      })
-
-    Map.put(ctx, :moved, %{root: project.root, worktree: path})
+    Map.put(ctx, :moved, Acp.move_to_worktree(ctx, "Cursor", "hal-c2/cursor-moved"))
   end
 
   step "Cursor resumes the session from its original session directory", context do

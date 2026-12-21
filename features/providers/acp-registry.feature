@@ -1,5 +1,7 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/35951
+#   https://github.com/pingdotgg/t3code/pull/34794
+#   https://github.com/hal-c2/hal-c2/pull/3343
 #   https://github.com/pingdotgg/t3code/pull/35869
 #   https://github.com/pingdotgg/t3code/pull/35862
 #   https://github.com/pingdotgg/t3code/pull/35844
@@ -2980,6 +2982,22 @@ Feature: ACP registry agents
   Scenario: ACP tool input replacement discards obsolete arguments
     When an ACP v2 agent replaces a tool's input with only a new path
     Then the displayed arguments contain only that path
+
+  # Upstream #34794, hal-c2#3343: a thread moved into a worktree kept running its follow-ups in
+  # the old checkout, through the agent its live session had launched there. Every ACP agent
+  # is started again in the turn's folder; Cursor's session store is in cursor.feature.
+  @priority-high
+  Scenario Outline: An ACP thread moved into a worktree runs its follow-up there
+    Given an ACP thread started in the project folder and was later moved into a worktree
+    And <the agent's sessions>
+    When the user sends a follow-up in the moved thread
+    Then the agent is started again in the worktree
+    And <the follow-up's session>
+
+    Examples:
+      | the agent's sessions                          | the follow-up's session                                                 |
+      | the agent keeps its sessions across restarts  | the follow-up resumes the thread's session there                        |
+      | the agent loses its sessions when it restarts | the follow-up runs in a new session that is handed the thread's history |
 
   # Upstream #35951: ACP threads accept a model change after their session detaches.
   @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high

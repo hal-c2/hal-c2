@@ -22,6 +22,10 @@ defmodule HalC2.AcpModelSwitchPropTest do
   A turn stopped while its session is still opening never reaches the agent: neither
   its prompt nor a cancel for it is sent, and the next turn runs as if it had not been
   sent at all.
+
+  A thread moved to another folder (into a worktree, say) runs its next turn in an
+  agent started there, which resumes the thread's session. A turn in the folder the
+  last one ran in, with nothing in between, keeps the agent and its session.
   """
 
   use ExUnit.Case, async: false
@@ -81,7 +85,12 @@ defmodule HalC2.AcpModelSwitchPropTest do
       turns: 0,
       opened: false,
       lost: false,
-      model: "acme/fast"
+      model: "acme/fast",
+      # The folder the thread works in (`folder/1`), the one its last turn was served
+      # in, and whether nothing but moves happened since that turn.
+      dir: 0,
+      served: nil,
+      quiet: false
     }
 
   def command(state) do
@@ -93,6 +102,7 @@ defmodule HalC2.AcpModelSwitchPropTest do
       {2, {:call, __MODULE__, :settle, []}},
       {2, {:call, __MODULE__, :stop_turn, [state.sends, state.model]}},
       {1, {:call, __MODULE__, :restart, [boolean()]}},
+      {3, {:call, __MODULE__, :move, [1 - state.dir]}},
       {1, {:call, __MODULE__, :broken_turn, [state.sends]}}
     ])
   end
@@ -111,47 +121,58 @@ defmodule HalC2.AcpModelSwitchPropTest do
   def precondition(state, {:call, _, :stop_turn, [n, model]}),
     do: n == state.sends and model == state.model and state.opened and not state.lost
 
+  def precondition(state, {:call, _, :move, [to]}), do: to == 1 - state.dir
+
   def precondition(_state, _call), do: true
 
-  def next_state(state, _result, {:call, _, :turn, [_, model, _]}) do
+  # A turn the agent served leaves it quiet until anything but a move happens.
+  def next_state(state, result, {:call, _, name, _} = call) do
+    state = advance(state, result, call)
+    if name in [:turn, :move], do: state, else: %{state | quiet: false}
+  end
+
+  defp advance(state, _result, {:call, _, :turn, [_, model, _]}) do
     state = %{state | sends: state.sends + 1}
     # A message's model is the thread's from then on, as the composer shows what ran.
     if refused?(state, model),
-      do: state,
-      else: %{state | model: model, opened: true, lost: false, turns: state.turns + 1}
+      do: %{state | quiet: false},
+      else: %{
+        state
+        | model: model,
+          opened: true,
+          lost: false,
+          turns: state.turns + 1,
+          served: state.dir,
+          quiet: true
+      }
   end
 
+  defp advance(state, _result, {:call, _, :move, [to]}), do: %{state | dir: to}
+
   # The refused turn's session is open; what it was to be handed waits for the next turn.
-  def next_state(state, _result, {:call, _, :broken_turn, [_]}),
+  defp advance(state, _result, {:call, _, :broken_turn, [_]}),
     do: %{state | sends: state.sends + 1, opened: true}
 
-  def next_state(state, _result, {:call, _, :set_model, [model]}),
+  defp advance(state, _result, {:call, _, :set_model, [model]}),
     do: if(refused?(state, model), do: state, else: %{state | model: model})
 
   # The stopped message is never sent, so no later turn is handed it.
-  def next_state(state, _result, {:call, _, :stop_turn, [_, _]}),
+  defp advance(state, _result, {:call, _, :stop_turn, [_, _]}),
     do: %{state | sends: state.sends + 1}
 
   # Only a session the agent had can be lost.
-  def next_state(state, _result, {:call, _, :restart, [true]}),
+  defp advance(state, _result, {:call, _, :restart, [true]}),
     do: %{state | lost: state.opened}
 
-  def next_state(state, _result, _call), do: state
+  defp advance(state, _result, _call), do: state
 
   def postcondition(state, {:call, _, :turn, [_, model, level]}, result) do
     # A lost session is handed the thread, even when it holds only a refused turn.
     handed = if state.lost, do: " with #{state.turns} earlier turns", else: ""
 
-    cond do
-      refused?(state, model) ->
-        result == {:error, @refused}
-
-      state.switchable ->
-        result == {"completed", "model: #{model} at #{level || @levels[model]}" <> handed}
-
-      true ->
-        handed?(result, handed)
-    end
+    if refused?(state, model),
+      do: result == {:error, @refused},
+      else: served?(state, model, level, handed, result)
   end
 
   def postcondition(state, {:call, _, :set_model, [model]}, result) do
@@ -170,6 +191,31 @@ defmodule HalC2.AcpModelSwitchPropTest do
   def postcondition(_state, {:call, _, :detach, []}, result), do: result == :ok
   def postcondition(_state, {:call, _, :settle, []}, result), do: result == :ok
   def postcondition(_state, {:call, _, :restart, [_]}, result), do: result == :ok
+  def postcondition(_state, {:call, _, :move, [_]}, result), do: result == :ok
+
+  defp served?(state, model, level, handed, {status, text, where}) do
+    replied =
+      if state.switchable,
+        do:
+          {status, text} ==
+            {"completed", "model: #{model} at #{level || @levels[model]}" <> handed},
+        else: handed?({status, text}, handed)
+
+    replied and ran_where?(state, where)
+  end
+
+  defp served?(_state, _model, _level, _handed, _result), do: false
+
+  # The agent that served a turn was started in the thread's folder. One started
+  # elsewhere for the last turn is not kept; a quiet one in the same folder is, and the
+  # thread's session goes on either way.
+  defp ran_where?(state, %{first: true, dir: dir}), do: dir == state.dir
+
+  defp ran_where?(state, where) do
+    where.dir == state.dir and
+      (state.served == state.dir or not where.same_agent) and
+      (not state.quiet or (where.same_session and (state.served != state.dir or where.same_agent)))
+  end
 
   # The model an agent that cannot switch reports is its own business.
   defp handed?({"completed", "model: " <> said}, ""), do: not String.contains?(said, " with ")
@@ -290,9 +336,10 @@ defmodule HalC2.AcpModelSwitchPropTest do
   end
 
   defp agent_log do
-    Path.join(Process.get(:home), "grok.log")
-    |> File.read!()
-    |> HalC2.Test.Jsonl.decode()
+    case File.read(Path.join(Process.get(:home), "grok.log")) do
+      {:ok, text} -> HalC2.Test.Jsonl.decode(text)
+      {:error, :enoent} -> []
+    end
   end
 
   # A new runtime resumes the session, unless the agent has lost it (`lose`): the next
@@ -330,9 +377,11 @@ defmodule HalC2.AcpModelSwitchPropTest do
     {reply, thread_model()}
   end
 
+  # A turn served returns its run's status and reply, and where it ran (`where/1`).
   def turn(n, model, level) do
     id = "m#{n}"
     options = if level, do: [%{"id" => "reasoningEffort", "value" => level}], else: []
+    before = last_prompt()
 
     case Orchestration.dispatch(%{
            "type" => "message.dispatch",
@@ -341,9 +390,60 @@ defmodule HalC2.AcpModelSwitchPropTest do
            "text" => "which model",
            "modelSelection" => %{"instanceId" => "grok", "model" => model, "options" => options}
          }) do
-      {:ok, _} -> await_turn(id)
-      {:error, _} = refused -> refused
+      {:ok, _} ->
+        {status, text} = await_turn(id)
+        {status, text, where(before)}
+
+      {:error, _} = refused ->
+        refused
     end
+  end
+
+  # Moves the thread to folder `to`, as a handoff into a worktree does.
+  def move(to) do
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.metadata.update",
+        "threadId" => @tid,
+        "worktreePath" => folder(to)
+      })
+
+    :ok
+  end
+
+  defp folder(0), do: Path.join(Process.get(:home), "work")
+  defp folder(1), do: Path.join(Process.get(:home), "moved")
+
+  # The folder (`folder/1`) the agent that took the last prompt was started in, and
+  # whether that agent and its session are the ones that took the prompt `before`.
+  defp where(before) do
+    log = agent_log()
+    prompt = last_prompt()
+    [launch] = for %{"event" => "launch", "pid" => pid} = e <- log, pid == prompt["pid"], do: e
+    dir = Enum.find_index([folder(0), folder(1)], &(real(&1) == real(launch["cwd"])))
+
+    %{
+      first: before == nil,
+      dir: dir,
+      same_agent: before != nil and before["pid"] == prompt["pid"],
+      same_session:
+        before != nil and before["params"]["sessionId"] == prompt["params"]["sessionId"]
+    }
+  end
+
+  # The thread's last prompt to the agent; a title is asked for in a session of its own.
+  defp last_prompt do
+    agent_log()
+    |> Enum.filter(&(&1["event"] == "request" and &1["method"] == "session/prompt"))
+    |> Enum.reject(fn e ->
+      Enum.any?(e["params"]["prompt"], &((&1["text"] || "") =~ "Return a JSON object"))
+    end)
+    |> List.last()
+  end
+
+  defp real(path) do
+    {resolved, 0} = System.cmd("realpath", [path])
+    String.trim(resolved)
   end
 
   # A turn on a model the session will not switch to (its text is not "which model", so
@@ -418,8 +518,12 @@ defmodule HalC2.AcpModelSwitchPropTest do
     home = HalC2.Prop.scratch_home("acp-model-switch")
     Process.put(:home, home)
     work = Path.join(home, "work")
-    File.mkdir_p!(work)
-    {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
+
+    # The thread works in "work"; `move/1` takes it to "moved" and back.
+    for dir <- [work, Path.join(home, "moved")] do
+      File.mkdir_p!(dir)
+      {_, 0} = System.cmd("git", ~w(init -q -b main), cd: dir)
+    end
 
     control =
       if switchable,

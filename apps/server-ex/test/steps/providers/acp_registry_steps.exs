@@ -1449,6 +1449,104 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     context
   end
 
+  # --- a thread moved into a worktree (upstream #34794) ---------------------------------
+
+  # The agent may lose its sessions on a restart (`loseSessions`), once the scenario
+  # leaves `acme.lost` for its next launch to find.
+  step "an ACP thread started in the project folder and was later moved into a worktree",
+       context do
+    ctx = context |> acme(%{"loseSessions" => true}) |> run_on_acme("hello")
+    assert [%{"status" => "completed"}] = Acp.await_runs(thread(ctx), 1)
+    [%{"params" => %{"sessionId" => session}}] = turn_prompts(ctx)
+    moved = Acp.move_to_worktree(ctx, ctx.thread, "hal-c2/acme-moved")
+    Map.merge(ctx, %{moved: moved, native_session: session})
+  end
+
+  step("the agent keeps its sessions across restarts", context, do: context)
+
+  step "the agent loses its sessions when it restarts", context do
+    File.write!(Path.join(Acp.dir(context), "acme.lost"), "")
+    context
+  end
+
+  step "the user sends a follow-up in the moved thread", context do
+    Acp.follow_up(context, context.thread, "carry on")
+    assert [_, %{"status" => "completed"}] = Acp.await_runs(thread(context), 2)
+    context
+  end
+
+  # The process that took the follow-up's prompt is the last one launched before it.
+  step "the agent is started again in the worktree", context do
+    %{root: root, worktree: worktree} = context.moved
+    entries = Acp.log(context, "acme")
+    prompt = List.last(turn_prompts(context))
+    {before, _} = Enum.split_while(entries, &(&1 != prompt))
+    launches = Enum.filter(before, &(&1["event"] == "launch"))
+
+    assert [first | _] = launches
+    assert real(first["cwd"]) == real(root)
+    assert real(List.last(launches)["cwd"]) == real(worktree)
+    context
+  end
+
+  step "the follow-up resumes the thread's session there", context do
+    %{root: root, worktree: worktree} = context.moved
+    session = context.native_session
+
+    # Resumed in the worktree, naming the folder the session started in.
+    assert [%{"params" => %{"sessionId" => ^session, "cwd" => cwd, "_meta" => meta}}] =
+             Acp.requests(context, "acme", "session/resume")
+
+    assert cwd == worktree
+    assert meta == %{"sessionCwd" => root}
+    assert [_] = Acp.requests(context, "acme", "session/new")
+    assert [_, %{"params" => %{"sessionId" => ^session}}] = turn_prompts(context)
+    assert native_session(context) == session
+    context
+  end
+
+  step "the follow-up runs in a new session that is handed the thread's history", context do
+    %{worktree: worktree} = context.moved
+    session = context.native_session
+
+    # The agent was asked for the thread's session, and could not open it.
+    assert [%{"params" => %{"sessionId" => ^session}}] =
+             Acp.requests(context, "acme", "session/resume")
+
+    assert [_, %{"params" => %{"cwd" => ^worktree}}] =
+             Acp.requests(context, "acme", "session/new")
+
+    assert [_, %{"params" => %{"sessionId" => fresh}} = prompt] = turn_prompts(context)
+    assert fresh != session
+    text = prompt_text(prompt)
+    assert text =~ "<conversation_history>"
+    assert text =~ "hello"
+    assert text =~ "carry on"
+    # The new session is the thread's from now on.
+    assert native_session(context) == fresh
+    context
+  end
+
+  # The thread's own prompts; title generation prompts the agent on a session of its own.
+  defp turn_prompts(ctx) do
+    ctx
+    |> Acp.requests("acme", "session/prompt")
+    |> Enum.reject(&(prompt_text(&1) =~ "Return a JSON object"))
+  end
+
+  defp native_session(ctx) do
+    %{"nativeThreadRef" => %{"nativeId" => id}} =
+      ctx |> thread() |> Acp.stream() |> HalC2.StreamState.list("provider-thread") |> List.first()
+
+    id
+  end
+
+  # The agent reports its folder with symbolic links resolved.
+  defp real(path) do
+    {resolved, 0} = System.cmd("realpath", [path])
+    String.trim(resolved)
+  end
+
   step "{string} reports no models", %{args: [_]} = context do
     ctx = acme(context, %{"models" => []})
     assert [%{"slug" => "default"}] = Acp.check("acme")["models"]
