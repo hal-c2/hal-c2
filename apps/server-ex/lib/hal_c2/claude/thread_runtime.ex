@@ -2644,6 +2644,19 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # --- messages ------------------------------------------------------------------
 
+  # Claude confirms a live model change (`retune/2`) with a replayed local-command
+  # frame, "Set model to ...". It belongs to no turn: confirmed after a turn's result,
+  # it is no wake, and an idle thread stays free to switch provider (Upstream #34498).
+  defp receive_message(
+         %{
+           "type" => "user",
+           "isReplay" => true,
+           "message" => %{"content" => "<local-command-stdout>" <> _}
+         },
+         state
+       ),
+       do: state
+
   # What a subagent says and does (a message under its tool call, `parent_tool_use_id`)
   # is its own (`sidechain/3`), never a wake. It keeps its place among a wake's messages
   # waiting for their run, where the call that started the subagent may be.

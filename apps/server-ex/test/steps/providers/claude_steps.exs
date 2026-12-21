@@ -1116,6 +1116,60 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
+  # Upstream #34498. The user picks another Claude model as Claude finishes its turn: the
+  # fake ends the turn as the change arrives, then confirms the change, as Claude Code
+  # does, with a replayed "Set model to" frame that comes after the turn's result.
+  step "Claude confirmed a model change and has no background work", context do
+    high = [%{"id" => "effort", "value" => "high"}]
+
+    context =
+      context
+      |> World.fake_providers()
+      |> World.launch_on(@thread, "claudeAgent", "finish as the model changes", %{
+        "model" => "claude-opus-4-6",
+        "modelSelection" => %{
+          "instanceId" => "claudeAgent",
+          "model" => "claude-opus-4-6",
+          "options" => high
+        }
+      })
+
+    World.await_provider_log(context, "claude", &match?(%{"in" => %{"type" => "user"}}, &1))
+    # The runtime takes the change live (`select/3` waits for that), and the fake sent
+    # the result and the confirmation before its answer; a second look at the runtime
+    # finds both handled.
+    context = select(context, "claude-sonnet-5", high)
+    [{runtime, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, @thread))
+    state = :sys.get_state(runtime)
+
+    assert Enum.any?(flag_changes(context), &(&1["model"] == "claude-sonnet-5[1m]"))
+    assert state.turn == nil
+    refute Enum.any?(state.work, fn {_, work} -> work.background end)
+    World.await_runs(context, @thread, ["completed"])
+    context
+  end
+
+  step "the user sends the next message to another provider", context do
+    World.send_turn(context, @thread, "hello from codex", %{
+      "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"}
+    })
+  end
+
+  # The confirmation started no run of its own: Codex takes the thread at once, and no
+  # Claude run is left for the user to stop first.
+  step "the new provider starts without requiring a force stop", context do
+    state = World.await_idle(context, @thread)
+
+    assert [
+             %{"status" => "completed"},
+             %{"status" => "completed", "providerInstanceId" => "codex"}
+           ] =
+             state |> StreamState.list("run") |> Enum.sort_by(& &1["ordinal"])
+
+    assert "Hello from codex" in World.replies(context, @thread)
+    context
+  end
+
   # --- composer ------------------------------------------------------------------------
 
   step "Claude reports the skill {string} and the command {string}",
