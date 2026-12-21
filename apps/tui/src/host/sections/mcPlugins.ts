@@ -514,6 +514,17 @@ export function mcPlugins(host: SectionHost) {
           if (field.description) {
             items.push({ kind: "note", text: field.description, tone: "dim", indent: 2 });
           }
+          // A choice shows one value; Enter steps through the ones that can be chosen, so
+          // the others (a host that is coming later) are named here, as the other clients offer them.
+          const offered = field.type === "choice" ? (field.options ?? []) : [];
+          if (offered.some((option) => option.disabled)) {
+            items.push({
+              kind: "note",
+              text: `Offered: ${offered.map((option) => option.label).join(", ")}`,
+              tone: "dim",
+              indent: 2,
+            });
+          }
           if (bad) {
             items.push({
               kind: "note",
