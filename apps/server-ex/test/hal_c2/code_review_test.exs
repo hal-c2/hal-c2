@@ -6838,6 +6838,29 @@ defmodule HalC2.CodeReviewTest do
     assert %{"status" => "published", "publishError" => nil} = review()
   end
 
+  # GitHub answered a post with a 422 that says it had an internal error and to try
+  # again, and the review waited for the user for good.
+  test "an automatic post GitHub's internal error turned away is tried again on a later look",
+       context do
+    hiccup!(
+      context,
+      "gh: Unprocessable Entity: An internal error occurred, please try again. (HTTP 422)\n"
+    )
+
+    save_settings(%{"publishing" => "automatic"})
+    report_automatic()
+
+    assert %{"status" => "waiting", "publishError" => error} = review()
+    assert error =~ "An internal error occurred, please try again. (HTTP 422)"
+    assert [_] = posts(context)
+
+    rules!(context, head: 1)
+    refresh()
+
+    assert %{"status" => "published", "publishError" => nil} = review()
+    assert [_, _] = posts(context)
+  end
+
   test "an automatic post GitHub refuses waits for the user", context do
     hiccup!(context, "gh: Unprocessable Entity (HTTP 422)\n")
     save_settings(%{"publishing" => "automatic"})
