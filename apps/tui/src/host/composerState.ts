@@ -2825,7 +2825,7 @@ export function createComposer(options: ComposerOptions): Composer {
   };
 
   const queueBusy = new Set<string>();
-  // A queued message's row controls, the palette and the leader keys (w, m, d). Without a row
+  // A queued message's row controls, the palette and the leader keys (g, m, d). Without a row
   // named, the one queued message is the target and several are picked from a list.
   // Send now joins or replaces the running turn, or starts first on a stopped thread. Remove
   // drops it. Edit loads it into the prompt; sending then saves it in its place in line
