@@ -104,9 +104,12 @@ function codexLines(ctx: SettingsWorld): string[] {
   return end < 0 ? rest : rest.slice(0, end);
 }
 
+/** Worlds whose clock a step moved on since limits were last opened: a re-open keeps it. */
+const clockMoved = new WeakSet<SettingsWorld>();
+
 async function openLimits(ctx: SettingsWorld): Promise<void> {
   fixture(ctx);
-  ctx.nowMs = NOW_MS;
+  if (!clockMoved.delete(ctx)) ctx.nowMs = NOW_MS;
   await connected(ctx);
   await runPaletteCommand(ctx, "Usage limits");
   expect(sectionState(ctx).id).toBe("usageLimits");
@@ -466,6 +469,7 @@ step("limits were checked two minutes ago", async (ctx: SettingsWorld) => {
   await pressKey(ctx, "Esc");
   await settle(ctx);
   ctx.nowMs = (ctx.nowMs ?? NOW_MS) + 2 * 60_000;
+  clockMoved.add(ctx);
 });
 
 step("the limits are not checked again", async (ctx: SettingsWorld) => {
