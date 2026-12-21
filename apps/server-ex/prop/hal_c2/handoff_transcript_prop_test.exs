@@ -6,7 +6,9 @@ defmodule HalC2.HandoffTranscriptPropTest do
   writer's), and a message's context references of any kind read as the markers its
   provider read, with what each captured cut to a share and marked where it was cut,
   never as a link the next agent cannot open (the imported history of
-  `legacy_summary/1` too). How a history too long for its budget gives way is
+  `legacy_summary/1` too); a record its payload cannot read is unavailable, not a crash;
+  a quote's words, a link among them, are left as they are; and the PR writer's
+  transcript (`captured: false`) has the markers without what they captured. How a history too long for its budget gives way is
   `HalC2.HandoffHistoryPropTest`'s. A plain `forall`: the transcript is pure over the
   thread's state.
   """
@@ -18,6 +20,9 @@ defmodule HalC2.HandoffTranscriptPropTest do
   alias HalC2.StreamState
 
   @chars Enum.map(Enum.concat(?a..?z, ?A..?Z), &<<&1>>)
+  # A quote whose words hold a link to the message's first reference.
+  @quoted "see [quoted](hal-c2-context://v1/terminal/ctx_0)"
+  @quote "[Assistant quote](hal-c2-citation://v1/env/thread/msg?text=#{URI.encode_www_form(@quoted)}&start=0&end=5&prefix=&suffix=)"
 
   # A budget smaller than the note itself: the transcript still stays inside it.
   property "a budget smaller than the note is still never exceeded",
@@ -76,11 +81,13 @@ defmodule HalC2.HandoffTranscriptPropTest do
   end
 
   # A message referencing anything a draft can carry, captured text of any length and
-  # records that went missing included (#3378).
+  # records that went missing or were damaged included (#3378), sometimes after a quote
+  # whose words hold a link of their own.
   property "a message's references read as their markers and captured text, never as links",
     numtests: HalC2.Prop.numtests(200) do
-    forall [refs, max_chars] <- [references(), budget()] do
+    forall [refs, max_chars, quoted?] <- [references(), budget(), boolean()] do
       {text, context} = referencing(refs)
+      text = if quoted?, do: "#{@quote} " <> text, else: text
       message = %{"role" => "user", "text" => text, "context" => context}
 
       state =
@@ -95,15 +102,27 @@ defmodule HalC2.HandoffTranscriptPropTest do
 
       whole = Handoff.transcript(state, 2)
       cut = Handoff.transcript(state, 2, 0, max_chars)
+      bare = Handoff.transcript(state, 2, 0, 60_000, captured: false)
       legacy = Handoff.legacy_summary([Map.put(message, "type", "user_message")])
+      # Outside a quote's own words.
+      unquoted = &String.replace(&1, @quoted, "")
 
       checks = [
         no_links:
-          Enum.all?([whole, cut || "", legacy], &(not String.contains?(&1, "hal-c2-context:"))),
+          Enum.all?(
+            [whole, cut || "", bare, legacy],
+            &(not String.contains?(unquoted.(&1), "hal-c2-context:"))
+          ),
+        quote_verbatim:
+          not quoted? or Enum.all?([whole, bare, legacy], &String.contains?(&1, @quoted)),
+        quote_not_bound:
+          Enum.all?([whole, bare, legacy], &(length(String.split(&1, "; ref=ctx_0]")) == 2)),
         fits: cut == nil or String.length(cut) <= max_chars,
         legacy_fits: String.length(legacy) <= 32_000,
         markers: Enum.all?([whole, legacy], &read_whole?(&1, refs)),
-        entries_cut: Enum.all?([whole, legacy], &entries_cut?/1)
+        unavailable: Enum.all?([whole, legacy], &unavailable?(&1, refs)),
+        entries_cut: Enum.all?([whole, legacy], &entries_cut?/1),
+        bare: read_markers?(bare, refs) and not String.contains?(bare, "<context ")
       ]
 
       failed = for {name, false} <- checks, do: name
@@ -151,7 +170,8 @@ defmodule HalC2.HandoffTranscriptPropTest do
     end)
   end
 
-  # Up to ten references, each `{kind, captured length, whether its record is there}`.
+  # Up to ten references, each `{kind, captured length, its record: kept, missing or
+  # damaged}`.
   defp references do
     kinds =
       ~w(image file terminal element preview-annotation review-comment mention skill thread
@@ -162,7 +182,7 @@ defmodule HalC2.HandoffTranscriptPropTest do
       non_empty(
         list(
           {oneof(kinds), frequency([{3, integer(0, 200)}, {2, integer(2_000, 6_000)}]),
-           frequency([{5, true}, {1, false}])}
+           frequency([{5, :kept}, {1, :missing}, {1, :damaged}])}
         )
       )
     )
@@ -179,12 +199,12 @@ defmodule HalC2.HandoffTranscriptPropTest do
       end)
 
     records =
-      for {{kind, n, true}, i} <- refs do
+      for {{kind, n, state}, i} <- refs, state != :missing do
         captured = String.duplicate(Enum.at(@chars, i), n)
 
         Map.merge(
           %{"version" => 1, "contextId" => "ctx_#{i}", "kind" => kind, "label" => "label #{i}"},
-          record(kind, captured)
+          if(state == :kept, do: record(kind, captured), else: damaged(kind))
         )
       end
 
@@ -221,13 +241,42 @@ defmodule HalC2.HandoffTranscriptPropTest do
   defp record("payload-kind", captured), do: %{"payload" => %{"note" => captured}}
   defp record(_kind, captured), do: %{"note" => captured}
 
+  # A record as an earlier install's import kept it, with what its payload reads missing
+  # or of another type (an unknown kind's payload is any JSON, so it has none).
+  defp damaged("terminal"), do: %{"terminalLabel" => "T"}
+  defp damaged(kind) when kind in ~w(image file skill), do: %{"name" => %{"n" => 1}}
+  defp damaged("element"), do: %{"source" => %{"fileName" => %{}}}
+  defp damaged("preview-annotation"), do: %{"elements" => ["div"]}
+  defp damaged("review-comment"), do: %{"text" => 3}
+  defp damaged("mention"), do: %{"path" => %{}}
+  defp damaged("thread"), do: %{"title" => [%{}]}
+  defp damaged(_kind), do: %{}
+
   # Every reference reads as its marker, with an entry naming it in the envelope.
   defp read_whole?(text, refs) do
+    read_markers?(text, refs) and
+      refs
+      |> Enum.with_index()
+      |> Enum.all?(fn {{kind, _n, _state}, i} ->
+        String.contains?(text, ~s(<context kind="#{kind}" id="ctx_#{i}"))
+      end)
+  end
+
+  defp read_markers?(text, refs) do
     refs
     |> Enum.with_index()
-    |> Enum.all?(fn {{kind, _n, _kept}, i} ->
-      String.contains?(text, "label #{i}; ref=ctx_#{i}]") and
-        String.contains?(text, ~s(<context kind="#{kind}" id="ctx_#{i}"))
+    |> Enum.all?(fn {_ref, i} -> String.contains?(text, "label #{i}; ref=ctx_#{i}]") end)
+  end
+
+  # A record that is missing, or damaged in a known kind, is an unavailable entry.
+  defp unavailable?(text, refs) do
+    refs
+    |> Enum.with_index()
+    |> Enum.all?(fn {{kind, _n, state}, i} ->
+      gone? = state == :missing or (state == :damaged and damaged(kind) != %{})
+
+      gone? ==
+        String.contains?(text, ~s(<context kind="#{kind}" id="ctx_#{i}" unavailable="true"/>))
     end)
   end
 

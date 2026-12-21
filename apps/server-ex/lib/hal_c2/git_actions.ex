@@ -1473,12 +1473,15 @@ defmodule HalC2.GitActions do
 
   # What the thread the action ran beside did, so the description can say which checks it
   # ran, including in the turn that is running it. The thread's runs that were rolled back are not part of it. A thread this MC does
-  # not hold gives nothing.
+  # not hold gives nothing. What a message's references captured (a terminal's output, a
+  # review comment) is left out: the description is published, and that is not the
+  # thread's work.
   defp thread_history(thread_id) when is_binary(thread_id) do
     HalC2.Streams.read(
       thread_id,
       &HalC2.Orchestration.Handoff.transcript(&1, 1_000_000, 0, @thread_history_chars,
-        running: true
+        running: true,
+        captured: false
       )
     )
   end

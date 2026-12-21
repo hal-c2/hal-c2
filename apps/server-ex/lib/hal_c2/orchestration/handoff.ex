@@ -1041,10 +1041,14 @@ defmodule HalC2.Orchestration.Handoff do
 
   With `running: true` a run still running counts too, with what it has finished so
   far, for a reader (the PR description writer) that works inside the turn it describes.
+  With `captured: false` a message's context references read as their markers alone,
+  without what they captured (a terminal's output, a review comment), for a reader whose
+  words are published and which is told the history is the thread's own work.
   """
   def transcript(state, ordinal, after_ordinal \\ 0, max_chars \\ @max_chars, opts \\ []) do
     statuses = if opts[:running], do: ["running" | @finished], else: @finished
-    transcript_of(state, ordinal, after_ordinal, max_chars, statuses, fn _run -> true end)
+    captured? = Keyword.get(opts, :captured, true)
+    transcript_of(state, ordinal, after_ordinal, max_chars, statuses, captured?, fn _ -> true end)
   end
 
   # The transcript of the runs between `after_ordinal` and `ordinal` that
@@ -1053,7 +1057,7 @@ defmodule HalC2.Orchestration.Handoff do
   defp missed(state, provider_thread, ordinal, after_ordinal) do
     own = provider_thread["id"]
 
-    transcript_of(state, ordinal, after_ordinal, @max_chars, @finished, fn run ->
+    transcript_of(state, ordinal, after_ordinal, @max_chars, @finished, true, fn run ->
       run["providerThreadId"] != own or run["status"] != "completed"
     end)
   end
@@ -1064,7 +1068,7 @@ defmodule HalC2.Orchestration.Handoff do
 
   # A run refused before it reached a provider (`plan/6`'s refusal) was said to no one,
   # and a run a rewind dropped (`rolled_back`) is not part of the conversation.
-  defp transcript_of(state, ordinal, after_ordinal, max_chars, statuses, keep?) do
+  defp transcript_of(state, ordinal, after_ordinal, max_chars, statuses, captured?, keep?) do
     runs =
       state
       |> StreamState.list("run")
@@ -1078,7 +1082,7 @@ defmodule HalC2.Orchestration.Handoff do
     entries =
       state
       |> StreamState.run_rows(Enum.map(runs, & &1["id"]))
-      |> Enum.flat_map(&entry/1)
+      |> Enum.flat_map(&entry(&1, captured?))
       |> Enum.sort_by(fn {_run, at, kind, _value} -> {at, @order[kind]} end)
       |> Enum.group_by(&elem(&1, 0), fn {_run, _at, kind, value} -> {kind, value} end)
 
@@ -1104,9 +1108,11 @@ defmodule HalC2.Orchestration.Handoff do
   # day, not conversation: the next provider is not handed it, so a refused
   # `/compact` leaves the thread with nothing to compact. So was a goal control
   # (`/goal` alone, or with clear, pause or resume).
-  defp entry({"message", _, message}) do
-    if maintenance?(message), do: [], else: message_entry(message)
+  defp entry({"message", _, message}, captured?) do
+    if maintenance?(message), do: [], else: message_entry(message, captured?)
   end
+
+  defp entry(row, _captured?), do: entry(row)
 
   defp entry({"turn-item", _, %{"type" => "command_execution", "input" => input} = item})
        when is_binary(input) do
@@ -1156,34 +1162,38 @@ defmodule HalC2.Orchestration.Handoff do
   # `notification`: it says what happened, and is no one's request. One another
   # thread's agent sent (`HalC2.Mcp`) is that agent's request, said as such. A quote of
   # an earlier reply reads as the words it quotes and the user's comment, not its link.
-  defp message_entry(message) do
-    case replayed_text(message) do
+  defp message_entry(message, captured?) do
+    {words, captured} = replayed(message)
+
+    case String.trim(words) do
       "" ->
         []
 
-      text ->
-        [{message["runId"], message["createdAt"] || "", said(message, folds(message, text))}]
+      words ->
+        text = folds(message, words) <> if(captured?, do: captured, else: "")
+        [{message["runId"], message["createdAt"] || "", said(message, text)}]
     end
     |> Enum.map(fn {run, at, {kind, value}} -> {run, at, kind, value} end)
   end
 
-  # A message of only images was read by its provider as the attached-files prompt
+  # A message as `{words, captured}`, the envelope of what its references hold ("" for
+  # none). A message of only images was read by its provider as the attached-files prompt
   # (`HalC2.ComposerContext.for_provider/3`); the next one reads the same.
-  defp replayed_text(%{"role" => "user"} = message) do
+  defp replayed(%{"role" => "user"} = message) do
     text = message["text"] || ""
     prompt = HalC2.ComposerContext.for_provider(text, nil, List.wrap(message["attachments"]))
 
     # Only that prompt is taken: the rest of the text replays as its references read.
     if prompt != HalC2.ComposerContext.for_provider(text, nil),
-      do: prompt,
-      else: String.trim(referenced(text, message["context"]))
+      do: {prompt, ""},
+      else: referenced(text, message["context"])
   end
 
-  defp replayed_text(message),
-    do: String.trim(HalC2.ComposerContext.plain_citations(message["text"] || ""))
+  defp replayed(message), do: {HalC2.ComposerContext.plain_citations(message["text"] || ""), ""}
 
-  # A user's message as the next agent reads it: quotes as their words, other references
-  # as the markers their provider read, what each captured cut to a share it can spare.
+  # A user's message as the next agent reads it, as `{words, captured}`: quotes as their
+  # words, other references as the markers their provider read, and what each captured
+  # cut to a share it can spare.
   defp referenced(text, context),
     do: HalC2.ComposerContext.for_history(text, context, &clip(&1, @max_reference_chars))
 
@@ -1843,23 +1853,22 @@ defmodule HalC2.Orchestration.Handoff do
        when type in ~w(user_message assistant_message) do
     label = if type == "user_message", do: "User:\n", else: "Assistant:\n"
 
-    text =
+    {words, captured} =
       if type == "user_message",
         do: referenced(item["text"] || "", item["context"]),
-        else: HalC2.ComposerContext.plain_citations(item["text"] || "")
+        else: {HalC2.ComposerContext.plain_citations(item["text"] || ""), ""}
 
-    whole = label <> text
+    whole = label <> words <> captured
     marked = label <> "... "
     # A user message that does not fit keeps its own words and drops what its references
-    # captured, which `referenced/2` appends after them.
-    {words, dropped} = without_context(text)
-    unreferenced = label <> words <> dropped
+    # captured.
+    unreferenced = label <> words <> "\n[Its references did not fit.]"
 
     cond do
       String.length(whole) <= left ->
         whole
 
-      dropped != "" and String.length(unreferenced) <= left ->
+      captured != "" and String.length(unreferenced) <= left ->
         unreferenced
 
       true ->
@@ -1871,19 +1880,6 @@ defmodule HalC2.Orchestration.Handoff do
   end
 
   defp legacy_section(_item, _left), do: nil
-
-  @context_open "\n\n<hal_c2_context version=\"1\">\n"
-
-  # A message's words, and the note that takes the place of the references it carried.
-  defp without_context(text) do
-    case String.split(text, @context_open) do
-      [words] ->
-        {words, ""}
-
-      parts ->
-        {parts |> Enum.drop(-1) |> Enum.join(@context_open), "\n[Its references did not fit.]"}
-    end
-  end
 
   # The last `chars` characters of `text`, without a word the cut splits.
   defp word_tail(_text, chars) when chars <= 0, do: ""
