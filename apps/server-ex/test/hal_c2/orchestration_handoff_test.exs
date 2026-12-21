@@ -514,6 +514,39 @@ defmodule HalC2.Orchestration.HandoffTest do
     end
   end
 
+  test "an imported message too long with its references keeps its words, never only them" do
+    long = String.duplicate("log line\n", 1_000)
+
+    context = %{
+      "version" => 1,
+      "records" =>
+        for n <- 1..20 do
+          %{
+            "contextId" => "ctx_#{n}",
+            "kind" => "terminal",
+            "terminalLabel" => "Build #{n}",
+            "lineStart" => 1,
+            "lineEnd" => 1_000,
+            "text" => long
+          }
+        end
+    }
+
+    links = Enum.map_join(1..20, " ", &"[B#{&1}](hal-c2-context://v1/terminal/ctx_#{&1})")
+
+    message = %{
+      "type" => "user_message",
+      "text" => "Why did these fail? " <> links,
+      "context" => context
+    }
+
+    summary = Handoff.legacy_summary([message])
+    assert String.length(summary) <= 32_000
+    assert summary =~ "User:\nWhy did these fail? [Terminal: B1; ref=ctx_1]"
+    assert summary =~ "[Its references did not fit.]"
+    refute summary =~ "<hal_c2_context"
+  end
+
   test "the user's answers to the agent's questions are handed over with what was asked" do
     state =
       state(

@@ -1815,7 +1815,8 @@ defmodule HalC2.Orchestration.Handoff do
   @doc """
   The imported history of a version 1 thread's turn items:
   a header, then the newest messages that fit in 32,000 characters. The newest one
-  that does not fit whole keeps its end, cut at a word and marked `... `.
+  that does not fit whole keeps its words without what its references captured, or,
+  when even they do not fit, their end, cut at a word and marked `... `.
   """
   def legacy_summary(items) do
     budget = @legacy_max_chars - String.length(@legacy_header) - 2
@@ -1849,18 +1850,40 @@ defmodule HalC2.Orchestration.Handoff do
 
     whole = label <> text
     marked = label <> "... "
+    # A user message that does not fit keeps its own words and drops what its references
+    # captured, which `referenced/2` appends after them.
+    {words, dropped} = without_context(text)
+    unreferenced = label <> words <> dropped
 
-    if String.length(whole) <= left do
-      whole
-    else
-      case word_tail(text, left - String.length(marked)) do
-        "" -> nil
-        tail -> marked <> tail
-      end
+    cond do
+      String.length(whole) <= left ->
+        whole
+
+      dropped != "" and String.length(unreferenced) <= left ->
+        unreferenced
+
+      true ->
+        case word_tail(words, left - String.length(marked)) do
+          "" -> nil
+          tail -> marked <> tail
+        end
     end
   end
 
   defp legacy_section(_item, _left), do: nil
+
+  @context_open "\n\n<hal_c2_context version=\"1\">\n"
+
+  # A message's words, and the note that takes the place of the references it carried.
+  defp without_context(text) do
+    case String.split(text, @context_open) do
+      [words] ->
+        {words, ""}
+
+      parts ->
+        {parts |> Enum.drop(-1) |> Enum.join(@context_open), "\n[Its references did not fit.]"}
+    end
+  end
 
   # The last `chars` characters of `text`, without a word the cut splits.
   defp word_tail(_text, chars) when chars <= 0, do: ""
