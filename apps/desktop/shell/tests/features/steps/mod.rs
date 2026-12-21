@@ -91,6 +91,7 @@ pub mod plugin_notice;
 pub mod preview;
 pub mod project;
 pub mod project_settings;
+pub mod prompt_links;
 pub mod provider_list;
 pub mod provider_settings;
 pub mod pull_request;
@@ -277,6 +278,7 @@ pub fn register(steps: &mut Steps) {
     sandbox_refusal::register(steps);
     preview::register(steps);
     project::register(steps);
+    prompt_links::register(steps);
     project_settings::register(steps);
     provider_list::register(steps);
     provider_settings::register(steps);

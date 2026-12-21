@@ -320,6 +320,11 @@ composer/model-and-mode.feature: The user's own access change keeps their unsent
 composer/model-and-mode.feature: Typing after choosing a new thread's permissions writes the prompt
 composer/model-and-mode.feature: Ultrathink is typed, not picked
 composer/model-and-mode.feature: Unavailable providers stay listed with the reason
+composer/prompt-links.feature: A prompt link asks before replacing what the user already wrote
+composer/prompt-links.feature: A prompt link cannot change how the thread runs [a new worktree, workspace choice]
+composer/prompt-links.feature: A prompt link cannot change how the thread runs [full access, access mode]
+composer/prompt-links.feature: A prompt link cannot change how the thread runs [the branch "release", branch]
+composer/prompt-links.feature: A prompt link opens a draft and never sends it
 composer/qt-scenarios.feature: A disabled model shows its reason and cannot be chosen
 composer/qt-scenarios.feature: A jump shortcut chooses the numbered model
 composer/qt-scenarios.feature: An unavailable provider is shown but cannot be chosen

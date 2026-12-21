@@ -81,6 +81,7 @@ mod project_clone;
 mod project_favicon_parity_prop;
 mod project_settings;
 mod projects;
+mod prompt_links_prop;
 mod provider_notice_parity_prop;
 mod provider_settings;
 mod provider_update_notice;
