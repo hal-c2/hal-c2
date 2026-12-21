@@ -69,6 +69,13 @@ Rectangle {
         const listed = (status?.instances ?? []).map(row => row?.name);
         return localProviders.filter(name => !listed.includes(name));
     }
+    // The standalone provider the user picked, by name: the list reindexes as rows come and go.
+    property string standaloneProvider: ""
+    // Where that pick is in the list now; nothing once it has a row. Before any pick, the first.
+    // Bound, so it has the last word over the Select's reset to the first row on a new model.
+    readonly property int standaloneIndex: standaloneProvider === ""
+        ? (addableProviders.length > 0 ? 0 : -1)
+        : addableProviders.indexOf(standaloneProvider)
 
     readonly property string selectedKeyProviderId: {
         const idx = keyProviderSelect.currentIndex;
@@ -900,7 +907,9 @@ Rectangle {
                                 size: "sm"
                                 implicitWidth: 160
                                 model: page.addableProviders.map(name => page.providerLabel(name))
-                                currentIndex: 0
+                                currentIndex: page.standaloneIndex
+                                placeholder: qsTr("Choose a provider")
+                                onActivated: idx => page.standaloneProvider = page.addableProviders[idx] ?? ""
                             }
 
                             Button {
@@ -908,9 +917,10 @@ Rectangle {
                                 size: "sm"
                                 variant: "outline"
                                 enabled: page.status !== null && standaloneSelect.currentIndex >= 0
+                                    && standaloneSelect.currentIndex < page.addableProviders.length
                                 text: qsTr("Add standalone provider")
                                 onClicked: page.start("addInstance", {
-                                    name: page.addableProviders[Math.max(0, standaloneSelect.currentIndex)]
+                                    name: page.addableProviders[standaloneSelect.currentIndex]
                                 }, result => page.take(result))
                             }
                         }

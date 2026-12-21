@@ -1117,6 +1117,43 @@ Item {
             compare(asked(), [{ method: "addInstance", input: { name: "opencode" } }]);
         }
 
+        function test_a_standalone_pick_follows_its_provider_and_is_never_sent_as_another() {
+            const row = name => ({ name: name, instanceId: "plugin_cliproxyapi_" + name, label: name + " via CLIProxyAPI", state: "added" });
+            tryVerify(() => find("cliproxyapiStandaloneProvider") !== null);
+            const select = find("cliproxyapiStandaloneProvider");
+            const add = find("cliproxyapiAddStandalone");
+            // The user picks Pi with the keyboard, as the control itself picks: assigning
+            // currentIndex here would break the Select's index binding.
+            select.box.forceActiveFocus();
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Down);
+            compare(select.currentText, "Pi");
+
+            // Gemini gets a row elsewhere: the list shifts, the pick stays on Pi.
+            plugin.publish("status", test.status({ instances: ["claude", "codex", "gemini"].map(row) }));
+            compare(select.model, ["OpenCode", "Pi", "Kimi", "Qwen"]);
+            compare(select.currentText, "Pi");
+            mouseClick(add);
+            compare(asked(), [{ method: "addInstance", input: { name: "pi" } }]);
+
+            // Pi is added: nothing is chosen, and Add sends nothing.
+            plugin.publish("status", test.status({ instances: ["claude", "codex", "gemini", "pi"].map(row) }));
+            compare(select.model, ["OpenCode", "Kimi", "Qwen"]);
+            compare(select.currentIndex, -1);
+            verify(!add.enabled);
+            mouseClick(add);
+            compare(asked().length, 1);
+
+            // The next pick is sent as picked.
+            select.box.forceActiveFocus();
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Down);
+            compare(select.currentText, "Qwen");
+            mouseClick(add);
+            compare(asked()[1], { method: "addInstance", input: { name: "qwen" } });
+        }
+
         function test_takeover_is_limited_to_the_chosen_providers() {
             plugin.publish("status", test.status({ takeOverProviders: ["claude", "codex"] }));
             tryVerify(() => find("cliproxyapiTakeOver:claude").variant === "soft");
