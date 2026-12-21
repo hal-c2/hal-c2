@@ -38,7 +38,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       {
         keys: "^X …",
         description:
-          "Leader: n new · k commands · f filter · l panel · a agents · e terminal · s settings · b files · p Spaces · o flows · q resume queue",
+          "Leader: n new · k commands · f filter · l panel · a agents · e terminal · s settings · b files · p Spaces · o flows · q resume queue · w send now · m edit · d remove queued",
         chords: ["ctrl+x", "n", "k", "f", "l", "a", "e", "s", "b", "p", "o", "q"],
       },
     ],
@@ -306,6 +306,9 @@ export const LEADER_ACTIONS: ReadonlyArray<{
   { key: "p", title: "Spaces", action: "space.open" },
   { key: "o", title: "Flows", action: "flows.open" },
   { key: "q", title: "Resume the queue", action: "composer.queue.resume" },
+  { key: "w", title: "Send a queued message now", action: "composer.queue.sendNow" },
+  { key: "m", title: "Edit a queued message", action: "composer.queue.edit" },
+  { key: "d", title: "Remove a queued message", action: "composer.queue.remove" },
   { key: "x", title: "Force stop", action: "composer.forceStop" },
   { key: "r", title: "Resume", action: "composer.run.resume" },
 ];

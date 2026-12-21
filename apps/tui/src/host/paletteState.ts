@@ -183,13 +183,22 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
     list.push(
       {
         id: "queue-send-now",
-        title: "Send the next queued message now",
+        title: "Send a queued message now",
+        hint: "^X w",
         keywords: "queue steer promote",
         action: "composer.queue.sendNow",
       },
       {
+        id: "queue-edit",
+        title: "Edit a queued message",
+        hint: "^X m",
+        keywords: "queue modify change",
+        action: "composer.queue.edit",
+      },
+      {
         id: "queue-remove",
-        title: "Remove the next queued message",
+        title: "Remove a queued message",
+        hint: "^X d",
         keywords: "queue cancel delete",
         action: "composer.queue.remove",
       },

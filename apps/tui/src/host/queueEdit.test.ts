@@ -7,7 +7,7 @@ import { message } from "../../features/support/threadWorld.ts";
 import { createHost } from "./host.ts";
 import { buildPaletteCommands, type PaletteContext } from "./paletteState.ts";
 
-const withQueued = (queued: boolean): OrchestrationThread =>
+const withQueued = (queued: boolean, second = false): OrchestrationThread =>
   ({
     ...thread(),
     messages: [
@@ -15,11 +15,18 @@ const withQueued = (queued: boolean): OrchestrationThread =>
       message("queued-a", "user", "fix typo", 5, {
         ...(queued && { queued: { runId: "run-a", position: 1, held: false } }),
       } as never),
+      ...(second
+        ? [
+            message("queued-b", "user", "update the docs", 6, {
+              queued: { runId: "run-b", position: 2, held: false },
+            } as never),
+          ]
+        : []),
     ],
   }) as unknown as OrchestrationThread;
 
-function boot() {
-  const fake = fakeClient({ detail: withQueued(true) });
+function boot(second = false) {
+  const fake = fakeClient({ detail: withQueued(true, second) });
   const host = createHost({
     client: fake.client,
     size: { columns: 140, rows: 40 },
@@ -97,6 +104,29 @@ describe("a queued message's actions", () => {
     expect(calls(fake, "removeQueued")).toEqual([["t1", "run-a"]]);
   });
 
+  it("with several queued, the palette's entry asks which and acts on the one picked", async () => {
+    const { fake, host, get } = boot(true);
+    host.dispatch("composer.queue.remove");
+    expect(calls(fake, "removeQueued")).toEqual([]);
+    const select = get("select");
+    expect(select.options.map((option: { label: string }) => option.label)).toEqual([
+      "1. fix typo",
+      "2. update the docs",
+    ]);
+    host.dispatch("select.next");
+    host.dispatch("select.confirm");
+    await host.idle();
+    expect(calls(fake, "removeQueued")).toEqual([["t1", "run-b"]]);
+  });
+
+  it("with several queued, Edit picks too, and loads the picked text", () => {
+    const { host, get } = boot(true);
+    host.dispatch("composer.queue.edit");
+    host.dispatch("select.next");
+    host.dispatch("select.confirm");
+    expect(get("composer").text).toBe("update the docs");
+  });
+
   it("Edit loads the text, and sending saves it in place and gives the draft back", async () => {
     const { fake, host, get, type } = boot();
     type("unrelated draft");
@@ -145,5 +175,19 @@ describe("the palette during a queued edit", () => {
       } as PaletteContext).map((command) => command.title);
     expect(titles(true)).toContain("Cancel editing the queued message");
     expect(titles(false)).not.toContain("Cancel editing the queued message");
+  });
+
+  it("offers send now, edit and remove for a queued message", () => {
+    const titles = buildPaletteCommands({
+      threadId: "t1",
+      hasQueued: true,
+    } as PaletteContext).map((command) => command.title);
+    expect(titles).toEqual(
+      expect.arrayContaining([
+        "Send a queued message now",
+        "Edit a queued message",
+        "Remove a queued message",
+      ]),
+    );
   });
 });

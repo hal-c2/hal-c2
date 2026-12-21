@@ -2816,7 +2816,8 @@ export function createComposer(options: ComposerOptions): Composer {
   };
 
   const queueBusy = new Set<string>();
-  // A queued message's row controls and the palette (the oldest queued one without a run).
+  // A queued message's row controls, the palette and the leader keys (w, m, d). Without a row
+  // named, the one queued message is the target and several are picked from a list.
   // Send now joins or replaces the running turn, or starts first on a stopped thread. Remove
   // drops it. Edit loads it into the prompt; sending then saves it in its place in line
   // (`queued-run.edit`) and gives back what was typed before. The MC answers a refusal in words.
@@ -2828,6 +2829,19 @@ export function createComposer(options: ComposerOptions): Composer {
       const queued = (m as { queued?: TuiQueuedMessage }).queued;
       return queued ? [{ text: m.text, runId: queued.runId }] : [];
     });
+    // Without a row to act on (the palette, the leader keys) more than one queued message asks
+    // which; the row controls name theirs.
+    if (given === undefined && queuedMessages.length > 1) {
+      pick({
+        title: { now: "send now", remove: "remove", edit: "edit" }[kind] + " · queued message",
+        options: queuedMessages.map((m, at) => ({
+          label: `${at + 1}. ${m.text.split("\n", 1)[0]!.trim().slice(0, 80) || "(no text)"}`,
+          value: m.runId,
+        })),
+        onChoose: (runId) => queuedAction({ runId }, kind),
+      });
+      return;
+    }
     const picked = queuedMessages.find((m) => (given === undefined ? true : m.runId === given));
     if (!picked) {
       store.setStatus("Nothing is queued.", "info");
