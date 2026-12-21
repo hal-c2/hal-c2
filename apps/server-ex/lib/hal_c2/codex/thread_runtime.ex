@@ -288,8 +288,8 @@ defmodule HalC2.Codex.ThreadRuntime do
        # The `additionalContext` Codex's history holds (`context/2`): put back
        # after Codex compacts the thread.
        context: nil,
-       # Whether Codex compacted inside the running turn: the context goes back once
-       # that turn ends (`restore_context/1`).
+       # Whether Codex compacted while it ran a turn of the thread: the context goes
+       # back once it runs none (`restore_compacted/1`).
        compacted: false,
        turn: nil,
        # The instance the latest turn runs as: a turn's quota belongs to it.
@@ -920,8 +920,10 @@ defmodule HalC2.Codex.ThreadRuntime do
         do: state,
         else: end_background(state, "failed")
 
-    # The native thread was loaded in that app-server; the next one resumes it.
-    {:noreply, %{GeneratedImages.forget(state) | conn: nil, native_thread_id: nil}}
+    # The native thread was loaded in that app-server, and the turn a compaction waited
+    # on went with it: the next one resumes it.
+    {:noreply,
+     %{GeneratedImages.forget(state) | conn: nil, native_thread_id: nil, compacted: false}}
   end
 
   # Codex may go on running the turn: the next one stops it first (`stop_leftover/1`),
@@ -1001,7 +1003,7 @@ defmodule HalC2.Codex.ThreadRuntime do
       when is_binary(line) do
     Process.unlink(conn)
     stop_conn(conn)
-    state = %{state | conn: nil, native_thread_id: nil}
+    state = %{state | conn: nil, native_thread_id: nil, compacted: false}
 
     # As when the app-server exits, subagents an earlier turn left running end
     # with the stream even when no turn is active.
@@ -1636,6 +1638,10 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp stopped_while_starting(_exit), do: "The provider stopped while starting the turn."
 
   defp rpc_message(%{"message" => message}) when is_binary(message), do: message
+
+  defp rpc_message({step, reason}) when step in [:open_session, :resume_thread, :turn_start],
+    do: rpc_message(reason)
+
   defp rpc_message(reason), do: inspect(reason)
 
   # The app-server request id a pending request is waiting to answer.
@@ -1790,7 +1796,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
       Process.unlink(state.conn)
       stop_conn(state.conn)
-      connect(%{state | conn: nil, native_thread_id: nil}, turn)
+      connect(%{state | conn: nil, native_thread_id: nil, compacted: false}, turn)
     end
   end
 
@@ -2070,7 +2076,7 @@ defmodule HalC2.Codex.ThreadRuntime do
         resume_failed(state, params, reason)
 
       {:error, reason} ->
-        {:error, reason, state}
+        {:error, step_failure(:open_session, reason), state}
     end
   end
 
@@ -2103,7 +2109,7 @@ defmodule HalC2.Codex.ThreadRuntime do
             {:ok, Map.put(opened(state, id, reply), :fresh_start, true)}
 
           {:error, reason} ->
-            {:error, reason, state}
+            {:error, step_failure(:open_session, reason), state}
         end
 
       true ->
@@ -2411,8 +2417,8 @@ defmodule HalC2.Codex.ThreadRuntime do
   # again only once its value changes: the entries go back in as developer
   # messages. Never into a running turn: Codex takes them as more of the turn's
   # input, compacts again and loops (upstream #25911), so a compaction inside a
-  # turn waits for that turn's end (`compacted`). Awaited, so they are back
-  # before the next turn starts.
+  # turn waits for that turn's end (`restore_compacted/1`). Awaited, so they are
+  # back before the next turn starts.
   defp restore_context(%{context: context} = state) when is_map(context) do
     items =
       for {key, entry} <- Enum.sort(context), do: context_item(key, entry)
@@ -2435,6 +2441,18 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   defp restore_context(state), do: %{state | compacted: false}
+
+  # The context a compaction dropped goes back once Codex runs no turn of the thread:
+  # neither the run's nor one left over from a stop.
+  defp restore_compacted(%{compacted: true} = state) do
+    if codex_turn?(state), do: state, else: restore_context(state)
+  end
+
+  defp restore_compacted(state), do: state
+
+  defp codex_turn?(%{leftover: %{}}), do: true
+  defp codex_turn?(%{turn: %{native_turn_id: id}}), do: is_binary(id)
+  defp codex_turn?(_state), do: false
 
   # --- MCP apps (`HalC2.Codex.McpApps`) -----------------------------------------
 
@@ -2812,9 +2830,10 @@ defmodule HalC2.Codex.ThreadRuntime do
     status = if turn["status"] in ["completed", "failed"], do: turn["status"], else: "interrupted"
     held? = Map.has_key?(state.leftover, :hold)
     leftover = {state.leftover[:provider_turn], status}
-    state = leftover_ended(state, status)
+    state = state |> leftover_ended(status) |> restore_compacted()
 
-    # The turn held for it (`stop_leftover/1`) starts now.
+    # The turn held for it (`stop_leftover/1`) starts now, after the context a
+    # compaction in the left-over turn dropped is back.
     if held? and state.turn, do: begin_held(state, leftover), else: state
   end
 
@@ -2886,6 +2905,23 @@ defmodule HalC2.Codex.ThreadRuntime do
     else
       state
     end
+  end
+
+  # A compaction is the item of the turn under way, of one left over from a stop, or of
+  # none (between turns, or between a run's turns): its context goes back once Codex
+  # runs no turn of the thread, at once or at that turn's end (`compacted`).
+  defp notification(
+         "item/completed",
+         %{"threadId" => thread, "item" => %{"type" => "contextCompaction"} = item} = params,
+         %{native_thread_id: thread} = state
+       ) do
+    state =
+      if this_turn?(params, state) and not held?(state),
+        do: complete_item(flush(state), item),
+        else: state
+
+    # Last, so a store that refuses the item's write replays this report before it.
+    restore_compacted(%{state | compacted: true})
   end
 
   # Between a goal's turns, Codex's reports of the turn that ended are not the next one's.
@@ -3117,15 +3153,6 @@ defmodule HalC2.Codex.ThreadRuntime do
     state
   end
 
-  defp notification(
-         "item/completed",
-         %{"threadId" => thread, "item" => %{"type" => "contextCompaction"} = item},
-         %{native_thread_id: thread} = state
-       ) do
-    state = if state.turn, do: %{state | compacted: true}, else: restore_context(state)
-    complete_item(flush(state), item)
-  end
-
   # A final reply is the one the turn's generated images join.
   defp notification("item/completed", %{"item" => %{"type" => "agentMessage"} = item}, state),
     do: state |> flush() |> complete_item(item) |> GeneratedImages.answered(item)
@@ -3191,9 +3218,6 @@ defmodule HalC2.Codex.ThreadRuntime do
        do: state
 
   defp notification("turn/completed", %{"turn" => turn}, state) do
-    # The turn is over: what a compaction inside it dropped goes back now.
-    state = if state.compacted, do: restore_context(state), else: state
-
     status =
       if turn["status"] in ["completed", "interrupted", "failed"],
         do: turn["status"],
@@ -3231,9 +3255,15 @@ defmodule HalC2.Codex.ThreadRuntime do
         _ -> Map.get(state, :failure_code)
       end
 
-    if overloaded?(state, status, code),
-      do: hold_for_overload(state, failure || "Codex's servers are overloaded"),
-      else: turn_ended(state, status, failure)
+    state =
+      if overloaded?(state, status, code),
+        do: hold_for_overload(state, failure || "Codex's servers are overloaded"),
+        else: turn_ended(state, status, failure)
+
+    # The turn is over: what a compaction inside it dropped goes back now, once its end
+    # is recorded. A store that refuses that end replays this report from before it
+    # (`Unrecorded`), so the context goes back once either way.
+    restore_compacted(state)
   end
 
   defp notification(_method, _params, state), do: state

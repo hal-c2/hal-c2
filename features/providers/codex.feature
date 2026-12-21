@@ -1945,11 +1945,16 @@ Feature: Codex
   # Upstream #34871: a Codex turn refused by an org-managed requirements policy showed a generic
   # "retry" error instead of naming the rejected setting and advising a different access mode.
   @mc @shared @plugin-codex @backlog-desktop @backlog-mobile @backlog-tui @priority-high
-  Scenario: A Codex turn refused by a managed access policy explains why instead of saying retry
+  Scenario Outline: A Codex turn refused by a managed access policy explains why instead of saying retry
     Given a managed Codex policy forbids the thread's approval policy or sandbox mode
-    When Codex refuses to start a turn with a constraint error for that setting
+    When Codex refuses to <step> with a constraint error for that setting
     Then the turn fails naming the managed policy, the rejected setting and value, and advising another access mode
     And the error hides the requirement file path and the allowed-values list
+
+    Examples:
+      | step             |
+      | start a turn     |
+      | open the session |
 
   # Upstream #34910: standalone Codex installs had no native latest-version lookup and fell back
   # to npm, leaving an updated install reading behind_latest when npm was ahead.

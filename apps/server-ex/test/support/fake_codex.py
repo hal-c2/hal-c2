@@ -88,6 +88,15 @@ send_lock = threading.Lock()
 # The turns turn/interrupt stopped, which an "answer from gate" turn no longer answers.
 interrupted_turns = set()
 
+def refusal(name):
+    """The text of the file the variable `name` names, or None while it is unset or absent."""
+    path = os.environ.get(name)
+    if not path or not os.path.isfile(path):
+        return None
+    with open(path) as f:
+        return f.read()
+
+
 def send(msg):
     with send_lock:
         write(fake_codex_images.outgoing(msg))
@@ -398,6 +407,9 @@ for line in sys.stdin:
         if flag and os.path.exists(flag):
             os.remove(flag)
         send({"id": mid, "result": {"thread": {"id": params.get("threadId") or thread_id}}})
+    elif method in ("thread/start", "thread/resume") and refusal("FAKE_CODEX_REFUSE_OPEN") is not None:
+        # While the file FAKE_CODEX_REFUSE_OPEN names exists, opening a thread is refused with its text.
+        send({"id": mid, "error": {"code": -32600, "message": refusal("FAKE_CODEX_REFUSE_OPEN")}})
     elif method in ("thread/start", "thread/resume"):
         # FAKE_CODEX_HOLD_OPEN names a file: while it exists, opening a thread is not
         # answered, as an app-server slow to open one.
@@ -463,9 +475,9 @@ for line in sys.stdin:
             send({"id": mid, "error": {"code": -32600, "message": "turn refused"}})
             continue
         # While the file FAKE_CODEX_REFUSE_START names exists, turn/start is refused with its text.
-        refusal = os.environ.get("FAKE_CODEX_REFUSE_START", "/nonexistent")
-        if os.path.exists(refusal):
-            send({"id": mid, "error": {"code": -32600, "message": open(refusal).read()}})
+        refused = refusal("FAKE_CODEX_REFUSE_START")
+        if refused is not None:
+            send({"id": mid, "error": {"code": -32600, "message": refused}})
             continue
         # With FAKE_CODEX_HOLD_TURN_START set, the turn is not started (and its
         # result not sent) until the test creates the gate file "turn-start".
