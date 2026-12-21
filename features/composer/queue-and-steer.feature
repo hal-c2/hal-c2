@@ -702,7 +702,8 @@ Feature: Follow-ups while the agent is working
 
   # Upstream #24138: a follow-up sent while the provider compacted its context on its own was
   # queued as a turn of its own the agent never saw; only a /compact the user sent is its own turn.
-  @backlog @shared @priority-high
+  # The MC decides: it refuses a steer only into a run a bare /compact or /logout started.
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: A steer during a compaction the provider started on its own steers the turn
     Given follow-ups steer
     And the running turn is compacting its context on its own
