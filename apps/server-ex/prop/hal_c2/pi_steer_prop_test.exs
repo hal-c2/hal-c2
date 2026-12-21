@@ -2346,16 +2346,22 @@ defmodule HalC2.PiSteerPropTest do
 
     :ok = await_log(&match?(%{"recv" => %{"message" => ^text}}, &1))
     Application.put_env(:hal_c2, :pi_stop_wait_ms, 100)
-    {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @tid})
 
-    result =
-      case Task.yield(steered, @wait_ms) || Task.shutdown(steered, :brutal_kill) do
-        {:ok, reply} -> answer(reply)
-        _ -> {:error, "the steer was never answered"}
+    # The short wait is this command's alone: a raise must not leave it to later commands.
+    {result, projection} =
+      try do
+        {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @tid})
+
+        result =
+          case Task.yield(steered, @wait_ms) || Task.shutdown(steered, :brutal_kill) do
+            {:ok, reply} -> answer(reply)
+            _ -> {:error, "the steer was never answered"}
+          end
+
+        {result, settled(ending, System.monotonic_time(:millisecond) + @wait_ms)}
+      after
+        Application.put_env(:hal_c2, :pi_stop_wait_ms, @wait_ms)
       end
-
-    projection = settled(ending, System.monotonic_time(:millisecond) + @wait_ms)
-    Application.put_env(:hal_c2, :pi_stop_wait_ms, @wait_ms)
 
     reply =
       if Enum.any?(fake_log(), &match?({%{"delivered" => ^text}, _}, &1)),
