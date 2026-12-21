@@ -450,7 +450,8 @@ defmodule HalC2.CodeReviewClaimsPropTest do
 
   # `sandbox: true`: every review needs a sandbox this machine cannot open.
   # `auto: true`: the repository posts its reviews on its own. `machine`: the name the
-  # laptop goes by. `tower: true`: the tower is connected (with `sandbox`).
+  # laptop goes by. `tower: true`: the tower is connected (with `sandbox`). `met: false`:
+  # the laptop was never yet in reach.
   defp replay(steps, opts \\ []) do
     {cmds, history, state, result, left} = run_replay(steps, opts)
 
@@ -464,15 +465,16 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     auto = Keyword.get(opts, :auto, false)
     machine = Keyword.get(opts, :machine, "laptop")
     tower = Keyword.get(opts, :tower, false)
+    met = Keyword.get(opts, :met, true)
     Process.flag(:trap_exit, true)
     Process.put(:cr_init_auto, auto)
 
     cmds =
-      [{:init, initial_state(true, sandbox, auto, tower)}] ++
+      [{:init, initial_state(met, sandbox, auto, tower)}] ++
         for {{name, args}, i} <- Enum.with_index(steps, 1),
             do: {:set, {:var, i}, {:call, __MODULE__, name, args}}
 
-    begin_case(true, sandbox, auto, machine, tower)
+    begin_case(met, sandbox, auto, machine, tower)
     Keyword.get(opts, :before, fn -> :ok end).()
     {history, state, result} = run_commands(__MODULE__, cmds)
     {cmds, history, state, result, end_case()}
@@ -707,6 +709,18 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       {:lose_take, []},
       {:discard, ["acme/api#2"]}
     ]
+  end
+
+  # #3417: with no laptop in reach, #1 (which the user asked for) and #2 fail at their
+  # sandboxes, and #1 is pushed. The look on Forgejo still read #1, followed, on GitHub
+  # and queued it at its new head, where the limit held it back as ready; the switch
+  # back dropped it with the commit it reviewed and its claim, and ran it again.
+  test "a host switch keeps a failed review's claim of the commit it reviewed" do
+    replay(
+      [{:start, ["acme/api#1"]}, {:refresh, []}, {:push, ["acme/api#1"]}, {:host_change, []}],
+      sandbox: true,
+      met: false
+    )
   end
 
   # #2757: the user stops #1 while the laptop holds its take, and discards it before
