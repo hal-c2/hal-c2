@@ -471,6 +471,10 @@ for line in sys.stdin:
         (lost and params.get("sessionId") not in mine) or params.get("sessionId") in gone):
         send({"id": mid, "error": {"code": -32002, "message": "Session not found"}})
     elif method in ("session/new", "session/resume", "session/load"):
+        # `sessionHold` names a pipe that, while it exists, a session's opening waits
+        # on until a line is written to it; what the MC sends meanwhile waits unread.
+        if CONTROL.get("sessionHold") and os.path.exists(CONTROL["sessionHold"]):
+            open(CONTROL["sessionHold"]).readline()
         sessions += 1
         sid = params.get("sessionId") or "%s-%d-%d" % (NAME, os.getpid(), sessions)
         mine.add(sid)

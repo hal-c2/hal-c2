@@ -7,6 +7,7 @@
 #   docs/user/plugins.md (CLIProxyAPI hubs)
 #   plugins/cliproxyapi/mc/usage_limits.ex (reading hubs, accounts, reset credit redemption)
 #   plugins/cliproxyapi/mc/hubs.ex (the plugin's hubs and their keys)
+#   plugins/cliproxyapi/mc/cliproxyapi.ex (the plugin's own proxy as a source)
 #   plugins/cliproxyapi/ui/CliProxyApiPage.qml (adding and removing hubs)
 #   apps/server-ex/lib/hal_c2/plugins/kinds.ex (the generic UsageLimitSource kind)
 #   apps/server-ex/lib/hal_c2/usage_limit_sources.ex (pooling plugins' sources, refresh)
@@ -23,10 +24,12 @@
 @priority-low @plugin-cliproxyapi
 Feature: Usage limit sources
   A CLIProxyAPI hub pools many provider accounts. The CLIProxyAPI plugin adds
-  its hubs as usage sources, putting their accounts' limits next to the
-  machine's own in Limits. Without the plugin there are no hubs; the MC's own
-  providers report as they always did. Hubs are managed on the plugin's page,
-  which the terminal client does not show yet.
+  the proxy it runs or connects to, and its hubs, as usage sources, putting
+  their accounts' limits next to the machine's own in Limits. Without the
+  plugin there are none; the MC's own providers report as they always did.
+  Hubs are managed on the plugin's page, which the terminal client does not
+  show yet. Clients pool the plugin's own proxy's accounts exactly as a hub's
+  (the @shared scenarios below).
 
   Background:
     Given an MC the user administers
@@ -36,6 +39,25 @@ Feature: Usage limit sources
     Given the user added a hub at "https://hub.example" with its management key
     When the MC reads its usage sources
     Then the hub's Codex and Claude accounts appear in limits
+
+  @mc
+  Scenario: The plugin's own proxy's accounts appear in limits
+    Given the CLIProxyAPI plugin is connected to its proxy, which holds Codex and Claude accounts
+    When the MC reads its usage sources
+    Then the proxy's Codex and Claude accounts appear in limits as "CLIProxyAPI"
+
+  @mc
+  Scenario: A hub at the plugin's own proxy is read once
+    Given the CLIProxyAPI plugin is connected to its proxy, which holds Codex and Claude accounts
+    And the user added a hub at that proxy's address, written another way
+    When the MC reads its usage sources
+    Then only "CLIProxyAPI" is listed, with the proxy's accounts
+
+  @mc
+  Scenario: The plugin's own proxy that does not answer is listed with the reason
+    Given the CLIProxyAPI plugin connects to a proxy that does not answer
+    When the MC reads its usage sources
+    Then "CLIProxyAPI" is listed with no accounts, saying the proxy does not answer
 
   @mc
   Scenario: The management key is kept secret

@@ -887,7 +887,6 @@ Feature: Pi
 
   # Upstream #27514: Pi started a message waiting in its own queue as soon as Stop aborted the turn,
   # and the next turn sent it to the model again.
-  @backlog
   Scenario: Stopping a Pi turn drops what waits in Pi's own queue
     Given Pi 0.84.4 or newer holds a steer in its own queue
     When the user stops the turn

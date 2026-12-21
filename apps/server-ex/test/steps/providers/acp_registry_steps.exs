@@ -502,6 +502,36 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     ctx
   end
 
+  step "the registry agent {string} is installed on the environment as a binary",
+       %{args: [id]} = context do
+    ctx = Acp.serve_registry(context)
+    ctx = ctx |> Acp.publish([Acp.acme_agent(ctx, id: id)]) |> prepare(id)
+    assert {:ok, %{"version" => "2.0.0", "distribution" => "binary"}} = ctx.reply
+    Acp.add_registry_instance(id, id)
+    Map.put(ctx, :installed_agent, id)
+  end
+
+  step "the registry publishes a newer version of {string}", %{args: [id]} = context do
+    Acp.publish(context, [Acp.acme_agent(context, id: id, version: "2.1.0")])
+  end
+
+  step "{string} is still ready to run", %{args: [id]} = context do
+    assert HalC2.Acp.Catalog.readiness(%{"agentId" => id}) == :ok
+    entry = Acp.check(id)
+    assert entry["installed"] == true
+    refute entry["unready"]
+    refute entry["availability"] == "unavailable"
+    context
+  end
+
+  step "its threads still start", context do
+    id = context.installed_agent
+    ctx = Acp.launch(context, "Installed", id, "hello")
+    assert [%{"status" => "completed"}] = Acp.await_runs(ctx.threads["Installed"], 1)
+    assert Acp.assistant_text(ctx.threads["Installed"]) =~ "Hello from #{id}"
+    ctx
+  end
+
   step "the user deletes that instance", context do
     ctx =
       Acp.write_settings(context, fn settings ->
@@ -1028,6 +1058,90 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     context
   end
 
+  # The thread's first turn ran, and its session was released, so the next turn opens
+  # it again in a new agent process. That agent holds the opening until the pipe it
+  # waits on gets a line; a shell opens the pipe to write, which waits until the agent
+  # opened it to read, and says so. Sending a message waits on the turn's start, so it
+  # goes from a task. The stop is dispatched while the runtime is still opening the
+  # session: it waits in the runtime's mailbox (the stop budget is cut so the dispatch
+  # answers "held" at once), before the turn's prompt is queued.
+  step "a user starts a prompt on an ACP agent and immediately clicks Stop", context do
+    ctx = context |> acme() |> run_on_acme("hello")
+    assert [%{"status" => "completed"}] = Acp.await_runs(thread(ctx), 1)
+    assert HalC2.Orchestration.release_session(thread(ctx)) == :ok
+
+    hold = Path.join(Acp.dir(ctx), "session.hold")
+    {_, 0} = System.cmd("mkfifo", [hold])
+    Acp.control(ctx, "acme", %{"sessionHold" => hold})
+    World.put_app_env(:runtime_stop_budget_ms, 50)
+
+    port =
+      Port.open({:spawn_executable, System.find_executable("sh")}, [
+        :binary,
+        :exit_status,
+        args: ["-c", "exec 3>#{sh(hold)}; echo holding; read line; echo go >&3"]
+      ])
+
+    sending = Task.async(fn -> Acp.follow_up(ctx, ctx.thread, "wait") end)
+    assert_receive {^port, {:data, "holding\n"}}, 30_000
+    assert [_] = Acp.requests(ctx, "acme", "session/prompt")
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "commandId" => "cmd-#{System.unique_integer([:positive])}",
+        "threadId" => thread(ctx)
+      })
+
+    # A message sent once the stop is out waits behind the stopped turn.
+    Acp.follow_up(ctx, ctx.thread, "next")
+    File.rm!(hold)
+    Map.merge(ctx, %{session_hold: port, sending: sending})
+  end
+
+  step "the provider dispatches session\\/cancel", context do
+    port = context.session_hold
+    Port.command(port, "\n")
+    assert_receive {^port, {:exit_status, 0}}, 30_000
+    Task.await(context.sending, 30_000)
+    context
+  end
+
+  step "it waits until the active session\\/prompt request is queued \\(bounded by the cancel timeout) and prevents a subsequent prompt from cutting ahead",
+       context do
+    assert [_, stopped, next] = Acp.await_runs(thread(context), 3)
+    assert stopped["status"] == "interrupted"
+    assert next["status"] == "completed"
+
+    # The stop was recorded before the prompt was queued, so the runtime kept the
+    # prompt back once the session opened (`TurnWriter.started/1`, #1737): the agent
+    # never hears the stopped turn, so no cancel can overtake it, and the next prompt
+    # is the only one after the first turn's.
+    order =
+      for %{"event" => "request", "method" => method} = entry <- Acp.log(context, "acme"),
+          method in ["session/prompt", "session/cancel"],
+          do: {method, prompt_text(entry)}
+
+    assert [{"session/prompt", first}, {"session/prompt", next_text}] = order
+    assert first =~ "hello"
+    assert next_text =~ "next"
+    assert [%{"text" => "Hello from acme"} | _] = Enum.reverse(assistant_items(context))
+    context
+  end
+
+  defp assistant_items(context) do
+    context
+    |> thread()
+    |> Acp.stream()
+    |> HalC2.StreamState.list("turn-item")
+    |> Enum.filter(&(&1["type"] == "assistant_message"))
+  end
+
+  defp prompt_text(%{"params" => %{"prompt" => blocks}}),
+    do: Enum.map_join(blocks, &(&1["text"] || ""))
+
+  defp prompt_text(_entry), do: nil
+
   defp three_turns(ctx) do
     ctx = ctx |> acme() |> run_on_acme("write one.txt", worktree: true)
     Acp.await_runs(thread(ctx), 1)
@@ -1278,6 +1392,59 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
 
     assert %{"params" => %{"configId" => "model", "value" => "acme/smart"}} =
              List.last(Acp.requests(context, "acme", "session/set_config_option"))
+
+    context
+  end
+
+  # Settling stops the thread's runtime and its agent; the provider thread keeps the
+  # agent's session id for the next turn to resume.
+  step "settling detached the session but kept the native conversation", context do
+    ctx = context |> acme() |> run_on_acme("hello", model: "acme/fast")
+    assert [%{"status" => "completed"}] = Acp.await_runs(thread(ctx), 1)
+    [%{"params" => %{"sessionId" => session}}] = Acp.requests(ctx, "acme", "session/prompt")
+
+    {{:ok, _}, ctx} = World.dispatch(ctx, %{"type" => "thread.settle", "threadId" => thread(ctx)})
+
+    Acp.await_stream(thread(ctx), fn state ->
+      Enum.all?(HalC2.StreamState.list(state, "provider-session"), &(&1["status"] == "stopped"))
+    end)
+
+    assert Registry.lookup(HalC2.Acp.Registry, thread(ctx)) == []
+    Map.put(ctx, :native_session, session)
+  end
+
+  step "the user chooses another model and sends a message", context do
+    Acp.follow_up(context, context.thread, "which model", %{
+      "modelSelection" => %{"instanceId" => "acme", "model" => "acme/smart"}
+    })
+
+    context
+  end
+
+  step "the next session uses that model for the same conversation", context do
+    assert [_, %{"status" => "completed"}] = Acp.await_runs(thread(context), 2)
+    assert Acp.assistant_text(thread(context)) =~ "model: acme/smart"
+    session = context.native_session
+
+    # A second agent process, which resumed the conversation instead of starting one.
+    assert length(Acp.launches(context, "acme")) == 2
+    assert [_] = Acp.requests(context, "acme", "session/new")
+
+    assert [%{"params" => %{"sessionId" => ^session}} | _] =
+             Acp.requests(context, "acme", "session/resume") ++
+               Acp.requests(context, "acme", "session/load")
+
+    assert %{
+             "params" => %{
+               "sessionId" => ^session,
+               "configId" => "model",
+               "value" => "acme/smart"
+             }
+           } =
+             List.last(Acp.requests(context, "acme", "session/set_config_option"))
+
+    assert %{"params" => %{"sessionId" => ^session}} =
+             List.last(Acp.requests(context, "acme", "session/prompt"))
 
     context
   end

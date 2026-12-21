@@ -143,17 +143,16 @@ defmodule HalC2.Codex.McpApps do
     case HalC2.Codex.ThreadRuntime.mcp_session(thread_id) do
       {conn, native, open_for}
       when conn != nil and is_binary(native) and open_for in [made_on, :unknown] ->
-        {:ok, {conn, native}}
+        {:ok, {conn, native, thread_id}}
 
       _ ->
         :stopped
     end
   end
 
-  def list_tools({conn, native}, server) do
+  def list_tools(session, server) do
     with {:ok, %{"data" => data}} when is_list(data) <-
-           safe_call(conn, "mcpServerStatus/list", %{
-             "threadId" => native,
+           loaded(session, "mcpServerStatus/list", %{
              "serverName" => server,
              "detail" => "toolsAndAuthOnly"
            }) do
@@ -171,22 +170,41 @@ defmodule HalC2.Codex.McpApps do
     end
   end
 
-  def call_tool({conn, native}, server, tool, arguments) do
-    safe_call(conn, "mcpServer/tool/call", %{
-      "threadId" => native,
+  def call_tool(session, server, tool, arguments) do
+    loaded(session, "mcpServer/tool/call", %{
       "server" => server,
       "tool" => tool,
       "arguments" => arguments
     })
   end
 
-  def read_resource({conn, native}, server, uri) do
-    safe_call(conn, "mcpServer/resource/read", %{
-      "threadId" => native,
+  def read_resource(session, server, uri) do
+    loaded(session, "mcpServer/resource/read", %{
       "server" => server,
       "uri" => uri
     })
   end
+
+  # `method` on the session's native thread. Codex unloads a thread it has had idle a
+  # while, and the request then fails "thread not found": the thread is opened again
+  # and the request sent once more, so the app's action goes through without the user
+  # repeating it (Upstream #29498).
+  defp loaded({conn, native, thread_id}, method, params) do
+    params = Map.put(params, "threadId", native)
+
+    case safe_call(conn, method, params) do
+      {:error, reason} = failed ->
+        if thread_not_found?(reason) and HalC2.Codex.ThreadRuntime.mcp_resume(thread_id) == :ok,
+          do: safe_call(conn, method, params),
+          else: failed
+
+      result ->
+        result
+    end
+  end
+
+  defp thread_not_found?(%{"code" => -32600, "message" => "thread not found:" <> _}), do: true
+  defp thread_not_found?(_reason), do: false
 
   # A connection that closes or stalls mid-call fails the request, not the caller.
   defp safe_call(conn, method, params, timeout \\ @request_timeout) do

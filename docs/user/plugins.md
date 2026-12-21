@@ -341,6 +341,11 @@ out of Limits without forgetting it, or remove it to delete its key from the
 machine; the hub itself is untouched either way. Adding the same address
 again updates that hub's key and label.
 
+The proxy the plugin runs or connects to needs no hub: while the plugin is on,
+its Codex and Claude accounts appear in Limits as **CLIProxyAPI**, and its
+reset credits are redeemed through it. A hub at that same address is not read
+twice. When the proxy is down, **CLIProxyAPI** is listed with the reason.
+
 A hub only supplies usage information. To send agent requests through it,
 use the plugin's **Claude via CLIProxyAPI** and **Codex via CLIProxyAPI**
 instances above, pointing the plugin at that proxy. Hubs you added in

@@ -3456,7 +3456,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   @doc false
   def child_update(%{"sessionId" => session, "update" => update}, state) do
-    case Enum.find(state.subagents, fn {_id, entry} -> entry.session == session end) do
+    case child_call(state, session) do
       {id, %{sub: sub} = entry} ->
         sub =
           case update do
@@ -3478,6 +3478,21 @@ defmodule HalC2.Acp.ThreadRuntime do
         %{state | orphans: Map.update(state.orphans, session, [update], &(&1 ++ [update]))}
     end
   end
+
+  # A later call naming a child's session (a steer, or a call resuming it) opens a run of
+  # the child's own: what the child says from then on is that call's, so it goes to the
+  # newest call on the session still running, or the newest of all once each has ended.
+  defp child_call(state, session) do
+    calls = for {_id, entry} = call <- state.subagents, entry.session == session, do: call
+
+    case Enum.reject(calls, fn {_id, entry} -> Map.get(entry, :done, false) end) do
+      [] -> newest(calls)
+      running -> newest(running)
+    end
+  end
+
+  defp newest([]), do: nil
+  defp newest(calls), do: Enum.max_by(calls, fn {_id, entry} -> Map.get(entry, :seq, 0) end)
 
   # A subagent's own tool call, in its child thread, in the same item shapes
   # the parent thread's calls take.
@@ -3706,7 +3721,9 @@ defmodule HalC2.Acp.ThreadRuntime do
             # The session it is a child of, which a relaunch must reopen to keep it.
             parent: state.session_id,
             done: false,
-            named: prompt != nil
+            named: prompt != nil,
+            # The order calls were made in, for `child_call/2`.
+            seq: System.unique_integer([:monotonic, :positive])
           }
 
         # OpenCode 2 opens its call before its input has streamed in.
@@ -4048,12 +4065,17 @@ defmodule HalC2.Acp.ThreadRuntime do
   # may be the last thing a delegated task of this thread waited on: checked as a run's
   # end is, retried while a thread it reads is busy (`Delegation.report/5`).
   defp end_task(state, task, status, fun \\ & &1) do
-    # A steer joins the run of the subagent it names, and one report ends them all
-    # with what the subagent said.
+    # A steer joins the run of the subagent it names, and one report ends them all. Each
+    # call ends with what the subagent said in its own run (an earlier call whose report
+    # was lost said its answer before the later one resumed the child, upstream
+    # pingdotgg/t3code#36386); one that heard nothing, with the newest call's answer.
     running =
       for {id, e} <- state.subagents, not e.done, id == task or e.session == task, do: {id, e}
 
-    said = Enum.find_value(running, fn {_, e} -> NativeSubagent.said(e.sub) end)
+    said =
+      running
+      |> Enum.sort_by(fn {_, e} -> Map.get(e, :seq, 0) end, :desc)
+      |> Enum.find_value(fn {_, e} -> NativeSubagent.said(e.sub) end)
 
     ended =
       cond do
@@ -4061,8 +4083,8 @@ defmodule HalC2.Acp.ThreadRuntime do
           end_tool_task(state, task, status, fun)
 
         running != [] ->
-          Enum.reduce(running, state, fn {id, _}, state ->
-            end_subagent(state, id, status, said)
+          Enum.reduce(running, state, fn {id, e}, state ->
+            end_subagent(state, id, status, NativeSubagent.said(e.sub) || said)
           end)
 
         true ->

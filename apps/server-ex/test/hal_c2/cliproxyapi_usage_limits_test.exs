@@ -304,6 +304,55 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
              UsageLimits.consume_source(dir, hub["id"], "codex-a", "c1")
   end
 
+  test "the plugin's own proxy is a source, and stands for a hub at its address", %{
+    url: url,
+    port: port,
+    dir: dir
+  } do
+    own = %{"url" => url, "key" => @key}
+    {:ok, same} = Hubs.add(dir, %{"url" => "http://localhost:#{port}/", "key" => @key})
+    {:ok, other} = Hubs.add(dir, %{"url" => "http://hub.invalid", "key" => @key})
+
+    assert [%{"id" => "cliproxyapi", "label" => "CLIProxyAPI"} = snapshot, %{"id" => other_id}] =
+             UsageLimits.sources(dir, own)
+
+    assert other_id == other["id"]
+    refute Map.has_key?(snapshot, "error")
+    assert ["codex-a", "claude-b"] = Enum.map(snapshot["accounts"], & &1["id"])
+
+    # Its accounts' credits are redeemed through it, as a hub's are.
+    assert {:ok, %{"outcome" => "reset"}} =
+             UsageLimits.consume_source(dir, "cliproxyapi", "codex-a", "c1", own)
+
+    assert_received {:hub, "/v0/management/reset-quota", %{"auth_index" => "0"}}
+
+    assert {:error, "CLIProxyAPI is not running."} =
+             UsageLimits.consume_source(dir, "cliproxyapi", "codex-a", "c1", nil)
+
+    # A proxy that has failed says why, unless a hub at its address stands for it.
+    down = %{"url" => "http://127.0.0.1:1", "error" => "The proxy exited."}
+
+    assert [%{"id" => "cliproxyapi", "accounts" => [], "error" => "The proxy exited."}, _, _] =
+             UsageLimits.sources(dir, down)
+
+    assert [{:hub, %{"id" => same_id}}, {:hub, _}] =
+             UsageLimits.targets(dir, %{down | "url" => url})
+
+    assert same_id == same["id"]
+
+    # One on its way is left out.
+    assert [{:hub, _}, {:hub, _}] = UsageLimits.targets(dir, nil)
+  end
+
+  test "addresses reach the same proxy by scheme, host and port" do
+    assert UsageLimits.same_proxy?("http://127.0.0.1:8317", "http://localhost:8317/")
+    assert UsageLimits.same_proxy?("http://[::1]:8317", "http://127.0.0.1:8317")
+    assert UsageLimits.same_proxy?("https://Hub.example", "https://hub.example:443/cliproxy")
+    refute UsageLimits.same_proxy?("http://127.0.0.1:8317", "http://127.0.0.1:8318")
+    refute UsageLimits.same_proxy?("http://hub.example", "https://hub.example")
+    refute UsageLimits.same_proxy?("not a url", "not a url")
+  end
+
   test "request ids match earlier installs, so every environment redeems one attempt" do
     assert UsageLimits.redeem_request_id("acct-1", "credit-1") ==
              "2472b232-eb38-5124-a485-dc9b3151e444"

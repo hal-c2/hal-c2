@@ -11,6 +11,8 @@ defmodule HalC2.WakePropTest do
     `retry_delay/1` of each failed attempt in turn; ten refusals drop it;
   - every try of one wake is the same `message.dispatch`: one message id and command id,
     queued behind the running turn, from the agent by way of the provider;
+  - a wake steered into a running turn (Codex's goal runs) is steered until the engine
+    refuses a try with an error, and queued behind the run from then on;
   - it carries on the runs it names (`originRunId` the first, `originRunIds` all when
     several), or else the latest run, and keeps their flow provenance (`flowId` the
     first flow, `flowIds` all when several, `fromFlow`) when flows started them;
@@ -29,6 +31,7 @@ defmodule HalC2.WakePropTest do
   @threads ["t1", "t2"]
   @instances ["codex", "claude"]
   @tries 10
+  @steered "run:steered"
 
   property "a wake is sent once, unless its thread was put away or every try failed",
     numtests: HalC2.Prop.numtests(100),
@@ -105,13 +108,16 @@ defmodule HalC2.WakePropTest do
         {5,
          let thread <- oneof(@threads) do
            {:call, __MODULE__, :wake,
-            [state.next, thread, oneof(@instances), refusals(), origin(state, thread)]}
+            [state.next, thread, oneof(@instances), refusals(), origin(state, thread), steer()]}
          end},
         {2,
          {:call, __MODULE__, :wakes,
           [
             state.next,
-            resize(3, non_empty(list({oneof(@threads), oneof(@instances), refusals(), nil})))
+            resize(
+              3,
+              non_empty(list({oneof(@threads), oneof(@instances), refusals(), nil, steer()}))
+            )
           ]}}
       ] ++
         if(live == [],
@@ -137,6 +143,9 @@ defmodule HalC2.WakePropTest do
     end
   end
 
+  # Whether the wake is steered into the thread's running turn.
+  defp steer, do: frequency([{3, false}, {1, true}])
+
   # How each refused try fails, the engine taking the try after them. Mostly a few;
   # now and then every try.
   defp refusals,
@@ -153,7 +162,7 @@ defmodule HalC2.WakePropTest do
 
   def precondition(state, {:call, _, :delete, [thread]}), do: thread not in state.deleted
 
-  def precondition(state, {:call, _, :wake, [n, thread, _, _, origin]}),
+  def precondition(state, {:call, _, :wake, [n, thread, _, _, origin, _]}),
     do:
       n == state.next and
         (origin == nil or Enum.all?(origin, &List.keymember?(state.runs[thread], &1, 0)))
@@ -186,13 +195,17 @@ defmodule HalC2.WakePropTest do
         deleted: MapSet.put(state.deleted, thread)
     }
 
-  def postcondition(state, {:call, _, :wake, [n, thread, instance, refusals, origin]}, [outcome]),
-    do: kept?(state, {n, thread, instance, refusals, origin}, outcome)
+  def postcondition(
+        state,
+        {:call, _, :wake, [n, thread, instance, refusals, origin, steer]},
+        [outcome]
+      ),
+      do: kept?(state, {n, thread, instance, refusals, origin, steer}, outcome)
 
   def postcondition(state, {:call, _, :wakes, [n, wakes]}, outcomes) do
     expected =
-      Enum.with_index(wakes, fn {thread, instance, refusals, origin}, i ->
-        {n + i, thread, instance, refusals, origin}
+      Enum.with_index(wakes, fn {thread, instance, refusals, origin, steer}, i ->
+        {n + i, thread, instance, refusals, origin, steer}
       end)
 
     length(outcomes) == length(expected) and
@@ -201,7 +214,7 @@ defmodule HalC2.WakePropTest do
 
   def postcondition(_state, _call, result), do: result == :ok
 
-  defp kept?(state, {_n, thread, instance, refusals, origin}, %{
+  defp kept?(state, {_n, thread, instance, refusals, origin, steer}, %{
          tries: tries,
          pauses: pauses,
          dropped: dropped
@@ -229,12 +242,12 @@ defmodule HalC2.WakePropTest do
 
       length(refusals) >= @tries ->
         length(tries) == @tries and one_wake?(tries, thread, selection) and
-          carries?(tries, carried) and dropped and
+          modes?(tries, refusals, steer) and carries?(tries, carried) and dropped and
           pauses == Enum.to_list(0..(@tries - 2))
 
       true ->
         length(tries) == length(refusals) + 1 and one_wake?(tries, thread, selection) and
-          carries?(tries, carried) and not dropped and
+          modes?(tries, refusals, steer) and carries?(tries, carried) and not dropped and
           pauses == Enum.to_list(0..(length(refusals) - 1)//1)
     end
   end
@@ -242,18 +255,35 @@ defmodule HalC2.WakePropTest do
   defp selection(instance, ordinal),
     do: %{"instanceId" => instance, "model" => "model-#{ordinal}"}
 
-  defp one_wake?([first | _] = tries, thread, selection) do
+  # The tries differ in how they are dispatched only (`modes?/3`).
+  defp one_wake?(tries, thread, selection) do
+    [first | _] = tries = Enum.map(tries, &Map.delete(&1, "dispatchMode"))
+
     Enum.all?(tries, &(&1 == first)) and first["modelSelection"] == selection and
       match?(
         %{
           "type" => "message.dispatch",
           "threadId" => ^thread,
-          "dispatchMode" => %{"type" => "queue_after_active"},
           "createdBy" => "agent",
           "creationSource" => "provider"
         },
         first
       ) and first["commandId"] == "command:wake:#{first["messageId"]}"
+  end
+
+  # A steered wake's tries are steered up to the first the engine refused with an
+  # error, and queued behind the run after it; any other wake's are all queued.
+  defp modes?(tries, refusals, steer) do
+    refused = Enum.find_index(refusals, &(&1 == :error))
+
+    tries
+    |> Enum.with_index()
+    |> Enum.all?(fn {try, i} ->
+      try["dispatchMode"] ==
+        if steer and (refused == nil or i <= refused),
+          do: %{"type" => "steer_active", "targetRunId" => @steered},
+          else: %{"type" => "queue_after_active"}
+    end)
   end
 
   defp carries?([first | _], []),
@@ -273,19 +303,27 @@ defmodule HalC2.WakePropTest do
 
   # --- commands -------------------------------------------------------------------
 
-  def wake(n, thread, instance, refusals, origin),
-    do: wakes(n, [{thread, instance, refusals, origin}])
+  def wake(n, thread, instance, refusals, origin, steer),
+    do: wakes(n, [{thread, instance, refusals, origin, steer}])
 
   # Sends each wake at once and waits on the drain; each wake's tries and waits are
   # told apart by its text.
   def wakes(n, wakes) do
     parent = self()
 
-    for {{thread, instance, refusals, origin}, i} <- Enum.with_index(wakes) do
+    for {{thread, instance, refusals, origin, steer}, i} <- Enum.with_index(wakes) do
       text = "wake #{n + i}"
       :ets.insert(__MODULE__, {{:script, text}, refusals})
 
-      Wake.deliver(thread, %{"text" => text},
+      message =
+        if steer,
+          do: %{
+            "text" => text,
+            "dispatchMode" => %{"type" => "steer_active", "targetRunId" => @steered}
+          },
+          else: %{"text" => text}
+
+      Wake.deliver(thread, message,
         instance: instance,
         origin_run_ids: origin && Enum.map(origin, &"run:#{&1}"),
         on_dropped: fn -> send(parent, {:dropped, text}) end

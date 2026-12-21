@@ -144,6 +144,47 @@ defmodule HalC2.Steps.Providers.CodexMcpApps do
     context
   end
 
+  # --- a thread Codex unloaded ----------------------------------------------------
+
+  # Upstream #29498. Codex unloads a thread it has had idle a while; the fake then
+  # answers an app's requests "thread not found" until thread/resume loads it again.
+  step "Codex has unloaded the native thread hosting an MCP app", context do
+    context = with_app(context, "show the mcp app")
+    cwd = World.thread(context, @thread)["worktreePath"] || World.project(context, "shop").root
+    File.write!(Path.join(cwd, "thread-unloaded"), "")
+    Map.put(context, :unloaded, Path.join(cwd, "thread-unloaded"))
+  end
+
+  step "the user interacts with the app", context do
+    {reply, context} =
+      World.call(
+        context,
+        "mcpApps.callTool",
+        target(context, %{"name" => "get_forecast", "arguments" => %{"city" => "Oslo"}})
+      )
+
+    Map.put(context, :reply, reply)
+  end
+
+  step "the thread resumes and the original operation succeeds without a second user action",
+       context do
+    assert {:ok, %{"structuredContent" => %{"ok" => true}}} = context.reply
+    refute File.exists?(context.unloaded)
+
+    native = hd(tool_calls(context))["threadId"]
+
+    assert [%{"threadId" => ^native, "excludeTurns" => true} = resume] =
+             Enum.filter(requests(context, "thread/resume"), &(&1["excludeTurns"] == true))
+
+    # Opened again as it was opened for its turns, not bare.
+    assert is_binary(resume["cwd"])
+
+    # The one call the user made reached the tool once, after the resume (the refused try
+    # never got that far).
+    assert [%{"tool" => "get_forecast", "arguments" => %{"city" => "Oslo"}}] = tool_calls(context)
+    context
+  end
+
   # --- what the app tells the model ------------------------------------------------
 
   # The next message is Claude's step of that name, which sends into "Claude work".
