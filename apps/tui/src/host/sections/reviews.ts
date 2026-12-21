@@ -514,7 +514,9 @@ export function reviewsSection(host: SectionHost): SettingsSection {
             );
             return;
           }
-          act("discard", { key: review.key }, () => {
+          // The run the user was asked about, so the MC refuses too (`replaced`) when the
+          // review ran again after this check.
+          act("discard", { key: review.key, threadId: review.threadId ?? null }, () => {
             if (!still()) return;
             open = null;
             host.refresh();

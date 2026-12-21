@@ -1766,13 +1766,13 @@ Feature: Agent code review
 
     # #3482: findings on lines the diff does not show are posted in the summary, their
     # words with them; the page shows each at its place as well.
-    @desktop @mobile @tui @backlog-tui
+    @desktop @mobile @tui
     Scenario: The reviews page shows the findings kept for the summary at their place
       Given the review of #13 is waiting with a medium finding on line 9 of "src/cache.ts" kept for the summary
       When the user opens the review of #13 on the "Reviews" page
       Then the finding is shown as "src/cache.ts:9" with its severity
 
-    @desktop @mobile @tui @backlog-tui
+    @desktop @mobile @tui
     Scenario: The reviews page discards the run of the review it shows
       Given the review of #13 is waiting with two comments from its run
       When the user opens the review of #13 on the "Reviews" page
