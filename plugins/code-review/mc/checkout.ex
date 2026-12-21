@@ -315,7 +315,7 @@ defmodule HalC2Plugins.CodeReview.Checkout do
     end
   end
 
-  # Whether what was fetched is what `only` binds (`prepare/6`): its head, and its
+  # Whether what was fetched is what `only` binds (`prepare/7`): its head, and its
   # merge-base where one is bound.
   defp bound(:any, _what, _sha), do: :ok
 
@@ -382,7 +382,7 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   @doc """
   Checks out the submodules of the worktree at `path`, of the bare clone at `clone`,
   at the commits its head pins, nested ones included; `remote` signs in as for
-  `prepare/6`, and `base` is the base branch's commit as fetched, or nil. Answers
+  `prepare/7`, and `base` is the base branch's commit as fetched, or nil. Answers
   `:ok` at once when the head has no `.gitmodules`, else `:ok` or
   `{:error, reason}`: a checkout missing some submodules is still reviewed.
 
@@ -785,7 +785,7 @@ defmodule HalC2Plugins.CodeReview.Checkout do
 
   @doc """
   Whether the change `old_base`..`old_head` in the repository at `clone` is the change
-  between a checkout's (`prepare/6`'s answer) `"mergeBase"` and `"headSha"`: the same
+  between a checkout's (`prepare/7`'s answer) `"mergeBase"` and `"headSha"`: the same
   `git patch-id --stable` of the diff from the merge base, as after a rebase that only
   moved the change. False when either range is empty, a commit is missing (a force-push
   took the old head away and it was never fetched) or git fails.
