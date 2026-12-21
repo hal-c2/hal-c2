@@ -1484,8 +1484,8 @@ defmodule HalC2.OrchestrationTest do
             {"thread.interaction-mode.set", %{"interactionMode" => "plan"}},
             {"thread.runtime-mode.set", %{"runtimeMode" => "approval-required"}},
             {"thread.pin", %{"orderKey" => "a0"}},
-            {"thread.visit", %{"visitedAt" => "2026-09-23T12:00:00.000Z"}},
-            {"thread.visit", %{"visitedAt" => "2026-09-23T11:00:00.000Z"}},
+            {"thread.visit", %{"visitedAt" => "2099-09-23T12:00:00.000Z"}},
+            {"thread.visit", %{"visitedAt" => "2099-09-23T11:00:00.000Z"}},
             {"thread.archive", %{}}
           ] do
         {:ok, _} =
@@ -1498,7 +1498,7 @@ defmodule HalC2.OrchestrationTest do
                "runtimeMode" => "approval-required",
                "pinOrderKey" => "a0",
                "pinnedAt" => pinned,
-               "lastVisitedAt" => "2026-09-23T12:00:00.000Z",
+               "lastVisitedAt" => "2099-09-23T12:00:00.000Z",
                "archivedAt" => archived
              } = StreamState.get(current(thread_id), "thread")[thread_id]
 

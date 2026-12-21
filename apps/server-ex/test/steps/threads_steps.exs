@@ -849,10 +849,11 @@ defmodule HalC2.Steps.Threads do
     Enum.find(HalC2.Terminal.Hub.summaries(), &(&1["threadId"] == context.idle_thread))
   end
 
+  # Read once before, then a turn finished after that visit.
   step "{string} finished work the user has not seen", %{args: [thread]} = context do
+    context = visit(context, thread, World.iso_from_now(-60_000), "default")
     context = World.add_run(context, thread, "completed")
-    row = World.row(context, thread)
-    assert row["lastVisitedAt"] == nil
+    assert unread?(World.row(context, thread))
     World.watch_shell(context, "phone")
   end
 
@@ -892,17 +893,120 @@ defmodule HalC2.Steps.Threads do
     context
   end
 
+  # A turn finished, and the user has seen it since.
   step "{string} is read", %{args: [thread]} = context do
+    context = World.add_run(context, thread, "completed", World.iso_from_now(-60_000))
     context = visit(context, thread, World.iso_from_now(0), "default")
     context |> World.watch_shell("desktop") |> World.watch_shell("phone")
   end
 
   step "{string} is unread on every device", %{args: [thread]} = context do
     Enum.reduce(["desktop", "phone"], context, fn device, context ->
-      {_, context} = World.await_shell_row(context, device, thread, &(&1["lastVisitedAt"] == nil))
+      {_, context} = World.await_shell_row(context, device, thread, &unread?/1)
       context
     end)
   end
+
+  # A thread nobody opened: its rows carry no read watermark yet.
+  step "a thread was started in the background and the user has not opened it", context do
+    assert World.row(context, "Build search")["lastVisitedAt"] == nil
+    World.watch_shell(context, "phone")
+  end
+
+  step "its agent finishes", context do
+    Map.put(context, :finished_run, World.finish_turn(context, "Build search", "Hello"))
+  end
+
+  step "the thread is unread", context do
+    completed = context.finished_run["completedAt"]
+
+    {_, context} =
+      World.await_shell_row(
+        context,
+        "phone",
+        "Build search",
+        &(unread?(&1) and &1["latestRunCompletedAt"] == completed)
+      )
+
+    context
+  end
+
+  step "opening it marks it read", context do
+    context = visit(context, "Build search", World.iso_from_now(0), "default")
+    {_, context} = World.await_shell_row(context, "phone", "Build search", &(not unread?(&1)))
+    context
+  end
+
+  # The import brings its runs as they were, with no visit of the user's.
+  step "a thread was imported with its finished history and nobody has opened it", context do
+    World.add_run(context, "Build search", "completed", World.iso_from_now(-60_000))
+  end
+
+  step "a client lists the environment's threads", context do
+    Map.put(
+      context,
+      :listed,
+      World.fresh_shell(context)[World.thread_id(context, "Build search")]
+    )
+  end
+
+  step "the thread is not unread", context do
+    assert context.listed["latestRunCompletedAt"] != nil
+    refute unread?(context.listed)
+    context
+  end
+
+  # Dismissing Woke records a visit at the wake time; the snooze that ran out stays on the
+  # thread, which is what shows Woke until then.
+  step "{string} was snoozed, woke, and the user dismissed Woke", %{args: [thread]} = context do
+    woke = World.iso_from_now(-60_000)
+    context = World.add_run(context, thread, "completed", World.iso_from_now(-600_000))
+
+    World.patch_thread(context, thread, %{
+      "snoozedAt" => World.iso_from_now(-300_000),
+      "snoozedUntil" => woke
+    })
+
+    context = visit(context, thread, woke, "default")
+    context |> World.watch_shell("desktop") |> World.watch_shell("phone")
+  end
+
+  step "the user marks {string} unread", %{args: [thread]} = context do
+    id = World.thread_id(context, thread)
+
+    {{:ok, _}, context} =
+      World.dispatch(context, %{"type" => "thread.mark-unread", "threadId" => id}, "desktop")
+
+    context
+  end
+
+  # Done is a finished turn the user has not seen, with no snooze left to show Woke for.
+  step ~r/^the row for "(?<thread>[^"]+)" reads "Done"$/, %{args: [thread]} = context do
+    Enum.reduce(["desktop", "phone"], context, fn device, context ->
+      {_, context} =
+        World.await_shell_row(
+          context,
+          device,
+          thread,
+          &(unread?(&1) and &1["snoozedUntil"] == nil)
+        )
+
+      context
+    end)
+  end
+
+  step "it does not show Woke again until it is snoozed and wakes once more", context do
+    row = World.fresh_shell(context)[World.thread_id(context, "Build search")]
+    assert row["snoozedUntil"] == nil and row["snoozedAt"] == nil
+    assert unread?(row)
+    context
+  end
+
+  # The read rule the clients apply to a row: its latest run ended after the last visit.
+  defp unread?(row),
+    do:
+      is_binary(row["lastVisitedAt"]) and is_binary(row["latestRunCompletedAt"]) and
+        row["lastVisitedAt"] < row["latestRunCompletedAt"]
 
   defp visit(context, thread, at, device) do
     id = World.thread_id(context, thread)
