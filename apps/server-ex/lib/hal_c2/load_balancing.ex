@@ -24,6 +24,11 @@ defmodule HalC2.LoadBalancing do
   machine chosen (a project is one machine's, so the chosen machine's checkout has
   its own id). It is the user's own pick when balancing is off, when no other machine
   can take the thread, and when none has more room.
+
+  The agents the thread runs on are `instanceId`, or `instanceIds` for a first message
+  sent to several models at once: a machine is chosen only when it can run every one.
+  Clients ask when the first message is sent, so the machines are weighed as they are
+  then, not as they were when the draft was opened.
   """
   def place(%{"environmentId" => environment, "projectId" => project} = input) do
     settings = HalC2.Settings.settings()
@@ -41,7 +46,14 @@ defmodule HalC2.LoadBalancing do
             weight > 0,
             do: {member, id, weight}
 
-      request = %{"repository" => repository, "instanceId" => input["instanceId"]}
+      instances = instances(input)
+
+      # An older member reads only `instanceId`, and checks that one.
+      request = %{
+        "repository" => repository,
+        "instanceIds" => instances,
+        "instanceId" => List.first(instances)
+      }
 
       offers =
         :erpc.multicall(
@@ -85,11 +97,12 @@ defmodule HalC2.LoadBalancing do
           ThreadArchive.repository(project["workspaceRoot"]) == repository
       end)
 
-    instance = request["instanceId"]
+    # An older member asking names one agent.
+    instances = request["instanceIds"] || List.wrap(request["instanceId"])
 
     %{
       "projectId" => project && project["id"],
-      "agent" => instance == nil or ThreadMove.agent(instance) == :ok,
+      "agent" => Enum.all?(instances, &(ThreadMove.agent(&1) == :ok)),
       "resources" => project && resources()
     }
   end
@@ -122,6 +135,16 @@ defmodule HalC2.LoadBalancing do
        do: count * (1 - cpu) * (available / total)
 
   defp room(_offer), do: 0
+
+  # Every agent the new thread runs on, each once.
+  defp instances(input) do
+    case input["instanceIds"] do
+      ids when is_list(ids) -> ids
+      _ -> List.wrap(input["instanceId"])
+    end
+    |> Enum.filter(&is_binary/1)
+    |> Enum.uniq()
+  end
 
   defp weight(weight) when is_number(weight), do: weight
   defp weight(_unset), do: @weight
