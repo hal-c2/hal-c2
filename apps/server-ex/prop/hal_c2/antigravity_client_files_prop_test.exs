@@ -75,7 +75,7 @@ defmodule HalC2.AntigravityClientFilesPropTest do
      oneof([
        :dir,
        :file,
-       {:link, oneof(["..", ".", "missing", "../outside", "a"])},
+       {:link, oneof(["..", ".", "missing", "../outside", "a", "missing/../a", "new/../out"])},
        {:link, {:base, oneof(["outside", "outside/missing", "outside/a", "ws/a", "ws"])}}
      ])}
   end

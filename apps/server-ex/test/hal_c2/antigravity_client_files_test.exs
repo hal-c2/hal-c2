@@ -50,6 +50,19 @@ defmodule HalC2.AntigravityClientFilesTest do
     assert File.ls!(ctx.ws) == ["d"]
   end
 
+  # Each link's target passes through a folder that does not exist, so each `..`
+  # leads on to the next link; every one of them is followed, to the end.
+  test "a chain of links through missing folders cannot read or write outside", ctx do
+    File.write!(Path.join(ctx.outside, "x"), "secret\n")
+    File.ln_s!("n/../B", Path.join(ctx.ws, "A"))
+    File.ln_s!("m/../C", Path.join(ctx.ws, "B"))
+    File.ln_s!(ctx.outside, Path.join(ctx.ws, "C"))
+
+    assert outside?(ClientFiles.read(ctx.ws, %{"path" => "A/x"}, attachments: false))
+    assert outside?(write(ctx.ws, "A/y"))
+    assert File.ls!(ctx.outside) == ["x"]
+  end
+
   test "a link inside the workspace to a folder inside it is written through", ctx do
     File.mkdir_p!(Path.join(ctx.ws, "src"))
     File.ln_s!("src", Path.join(ctx.ws, "alias"))
