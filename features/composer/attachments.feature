@@ -321,8 +321,11 @@ Feature: Attaching images and files to a message
       | pastes   |
       | drops    |
 
-  # Upstream #21355
-  @backlog @mc @shared @priority-high
+  # Upstream #21355. The MC serves an SVG under a sandbox that runs no script, by every
+  # address a client draws it from. The clients draw it through an image decoder with no
+  # script engine (resvg in Ljós, librsvg through sharp in the TUI); their runners have
+  # no steps for it yet.
+  @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Scripts inside an attached SVG never run
     Given "diagram.svg" holds a script
     When the user sees its picture in the draft, the message or the file viewer
