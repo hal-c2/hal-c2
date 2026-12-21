@@ -1477,6 +1477,20 @@ defmodule HalC2.Steps.Providers.Pi do
   # Pi 0.84.4 answers a steer sent while it works and keeps it for the model's next call
   # (the fake's `queueSteers`); a message HAL-C2 queued waits behind the turn.
   step "Pi 0.84.4 or newer holds a steer in its own queue", context do
+    context = queueing_turn(context)
+    context = World.queue_message(context, context.thread, "then update the docs")
+    assert {:ok, _} = steer(context, "use the staging database")
+    assert Enum.any?(FakeAcp.log(context), &(&1["queued"] == "use the staging database"))
+    Map.put(context, :steered, "use the staging database")
+  end
+
+  # The runs as the Stop left them are kept: the user's next message resumes the queue.
+  step "a Pi 0.84.4 or newer turn that is still working", context do
+    queueing_turn(context)
+  end
+
+  # A Pi 0.84.4 turn at work, waiting for its abort, that keeps steers in its own queue.
+  defp queueing_turn(context) do
     turns = [
       %{
         "match" => "a steered task",
@@ -1500,13 +1514,36 @@ defmodule HalC2.Steps.Providers.Pi do
       Enum.any?(StreamState.list(state, "turn-item"), &(&1["type"] == "assistant_message"))
     end)
 
-    context = World.queue_message(context, context.thread, "then update the docs")
-    assert {:ok, _} = steer(context, "use the staging database")
-    assert Enum.any?(FakeAcp.log(context), &(&1["queued"] == "use the staging database"))
-    Map.put(context, :steered, "use the staging database")
+    context
   end
 
-  # The runs as the Stop left them are kept: the user's next message resumes the queue.
+  # The fake queues a steer saying "slow to queue" only once it handled the next command
+  # it reads (the Stop's `clear_queue`, unless the Stop waits for the steer's answer).
+  # The Stop's wait is not what is under test here, so it gets room to spare.
+  step "the user steers the thread with a message Pi is slow to queue and stops the turn",
+       context do
+    Application.put_env(:hal_c2, :pi_stop_wait_ms, 10_000)
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :pi_stop_wait_ms) end)
+    text = "slow to queue: use the staging database"
+    steered = Task.async(fn -> steer(context, text) end)
+    await_steer_sent(context, text)
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "commandId" => "cmd-#{System.unique_integer([:positive])}",
+        "threadId" => World.thread_id(context, context.thread)
+      })
+
+    assert {:ok, _} = Task.await(steered)
+    Map.put(context, :steered, text)
+  end
+
+  # The fake holds every command it reads unanswered until an abort reaches it.
+  step "Pi stops answering until the turn is aborted", context do
+    FakeAcp.configure(context, &Map.put(&1, "stuck", true))
+  end
+
   step "Pi's queue is cleared before the turn is aborted", context do
     stopped =
       World.await_stream(World.thread_id(context, context.thread), fn state ->

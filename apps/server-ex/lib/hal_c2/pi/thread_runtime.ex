@@ -75,6 +75,10 @@ defmodule HalC2.Pi.ThreadRuntime do
   # steer, so one Pi is merely slow to answer is not cut off sooner than another
   # provider's would be.
   @steer_answer_ms 33_000
+  # How long a Stop waits for the steers Pi has not answered yet before it aborts
+  # anyway (`stop_pi/1`): Pi answers a steer once its input handlers saw it, so a
+  # working Pi is well inside it.
+  @stop_wait_ms 1_000
   # How long a turn may show no Pi activity at all before the runtime asks Pi
   # whether it is working (`turn_watchdog/2`): a prompt an extension command
   # handled without the agent never settles, and a Pi gone silent never does
@@ -139,6 +143,7 @@ defmodule HalC2.Pi.ThreadRuntime do
   end
 
   defp steer_answer_ms, do: Application.get_env(:hal_c2, :pi_steer_answer_ms, @steer_answer_ms)
+  defp stop_wait_ms, do: Application.get_env(:hal_c2, :pi_stop_wait_ms, @stop_wait_ms)
 
   defp turn_watchdog_ms,
     do: Application.get_env(:hal_c2, :pi_turn_watchdog_ms, @turn_watchdog_ms)
@@ -252,6 +257,8 @@ defmodule HalC2.Pi.ThreadRuntime do
        buffer: %{},
        flush_timer: nil,
        interrupted: false,
+       # A Stop waiting on the steers Pi has not answered yet (`stop_pi/1`).
+       stop_waits: false,
        # Whether Pi has shown any work for this turn yet; until it does, the
        # turn watchdog asks whether it is working at all (`turn_watchdog/2`).
        turn_active: false,
@@ -311,8 +318,9 @@ defmodule HalC2.Pi.ThreadRuntime do
       # A stop of a turn the store failed keeps its deadline across the move.
       if restored.interrupted and unrecorded?(restored), do: abort_later(restored.turn)
 
-      {:reply, :ok,
-       Durable.restored(%{restored | steers: :gen_server.reqids_new()}, :conn, conn, snapshot)}
+      # The steers a waiting Stop waited on went with the old MC: it goes out now.
+      restored = stop_pi(%{restored | steers: :gen_server.reqids_new(), conn: conn})
+      {:reply, :ok, Durable.restored(restored, :conn, conn, snapshot)}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -434,13 +442,12 @@ defmodule HalC2.Pi.ThreadRuntime do
   end
 
   def handle_call(:interrupt, _from, %{turn: turn} = state) when turn != nil do
-    # Pi goes on to what waits in its own queue once a run is aborted, so the queue
-    # is cleared first: the stopped turn names what Pi never read instead.
-    unread = clear_queue(state)
-    Connection.notify(state.conn, "abort", %{})
     # Steers still waiting on a compaction stay in the stopped turn, unsent.
-    unread = unread ++ held_texts(state)
-    state = state |> answer_held_steers(:ok) |> announce_unread(unread)
+    state = state |> announce_unread(held_texts(state)) |> answer_held_steers(:ok)
+    state = stop_pi(%{state | stop_waits: true})
+
+    if state.stop_waits,
+      do: Process.send_after(self(), {:stop_deadline, turn.ids.run}, stop_wait_ms())
 
     # `abort` does not stop a compaction: a turn that IS the compaction, one
     # Pi is compacting through, or one waiting behind an abandoned compaction
@@ -592,6 +599,25 @@ defmodule HalC2.Pi.ThreadRuntime do
     do: {:noreply, state}
 
   @impl true
+  # What a Stop's `clear_queue` took out of Pi's queue, which Pi now never reads.
+  # An older Pi answers an error and keeps its queue.
+  def handle_info({:json_rpc, conn, {:reply, {:clear_queue, run}, reply}}, %{conn: conn} = state) do
+    case {state.turn, reply} do
+      {%{ids: %{run: ^run}}, {:ok, %{} = queue}} ->
+        {:noreply, announce_unread(state, cleared(queue))}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
+  # A Stop's wait for the steers out ran out (`stop_pi/1`): it goes out now.
+  def handle_info({:stop_deadline, run}, %{turn: %{ids: %{run: run}}, stop_waits: true} = state)
+      when state.conn != nil,
+      do: {:noreply, send_stop(state, run)}
+
+  def handle_info({:stop_deadline, _run}, state), do: {:noreply, state}
+
   def handle_info({:json_rpc, conn, {:notification, type, event}}, %{conn: conn} = state) do
     cond do
       # A compaction abandoned when its turn ended: Pi finishes it anyway,
@@ -735,7 +761,8 @@ defmodule HalC2.Pi.ThreadRuntime do
   def handle_info(:flush, state),
     do: {:noreply, Durable.flushed(state, flush(%{state | flush_timer: nil}, :timer))}
 
-  def handle_info({:steer_timeout, from}, state), do: {:noreply, steer_timeout(state, from)}
+  def handle_info({:steer_timeout, from}, state),
+    do: {:noreply, state |> steer_timeout(from) |> stop_pi()}
 
   # A turn that has shown no work since its prompt: ask Pi whether it is
   # working. Idle checks in a row (`idle_checks/1`; at least two, so work Pi
@@ -777,7 +804,7 @@ defmodule HalC2.Pi.ThreadRuntime do
     case :gen_server.check_response(message, state.steers, true) do
       {reply, {from, timer, steer}, steers} ->
         Process.cancel_timer(timer)
-        {:noreply, steered(%{state | steers: steers}, from, reply, steer)}
+        {:noreply, %{state | steers: steers} |> steered(from, reply, steer) |> stop_pi()}
 
       _ ->
         {:noreply, state}
@@ -911,6 +938,8 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   # Every older state shape migrates forward here.
   defp migrate(%{v: @state_version} = state) do
+    state = Map.put_new(state, :stop_waits, false)
+
     if Map.has_key?(state, :last_run_id) do
       state
     else
@@ -1447,22 +1476,40 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   defp held_texts(state), do: for({_from, steer} <- state.held_steers, do: steer.text)
 
-  # Pi's `abort` goes on to the steers and follow-ups still in its queue (upstream
-  # #27514), so a Stop takes them out first (`clear_queue`, Pi 0.84.4): their texts.
-  # An older Pi answers an error and keeps its queue.
-  defp clear_queue(state) do
-    case Connection.call(state.conn, "clear_queue", %{}, @stats_ms) do
-      {:ok, %{} = queue} ->
-        for key <- ["steering", "followUp"],
-            text <- List.wrap(queue[key]),
-            is_binary(text),
-            do: text
+  # Pi goes on to what waits in its own queue once a run is aborted (upstream
+  # #27514), so a Stop clears the queue (`clear_queue`, Pi 0.84.4) and aborts in
+  # one go, and the stopped turn quotes what the clear took (`handle_info` for
+  # `:clear_queue`). Neither waits on Pi: a stuck Pi holds up nothing here.
+  #
+  # Pi reads its commands concurrently, and a steer joins its queue only once
+  # Pi's input handlers have seen it, so one Pi has not answered yet may join
+  # after a clear sent now, and run after the Stop. The Stop waits for every
+  # steer out to be answered instead, for at most `stop_wait_ms/0`
+  # (`:stop_deadline`): each one Pi took is then in the queue the clear empties,
+  # or already ran. A Pi too stuck to answer a steer reads no abort either, so
+  # the wait costs a working Pi one steer's answer. The bound is for a Pi that
+  # answers a steer only once its model reads it (as Pi did before 0.84.4,
+  # which has no `clear_queue` either) or whose input handler hangs: the Stop
+  # goes out without that steer.
+  defp stop_pi(%{stop_waits: true, turn: %{ids: %{run: run}}, conn: conn} = state)
+       when conn != nil do
+    if :gen_server.reqids_size(state.steers) == 0, do: send_stop(state, run), else: state
+  end
 
-      _ ->
-        []
-    end
-  catch
-    :exit, _ -> []
+  defp stop_pi(state), do: state
+
+  defp send_stop(state, run) do
+    Connection.ask(state.conn, "clear_queue", %{}, {:clear_queue, run})
+    Connection.notify(state.conn, "abort", %{})
+    %{state | stop_waits: false}
+  end
+
+  # The texts of what a `clear_queue` took out of Pi's queue.
+  defp cleared(%{} = queue) do
+    for key <- ["steering", "followUp"],
+        text <- List.wrap(queue[key]),
+        is_binary(text),
+        do: text
   end
 
   # The stopped turn quotes each message Pi never read (one Pi held queued, or one the
@@ -1627,6 +1674,7 @@ defmodule HalC2.Pi.ThreadRuntime do
         last_run_id: ids.run,
         items: %{},
         interrupted: false,
+        stop_waits: false,
         turn_active: false,
         failure: nil,
         message: 0,
@@ -2876,6 +2924,7 @@ defmodule HalC2.Pi.ThreadRuntime do
         items: %{},
         steers: unanswered(state.steers, status),
         settled: false,
+        stop_waits: false,
         prompt_held: false,
         compact: nil,
         compact_steer: nil,
