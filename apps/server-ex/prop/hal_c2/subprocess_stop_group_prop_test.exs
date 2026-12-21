@@ -83,8 +83,8 @@ defmodule HalC2.SubprocessStopGroupPropTest do
       killed = for {_, p, h} <- others, q <- [p, h], Orphans.gone?(q), do: q
 
       for p <- kept, do: System.cmd("kill", ["-KILL", "#{p}"])
-      # The login stop took the shell's exit already, as `HalC2.LoginShell` takes its port's.
-      if how in [:git, :clone], do: Subprocess.stop(sub)
+      # The login stop took the shell's exit already, which this stop returns at once on.
+      if how != :stop, do: Subprocess.stop(sub)
       for {other, _, _} <- others, do: Subprocess.stop(other)
       HalC2.Prop.restore_env()
 
