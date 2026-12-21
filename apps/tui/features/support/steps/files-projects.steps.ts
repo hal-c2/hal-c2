@@ -16,6 +16,8 @@ import {
   threadNamed,
   ui,
 } from "../environment.ts";
+import { runPaletteCommand } from "./controls.steps.ts";
+import { ensureConnected, type AgentSandboxWorld } from "./settings-agent-sandbox.steps.ts";
 import { projectsMc, scriptsOf, writeProjectFile, type ScriptedProject } from "../projectsWorld.ts";
 import { chooseRow, fillField, pageText, sectionState, selectRow } from "../settingsWorld.ts";
 import { chooseCommand, palette, selectThread, sidebar } from "../threadUi.ts";
@@ -497,7 +499,18 @@ step(
 );
 
 step("the user starts a new thread in {string}", async (ctx: World, project: string) => {
-  await start(ctx);
+  // The sandbox scenarios bring their own cluster of machines.
+  if ((ctx as AgentSandboxWorld).agentSandbox) await ensureConnected(ctx as AgentSandboxWorld);
+  else await start(ctx);
+  if (sectionState(ctx).open) ctx.host!.dispatch("section.close");
+  if ((ctx as AgentSandboxWorld).agentSandbox && newThread(ctx)?.projectName !== project) {
+    const peers = (ctx as AgentSandboxWorld).agentSandbox!.machines;
+    const owner = (ctx as AgentSandboxWorld).agentSandbox!.projects.find(
+      (p) => p.title === project,
+    );
+    const suffix = peers.length > 1 && owner ? ` · ${owner.machine.label}` : "";
+    await runPaletteCommand(ctx, `Show project ${project}${suffix}`);
+  }
   await pressKey(ctx, "Ctrl+N");
   await settle(ctx);
   expect(newThread(ctx)?.projectName).toBe(project);
