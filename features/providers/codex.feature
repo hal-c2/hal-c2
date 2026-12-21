@@ -1802,7 +1802,7 @@ Feature: Codex
     And Codex does not try to create a second goal
 
   # Upstream #33268: a background command's result waited for the goal's run to end, once for 49 hours.
-  @backlog @priority-high
+  @priority-high
   Scenario: A background command's result reaches a Codex goal while it runs
     Given a Codex thread is working toward a goal
     When a background command the agent started finishes
@@ -1949,11 +1949,16 @@ Feature: Codex
   # Upstream #34871: a Codex turn refused by an org-managed requirements policy showed a generic
   # "retry" error instead of naming the rejected setting and advising a different access mode.
   @mc @shared @plugin-codex @backlog-desktop @backlog-mobile @backlog-tui @priority-high
-  Scenario: A Codex turn refused by a managed access policy explains why instead of saying retry
+  Scenario Outline: A Codex turn refused by a managed access policy explains why instead of saying retry
     Given a managed Codex policy forbids the thread's approval policy or sandbox mode
-    When Codex refuses to start a turn with a constraint error for that setting
+    When Codex refuses to <step> with a constraint error for that setting
     Then the turn fails naming the managed policy, the rejected setting and value, and advising another access mode
     And the error hides the requirement file path and the allowed-values list
+
+    Examples:
+      | step             |
+      | start a turn     |
+      | open the session |
 
   # Upstream #34910: standalone Codex installs had no native latest-version lookup and fell back
   # to npm, leaving an updated install reading behind_latest when npm was ahead.
@@ -2238,7 +2243,7 @@ Feature: Codex
         | 900    | 420, and the app scrolls inside it |
 
     # Upstream #29498: Fix #29433: Restore Codex MCP apps after thread unload.
-    @backlog @shared @priority-high
+    @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
     Scenario: A Codex app interaction resumes an unloaded thread
       Given Codex has unloaded the native thread hosting an MCP app
       When the user interacts with the app

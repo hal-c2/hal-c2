@@ -450,7 +450,7 @@ Feature: Antigravity
 
   # Upstream #26184: only the file's parent was resolved, so a write into missing folders under
   # a link that leads out of the workspace passed the check and landed outside it.
-  @backlog @priority-high
+  @priority-high
   Scenario: Antigravity cannot write outside the workspace through a linked folder
     Given the workspace holds a link "out" to a folder outside it
     When Antigravity writes "out/a/b/file.txt" where "a" and "b" do not exist yet

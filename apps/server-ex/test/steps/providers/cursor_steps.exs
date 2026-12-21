@@ -2572,15 +2572,16 @@ defmodule HalC2.Steps.Providers.Cursor do
     context.threads["Cursor"] |> HalC2.ProviderLog.path() |> File.read!()
   end
 
+  # The log's NTIVE records; the CANON lines beside them are HAL-C2's committed changes.
   step "the protocol log records the model and mode of the run", context do
-    options =
-      context
-      |> protocol_log()
-      |> String.split("\n", trim: true)
-      |> Enum.map(fn line ->
-        line |> String.split("NTIVE: ", parts: 2) |> List.last() |> JSON.decode!()
-      end)
-      |> Enum.find(&(&1["kind"] == "session-options"))
+    assert [options | _] =
+             for(
+               line <- context |> protocol_log() |> String.split("\n", trim: true),
+               [_, json] <- [Regex.run(~r/^\[[^\]]+\] NTIVE: (.*)$/, line)],
+               record = JSON.decode!(json),
+               record["kind"] == "session-options",
+               do: record
+             )
 
     assert options["model"] == "gpt-5"
     assert options["permissionMode"] == "full-access"
@@ -2733,6 +2734,168 @@ defmodule HalC2.Steps.Providers.Cursor do
              &(&1["status"] == "running")
            )
 
+    context
+  end
+
+  # --- a restart under a long run history (upstream #24540) -----------------------------
+
+  # Cursor's store lists runs oldest first, 50 to a page: the run the MC's restart
+  # cut off is the 61st, on the second page.
+  step "a Cursor thread has more than 50 previous runs", context do
+    ctx = ready_cursor(context)
+    Acp.control(ctx, "cursor-cursor", %{"priorRuns" => 60})
+    ctx = launch_cursor(ctx, "outlive the MC")
+
+    Acp.await_stream(ctx.threads["Cursor"], fn state ->
+      Enum.any?(
+        HalC2.StreamState.list(state, "turn-item"),
+        &(&1["type"] == "command_execution" and &1["status"] == "running")
+      )
+    end)
+
+    ctx
+  end
+
+  step "the MC restarts and reconnects to that thread", context do
+    ctx = %{context | mc: Mc.restart(context.mc), clients: %{}}
+    # The restart took the stream this test listened to with it.
+    :ok = HalC2.Streams.subscribe(ctx.threads["Cursor"], self(), nil)
+    Acp.follow_up(ctx, "Cursor", "hello")
+    ctx
+  end
+
+  step "recovery follows run-list pagination until it finds the current run", context do
+    assert [_, %{"status" => "completed"}] = Acp.await_runs(context.threads["Cursor"], 2)
+    assert Acp.assistant_text(context.threads["Cursor"]) =~ "Hello from Cursor"
+
+    entries = log(context)
+    assert [%{"activeRun" => orphan}] = Enum.filter(entries, &(&1["event"] == "send-refused"))
+
+    assert [nil, "50"] =
+             for(%{"event" => "listRuns", "cursor" => cursor} <- entries, do: cursor)
+
+    assert [%{"runId" => ^orphan}] = Enum.filter(entries, &(&1["event"] == "cancelRun"))
+    context
+  end
+
+  # --- a thread moved into a worktree (upstream #34794) ---------------------------------
+
+  # Cursor keeps a session in the store of the folder it started in; the fake refuses to
+  # resume an agent from any other folder's store, as Cursor's own lookup does.
+  step "a Cursor thread started in the project folder and was later moved into a worktree",
+       context do
+    ctx = ready_cursor(context)
+    Acp.control(ctx, "cursor-cursor", %{"storeByCwd" => true})
+    ctx = launch_cursor(ctx, "hello")
+    assert [%{"status" => "completed"}] = Acp.await_runs(ctx.threads["Cursor"], 1)
+    Map.put(ctx, :moved, Acp.move_to_worktree(ctx, "Cursor", "hal-c2/cursor-moved"))
+  end
+
+  step "Cursor resumes the session from its original session directory", context do
+    %{root: root, worktree: worktree} = context.moved
+
+    assert [_, %{"status" => "completed"}] = Acp.await_runs(context.threads["Cursor"], 2)
+
+    entries = log(context)
+    # The follow-up runs in the worktree, against the session from the project folder.
+    assert [%{"cwd" => ^worktree, "storeCwd" => ^root, "agentId" => resumed}] =
+             Enum.filter(entries, &(&1["event"] == "resume"))
+
+    # The follow-up continued the thread's own agent rather than starting a new one.
+    assert [%{"agentId" => ^resumed}] =
+             Enum.filter(agents(context), &(&1["cwd"] == worktree))
+
+    assert %{"nativeThreadRef" => %{"nativeId" => ^resumed}} =
+             context.threads["Cursor"]
+             |> Acp.stream()
+             |> HalC2.StreamState.list("provider-thread")
+             |> List.first()
+
+    context
+  end
+
+  # --- token usage and context fill (upstream #36323) ----------------------------------
+
+  # A run of two model turns: Cursor reports each turn's tokens as it ends, and keeps
+  # the context fill on the agent's checkpoint.
+  step "a Cursor turn reports token counts and the model's context limit", context do
+    ctx = ready_cursor(context)
+
+    Acp.control(ctx, "cursor-cursor", %{
+      "turnUsage" => [
+        %{
+          "inputTokens" => 1200,
+          "outputTokens" => 340,
+          "cacheReadTokens" => 800,
+          "cacheWriteTokens" => 0,
+          "reasoningTokens" => 40
+        },
+        %{
+          "inputTokens" => 600,
+          "outputTokens" => 60,
+          "cacheReadTokens" => 400,
+          "cacheWriteTokens" => 0
+        }
+      ],
+      "contextFill" => %{"usedTokens" => 9150, "maxTokens" => 200_000}
+    })
+
+    launch_cursor(ctx, "use some tokens")
+  end
+
+  step "a Cursor turn reports token counts but no context fill", context do
+    ctx = ready_cursor(context)
+
+    Acp.control(ctx, "cursor-cursor", %{
+      "turnUsage" => [
+        %{"inputTokens" => 120_000, "outputTokens" => 340, "cacheReadTokens" => 100_000}
+      ]
+    })
+
+    launch_cursor(ctx, "use some tokens")
+  end
+
+  step "the user checks the thread's usage", context do
+    assert [%{"status" => "completed"}] = Acp.await_runs(context.threads["Cursor"], 1)
+    state = Acp.stream(context.threads["Cursor"])
+
+    Map.put(context, :usage, %{
+      turn: state |> HalC2.StreamState.list("provider-turn") |> List.last(),
+      thread: state |> HalC2.StreamState.list("provider-thread") |> List.first()
+    })
+  end
+
+  step "the user sees the token totals and how much of the context window is in use",
+       context do
+    %{turn: turn, thread: thread} = context.usage
+
+    assert %{
+             "usedTokens" => 9150,
+             "maxTokens" => 200_000,
+             "inputTokens" => 1800,
+             "cachedInputTokens" => 1200,
+             "outputTokens" => 400,
+             "reasoningOutputTokens" => 40
+           } = turn["tokenUsage"]
+
+    assert %{"usedTokens" => 9150, "maxTokens" => 200_000} = thread["contextUsage"]
+    context
+  end
+
+  step "the turn has no token usage and the thread's room is estimated from what was sent",
+       context do
+    %{turn: turn, thread: thread} = context.usage
+    refute Map.has_key?(turn, "tokenUsage")
+    refute Map.has_key?(thread, "contextUsage")
+
+    state = Acp.stream(context.threads["Cursor"])
+    [run] = HalC2.StreamState.list(state, "run")
+
+    room =
+      HalC2.Orchestration.Handoff.room(state, thread, %{text: "", attachments: []})
+
+    refute room.reported
+    assert room.held == run["sentTokens"] + room.reserve
     context
   end
 end

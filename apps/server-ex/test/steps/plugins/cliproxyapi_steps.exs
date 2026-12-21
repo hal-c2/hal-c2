@@ -398,6 +398,21 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
     context
   end
 
+  step "Usage shows what each of the proxy's accounts used, the most tokens first:",
+       %{datatable: table} = context do
+    {source, _buckets} = proxy_usage(context.usage)
+
+    expected =
+      for row <- maps(table),
+          do:
+            {row["account"], String.to_integer(row["requests"]), String.to_integer(row["tokens"])}
+
+    assert Enum.map(source["accounts"], &{&1["account"], &1["requests"], &1["totalTokens"]}) ==
+             expected
+
+    context
+  end
+
   step "the proxy's {string} requests are in the hour they were handed out",
        %{args: [model]} = context do
     now = DateTime.utc_now()

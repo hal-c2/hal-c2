@@ -4,8 +4,8 @@ defmodule HalC2Plugins.CliProxyApi.Usage do
   records its usage queue hands out (`GET /v8/management/observability/usage/queue`),
   as plain functions over a map `%{{hour, account, model} => totals}`, `hour` as
   `"2026-12-17T10"`. The plugin's page reads it per day (`rows/4`); HAL-C2's usage
-  page reads it per hour (`records/1`), so its 24-hour view and the user's time zone
-  have hours to work with.
+  page reads it per hour (`records/2`), so its 24-hour view and the user's time zone
+  have hours to work with, and per account, so it can say what each one used.
 
   It stays bounded: only the last `@days` days are kept, so it holds at most hours ×
   accounts × models rows however many requests there were. A record names its account
@@ -82,20 +82,18 @@ defmodule HalC2Plugins.CliProxyApi.Usage do
   end
 
   @doc """
-  The hours as `HalC2.Plugins.UsageSource` records, accounts summed: one per hour
-  and model, `at` the hour's start. The proxy counts cached tokens within its input,
-  so `inputTokens` is what was left uncached. A cost goes along only when every
-  request of the hour reported one, so a partial sum is never taken as the whole.
+  The hours as `HalC2.Plugins.UsageSource` records: one per hour, account and model,
+  `at` the hour's start and `account` the label `labels` gives the account id, else
+  the id, so HAL-C2's usage page can say what each account used. The proxy counts
+  cached tokens within its input, so `inputTokens` is what was left uncached. A cost
+  goes along only when every request of the row reported one, so a partial sum is
+  never taken as the whole.
   """
-  def records(usage) do
-    usage
-    |> Enum.group_by(fn {{hour, _, model}, _} -> {hour, model} end, &elem(&1, 1))
-    |> Enum.sort()
-    |> Enum.map(fn {{hour, model}, totals} ->
-      t = Enum.reduce(totals, &sum/2)
-
+  def records(usage, labels \\ %{}) do
+    for {{hour, account, model}, t} <- Enum.sort(usage) do
       %{
         "at" => hour <> ":00:00Z",
+        "account" => Map.get(labels, account, account),
         "model" => model,
         "requests" => t["requests"],
         "inputTokens" => max(t["inputTokens"] - t["cachedTokens"], 0),
@@ -104,8 +102,50 @@ defmodule HalC2Plugins.CliProxyApi.Usage do
         "reasoningTokens" => t["reasoningTokens"],
         "costUsd" => if(t["costedRequests"] == t["requests"], do: t["estimatedCostUsd"])
       }
-    end)
+    end
   end
+
+  @doc """
+  The names `rows/4` and `records/2` give the accounts, by account id: those `known`
+  before, with each of the proxy's `accounts` (its credentials) named by its email,
+  else its name. Accounts of one email (a Claude and a Codex sign-in, say) are told
+  apart by their provider. Names of accounts neither listed nor in `usage` are
+  dropped, so the map stays as small as the accounts there are; a removed account
+  keeps its name while its usage is kept.
+  """
+  def labels(accounts, known, usage) do
+    named =
+      for %{"id" => id} = account <- accounts,
+          is_binary(id),
+          label = text(account["email"]) || text(account["name"]),
+          label != nil,
+          do: {id, label, text(account["provider"])}
+
+    shared = Enum.frequencies_by(named, &elem(&1, 1))
+
+    fresh =
+      Map.new(named, fn
+        {id, label, provider} when provider != nil ->
+          if shared[label] > 1,
+            do: {id, "#{label} (#{String.capitalize(provider)})"},
+            else: {id, label}
+
+        {id, label, nil} ->
+          {id, label}
+      end)
+
+    live = for({{_, account, _}, _} <- usage, into: MapSet.new(Map.keys(fresh)), do: account)
+
+    known
+    |> Map.merge(fresh)
+    |> Map.filter(fn {id, _} -> MapSet.member?(live, id) end)
+  end
+
+  @doc "`labels/3` as JSON read it back: anything that is not a name of an id is left out."
+  def load_labels(%{} = labels),
+    do: for({id, label} <- labels, is_binary(label) and label != "", into: %{}, do: {id, label})
+
+  def load_labels(_other), do: %{}
 
   @doc "The map kept on disk: a list of rows, as JSON holds them."
   def dump(usage) do

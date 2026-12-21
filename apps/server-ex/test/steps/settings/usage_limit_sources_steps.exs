@@ -271,6 +271,18 @@ defmodule HalC2.Steps.Settings.UsageLimitSources do
     end
   end
 
+  # The proxy the plugin connects to: `Hub` answers the management API Limits reads
+  # (`/v0`), and `HalC2.Test.FakeCliProxyApi` the one the plugin's server drains (`/v8`).
+  defmodule OwnProxy do
+    @moduledoc false
+    @behaviour Plug
+
+    def init(opts), do: opts
+
+    def call(%{request_path: "/v0/" <> _} = conn, %{hub: state}), do: Hub.call(conn, state)
+    def call(conn, %{fake: agent}), do: HalC2.Test.FakeCliProxyApi.call(conn, agent)
+  end
+
   # An admin is a client on the MC's own token: it may read auth access.
   step "an MC the user administers", context do
     Mc.ensure(HalC2.Settings)
@@ -320,6 +332,55 @@ defmodule HalC2.Steps.Settings.UsageLimitSources do
              Enum.find(accounts, &(&1["id"] == "claude-b"))
 
     assert [_ | _] = claude["windows"]
+    context
+  end
+
+  step "the CLIProxyAPI plugin is connected to its proxy, which holds Codex and Claude accounts",
+       context do
+    context = serve_hub(context)
+    fake = HalC2.Test.FakeCliProxyApi.start()
+
+    server =
+      ExUnit.Callbacks.start_supervised!(
+        {Bandit,
+         plug: {OwnProxy, %{hub: context.hub.state, fake: fake.agent}}, port: 0, ip: :loopback},
+        id: :own_proxy
+      )
+
+    {:ok, {_, port}} = ThousandIsland.listener_info(server)
+    connect(context, "http://127.0.0.1:#{port}") |> put_in([:hub, :port], port)
+  end
+
+  step "the user added a hub at that proxy's address, written another way", context do
+    add_source(context, "http://localhost:#{context.hub.port}/")
+  end
+
+  step "the CLIProxyAPI plugin connects to a proxy that does not answer", context do
+    # Nothing listens on port 1.
+    connect(context, "http://127.0.0.1:1")
+  end
+
+  step "the proxy's Codex and Claude accounts appear in limits as {string}",
+       %{args: [label]} = context do
+    assert [%{"id" => "cliproxyapi", "label" => ^label, "accounts" => accounts} = source] =
+             context.sources
+
+    refute Map.has_key?(source, "error")
+    assert %{"driver" => "codex", "email" => "a@example.com"} = Enum.at(accounts, 0)
+    assert %{"driver" => "claudeAgent", "email" => "b@example.com"} = Enum.at(accounts, 1)
+    context
+  end
+
+  step "only {string} is listed, with the proxy's accounts", %{args: [label]} = context do
+    assert [%{"label" => ^label, "accounts" => [_, _]} = source] = context.sources
+    refute Map.has_key?(source, "error")
+    context
+  end
+
+  step "{string} is listed with no accounts, saying the proxy does not answer",
+       %{args: [label]} = context do
+    assert [%{"label" => ^label, "accounts" => [], "error" => error}] = context.sources
+    assert error =~ "does not answer"
     context
   end
 
@@ -487,6 +548,21 @@ defmodule HalC2.Steps.Settings.UsageLimitSources do
   defp add_source(context, url, extra \\ %{}) do
     {id, context} = HubSetup.add_hub(context, url, @key, extra)
     Map.put(context, :hub, Map.put(context[:hub] || %{}, :id, id))
+  end
+
+  # Switches the plugin to Connect, then drains at once, as the page's refresh does,
+  # so the plugin knows whether the proxy answers before Limits reads it.
+  defp connect(context, url) do
+    context = HubSetup.ensure_plugin(context)
+
+    {_, context} =
+      World.call!(context, "plugins.saveSettings", %{
+        "id" => "cliproxyapi",
+        "settings" => %{"mode" => "connect", "url" => url, "managementKey" => @key}
+      })
+
+    {_, context} = HubSetup.call!(context, "refresh")
+    context
   end
 
   defp read_settings(context) do

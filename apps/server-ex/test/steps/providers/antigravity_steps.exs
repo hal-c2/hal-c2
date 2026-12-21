@@ -2340,6 +2340,31 @@ defmodule HalC2.Steps.Providers.Antigravity do
     context
   end
 
+  step "the workspace holds a link {string} to a folder outside it",
+       %{args: [name]} = context do
+    outside = Mc.tmp_dir(context.mc, "outside")
+    File.ln_s!(outside, Path.join(World.project(context).root, name))
+    Map.put(context, :outside, outside)
+  end
+
+  # Relative to the workspace, as the agent may name it.
+  step "Antigravity writes {string} where {string} and {string} do not exist yet",
+       %{args: [path, _, _]} = context do
+    params = %{"path" => path, "content" => "planted\n"}
+    request_turn(context, [%{"method" => "fs/write_text_file", "params" => params}])
+  end
+
+  step "the write is refused", context do
+    assert [%{"error" => %{"code" => -32002, "message" => message}}] = answers(context)
+    assert message =~ "outside the session workspace."
+    context
+  end
+
+  step "nothing is created outside the workspace", context do
+    assert File.ls!(context.outside) == []
+    context
+  end
+
   step "the user attached a file to an Antigravity message", context do
     dir = HalC2.Attachments.dir()
     File.mkdir_p!(dir)

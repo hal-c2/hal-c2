@@ -10,18 +10,28 @@
 # FAKE_CODEX_GOAL_DONE_BEFORE_STOP: clearing or pausing the goal reports it complete
 # before the answer, as a Codex that finished it just before the user's command would
 # (a clear's own report then comes ahead of the answer too).
-import json, os, time
+# FAKE_CODEX_GOAL_GATED: the goal's first turn starts a command left running in the
+# background (cmd-goal-bg) and ends once the gate file "goal-first-turn" exists; each
+# turn Codex then starts for the goal waits for the gate file "goal-turn-N" before it
+# starts and stays running, taking steers, until "goal-turn-N-done" exists.
+# FAKE_CODEX_GOAL_BACKGROUND: the goal's first turn starts that command too, and ends
+# as any other turn does.
+import json, os, threading, time
 
 MAX_OBJECTIVE = 4000
 
 _send = None
+_wait = None
 goal = None
 running = False
 goal_turns = 0
+first_played = False
 
-def setup(send):
-    global _send, goal
+# `wait(ctx)` makes ctx the running turn a steer reaches.
+def setup(send, wait=None):
+    global _send, _wait, goal
     _send = send
+    _wait = wait
     seed = os.environ.get("FAKE_CODEX_GOAL")
     if seed:
         goal = _goal(**json.loads(seed))
@@ -90,6 +100,35 @@ def request(mid, method, params):
     else:
         _send({"id": mid, "error": {"code": -32601, "message": method}})
 
+def _gate(name):
+    path = os.path.join(os.environ["FAKE_CODEX_GATE"], name)
+    deadline = time.time() + 120
+    while not os.path.exists(path):
+        if time.time() > deadline:
+            return False
+        time.sleep(0.01)
+    return True
+
+# Called once a turn/start's turn has started. True when it played the turn here: the
+# goal's first, gated turn (FAKE_CODEX_GOAL_GATED).
+def turn(ctx):
+    global first_played
+    if goal is None or goal["status"] == "complete" or first_played:
+        return False
+    gated = os.environ.get("FAKE_CODEX_GOAL_GATED")
+    if not gated and not os.environ.get("FAKE_CODEX_GOAL_BACKGROUND"):
+        return False
+    first_played = True
+    _send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": "cmd-goal-bg", "command": "npm test -- --watch", "processId": "4276", "source": "unifiedExecStartup", "status": "inProgress"}}})
+    if not gated:
+        return False
+    def finish():
+        if _gate("goal-first-turn"):
+            _send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "completed"}}})
+    _wait(ctx)
+    threading.Thread(target=finish, daemon=True).start()
+    return True
+
 # Called with every message the fake sends, after it is written.
 def sent(msg):
     global running
@@ -109,6 +148,9 @@ def _goal_turn(thread):
     goal_turns += 1
     turn = f"goal-turn-{goal_turns}"
     ctx = {"threadId": thread, "turnId": turn}
+    if os.environ.get("FAKE_CODEX_GOAL_GATED"):
+        threading.Thread(target=_gated_turn, args=(ctx,), daemon=True).start()
+        return
     _send({"method": "turn/started", "params": {**ctx, "turn": {"id": turn, "status": "inProgress"}}})
     item = f"msg-{turn}"
     text = f"Working toward the goal ({goal_turns})"
@@ -118,3 +160,12 @@ def _goal_turn(thread):
         goal = {**goal, "status": "complete", "updatedAt": int(time.time())}
         _updated(thread, turn)
     _send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn, "status": "completed"}}})
+
+def _gated_turn(ctx):
+    turn = ctx["turnId"]
+    if not _gate(turn) or goal is None or goal["status"] != "active":
+        return
+    _send({"method": "turn/started", "params": {**ctx, "turn": {"id": turn, "status": "inProgress"}}})
+    _wait(ctx)
+    if _gate(f"{turn}-done"):
+        _send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn, "status": "completed"}}})

@@ -367,7 +367,7 @@ Feature: CLIProxyAPI
       Then the page's call fails saying "not http or https"
       And no sign-in is waiting
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario Outline: Additional redirect OAuth providers finish through the same callback
       Given the CLIProxyAPI plugin runs the fake binary
       When the user signs in to "<provider>" from the page
@@ -381,7 +381,7 @@ Feature: CLIProxyAPI
         | antigravity  |
         | devin        |
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario Outline: Device OAuth providers show a code and finish when the user approves it
       Given the CLIProxyAPI plugin runs the fake binary
       When the user signs in to "<provider>" from the page
@@ -398,7 +398,7 @@ Feature: CLIProxyAPI
         | xai      |
         | meta     |
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario: An OAuth provider contributed by a proxy plugin can start a device sign-in
       Given the CLIProxyAPI plugin runs the fake binary
       And the fake CLIProxyAPI offers a "device" OAuth provider "zai" named "Z.ai"
@@ -407,7 +407,7 @@ Feature: CLIProxyAPI
       When the user signs in to "zai" from the page
       Then the page gives a device sign-in for "zai" with the code "ABCD-1234"
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario: Reauthentication can target one credential
       Given the CLIProxyAPI plugin runs the fake binary
       When the user signs in to "claude" for credential "one.json" at auth index 2
@@ -448,6 +448,7 @@ Feature: CLIProxyAPI
     Scenario: Usage shows the proxy's requests beside the totals
       Given the CLIProxyAPI plugin runs the fake binary
       And no agent has a transcript on this machine
+      And the proxy has the "claude" account "user@example.com"
       And the proxy handed out these requests today:
         | account                      | model           | input | output | failed |
         | claude-user@example.com.json | claude-sonnet-4 | 100   | 20     | false  |
@@ -456,8 +457,30 @@ Feature: CLIProxyAPI
       When the page refreshes
       And the user opens Usage
       Then Usage shows "CLIProxyAPI" beside the totals with 3 requests and 186 tokens
+      And Usage shows what each of the proxy's accounts used, the most tokens first:
+        | account          | requests | tokens |
+        | user@example.com | 2        | 175    |
+        | codex-other.json | 1        | 11     |
       And the proxy's "claude-sonnet-4" requests are in the hour they were handed out
       And Usage marks the proxy as counted by the agents' own transcripts
+
+    # A Claude and a Codex sign-in of one email are two accounts, told apart by provider.
+    @mc
+    Scenario: Two accounts of one email are told apart in Usage
+      Given the CLIProxyAPI plugin runs the fake binary
+      And no agent has a transcript on this machine
+      And the proxy has the "claude" account "user@example.com"
+      And the proxy has the "codex" account "user@example.com"
+      And the proxy handed out these requests today:
+        | account                      | model           | input | output | failed |
+        | claude-user@example.com.json | claude-sonnet-4 | 100   | 20     | false  |
+        | codex-user@example.com.json  | gpt-5           | 10    | 1      | false  |
+      When the page refreshes
+      And the user opens Usage
+      Then Usage shows what each of the proxy's accounts used, the most tokens first:
+        | account                   | requests | tokens |
+        | user@example.com (Claude) | 1        | 120    |
+        | user@example.com (Codex)  | 1        | 11     |
 
   Rule: Upstream API keys are kept on the proxy and shown masked
 
@@ -681,7 +704,7 @@ Feature: CLIProxyAPI
 
   Rule: Credential health actions and request observability stay safe to show
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario: An account can be verified, refreshed and have its cooldown reset
       Given the CLIProxyAPI plugin runs the fake binary
       And the proxy has an unhealthy "claude" account "user@example.com" at auth index 4

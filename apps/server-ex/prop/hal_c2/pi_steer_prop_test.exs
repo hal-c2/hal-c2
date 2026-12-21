@@ -28,7 +28,10 @@ defmodule HalC2.PiSteerPropTest do
   that message reaches it: with history to hand over, the compaction it then shows
   confirms none of it); steer a turn while it compacts, which
   holds the steer until the compaction ends, or stop that turn with the steer still
-  held, which Pi must then never take; ask for Pi's release while it compacts between
+  held, which Pi must then never take; send a message while Pi compacts after the turn
+  before it, so its prompt is still held, steer it meanwhile and stop it, which names the
+  steer and sends neither; steer a working turn with a message Pi keeps in
+  its own queue and stop it, which Pi must then never run; ask for Pi's release while it compacts between
   turns, announced (also when Pi does not answer the release's check) or only as the
   next message reaches it, which is refused, and once
   that message ran after the compaction, let Pi go; interrupt it. Send a message after whose turn
@@ -54,7 +57,8 @@ defmodule HalC2.PiSteerPropTest do
   Turns run on the fake `pi --mode rpc` in `test/support/fake_pi_rpc.py`. The model
   checks that each turn ends once, with the status it should, that every steer's
   answer is recorded in the thread, whichever way Pi ran it, that a steer Pi refused
-  is an error for its sender that leaves the turn running, that no compaction
+  is an error for its sender that leaves the turn running, that a stopped turn names
+  in a notice each steer Pi never read (held, or in Pi's own queue), that no compaction
   shows in a turn except that turn's own, that an image a tool returned is stored
   with the thread and listed on that turn's tool item, and that each task a turn
   handed Pi's own subagents shows the way it ended, or, still working, ends with
@@ -413,7 +417,8 @@ defmodule HalC2.PiSteerPropTest do
       abandoned: :none,
       compactions: [],
       images: [],
-      subagents: []
+      subagents: [],
+      unread: []
     }
 
   # With an abandoned compaction still out (its task has not answered),
@@ -444,6 +449,7 @@ defmodule HalC2.PiSteerPropTest do
       {1, {:call, __MODULE__, :send, [id(next), :persists]}},
       {2,
        {:call, __MODULE__, :send_compacted, [id(next), id(next + 1), oneof([:heard, :unheard])]}},
+      {2, {:call, __MODULE__, :steer_held_prompt_stop, [id(next), id(next + 1), id(next + 2)]}},
       {1,
        {:call, __MODULE__, :release_compacting,
         [id(next), id(next + 1), oneof([:heard, :unheard, :unanswered])]}},
@@ -516,6 +522,7 @@ defmodule HalC2.PiSteerPropTest do
       {1, {:call, __MODULE__, :steer, [id(next), :ignored]}},
       {3, {:call, __MODULE__, :steer_compact_stop, [id(next)]}},
       {1, {:call, __MODULE__, :steer_compact_stop_fail, [id(next)]}},
+      {3, {:call, __MODULE__, :steer_queued_stop, [id(next)]}},
       {1, {:call, __MODULE__, :interrupt, []}}
     ])
   end
@@ -530,6 +537,9 @@ defmodule HalC2.PiSteerPropTest do
       do: state.turn == nil and state.abandoned == :none
 
   def precondition(state, {:call, _, :send_compacted, _}),
+    do: state.turn == nil and state.abandoned == :none
+
+  def precondition(state, {:call, _, :steer_held_prompt_stop, _}),
     do: state.turn == nil and state.abandoned == :none
 
   def precondition(state, {:call, _, :release_compacting, _}),
@@ -587,6 +597,8 @@ defmodule HalC2.PiSteerPropTest do
 
   def precondition(state, {:call, _, :steer_compact_stop_fail, _}),
     do: state.how == :joins and state.abandoned == :none
+
+  def precondition(state, {:call, _, :steer_queued_stop, _}), do: state.how == :joins
 
   def precondition(%{how: :pair}, {:call, _, :steer, [_, kind]}), do: kind == :refused
   # A turn taking a steer in answers it; one that settled as it landed never does.
@@ -812,14 +824,24 @@ defmodule HalC2.PiSteerPropTest do
     end_turn(%{state | compactions: compactions}, "completed")
   end
 
-  # Stopped with the steer held: its sender hears the stop, Pi never takes it,
-  # and the compaction outlasting the grace restarts Pi, so it shows unfinished.
-  def next_state(state, _result, {:call, _, :steer_held_stop, _}),
+  # Stopped with the steer held: its sender hears the stop, Pi never takes it (the
+  # turn names it), and the compaction outlasting the grace restarts Pi, so it shows
+  # unfinished.
+  def next_state(state, _result, {:call, _, :steer_held_stop, [msg]}),
     do:
       end_turn(
-        %{state | next: state.next + 1, compactions: state.compactions ++ [nil]},
+        %{
+          state
+          | next: state.next + 1,
+            compactions: state.compactions ++ [nil],
+            unread: state.unread ++ [msg]
+        },
         "interrupted"
       )
+
+  # Stopped with the steer in Pi's own queue: Pi never runs it, and the turn names it.
+  def next_state(state, _result, {:call, _, :steer_queued_stop, [msg]}),
+    do: end_turn(%{state | next: state.next + 1, unread: state.unread ++ [msg]}, "interrupted")
 
   # The first completes; the second, sent while Pi compacts after it, waits
   # for the compaction, which then ends in the second's turn and shows there.
@@ -831,6 +853,18 @@ defmodule HalC2.PiSteerPropTest do
         turn: b,
         how: :joins,
         compactions: state.compactions ++ ["Compacted after the turn."]
+    }
+  end
+
+  # The first completes; the second, whose prompt waits on the compaction after it,
+  # is steered and stopped there: its steer is never read, nor is its prompt, and the
+  # notice names the steer.
+  def next_state(state, _result, {:call, _, :steer_held_prompt_stop, [a, b, c]}) do
+    %{
+      state
+      | next: state.next + 3,
+        runs: state.runs ++ [{a, "completed"}, {b, "interrupted"}],
+        unread: state.unread ++ [c]
     }
   end
 
@@ -924,6 +958,7 @@ defmodule HalC2.PiSteerPropTest do
       Enum.sort(projection.runs) == Enum.sort(model.runs) and
       Enum.sort(projection.replies) == Enum.sort(model.replies) and
       projection.compactions == model.compactions and
+      Enum.sort(projection.unread) == Enum.sort(model.unread) and
       Enum.sort(projection.images) == Enum.sort(model.images) and
       Enum.sort(projection.subagents) == Enum.sort(subagents(model))
   end
@@ -1987,6 +2022,72 @@ defmodule HalC2.PiSteerPropTest do
     {reply, projection}
   end
 
+  # Sends `a`, after which Pi compacts rejecting prompts, then `b`, whose prompt the
+  # runtime holds for the compaction. A steer sent to `b` is held too; stopping `b`
+  # ends it with neither sent, and its notice names the steer.
+  def steer_held_prompt_stop(a, b, steer) do
+    fake_config(&Map.put(&1, "rejectWhileCompacting", true))
+    deadline = System.monotonic_time(:millisecond) + @wait_ms
+    first = Orchestration.dispatch(message(a, "aftercompact #{a}", "queue_after_active", "auto"))
+    done = settled(unfinished_runs(), deadline)
+    [{pid, _}] = Registry.lookup(HalC2.Pi.Registry, @tid)
+    compacting = await_until(fn -> :sys.get_state(pid).compacting end, deadline)
+    second = Orchestration.dispatch(message(b, "joins #{b}", "queue_after_active", "auto"))
+    unsent = await_until(fn -> :sys.get_state(pid).prompt_held == :unsent end, deadline)
+    ending = active_runs()
+    text = "steer #{steer}"
+
+    steered =
+      Task.async(fn ->
+        Orchestration.dispatch(message(steer, text, "start_immediately", "steer"))
+      end)
+
+    held = await_held(System.monotonic_time(:millisecond) + @wait_ms)
+    {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @tid})
+
+    result =
+      case Task.yield(steered, @wait_ms) || Task.shutdown(steered, :brutal_kill) do
+        {:ok, reply} -> reply
+        _ -> {:error, "held steer never answered"}
+      end
+
+    projection = settled(ending, System.monotonic_time(:millisecond) + @wait_ms)
+
+    # Pi's compaction goes on past the stop; once it ended, the release lets Pi go.
+    fake_config(&Map.delete(&1, "rejectWhileCompacting"))
+    over = await_until(fn -> call_release(pid) == :ok end, deadline + @wait_ms)
+    log = fake_log()
+
+    reply =
+      cond do
+        match?({:timeout, _}, done) ->
+          {:error, "#{a} never ended"}
+
+        compacting == :timeout ->
+          {:error, "Pi never compacted after #{a}"}
+
+        unsent == :timeout ->
+          {:error, "#{b}'s prompt was never held"}
+
+        not held ->
+          {:error, "the steer was never held"}
+
+        over == :timeout ->
+          {:error, "Pi was never let go after the stop"}
+
+        Enum.any?(log, &match?({%{"accepted" => ^text}, _}, &1)) ->
+          {:error, "Pi took the steer"}
+
+        Enum.any?(log, &match?({%{"accepted" => "joins " <> ^b}, _}, &1)) ->
+          {:error, "Pi took #{b}"}
+
+        true ->
+          answer(first) |> both(answer(second)) |> both(answer(result))
+      end
+
+    {reply, projection}
+  end
+
   # Sends `a`, after which Pi compacts between turns, and asks for Pi's release
   # while it does: the runtime keeps Pi, announced the compaction or not (as Pi
   # 1.4 does, `:unheard` says so only as `b`'s prompt reaches it, just before
@@ -2153,6 +2254,23 @@ defmodule HalC2.PiSteerPropTest do
         Enum.any?(fake_log(), &match?({%{"accepted" => ^text}, _}, &1)) -> {:error, "Pi took it"}
         true -> answer(result)
       end
+
+    {reply, projection}
+  end
+
+  # Steers a working turn with a message Pi answers and keeps in its own queue, then
+  # stops the turn: the sender hears, and Pi, whose queue the stop cleared, never runs it.
+  def steer_queued_stop(msg) do
+    ending = active_runs()
+    text = "steer #{msg}, queue it"
+    steered = answer(Orchestration.dispatch(message(msg, text, "start_immediately", "steer")))
+    {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @tid})
+    projection = settled(ending, System.monotonic_time(:millisecond) + @wait_ms)
+
+    reply =
+      if Enum.any?(fake_log(), &match?({%{"delivered" => ^text}, _}, &1)),
+        do: {:error, "Pi ran it"},
+        else: steered
 
     {reply, projection}
   end
@@ -2429,6 +2547,14 @@ defmodule HalC2.PiSteerPropTest do
           run <- runs(state),
           run["id"] == item["runId"],
           do: {run["userMessageId"], item["status"]}
+        ),
+      # The steers a stopped turn's notice says Pi never read.
+      unread:
+        for(
+          item <- StreamState.list(state, "turn-item"),
+          item["type"] == "system_notice",
+          [_, msg] <- Regex.scan(~r/"steer (m\d+)/, item["message"] || ""),
+          do: msg
         ),
       # Pi answers a steer it took in "steered: <text>", and one it ran on its own
       # "Reply to <text> after [...]".

@@ -175,15 +175,16 @@ defmodule HalC2.Attachments.GitHubMedia do
             v = upstream[name],
             do: {name, v}
 
-      svg =
-        if type == "image/svg+xml",
-          do: [
-            {"content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox"}
-          ],
-          else: []
+      # An SVG renders, but no script in it runs (`HalC2.Attachments.served_as/2`).
+      sandbox =
+        case HalC2.Attachments.served_as(type, "inline") do
+          {_type, nil} -> []
+          {_type, policy} -> [{"content-security-policy", policy}]
+        end
 
       {:ok, status,
-       [{"content-type", type} | base] ++ kept ++ declared_length(upstream, body) ++ svg, body}
+       [{"content-type", type} | base] ++ kept ++ declared_length(upstream, body) ++ sandbox,
+       body}
     else
       {:ok, 415, base, ""}
     end

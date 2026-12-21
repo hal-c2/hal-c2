@@ -162,7 +162,6 @@ Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/upgrad
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/upgrade/source.ex | dir
 Traversal.FileModule: Directory Traversal in `File.mkdir_p` | lib/hal_c2/acp/antigravity.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.mkdir_p` | lib/hal_c2/acp/antigravity.ex | dir
-Traversal.FileModule: Directory Traversal in `File.mkdir_p` | lib/hal_c2/acp/antigravity/client_files.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.mkdir_p` | lib/hal_c2/acp/antigravity/session_files.ex | dir
 Traversal.FileModule: Directory Traversal in `File.mkdir_p` | lib/hal_c2/acp/antigravity/session_files.ex | temp_dir
 Traversal.FileModule: Directory Traversal in `File.mkdir_p` | lib/hal_c2/acp/catalog.ex | dir
@@ -464,7 +463,6 @@ Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/upgrade/
 Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/upgrade/source.ex | target
 Traversal.FileModule: Directory Traversal in `File.write` | lib/hal_c2/acp/antigravity.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.write` | lib/hal_c2/acp/antigravity.ex | account_path
-Traversal.FileModule: Directory Traversal in `File.write` | lib/hal_c2/acp/antigravity/client_files.ex | path
 Traversal.FileModule: Directory Traversal in `File.write` | lib/hal_c2/desktop_update.ex | install_path
 Traversal.FileModule: Directory Traversal in `File.write` | lib/hal_c2/git.ex | tmp
 Traversal.FileModule: Directory Traversal in `File.write` | lib/hal_c2/mcp/preview.ex | path

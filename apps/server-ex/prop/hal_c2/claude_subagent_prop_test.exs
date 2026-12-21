@@ -17,7 +17,11 @@ defmodule HalC2.ClaudeSubagentPropTest do
   other, opened by the message it was sent; a SendMessage to an agent that never
   becomes a task shows in the parent's turn as the tool call it is. A result for a
   subagent's own launch call in its own stream (a foreground fork's opening note)
-  ends nothing. An MCP call's tool use
+  ends nothing. A subagent that completed and that Claude resumes under its own task,
+  as it does once work the subagent left running ends, is the same subagent with the
+  same thread, running until it completes again, never a second one (Upstream
+  #23831); it ends on its task's notification, whose summary is its answer only when it
+  said nothing since. An MCP call's tool use
   is a subagent's (`ThreadRuntime.subagent_tool?/2`, which refuses it `delegate_task`)
   exactly while the subagent that made it runs, never Claude's own.
 
@@ -81,6 +85,37 @@ defmodule HalC2.ClaudeSubagentPropTest do
           fn -> %{cmds: cmds} end
         )
       end
+    end
+  end
+
+  # Upstream #23831, checked by the model on every run: a subagent that completed and
+  # that Claude resumes is the same one, running until it completes again.
+  test "a completed subagent Claude resumes is the same subagent" do
+    start()
+
+    try do
+      calls = [
+        {:start_agent, ["a1"]},
+        {:agent_says, ["a1", 1, false]},
+        {:finish_agent, ["a1", nil]},
+        {:resume_done, ["a1"]},
+        {:agent_says, ["a1", 2, false]},
+        {:check, []},
+        {:notify_done, ["a1"]},
+        {:check, []},
+        {:resume_done, ["a1"]},
+        {:notify_done, ["a1"]},
+        {:check, []}
+      ]
+
+      commands =
+        for {{name, args}, n} <- Enum.with_index(calls, 1),
+            do: {:set, {:var, n}, {:call, __MODULE__, name, args}}
+
+      {history, state, result} = run_commands(__MODULE__, commands)
+      assert result == :ok, HalC2.Prop.report(commands, history, state, result)
+    after
+      HalC2.Prop.stop_services()
     end
   end
 
@@ -170,7 +205,10 @@ defmodule HalC2.ClaudeSubagentPropTest do
   # parent: the parent's texts, in order; open: the text of the message the parent is
   #   streaming, or nil; commands: how many commands the parent ran;
   # agents: name -> %{done: whether its tool result came, said: its texts in order,
-  #   commands: how many it ran}; calls: the id of each tool call left waiting -> the
+  #   run_said: those since it last started or resumed, commands: how many it ran,
+  #   resumed: whether Claude resumed it after it completed, so its task's notification,
+  #   not its call's result, ends it};
+  #   calls: the id of each tool call left waiting -> the
   #   agent that made it, or :parent; sends: how many SendMessage calls the parent's
   #   turn shows; n: a counter for unique ids; stopped: whether the user pressed Stop;
   #   ended: whether the turn ended, after which nothing more is said; opens: the id of
@@ -199,8 +237,11 @@ defmodule HalC2.ClaudeSubagentPropTest do
 
   def command(%{agents: agents, calls: calls, n: n, open: open} = state) do
     running = for {a, %{done: false}} <- agents, do: a
+    launched = for {a, %{done: false, resumed: false}} <- agents, do: a
+    resumed = for {a, %{done: false, resumed: true}} <- agents, do: a
     waiting = for {id, %{agent: a, status: "running"}} <- state.opens, do: {id, a}
     done = for {a, %{done: true}} <- agents, do: a
+    completed = for {a, %{status: "completed"}} <- agents, do: a
     fresh = @agents -- Map.keys(agents)
 
     [
@@ -243,30 +284,46 @@ defmodule HalC2.ClaudeSubagentPropTest do
     |> Kernel.++(
       if running == [],
         do: [],
+        else: [
+          {4, {:call, __MODULE__, :agent_says, [oneof(running), n, boolean()]}},
+          {3, {:call, __MODULE__, :agent_streams, [oneof(running), n]}},
+          {2, {:call, __MODULE__, :agent_runs, [oneof(running), n]}},
+          {2, {:call, __MODULE__, :agent_calls, [oneof(running), n]}},
+          {2, {:call, __MODULE__, :agent_opens, [oneof(running), n]}},
+          {1, {:call, __MODULE__, :fork_note, [oneof(running)]}}
+        ]
+    )
+    |> Kernel.++(
+      if launched == [],
+        do: [],
         else:
           [
-            {4, {:call, __MODULE__, :agent_says, [oneof(running), n, boolean()]}},
-            {3, {:call, __MODULE__, :agent_streams, [oneof(running), n]}},
-            {2, {:call, __MODULE__, :agent_runs, [oneof(running), n]}},
-            {2, {:call, __MODULE__, :agent_calls, [oneof(running), n]}},
-            {2, {:call, __MODULE__, :agent_opens, [oneof(running), n]}},
-            {1, {:call, __MODULE__, :fork_note, [oneof(running)]}},
-            {1,
+            {2,
              oneof(
-               for a <- running,
-                   repeat <- [nil | Enum.take(agents[a].said, -1)],
+               for a <- launched,
+                   repeat <- [nil | Enum.take(agents[a].run_said, -1)],
                    do: {:call, __MODULE__, :finish_agent, [a, repeat]}
              )}
           ] ++
             if(state.stopped,
-              do: [{2, {:call, __MODULE__, :agent_cut, [oneof(running), boolean()]}}],
+              do: [{2, {:call, __MODULE__, :agent_cut, [oneof(launched), boolean()]}}],
               else: []
             )
+    )
+    |> Kernel.++(
+      if resumed == [],
+        do: [],
+        else: [{2, {:call, __MODULE__, :notify_done, [oneof(resumed)]}}]
     )
     |> Kernel.++(
       if done == [],
         do: [],
         else: [{1, {:call, __MODULE__, :agent_says, [oneof(done), n, boolean()]}}]
+    )
+    |> Kernel.++(
+      if completed == [],
+        do: [],
+        else: [{4, {:call, __MODULE__, :resume_done, [oneof(completed)]}}]
     )
     |> frequency()
   end
@@ -280,7 +337,7 @@ defmodule HalC2.ClaudeSubagentPropTest do
         %{stopped: stopped, open: open, agents: agents},
         {:call, _, :agent_cut, [a, _]}
       ),
-      do: stopped and open == nil and match?(%{done: false}, agents[a])
+      do: stopped and open == nil and match?(%{done: false, resumed: false}, agents[a])
 
   def precondition(%{opens: opens, agents: agents}, {:call, _, :open_ends, [id, a, _]}),
     do: match?(%{agent: ^a, status: "running"}, opens[id]) and match?(%{done: false}, agents[a])
@@ -290,7 +347,15 @@ defmodule HalC2.ClaudeSubagentPropTest do
       do: not is_map_key(agents, a)
 
   def precondition(%{agents: agents}, {:call, _, :finish_agent, [a, repeat]}),
-    do: match?(%{done: false}, agents[a]) and repeat in [nil | Enum.take(agents[a].said, -1)]
+    do:
+      match?(%{done: false, resumed: false}, agents[a]) and
+        repeat in [nil | Enum.take(agents[a].run_said, -1)]
+
+  def precondition(%{agents: agents}, {:call, _, :notify_done, [a]}),
+    do: match?(%{done: false, resumed: true}, agents[a])
+
+  def precondition(%{agents: agents}, {:call, _, :resume_done, [a]}),
+    do: match?(%{status: "completed"}, agents[a])
 
   def precondition(%{agents: agents}, {:call, _, name, [a | _]})
       when name in [:agent_streams, :agent_runs, :agent_calls, :agent_opens, :fork_note],
@@ -315,6 +380,8 @@ defmodule HalC2.ClaudeSubagentPropTest do
              :start_agent,
              :resume_missed,
              :finish_agent,
+             :resume_done,
+             :notify_done,
              :check
            ],
       do: open == nil
@@ -340,14 +407,45 @@ defmodule HalC2.ClaudeSubagentPropTest do
   defp step(state, _call, :parent_runs), do: %{state | commands: state.commands + 1}
 
   defp step(state, {_, _, _, [a]}, name) when name in [:start_agent, :resume_missed],
-    do: put_in(state.agents[a], %{done: false, said: [], commands: 0, status: "running"})
+    do:
+      put_in(state.agents[a], %{
+        done: false,
+        said: [],
+        run_said: [],
+        commands: 0,
+        status: "running",
+        resumed: false
+      })
+
+  # The same subagent runs again, its thread kept, with nothing said since.
+  defp step(state, {_, _, _, [a]}, :resume_done),
+    do:
+      update_in(
+        state.agents[a],
+        &%{&1 | done: false, run_said: [], status: "running", resumed: true}
+      )
+
+  # Its summary is its answer only when it said nothing since it resumed.
+  defp step(state, {_, _, _, [a]}, :notify_done) do
+    said = if state.agents[a].run_said == [], do: ["R-#{a}"], else: []
+
+    state
+    |> update_in([:agents, a], &%{&1 | done: true, said: &1.said ++ said, status: "completed"})
+    |> cut(a)
+  end
 
   defp step(state, _call, :send_nobody), do: %{state | sends: state.sends + 1}
 
   defp step(state, {_, _, _, [a, n, _]}, :agent_says) do
     case state.agents[a] do
-      %{done: false} -> update_in(state.agents[a].said, &(&1 ++ ["S#{n}"]))
-      _ -> state
+      %{done: false} ->
+        update_in(
+          state.agents[a],
+          &%{&1 | said: &1.said ++ ["S#{n}"], run_said: &1.run_said ++ ["S#{n}"]}
+        )
+
+      _ ->
+        state
     end
   end
 
@@ -422,6 +520,9 @@ defmodule HalC2.ClaudeSubagentPropTest do
 
   def postcondition(%{calls: calls, agents: agents}, {:call, _, :owner, [id]}, subagent?),
     do: subagent? == match?(%{done: false}, agents[calls[id]])
+
+  def postcondition(_state, {:call, _, :resume_done, [_a]}, seen),
+    do: seen == %{subagents: 1, same_thread: true, status: "running"}
 
   def postcondition(state, {:call, _, :check, []}, seen),
     do: known(seen, state) == expected(state)
@@ -531,6 +632,54 @@ defmodule HalC2.ClaudeSubagentPropTest do
       },
       under(a, user("Do #{a}"))
     ])
+  end
+
+  # Claude resumes an agent that completed, under its own task and tool id, with no
+  # message of its own: the subagent it was, in the thread it had, runs again.
+  def resume_done(a) do
+    [child] = for sub <- subagents(a), do: sub["childThreadId"]
+
+    says([
+      %{
+        "type" => "system",
+        "subtype" => "task_started",
+        "task_id" => "task-#{a}",
+        "tool_use_id" => "agent-#{a}",
+        "description" => "Resumed #{a}",
+        "task_type" => "local_agent",
+        "is_backgrounded" => true
+      }
+    ])
+
+    sync()
+    subs = subagents(a)
+
+    %{
+      subagents: length(subs),
+      same_thread: Enum.all?(subs, &(&1["childThreadId"] == child)),
+      status: subs |> Enum.map(& &1["status"]) |> Enum.uniq() |> Enum.join(",")
+    }
+  end
+
+  # Claude says the resumed agent's task completed.
+  def notify_done(a) do
+    says([
+      %{
+        "type" => "system",
+        "subtype" => "task_notification",
+        "task_id" => "task-#{a}",
+        "tool_use_id" => "agent-#{a}",
+        "status" => "completed",
+        "summary" => "R-#{a}"
+      }
+    ])
+  end
+
+  defp subagents(a) do
+    for %{"nativeTaskRef" => %{"nativeId" => native}} = sub <-
+          StreamState.list(current(@tid), "subagent"),
+        native == "agent-#{a}",
+        do: sub
   end
 
   # A SendMessage to an agent that is no task (a teammate, say): its result shows it.

@@ -74,6 +74,8 @@ defmodule HalC2.Subprocess do
   # How much of the end of stderr `:stderr_tail` keeps, and how many lines it hands over.
   @tail_bytes 4_096
   @tail_lines 8
+  # How often a durable program's status file is read while its reader cannot report it.
+  @status_poll_ms 10
 
   @type command :: [String.t()] | (String.t() | nil -> [String.t()])
 
@@ -608,8 +610,8 @@ defmodule HalC2.Subprocess do
   @doc """
   An owned program's exit status if it exits within `timeout`, else `:running`. For a
   program the MC keeps across its own stop, the status it reported once it ended; one
-  still running has closed its stdout, and is waited on as an owned one is; else
-  `:unknown`: its output is a file, whose end says the program has ended.
+  still running has closed its stdout or failed a write, and is waited on as an owned
+  one is; else `:unknown`: its output is a file, whose end says the program has ended.
   """
   @spec exited(t, timeout) :: {:ok, non_neg_integer} | :running | :unknown
   def exited(%__MODULE__{durable: nil, proc: %Proc{exit_ref: ref}}, timeout) do
@@ -622,25 +624,48 @@ defmodule HalC2.Subprocess do
 
   def exited(%__MODULE__{proc: %Sandboxed{} = proc}, timeout), do: Sandboxed.exited(proc, timeout)
 
+  # The reader reports the status of a program that closed its stdout, but one that
+  # ended at a failed write (`{:subprocess_write_failed, ...}`) has gone and never will:
+  # the shim's status file is read once per poll until it comes, the shim is gone, or
+  # `timeout`. The polls are counted up front, so the wait stays bounded.
   def exited(%__MODULE__{durable: %{dir: dir}, reader: reader}, timeout) do
+    deadline = System.monotonic_time(:millisecond) + timeout
+
+    Enum.reduce_while(0..div(timeout, @status_poll_ms), :running, fn _poll, _ ->
+      case durable_exited(dir, reader, deadline) do
+        :poll -> {:cont, :running}
+        result -> {:halt, result}
+      end
+    end)
+  end
+
+  def exited(_sub, _timeout), do: :unknown
+
+  # One poll: the status, or `:poll` when it may still come before `deadline`.
+  defp durable_exited(dir, reader, deadline) do
     cond do
       status = Durable.status(dir) ->
         {:ok, status}
 
       Durable.running?(dir) ->
+        left = max(deadline - System.monotonic_time(:millisecond), 0)
+
         receive do
           {:subprocess_exited, ^reader, status} when is_integer(status) -> {:ok, status}
           {:subprocess_exited, ^reader, nil} -> :unknown
         after
-          timeout -> :running
+          min(left, @status_poll_ms) ->
+            if left > @status_poll_ms, do: :poll, else: :running
         end
+
+      # The shim writes its status before it ends, maybe since it was first read.
+      status = Durable.status(dir) ->
+        {:ok, status}
 
       true ->
         :unknown
     end
   end
-
-  def exited(_sub, _timeout), do: :unknown
 
   @doc "Closes stdin and waits for the program to exit, escalating to signals after `timeout`."
   @spec stop(t, timeout) :: {:ok, non_neg_integer} | term

@@ -1601,14 +1601,18 @@ defmodule HalC2.Steps.Platform.NodeStartup do
   end
 
   # Every variable the shell exports reads back whole: a stray title around the
-  # environment would corrupt whichever variable it printed first.
+  # environment would corrupt whichever variable it printed first. The shell `exec`s `env`
+  # as the probe `exec`s `sh`: bash adds `_` (the program's path) only to a child it waits
+  # on, so a plain `env` would list a name no login shell exports.
   step "the MC reads the login shell's PATH and data folder unchanged", context do
     assert context.booted["PATH"] == context.login_tools <> ":/usr/bin:/bin"
     assert context.booted["MISE_DATA_DIR"] == context.data_dir
 
     %{env: env} = context.launch
     exported = Path.join(Mc.tmp_dir(context.mc, "exported"), "env")
-    {_, 0} = Launch.run(env, "#{sh(env["SHELL"])} -ilc #{sh("env -0 > " <> sh(exported))}")
+
+    {_, 0} =
+      Launch.run(env, "#{sh(env["SHELL"])} -ilc #{sh("exec env -0 > " <> sh(exported))}")
 
     names =
       for entry <- String.split(File.read!(exported), <<0>>, trim: true),

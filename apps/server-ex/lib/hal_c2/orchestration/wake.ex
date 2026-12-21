@@ -8,7 +8,8 @@ defmodule HalC2.Orchestration.Wake do
   A wake for a thread that was archived or deleted is dropped. One the engine does not
   take is tried again, 100 ms later at first and doubling to at most 5 s between tries
   (apps/server ProviderContinuationService.ts), with the same message id, so a try
-  that did land is not sent twice.
+  that did land is not sent twice. A wake steered into a run (`dispatchMode`
+  `steer_active`) that the engine refuses is tried again queued behind it.
   """
 
   require Logger
@@ -114,12 +115,19 @@ defmodule HalC2.Orchestration.Wake do
 
       case dispatch(command) do
         {:ok, _} -> :ok
-        {:error, reason} -> retry(wake, attempt, reason)
+        {:error, reason} -> retry(unsteered(wake), attempt, reason)
       end
     end
   catch
     kind, reason -> retry(wake, attempt, {kind, reason})
   end
+
+  # A wake steered into a run that would not take it (the user is stopping it) waits
+  # behind it instead.
+  defp unsteered(%{message: %{"dispatchMode" => %{"type" => "steer_active"}}} = wake),
+    do: put_in(wake.message["dispatchMode"], %{"type" => "queue_after_active"})
+
+  defp unsteered(wake), do: wake
 
   # `originRunId` names the first run whose work the wake answers, `originRunIds` every
   # one when it answers several (Claude's notices of tasks different runs started).

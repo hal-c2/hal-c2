@@ -106,6 +106,32 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
     end
   end
 
+  # A crashed runtime fails its turn from `terminate/2`, still stopping its agent: the
+  # queued message that failure lets start went to the dying runtime and failed to
+  # start, and its error replaced the crash's (main check 50702864003).
+  test "a message queued behind a turn whose runtime crashes runs on a new runtime",
+       %{work: work} do
+    thread_id = create_thread(work, "opencode", "gpt-5.4")
+    {:ok, _} = send_message(thread_id, "m1", "wait for me")
+    await_statuses(thread_id, ["running"])
+    {:ok, _} = send_message(thread_id, "m2", "say done")
+
+    [{crashed, _}] = Registry.lookup(HalC2.Acp.Registry, thread_id)
+    ref = Process.monitor(crashed)
+    catch_exit(GenServer.call(crashed, :crash))
+    assert_receive {:DOWN, ^ref, :process, _, {:function_clause, _}}
+
+    await_statuses(thread_id, ["failed", "completed"])
+
+    assert Enum.any?(
+             StreamState.list(current(thread_id), "provider-session"),
+             &(&1["lastError"] == "OpenCode's session ended unexpectedly.")
+           )
+
+    assert [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, thread_id)
+    assert runtime != crashed
+  end
+
   # A Grok command the agent reports completed with only a non-zero exit in
   # its raw output failed: the plain-`exitCode`-is-not-a-failure reading is
   # Antigravity's and Cursor's alone (their features assert it).

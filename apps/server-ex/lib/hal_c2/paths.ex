@@ -507,9 +507,15 @@ defmodule HalC2.Paths do
       {:ok, _} ->
         canonical(rest, next, depth, max)
 
-      # Nothing past here exists, so no link can change what its `..` names.
+      # Nothing past here exists, so the rest is read as written. A `..` there can
+      # lead back into folders that exist (`new/../link/file`), and links in those
+      # are followed too.
       {:error, _} ->
-        Path.expand(Path.join([next | rest]))
+        expanded = Path.expand(Path.join([next | rest]))
+
+        if ".." in rest,
+          do: canonical(Path.split(expanded), "/", depth, max),
+          else: expanded
     end
   end
 

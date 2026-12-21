@@ -25,7 +25,14 @@ defmodule HalC2.CodexGoalsPropTest do
 
   The goal runs on the fake app-server in `test/support/fake_codex.py` with
   FAKE_CODEX_GOAL_STALL set, so Codex never goes on by itself: the test plays its
-  side, and fires the grace timer itself (the runtime's own is set far off).
+  side, and fires the grace timer itself (the runtime's own is set far off). The goal's
+  first turn leaves a command running in the background (FAKE_CODEX_GOAL_BACKGROUND).
+
+  A command a goal's turn leaves running in the background may finish during a later
+  turn of the run, or after the run: its result is steered into the running turn,
+  once, and nothing waits behind the run for it; after the run it is delivered in a
+  run of its own (upstream #33268), after which a turn Codex starts for the goal is
+  left as it is.
 
   Or Codex has already worked the goal to its end, in turns of its own, by the time
   the runtime reads its answer to the activation (FAKE_CODEX_GOAL_ANSWER_LAST): what
@@ -65,7 +72,8 @@ defmodule HalC2.CodexGoalsPropTest do
               for key <- [:codex_command, :codex_goal_grace_ms],
                   do: Application.delete_env(:hal_c2, key)
 
-              for key <- ~w(FAKE_CODEX_TRACE FAKE_CODEX_GOAL_STALL FAKE_CODEX_GOAL_ANSWER_LAST),
+              for key <-
+                    ~w(FAKE_CODEX_TRACE FAKE_CODEX_KEEP_TURN FAKE_CODEX_GOAL_STALL FAKE_CODEX_GOAL_BACKGROUND FAKE_CODEX_GOAL_ANSWER_LAST),
                   do: System.delete_env(key)
 
               (started == started(answered_last) and result == :ok)
@@ -89,10 +97,14 @@ defmodule HalC2.CodexGoalsPropTest do
     trace = Path.join(home, "codex.log")
     Process.put(:trace, trace)
     System.put_env("FAKE_CODEX_TRACE", trace)
+    # A turn the test plays goes on after a steer, until the test ends it.
+    keep_turn = Path.join(home, "keep-turn")
+    File.touch!(keep_turn)
+    System.put_env("FAKE_CODEX_KEEP_TURN", keep_turn)
 
     if answered_last,
       do: System.put_env("FAKE_CODEX_GOAL_ANSWER_LAST", "1"),
-      else: System.put_env("FAKE_CODEX_GOAL_STALL", "1")
+      else: System.put_env(%{"FAKE_CODEX_GOAL_STALL" => "1", "FAKE_CODEX_GOAL_BACKGROUND" => "1"})
 
     Application.put_env(:hal_c2, :codex_command, ["python3", "-u", @fake_codex])
     Application.put_env(:hal_c2, :codex_goal_grace_ms, 3_600_000)
@@ -102,6 +114,7 @@ defmodule HalC2.CodexGoalsPropTest do
       HalC2.Streams,
       HalC2.Shell,
       HalC2.Orchestration.TurnWatch,
+      HalC2.Orchestration.Wake,
       HalC2.Mcp,
       {Registry, keys: :unique, name: HalC2.Codex.Registry},
       Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Claude.Registry},
@@ -145,6 +158,8 @@ defmodule HalC2.CodexGoalsPropTest do
 
     Process.delete(:late)
     Process.delete(:stale_hold)
+    [%{"id" => goal_run}] = StreamState.list(current(@tid), "run")
+    Process.put(:goal_run, goal_run)
 
     if answered_last do
       # The fake's two turns for the goal, the last completing it.
@@ -181,6 +196,7 @@ defmodule HalC2.CodexGoalsPropTest do
 
     goal_turns = for n <- 1..Process.get(:goal_turns)//1, do: "goal-turn-#{n}"
     Process.put(:native_turns, first ++ goal_turns)
+    Process.put(:command_turn, List.first(first))
 
     settle_runtime()
     observed()
@@ -190,8 +206,8 @@ defmodule HalC2.CodexGoalsPropTest do
   defp started(answered_last) do
     answered_last
     |> initial()
-    |> Map.take([:run, :goal, :turns, :late, :usage, :meter])
-    |> Map.put(:runs, 1)
+    |> Map.take([:run, :goal, :turns, :late, :usage, :meter, :steers])
+    |> Map.merge(%{runs: 1, wakes: []})
   end
 
   # --- model ---------------------------------------------------------------------
@@ -200,7 +216,10 @@ defmodule HalC2.CodexGoalsPropTest do
   # Codex started for the goal is running), :ended (the run ended) or :exited (the
   # app-server exited, so nothing more comes from Codex). turns: the
   # run's provider turns. stops: whether a turn Codex starts after the run is stopped.
-  # usage: the tokens each provider turn (by its index) last reported.
+  # usage: the tokens each provider turn (by its index) last reported. bg: a command a
+  # goal's turn started, `:running` in it or `:left` running in the background after
+  # it. steers: the turn/steers Codex was sent. wakes: the runs a background
+  # command's result was delivered in, after the goal's.
   def initial_state, do: initial(false)
 
   defp initial(false),
@@ -212,7 +231,10 @@ defmodule HalC2.CodexGoalsPropTest do
       stops: false,
       late: nil,
       usage: %{},
-      meter: nil
+      meter: nil,
+      bg: :left,
+      steers: 0,
+      wakes: 0
     }
 
   defp initial(true),
@@ -224,7 +246,10 @@ defmodule HalC2.CodexGoalsPropTest do
       stops: false,
       late: nil,
       usage: %{},
-      meter: nil
+      meter: nil,
+      bg: nil,
+      steers: 0,
+      wakes: 0
     }
 
   def command(%{phase: :held} = state) do
@@ -245,24 +270,49 @@ defmodule HalC2.CodexGoalsPropTest do
       {1, {:call, __MODULE__, :stop, []}},
       {1, {:call, __MODULE__, :exit_app_server, []}},
       {2, report_usage(state)}
+      | background(state)
     ])
   end
 
   def command(%{phase: :ended} = state),
-    do: oneof([{:call, __MODULE__, :late_turn, []}, report_usage(state)])
+    do:
+      frequency([
+        {1, {:call, __MODULE__, :late_turn, []}},
+        {1, report_usage(state)}
+        | background(state)
+      ])
 
   def command(%{phase: :exited}), do: {:call, __MODULE__, :stale_grace, []}
 
   def precondition(state, {:call, _, :late_turn, []}), do: state.phase == :ended
 
+  def precondition(state, {:call, _, :start_command, []}),
+    do: state.phase == :turn and state.bg == nil
+
+  # Between the goal's turns there is no turn to steer into: a result then waits
+  # behind the run, as upstream's does, which this model leaves out.
+  def precondition(state, {:call, _, :finish_command, []}),
+    do: state.phase in [:turn, :ended] and state.bg == :left
+
   def precondition(state, {:call, _, :report_usage, [whose, _used]}),
-    do: state.phase in [:held, :turn, :ended] and reported_turn(whose) < state.turns
+    do: state.phase in [:held, :turn, :ended] and reported_turn(whose) < goal_turns(state)
 
   def precondition(state, {:call, _, :stale_grace, []}), do: state.phase == :exited
   def precondition(state, {:call, _, :continue_goal, []}), do: state.phase == :held
   def precondition(state, {:call, _, :grace, []}), do: state.phase == :held
   def precondition(state, {:call, _, :finish_turn, []}), do: state.phase == :turn
   def precondition(state, {:call, _, _, _}), do: state.phase in [:held, :turn]
+
+  def next_state(state, _result, {:call, _, :start_command, []}), do: %{state | bg: :running}
+
+  def next_state(%{phase: :turn} = state, _result, {:call, _, :finish_command, []}),
+    do: %{state | bg: nil, steers: state.steers + 1}
+
+  # Its run's one provider turn is the run's own, not the goal's. A turn Codex starts
+  # for the goal after that run is not one it started before it heard of the pause,
+  # so it is left as it is.
+  def next_state(state, _result, {:call, _, :finish_command, []}),
+    do: %{state | bg: nil, wakes: state.wakes + 1, turns: state.turns + 1, stops: false}
 
   def next_state(state, _result, {:call, _, :continue_goal, []}),
     do: %{state | phase: :turn, turns: state.turns + 1, late: nil}
@@ -276,21 +326,23 @@ defmodule HalC2.CodexGoalsPropTest do
   def next_state(state, _result, {:call, _, :goal_update, [status]}),
     do: %{state | goal: @shown[status]}
 
+  # A command still running when its turn completes goes on in the background.
   def next_state(%{goal: "active"} = state, _result, {:call, _, :finish_turn, []}),
-    do: %{state | phase: :held}
+    do: %{state | phase: :held, bg: left(state.bg)}
 
   def next_state(state, _result, {:call, _, :finish_turn, []}),
-    do: ended(state, "completed", state.goal, false)
+    do: ended(%{state | bg: left(state.bg)}, "completed", state.goal, false)
 
-  # Stop pauses a goal still active; between turns it ends the run at once.
+  # Stop pauses a goal still active; between turns it ends the run at once. It stops
+  # the commands the run left running.
   def next_state(%{goal: "active"} = state, _result, {:call, _, :stop, []}),
-    do: ended(state, "interrupted", "paused", true)
+    do: ended(%{state | bg: nil}, "interrupted", "paused", true)
 
   def next_state(state, _result, {:call, _, :stop, []}),
-    do: ended(state, "interrupted", state.goal, false)
+    do: ended(%{state | bg: nil}, "interrupted", state.goal, false)
 
   def next_state(state, _result, {:call, _, :exit_app_server, []}),
-    do: %{state | phase: :exited, run: "failed", late: nil}
+    do: %{state | phase: :exited, run: "failed", late: nil, bg: nil}
 
   def next_state(state, _result, {:call, _, :late_turn, []}), do: %{state | late: state.stops}
 
@@ -305,6 +357,18 @@ defmodule HalC2.CodexGoalsPropTest do
   defp ended(state, run, goal, stops),
     do: %{state | phase: :ended, run: run, goal: goal, stops: stops, late: nil}
 
+  defp left(:running), do: :left
+  defp left(bg), do: bg
+
+  # The provider turns of the goal's run.
+  defp goal_turns(state), do: state.turns - state.wakes
+
+  defp background(%{bg: nil, phase: :turn}),
+    do: [{2, {:call, __MODULE__, :start_command, []}}]
+
+  defp background(%{bg: :left}), do: [{3, {:call, __MODULE__, :finish_command, []}}]
+  defp background(_state), do: []
+
   def postcondition(state, {:call, _, :stale_grace, []} = call, {alive, seen}),
     do: alive and postcondition(state, call, seen)
 
@@ -312,7 +376,9 @@ defmodule HalC2.CodexGoalsPropTest do
     expected = next_state(state, nil, call)
 
     seen == %{
-      runs: 1,
+      runs: 1 + expected.wakes,
+      wakes: List.duplicate("completed", expected.wakes),
+      steers: expected.steers,
       run: expected.run,
       goal: expected.goal,
       turns: expected.turns,
@@ -330,7 +396,7 @@ defmodule HalC2.CodexGoalsPropTest do
   # MC never recorded (`:unknown`), or of one of the run's turns' ids on another thread
   # (`{:other_thread, turn}`).
   defp report_usage(state) do
-    turn = integer(0, state.turns - 1)
+    turn = integer(0, goal_turns(state) - 1)
     whose = frequency([{4, turn}, {1, :unknown}, {1, {:other_thread, turn}}])
     {:call, __MODULE__, :report_usage, [whose, integer(1, 150_000)]}
   end
@@ -346,11 +412,63 @@ defmodule HalC2.CodexGoalsPropTest do
     notify("turn/started", %{"turn" => %{"id" => "goal-turn-#{n}", "status" => "inProgress"}})
     settle_runtime()
     # The runtime does not wait on Codex's answer to a stop; a call of our own through
-    # the same app-server, after it, is answered once the fake has read the stop.
+    # the same app-server, after it, is answered once the fake has read the stop. It
+    # also makes the turn the one a steer reaches.
     {_, runtime} = runtime()
-    HalC2.JsonRpc.Connection.call(runtime.conn, "test/ping", %{})
+
+    HalC2.JsonRpc.Connection.call(runtime.conn, "test/turn", %{
+      "threadId" => Process.get(:native_thread),
+      "turnId" => "goal-turn-#{n}"
+    })
+
     observed()
   end
+
+  # The running goal turn starts a command that runs on in a background terminal.
+  def start_command do
+    Process.put(:command_turn, Process.get(:native_turn))
+
+    notify("item/started", %{
+      "turnId" => Process.get(:native_turn),
+      "item" => command_item("inProgress")
+    })
+
+    settle_runtime()
+    observed()
+  end
+
+  # The command a goal's turn left in the background exits, and Codex reports it.
+  def finish_command do
+    notify("item/completed", %{
+      "turnId" => Process.get(:command_turn),
+      "item" =>
+        Map.merge(command_item("completed"), %{
+          "exitCode" => 0,
+          "aggregatedOutput" => "42 passed\n"
+        })
+    })
+
+    settle_runtime()
+    :ok = HalC2.Orchestration.Wake.drain()
+
+    await_until(
+      fn -> Enum.all?(observed().wakes, &(&1 in ~w(completed failed interrupted))) end,
+      "the result's run never ended"
+    )
+
+    settle_runtime()
+    observed()
+  end
+
+  defp command_item(status),
+    do: %{
+      "type" => "commandExecution",
+      "id" => "cmd-goal-bg",
+      "command" => "npm test -- --watch",
+      "processId" => "4276",
+      "source" => "unifiedExecStartup",
+      "status" => status
+    }
 
   # The grace runs out with no turn from Codex.
   def grace do
@@ -505,15 +623,29 @@ defmodule HalC2.CodexGoalsPropTest do
                _ -> {:unstamped, kept}
              end}
 
+    {[goal_run], wakes} = Enum.split_with(runs, &(&1["id"] == Process.get(:goal_run)))
+
     %{
       runs: length(runs),
-      run: runs |> List.first() |> Map.get("status"),
+      wakes: Enum.map(wakes, & &1["status"]),
+      steers: steers(),
+      run: goal_run["status"],
       goal: get_in(thread, ["goal", "status"]),
       turns: map_size(turns),
       late: late_stopped(),
       usage: usage,
       meter: get_in(thread, ["contextUsage", "usedTokens"])
     }
+  end
+
+  # The turn/steers Codex was sent.
+  defp steers, do: Enum.count(trace(), &match?(%{"in" => %{"method" => "turn/steer"}}, &1))
+
+  defp trace do
+    Process.get(:trace)
+    |> File.read!()
+    |> String.split("\n", trim: true)
+    |> Enum.map(&JSON.decode!/1)
   end
 
   # Whether the late turn, if there was one, was stopped: the fake logs every
@@ -524,11 +656,8 @@ defmodule HalC2.CodexGoalsPropTest do
         nil
 
       late ->
-        Process.get(:trace)
-        |> File.read!()
-        |> String.split("\n", trim: true)
-        |> Enum.map(&JSON.decode!/1)
-        |> Enum.any?(
+        Enum.any?(
+          trace(),
           &match?(
             %{"in" => %{"method" => "turn/interrupt", "params" => %{"turnId" => ^late}}},
             &1

@@ -373,8 +373,12 @@ def prompt(pid, sid, text):
         return finish(pid, sid, "")
     finish(pid, sid, "Hello from %s" % NAME)
 
+# "reopen": false, an agent that can neither resume nor load a session it made.
 def initialize_result():
-    caps = {"loadSession": True, "sessionCapabilities": {"resume": {}, "list": {}, "delete": {}}}
+    if CONTROL.get("reopen", True):
+        caps = {"loadSession": True, "sessionCapabilities": {"resume": {}, "list": {}, "delete": {}}}
+    else:
+        caps = {"sessionCapabilities": {"list": {}, "delete": {}}}
     if CONTROL.get("providerConfig", True):
         caps["providers"] = {}
     if CONTROL.get("logout", True):
@@ -386,7 +390,7 @@ formed = {}
 for line in sys.stdin:
     msg = json.loads(line)
     method, params, mid = msg.get("method"), msg.get("params") or {}, msg.get("id")
-    log({"event": "request" if method else "response", "method": method, "id": mid,
+    log({"event": "request" if method else "response", "method": method, "id": mid, "pid": os.getpid(),
          "params": params, "result": msg.get("result"), "error": msg.get("error")})
 
     # Requests left unanswered, or answered with an error.

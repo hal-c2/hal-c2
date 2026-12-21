@@ -193,6 +193,42 @@ defmodule HalC2.Acp.SessionsTest do
     assert {:ok, %{"loggedOut" => true}} = Sessions.logout(%{"instanceId" => "opencode"})
   end
 
+  # Main check 50702864003: a probe the MC started after a provider change ran beside
+  # the disable's agent, both wrote the fake's state file, and the disable's agent
+  # died before answering (`:closed`).
+  test "provider calls succeed while other runs of the agent share its state", %{
+    tmp_dir: dir
+  } do
+    state = Path.join(dir, "acp-state.json")
+
+    Application.put_env(:hal_c2, :acp_commands, %{
+      "opencode" => ["env", "FAKE_ACP_STATE=#{state}", "python3", "-u", @fake_acp]
+    })
+
+    input = %{"instanceId" => "opencode", "projectId" => "p1", "providerId" => "openai"}
+    set = Map.merge(input, %{"apiType" => "openai", "baseUrl" => "https://x"})
+
+    calls =
+      List.duplicate(
+        [
+          fn -> Sessions.set_provider(set) end,
+          fn -> Sessions.disable_provider(input) end,
+          fn -> Sessions.providers(input) end
+        ],
+        4
+      )
+
+    results =
+      calls
+      |> List.flatten()
+      |> Task.async_stream(& &1.(), max_concurrency: 12, timeout: 30_000)
+      |> Enum.map(fn {:ok, result} -> result end)
+
+    assert Enum.all?(results, &match?({:ok, _}, &1)), inspect(results)
+    # Every run of the agent recorded both of its calls.
+    assert length(JSON.decode!(File.read!(state))["calls"]) == 24
+  end
+
   test "an unknown project is refused" do
     assert {:error, %{"reason" => "project_not_found"}} =
              Sessions.list(%{"instanceId" => "opencode", "projectId" => "nope"})

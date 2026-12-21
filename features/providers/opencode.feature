@@ -1565,7 +1565,9 @@ Feature: OpenCode
 
   # Upstream #35084: OpenCode 2 reloads its MCP tool registry after a 100 ms debounce, so a prompt
   # sent right after attaching the per-thread MCP server missed HAL-C2's MCP tools on the first turn.
-  @backlog @mc @plugin-opencode @priority-high
+  # Over ACP the MC hands OpenCode the server in `session/new`, which OpenCode answers only once
+  # it has registered it, and the MC prompts only the session that answer names.
+  @mc @plugin-opencode @priority-high
   Scenario: An OpenCode 2 thread sees HAL-C2's MCP tools on its first turn
     Given a new OpenCode 2 thread attaches its per-thread HAL-C2 MCP server
     When the first prompt is sent immediately afterward
@@ -1611,7 +1613,7 @@ Feature: OpenCode
     Then only requests after the fork add tokens and cost to the original totals
 
   # Upstream #36386: a resumed OpenCode call gets its own completion report.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: A resumed OpenCode call gets its own completion report
     Given the completion report for an earlier call to the same child was lost
     When the resumed child reports its result
@@ -1649,6 +1651,8 @@ Feature: OpenCode
     Then the user can still choose the saved models
 
   # Upstream #36887: show background replies after a turn settles.
+  # Backlog: OpenCode's ACP agent streams the follow-up but never says when it ended (it keeps
+  # the parent session's idle to itself), so the MC has no end for the new run yet (hal-c2#3324).
   @backlog @shared @priority-high
   Scenario: An OpenCode background reply appears after the foreground turn settles
     Given an OpenCode background agent finishes after the foreground run has settled

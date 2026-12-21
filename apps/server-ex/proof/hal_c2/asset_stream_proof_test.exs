@@ -37,6 +37,8 @@ defmodule HalC2.AssetStreamProofTest do
       "HalC2.Attachments.with_window_notes/2" => @storage,
       "HalC2.Attachments.native_images/1" => @storage,
       "HalC2.Attachments.create_url/2" => @storage,
+      "HalC2.Attachments.served_as/2" =>
+        "picks a response's type and sandbox headers; it changes no chunk order or backpressure",
       "HalC2.Attachments.issuer/1" => @storage,
       "HalC2.Attachments.chunk_bytes/0" =>
         "the byte bound is checked by the unit and feature tests; the model counts chunks",

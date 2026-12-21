@@ -85,7 +85,7 @@ defmodule HalC2.Steps.Providers.Codex do
   step "Codex was installed with npm and is outdated", context do
     context = World.fake_providers(context, codex_layout: :npm)
 
-    :persistent_term.put(
+    HalC2.PersistentTerm.put(
       {HalC2.ProviderUpdates, "codex"},
       {"9.9.9", System.monotonic_time(:millisecond)}
     )
@@ -4722,9 +4722,23 @@ Red"} <- StreamState.get(state, "message")[message],
   # --- a turn a managed policy refuses (upstream #34871) -----------------------------------------
 
   step "a managed Codex policy forbids the thread's approval policy or sandbox mode", context do
-    context = World.fake_providers(context)
-    refusal = Path.join(context.mc.home, "codex-refuse-start")
-    World.put_env("FAKE_CODEX_REFUSE_START", refusal)
+    World.fake_providers(context)
+  end
+
+  # Codex checks the policy where the thread's settings reach it: opening the thread's
+  # session (`thread/start`), or starting its turn (`turn/start`).
+  step ~r/^Codex refuses to (?<where>start a turn|open the session) with a constraint error for that setting$/,
+       %{args: [where]} = context do
+    variable =
+      %{
+        "start a turn" => "FAKE_CODEX_REFUSE_START",
+        "open the session" => "FAKE_CODEX_REFUSE_OPEN"
+      }[
+        where
+      ]
+
+    refusal = Path.join(context.mc.home, "codex-refuse")
+    World.put_env(variable, refusal)
 
     File.write!(
       refusal,
@@ -4732,10 +4746,6 @@ Red"} <- StreamState.get(state, "message")[message],
         "is not in the allowed set [ReadOnly, WorkspaceWrite] (set by /etc/codex/requirements.toml)"
     )
 
-    context
-  end
-
-  step "Codex refuses to start a turn with a constraint error for that setting", context do
     context = World.launch_on(context, @thread, "codex", "hello")
     World.await_runs(context, @thread, ["failed"])
     context

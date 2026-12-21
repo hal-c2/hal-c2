@@ -179,6 +179,11 @@ fn a_proxy_source_shows_beside_the_totals_and_never_in_them() {
     let mut proxy = source("cliproxyapi", "/data/plugins/cliproxyapi", 0);
     proxy["label"] = json!("CLIProxyAPI");
     proxy["countsInTotals"] = json!(false);
+    // The accounts it pools, the costlier with fewer tokens.
+    proxy["accounts"] = json!([
+        {"account": "b@example.com", "requests": 3, "totalTokens": 2000, "costUsd": 0.25},
+        {"account": "a@example.com", "requests": 1, "totalTokens": 1000, "costUsd": 0.5},
+    ]);
     let mut requests = bucket("cliproxyapi", "gpt-5", "2026-03-10", 3000, 0.75);
     requests["records"] = json!(4);
     hub.mc.answer_on(
@@ -200,8 +205,24 @@ fn a_proxy_source_shows_beside_the_totals_and_never_in_them() {
     assert_eq!(summary["chart"][29]["costUsd"], json!([1.0]));
     assert_eq!(
         summary["beside"],
-        json!([{"id": "cliproxyapi", "label": "CLIProxyAPI", "costUsd": 0.75, "totalTokens": 3000.0, "requests": 4.0}])
+        json!([{
+            "id": "cliproxyapi", "label": "CLIProxyAPI", "costUsd": 0.75, "totalTokens": 3000.0, "requests": 4.0,
+            "accounts": [
+                {"label": "a@example.com", "costUsd": 0.5, "totalTokens": 1000.0, "requests": 1.0},
+                {"label": "b@example.com", "costUsd": 0.25, "totalTokens": 2000.0, "requests": 3.0},
+            ],
+        }])
     );
+
+    // Tokens list the accounts by their tokens.
+    hub.dispatch("usage.metric", json!({"metric": "tokens"}));
+    let accounts: Vec<String> = usage(&hub)["summary"]["beside"][0]["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|account| account["label"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(accounts, ["b@example.com", "a@example.com"]);
 }
 
 #[test]

@@ -88,12 +88,26 @@ send_lock = threading.Lock()
 # The turns turn/interrupt stopped, which an "answer from gate" turn no longer answers.
 interrupted_turns = set()
 
+def refusal(name):
+    """The text of the file the variable `name` names, or None while it is unset or absent."""
+    path = os.environ.get(name)
+    if not path or not os.path.isfile(path):
+        return None
+    with open(path) as f:
+        return f.read()
+
+
 def send(msg):
     with send_lock:
         write(fake_codex_images.outgoing(msg))
     goals.sent(msg)
 
-goals.setup(send)
+# A goal's turn the fake plays in fake_codex_goals.py is the running one a steer reaches.
+def goal_wait(ctx):
+    global waiting_ctx
+    waiting_ctx = ctx
+
+goals.setup(send, goal_wait)
 
 def write(msg):
     # FAKE_CODEX_FRAMING plays the wire's shapes: "split" writes a message in two
@@ -281,6 +295,12 @@ for line in sys.stdin:
         continue
     if method == "test/exit":
         sys.exit(1)
+    # "test/turn" makes the turn it names the running one a steer reaches, for a test
+    # that plays Codex's turns itself.
+    if method == "test/turn":
+        waiting_ctx = {"threadId": params["threadId"], "turnId": params["turnId"]}
+        send({"id": mid, "result": {}})
+        continue
     if method == "test/garbage":
         sys.stdout.write("this is not a protocol message\n")
         sys.stdout.flush()
@@ -398,12 +418,18 @@ for line in sys.stdin:
         if flag and os.path.exists(flag):
             os.remove(flag)
         send({"id": mid, "result": {"thread": {"id": params.get("threadId") or thread_id}}})
+    elif method in ("thread/start", "thread/resume") and refusal("FAKE_CODEX_REFUSE_OPEN") is not None:
+        # While the file FAKE_CODEX_REFUSE_OPEN names exists, opening a thread is refused with its text.
+        send({"id": mid, "error": {"code": -32600, "message": refusal("FAKE_CODEX_REFUSE_OPEN")}})
     elif method in ("thread/start", "thread/resume"):
         # FAKE_CODEX_HOLD_OPEN names a file: while it exists, opening a thread is not
         # answered, as an app-server slow to open one.
         hold = os.environ.get("FAKE_CODEX_HOLD_OPEN")
         while hold and os.path.exists(hold):
             time.sleep(0.02)
+        # Resuming a thread Codex unloaded ("thread-unloaded") loads it again.
+        if method == "thread/resume" and os.path.exists("thread-unloaded"):
+            os.remove("thread-unloaded")
         # FAKE_CODEX_SESSION_LOG collects each thread/start and thread/resume's params.
         if os.environ.get("FAKE_CODEX_SESSION_LOG"):
             with open(os.environ["FAKE_CODEX_SESSION_LOG"], "a") as f:
@@ -463,9 +489,9 @@ for line in sys.stdin:
             send({"id": mid, "error": {"code": -32600, "message": "turn refused"}})
             continue
         # While the file FAKE_CODEX_REFUSE_START names exists, turn/start is refused with its text.
-        refusal = os.environ.get("FAKE_CODEX_REFUSE_START", "/nonexistent")
-        if os.path.exists(refusal):
-            send({"id": mid, "error": {"code": -32600, "message": open(refusal).read()}})
+        refused = refusal("FAKE_CODEX_REFUSE_START")
+        if refused is not None:
+            send({"id": mid, "error": {"code": -32600, "message": refused}})
             continue
         # With FAKE_CODEX_HOLD_TURN_START set, the turn is not started (and its
         # result not sent) until the test creates the gate file "turn-start".
@@ -510,7 +536,7 @@ for line in sys.stdin:
             rollout_append({"type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": usage}}})
             say(ctx, "say spent")
             continue
-        if fake_codex_images.turn(ctx, text, send) or fake_codex_mcp_apps.play(text, ctx, turn_id, send):
+        if goals.turn(ctx) or fake_codex_images.turn(ctx, text, send) or fake_codex_mcp_apps.play(text, ctx, turn_id, send):
             continue
         if any(cue in text for cue in ("stream paragraphs", "stream titles", "stream a title last", "stream a reply")):
             stream_reply(ctx, text)
@@ -961,6 +987,10 @@ for line in sys.stdin:
     elif method == "thread/backgroundTerminals/list":
         stays = [{"processId": "4275"}] if os.path.exists("terminal-stays") else []
         send({"id": mid, "result": {"data": stays, "nextCursor": None}})
+    elif method == "thread/inject_items" and os.path.exists(os.environ.get("FAKE_CODEX_REJECT_INJECT_FILE", "/nonexistent")):
+        # The file FAKE_CODEX_REJECT_INJECT_FILE names has the next injection refused, once.
+        os.remove(os.environ["FAKE_CODEX_REJECT_INJECT_FILE"])
+        send({"id": mid, "error": {"code": -32600, "message": "thread not loaded"}})
     elif method == "thread/inject_items":
         send({"id": mid, "result": {}})
     elif method == "turn/interrupt" and os.path.exists("interrupt-unanswered"):

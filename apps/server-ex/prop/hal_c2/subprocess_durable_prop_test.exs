@@ -6,7 +6,8 @@ defmodule HalC2.SubprocessDurablePropTest do
   Files made in its launch directory survive those same restarts and go with its final
   stop, or with the uninstall that stops what a leaving MC kept in the service's home.
   A program another MC keeps in another home outlives both. What the program does to its
-  own pipes reaches the MC within a bound, as a pipe of its own would tell it.
+  own pipes reaches the MC within a bound, as a pipe of its own would tell it, and so
+  does its exit status, after either.
   """
 
   use ExUnit.Case, async: false
@@ -20,7 +21,8 @@ defmodule HalC2.SubprocessDurablePropTest do
   @moduletag timeout: :infinity
   @moduletag capture_log: true
   @echo ["sh", "-c", ~s(while read l; do echo "$l"; done)]
-  # The echo, which closes its stdout or its stdin and runs on, or exits, when told to.
+  # The echo, which closes its stdout or its stdin and runs on, or exits, or closes its
+  # stdin and exits a moment later, when told to.
   @closer [
     "sh",
     "-c",
@@ -29,6 +31,7 @@ defmodule HalC2.SubprocessDurablePropTest do
       case "$l" in
         out) exec >&-; sleep 30 ;;
         in) exec <&-; echo closed-in; sleep 30 ;;
+        in-exit) exec <&-; echo closed-in; sleep 0.3; exit 3 ;;
         exit) exit 3 ;;
         *) echo "$l" ;;
       esac
@@ -83,10 +86,11 @@ defmodule HalC2.SubprocessDurablePropTest do
 
   # Whatever came before: a closed stdout ends the output while the program runs on, a
   # closed stdin fails the next write rather than leaving it to wait forever, and an exit
-  # ends the output with its code.
+  # ends the output with its code, which comes as well after a write that failed.
   property "a closed stdout or stdin, or an exit, is reported within the bound",
     numtests: HalC2.Prop.numtests(10) do
-    forall {ops, closing} <- {list(oneof([:send, :drain, :restart])), oneof([:out, :in, :exit])} do
+    forall {ops, closing} <-
+             {list(oneof([:send, :drain, :restart])), oneof([:out, :in, :exit, :in_exit])} do
       home = HalC2.Prop.scratch_home("durable-closed")
       flush()
       Application.put_env(:hal_c2, :durable_programs, true)
@@ -111,17 +115,12 @@ defmodule HalC2.SubprocessDurablePropTest do
     end
   end
 
-  defp close(:in, sub) do
-    :ok = Subprocess.write_line(sub, "in")
-    deadline = deadline()
+  defp close(:in, sub), do: close_in(sub, "in")
 
-    with :ok <- line(sub, "closed-in", deadline) do
-      :ok = Subprocess.write_line(sub, "after")
-
-      case told(sub, deadline) do
-        {:write_failed, :epipe} -> :ok
-        other -> other
-      end
+  # The status comes after the write failed, from a program whose reader has gone.
+  defp close(:in_exit, sub) do
+    with :ok <- close_in(sub, "in-exit") do
+      if Subprocess.exited(sub, @bound) == {:ok, 3}, do: :ok, else: :no_code
     end
   end
 
@@ -131,6 +130,20 @@ defmodule HalC2.SubprocessDurablePropTest do
     case told(sub, deadline()) do
       :eof -> if Subprocess.exited(sub, @bound) == {:ok, 3}, do: :ok, else: :no_code
       other -> other
+    end
+  end
+
+  defp close_in(sub, command) do
+    :ok = Subprocess.write_line(sub, command)
+    deadline = deadline()
+
+    with :ok <- line(sub, "closed-in", deadline) do
+      :ok = Subprocess.write_line(sub, "after")
+
+      case told(sub, deadline) do
+        {:write_failed, :epipe} -> :ok
+        other -> other
+      end
     end
   end
 

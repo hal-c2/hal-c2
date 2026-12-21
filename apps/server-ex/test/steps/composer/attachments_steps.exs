@@ -3,7 +3,13 @@ defmodule HalC2.Steps.Composer.Attachments do
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
+  alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
+
+  # A drawing that would run a script twice over, by its `<script>` and its `onload`,
+  # if it were ever opened as a document of the MC's origin.
+  @scripted_svg ~s{<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8" onload="alert(1)">} <>
+                  ~s{<script>alert(2)</script><circle cx="4" cy="4" r="4"/></svg>}
 
   step "a client asks to upload a {word} of {int} MB", %{args: [kind, mb]} = context do
     {reply, context} =
@@ -137,5 +143,119 @@ defmodule HalC2.Steps.Composer.Attachments do
     end
 
     context
+  end
+
+  # Attached in the draft (uploaded, not yet sent) and saved in the project, where the
+  # file viewer opens it.
+  step "{string} holds a script", %{args: [name]} = context do
+    bytes = @scripted_svg
+
+    {%{"attachmentId" => id, "relativeUrl" => url}, context} =
+      World.call!(context, "attachments.createUploadUrl", %{
+        "type" => "image",
+        "name" => name,
+        "mimeType" => "image/svg+xml",
+        "sizeBytes" => byte_size(bytes)
+      })
+
+    assert {204, _, _} = Mc.request(context.mc, :post, url, body: bytes)
+    File.write!(Path.join(World.project(context).root, name), bytes)
+
+    attachment = %{
+      "type" => "image",
+      "id" => id,
+      "name" => name,
+      "mimeType" => "image/svg+xml",
+      "sizeBytes" => byte_size(bytes)
+    }
+
+    Map.put(context, :svg, %{name: name, bytes: bytes, attachment: attachment})
+  end
+
+  # Each address a client draws the picture from, fetched over HTTP as a browser
+  # would if the user ever opened it: the draft's upload, the sent message's
+  # attachment (inline in the timeline, and as the attachment viewer and the TUI ask
+  # for it), and the project file in the file viewer.
+  step "the user sees its picture in the draft, the message or the file viewer", context do
+    %{name: name, attachment: attachment} = context.svg
+    title = World.current(context)
+    thread_id = World.thread_id(context, title)
+
+    {draft, context} = fetch_asset(context, attachment_resource(attachment["id"], "inline"))
+
+    context = World.providers(context)
+    command = World.message_command(context, title, "look", %{"attachments" => [attachment]})
+    {{:ok, _}, context} = World.dispatch(context, command)
+
+    [claimed] =
+      context
+      |> World.stream(title)
+      |> HalC2.StreamState.list("message")
+      |> Enum.find(&(&1["id"] == command["messageId"]))
+      |> Map.fetch!("attachments")
+
+    {timeline, context} = fetch_asset(context, attachment_resource(claimed["id"], "inline"))
+
+    {viewer, context} =
+      fetch_asset(context, %{
+        "_tag" => "attachment",
+        "attachmentId" => claimed["id"],
+        "fileName" => name,
+        "mimeType" => "image/svg+xml"
+      })
+
+    {draft_file, context} =
+      fetch_asset(context, %{
+        "_tag" => "draft-workspace-file",
+        "cwd" => World.project(context).root,
+        "path" => name
+      })
+
+    {thread_file, context} =
+      fetch_asset(context, %{"_tag" => "workspace-file", "threadId" => thread_id, "path" => name})
+
+    Map.put(context, :svg_responses, %{
+      "the draft" => {:picture, draft},
+      "the message" => {:picture, timeline},
+      "the attachment viewer" => {:download, viewer},
+      "the file viewer of a draft" => {:picture, draft_file},
+      "the file viewer of the thread" => {:picture, thread_file}
+    })
+  end
+
+  # The MC's part: the bytes are the drawing as it was (so every client still draws
+  # it, through an image decoder that runs no script), and no response could run it
+  # as a document: each carries a sandbox with no `allow-scripts`, loads nothing, and
+  # may not be sniffed into another type.
+  step "the script does not run", context do
+    for {where, {as, {status, headers, body}}} <- context.svg_responses do
+      header = &(headers |> List.keyfind(&1, 0, {&1, nil}) |> elem(1))
+
+      assert status == 200, "#{where}: #{status} #{body}"
+      assert body == context.svg.bytes, "#{where} changed the drawing's bytes"
+      assert header.("x-content-type-options") == "nosniff", where
+
+      policy = header.("content-security-policy") || flunk("#{where} has no sandbox")
+      assert policy =~ ~r/(^|;\s*)sandbox\s*(;|$)/, "#{where}: #{policy}"
+      assert policy =~ "default-src 'none'", "#{where}: #{policy}"
+      refute policy =~ "allow-scripts", "#{where}: #{policy}"
+
+      case as do
+        :picture -> assert header.("content-type") == "image/svg+xml", where
+        :download -> assert header.("content-type") == "application/octet-stream", where
+      end
+    end
+
+    context
+  end
+
+  defp attachment_resource(id, disposition),
+    do: %{"_tag" => "attachment", "attachmentId" => id, "disposition" => disposition}
+
+  defp fetch_asset(context, resource) do
+    {%{"relativeUrl" => url}, context} =
+      World.call!(context, "assets.createUrl", %{"resource" => resource})
+
+    {Mc.request(context.mc, :get, url), context}
   end
 end

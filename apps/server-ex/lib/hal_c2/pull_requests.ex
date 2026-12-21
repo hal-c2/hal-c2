@@ -766,13 +766,15 @@ defmodule HalC2.PullRequests do
   Whether `detail`, a host's failure, is one trying again may get past: a 5xx, a
   timeout, an answer cut off, a connection dropped or refused, a host name that did not
   resolve. A refusal (a 4xx, GraphQL's "Could not resolve to a ...") is not, even
-  when the name it quotes reads like one (a repository called `timeout`).
+  when the name it quotes reads like one (a repository called `timeout`), except
+  GitHub's own hiccup it sends as a 422: "An internal error occurred, please try again".
   """
   def transient?(detail) when is_binary(detail),
     do:
-      not (detail =~ ~r/HTTP 4\d\d|Could not resolve to an? /) and
-        detail =~
-          ~r/HTTP 5\d\d|timed? ?out|did not answer in time|unexpected end of JSON|unexpected EOF|deadline exceeded|connection (reset|refused)|temporarily unavailable|could not resolve host|no such host/i
+      detail =~ ~r/An internal error occurred, please try again/ or
+        (not (detail =~ ~r/HTTP 4\d\d|Could not resolve to an? /) and
+           detail =~
+             ~r/HTTP 5\d\d|timed? ?out|did not answer in time|unexpected end of JSON|unexpected EOF|deadline exceeded|connection (reset|refused)|temporarily unavailable|could not resolve host|no such host/i)
 
   def transient?(_detail), do: false
 
