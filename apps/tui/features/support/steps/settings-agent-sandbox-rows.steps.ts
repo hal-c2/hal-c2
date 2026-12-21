@@ -117,9 +117,13 @@ step("the composer says the thread is sandboxed", async (ctx: AgentSandboxWorld)
   expect(await footer(ctx)).toContain("OS sandbox");
 });
 
-step("the composer says the thread uses the {string} tier", async (ctx: AgentSandboxWorld) => {
-  expect(await footer(ctx)).toContain("microVM");
-});
+step(
+  "the composer says the thread uses the {string} tier",
+  async (ctx: AgentSandboxWorld, tier: string) => {
+    // The footer spells a tier in sentence case ("microVM"), the page in title case.
+    expect((await footer(ctx)).toLowerCase()).toContain(LABELS[tier as Tier].toLowerCase());
+  },
+);
 
 step("the composer no longer says the thread is sandboxed", async (ctx: AgentSandboxWorld) => {
   const screen = await footer(ctx);
