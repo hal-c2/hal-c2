@@ -124,7 +124,8 @@ defmodule HalC2.ComposerContext do
 
   @doc """
   A message's text with each quote link read as the words it cited, then `Comment:` and
-  the user's comment, for a writer that reads the thread (a title) and not the wire form.
+  the user's comment, for a reader of the thread (a title writer, the history handed to
+  the next agent) and not the wire form.
   """
   def plain_citations(text) do
     case find_citations(text) do
