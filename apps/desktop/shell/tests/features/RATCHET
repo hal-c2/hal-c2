@@ -1637,6 +1637,15 @@ planning/planner.feature: The user picks a view with the keyboard
 planning/planner.feature: The user picks the board and its date fields from lists in the settings
 planning/planner.feature: The user picks the planner's Slack channel in its settings
 planning/planner.feature: What the user changes while the settings save is kept
+plugins/cliproxyapi.feature: Additional redirect OAuth providers finish through the same callback [antigravity]
+plugins/cliproxyapi.feature: Additional redirect OAuth providers finish through the same callback [devin]
+plugins/cliproxyapi.feature: An OAuth provider contributed by a proxy plugin can start a device sign-in
+plugins/cliproxyapi.feature: An account can be verified, refreshed and have its cooldown reset
+plugins/cliproxyapi.feature: Device OAuth providers show a code and finish when the user approves it [kimi-ai]
+plugins/cliproxyapi.feature: Device OAuth providers show a code and finish when the user approves it [kimi]
+plugins/cliproxyapi.feature: Device OAuth providers show a code and finish when the user approves it [meta]
+plugins/cliproxyapi.feature: Device OAuth providers show a code and finish when the user approves it [xai]
+plugins/cliproxyapi.feature: Reauthentication can target one credential
 plugins/cliproxyapi.feature: The page says when it is connected to a proxy it did not start
 plugins/cliproxyapi.feature: The page says when the proxy refused the management key
 plugins/cliproxyapi.feature: The page says why a proxy gives no usage

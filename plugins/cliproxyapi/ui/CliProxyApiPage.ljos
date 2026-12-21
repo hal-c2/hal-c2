@@ -399,7 +399,11 @@ Rectangle {
         return "neutral";
     }
 
+    // The proxy's own name for an OAuth provider (its plugins add some) comes first.
     function providerLabel(provider) {
+        const offered = (page.status?.oauthProviders ?? []).find(each => each?.id === provider);
+        if (offered?.label)
+            return offered.label;
         return ({
             "claude": qsTr("Claude"),
             "codex": qsTr("Codex"),
@@ -443,6 +447,22 @@ Rectangle {
     function keyHeadline(k) {
         const masked = (Array.isArray(k.keys) && k.keys.length > 0) ? k.keys.join(", ") : (k.masked ? String(k.masked) : "");
         return [providerLabel(k.provider), masked, k.baseUrl ?? "", k.name ?? ""].filter(part => part.length > 0).join(" · ");
+    }
+
+    // An account's quota, from the display fields the MC lets through: "Team quota · 12 used of 100".
+    function quotaLine(quota) {
+        if (!quota || typeof quota !== "object")
+            return "";
+        const has = value => value !== undefined && value !== null && value !== "";
+        const limit = has(quota.limit) ? quota.limit : quota.total;
+        let amount = "";
+        if (has(quota.used))
+            amount = has(limit) ? qsTr("%1 used of %2").arg(quota.used).arg(limit) : qsTr("%1 used").arg(quota.used);
+        else if (has(quota.remaining))
+            amount = qsTr("%1 left").arg(quota.remaining);
+        else if (has(quota.percent ?? quota.percentage))
+            amount = qsTr("%1% used").arg(quota.percent ?? quota.percentage);
+        return [quota.label ?? "", amount].filter(part => String(part).length > 0).join(" · ");
     }
 
     function hubLine(hub) {
@@ -825,7 +845,8 @@ Rectangle {
                                     variant: "soft"
                                     color: "primary"
                                     enabled: page.running && page.signIn?.status !== "wait"
-                                    text: qsTr("Sign in to %1").arg(modelData.label || page.providerLabel(modelData.id))
+                                    // A device flow hands out a code to enter, not an address to paste back.
+                                    text: (modelData.flow === "device" ? qsTr("Sign in to %1 with a code") : qsTr("Sign in to %1")).arg(modelData.label || page.providerLabel(modelData.id))
                                     onClicked: page.start("signIn", {
                                         provider: modelData.id
                                     })
@@ -1030,10 +1051,12 @@ Rectangle {
                                     }
 
                                     Text {
+                                        objectName: "cliproxyapiAccountLine:" + accountCard.modelData.name
                                         width: parent.width
                                         visible: text.length > 0
                                         text: [
                                             accountCard.modelData.label ?? "",
+                                            accountCard.modelData.account && accountCard.modelData.account !== accountCard.modelData.email ? accountCard.modelData.account : "",
                                             accountCard.modelData.disabled ? qsTr("switched off") : accountCard.modelData.unavailable ? qsTr("resting after a limit") : (accountCard.modelData.status ?? ""),
                                             accountCard.modelData.statusMessage || accountCard.modelData.message || "",
                                             accountCard.modelData.note ?? ""
@@ -1044,6 +1067,7 @@ Rectangle {
                                     }
 
                                     Flow {
+                                        objectName: "cliproxyapiAccountHealth:" + accountCard.modelData.name
                                         width: parent.width
                                         spacing: 4
                                         visible: (accountCard.modelData.priority !== undefined && accountCard.modelData.priority !== null)
@@ -1051,6 +1075,27 @@ Rectangle {
                                             || (accountCard.modelData.success ?? 0) > 0
                                             || (accountCard.modelData.failed ?? 0) > 0
                                             || (accountCard.modelData.nextRetryAfter ?? 0) > 0
+                                            || (accountCard.modelData.recentRequests ?? 0) > 0
+                                            || Boolean(accountCard.modelData.requiresSignIn)
+                                            || Boolean(accountCard.modelData.inferenceVerified)
+                                            || page.quotaLine(accountCard.modelData.quota).length > 0
+
+                                        Badge {
+                                            objectName: "cliproxyapiNeedsSignIn:" + accountCard.modelData.name
+                                            visible: Boolean(accountCard.modelData.requiresSignIn)
+                                            size: "xs"
+                                            variant: "soft"
+                                            color: "error"
+                                            text: qsTr("Needs sign-in")
+                                        }
+                                        Badge {
+                                            objectName: "cliproxyapiVerified:" + accountCard.modelData.name
+                                            visible: Boolean(accountCard.modelData.inferenceVerified)
+                                            size: "xs"
+                                            variant: "soft"
+                                            color: "success"
+                                            text: qsTr("Verified")
+                                        }
 
                                         Badge {
                                             visible: accountCard.modelData.priority !== undefined && accountCard.modelData.priority !== null
@@ -1077,6 +1122,19 @@ Rectangle {
                                             variant: "soft"
                                             color: "warning"
                                             text: qsTr("Retry %1").arg(page.formatCountdown(accountCard.modelData.nextRetryAfter ?? 0))
+                                        }
+                                        Badge {
+                                            visible: (accountCard.modelData.recentRequests ?? 0) > 0
+                                            size: "xs"
+                                            variant: "outline"
+                                            text: qsTr("%1 recent").arg(accountCard.modelData.recentRequests ?? 0)
+                                        }
+                                        Badge {
+                                            objectName: "cliproxyapiQuota:" + accountCard.modelData.name
+                                            visible: text.length > 0
+                                            size: "xs"
+                                            variant: "outline"
+                                            text: page.quotaLine(accountCard.modelData.quota)
                                         }
                                     }
 
@@ -1122,6 +1180,25 @@ Rectangle {
                                                     ? { authIndex: accountCard.modelData.authIndex }
                                                     : { name: accountCard.modelData.name };
                                                 page.start("resetCooldown", payload);
+                                            }
+                                        }
+
+                                        // Signs this credential in again, in place, rather than adding another.
+                                        Button {
+                                            objectName: "cliproxyapiSignInAgain:" + accountCard.modelData.name
+                                            size: "xs"
+                                            variant: accountCard.modelData.requiresSignIn ? "soft" : "ghost"
+                                            color: accountCard.modelData.requiresSignIn ? "warning" : "neutral"
+                                            enabled: page.running && page.signIn?.status !== "wait"
+                                            text: qsTr("Sign in again")
+                                            onClicked: {
+                                                const payload = {
+                                                    provider: accountCard.modelData.provider,
+                                                    name: accountCard.modelData.name
+                                                };
+                                                if (accountCard.modelData.authIndex !== undefined && accountCard.modelData.authIndex !== null)
+                                                    payload.authIndex = accountCard.modelData.authIndex;
+                                                page.start("signIn", payload);
                                             }
                                         }
 

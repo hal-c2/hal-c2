@@ -367,7 +367,7 @@ Feature: CLIProxyAPI
       Then the page's call fails saying "not http or https"
       And no sign-in is waiting
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario Outline: Additional redirect OAuth providers finish through the same callback
       Given the CLIProxyAPI plugin runs the fake binary
       When the user signs in to "<provider>" from the page
@@ -381,7 +381,7 @@ Feature: CLIProxyAPI
         | antigravity  |
         | devin        |
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario Outline: Device OAuth providers show a code and finish when the user approves it
       Given the CLIProxyAPI plugin runs the fake binary
       When the user signs in to "<provider>" from the page
@@ -398,7 +398,7 @@ Feature: CLIProxyAPI
         | xai      |
         | meta     |
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario: An OAuth provider contributed by a proxy plugin can start a device sign-in
       Given the CLIProxyAPI plugin runs the fake binary
       And the fake CLIProxyAPI offers a "device" OAuth provider "zai" named "Z.ai"
@@ -407,7 +407,7 @@ Feature: CLIProxyAPI
       When the user signs in to "zai" from the page
       Then the page gives a device sign-in for "zai" with the code "ABCD-1234"
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario: Reauthentication can target one credential
       Given the CLIProxyAPI plugin runs the fake binary
       When the user signs in to "claude" for credential "one.json" at auth index 2
@@ -681,7 +681,7 @@ Feature: CLIProxyAPI
 
   Rule: Credential health actions and request observability stay safe to show
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario: An account can be verified, refreshed and have its cooldown reset
       Given the CLIProxyAPI plugin runs the fake binary
       And the proxy has an unhealthy "claude" account "user@example.com" at auth index 4
