@@ -11630,6 +11630,40 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
+  step "Claude answers in the new session", context do
+    completed_run(context, "after the clear")
+    context
+  end
+
+  step "the user reverts to the turn before the /clear", context do
+    target = context.clear_run["ordinal"] - 1
+    context = World.rollback(context, @thread, target, %{"restoreFiles" => false})
+    assert {:ok, _} = context.reply
+
+    head =
+      World.stream(context, @thread)
+      |> StreamState.list("provider-turn")
+      |> Enum.find_value(&(&1["ordinal"] == target && get_in(&1, ["nativeTurnRef", "nativeId"])))
+
+    assert is_binary(head)
+    Map.put(context, :reverted_head, head)
+  end
+
+  # Claude resumes the session the turn's message is in, at that message, not the
+  # post-clear session (which holds no such message).
+  step "the next Claude process resumes the cleared session at that turn's message", context do
+    assert native_session(context) == context.cleared_session
+    completed_run(context, "where are we")
+
+    argv = last_argv(context)
+    assert flag_value(argv, "--resume") == context.cleared_session
+    assert "--resume-session-at=#{context.reverted_head}" in argv
+    reply = List.last(World.replies(context, @thread))
+    assert reply =~ "resumed at #{context.reverted_head}" and reply =~ "before the clear"
+    refute reply =~ "after the clear"
+    context
+  end
+
   # Sends `text` and waits for its run to complete, which it gives.
   defp completed_run(context, text) do
     before = length(World.runs(context, @thread))

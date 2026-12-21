@@ -304,10 +304,13 @@ defmodule HalC2.Claude.ThreadRuntime do
   @doc """
   Rewinds the conversation: drops the live session, so the next turn resumes the
   recorded session at the new head (`nativeConversationHeadRef`), or starts a new
-  one when the rollback goes back to the thread's start.
+  one when the rollback goes back to the thread's start. The head's own session
+  (`head_thread`), which the thread left if it went on in another since (a native
+  `/clear`, a fresh start), is the one resumed; a turn that did not record its
+  session leaves the thread's (#3396).
   """
   @spec rollback(String.t(), map) :: {:ok, map} | {:error, String.t()}
-  def rollback(thread_id, %{head: head}) do
+  def rollback(thread_id, %{head: head} = plan) do
     reply =
       case Registry.lookup(HalC2.Claude.Registry, thread_id) do
         # One that stops as it is asked is as gone as one not found.
@@ -319,13 +322,22 @@ defmodule HalC2.Claude.ThreadRuntime do
       end
 
     with :ok <- reply do
-      {:ok,
-       if(head,
-         do: %{"nativeConversationHeadRef" => Entities.provider_ref(head, "claudeAgent")},
-         else: %{"nativeThreadRef" => nil, "nativeConversationHeadRef" => nil}
-       )}
+      {:ok, rewound(head, plan[:head_thread])}
     end
   end
+
+  defp rewound(nil, _session), do: %{"nativeThreadRef" => nil, "nativeConversationHeadRef" => nil}
+
+  defp rewound(head, nil),
+    do: %{"nativeConversationHeadRef" => Entities.provider_ref(head, "claudeAgent")}
+
+  defp rewound(head, session),
+    do:
+      Map.put(
+        rewound(head, nil),
+        "nativeThreadRef",
+        Entities.provider_ref(session, "claudeAgent")
+      )
 
   # A deleted thread gets no runtime, not even one asked for just before the delete
   # (#612): whatever asked for it gets `:noproc` (`ensure/1`).
@@ -5155,10 +5167,28 @@ defmodule HalC2.Claude.ThreadRuntime do
   # turn holds no such point until Claude writes in the new session. A turn continues
   # the session it resumes; a fork's new session holds its parent's messages.
   defp left_session(turn, session_id) do
-    continued = Map.get(turn, :on_session, if(turn[:fork] == nil, do: turn[:native_thread_id]))
+    continued = turn_session(turn)
 
     turn = if continued in [nil, session_id], do: turn, else: Map.drop(turn, [:head, :resumed_at])
     Map.put(turn, :on_session, session_id)
+  end
+
+  # The session the turn is in: the one Claude reported, or before it does, the one the
+  # turn resumes (`left_session/2`).
+  defp turn_session(turn),
+    do: Map.get(turn, :on_session, if(turn[:fork] == nil, do: turn[:native_thread_id]))
+
+  # The provider turn's message, with the session it is in (`nativeThreadRef`), which a
+  # rewind to the turn resumes even after the thread went on in another one (#3396).
+  defp recorded_head(provider_turn, head, session) do
+    provider_turn
+    |> Map.put("nativeTurnRef", Entities.provider_ref(head, "claudeAgent"))
+    |> then(
+      &if(is_binary(session),
+        do: Map.put(&1, "nativeThreadRef", Entities.provider_ref(session, "claudeAgent")),
+        else: &1
+      )
+    )
   end
 
   # A turn the user stopped before Claude wrote anything leaves the conversation where
@@ -5321,7 +5351,7 @@ defmodule HalC2.Claude.ThreadRuntime do
             stream,
             "provider-turn",
             state.turn.ids.provider_turn,
-            &Map.put(&1, "nativeTurnRef", Entities.provider_ref(head, "claudeAgent"))
+            &recorded_head(&1, head, turn_session(state.turn))
           ),
           kept_head(state.turn, status, stream)
         ]
