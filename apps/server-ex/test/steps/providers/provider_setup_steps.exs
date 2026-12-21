@@ -731,6 +731,27 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     Map.put(ctx, :refreshed, state)
   end
 
+  # The agent dies as it starts, printing a key, and the user refreshes its provider.
+  step "the agent dies printing a key as the MC refreshes them", context do
+    said = "panic: refused key sk-ant-api03-AbCdEf_GhIjKlMnOpQr-AA\n"
+    Acp.control(context, "grok", %{"die" => ["initialize"], "stderr" => said, "exitCode" => 3})
+
+    {_, ctx} =
+      World.call!(context, "server.refreshProviders", %{"instanceId" => "grok"})
+
+    {state, ctx} = Acp.await_auth(ctx, "grok", &(&1["message"] != nil))
+    Map.put(ctx, :refreshed, state)
+  end
+
+  step "the user is told the agent exited with code {int} and printed {string}",
+       %{args: [code, said]} = context do
+    assert context.refreshed["message"] ==
+             "Could not discover this agent's sign-in methods. Grok process exited with code #{code}.\n#{said}"
+
+    refute inspect(context.refreshed) =~ "sk-ant-api03"
+    context
+  end
+
   step "the earlier methods stay listed", context do
     assert context.refreshed["methods"] == context.listed
     context

@@ -184,16 +184,23 @@ defmodule HalC2.Acp.Antigravity.Auth do
     File.mkdir_p!(cwd)
 
     result =
-      HalC2.Acp.with_agent(instance, cwd, fn conn, init ->
-        if is_map(get_in(init, ["agentCapabilities", "auth", "logout"])) do
-          case Connection.call(conn, "logout", %{}, 90_000) do
-            {:ok, _} -> :ok
-            {:error, _} -> {:error, "Antigravity sign-out failed. Try again."}
+      HalC2.Acp.with_agent(
+        instance,
+        cwd,
+        fn conn, init ->
+          if is_map(get_in(init, ["agentCapabilities", "auth", "logout"])) do
+            case call_logout(conn) do
+              {:ok, _} -> :ok
+              {:error, %{"ended" => true}} = ended -> ended
+              {:error, _} -> {:error, "Antigravity sign-out failed. Try again."}
+            end
+          else
+            {:error, "This Antigravity version does not support sign-out. Update the provider."}
           end
-        else
-          {:error, "This Antigravity version does not support sign-out. Update the provider."}
-        end
-      end)
+        end,
+        nil,
+        last_words: true
+      )
 
     case result do
       :ok ->
@@ -203,9 +210,20 @@ defmodule HalC2.Acp.Antigravity.Auth do
       {:error, detail} when is_binary(detail) ->
         {:error, detail}
 
+      # The runtime died: how, and what it printed.
+      {:error, %{"ended" => true, "message" => ended} = reason} ->
+        {:error, HalC2.Acp.Stderr.last_words("Antigravity sign-out failed. #{ended}.", reason)}
+
       _ ->
         {:error, "Antigravity sign-out failed. Try again."}
     end
+  end
+
+  # A runtime that dies as `logout` is sent stops its connection before the call reaches it.
+  defp call_logout(conn) do
+    Connection.call(conn, "logout", %{}, 90_000)
+  catch
+    :exit, reason -> Connection.gone(conn, reason)
   end
 
   # --- the redirect ----------------------------------------------------------------

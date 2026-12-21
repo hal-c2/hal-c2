@@ -4780,6 +4780,19 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     ctx
   end
 
+  step "{string} dies printing a key as it opens a session", %{args: [_agent]} = context do
+    said = "panic: refused key sk-ant-api03-AbCdEf_GhIjKlMnOpQr-AA\n"
+    acme(context, %{"die" => ["session/new"], "stderr" => said, "exitCode" => 3})
+  end
+
+  step "the check says {string} exited with code {int} and printed {string}",
+       %{args: [_agent, code, said]} = context do
+    assert %{"status" => "error", "message" => message} = context.entry
+    assert message == "ACP process exited with code #{code}\n#{said}"
+    refute inspect(context.entry) =~ "sk-ant-api03"
+    context
+  end
+
   step "the failure says {string} exited with code {int} and printed {string}",
        %{args: [_agent, code, said]} = context do
     detail = operation_error(context.reply)

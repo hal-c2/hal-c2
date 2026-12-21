@@ -15,7 +15,8 @@ defmodule HalC2.Acp.Auth do
   page cannot fill the panel. A reason holding an address or a device code is left
   out of the message altogether; it and what else the agent said goes to the log only.
   Cursor's sidecar is HAL-C2's own and writes its sign-in failures for the user (a free
-  plan needs a paid one), so its words are the failure message.
+  plan needs a paid one), so its words are the failure message. An agent that dies
+  listing its methods says how it ended and what it printed (`HalC2.Acp.Stderr.last_words/2`).
   """
 
   alias HalC2.JsonRpc.Connection
@@ -28,26 +29,32 @@ defmodule HalC2.Acp.Auth do
   @doc "The instance's sign-in methods as `ProviderAuthMethod`s."
   def methods(instance) do
     result =
-      HalC2.Acp.with_agent(instance, System.tmp_dir!(), fn _conn, init ->
-        {:ok,
-         for %{"id" => id, "name" => name} = method <- Enum.take(init["authMethods"] || [], 32),
-             is_binary(id) and is_binary(name) and byte_size(id) <= 128 and known?(method) do
-           %{
-             "id" => id,
-             "name" => String.slice(name, 0, 128),
-             "description" =>
-               if(is_binary(method["description"]),
-                 do: String.slice(method["description"], 0, 1024)
-               ),
-             "type" =>
-               case method["type"] do
-                 "terminal" -> "terminal"
-                 "env_var" -> "credentials"
-                 _agent -> "agent"
-               end
-           }
-         end}
-      end)
+      HalC2.Acp.with_agent(
+        instance,
+        System.tmp_dir!(),
+        fn _conn, init ->
+          {:ok,
+           for %{"id" => id, "name" => name} = method <- Enum.take(init["authMethods"] || [], 32),
+               is_binary(id) and is_binary(name) and byte_size(id) <= 128 and known?(method) do
+             %{
+               "id" => id,
+               "name" => String.slice(name, 0, 128),
+               "description" =>
+                 if(is_binary(method["description"]),
+                   do: String.slice(method["description"], 0, 1024)
+                 ),
+               "type" =>
+                 case method["type"] do
+                   "terminal" -> "terminal"
+                   "env_var" -> "credentials"
+                   _agent -> "agent"
+                 end
+             }
+           end}
+        end,
+        nil,
+        last_words: true
+      )
 
     case result do
       {:ok, methods} ->
@@ -55,9 +62,21 @@ defmodule HalC2.Acp.Auth do
 
       {:error, reason} ->
         Logger.warning("#{instance} sign-in methods: #{redacted(reason)}")
-        {:error, "Could not discover this agent's sign-in methods."}
+        {:error, undiscovered(reason)}
     end
   end
+
+  # An agent that died listing them says how, and what it printed unless that holds a
+  # sign-in secret.
+  defp undiscovered(%{"ended" => true, "message" => ended} = reason) when is_binary(ended) do
+    fixed = "Could not discover this agent's sign-in methods. #{ended}."
+
+    if sign_in_secret?(reason["stderr"] || ""),
+      do: fixed,
+      else: HalC2.Acp.Stderr.last_words(fixed, reason)
+  end
+
+  defp undiscovered(_reason), do: "Could not discover this agent's sign-in methods."
 
   # A method without a kind is the agent's own; one of a kind HAL-C2 does not know is
   # not offered at all, rather than run as the agent's own.
