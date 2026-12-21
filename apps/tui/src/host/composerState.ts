@@ -1434,11 +1434,16 @@ export function createComposer(options: ComposerOptions): Composer {
   };
 
   /** SelectOverlay's window: as many two-row options as the popover holds, around the highlighted one. */
+  /** An option with a description of its own takes two rows; a list without any, one each. */
+  const rowsPerOption = (current: Picker) =>
+    current.options.some((option) => option.description && option.description !== option.label)
+      ? 2
+      : 1;
   const selectRows = (current: Picker): TuiSelectState["rows"] => {
     if (current.status !== "ready") return [];
     const viewport = options.popover?.() ?? { width: 80, maxRows: 10 };
     const labelRoom = Math.max(8, viewport.width - 6);
-    const window = Math.max(1, Math.floor(viewport.maxRows / 2));
+    const window = Math.max(1, Math.floor(viewport.maxRows / rowsPerOption(current)));
     const start = Math.min(
       Math.max(0, current.index - Math.floor(window / 2)),
       Math.max(0, current.options.length - window),
@@ -1502,7 +1507,11 @@ export function createComposer(options: ComposerOptions): Composer {
           rows: [],
         };
   const pickerRows = () =>
-    picker ? Math.max(picker.options.length, 1) * 2 + 3 + (picker.request?.searchable ? 1 : 0) : 0;
+    picker
+      ? Math.max(picker.options.length, 1) * rowsPerOption(picker) +
+        3 +
+        (picker.request?.searchable ? 1 : 0)
+      : 0;
   /** Narrow a searchable menu to the options whose label or description holds the query. */
   const searchMenu = (query: string) => {
     const spec = picker?.request;
