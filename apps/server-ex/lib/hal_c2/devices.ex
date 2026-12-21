@@ -1230,7 +1230,6 @@ defmodule HalC2.Devices do
       watchers: %{},
       hub: nil,
       hub_process: nil,
-      hub_exited: false,
       restarts: HubRestarts.new(Application.get_env(:hal_c2, :device_hub_restart_base, 1_000)),
       restart_timer: nil,
       agent: nil,
@@ -1316,7 +1315,7 @@ defmodule HalC2.Devices do
         restarts = HubRestarts.started(state.restarts, monotonic())
 
         {:reply, {:ok, "http://127.0.0.1:#{port}"},
-         %{state | hub_process: sub, hub_exited: false, restarts: restarts}}
+         %{state | hub_process: sub, restarts: restarts}}
 
       {:error, reason} ->
         {:reply, {:error, reason}, state}
@@ -1431,7 +1430,7 @@ defmodule HalC2.Devices do
   # the hub gone.
   def handle_info({:subprocess_eof, reader}, %{hub_process: %{reader: reader}} = state) do
     stop_hub(state)
-    state = %{state | hub: nil, hub_process: nil, hub_exited: false}
+    state = %{state | hub: nil, hub_process: nil}
     {:noreply, if(state.jobs[:hub], do: state, else: elem(restart_later(state), 0))}
   end
 
@@ -1446,11 +1445,12 @@ defmodule HalC2.Devices do
     end
   end
 
-  # The hub's exit status can come before its output ends, and `stop_hub/1` cannot reap a
-  # hub whose status was taken from the mailbox, so it is noted here instead.
+  # The hub's exit status can come before its output ends. Taking it ends what the hub
+  # left (`HalC2.Subprocess.exit_status/2`), and `stop_hub/1` returns at once on a hub
+  # whose status was taken.
   def handle_info({ref, result} = message, state) when is_reference(ref) do
     if state.hub_process && HalC2.Subprocess.exit_status(state.hub_process, message) != :error do
-      {:noreply, %{state | hub_exited: true}}
+      {:noreply, state}
     else
       Process.demonitor(ref, [:flush])
       {:noreply, finish_job(state, ref, result)}
@@ -1522,7 +1522,7 @@ defmodule HalC2.Devices do
 
             {:hub, {:error, error}, _} ->
               stop_hub(state)
-              state = %{state | hub_process: nil, hub_exited: false}
+              state = %{state | hub_process: nil}
               {publish(state, &put_status(&1, "failed", reason(error))), result}
 
             {:agent, {:error, error}, _} ->
@@ -1576,7 +1576,7 @@ defmodule HalC2.Devices do
   defp shut_down(state) do
     stop_hub(state)
     if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
-    %{stop_agent(state) | hub: nil, hub_process: nil, hub_exited: false, restart_timer: nil}
+    %{stop_agent(state) | hub: nil, hub_process: nil, restart_timer: nil}
   end
 
   # A hub that exited while its job ran: the job's waiters hear when it restarts.
@@ -1610,7 +1610,6 @@ defmodule HalC2.Devices do
   end
 
   defp stop_hub(%{hub_process: nil}), do: :ok
-  defp stop_hub(%{hub_exited: true}), do: :ok
   defp stop_hub(%{hub_process: sub}), do: HalC2.Subprocess.stop(sub)
 
   # This machine, then each configured SSH host, reported unavailable.
