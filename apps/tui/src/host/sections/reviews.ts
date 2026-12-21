@@ -4,7 +4,7 @@ import type {
   SectionPage,
   SettingsSection,
 } from "../settingsSections.ts";
-import { errorText } from "./shared.ts";
+import { errorText, tickets } from "./shared.ts";
 
 const PLUGIN = "code-review";
 
@@ -42,6 +42,8 @@ export interface Review {
   status: string;
   verdict?: string | null;
   version?: number | string | null;
+  /** The agent thread of its latest run: a new one for each run. */
+  threadId?: string | null;
   headline?: string | null;
   untrusted?: string | null;
   approved?: { headSha?: string } | string | null;
@@ -53,7 +55,8 @@ export interface Review {
   url?: string | null;
   summary?: string | null;
   comments?: Comment[];
-  general?: string[];
+  /** Findings with no line of the diff to sit on; their words are in the summary. */
+  general?: Array<{ path: string; line: number; severity?: string; body?: string }>;
   validation?: {
     blocked?: Array<{ check: string; error: string }>;
     notRun?: Array<{ check: string; reason: string }>;
@@ -107,6 +110,10 @@ export function matchesQuery(review: Review, query: string): boolean {
 export const approvedHead = (review: Review): string | null =>
   typeof review.approved === "string" ? review.approved : (review.approved?.headSha ?? null);
 
+/** What a review is now: another run, a new finding or a new state is another one. */
+const runOf = (review: Review): string =>
+  [review.threadId, review.version, review.status, review.headSha].join("|");
+
 const BUSY = new Set(["running", "queued", "publishing"]);
 const busyNow = (review: Review) => review.status === "running" || review.status === "publishing";
 
@@ -151,69 +158,89 @@ export function reviewsSection(host: SectionHost): SettingsSection {
   // What the user saw of the open review when they opened it, which an approval is bound to.
   let seen: { headSha: string | undefined; baseBranch: string | undefined } | null = null;
   let detail: Review | null = null;
-  let preview: { for: string; value: Preview | null; error: string | null } | null = null;
+  // What publishing would post, read for the review `for` while it was at `version`.
+  let preview: {
+    for: string;
+    version: Review["version"];
+    value: Preview | null;
+    error: string | null;
+  } | null = null;
   let unwatch: (() => void) | null = null;
-  let generation = 0;
+  // Every reply and every action's completion acts only on what the page asked about:
+  // the page still open, the same review open, the newest read of its findings or preview.
+  const asks = tickets<"page" | "open" | "detail" | "preview">();
 
   const call = (method: string, input: Record<string, unknown>) =>
     host.track(
       host.client.mcCall<unknown>("plugins.call", { id: PLUGIN, method, input }, environment),
     );
   const reviews = () => snapshot?.reviews ?? [];
+  const listed = (key: string) => reviews().find((each) => each.key === key);
   const current = (): Review | null => {
     const listed = reviews().find((each) => each.key === open);
     return listed ? { ...detail, ...listed } : null;
   };
 
-  /** Run a call and say what it refused in the MC's words. */
+  /** Run a call and say what it refused in the MC's words; `then` checks what it is about. */
   const act = (method: string, input: Record<string, unknown>, then?: () => void) => {
-    const asked = generation;
+    const still = asks.held("page");
     void call(method, input).then(
       () => {
-        if (asked === generation) then?.();
+        if (still()) then?.();
       },
       (error: unknown) => {
-        if (asked === generation) host.status(errorText(error), "error");
+        if (still()) host.status(errorText(error), "error");
       },
     );
   };
 
   const readDetail = (key: string) => {
-    const asked = generation;
+    const still = asks.next("detail");
+    const asked = listed(key)?.version;
     void call("review", { key }).then(
       (result) => {
-        if (asked !== generation || open !== key) return;
+        if (!still()) return;
         detail = result as Review;
-        host.refresh();
+        // The review changed while it was read: read what it says now.
+        const now = listed(key);
+        if (now && now.version !== detail.version && now.version !== asked) readDetail(key);
+        else host.refresh();
       },
       (error: unknown) => {
-        if (asked === generation) host.status(errorText(error), "error");
+        if (still()) host.status(errorText(error), "error");
       },
     );
   };
 
+  const dropPreview = () => {
+    asks.next("preview");
+    preview = null;
+  };
+
   const readPreview = (key: string) => {
-    const asked = generation;
-    preview = { for: key, value: null, error: null };
+    const still = asks.next("preview");
+    const asked = { for: key, version: listed(key)?.version, value: null, error: null };
+    preview = asked;
     void call("preview", { key }).then(
       (result) => {
-        if (asked !== generation || preview?.for !== key) return;
-        preview = { for: key, value: result as Preview, error: null };
+        if (!still()) return;
+        preview = { ...asked, value: result as Preview };
         host.refresh();
       },
       (error: unknown) => {
-        if (asked !== generation || preview?.for !== key) return;
-        preview = { for: key, value: null, error: errorText(error) };
+        if (!still()) return;
+        preview = { ...asked, error: errorText(error) };
         host.refresh();
       },
     );
   };
 
   const openReview = (review: Review) => {
+    asks.next("open");
     open = review.key;
     seen = { headSha: review.headSha, baseBranch: review.baseBranch };
     detail = null;
-    preview = null;
+    dropPreview();
     readDetail(review.key);
     host.refresh();
   };
@@ -255,7 +282,9 @@ export function reviewsSection(host: SectionHost): SettingsSection {
           },
           (text) => {
             const found = /^(?:(.+?)#)?#?(\d+)$/.exec(text);
-            const repository = found?.[1] || repositories[0];
+            // A bare #12 is of the one repository watched; with several, the user says which.
+            const repository =
+              found?.[1] || (repositories.length === 1 ? repositories[0] : undefined);
             if (!found || !repository) {
               host.status("Say which pull request: owner/name#12.", "error");
               return;
@@ -332,8 +361,9 @@ export function reviewsSection(host: SectionHost): SettingsSection {
         run: () => {
           const sent = preview?.value;
           if (!sent) return;
+          const still = asks.held("preview");
           act("publish", { key: review.key, version: sent.version, verdict: sent.verdict }, () => {
-            preview = null;
+            if (still()) dropPreview();
             host.refresh();
           });
         },
@@ -344,7 +374,7 @@ export function reviewsSection(host: SectionHost): SettingsSection {
       id: "cancel",
       label: "Cancel",
       run: () => {
-        preview = null;
+        dropPreview();
         host.select("preview");
         host.refresh();
       },
@@ -396,6 +426,13 @@ export function reviewsSection(host: SectionHost): SettingsSection {
           kind: "note",
           text: `Retargeted since you opened it: now into ${review.baseBranch}, not ${seen?.baseBranch}.`,
           tone: "warning",
+        });
+      // The commit and base the approval vouches for, and only those.
+      if (!pushed && !retargeted && seen?.headSha)
+        items.push({
+          kind: "note",
+          text: `At commit ${seen.headSha.slice(0, 7)}${seen.baseBranch ? ` into ${seen.baseBranch}` : ""}`,
+          tone: "dim",
         });
       items.push({
         kind: "row",
@@ -462,13 +499,27 @@ export function reviewsSection(host: SectionHost): SettingsSection {
       kind: "row",
       id: "discard",
       label: "Discard",
-      run: () =>
-        host.confirm(`Discard the review of #${review.number}?`, () =>
+      run: () => {
+        const still = asks.held("open");
+        const asked = runOf(review);
+        host.confirm(`Discard the review of #${review.number}?`, () => {
+          // A run started, or the review moved on, while the user was asked: that is not
+          // what they said to discard.
+          const now = current();
+          if (!still() || !now || runOf(now) !== asked) {
+            host.status(
+              `The review of #${review.number} changed since you were asked: nothing was discarded.`,
+              "warning",
+            );
+            return;
+          }
           act("discard", { key: review.key }, () => {
+            if (!still()) return;
             open = null;
             host.refresh();
-          }),
-        ),
+          });
+        });
+      },
     });
 
     const validation = review.validation;
@@ -487,7 +538,13 @@ export function reviewsSection(host: SectionHost): SettingsSection {
       items.push({ kind: "heading", text: "Summary" });
       items.push({ kind: "note", text: review.summary });
     }
-    for (const general of review.general ?? []) items.push({ kind: "note", text: general });
+    for (const general of review.general ?? []) {
+      const severity = general.severity
+        ? ` · ${SEVERITY[general.severity] ?? general.severity}`
+        : "";
+      items.push({ kind: "note", text: `${general.path}:${general.line}${severity}` });
+      if (general.body) items.push({ kind: "note", text: general.body, indent: 2 });
+    }
     const comments = review.comments ?? [];
     if (comments.length > 0) {
       items.push({ kind: "blank" });
@@ -532,7 +589,7 @@ export function reviewsSection(host: SectionHost): SettingsSection {
   };
 
   const stop = () => {
-    generation += 1;
+    asks.voidAll();
     unwatch?.();
     unwatch = null;
   };
@@ -551,18 +608,18 @@ export function reviewsSection(host: SectionHost): SettingsSection {
       seen = null;
       detail = null;
       preview = null;
-      const asked = generation;
+      const still = asks.held("page");
       unwatch = host.client.subscribePluginTopic(
         PLUGIN,
         "reviews",
         (value) => {
-          if (asked !== generation) return;
+          if (!still()) return;
           snapshot = (value as Snapshot | null) ?? { reviews: [] };
-          // The review changed under a preview: read what will be posted again.
+          // The open review changed: read its findings, and what would be posted, again.
           const now = current();
-          if (preview && now && preview.value && now.version !== preview.value.version)
+          if (now && preview && now.version !== (preview.value?.version ?? preview.version))
             readPreview(now.key);
-          else if (now && now.version !== detail?.version && detail) readDetail(now.key);
+          if (now && detail && now.version !== detail.version) readDetail(now.key);
           host.refresh();
         },
         environment,
@@ -571,7 +628,7 @@ export function reviewsSection(host: SectionHost): SettingsSection {
     close: stop,
     back: () => {
       if (preview) {
-        preview = null;
+        dropPreview();
         host.select("preview");
         return true;
       }
@@ -587,7 +644,7 @@ export function reviewsSection(host: SectionHost): SettingsSection {
       const review = open ? current() : null;
       if (open && !review) {
         open = null;
-        preview = null;
+        dropPreview();
       }
       return review ? detailPage(review) : listPage();
     },

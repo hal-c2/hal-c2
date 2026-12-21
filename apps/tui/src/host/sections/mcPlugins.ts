@@ -10,7 +10,7 @@ import {
   trustedWarnings,
   withoutPrompt,
 } from "./codeReviewSettings.ts";
-import { environmentOf, errorText, type Machine, plural } from "./shared.ts";
+import { environmentOf, errorText, type Machine, plural, tickets } from "./shared.ts";
 
 // The plugins the MCs run (`plugins.list`), as the plugins page's second half: each
 // machine's plugins with what they are and why one did not load, and a page per plugin
@@ -115,7 +115,9 @@ const display = (field: SettingField, value: unknown): string => {
  */
 export function mcPlugins(host: SectionHost) {
   let groups: Group[] = [];
-  let generation = 0;
+  // Every reply acts only on what the page asked about: the newest list, the plugin page
+  // still open, the prompt as it was, the newest read of code-review's facts.
+  const asks = tickets<"list" | "page" | "prompt" | "facts">();
   let opened: { readonly machineId: string; readonly id: string } | null = null;
   // Settings the user changed on the open plugin's page, not saved yet: what the field
   // holds (a JSON field's text as typed, so one that does not parse stays editable).
@@ -123,10 +125,9 @@ export function mcPlugins(host: SectionHost) {
   let refusal: string | null = null;
   // What the code-review plugin's `settings` call answers beyond its schema.
   let facts: CodeReviewFacts = NO_FACTS;
-  let factsAsked = 0;
   let unwatch: (() => void) | null = null;
   const unwatchFacts = () => {
-    factsAsked += 1;
+    asks.next("facts");
     facts = NO_FACTS;
     unwatch?.();
     unwatch = null;
@@ -138,15 +139,18 @@ export function mcPlugins(host: SectionHost) {
   /** Read the code-review plugin's providers, sandbox machines and warnings. */
   const loadFacts = (target: Group) => {
     unwatchFacts();
-    const asked = factsAsked;
+    const still = asks.held("facts");
     // A look the plugin makes while the page is open can find a login another account holds.
+    // Once the topic has said, it is newer than the settings call's answer.
+    let heard = false;
     unwatch = host.client.subscribePluginTopic(
       CODE_REVIEW,
       "reviews",
       (value) => {
-        if (asked !== factsAsked) return;
+        if (!still()) return;
         const warnings = (value as Partial<CodeReviewFacts> | null)?.trustedWarnings;
         if (!warnings) return;
+        heard = true;
         facts = { ...facts, trustedWarnings: warnings };
         host.refresh();
       },
@@ -159,11 +163,13 @@ export function mcPlugins(host: SectionHost) {
         input: {},
       }).then(
         (result) => {
-          if (asked !== factsAsked) return;
+          if (!still()) return;
           facts = {
             providers: result?.providers ?? [],
             sandboxMachines: result?.sandboxMachines ?? {},
-            trustedWarnings: result?.trustedWarnings ?? facts.trustedWarnings,
+            trustedWarnings: heard
+              ? facts.trustedWarnings
+              : (result?.trustedWarnings ?? facts.trustedWarnings),
           };
           host.refresh();
         },
@@ -173,7 +179,7 @@ export function mcPlugins(host: SectionHost) {
   };
 
   const load = () => {
-    const asked = ++generation;
+    const still = asks.next("list");
     void host.track(
       host
         .machines()
@@ -197,8 +203,9 @@ export function mcPlugins(host: SectionHost) {
           ),
         )
         .then((next) => {
-          if (asked !== generation) return;
+          if (!still()) return;
           groups = next;
+          syncFacts();
           host.refresh();
         }),
     );
@@ -210,6 +217,14 @@ export function mcPlugins(host: SectionHost) {
     const found = group(opened.machineId);
     const plugin = found?.plugins.find((known) => known.id === opened!.id);
     return found && plugin ? { group: found, plugin } : null;
+  };
+
+  /** Follow code-review's facts while its page is open and it runs (turned on, restarted). */
+  const syncFacts = () => {
+    const found = current();
+    const wanted = found?.plugin.id === CODE_REVIEW && found.plugin.status === "running";
+    if (wanted && unwatch === null) loadFacts(found.group);
+    else if (!wanted && unwatch !== null) unwatchFacts();
   };
 
   /** Run an MC plugin method on a machine, then read the plugins again. */
@@ -281,6 +296,7 @@ export function mcPlugins(host: SectionHost) {
   const edit = (field: SettingField, plugin: McPlugin) => {
     const value = fieldValue(plugin, field);
     const change = (next: unknown) => {
+      if (field.key === "prompt") asks.next("prompt");
       draft = { ...draft, [field.key]: next };
       host.refresh();
     };
@@ -328,8 +344,9 @@ export function mcPlugins(host: SectionHost) {
       settings[key] = field && JSON_KINDS.has(field.type) ? JSON.parse(String(value)) : value;
     }
     refusal = null;
+    const still = asks.held("page");
     act(target, "plugins.saveSettings", { id: plugin.id, settings }, () => {
-      draft = {};
+      if (still()) draft = {};
       return `${plugin.id} settings saved.`;
     });
   };
@@ -420,7 +437,7 @@ export function mcPlugins(host: SectionHost) {
       load();
     },
     close: () => {
-      generation += 1;
+      asks.voidAll();
       opened = null;
       draft = {};
       unwatchFacts();
@@ -430,6 +447,7 @@ export function mcPlugins(host: SectionHost) {
     /** The plugins page's own Esc: from a plugin's page back to the list. */
     back: (): boolean => {
       if (opened === null) return false;
+      asks.next("page");
       opened = null;
       draft = {};
       refusal = null;
@@ -458,11 +476,12 @@ export function mcPlugins(host: SectionHost) {
               .filter(Boolean)
               .join(" · "),
             run: () => {
+              asks.next("page");
               opened = { machineId: target.machine.id, id: plugin.id };
               draft = {};
               refusal = null;
               unwatchFacts();
-              if (plugin.id === CODE_REVIEW && plugin.status === "running") loadFacts(target);
+              syncFacts();
               host.refresh();
             },
           });
@@ -601,14 +620,17 @@ export function mcPlugins(host: SectionHost) {
           const prompt = fields.find((field) => field.key === "prompt");
           if (prompt && values.prompt !== null && values.prompt !== undefined) {
             // Only the prompt goes back to its default; other unsaved edits stay unsaved.
+            // The save carries the prompt alone: the MC keeps the other settings as they are.
             row("reset-prompt", "Reset the review prompt", () => {
               refusal = null;
+              const page = asks.held("page");
+              const typed = asks.held("prompt");
               act(
                 target,
                 "plugins.saveSettings",
-                { id: plugin.id, settings: { ...plugin.settings, prompt: null } },
+                { id: plugin.id, settings: { prompt: null } },
                 () => {
-                  draft = withoutPrompt(draft);
+                  if (page() && typed()) draft = withoutPrompt(draft);
                   return "Review prompt reset.";
                 },
               );

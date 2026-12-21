@@ -270,6 +270,9 @@ step("it says {string} is not a member or collaborator", (ctx: ReviewsWorld, log
 step(
   "the user can approve #{int} at the commit shown, and withdraw the approval",
   async (ctx: ReviewsWorld, number: number) => {
+    // The commit the approval vouches for is named before it is given.
+    const { headSha } = reviewOf(ctx, number);
+    expect(words(ctx)).toContain(`At commit ${headSha.slice(0, 7)} into main`);
     await chooseRow(ctx, "Approve and review");
     expect(callsTo(ctx, "approve")).toEqual([
       {
@@ -554,10 +557,8 @@ step("the user resets the review prompt", async (ctx: ReviewsWorld) => {
 step("only the prompt is saved", (ctx: ReviewsWorld) => {
   const saves = mc(ctx).callsTo("plugins.saveSettings");
   expect(saves).toHaveLength(1);
-  expect(saves[0]!.payload).toEqual({
-    id: "code-review",
-    settings: { readReviewMd: true, prompt: null },
-  });
+  // The prompt alone: the MC keeps every other setting as it is now.
+  expect(saves[0]!.payload).toEqual({ id: "code-review", settings: { prompt: null } });
 });
 
 step("REVIEW.md is still turned off, waiting to be saved", (ctx: ReviewsWorld) => {
