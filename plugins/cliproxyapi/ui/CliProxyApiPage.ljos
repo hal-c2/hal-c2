@@ -61,6 +61,15 @@ Rectangle {
 
     property unknown keyProviderList: defaultKeyProviders()
 
+    // The local providers the plugin can add standalone or take over (the MC's Instances.providers).
+    readonly property unknown localProviders: ["claude", "codex", "gemini", "opencode", "pi", "kimi", "qwen"]
+    readonly property unknown takeOverSelection: Array.isArray(status?.takeOverProviders) ? status.takeOverProviders : localProviders
+    // Standalone providers the user can still add: the ones with no row yet (a deleted one has "Add back").
+    readonly property unknown addableProviders: {
+        const listed = (status?.instances ?? []).map(row => row?.name);
+        return localProviders.filter(name => !listed.includes(name));
+    }
+
     readonly property string selectedKeyProviderId: {
         const idx = keyProviderSelect.currentIndex;
         const entry = keyProviderList[idx];
@@ -222,6 +231,8 @@ Rectangle {
         apiKey.text = "";
         baseUrl.text = "";
         keyGroup.text = "";
+        keyPriority.text = "";
+        keyModels.text = "";
         address.text = "";
         logFilterInput.text = "";
         // An open hub dialog holds the old environment's typed key (or hub)
@@ -307,6 +318,11 @@ Rectangle {
 
     // An instance is "added" only once the MC listed it; "unknown" until it could.
     function instanceLine(instance) {
+        const named = instance.localInstanceId ? instance.label + " (" + instance.localInstanceId + ")" : instance.label;
+        return page.instanceStateLine({ ...instance, label: named });
+    }
+
+    function instanceStateLine(instance) {
         switch (instance.state) {
             case "routed":
             return qsTr("%1 · routed through CLIProxyAPI").arg(instance.label);
@@ -446,7 +462,8 @@ Rectangle {
 
     function keyHeadline(k) {
         const masked = (Array.isArray(k.keys) && k.keys.length > 0) ? k.keys.join(", ") : (k.masked ? String(k.masked) : "");
-        return [providerLabel(k.provider), masked, k.baseUrl ?? "", k.name ?? ""].filter(part => part.length > 0).join(" · ");
+        const family = page.keyProviderList.find(each => each?.id === k.provider)?.label || providerLabel(k.provider);
+        return [family, masked, k.baseUrl ?? "", k.name ?? ""].filter(part => part.length > 0).join(" · ");
     }
 
     // An account's quota, from the display fields the MC lets through: "Team quota · 12 used of 100".
@@ -463,6 +480,18 @@ Rectangle {
         else if (has(quota.percent ?? quota.percentage))
             amount = qsTr("%1% used").arg(quota.percent ?? quota.percentage);
         return [quota.label ?? "", amount].filter(part => String(part).length > 0).join(" · ");
+    }
+
+    // "gpt-5=latest, gpt-4o" as the MC's models: [{ name: "gpt-5", alias: "latest" }, { name: "gpt-4o" }].
+    function parseModels(text) {
+        return String(text ?? "").split(",").map(part => part.trim()).filter(part => part.length > 0).map(part => {
+            const at = part.indexOf("=");
+            if (at < 0)
+                return { name: part };
+            const name = part.slice(0, at).trim();
+            const alias = part.slice(at + 1).trim();
+            return alias.length > 0 ? { name, alias } : { name };
+        }).filter(model => model.name.length > 0);
     }
 
     function hubLine(hub) {
@@ -822,6 +851,67 @@ Rectangle {
                                         name: instanceRow.modelData.name
                                     }, result => page.take(result))
                                 }
+                            }
+                        }
+
+                        // Which local providers takeover routes through the proxy; the rest keep
+                        // their standalone "via CLIProxyAPI" instance.
+                        Flow {
+                            objectName: "cliproxyapiTakeOverProviders"
+                            width: parent.width
+                            spacing: 4
+
+                            Text {
+                                text: qsTr("Take over")
+                                color: Look.muted
+                                font.size: 12
+                            }
+
+                            Repeater {
+                                model: page.localProviders
+
+                                delegate: Button {
+                                    id: takeOverChip
+
+                                    required property string modelData
+                                    readonly property bool selected: page.takeOverSelection.includes(modelData)
+
+                                    objectName: "cliproxyapiTakeOver:" + modelData
+                                    size: "xs"
+                                    variant: selected ? "soft" : "ghost"
+                                    color: selected ? "primary" : "neutral"
+                                    enabled: page.status !== null
+                                    text: page.providerLabel(modelData)
+                                    onClicked: page.start("setTakeOver", {
+                                        providers: takeOverChip.selected ? page.takeOverSelection.filter(name => name !== takeOverChip.modelData) : page.localProviders.filter(name => name === takeOverChip.modelData || page.takeOverSelection.includes(name))
+                                    }, result => page.take(result))
+                                }
+                            }
+                        }
+
+                        Row {
+                            visible: page.addableProviders.length > 0
+                            width: parent.width
+                            spacing: 6
+
+                            Select {
+                                id: standaloneSelect
+                                objectName: "cliproxyapiStandaloneProvider"
+                                size: "sm"
+                                implicitWidth: 160
+                                model: page.addableProviders.map(name => page.providerLabel(name))
+                                currentIndex: 0
+                            }
+
+                            Button {
+                                objectName: "cliproxyapiAddStandalone"
+                                size: "sm"
+                                variant: "outline"
+                                enabled: page.status !== null && standaloneSelect.currentIndex >= 0
+                                text: qsTr("Add standalone provider")
+                                onClicked: page.start("addInstance", {
+                                    name: page.addableProviders[Math.max(0, standaloneSelect.currentIndex)]
+                                }, result => page.take(result))
                             }
                         }
                     }
@@ -1672,6 +1762,24 @@ Rectangle {
                             }
 
                             Input {
+                                id: keyPriority
+                                objectName: "cliproxyapiKeyPriority"
+                                visible: page.selectedKeyProviderId === "openai-compatibility"
+                                size: "sm"
+                                width: Math.min(90, parent.width)
+                                placeholder: qsTr("Priority")
+                            }
+
+                            Input {
+                                id: keyModels
+                                objectName: "cliproxyapiKeyModels"
+                                visible: page.selectedKeyProviderId === "openai-compatibility"
+                                size: "sm"
+                                width: Math.max(120, Math.min(220, parent.width))
+                                placeholder: qsTr("Models (gpt-5=alias, …)")
+                            }
+
+                            Input {
                                 id: apiKey
                                 objectName: "cliproxyapiKeyValue"
                                 size: "sm"
@@ -1700,12 +1808,22 @@ Rectangle {
                                         apiKey: apiKey.text,
                                         baseUrl: baseUrl.text
                                     };
-                                    if (page.selectedKeyProviderId === "openai-compatibility")
+                                    if (page.selectedKeyProviderId === "openai-compatibility") {
                                         payload.groupName = keyGroup.text.trim();
+                                        // A priority that is not a whole number goes as typed, for the MC to refuse.
+                                        const priority = keyPriority.text.trim();
+                                        if (priority.length > 0)
+                                            payload.priority = /^-?\d+$/.test(priority) ? Number(priority) : priority;
+                                        const models = page.parseModels(keyModels.text);
+                                        if (models.length > 0)
+                                            payload.models = models;
+                                    }
                                     page.start("addKey", payload, () => {
                                         apiKey.text = "";
                                         baseUrl.text = "";
                                         keyGroup.text = "";
+                                        keyPriority.text = "";
+                                        keyModels.text = "";
                                     });
                                 }
                             }

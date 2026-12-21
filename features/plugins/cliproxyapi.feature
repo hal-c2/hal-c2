@@ -493,7 +493,7 @@ Feature: CLIProxyAPI
       When the user removes the "claude" key "sk-a…mnop"
       Then the page shows no upstream keys
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario Outline: Every upstream API key family is supported
       Given the CLIProxyAPI plugin runs the fake binary
       When the user adds the "<provider>" API key "sk-test-abcdefghijklmnop" with the base URL "https://api.example.com"
@@ -513,7 +513,7 @@ Feature: CLIProxyAPI
         | interactions         |
         | openai-compatibility |
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario: An OpenAI-compatible key group keeps its name, models and priority
       Given the CLIProxyAPI plugin runs the fake binary
       When the user adds an "openai-compatibility" key "sk-group-abcdefghijklmnop" in group "Team" with priority 7 and model "gpt-5" aliased "latest"
@@ -587,7 +587,7 @@ Feature: CLIProxyAPI
       And Settings → Providers has "plugin_cliproxyapi_codex" named "Codex via CLIProxyAPI"
       And the agent of "plugin_cliproxyapi_codex" uses the proxy as its model provider, with the plugin's client key
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario: An extra standalone provider is added only on request and kept across restarts
       Given the CLIProxyAPI plugin runs the fake binary
       When the user adds standalone provider "opencode"
@@ -659,7 +659,7 @@ Feature: CLIProxyAPI
 
   Rule: Local providers can be taken over without duplicate instances
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario: Local providers route through the proxy and standalone instances return when takeover ends
       Given the local providers are installed:
         | name     | instance      | driver      | agent      |
@@ -683,7 +683,7 @@ Feature: CLIProxyAPI
       And Settings → Providers has "plugin_cliproxyapi_claude" named "Claude via CLIProxyAPI"
       And Settings → Providers has "plugin_cliproxyapi_codex" named "Codex via CLIProxyAPI"
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario: Takeover can be limited to one local provider
       Given the local providers are installed:
         | name   | instance    | driver      | agent |
@@ -696,7 +696,7 @@ Feature: CLIProxyAPI
       And Settings → Providers has "plugin_cliproxyapi_claude" named "Claude via CLIProxyAPI"
       And the local provider "claudeAgent" has no plugin route
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario: A selected provider that is not installed says so
       Given the CLIProxyAPI plugin runs the fake binary
       When the user enables local provider takeover only for "qwen"
