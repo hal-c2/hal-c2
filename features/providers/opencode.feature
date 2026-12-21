@@ -210,7 +210,10 @@ Feature: OpenCode
     Then the title has failed with "OpenCode did not finish generating in time."
 
   # Upstream #23591: a reconnect mid-reply replaced the text already streamed with what came after.
-  @backlog @priority-high
+  # The MC talks to OpenCode over ACP on stdio, which has no event stream to reconnect: its text
+  # chunks only extend the reply. This waits on whether the MC gains upstream's HTTP/SSE
+  # transport for OpenCode (#1299).
+  @backlog @priority-high @blocked
   Scenario: An OpenCode reply keeps its streamed text across an event stream reconnect
     Given OpenCode has streamed one paragraph and part of a second
     When OpenCode's event stream drops and the MC reconnects
@@ -275,7 +278,11 @@ Feature: OpenCode
     Then OpenCode threads run on that server
 
   # Upstream #25230: health checks and session requests left out the configured password.
-  @backlog @priority-high
+  # The MC already checks an external server with its password ("An OpenCode server that
+  # rejects the MC's password is not retried"), but threads only run on the MC's own OpenCode.
+  # This waits on "OpenCode can use an external server", which waits on the transport
+  # decision in #1299.
+  @backlog @priority-high @blocked
   Scenario: A password-protected OpenCode server is checked and used with its password
     Given the OpenCode instance points at a server that requires the password the user set
     When the user starts an OpenCode thread
@@ -1635,7 +1642,7 @@ Feature: OpenCode
     Then the user is asked to approve the subagent's read in the parent thread
 
   # Upstream #33640: OpenCode keeps its cached models when a cold probe lists none.
-  @backlog @shared @priority-high
+  @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: OpenCode keeps cached models through an empty startup probe
     Given the MC restarts with a saved list of OpenCode models
     When OpenCode is running but reports no models yet

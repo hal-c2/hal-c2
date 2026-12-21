@@ -980,10 +980,11 @@ defmodule HalC2.Acp do
     end
   end
 
-  # A staged `:unauthenticated, false` (a successful generic `session/new`) clears
-  # the flag instead of storing `false`; other staged values are stored as read.
-  defp publish_staged(id, :unauthenticated, false),
-    do: :persistent_term.erase({__MODULE__, id, :unauthenticated})
+  # A staged `false` flag (`:unauthenticated` after a successful generic `session/new`,
+  # `:models_saved` once OpenCode lists its own models) clears the flag instead of
+  # storing `false`; other staged values are stored as read.
+  defp publish_staged(id, key, false) when key in [:unauthenticated, :models_saved],
+    do: :persistent_term.erase({__MODULE__, id, key})
 
   # A probe's fresh session reports each option at the agent's default, but a running
   # session may have set one since (`put_option/4`), before a `forget/1` or after. The probe decides which options and choices there are, and
@@ -1065,6 +1066,10 @@ defmodule HalC2.Acp do
 
         serve(conn, id, task)
 
+      {:json_rpc, ^conn, {:request, rpc_id, "elicitation/create", params}} ->
+        Connection.respond(conn, rpc_id, HalC2.Acp.UrlAuth.unadvertised(params))
+        serve(conn, id, task)
+
       {:json_rpc, ^conn, {:request, rpc_id, method, _params}} ->
         Connection.respond(conn, rpc_id, {:error, %{"code" => -32601, "message" => method}})
         serve(conn, id, task)
@@ -1094,10 +1099,34 @@ defmodule HalC2.Acp do
 
   defp read_agent(id, dir) do
     {driver, entry} = instance(id)
+    server = driver == "opencode" && setting(id, "serverUrl")
 
-    case driver == "opencode" && setting(id, "serverUrl") do
-      url when is_binary(url) -> read_server(id, url, server_password(id, driver, entry))
-      _ -> read_agent(id, dir, driver, entry)
+    result =
+      case server do
+        url when is_binary(url) -> read_server(id, url, server_password(id, driver, entry))
+        _ -> read_agent(id, dir, driver, entry)
+      end
+
+    if driver == "opencode" and result == :ok, do: saved_models(id, server || nil)
+    result
+  end
+
+  # A cold OpenCode lists no models yet: the read offers those it last listed on the
+  # same server, saved across restarts (`HalC2.Acp.SavedModels`), and says so.
+  defp saved_models(id, server) do
+    case staged_value(id, :models) do
+      models when is_list(models) ->
+        case HalC2.Acp.SavedModels.keep(id, server, models) do
+          {:saved, saved} ->
+            stage(id, :models, saved)
+            stage(id, :models_saved, true)
+
+          :listed ->
+            stage(id, :models_saved, false)
+        end
+
+      nil ->
+        :ok
     end
   end
 
@@ -2008,6 +2037,14 @@ defmodule HalC2.Acp do
             })
 
           entry["status"] == "ready" and
+              :persistent_term.get({__MODULE__, id, :models_saved}, false) ->
+            Map.merge(entry, %{
+              "status" => "warning",
+              "message" =>
+                "OpenCode has not listed its models yet. The models it listed before are offered meanwhile."
+            })
+
+          entry["status"] == "ready" and
               :persistent_term.get({__MODULE__, id, :models}, nil) == [] ->
             Map.merge(entry, %{
               "status" => "warning",
@@ -2418,8 +2455,8 @@ defmodule HalC2.Acp do
   end
 
   @doc """
-  Forgets an instance that was removed: `forget/1`, and its workspace snapshots and
-  session option values too.
+  Forgets an instance that was removed: `forget/1`, and its workspace snapshots,
+  session option values and saved models too.
   """
   def drop(id) do
     locked(id, fn ->
@@ -2429,6 +2466,8 @@ defmodule HalC2.Acp do
       HalC2.PersistentTerm.put({__MODULE__, id, :workspaces_epoch}, workspaces_epoch(id) + 1)
       :ok
     end)
+
+    HalC2.Acp.SavedModels.delete(id)
   end
 
   @doc """
@@ -2471,7 +2510,8 @@ defmodule HalC2.Acp do
           :commands,
           :skills,
           :pi_signed_out,
-          :muse_signed_out
+          :muse_signed_out,
+          :models_saved
         ],
         do: :persistent_term.erase({__MODULE__, id, key})
 
@@ -2498,24 +2538,46 @@ defmodule HalC2.Acp do
 
   @doc """
   Replaces an instance's models with those of a session's `configOptions`, as an
-  agent reports them mid-session, and tells subscribed clients.
+  agent reports them mid-session, and tells subscribed clients. A local OpenCode
+  session still starting may list none; it keeps the models already offered, and
+  a list it does report is saved (`HalC2.Acp.SavedModels`).
   """
   def put_models(id, config_options) do
-    if Enum.any?(config_options, &(&1["id"] == "model")) do
-      models = models(%{"configOptions" => config_options})
+    models = models(%{"configOptions" => config_options})
+    opencode? = driver(id) == "opencode"
 
+    if Enum.any?(config_options, &(&1["id"] == "model")) and
+         not (opencode? and models == [] and
+                :persistent_term.get({__MODULE__, id, :models}, nil) not in [nil, []]) do
       # As in `put_commands/2`: an unchanged list neither rewrites the
       # catalog (a `:persistent_term` put is a global GC pass) nor
-      # rebroadcasts the provider list to every client.
+      # rebroadcasts the provider list to every client. Saved models the
+      # session lists again are listed now, and no longer only saved.
+      stale? = fn ->
+        :persistent_term.get({__MODULE__, id, :models}, nil) != models or
+          :persistent_term.get({__MODULE__, id, :models_saved}, false)
+      end
+
       changed =
-        :persistent_term.get({__MODULE__, id, :models}, nil) != models and
+        stale?.() and
           locked(id, fn ->
-            changed = :persistent_term.get({__MODULE__, id, :models}, nil) != models
-            if changed, do: HalC2.PersistentTerm.put({__MODULE__, id, :models}, models)
+            changed = stale?.()
+
+            if changed do
+              # Stale only because the list was saved: clearing the flag is enough.
+              if :persistent_term.get({__MODULE__, id, :models}, nil) != models,
+                do: HalC2.PersistentTerm.put({__MODULE__, id, :models}, models)
+
+              :persistent_term.erase({__MODULE__, id, :models_saved})
+            end
+
             changed
           end)
 
-      if changed, do: HalC2.Settings.notify_providers()
+      if changed do
+        if opencode?, do: HalC2.Acp.SavedModels.keep(id, nil, models)
+        HalC2.Settings.notify_providers()
+      end
     end
 
     :ok

@@ -51,4 +51,27 @@ defmodule HalC2.Acp.UrlAuthTest do
 
     assert Task.await(ask("e3", "file:///etc/passwd")) == %{"action" => "decline"}
   end
+
+  describe "unadvertised/1" do
+    test "refuses a mode the client did not advertise as invalid parameters" do
+      assert {:error, %{"code" => -32602, "message" => message}} =
+               UrlAuth.unadvertised(%{"mode" => "form", "message" => "Your name?"})
+
+      assert message =~ "'form' was not advertised"
+    end
+
+    test "names a form when the mode is missing or not a string" do
+      for params <- [%{}, %{"mode" => 7}, nil, "form"] do
+        assert {:error, %{"code" => -32602, "message" => message}} = UrlAuth.unadvertised(params)
+        assert message =~ "'form' was not advertised"
+      end
+    end
+
+    test "bounds an agent's own mode name" do
+      assert {:error, %{"message" => message}} =
+               UrlAuth.unadvertised(%{"mode" => String.duplicate("x", 5_000)})
+
+      assert byte_size(message) < 200
+    end
+  end
 end

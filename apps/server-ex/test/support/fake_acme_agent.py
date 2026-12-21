@@ -165,6 +165,7 @@ mine = set()
 held = None          # a prompt held until session/cancel: (id, session)
 asked = {}           # our request id -> (kind, prompt id, session)
 answers = {}         # replies collected for a "read file" turn
+permits = {}         # "permit" turns: prompt id -> the request spec and its answers
 authenticating = None
 
 def mode_entry(m):
@@ -283,6 +284,18 @@ def prompt(pid, sid, text):
             # "_session" sends the update for another session of the agent's.
             update(u.pop("_session", sid), u)
         return finish(pid, sid, "")
+    # "permit {toolCall, options, then}": one permission request as given; once it is
+    # answered, the client request "then" names (if any), and the turn ends saying both.
+    m = re.search(r"permit (\{.*\})", text)
+    if m and "<conversation_history>" not in text:
+        spec = json.loads(m.group(1))
+        asked["permit-%s" % pid] = ("permit", pid, sid)
+        permits[pid] = spec
+        call = dict(spec["toolCall"], toolCallId="call-%s" % pid)
+        update(sid, dict(call, sessionUpdate="tool_call", status="pending"))
+        send({"id": "permit-%s" % pid, "method": "session/request_permission",
+              "params": {"sessionId": sid, "toolCall": call, "options": spec["options"]}})
+        return
     m = re.search(r"ask (\S+) (\{.*\})", text)
     if m:
         # One client request; the turn ends with its answer.
@@ -369,6 +382,7 @@ def initialize_result():
     return {"protocolVersion": CONTROL.get("protocolVersion", 1), "agentInfo": {"name": NAME, "version": CONTROL.get("version", "1.2.3")},
             "authMethods": CONTROL.get("methods", []), "agentCapabilities": caps}
 
+formed = {}
 for line in sys.stdin:
     msg = json.loads(line)
     method, params, mid = msg.get("method"), msg.get("params") or {}, msg.get("id")
@@ -384,7 +398,19 @@ for line in sys.stdin:
 
     if method is None:
         kind, pid, sid = asked.pop(mid, (None, None, None))
-        if mid == "auth-url":
+        if mid in ("auth-form", "probe-form"):
+            # "formOnAuthenticate" and "formOnSession" make the agent ask a form first and wait for its answer.
+            held_mid, held_method = formed.pop(mid)
+            if held_method == "authenticate":
+                authenticating = held_mid
+                send({"id": "auth-url", "method": "elicitation/create", "params": {"mode": "url",
+                      "url": "https://acme.test/login", "elicitationId": "login-1", "message": "Sign in to Acme"}})
+            else:
+                sessions += 1
+                sid = "%s-%d-%d" % (NAME, os.getpid(), sessions)
+                mine.add(sid)
+                send({"id": held_mid, "result": {"sessionId": sid, "configOptions": config_options()}})
+        elif mid == "auth-url":
             if (msg.get("result") or {}).get("action") == "accept":
                 open(AUTH_FILE, "w").write("signed in")
                 send({"id": authenticating, "result": {}})
@@ -393,6 +419,19 @@ for line in sys.stdin:
         elif kind == "permission":
             allowed = msg["result"]["outcome"].get("optionId") == "allow"
             finish(pid, sid, "allowed" if allowed else "denied")
+        elif kind == "permit":
+            spec = permits[pid]
+            spec["answer"] = msg.get("result") or msg.get("error")
+            if spec.get("then"):
+                asked["then-%s" % pid] = ("then", pid, sid)
+                send({"id": "then-%s" % pid, "method": spec["then"],
+                      "params": {"sessionId": sid, "command": "ls"}})
+            else:
+                finish(pid, sid, "permit: %s" % json.dumps(permits.pop(pid)))
+        elif kind == "then":
+            spec = permits.pop(pid)
+            spec["then_answer"] = msg.get("result") or msg.get("error")
+            finish(pid, sid, "permit: %s" % json.dumps(spec))
         elif kind == "ask":
             finish(pid, sid, "answer: %s" % json.dumps(msg.get("result") or msg.get("error")))
         elif kind == "read":
@@ -410,6 +449,12 @@ for line in sys.stdin:
             send({"id": mid, "error": {"code": -32000, "message": CONTROL["initializeError"]}})
         else:
             send({"id": mid, "result": initialize_result()})
+    elif (method == "authenticate" and CONTROL.get("formOnAuthenticate")) or (
+            method == "session/new" and CONTROL.get("formOnSession") and signed_in()):
+        key = "auth-form" if method == "authenticate" else "probe-form"
+        formed[key] = (mid, method)
+        send({"id": key, "method": "elicitation/create", "params": {"mode": "form", "message": "Your name?",
+              "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}}}}})
     elif method == "authenticate":
         failure = CONTROL.get("authenticateError")
         if failure:
