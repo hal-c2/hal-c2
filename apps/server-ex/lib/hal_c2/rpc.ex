@@ -451,21 +451,19 @@ defmodule HalC2.Rpc do
       do: HalC2.Plugins.handle(method, payload, scopes)
 
   def handle_with_scopes(method, payload, scopes) when method in @scoped_methods do
+    # A peer MC from before the scope split sends the grant as written: expanded here.
     missing =
       if scopes == :all,
         do: nil,
-        else: Enum.find(required_scopes(method, payload), &(&1 not in scopes))
+        else:
+          Enum.find(
+            required_scopes(method, payload),
+            &(&1 not in HalC2.Auth.Scopes.effective(scopes))
+          )
 
-    if missing == nil do
-      handle(method, payload)
-    else
-      {:error,
-       %{
-         "_tag" => "EnvironmentScopeRequiredError",
-         "requiredScope" => missing,
-         "message" => "#{missing} is required"
-       }}
-    end
+    if missing == nil,
+      do: handle(method, payload),
+      else: {:error, HalC2.Auth.Scopes.required_error(missing)}
   end
 
   @doc """
@@ -586,6 +584,37 @@ defmodule HalC2.Rpc do
     setReaction setFilesViewed requestReviewers setLabels
   )
 
+  # The sensitive actions split from orchestration and terminal scopes, each needing its
+  # own (`HalC2.Auth.Scopes`); a grant in the legacy vocabulary still holds them all.
+  @narrow %{
+    "settings:write" => ~w(hal-c2.writeSettings hal-c2.upsertKeybinding hal-c2.removeKeybinding
+         server.upsertKeybinding server.removeKeybinding),
+    "providers:manage" => ~w(hal-c2.addProviderInstance provider.auth.start provider.auth.respond
+         provider.auth.cancel provider.auth.logout provider.auth.complete provider.install.start
+         provider.install.cancel provider.install.remove provider.consumeResetCredit
+         provider.chatgpt.move server.updateProvider server.prepareAcpRegistryAgent
+         server.uninstallAcpRegistryManagedBinary server.acceptAcpRegistryUrlAuth
+         server.setAcpRegistryProvider server.disableAcpRegistryProvider
+         server.logoutAcpRegistry),
+    "environment:maintain" => ~w(server.signalProcess),
+    "source-control:write" =>
+      ~w(sourceControl.cloneRepository sourceControl.publishRepository vcs.pull vcs.switchRef
+         vcs.createRef vcs.createWorktree vcs.removeWorktree vcs.init
+         git.preparePullRequestThread),
+    "filesystem:read" =>
+      ~w(projects.listEntries projects.readFile projects.searchContents projects.searchEntries
+         filesystem.browse files.localPath),
+    "filesystem:write" => ~w(projects.writeFile),
+    "preview:operate" =>
+      ~w(preview.open preview.navigate preview.refresh preview.resize preview.close
+         preview.forward preview.reportStatus previewAutomation.respond
+         previewAutomation.focusHost),
+    "diagnostics:read" => ~w(server.getTraceDiagnostics server.getProcessDiagnostics
+         server.getProcessResourceHistory server.getResourceTelemetryHistory
+         server.retryResourceTelemetry server.getUsageSummary server.refreshUsageRates)
+  }
+  @narrow_scope for {scope, methods} <- @narrow, method <- methods, into: %{}, do: {method, scope}
+
   @doc "Every session scope a client needs to call `method` with `payload`."
   @spec required_scopes(String.t(), term()) :: [String.t()]
   def required_scopes("cluster." <> method, _payload)
@@ -599,7 +628,7 @@ defmodule HalC2.Rpc do
 
   def required_scopes("server." <> method, _payload)
       when method in ~w(updateServer updateServerWithProgress reclaimStoreSpace),
-      do: ["access:write", "terminal:operate"]
+      do: ["access:write", "terminal:operate", "environment:maintain"]
 
   # Installs software and the user's services on the MC's machine.
   def required_scopes("server.runOpenShellOperation", _payload),
@@ -610,32 +639,52 @@ defmodule HalC2.Rpc do
   # Cloning registers its destination as a workspace root on completion.
   def required_scopes("projectClone." <> method, _payload)
       when method in ~w(start retry),
-      do: ["orchestration:operate", "terminal:operate"]
+      do: ["orchestration:operate", "terminal:operate", "source-control:write"]
 
-  def required_scopes("projects.mutate", %{"type" => "project.create"}),
-    do: ["orchestration:operate", "terminal:operate"]
-
-  def required_scopes("projects.mutate", %{"type" => "project.update"} = payload) do
-    if Map.has_key?(payload, "workspaceRoot") or Map.has_key?(payload, "trusted"),
-      do: ["orchestration:operate", "terminal:operate"],
-      else: ["orchestration:operate"]
+  # A project's scripts run on the host when a client starts them, as settings do: a
+  # project made with some, or an update naming them, needs `settings:write`.
+  def required_scopes("projects.mutate", %{"type" => "project.create"} = payload) do
+    ["orchestration:operate", "terminal:operate"] ++
+      if(payload["scripts"] in [nil, []], do: [], else: ["settings:write"])
   end
 
+  def required_scopes("projects.mutate", %{"type" => "project.update"} = payload) do
+    if(Map.has_key?(payload, "workspaceRoot") or Map.has_key?(payload, "trusted"),
+      do: ["orchestration:operate", "terminal:operate"],
+      else: ["orchestration:operate"]
+    ) ++ if(Map.has_key?(payload, "scripts"), do: ["settings:write"], else: [])
+  end
+
+  # A signed URL to a file on the host reads that file, as `projects.readFile` does.
+  def required_scopes("assets.createUrl", %{"resource" => %{"_tag" => tag}})
+      when tag in ~w(workspace-file draft-workspace-file media-file),
+      do: ["orchestration:read", "filesystem:read"]
+
   # A settings write that changes what the MC executes (a provider binary, its
-  # environment or launch args, a usage-limit source) needs the shell's scope;
-  # one that leaves those fields as they are stays an operate call.
+  # environment or launch args, a usage-limit source) needs the shell's scope, and
+  # one changing what a provider runs also `providers:manage`, as adding one does; one
+  # that leaves those fields as they are stays a settings write.
   def required_scopes("hal-c2.writeSettings", %{"settings" => %{} = settings}) do
     current = current_settings()
+    was = exec_settings(current)
+    will = exec_settings(HalC2.SecretProviders.restore(settings, current))
+    providers = ~w(providers providerInstances)
 
-    if exec_settings(HalC2.SecretProviders.restore(settings, current)) ==
-         exec_settings(current),
-       do: ["orchestration:operate"],
-       else: ["orchestration:operate", "terminal:operate"]
+    cond do
+      will == was ->
+        ["settings:write"]
+
+      Map.take(will, providers) == Map.take(was, providers) ->
+        ["settings:write", "terminal:operate"]
+
+      true ->
+        ["settings:write", "terminal:operate", "providers:manage"]
+    end
   end
 
   # A new instance names a driver to run, as a settings write adding one does.
   def required_scopes("hal-c2.addProviderInstance", _payload),
-    do: ["orchestration:operate", "terminal:operate"]
+    do: ["providers:manage", "terminal:operate"]
 
   # Runs the secret provider's CLI with the user's sign-in on the MC's machine.
   def required_scopes("server.checkSecretSource", _payload),
@@ -729,8 +778,10 @@ defmodule HalC2.Rpc do
   def required_scope("cluster." <> _), do: "access:write"
 
   def required_scope("pullRequests." <> method),
-    do:
-      if(method in @pull_request_writes, do: "orchestration:operate", else: "orchestration:read")
+    do: if(method in @pull_request_writes, do: "source-control:write", else: "orchestration:read")
+
+  def required_scope(method) when is_map_key(@narrow_scope, method),
+    do: Map.fetch!(@narrow_scope, method)
 
   def required_scope(method) when method in @reads, do: "orchestration:read"
   def required_scope(_method), do: "orchestration:operate"
