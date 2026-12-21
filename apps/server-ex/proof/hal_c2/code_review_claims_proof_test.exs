@@ -140,6 +140,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview state :starts" => ~w(bm join count),
       "HalC2Plugins.CodeReview state :machines" => ~w(bm plus membersOf without part),
       "HalC2Plugins.CodeReview.Checkout.prepare/6" => ~w(checkout claim lock),
+      "HalC2Plugins.CodeReview.Checkout.prepare/7" => ~w(checkout claim lock),
       "HalC2Plugins.CodeReview.Checkout.remove/2" => "defer",
       "HalC2.Plugins.Host.peers/4" =>
         ~w(peers started defer post peer-claims note heldBy restart admit tell toldOf restartingOf muted),
