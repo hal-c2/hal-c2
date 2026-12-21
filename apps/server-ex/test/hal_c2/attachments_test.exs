@@ -507,6 +507,45 @@ defmodule HalC2.AttachmentsTest do
              })
   end
 
+  describe "served_as/2" do
+    test "an SVG shown inline keeps its type under a sandbox where no script runs" do
+      assert {"image/svg+xml", policy} = Attachments.served_as("image/svg+xml", "inline")
+      assert policy =~ "sandbox"
+      assert policy =~ "default-src 'none'"
+      refute policy =~ "allow-scripts"
+    end
+
+    test "an SVG download is opaque bytes in a sandbox" do
+      assert {"application/octet-stream", policy} =
+               Attachments.served_as("image/svg+xml; charset=utf-8", "attachment")
+
+      assert policy =~ "sandbox"
+    end
+
+    test "any XML type shown inline is sandboxed, as an SVG is" do
+      for mime <- ~w(application/atom+xml text/xml application/xhtml+xml) do
+        assert {^mime, policy} = Attachments.served_as(mime, "inline")
+        assert policy =~ "sandbox", mime
+      end
+    end
+
+    test "a page shown inline is sandboxed HTML" do
+      assert {"text/html; charset=utf-8", policy} = Attachments.served_as("text/html", "inline")
+      assert policy =~ "sandbox"
+    end
+
+    test "a picture that runs nothing goes out as it is" do
+      assert {"image/png", nil} = Attachments.served_as("image/png", "inline")
+
+      assert {"image/png", "default-src 'none'; sandbox"} =
+               Attachments.served_as("image/png", "attachment")
+    end
+
+    test "a download whose type is not a type goes out as octet-stream" do
+      assert {"application/octet-stream", _} = Attachments.served_as("not a type", "attachment")
+    end
+  end
+
   describe "fold_long_text/3" do
     test "text of 120,000 characters or fewer passes through" do
       text = String.duplicate("é", 120_000)

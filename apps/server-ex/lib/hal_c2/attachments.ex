@@ -1058,8 +1058,14 @@ defmodule HalC2.Attachments do
     end
   end
 
-  # Types a browser would run as a document in this origin when navigated to.
+  # Types a browser would run as a document in this origin when navigated to; any
+  # `+xml` type is one too, since XML can carry XHTML script elements.
   @active_types ~w(text/html application/xhtml+xml image/svg+xml text/xml application/xml)
+
+  # The sandbox for active content shown inline: it renders, styles and all, but no
+  # script runs (an SVG's `<script>` or `onload` included), nothing loads, and it is
+  # never a document of this origin.
+  @inline_sandbox "default-src 'none'; style-src 'unsafe-inline'; sandbox"
 
   # A name for a quoted-string header: no quote, backslash or control byte
   # may break out of it.
@@ -1080,39 +1086,45 @@ defmodule HalC2.Attachments do
   defp plain_type?(mime),
     do: Regex.match?(~r/^[\w!#$&^.+-]+\/[\w!#$&^.+-]+$/, mime |> String.split(";") |> hd())
 
+  @doc """
+  How a file of type `mime` goes out as `disposition` (`"inline"` or
+  `"attachment"`): `{content_type, content_security_policy | nil}`. The bytes are
+  never changed, so a picture still draws. A download is opaque bytes in a sandbox:
+  a type a browser would run as a document, or one that is not a type at all, goes
+  out as octet-stream. Active content shown inline, an SVG among it, keeps its type
+  under a sandbox in which no script runs. Every asset response also carries
+  `x-content-type-options: nosniff`, so no other type is sniffed into its place.
+  """
+  def served_as(mime, disposition) do
+    essence = mime |> String.split(";") |> hd() |> String.trim() |> String.downcase()
+    active? = essence in @active_types or String.ends_with?(essence, "+xml")
+
+    cond do
+      disposition == "attachment" ->
+        {if(active? or not plain_type?(mime), do: "application/octet-stream", else: mime),
+         "default-src 'none'; sandbox"}
+
+      essence == "text/html" ->
+        {"text/html; charset=utf-8", @inline_sandbox}
+
+      active? ->
+        {mime, @inline_sandbox}
+
+      true ->
+        {mime, nil}
+    end
+  end
+
   defp send_file_answer(caller, ref, file, size, path, claims, headers) do
     name = claims["fileName"] || Path.basename(path)
-    mime = claims["mimeType"] || "application/octet-stream"
-    essence = mime |> String.split(";") |> hd() |> String.trim() |> String.downcase()
 
     disposition =
       if claims["disposition"] in ["inline", "attachment"],
         do: claims["disposition"],
         else: "inline"
 
-    # A download is opaque bytes in a sandbox: a type a browser would render as a
-    # document, or one that is not a type at all, goes out as octet-stream. Active
-    # content shown inline gets the same no-script sandbox as GitHub-hosted media:
-    # it renders, but never as a document of this origin.
     {mime, sandbox} =
-      cond do
-        disposition == "attachment" ->
-          {if(
-             essence in @active_types or String.ends_with?(essence, "+xml") or
-               not plain_type?(mime),
-             do: "application/octet-stream",
-             else: mime
-           ), "default-src 'none'; sandbox"}
-
-        essence == "text/html" ->
-          {"text/html; charset=utf-8", "default-src 'none'; style-src 'unsafe-inline'; sandbox"}
-
-        essence in @active_types ->
-          {mime, "default-src 'none'; style-src 'unsafe-inline'; sandbox"}
-
-        true ->
-          {mime, nil}
-      end
+      served_as(claims["mimeType"] || "application/octet-stream", disposition)
 
     base =
       [
