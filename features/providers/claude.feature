@@ -1322,7 +1322,7 @@ Feature: Claude
     Then the approval reads "Bash: npm test"
     And a longer summary is cut at 400 characters
   # Upstream #20145: a Bash approval showed Claude's one-line description instead of the command.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: A Claude command approval shows the command, not Claude's description of it
     Given a Claude thread in supervised
     When Claude asks to run "printf done > marker.txt" and describes it as "Write the triage marker"
@@ -1339,7 +1339,7 @@ Feature: Claude
 
   # Upstream #27320: Claude withdrew a permission request it no longer needed (a hook had already
   # allowed it), and the thread kept saying "Approval needed" with a card that did nothing.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: An approval Claude withdraws closes as cancelled
     Given a Claude thread waiting on a command approval
     When Claude withdraws the request before the user answers
@@ -2250,7 +2250,7 @@ Feature: Claude
     And the raw name like "Mcp__server__tool" is not shown
 
   # Upstream #21903: an MCP tool asking Claude's user to confirm was declined without asking.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: An MCP tool on Claude asks the user before it goes on
     Given a Claude thread is running
     When an MCP tool asks the user to confirm what it is about to do
@@ -2379,7 +2379,7 @@ Feature: Claude
     Then both blocks show as collapsed thoughts with the tool calls
     And neither shows as text addressed to the user
 
-  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Claude skill calls show the skill name
     When Claude calls a skill
     Then the row reads "Skill: <name>"
@@ -2863,7 +2863,7 @@ Feature: Claude
 
   # Upstream #22546: in Full access Claude still asks when its own safety check or a user ask rule
   # fires; the approval says why.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @plugin-claude @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @plugin-claude @priority-high
   Scenario Outline: A Claude approval in Full access says why Claude asked
     Given a Claude thread in Full access
     When <cause> makes Claude ask to run a command
@@ -2885,7 +2885,7 @@ Feature: Claude
 
   # Upstream #22546: when Claude forbids remembering the answer, the approval offers only decline
   # and approve.
-  @mc @shared @plugin-claude @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @plugin-claude @backlog-desktop @backlog-mobile
   Scenario: A Claude approval that may not be remembered offers no "always allow"
     Given a Claude thread in Full access
     When Claude's safety check asks to run a command and forbids an always-allow rule
@@ -2900,7 +2900,7 @@ Feature: Claude
     Then the pending approval includes Claude's reason
 
   # Upstream #22546: an ordinary approval outside Full access looks as before.
-  @shared @plugin-claude @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @plugin-claude @backlog-desktop @backlog-mobile
   Scenario: A Claude approval in Supervised mode carries no Full access explanation
     Given a Claude thread in Supervised mode
     When Claude asks to run "touch notes.txt"
@@ -2985,7 +2985,7 @@ Feature: Claude
 
   # Upstream #33291: Claude reports an interrupted compaction as failed, so steering during
   # /compact read "Context compaction failed · API Error: Request was aborted."
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Steering while Claude compacts shows the compaction stopped, not failed
     Given Claude is compacting the conversation of "t1"
     When the user steers "t1" with a new message
@@ -3302,7 +3302,7 @@ Feature: Claude
     Then Claude and the context meter both use 180000 tokens
 
   # Upstream #23831: show self-resumed Claude subagents as running.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: A Claude subagent can resume while its parent is idle
     Given a background subagent reported completion while waiting
     When Claude resumes it under its original task while the parent is idle
@@ -3316,7 +3316,7 @@ Feature: Claude
     Then Claude continues from the last valid history entry without interruption markers or another user message
 
   # Upstream #36569: background subagents stop running when their Claude session is released.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Releasing a Claude session ends its background subagents
     When the MC releases a Claude session with background subagents still running
     Then the thread shows those subagents as interrupted
@@ -3365,7 +3365,7 @@ Feature: Claude
   # The MC shows the draft as Claude's own assistant message, which the clients already
   # render as Markdown in the timeline above the question card; their runners have no
   # steps for it yet.
-  @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: Claude can show a full draft before asking a question
     Given Claude has a Markdown draft the user needs to review during a turn
     When Claude sends it with send_to_user before asking a question
