@@ -162,7 +162,10 @@ export function providersSection(host: SectionHost): SettingsSection {
   let revealed = false;
   let signIn: { readonly message: string; readonly tone: "dim" | "warning" } | null = null;
   let stopSignIn: (() => void) | null = null;
+  // Counts leaves, so a sign-in whose save lands after the page left does not start.
+  let visit = 0;
   const leaveProvider = () => {
+    visit += 1;
     stopSignIn?.();
     stopSignIn = null;
     revealed = false;
@@ -193,6 +196,7 @@ export function providersSection(host: SectionHost): SettingsSection {
    */
   const connectChatGpt = (provider: WireProvider) => {
     stopSignIn?.();
+    const at = visit;
     void host.track(
       changeSettings(client, LOCAL, (current) =>
         withInstance(
@@ -202,6 +206,7 @@ export function providersSection(host: SectionHost): SettingsSection {
         ),
       )
         .then(() => {
+          if (visit !== at) return;
           stopSignIn =
             client.subscribeProviderAuth?.(provider.instanceId, (state) => {
               signIn = signInText(state) ?? signIn;
