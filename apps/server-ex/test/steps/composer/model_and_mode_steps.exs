@@ -249,6 +249,99 @@ defmodule HalC2.Steps.Composer.ModelAndMode do
     context
   end
 
+  # A pick the composer saves as it is made (upstream #31739): a turn that names no model,
+  # an answer to the agent's question or another agent's message, runs on it. The thread
+  # works on a turn the agent keeps going until a row's step ends it, in the Background's
+  # project.
+
+  step ~r/^the thread runs on "(?<model>[^"]+)"$/, %{args: [model]} = context do
+    context =
+      context
+      |> World.launch_titled("t1", "shop", "wait for it", %{"modelSelection" => codex(model)})
+      |> Map.put(:current, "t1")
+
+    World.await_runs(context, "t1", ["running"])
+    context
+  end
+
+  step "the user picks {string} in the composer without sending", %{args: [model]} = context do
+    seen = revision(context)
+
+    {{:ok, reply}, context} =
+      World.dispatch(context, %{
+        "type" => "thread.model-selection.set",
+        "threadId" => World.thread_id(context, context.current),
+        "modelSelection" => codex(model),
+        "selectionBase" => seen
+      })
+
+    assert reply["selectionRevision"] == seen + 1
+    context
+  end
+
+  # Codex's async question: an agent message carrying a question its turn does not wait
+  # on, answered with a message once the turn has ended.
+  step "the user answers the agent's question", context do
+    title = context.current
+    {_, runtime} = World.codex_runtime(context, title)
+
+    World.codex_notify(context, title, "item/completed", %{
+      "threadId" => runtime.native_thread_id,
+      "turnId" => runtime.turn.native_turn_id,
+      "item" => %{
+        "type" => "agentMessage",
+        "id" => "msg-async",
+        "delivery" => "async",
+        "text" => "",
+        "questions" => [%{"title" => "Which color?", "options" => ["Red", "Blue"]}]
+      }
+    })
+
+    request = World.await_request(context, title)
+    context = finish_working_turn(context)
+
+    assert {:ok, _} =
+             HalC2.Orchestration.dispatch(%{
+               "type" => "runtime-request.respond",
+               "commandId" => "cmd-answer-#{System.unique_integer([:positive])}",
+               "threadId" => World.thread_id(context, title),
+               "requestId" => request["id"],
+               "answers" => %{"0" => "Red"}
+             })
+
+    context
+  end
+
+  step "another agent sends a message to the thread", context do
+    context = World.launch_titled(context, "caller", "shop", "wait for it")
+    World.await_runs(context, "caller", ["running"])
+    context = finish_working_turn(context)
+
+    assert {:ok, _} =
+             World.mcp_tool(context, "caller", "hal_c2_thread_send", %{
+               "threadId" => World.thread_id(context, context.current),
+               "message" => "one more thing"
+             })
+
+    context
+  end
+
+  step "that turn runs on {string}", %{args: [model]} = context do
+    World.await_runs(context, context.current, ["completed", "completed"])
+    turn = context |> World.codex_requests("turn/start") |> Enum.at(context.turns_before)
+    assert turn["model"] == model, "the turn started on #{inspect(turn)}"
+    context
+  end
+
+  # Ends the thread's first turn, as the agent finishing on its own does.
+  defp finish_working_turn(context) do
+    title = context.current
+    turns = length(World.codex_requests(context, "turn/start"))
+    World.complete_codex_turn(context, title)
+    World.await_runs(context, title, ["completed"])
+    Map.put(context, :turns_before, turns)
+  end
+
   defp codex(model), do: %{"instanceId" => "codex", "model" => model}
 
   defp revision(context),
