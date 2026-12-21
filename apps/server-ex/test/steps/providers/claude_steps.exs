@@ -1958,6 +1958,9 @@ defmodule HalC2.Steps.Providers.Claude do
       "summary" => "The tests pass"
     })
 
+    # The row shows nothing pending while a run is active too, so it is no receipt that
+    # the runtime has ended the subagent.
+    flush_runtime(context)
     World.await_row(World.thread_id(context, @thread), &(&1["pendingBackgroundTasks"] == []))
 
     assert [%{"status" => "completed", "result" => "The tests pass"} = subagent] =
