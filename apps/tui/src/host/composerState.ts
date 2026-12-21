@@ -473,6 +473,11 @@ export interface Composer {
   readonly dispatch: (action: string, payload?: unknown) => boolean;
   /** Close the picker while it holds another controller's choice (with this title, if given). */
   readonly closeMenu: (title?: string) => void;
+  /**
+   * Resolves once this client's own changes on the thread (mode changes, model pick
+   * saves) are answered: a turn started another way (a question's answer) runs on them.
+   */
+  readonly ownChangesSettled: (threadId: string) => Promise<void>;
   /** Attach a context record to the open thread's prompt; false without a thread to reply to. */
   readonly addContext: (record: KnownComposerContextRecord) => boolean;
   /** The open new-thread draft's id and project, for the sidebar row and the page. */
@@ -586,8 +591,17 @@ export function createComposer(options: ComposerOptions): Composer {
     ownChanges.set(detail.id, [...(ownChanges.get(detail.id) ?? []), change]);
     const pick = modelOverrides.get(detail.id);
     if (pick) modelOverrides.set(detail.id, { ...pick, own: [...pick.own, change] });
+    if (sending?.threadId === detail.id && sending.pick)
+      sending.pick = { ...sending.pick, own: [...sending.pick.own, change] };
     return change;
   };
+  /**
+   * The send waiting for its thread's own changes (one at a time: `replyPending`), with
+   * the pick it was submitted with. The pick follows the own changes as the thread's
+   * override does, so it goes against the revision their replies moved the thread to;
+   * a pick made meanwhile is saved once the send goes (`savePick`), for the next turn.
+   */
+  let sending: { readonly threadId: ThreadKey; pick: ThreadPick | undefined } | null = null;
   /**
    * The MC answered: the revision the change moved the thread to, or none when it
    * moved nothing or was refused (`null`). An MC that keeps revisions names one in
@@ -645,6 +659,11 @@ export function createComposer(options: ComposerOptions): Composer {
    */
   const savePick = (threadId: ThreadKey) => {
     if (!unsavedPicks.has(threadId) || ownModePending(threadId)) return;
+    // A pick made after a send was submitted must not move the revision under it.
+    const later =
+      sending?.threadId === threadId &&
+      modelOverrides.get(threadId)?.selection !== sending.pick?.selection;
+    if (later) return;
     unsavedPicks.delete(threadId);
     const pick = modelOverrides.get(threadId);
     const base = pick ? standingBase(pick) : null;
@@ -692,6 +711,9 @@ export function createComposer(options: ComposerOptions): Composer {
     );
     if (own.length > 0) ownChanges.set(detail.id, own);
     else ownChanges.delete(detail.id);
+    // One the thread moved past elsewhere goes as it was, for the MC to refuse the send.
+    if (sending?.threadId === detail.id && sending.pick)
+      sending.pick = nextPick(modelOptions, sending.pick, detail) ?? sending.pick;
     const pick = modelOverrides.get(detail.id);
     if (!pick) return;
     const next = nextPick(modelOptions, pick, detail);
@@ -1979,8 +2001,26 @@ export function createComposer(options: ComposerOptions): Composer {
       }
       pickOnThread(detail, selection);
     }
-    store.setStatus(`Model → ${option.model} (next turn)`, "success");
+    store.setStatus(`Model → ${option.model} ${whenPickRuns(selection)}`, "success");
     publish();
+  };
+
+  /**
+   * When a pick on the open thread takes effect, for its status. Saved during a running
+   * Claude turn on the same account, the MC hands it to the turn (`apply_selection`),
+   * which switches when its session can take it live; every other runtime, and a draft
+   * or page, starts the next turn with it.
+   */
+  const whenPickRuns = (selection: ModelSelection): string => {
+    const detail = newDraft || openPage() ? null : selectedDetail();
+    const live =
+      detail !== null &&
+      detail.selectionRevision !== undefined &&
+      isWorking(detail) &&
+      detail.modelSelection.instanceId === selection.instanceId &&
+      providers.find((provider) => provider.instanceId === selection.instanceId)?.driver ===
+        "claudeAgent";
+    return live ? "(now if Claude can switch live, else next turn)" : "(next turn)";
   };
 
   const setOption = (id: string, value: string | boolean) => {
@@ -2004,7 +2044,7 @@ export function createComposer(options: ComposerOptions): Composer {
       "Effort";
     const reasoning = reasoningChoicesForSelection(modelOptions, selection)?.descriptorId === id;
     store.setStatus(
-      `${reasoning ? "Effort" : label} → ${typeof value === "boolean" ? (value ? "on" : "off") : value} (next turn)`,
+      `${reasoning ? "Effort" : label} → ${typeof value === "boolean" ? (value ? "on" : "off") : value} ${whenPickRuns(next)}`,
       "success",
     );
     publish();
@@ -2573,30 +2613,49 @@ export function createComposer(options: ComposerOptions): Composer {
     // before: the thread then shows what the turn runs, and the pick is dropped.
     const noRevisions = detail.selectionRevision === undefined;
     // This client's own changes still on their way (a mode change, a pick save) go first,
-    // so the message carries the pick against the revision their replies moved the thread
-    // to. One refused meanwhile goes as it was, for the MC to refuse the message too; a
-    // newer one goes in its place.
+    // so the message carries the pick it was submitted with against the revision their
+    // replies moved the thread to. One refused meanwhile goes as it was, for the MC to
+    // refuse the message too; one made meanwhile is saved after it (`sending`).
+    sending = { threadId: detail.id, pick };
     let sent = pick;
+    // The send is an own change too: a pick saved after it stands on the revision it made.
+    let sendChange: OwnSelectionChange | null = null;
+    const sendAnswered = (revision: number | undefined | null) => {
+      sending = null;
+      if (sendChange) ownModeAnswered(detail.id, sendChange, revision);
+      else savePick(detail.id);
+    };
     void track(
       ownChangesSettled(detail.id)
         .then(() => {
-          sent = modelOverrides.get(detail.id) ?? pick;
+          sent = sending?.pick;
+          if (noRevisions && sent) return client.setThreadModel(detail.id, sent.selection);
+          return undefined;
         })
-        .then(() =>
-          noRevisions && sent ? client.setThreadModel(detail.id, sent.selection) : undefined,
-        )
-        .then(() =>
-          client.sendReply(
+        .then(() => {
+          const base = (sent && standingBase(sent)) ?? undefined;
+          if (!noRevisions)
+            sendChange = ownModeSent({
+              id: detail.id,
+              selectionRevision:
+                base ??
+                (selectedDetail()?.id === detail.id ? selectedDetail() : detail)?.selectionRevision,
+            });
+          return client.sendReply(
             { ...detail, interactionMode: threadInteraction(detail) },
             text,
             submitted.images.map((image) => image.upload),
             sent?.selection,
             contexts.length > 0 ? { version: 1 as const, records: [...contexts] } : undefined,
-            (sent && standingBase(sent)) ?? undefined,
-          ),
-        )
+            base,
+          );
+        })
         .then(
-          () => {
+          (revision) => {
+            // Whatever went wrong while the send waited (a mode change, a pick refused on
+            // another thread) still shows: "Reply sent." does not hide it.
+            const { status: said, statusKind: kind } = store.getState();
+            sendAnswered(revision);
             replyPending = false;
             rememberModel(threadModel(detail));
             // Clear only what was sent; text typed while sending stays.
@@ -2606,10 +2665,13 @@ export function createComposer(options: ComposerOptions): Composer {
                 : current.text,
               images: current.images.filter((image) => !submitted.images.includes(image)),
             }));
-            store.setStatus("Reply sent.", "success");
+            if (kind === "warning" || kind === "error")
+              store.setStatus(`Reply sent. ${said}`, kind);
+            else store.setStatus("Reply sent.", "success");
             publish();
           },
           (error) => {
+            sendAnswered(null);
             replyPending = false;
             // The thread changed elsewhere first: the pick goes, and the words stay to check.
             const stale = selectionStaleRefusal(error);
@@ -3507,6 +3569,7 @@ export function createComposer(options: ComposerOptions): Composer {
 
   return {
     dispatch,
+    ownChangesSettled: (threadId) => ownChangesSettled(threadId as ThreadKey),
     addContext: (record) => {
       // A page has no terminal, diff or replies to quote.
       if (newDraft || openPage() || !selectedDetail()) return false;

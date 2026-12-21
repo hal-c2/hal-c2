@@ -83,6 +83,8 @@ export interface ThreadViewOptions {
   readonly composerWidth?: () => number;
   /** The open question appeared, moved, or was set aside or answered. */
   readonly onQuestionChange?: () => void;
+  /** Resolves once this client's own changes on the thread (a model pick's save) are answered. */
+  readonly ownChangesSettled?: (threadId: string) => Promise<void>;
   /** The diff or image view opened or closed over the conversation pane. */
   readonly paneReplacedChanged?: () => void;
   /** This device's muted threads (default: kept for this run only). */
@@ -830,11 +832,15 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     answering = requestId;
     question = { ...question, selections };
     store.setStatus("Sending answer…", "busy");
-    client
-      .respondUserInput(
-        detail.id as never,
-        requestId as never,
-        buildUserInputAnswers(pending.questions, selections),
+    const threadId = detail.id;
+    // A model picked just before answering is saved first, so the answer runs on it.
+    void (options.ownChangesSettled?.(threadId) ?? Promise.resolve())
+      .then(() =>
+        client.respondUserInput(
+          threadId as never,
+          requestId as never,
+          buildUserInputAnswers(pending.questions, selections),
+        ),
       )
       .then(
         () => {

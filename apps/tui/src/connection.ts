@@ -666,7 +666,7 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     context?: OrchestrationMessageContext,
     /** The thread's selectionRevision the pick was made against (refused as selection-stale once moved past). */
     selectionBase?: number,
-  ) => Promise<void>;
+  ) => Promise<number | undefined>;
   /** Register a local workspace as a project and return its generated id. */
   readonly createProject: (workspaceRoot: string) => Promise<ProjectId>;
   readonly createThread: (input: TuiCreateThreadInput) => Promise<ThreadId>;
@@ -1147,7 +1147,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
       runtime.runPromise(
         Effect.gen(function* () {
           const messageId = MessageIdSchema.make(yield* randomUuid);
-          yield* startThreadTurn(
+          const result = yield* startThreadTurn(
             buildThreadReplyTurn({
               thread,
               messageId,
@@ -1158,6 +1158,10 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
               ...(context ? { context } : {}),
             }),
           );
+          // The revision the message moved the thread's selection to, when it moved it.
+          return "selectionRevision" in result && typeof result.selectionRevision === "number"
+            ? result.selectionRevision
+            : undefined;
         }),
       ),
 

@@ -254,7 +254,7 @@ step("a reply is being sent", async (ctx: ComposerWorld) => {
   });
   ctx.releaseSend = release;
   ctx.cleanups.push(() => release());
-  ctx.fake!.override("sendReply", () => answered);
+  ctx.fake!.override("sendReply", () => answered.then(() => undefined));
   await pressKey(ctx, "Enter");
   expect(composer(ctx).isSendBusy).toBe(true);
 });
@@ -611,7 +611,7 @@ step("the user has sent {string}", async (ctx: ComposerWorld, text: string) => {
   });
   ctx.releaseSend = release;
   ctx.cleanups.push(() => release());
-  ctx.fake!.override("sendReply", () => answered);
+  ctx.fake!.override("sendReply", () => answered.then(() => undefined));
   await typeIntoPrompt(ctx, text);
   await pressKey(ctx, "Enter");
   expect(callsTo(ctx, "sendReply").map((call) => call.args[1])).toEqual([text]);
