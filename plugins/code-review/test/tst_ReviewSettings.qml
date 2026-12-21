@@ -9,7 +9,7 @@ Item {
     id: test
 
     width: 900
-    height: 2400
+    height: 3200
 
     readonly property var saved: ({
             host: "github",

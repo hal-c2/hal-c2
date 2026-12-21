@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+#MISE description="Run every tst_*.qml of the bricks and the plugins with Ljós's runner (ljos test), at the rev the desktop pins; extra arguments (--filter Case::fn) go to the runner"
+#MISE dir="{{config_root}}"
+# Usage: mise run qml:test [-- ljos test options]
+#   LJOS=<path> uses that ljos binary instead of building the pinned one
+#   (desktop:cli). CI runs this same task (desktop.yml, "QML tests").
+#
+# Not run here: plugins/office/ljos-play (a submodule, tested by its own
+# repository: its mise task is `mise run test` there) and
+# native/kde-snap-shot/tests/qml (needs KWin's QML module, so it is a Qt
+# qmltestrunner file the Ljós runner cannot load).
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$root"
+# A software or real GPU both work; the tests never open a visible window.
+export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-offscreen}"
+files=()
+while IFS= read -r file; do
+  files+=("$root/$file")
+done < <(git ls-files 'packages/qml/**/tst_*.qml' 'plugins/*/test/tst_*.qml' | sort)
+if ((${#files[@]} == 0)); then
+  echo "error: no tst_*.qml found" >&2
+  exit 1
+fi
+run=(bash -c "cd \"$root/apps/desktop\" && exec ../../mise-tasks/desktop/cli \"\$@\"" _)
+[[ -z "${LJOS:-}" ]] || run=("$LJOS")
+# apps/desktop/shell/tests/imports is the fake HalC2.Shell the tests import.
+# One run for all files, so one run shows every failure; the exit status is
+# the number of failed tests.
+exec "${run[@]}" test \
+  --import "$root/apps/desktop/shell/tests/imports" --import "$root/packages/qml" \
+  "$@" "${files[@]}"

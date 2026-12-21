@@ -5,7 +5,7 @@ name: desktop
 # Cargo workspace.
 #
 # A pull request runs the quick tier, cheapest first: Format, then Clippy, the QML compile
-# check and the unit and hub tests, and the macOS check when the Rust or its toolchain
+# check, the QML tests and the unit and hub tests, and the macOS check when the Rust or its toolchain
 # changed. The first failure stops the run: each job ends with a
 # step that, after a failed step, cancels the whole run (`gh run cancel`), and a newer push
 # cancels the older run. So no runner keeps working on a run already lost while the
@@ -31,6 +31,8 @@ on:
       - "!plugins/*/mc/**"
       - "native/syntax/**"
       - "mise-tasks/desktop/audit"
+      - "mise-tasks/desktop/cli"
+      - "mise-tasks/qml/test"
       - ".github/workflows/desktop.yml"
       - ".github/scripts/desktop-changes.sh"
   # ci.yml's main check.
@@ -397,6 +399,53 @@ jobs:
 
       - *cef-strip
       - *cef-save
+
+      # Fail fast (the header): on a pull request the run's other jobs stop and their
+      # runners go back to the queue. From the workspace, so it runs when checkout failed.
+      - name: Fail fast
+        if: failure() && github.event_name == 'pull_request'
+        working-directory: ${{ github.workspace }}
+        run: gh run cancel "$RUN" -R "$REPO"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+
+  qml-tests:
+    name: QML tests
+    needs: [fmt]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write # the fail-fast step cancels the run
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - *rust
+      - *packages
+
+      # mesa-vulkan-drivers: a software Vulkan, for the tests that render.
+      # fonts-dejavu-core: the runner's text needs a font to lay out.
+      - name: Install test packages
+        timeout-minutes: 10
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh mesa-vulkan-drivers fonts-dejavu-core'
+
+      # `ljos` at the rev the desktop pins, which desktop:cli builds into
+      # .hal-c2/ljos-cli (minutes, from scratch). The binary is kept by that rev.
+      - name: Ljós rev
+        id: ljos
+        working-directory: ${{ github.workspace }}
+        run: echo "rev=$(grep -o 'hal-c2/ljos-ui", rev = "[0-9a-f]*' apps/desktop/Cargo.toml | head -1 | grep -o '[0-9a-f]*$')" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .hal-c2/ljos-cli
+          key: ljos-cli-${{ steps.ljos.outputs.rev }}
+
+      # Every tst_*.qml of the bricks and the plugins, in one run (mise-tasks/qml/test).
+      - name: Run the QML tests
+        working-directory: ${{ github.workspace }}
+        run: mise-tasks/qml/test
 
       # Fail fast (the header): on a pull request the run's other jobs stop and their
       # runners go back to the queue. From the workspace, so it runs when checkout failed.
