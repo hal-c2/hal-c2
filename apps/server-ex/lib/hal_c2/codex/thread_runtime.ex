@@ -611,7 +611,8 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   # Codex refuses the steer if its turn has moved on, so a late steer fails cleanly.
   # One it accepts waits until the turn's next step records it as a `userMessage`; a
-  # stop before that drops it (`announce_unread/1`).
+  # stop before that drops it (`announce_unread/1`), and an overloaded end carries it
+  # into the retry (`hold_for_overload/2`).
   def handle_call(
         {:steer, run_id, message},
         _from,
@@ -627,7 +628,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     case Connection.call(state.conn, "turn/steer", params, steer_call_timeout()) do
       {:ok, _} ->
-        unread = Map.get(turn, :unread_steers, []) ++ [{user_message_key(input), message.text}]
+        unread = Map.get(turn, :unread_steers, []) ++ [{user_message_key(input), message}]
         {:reply, :ok, %{state | turn: Map.put(turn, :unread_steers, unread)}}
 
       {:error, reason} ->
@@ -1709,8 +1710,8 @@ defmodule HalC2.Codex.ThreadRuntime do
   # stopped while it waited to retry an overloaded turn with them, and the next turn
   # never sees them (hal-c2#3331): the thread quotes each and asks for it again.
   defp announce_unread(%{turn: turn} = state) do
-    held = for message <- (state[:overload] || %{})[:steers] || [], do: message.text
-    texts = for({_sent, text} <- Map.get(turn, :unread_steers, []), do: text) ++ held
+    held = (state[:overload] || %{})[:steers] || []
+    texts = for message <- unread_messages(turn) ++ held, do: message.text
 
     if texts == [] do
       state
@@ -1723,6 +1724,14 @@ defmodule HalC2.Codex.ThreadRuntime do
       |> ensure_item(native, :notice, fields)
       |> finish_item(native, "completed", & &1)
       |> Map.update!(:turn, &Map.put(&1, :unread_steers, []))
+    end
+  end
+
+  # The steers Codex accepted in the turn and never took in, oldest first. A runtime
+  # upgraded in place may hold them as their text alone.
+  defp unread_messages(turn) do
+    for {_key, message} <- Map.get(turn, :unread_steers, []) do
+      if is_binary(message), do: %{text: message, attachments: []}, else: message
     end
   end
 
@@ -4261,7 +4270,8 @@ defmodule HalC2.Codex.ThreadRuntime do
   # Codex ends a turn failed with `serverOverloaded`, without retrying it itself, when
   # its servers are overloaded. The MC retries it (upstream #25611, CodexAdapterV2's
   # retryCapacityFailure): after a wait it starts a turn in the same conversation with
-  # no input, so Codex goes on from its own history and the message is not sent twice.
+  # no input but the steers Codex never took in, so Codex goes on from its own history
+  # and the message is not sent twice.
   # That turn is the run's next provider turn; the run stays Working through the wait,
   # its retry entry (`terminal-failure:<a failed provider turn>`) showing the attempt.
   # Attempts count over the run, as upstream's do: a sixth overloaded end fails it.
@@ -4382,23 +4392,32 @@ defmodule HalC2.Codex.ThreadRuntime do
     hold = System.unique_integer([:positive])
     Process.send_after(self(), {:overload_retry, hold}, overload_delay_ms(attempt))
 
+    # The overloaded turn drops the steers Codex accepted and never took in (hal-c2#3402):
+    # they go out with the retry, ahead of any the user sends during the wait.
+    unread = unread_messages(state.turn)
+
+    turn =
+      %{state.turn | ids: Map.delete(ids, :provider_turn), native_turn_id: nil}
+      |> Map.put(:unread_steers, [])
+
     %{
       state
-      | turn: %{state.turn | ids: Map.delete(ids, :provider_turn), native_turn_id: nil},
+      | turn: turn,
         requests: %{},
         overload: %{
           attempt: attempt,
           hold: hold,
           native: native,
           failure: failure,
-          steers: []
+          steers: unread
         }
     }
     |> unrecorded_provider_turn(ids.run, "failed")
   end
 
-  # The retry: a turn in the same conversation, its input only what the user steered
-  # with during the wait. A retry Codex does not start fails the run, as overloaded.
+  # The retry: a turn in the same conversation, its input only the steers Codex never
+  # took in, those the overloaded turn accepted and those sent during the wait. A retry
+  # Codex does not start fails the run, as overloaded, and says which steers it dropped.
   defp retry_overloaded(%{overload: overload} = state) do
     input = Enum.flat_map(overload.steers, &codex_input/1)
 
@@ -4416,7 +4435,10 @@ defmodule HalC2.Codex.ThreadRuntime do
 
       {:error, reason, state} ->
         Logger.warning("codex overloaded turn not retried: #{inspect(reason)}")
-        end_turn(%{state | overload: %{overload | hold: nil}}, "failed", overload.failure)
+
+        %{state | overload: %{overload | hold: nil}}
+        |> announce_unread()
+        |> end_turn("failed", overload.failure)
     end
   end
 

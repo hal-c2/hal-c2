@@ -11,8 +11,9 @@ defmodule HalC2.CodexOverloadPropTest do
 
   The promise: an overloaded turn is retried in the same conversation, at most five
   times over the run (a new run starts again from none), each retry a `turn/start` whose
-  input is only what the user steered with during the wait (none if they did not), and
-  the run's next provider turn. The run stays running through each wait, and a sixth
+  input is only the steers Codex never took in (none if there are none): those the
+  overloaded turn accepted, then those the user sent during the wait (hal-c2#3402). It
+  is the run's next provider turn. The run stays running through each wait, and a sixth
   overloaded end fails it. Stop during a wait ends the run at once, and no retry starts
   after, not even when the wait runs out. The retry entry shows the attempt and its 2 to
   30 second wait while the run waits; it reads "Provider recovered" once Codex goes on
@@ -25,9 +26,12 @@ defmodule HalC2.CodexOverloadPropTest do
   store takes it again.
 
   The user may also steer the running turn: Codex accepts the steer and holds it until
-  the turn takes it in (the test says when). Stop quotes every steer of the run Codex
-  never took in, and every one held for a retry that never started, in one notice
-  (hal-c2#3331); a run that ends any other way says nothing of them.
+  the turn takes it in (the test says when). A turn Codex ends as overloaded drops what
+  it never took in, so the retry carries it, and the retried turn has it as its input:
+  no later Stop quotes it, and a retry that completes has not lost it. Stop quotes
+  every steer of the turn Codex never took in, and every one held for a retry that
+  never started, in one notice (hal-c2#3331); a run that ends any other way says
+  nothing of them.
 
   The run is on the fake app-server in `test/support/fake_codex.py`: its turns wait
   (the user's message and every steer say "wait"), so the test plays Codex's side, and
@@ -166,9 +170,9 @@ defmodule HalC2.CodexOverloadPropTest do
   # phase: :turn (a turn is running on Codex), :held (waiting to retry), :ended, or
   # :gone (ended, its runtime stopped). runs: the thread's runs' statuses, oldest first.
   # attempts: the retries the latest run has had. starts: the `turn/start`s sent, the
-  # last with `input` (its texts). steers: what the user steered with during this wait.
-  # unread: the steers Codex accepted in the run's turns and has not taken in, oldest
-  # first. notices: the texts each Stop's notice quotes, oldest first.
+  # last with `input` (its texts). steers: what the retry will carry, the steers Codex
+  # never took in, oldest first. unread: the steers Codex accepted in the running turn
+  # and has not taken in, oldest first. notices: the texts each Stop's notice quotes, oldest first.
   # entries: the retry entries, as `{status, title, attempt, wait, turn}`, oldest first,
   # the wait nil for Codex's own, and turn the provider turn the entry opened in (its
   # item is that turn's, so a later retry in the turn reopens it).
@@ -189,14 +193,15 @@ defmodule HalC2.CodexOverloadPropTest do
   # A run that has retried mostly goes on being overloaded, so runs reach the limit.
   def command(%{phase: :turn} = state) do
     frequency([
-      {if(state.attempts == 0, do: 8, else: 20),
+      {if(state.attempts == 0 and state.unread == [], do: 8, else: 20),
        {:call, __MODULE__, :overload, [oneof([:on_the_turn, :error_first])]}},
       {2, {:call, __MODULE__, :say, []}},
       {2, {:call, __MODULE__, :codex_retries, [oneof([nil, range(1, 5)])]}},
       {1, {:call, __MODULE__, :finish, []}},
       # A Stop with steers Codex has yet to take in is the one that must quote them.
       {if(state.unread == [], do: 1, else: 4), {:call, __MODULE__, :stop, []}},
-      {2, {:call, __MODULE__, :steer, [oneof(["check the docs", "run the tests"])]}},
+      # Each says "wait", so a retry that carries it waits as the first turn does.
+      {2, {:call, __MODULE__, :steer, [oneof(["wait to check the docs", "wait for tests"])]}},
       # Codex echoes the turn's own prompt as a userMessage; no steer is taken in by it.
       {1, {:call, __MODULE__, :echo_prompt, []}}
       | for(text <- Enum.take(state.unread, 1), do: {2, {:call, __MODULE__, :take_in, [text]}})
@@ -244,7 +249,15 @@ defmodule HalC2.CodexOverloadPropTest do
       when attempts < 5 do
     attempt = attempts + 1
     entries = open_entry(state, attempt, wait(attempt))
-    %{state | phase: :held, attempts: attempt, entries: entries}
+
+    %{
+      state
+      | phase: :held,
+        attempts: attempt,
+        entries: entries,
+        steers: state.unread ++ state.steers,
+        unread: []
+    }
   end
 
   def next_state(state, _result, {:call, _, :overload, [_how]}),

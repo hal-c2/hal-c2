@@ -448,6 +448,16 @@ defmodule HalC2.Steps.Providers.Codex do
     Map.put(context, :notice, notice)
   end
 
+  step "the Codex thread shows no notice of unread steers", context do
+    notices =
+      for %{"type" => "system_notice", "title" => "Codex never read" <> _} = item <-
+            StreamState.list(World.state(context, @thread), "turn-item"),
+          do: item
+
+    assert notices == []
+    context
+  end
+
   # --- questions asked without waiting ---------------------------------------------------
 
   # Codex's async question: an agent message that carries questions and waits for no

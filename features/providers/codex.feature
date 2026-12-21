@@ -497,6 +497,15 @@ Feature: Codex
       | Stop    | stops the turn           | no retry is started and the run ends        |
       | a steer | steers "also check docs" | the retried turn receives "also check docs" |
 
+  # hal-c2#3402: a turn Codex ends as overloaded drops the steers it accepted and never
+  # read, so a retry that then completed had lost them without a word.
+  Scenario: A steer Codex never read goes out with the retry of an overloaded turn
+    Given a Codex turn is running
+    And the user steers the Codex turn with "use the staging database" before Codex reads it
+    When Codex ends the turn because its servers are overloaded
+    Then the retried turn receives "use the staging database"
+    And the Codex thread shows no notice of unread steers
+
   # Upstream #19733: the reader ends the session on a line above 128 MiB.
   @backlog
   Scenario: A Codex message larger than 128 MiB ends the session
