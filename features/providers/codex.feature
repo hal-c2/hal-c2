@@ -4,6 +4,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35885
 #   https://github.com/pingdotgg/t3code/pull/26555
 #   https://github.com/hal-c2/hal-c2/issues/3367 (a kept app-server that died at a write lost how it ended)
+#   https://github.com/hal-c2/hal-c2/issues/3437 (a failed turn dropped the steers Codex never read)
 #   https://github.com/pingdotgg/t3code/pull/36526
 #   https://github.com/pingdotgg/t3code/pull/36331
 #   https://github.com/pingdotgg/t3code/pull/30019
@@ -525,6 +526,22 @@ Feature: Codex
     When Codex ends the turn because its servers are overloaded
     Then the retried turn receives "use the staging database"
     And the Codex thread shows no notice of unread steers
+
+  # hal-c2#3437: a turn that fails for good drops the steers Codex accepted and never
+  # read, as a stopped one does, and the user's text was lost without a word.
+  Scenario: A Codex turn that fails says which steers it never read
+    Given a Codex turn is running
+    And the user steers the Codex turn with "use the staging database" before Codex reads it
+    When Codex ends the turn with an error
+    Then the Codex thread shows a notice quoting "use the staging database"
+    And the notice asks the user to send it again if it is needed
+
+  Scenario: A Codex turn overloaded once too often says which steers it never read
+    Given a Codex turn is running its fifth retry after Codex was overloaded
+    And the user steers the Codex turn with "use the staging database" before Codex reads it
+    When Codex ends the retried turn as overloaded once more
+    Then the Codex thread shows a notice quoting "use the staging database"
+    And the notice asks the user to send it again if it is needed
 
   # Upstream #19733: the reader ends the session on a line above 128 MiB.
   @backlog
