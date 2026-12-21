@@ -8,6 +8,7 @@ import {
   matches,
   moveCall,
   normal,
+  slipText,
   tree,
   type Plan,
   type PlanItem,
@@ -159,5 +160,19 @@ describe("progressInput", () => {
 
   it("is not a progress past 100, negative or fractional", () => {
     for (const text of ["101", "-1", "50.5", "half"]) expect(progressInput(text)).toBeUndefined();
+  });
+});
+
+describe("slipText", () => {
+  const task = (slip?: number | null) => ({ id: "a", title: "API", status: "todo", slip });
+
+  it("says how many days a task ends before or after its baseline", () => {
+    expect(slipText(task(3))).toBe("Ends 3 days after its baseline");
+    expect(slipText(task(-3))).toBe("Ends 3 days before its baseline");
+    expect(slipText(task(-1))).toBe("Ends 1 day before its baseline");
+  });
+
+  it("says nothing without a baseline or when on it", () => {
+    for (const slip of [undefined, null, 0]) expect(slipText(task(slip))).toBeNull();
   });
 });
