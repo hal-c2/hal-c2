@@ -209,6 +209,7 @@ composer/model-and-mode.feature: A composer that falls back to another account k
 composer/model-and-mode.feature: A composer with no usable provider says so in place of the model [none of the providers can be set up, No provider available]
 composer/model-and-mode.feature: A composer with no usable provider says so in place of the model [one of the providers can be set up, Open provider settings]
 composer/model-and-mode.feature: A custom model named like a Codex alias stays the model the user picked
+composer/model-and-mode.feature: A newly chosen model starts with its own traits
 composer/model-and-mode.feature: A draft follows a model change made on another client
 composer/model-and-mode.feature: A fallback account takes no options that were not picked for what it shows ["Claude Team", with high effort of its own, "Claude Team" at its own high effort]
 composer/model-and-mode.feature: A fallback account takes no options that were not picked for what it shows [only a Codex account, the Codex model at its default effort]
