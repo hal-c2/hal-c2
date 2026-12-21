@@ -136,6 +136,7 @@
 #   https://github.com/pingdotgg/t3code/pull/30544
 #   https://github.com/pingdotgg/t3code/pull/23584
 #   https://github.com/hal-c2/hal-c2/issues/3362 (an agent that died mid-request said only :closed)
+#   https://github.com/hal-c2/hal-c2/issues/3412 (an ACP call outside a thread said nothing of why its agent died)
 
 @plugin-acp-registry @mc @priority-low
 Feature: ACP registry agents
@@ -2233,6 +2234,12 @@ Feature: ACP registry agents
       | changes a model provider         | Could not update the ACP provider configuration. |
       | disables a model provider        | Could not update the ACP provider configuration. |
       | signs out from session settings  | ACP process exited with code 3                   |
+
+  # hal-c2#3412: so does an agent that dies as the MC checks it.
+  Scenario: A registry agent that dies as the MC checks it says why
+    Given "acme" dies printing a key as it opens a session
+    When the MC checks the instance
+    Then the check says "acme" exited with code 3 and printed "panic: refused key [redacted]"
 
   Scenario: A sign-out from session settings the agent does not answer in a minute times out
     When the user signs out from session settings and "acme" does not answer within 60 seconds

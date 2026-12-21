@@ -56,6 +56,7 @@
 #   https://github.com/pingdotgg/t3code/pull/36229
 #   https://github.com/pingdotgg/t3code/pull/24338
 #   https://github.com/pingdotgg/t3code/pull/33275
+#   https://github.com/hal-c2/hal-c2/issues/3412 (an ACP call outside a thread said nothing of why its agent died)
 
 @mc
 Feature: Provider setup, updates and sign-in
@@ -417,6 +418,13 @@ Feature: Provider setup, updates and sign-in
     When the MC cannot refresh them
     Then the earlier methods stay listed
     And the user is told why they could not be refreshed
+
+  # hal-c2#3412: an agent that dies listing them says how it ended and what it printed.
+  Scenario: Sign-in methods an agent dies while listing say why
+    Given an ACP agent's sign-in methods were listed
+    When the agent dies printing a key as the MC refreshes them
+    Then the earlier methods stay listed
+    And the user is told the agent exited with code 3 and printed "panic: refused key [redacted]"
 
   Scenario: A sign-in cannot start while the provider is signing out
     Given the provider is signing out
