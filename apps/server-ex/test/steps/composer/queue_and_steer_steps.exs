@@ -62,22 +62,7 @@ defmodule HalC2.Steps.Composer.QueueAndSteer do
   end
 
   step "the running turn receives {string}", %{args: [text]} = context do
-    title = World.current(context)
-
-    state =
-      World.await_thread(context, title, fn state ->
-        state
-        |> StreamState.list("message")
-        |> Enum.any?(&(&1["role"] == "assistant" and &1["text"] =~ "steered: #{text}"))
-      end)
-
-    user =
-      state
-      |> StreamState.list("message")
-      |> Enum.find(&(&1["role"] == "user" and &1["text"] == text))
-
-    assert user["runId"] == context.working_run
-    context
+    steered_into_working_run(context, text)
   end
 
   step "the running turn is interrupted and {string} runs next", %{args: [text]} = context do
@@ -531,6 +516,22 @@ defmodule HalC2.Steps.Composer.QueueAndSteer do
 
   # Claude answers a steer "steered: <text>" in the turn it cut short.
   step "{string} steers the running turn", %{args: [text]} = context do
+    steered_into_working_run(context, text)
+  end
+
+  step "it is not queued as a turn of its own", context do
+    title = World.current(context)
+    assert World.queued(context, title) == []
+    assert [%{"id" => id}] = World.runs(context, title)
+    assert id == context.working_run
+    context
+  end
+
+  # --- helpers ---------------------------------------------------------------------
+
+  # The fake answers a steer "steered: <text>" in the turn it reached; the user's message
+  # belongs to the run that was working when it was sent.
+  defp steered_into_working_run(context, text) do
     title = World.current(context)
 
     state =
@@ -548,16 +549,6 @@ defmodule HalC2.Steps.Composer.QueueAndSteer do
     assert user["runId"] == context.working_run
     context
   end
-
-  step "it is not queued as a turn of its own", context do
-    title = World.current(context)
-    assert World.queued(context, title) == []
-    assert [%{"id" => id}] = World.runs(context, title)
-    assert id == context.working_run
-    context
-  end
-
-  # --- helpers ---------------------------------------------------------------------
 
   defp running_run(context) do
     run =
