@@ -1,6 +1,15 @@
 import type { UsageSummary } from "@hal-c2/contracts";
 import { describe, expect, it } from "bun:test";
 
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
+import {
+  DEFAULT_USAGE_VIEW,
+  fileUsageView,
+  parseUsageView,
+  USAGE_VIEW_FILE,
+} from "../usageViewSetting.ts";
 import { usageByProvider } from "./usage.ts";
 
 // Only the fields usageByProvider reads.
@@ -44,5 +53,25 @@ describe("usage per provider", () => {
       ["Codex", true],
       ["CLIProxyAPI", false],
     ]);
+  });
+});
+
+describe("the remembered usage view", () => {
+  it("keeps a choice the page offers and falls back to a week of cost for anything else", () => {
+    expect(parseUsageView({ metric: "tokens", days: 90 })).toEqual({ metric: "tokens", days: 90 });
+    expect(parseUsageView({ metric: "limits", days: 3 })).toEqual(DEFAULT_USAGE_VIEW);
+    expect(parseUsageView(null)).toEqual(DEFAULT_USAGE_VIEW);
+  });
+
+  it("is read back from its file, and a missing file is the default", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(process.env.TMPDIR ?? ".", "usage-view-"));
+    try {
+      const store = fileUsageView(NodePath.join(dir, "nested", USAGE_VIEW_FILE));
+      expect(store.load()).toEqual(DEFAULT_USAGE_VIEW);
+      store.save({ metric: "tokens", days: 1 });
+      expect(store.load()).toEqual({ metric: "tokens", days: 1 });
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

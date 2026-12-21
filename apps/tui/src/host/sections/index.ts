@@ -22,6 +22,7 @@ import { storageSection } from "./storage.ts";
 import { pullRequestWakesSection } from "./pullRequestWakes.ts";
 import { subagentsSection } from "./subagents.ts";
 import { updatesSection } from "./updates.ts";
+import type { UsageViewStore } from "../usageViewSetting.ts";
 import { usageSection } from "./usage.ts";
 import { usageLimitsSection } from "./usageLimits.ts";
 
@@ -30,6 +31,8 @@ export function registerSettingsSections(
   options: {
     /** The version this app shipped as; null when it was not told. */
     readonly appVersion: string | null;
+    /** Where the usage page keeps the metric and window the user chose. */
+    readonly usageView: UsageViewStore;
     /** A server was updated: whatever follows its version reads it again. */
     readonly serverUpdated: () => void;
     /** Run a project action in the open thread's terminal; false when it cannot. */
@@ -70,7 +73,7 @@ export function registerSettingsSections(
   sections.register("plugins", (host) => pluginsSection(host, options.plugins));
   sections.register("planner", plannerSection);
   sections.register("providers", providersSection);
-  sections.register("usage", usageSection);
+  sections.register("usage", (host) => usageSection(host, options.usageView));
   sections.register("usageLimits", usageLimitsSection);
   sections.register("updates", (host) =>
     updatesSection(host, { appVersion: options.appVersion, updated: options.serverUpdated }),
