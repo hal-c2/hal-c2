@@ -93,6 +93,29 @@ const runStore = {
 };
 const runPage = 50;
 
+// Where each agent was made, when the control has `storeByCwd`: Cursor keeps a local
+// agent in the store of its working directory, and resumes it only from there.
+const agentsFile = path.join(dir, `${name}.agents.json`);
+const agentStores = {
+  kept: () => control.storeByCwd === true,
+  read: () => {
+    try {
+      return JSON.parse(fs.readFileSync(agentsFile, "utf8"));
+    } catch {
+      return {};
+    }
+  },
+  made: (agentId, cwd) =>
+    fs.writeFileSync(agentsFile, JSON.stringify({ ...agentStores.read(), [agentId]: cwd })),
+  resume: (agentId, options, storeCwd) => {
+    const cwd = options.local?.cwd;
+    const from = storeCwd ?? cwd;
+    log({ event: "resume", agentId, cwd: cwd ?? null, storeCwd: storeCwd ?? null });
+    if (agentStores.read()[agentId] !== from)
+      throw new Error(`Agent ${agentId} not found in the store of ${from}`);
+  },
+};
+
 let agents = 0;
 // A resumed agent keeps its id, as the SDK's `Agent.resume` does.
 const makeAgent = (options, resumed) => {
@@ -819,8 +842,15 @@ const acp = makeCursorAcp({
     version: "1.0.31",
     store,
     envApiKey: process.env.CURSOR_API_KEY?.trim() || undefined,
-    createAgent: async (options) => makeAgent(options),
-    resumeAgent: async (agentId, options) => makeAgent(options, agentId),
+    createAgent: async (options) => {
+      const agent = makeAgent(options);
+      if (agentStores.kept()) agentStores.made(agent.agentId, options.local?.cwd);
+      return agent;
+    },
+    resumeAgent: async (agentId, options, storeCwd) => {
+      if (agentStores.kept()) agentStores.resume(agentId, options, storeCwd);
+      return makeAgent(options, agentId);
+    },
     me: async (key) => {
       log({ event: "me" });
       if (refused(key)) throw authError();

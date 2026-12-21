@@ -914,7 +914,7 @@ Feature: Cursor
 
   # Upstream #34794: a Cursor thread moved into a worktree could not resume because Cursor looked
   # up sessions by the new worktree path instead of the original session store directory.
-  @backlog @priority-high
+  @priority-high
   Scenario: Cursor resumes a thread moved to a worktree from its original session directory
     Given a Cursor thread started in the project folder and was later moved into a worktree
     When the user sends a follow-up in that thread

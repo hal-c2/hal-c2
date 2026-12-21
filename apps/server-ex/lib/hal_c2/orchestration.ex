@@ -8202,6 +8202,12 @@ defmodule HalC2.Orchestration do
         unless(handoff.new_conversation,
           do: get_in(planned_thread || %{}, ["nativeThreadRef", "nativeId"])
         ),
+      # Where that native thread was started, which an agent whose sessions are kept by
+      # working directory (Cursor) resumes it from after the thread moved into a worktree.
+      session_cwd:
+        unless(handoff.new_conversation,
+          do: get_in(planned_thread || %{}, ["nativeMetadata", "sessionCwd"])
+        ),
       # The decide supplied that native thread itself, carried from another
       # instance on a foreign takeover, and stored none on the provider
       # thread (`refresh_provider_thread/2`).

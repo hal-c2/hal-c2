@@ -2776,4 +2776,67 @@ defmodule HalC2.Steps.Providers.Cursor do
     assert [%{"runId" => ^orphan}] = Enum.filter(entries, &(&1["event"] == "cancelRun"))
     context
   end
+
+  # --- a thread moved into a worktree (upstream #34794) ---------------------------------
+
+  # Cursor keeps a session in the store of the folder it started in; the fake refuses to
+  # resume an agent from any other folder's store, as Cursor's own lookup does.
+  step "a Cursor thread started in the project folder and was later moved into a worktree",
+       context do
+    ctx = ready_cursor(context)
+    Acp.control(ctx, "cursor-cursor", %{"storeByCwd" => true})
+    ctx = launch_cursor(ctx, "hello")
+    assert [%{"status" => "completed"}] = Acp.await_runs(ctx.threads["Cursor"], 1)
+
+    Mc.ensure(
+      Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Vcs.Registry},
+        id: HalC2.Vcs.Registry
+      )
+    )
+
+    {_, project} = Enum.at(ctx.projects, 0)
+    branch = "hal-c2/cursor-moved"
+
+    {:ok, %{"worktree" => %{"path" => path}}} =
+      HalC2.Vcs.create_worktree(%{
+        "cwd" => project.root,
+        "refName" => "main",
+        "newRefName" => branch
+      })
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "thread.metadata.update",
+        "commandId" => "cmd-#{System.unique_integer([:positive])}",
+        "threadId" => ctx.threads["Cursor"],
+        "branch" => branch,
+        "worktreePath" => path,
+        "expectedWorktreePath" => nil
+      })
+
+    Map.put(ctx, :moved, %{root: project.root, worktree: path})
+  end
+
+  step "Cursor resumes the session from its original session directory", context do
+    %{root: root, worktree: worktree} = context.moved
+
+    assert [_, %{"status" => "completed"}] = Acp.await_runs(context.threads["Cursor"], 2)
+
+    entries = log(context)
+    # The follow-up runs in the worktree, against the session from the project folder.
+    assert [%{"cwd" => ^worktree, "storeCwd" => ^root, "agentId" => resumed}] =
+             Enum.filter(entries, &(&1["event"] == "resume"))
+
+    # The follow-up continued the thread's own agent rather than starting a new one.
+    assert [%{"agentId" => ^resumed}] =
+             Enum.filter(agents(context), &(&1["cwd"] == worktree))
+
+    assert %{"nativeThreadRef" => %{"nativeId" => ^resumed}} =
+             context.threads["Cursor"]
+             |> Acp.stream()
+             |> HalC2.StreamState.list("provider-thread")
+             |> List.first()
+
+    context
+  end
 end

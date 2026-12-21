@@ -707,3 +707,46 @@ describe("a resumed Cursor session whose run outlived its process", () => {
     expect(cancelled).toEqual([]);
   });
 });
+
+describe("a Cursor session whose thread moved into a worktree", () => {
+  function resumes() {
+    const { sdk } = fakeSdk([]);
+    const resumed: Array<{
+      agentId: string;
+      cwd: string | undefined;
+      storeCwd: string | undefined;
+    }> = [];
+    const resumeAgent: CursorSdk["resumeAgent"] = async (agentId, options, storeCwd) => {
+      resumed.push({ agentId, cwd: options.local?.cwd, storeCwd });
+      return sdk.resumeAgent(agentId, options, storeCwd);
+    };
+    return { sdk: { ...sdk, resumeAgent }, resumed };
+  }
+
+  it("resumes from the store of the folder the session started in", async () => {
+    const { sdk, resumed } = resumes();
+    await sdk.store.save(credentials);
+    const { call } = client(sdk);
+    await call("session/resume", {
+      sessionId: "agent-1",
+      cwd: "/work/.worktrees/fix",
+      _meta: { sessionCwd: "/work" },
+    });
+    expect(resumed).toEqual([
+      { agentId: "agent-1", cwd: "/work/.worktrees/fix", storeCwd: "/work" },
+    ]);
+  });
+
+  it("resumes from its own folder when the session never moved", async () => {
+    const { sdk, resumed } = resumes();
+    await sdk.store.save(credentials);
+    const { call } = client(sdk);
+    await call("session/resume", {
+      sessionId: "agent-1",
+      cwd: "/work",
+      _meta: { sessionCwd: "/work" },
+    });
+    await call("session/resume", { sessionId: "agent-1", cwd: "/work" });
+    expect(resumed.map((r) => r.storeCwd)).toEqual([undefined, undefined]);
+  });
+});

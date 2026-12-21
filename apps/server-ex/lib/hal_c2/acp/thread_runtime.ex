@@ -39,7 +39,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Acp.Kimi
   alias HalC2.Acp.OpenCode
 
-  @state_version 23
+  @state_version 24
   @registry HalC2.Acp.Registry
 
   # Grok's background task notifications.
@@ -241,6 +241,9 @@ defmodule HalC2.Acp.ThreadRuntime do
        # Whether the agent was launched for a trusted project: its project switches
        # are set at launch (`launch/4`), so a change of trust means a new process.
        trusted: nil,
+       # The folder the agent was launched in: a turn in another folder (the thread
+       # moved into a worktree) relaunches it there and resumes its session.
+       cwd: nil,
        capabilities: %{},
        session_id: nil,
        # Each session's `{base, last}` context counts for a review's budget (`review_spent/2`).
@@ -1530,6 +1533,11 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp migrate(%{v: 22} = state),
     do: state |> Map.put_new(:review_spent, %{}) |> Map.put(:v, 23) |> migrate()
 
+  # A runtime from before the launch folder was kept knows no folder to compare a
+  # turn's with, so its live session is kept.
+  defp migrate(%{v: 23} = state),
+    do: state |> Map.put_new(:cwd, nil) |> Map.put(:v, 24) |> migrate()
+
   defp agent_id(nil), do: nil
   defp agent_id(instance), do: HalC2.Acp.agent_id(instance)
 
@@ -1553,11 +1561,14 @@ defmodule HalC2.Acp.ThreadRuntime do
   # does an instance pointed at another registry agent: the next turn runs that one.
   # And so does a change of the project's trust, which sets the agent's project
   # switches: a revoked project's configuration is not kept, a trusted one's is loaded.
+  # And so does a turn in another folder than the agent's, as after a move into a
+  # worktree: the agent resumes its session there (upstream #34794).
   defp ensure_session(%{conn: conn, session_id: sid, agent: agent, mode: mode} = state, turn)
        when conn != nil and sid != nil and agent == turn.ids.driver and mode == turn.runtime_mode do
     if HalC2.Mcp.prepared?(state.thread_id, Entities.instance(turn.ids)) and
          agent_id(agent) == state.agent_id and
-         state.trusted == turn_trusted(turn, state.trusted),
+         state.trusted == turn_trusted(turn, state.trusted) and
+         state.cwd in [nil, Map.get(turn, :cwd)],
        do: {:ok, state},
        else: ensure_session(%{state | session_id: nil}, turn)
   end
@@ -1723,6 +1734,7 @@ defmodule HalC2.Acp.ThreadRuntime do
            kimi: Kimi.agent?(instance),
            mode: mode,
            trusted: trusted,
+           cwd: cwd,
            server: server,
            temp_dir:
              if(Antigravity.antigravity?(instance),
@@ -1895,7 +1907,10 @@ defmodule HalC2.Acp.ThreadRuntime do
   # Continue the recorded session when the agent can; otherwise start a new one.
   defp open_session(state, %{native_thread_id: native} = turn) when is_binary(native) do
     servers = mcp_servers(state, turn)
-    params = %{"sessionId" => native, "cwd" => turn.cwd, "mcpServers" => servers}
+
+    params =
+      started_in(%{"sessionId" => native, "cwd" => turn.cwd, "mcpServers" => servers}, turn)
+
     caps = state.capabilities
 
     cond do
@@ -1921,6 +1936,15 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   defp open_session(state, turn), do: new_session(state, turn)
+
+  # A session started in another directory than the turn's (its thread moved into a
+  # worktree since) names where it was started, for an agent whose sessions are kept by
+  # working directory (Cursor, upstream #34794); the turn still runs in `cwd`.
+  defp started_in(params, %{session_cwd: started, cwd: cwd})
+       when is_binary(started) and started != cwd,
+       do: Map.put(params, "_meta", %{"sessionCwd" => started})
+
+  defp started_in(params, _turn), do: params
 
   # What the agent replays of the session while it loads is history, not this turn. It
   # all comes ahead of the load's reply, so the agent's messages are handled as they come
@@ -2702,20 +2726,25 @@ defmodule HalC2.Acp.ThreadRuntime do
     Connection.call(state.conn, method, params)
   end
 
+  # The session the thread resumes from now on, and the directory it was opened in
+  # (`started_in/2`).
   defp record_session(state, session_id) do
     ids = state.turn.ids
+    cwd = Map.get(state.turn, :cwd)
 
     commit(state, fn stream ->
       [
-        Orchestration.upsert(
-          stream,
-          "provider-thread",
-          ids.provider_thread,
-          &Map.put(&1, "nativeThreadRef", Entities.provider_ref(session_id, ids.driver))
-        )
+        Orchestration.upsert(stream, "provider-thread", ids.provider_thread, fn thread ->
+          thread
+          |> Map.put("nativeThreadRef", Entities.provider_ref(session_id, ids.driver))
+          |> Map.update("nativeMetadata", session_cwd(%{}, cwd), &session_cwd(&1 || %{}, cwd))
+        end)
       ]
     end)
   end
+
+  defp session_cwd(metadata, cwd) when is_binary(cwd), do: Map.put(metadata, "sessionCwd", cwd)
+  defp session_cwd(metadata, _cwd), do: Map.delete(metadata, "sessionCwd")
 
   # OpenCode names a session still untitled at its first prompt with a title model of
   # its own; the session takes the thread's name before any prompt it has changed for.

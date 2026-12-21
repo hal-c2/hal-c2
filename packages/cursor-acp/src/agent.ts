@@ -26,7 +26,16 @@ export interface CursorSdk {
   /** `CURSOR_API_KEY`, which replaces the stored sign-in. */
   readonly envApiKey: string | undefined;
   readonly createAgent: (options: AgentOptions) => Promise<CursorAgent>;
-  readonly resumeAgent: (agentId: string, options: AgentOptions) => Promise<CursorAgent>;
+  /**
+   * Resumes an agent from the store of `storeCwd`, the directory it was started in,
+   * when that is not the one it now runs in (`options.local.cwd`): Cursor keeps a
+   * local agent in the store of its working directory.
+   */
+  readonly resumeAgent: (
+    agentId: string,
+    options: AgentOptions,
+    storeCwd?: string,
+  ) => Promise<CursorAgent>;
   readonly listModels: (apiKey: string) => Promise<
     ReadonlyArray<{
       readonly id: string;
@@ -355,13 +364,19 @@ export function makeCursorAcp(input: {
     // Everything that can refuse the session runs before an agent exists, so
     // a refused open never orphans one. The account read is the probe's alone.
     const { options, catalogError } = await modelOption(key, model.id, stored);
-    const probe = (params._meta as { readonly probe?: unknown } | undefined)?.probe === true;
+    const meta = params._meta as
+      | { readonly probe?: unknown; readonly sessionCwd?: unknown }
+      | undefined;
+    const probe = meta?.probe === true;
+    // Where the session was started, when its thread has moved since (a worktree).
+    const storeCwd =
+      typeof meta?.sessionCwd === "string" && meta.sessionCwd !== cwd ? meta.sessionCwd : undefined;
     const who = probe ? await account(key, stored) : undefined;
     const servers = mcpServers(params.mcpServers);
     const agent = await guard(
       agentId === undefined
         ? sdk.createAgent(agentOptions(cwd, key, model, servers))
-        : sdk.resumeAgent(agentId, agentOptions(cwd, key, model, servers)),
+        : sdk.resumeAgent(agentId, agentOptions(cwd, key, model, servers), storeCwd),
     );
     sessions.get(agent.agentId)?.agent.close();
     sessions.set(agent.agentId, {

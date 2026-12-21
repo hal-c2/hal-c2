@@ -11,7 +11,9 @@ import {
   type AgentOptions,
   AuthenticationError,
   Cursor,
+  type CursorAgentPlatform,
   CursorSdkError,
+  createAgentPlatform,
   FileCredentialStore,
   type SDKAgent,
 } from "@cursor/sdk";
@@ -37,18 +39,34 @@ process.stdout.on("error", (cause) => {
   console.error("cursor-acp: stdout closed", cause);
 });
 
-// An SDK agent, with its run list read from the store of its working directory.
-const local = (agent: SDKAgent, options: AgentOptions): CursorAgent => {
+// An SDK agent, with its run list read from the store it was opened from: its working
+// directory's, or `store`, the platform of the directory it was started in.
+const local = (
+  agent: SDKAgent,
+  options: AgentOptions,
+  store?: CursorAgentPlatform,
+): CursorAgent => {
   const cwd = options.local?.cwd;
   const where = { runtime: "local" as const, ...(cwd === undefined ? {} : { cwd }) };
   return {
     agentId: agent.agentId,
     send: (message, sendOptions) => agent.send(message, sendOptions),
     close: () => agent.close(),
-    listRuns: (cursor) =>
-      Agent.listRuns(agent.agentId, { ...where, ...(cursor === undefined ? {} : { cursor }) }),
-    cancelRun: (runId) => Agent.cancelRun(runId, where),
+    listRuns: (cursor) => {
+      const page = cursor === undefined ? {} : { cursor };
+      return store === undefined
+        ? Agent.listRuns(agent.agentId, { ...where, ...page })
+        : store.listRuns(agent.agentId, page);
+    },
+    cancelRun: (runId) =>
+      store === undefined ? Agent.cancelRun(runId, where) : store.cancelRun(runId),
   };
+};
+
+const resume = async (agentId: string, options: AgentOptions, storeCwd?: string) => {
+  if (storeCwd === undefined) return local(await Agent.resume(agentId, options), options);
+  const store = await createAgentPlatform({ workspaceRef: storeCwd });
+  return local(await store.resumeAgent(agentId, options), options, store);
 };
 
 const acp = makeCursorAcp({
@@ -70,7 +88,7 @@ const acp = makeCursorAcp({
     store: new FileCredentialStore(process.env.HAL_C2_CURSOR_CREDENTIALS || undefined),
     envApiKey: process.env.CURSOR_API_KEY?.trim() || undefined,
     createAgent: async (options) => local(await Agent.create(options), options),
-    resumeAgent: async (agentId, options) => local(await Agent.resume(agentId, options), options),
+    resumeAgent: resume,
     listModels: (apiKey) => Cursor.models.list({ apiKey }),
     me: (apiKey) => Cursor.me({ apiKey }),
     login: (options) => Cursor.auth.login({ ...options, openBrowser: false, apiKeyName: "HAL-C2" }),
