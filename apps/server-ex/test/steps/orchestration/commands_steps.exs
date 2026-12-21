@@ -1446,8 +1446,15 @@ defmodule HalC2.Steps.Orchestration.Commands do
     :erlang.trace_pattern({HalC2.Store, :reduce_stream, 6}, true, [])
     # The sidebar row rebuild is a timer in the stream's own process, 250 ms
     # after a commit: not the command being decided, but indistinguishable by
-    # process. Its call and return bracket the reads it makes (`collect_traced/3`).
-    :erlang.trace_pattern({HalC2.Projection, :row, 3}, [{:_, [], [{:return_trace}]}], [])
+    # process. The timer's message, not `Projection.row/3` itself, brackets the
+    # reads it makes (`collect_traced/2`), so a `row/3` a command's decision runs
+    # is still counted. `:local`, as the `{:shell, ref}` clause calls the `:shell` one.
+    :erlang.trace_pattern(
+      {HalC2.Streams.Server, :handle_info, 2},
+      [{[:shell, :_], [], [{:return_trace}]}, {[{:shell, :_}, :_], [], [{:return_trace}]}],
+      [:local]
+    )
+
     :erlang.trace(:all, true, [:call, {:tracer, self()}])
 
     ExUnit.Callbacks.on_exit(fn -> disarm_reads() end)
@@ -1459,7 +1466,7 @@ defmodule HalC2.Steps.Orchestration.Commands do
     :erlang.trace_pattern({HalC2.StreamState, :list, 2}, false, [])
     :erlang.trace_pattern({HalC2.Store, :reduce_stream, 5}, false, [])
     :erlang.trace_pattern({HalC2.Store, :reduce_stream, 6}, false, [])
-    :erlang.trace_pattern({HalC2.Projection, :row, 3}, false, [])
+    :erlang.trace_pattern({HalC2.Streams.Server, :handle_info, 2}, false, [:local])
     :ok
   end
 
@@ -1481,21 +1488,22 @@ defmodule HalC2.Steps.Orchestration.Commands do
       5_000 -> :ok
     end
 
-    collect_traced([], MapSet.new())
+    collect_traced([], %{})
   end
 
   # Reads in order of arrival; a process's own events arrive in its order, so
-  # the ones between its `row/3` call and return are the rebuild's and dropped.
+  # the ones inside its row timer's `handle_info` are the rebuild's and dropped.
+  # The `{:shell, ref}` clause calls the `:shell` one, so the timer nests: count it.
   defp collect_traced(acc, rebuilding) do
     receive do
-      {:trace, pid, :call, {HalC2.Projection, :row, _}} ->
-        collect_traced(acc, MapSet.put(rebuilding, pid))
+      {:trace, pid, :call, {HalC2.Streams.Server, :handle_info, _}} ->
+        collect_traced(acc, Map.update(rebuilding, pid, 1, &(&1 + 1)))
 
-      {:trace, pid, :return_from, {HalC2.Projection, :row, _}, _} ->
-        collect_traced(acc, MapSet.delete(rebuilding, pid))
+      {:trace, pid, :return_from, {HalC2.Streams.Server, :handle_info, _}, _} ->
+        collect_traced(acc, Map.update(rebuilding, pid, 0, &(&1 - 1)))
 
       {:trace, pid, :call, {module, fun, _args}} ->
-        if MapSet.member?(rebuilding, pid),
+        if Map.get(rebuilding, pid, 0) > 0,
           do: collect_traced(acc, rebuilding),
           else: collect_traced([{module, fun} | acc], rebuilding)
     after
