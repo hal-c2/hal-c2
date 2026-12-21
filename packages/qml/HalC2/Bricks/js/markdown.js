@@ -60,9 +60,12 @@ var WINDOWS_DRIVE = /^[a-zA-Z]:[\\\/]/;
 // A link's destination as Markdown reads it: escapes and character references
 // decode once, except that a Windows drive path keeps every backslash, which
 // is its separator there (`C:\R&amp;D\.t3` is `C:\R&D\.t3`).
+// One pass, so an escaped `&` (`a\&amp;b` is `a&amp;b`) cannot start a reference.
 function destination(authored) {
-    var unescaped = WINDOWS_DRIVE.test(authored) ? authored : authored.replace(/\\([!-\/:-@\[-`{-~])/g, "$1");
-    return unescaped.replace(/&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]*);/g, function (whole, entity) {
+    var keepBackslashes = WINDOWS_DRIVE.test(authored);
+    return authored.replace(/\\([!-\/:-@\[-`{-~])|&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]*);/g, function (whole, escaped, entity) {
+        if (escaped !== undefined)
+            return keepBackslashes ? whole : escaped;
         var decoded = decodeEntity(entity);
         return decoded === null ? whole : decoded;
     });
