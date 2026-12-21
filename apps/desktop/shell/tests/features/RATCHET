@@ -353,17 +353,21 @@ composer/question-answers.feature: A question that allows several answers waits 
 composer/question-answers.feature: A question that could not be dismissed stays and says why
 composer/question-answers.feature: A question with only fixed choices takes no attachments
 composer/question-answers.feature: An answer is not sent while its files are still uploading or failed
+composer/question-answers.feature: Answer history distinguishes review context from typed text
+composer/question-answers.feature: Enter does not move past an unanswered question
 composer/question-answers.feature: Files can be attached to a typed answer and stay with that question
 composer/question-answers.feature: Files cannot be removed from an answer that is on its way
 composer/question-answers.feature: Moving by hand right after a pick is not moved again [goes back to a question already shown, Which database?]
 composer/question-answers.feature: Moving by hand right after a pick is not moved again [presses Next, Which cache?]
 composer/question-answers.feature: Picking an option of a single-choice question moves on to the next question
 composer/question-answers.feature: Questions asked while the composer is open are shown above its editor
+composer/question-answers.feature: Review comments attached to a question answer reach the agent with their full text
 composer/question-answers.feature: Several questions are stepped through and answered together
 composer/question-answers.feature: The answer button moves on while a question still waits
 composer/question-answers.feature: The answer button on the last question goes back to one left unanswered
 composer/question-answers.feature: The first question still unanswered is the one shown
 composer/question-answers.feature: The question is folded away on the desktop to read the conversation
+composer/question-answers.feature: Undo restores an answer without leaving a second copy
 composer/queue-and-steer.feature: A held queue is resumed from the composer
 composer/queue-and-steer.feature: A held queue says its messages are safe
 composer/queue-and-steer.feature: A held queue that only waits on the provider can be resumed

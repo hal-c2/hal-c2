@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use super::attachments::shown_attachments;
-use super::kept::{self, Attachment};
+use super::kept::{self, Attachment, Excerpt};
 use super::text::{
     self, approval_title, default_approval_options, items_of, question_answerable, review_label,
 };
@@ -22,6 +22,19 @@ use crate::store;
 use crate::thread_view::summary::{Obj, approval_kind, as_object, text as field};
 use crate::thread_view::timeline::plan_title;
 use ljos::prelude::Engine;
+
+/// A review comment as its chip shows it.
+fn review_comment(excerpt: &Excerpt) -> Json {
+    let file_path = field(&excerpt.review, "filePath");
+    json!({
+        "id": excerpt.id,
+        "label": review_label(file_path, excerpt.line_start, excerpt.line_end),
+        "filePath": file_path,
+        "lineStart": excerpt.line_start,
+        "lineEnd": excerpt.line_end,
+        "text": excerpt.text,
+    })
+}
 
 fn or_null(value: &str) -> Json {
     if value.is_empty() {
@@ -90,7 +103,9 @@ impl Composer {
         let (Some(_), Some(obj)) = (&thread, self.timeline) else {
             return state;
         };
-        let answer_files = kept::read(engine, |d| d.answer_files.clone());
+        let (answer_files, answer_comments) = kept::read(engine, |d| {
+            (d.answer_files.clone(), d.answer_excerpts.clone())
+        });
         // A follow-up on its way to the MC, with what it carries.
         let on_the_way: Vec<(Obj, Vec<Json>)> = kept::read(engine, |d| {
             d.queues
@@ -202,6 +217,7 @@ impl Composer {
                 // with nothing the user could answer is dropped, and a request
                 // with none left is not shown.
                 let files = answer_files.get(field(&question, "requestId"));
+                let comments = answer_comments.get(field(&question, "requestId"));
                 let asked: Vec<Json> = item
                     .get("questions")
                     .and_then(Json::as_array)
@@ -219,6 +235,11 @@ impl Composer {
                         one.insert(
                             "attachments".into(),
                             Json::Array(shown_attachments(attached, None)),
+                        );
+                        let noted = comments.and_then(|c| c.get(field(&one, "id")));
+                        one.insert(
+                            "reviewComments".into(),
+                            noted.into_iter().flatten().map(review_comment).collect(),
                         );
                         Some(Json::Object(one))
                     })
@@ -482,15 +503,7 @@ impl Composer {
                 continue;
             }
             if !excerpt.review.is_empty() {
-                let file_path = field(&excerpt.review, "filePath");
-                review_comments.push(json!({
-                    "id": excerpt.id,
-                    "label": review_label(file_path, excerpt.line_start, excerpt.line_end),
-                    "filePath": file_path,
-                    "lineStart": excerpt.line_start,
-                    "lineEnd": excerpt.line_end,
-                    "text": excerpt.text,
-                }));
+                review_comments.push(review_comment(excerpt));
                 continue;
             }
             if !excerpt.thread.is_empty() {
