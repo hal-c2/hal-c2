@@ -1338,7 +1338,7 @@ Feature: Codex
     Then the reply shows no image
 
   # Upstream #23284: an image a Codex tool returned as a data address was saved but not shown.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: An image a Codex tool returns is shown with the tool call
     Given a Codex tool call returns an image as embedded image data
     When the user expands the tool call
