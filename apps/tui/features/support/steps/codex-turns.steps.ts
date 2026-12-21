@@ -4,7 +4,7 @@
 import { expect } from "bun:test";
 
 import { step } from "../../steps.ts";
-import { settle, shownText, timelineText, updateThread } from "../threadWorld.ts";
+import { openThread, settle, shownText, timelineText, updateThread } from "../threadWorld.ts";
 import {
   addItem,
   itemsOf,
@@ -303,4 +303,47 @@ step("the last model list Codex gave is still offered", async (ctx: SettingsWorl
   expect(pageText(ctx)).toContain("Codex's model list did not arrive in time.");
   // The MC keeps the last list; the terminal only shows the warning, so it must not hide the entry.
   expect(fixture(ctx).local.providers).toMatchObject([{ models: [{ slug: "gpt-6-luna" }] }]);
+});
+
+// --- An image a tool call returns ---------------------------------------------------------------
+
+const TOOL_IMAGE_LINK = "https://mc.example/attachments/att-tool-image";
+const TOOL_IMAGE_DATA = "data:image/png;base64,iVBORw0KGgo";
+
+step("a Codex tool call returns an image as embedded image data", async (ctx: CodexTurnWorld) => {
+  // The MC saved the data as an attachment of the thread and listed it in the call's output,
+  // so the item carries the attachment's id and not the data (codex_images_steps.exs).
+  await openThread(ctx, undefined, { getAttachmentUrl: async () => TOOL_IMAGE_LINK });
+  await turns(ctx);
+  await startRun(ctx, 30);
+  await addItem(ctx, "dynamic_tool", {
+    toolName: "screenshot",
+    input: { page: "home" },
+    output: [
+      { type: "text", text: "Took a screenshot" },
+      { type: "image", id: "att-tool-image", mimeType: "image/png" },
+    ],
+  });
+  await settleRun(ctx, "completed", 30);
+  await openFold(ctx);
+});
+
+step("the user expands the tool call", async (ctx: CodexTurnWorld) => {
+  await clickText(ctx, "screenshot");
+});
+
+step("the image is shown", async (ctx: CodexTurnWorld) => {
+  const rows = lastOf(ctx, "work").lines.map((row) => shownText(row.text));
+  expect(rows.filter((row) => row.startsWith("▣ image-1.png"))).toHaveLength(1);
+  // The image's row opens the address the MC gave it.
+  const entry = lastOf(ctx, "work").lines.find((row) => shownText(row.text).startsWith("▣ "));
+  expect(entry).toMatchObject({ action: "link.open", payload: { url: TOOL_IMAGE_LINK } });
+  expect(await snapshot(ctx)).toContain("▣ image-1.png");
+});
+
+step("no image data text is shown", async (ctx: CodexTurnWorld) => {
+  expect(timelineText(ctx).join("\n")).not.toContain("base64");
+  const screen = await snapshot(ctx);
+  expect(screen).not.toContain("base64");
+  expect(screen).not.toContain(TOOL_IMAGE_DATA);
 });
