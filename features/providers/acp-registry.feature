@@ -2813,7 +2813,7 @@ Feature: ACP registry agents
 
   # Upstream #26543: a binary agent was looked for only under the registry's newest version, so an
   # installed agent read as unprepared once the registry moved on.
-  @backlog @priority-high
+  @priority-high
   Scenario: An installed binary agent stays ready after the registry publishes a newer version
     Given the registry agent "devin" is installed on the environment as a binary
     When the registry publishes a newer version of "devin"
@@ -2878,6 +2878,7 @@ Feature: ACP registry agents
 
   # Upstream #34825: ACP terminal/wait_for_exit hung forever when the command exited but a
   # background child kept stdout or stderr open.
+  # Waits on the MC offering ACP terminals (hal-c2#3316).
   @backlog @priority-high
   Scenario: An ACP terminal wait returns when the command exits even if a background child holds its pipes
     Given an ACP agent runs a command that spawns a background child holding stdout open
@@ -2979,7 +2980,7 @@ Feature: ACP registry agents
     Then the displayed arguments contain only that path
 
   # Upstream #35951: ACP threads accept a model change after their session detaches.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: A detached ACP thread accepts a different model
     Given settling detached the session but kept the native conversation
     When the user chooses another model and sends a message
@@ -3090,7 +3091,8 @@ Feature: ACP registry agents
 
   # Upstream #30846: sending session/cancel immediately after prompting could overtake an
   # in-flight session/prompt request before it reached the agent's outgoing queue.
-  @backlog @priority-high
+  # The MC keeps back a prompt stopped before it was sent, so neither it nor a cancel goes out (hal-c2#1737).
+  @priority-high
   Scenario: Cancelling an ACP turn waits until the prompt is queued so cancel does not overtake it
     Given a user starts a prompt on an ACP agent and immediately clicks Stop
     When the provider dispatches session/cancel

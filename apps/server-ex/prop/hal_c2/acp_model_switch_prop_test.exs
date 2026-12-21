@@ -15,6 +15,13 @@ defmodule HalC2.AcpModelSwitchPropTest do
   A restart may also lose the agent's sessions. The next turn then runs in a new
   session that is handed every earlier turn, and the new session switches models as
   the agent's sessions do.
+
+  Settling the thread stops its session and keeps the agent's conversation; a session
+  that could switch models still takes a change afterwards, on that conversation.
+
+  A turn stopped while its session is still opening never reaches the agent: neither
+  its prompt nor a cancel for it is sent, and the next turn runs as if it had not been
+  sent at all.
   """
 
   use ExUnit.Case, async: false
@@ -83,6 +90,8 @@ defmodule HalC2.AcpModelSwitchPropTest do
       {3, {:call, __MODULE__, :set_model, [oneof(@models)]}},
       {1, {:call, __MODULE__, :reset, []}},
       {1, {:call, __MODULE__, :detach, []}},
+      {2, {:call, __MODULE__, :settle, []}},
+      {2, {:call, __MODULE__, :stop_turn, [state.sends, state.model]}},
       {1, {:call, __MODULE__, :restart, [boolean()]}},
       {1, {:call, __MODULE__, :broken_turn, [state.sends]}}
     ])
@@ -96,6 +105,11 @@ defmodule HalC2.AcpModelSwitchPropTest do
   # An agent that cannot switch refuses every change up front (`refused?/2`).
   def precondition(state, {:call, _, :broken_turn, [n]}),
     do: state.switchable and n == state.sends
+
+  # The stop lands while the thread's session reopens. A session the agent lost would
+  # open as a new one, which the next turn could not be handed the thread through.
+  def precondition(state, {:call, _, :stop_turn, [n, model]}),
+    do: n == state.sends and model == state.model and state.opened and not state.lost
 
   def precondition(_state, _call), do: true
 
@@ -113,6 +127,10 @@ defmodule HalC2.AcpModelSwitchPropTest do
 
   def next_state(state, _result, {:call, _, :set_model, [model]}),
     do: if(refused?(state, model), do: state, else: %{state | model: model})
+
+  # The stopped message is never sent, so no later turn is handed it.
+  def next_state(state, _result, {:call, _, :stop_turn, [_, _]}),
+    do: %{state | sends: state.sends + 1}
 
   # Only a session the agent had can be lost.
   def next_state(state, _result, {:call, _, :restart, [true]}),
@@ -145,8 +163,12 @@ defmodule HalC2.AcpModelSwitchPropTest do
   def postcondition(_state, {:call, _, :broken_turn, [_]}, result),
     do: result == {"failed", "", @unswitched}
 
+  def postcondition(_state, {:call, _, :stop_turn, [_, _]}, result),
+    do: result == {"interrupted", [], []}
+
   def postcondition(_state, {:call, _, :reset, []}, result), do: result == :ok
   def postcondition(_state, {:call, _, :detach, []}, result), do: result == :ok
+  def postcondition(_state, {:call, _, :settle, []}, result), do: result == :ok
   def postcondition(_state, {:call, _, :restart, [_]}, result), do: result == :ok
 
   # The model an agent that cannot switch reports is its own business.
@@ -174,6 +196,103 @@ defmodule HalC2.AcpModelSwitchPropTest do
     :ok
   end
 
+  # "Settle": the provider process stops and its session is marked stopped; the next
+  # turn resumes the agent's conversation.
+  def settle do
+    ref =
+      case Registry.lookup(HalC2.Acp.Registry, @tid) do
+        # The Registry may still list a runtime `restart/1` has just killed.
+        [{pid, _}] -> if Process.alive?(pid), do: Process.monitor(pid)
+        [] -> nil
+      end
+
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.settle", "threadId" => @tid})
+
+    # A thread with no runtime left has nothing to stop.
+    if ref do
+      await_stream(fn state ->
+        Enum.all?(StreamState.list(state, "provider-session"), &(&1["status"] == "stopped"))
+      end)
+
+      receive do
+        {:DOWN, ^ref, :process, _, _} -> :ok
+      after
+        30_000 -> raise "the runtime did not stop in 30 s"
+      end
+    end
+
+    :ok
+  end
+
+  # A message whose session opening the agent holds (`sessionHold`) until the user has
+  # clicked Stop, with the stop's budget run out so it waits behind the opening. Returns
+  # the run's status and the prompts and cancels for it that reached the agent.
+  def stop_turn(n, model) do
+    detach()
+    id = "m#{n}"
+    hold = Path.join(Process.get(:home), "session.hold")
+    {_, 0} = System.cmd("mkfifo", [hold])
+    Application.put_env(:hal_c2, :runtime_stop_budget_ms, 50)
+
+    try do
+      port =
+        Port.open({:spawn_executable, System.find_executable("sh")}, [
+          :binary,
+          :exit_status,
+          args: ["-c", "exec 3>'#{hold}'; echo holding; read line; echo go >&3"]
+        ])
+
+      sending =
+        Task.async(fn ->
+          Orchestration.dispatch(%{
+            "type" => "message.dispatch",
+            "threadId" => @tid,
+            "messageId" => id,
+            "text" => "stop before it is sent",
+            "modelSelection" => %{"instanceId" => "grok", "model" => model}
+          })
+        end)
+
+      receive do
+        {^port, {:data, "holding\n"}} -> :ok
+      after
+        30_000 -> raise "the agent did not start holding the session in 30 s"
+      end
+
+      {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @tid})
+      File.rm!(hold)
+      Port.command(port, "\n")
+
+      receive do
+        {^port, {:exit_status, 0}} -> :ok
+      after
+        30_000 -> raise "the session hold was not released in 30 s"
+      end
+
+      {:ok, _} = Task.await(sending, 30_000)
+      {status, _text} = await_turn(id)
+
+      prompts =
+        for %{"event" => "request", "method" => "session/prompt"} = entry <- agent_log(),
+            text = Enum.map_join(entry["params"]["prompt"], &(&1["text"] || "")),
+            String.contains?(text, "stop before"),
+            do: text
+
+      cancels =
+        for %{"event" => "request", "method" => "session/cancel"} = e <- agent_log(), do: e
+
+      {status, prompts, cancels}
+    after
+      Application.delete_env(:hal_c2, :runtime_stop_budget_ms)
+    end
+  end
+
+  defp agent_log do
+    Path.join(Process.get(:home), "grok.log")
+    |> File.read!()
+    |> HalC2.Test.Jsonl.decode()
+  end
+
   # A new runtime resumes the session, unless the agent has lost it (`lose`): the next
   # agent process cannot open a session an earlier one made.
   def restart(lose) do
@@ -186,6 +305,8 @@ defmodule HalC2.AcpModelSwitchPropTest do
 
         receive do
           {:DOWN, ^ref, :process, _, _} -> :ok
+        after
+          30_000 -> raise "the killed runtime did not go down in 30 s"
         end
 
       [] ->
@@ -258,7 +379,7 @@ defmodule HalC2.AcpModelSwitchPropTest do
     state = HalC2.Streams.Server.state(HalC2.Streams.ensure(@tid))
     run = state |> StreamState.list("run") |> Enum.find(&(&1["userMessageId"] == id))
 
-    if run && run["status"] in ~w(completed failed) do
+    if run && run["status"] in ~w(completed failed interrupted) do
       text =
         state
         |> StreamState.list("message")
@@ -276,6 +397,20 @@ defmodule HalC2.AcpModelSwitchPropTest do
     end
   end
 
+  # Waits on the thread's stream until `done?` holds of its state.
+  defp await_stream(done?, deadline \\ System.monotonic_time(:millisecond) + 30_000) do
+    if done?.(HalC2.Streams.Server.state(HalC2.Streams.ensure(@tid))) do
+      :ok
+    else
+      receive do
+        {:hal_c2_stream, @tid, _} -> await_stream(done?, deadline)
+      after
+        max(deadline - System.monotonic_time(:millisecond), 0) ->
+          raise "the thread's stream did not settle in 30 s"
+      end
+    end
+  end
+
   # An agent that names no models opens sessions that cannot switch them.
   defp start_case(switchable) do
     home = HalC2.Prop.scratch_home("acp-model-switch")
@@ -289,7 +424,13 @@ defmodule HalC2.AcpModelSwitchPropTest do
         do: %{"refuseModels" => [@broken], "reasoning" => @levels},
         else: %{"models" => []}
 
-    control = Map.put(control, "loseSessions", true)
+    # A session opening waits on `session.hold` while it exists (`stop_turn/2`).
+    control =
+      Map.merge(control, %{
+        "loseSessions" => true,
+        "sessionHold" => Path.join(home, "session.hold")
+      })
+
     File.write!(Path.join(home, "control.json"), JSON.encode!(%{"grok" => control}))
 
     Application.put_env(:hal_c2, :acp_commands, %{
