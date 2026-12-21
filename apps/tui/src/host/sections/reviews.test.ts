@@ -110,6 +110,27 @@ describe("a review's findings", () => {
   });
 });
 
+describe("dismissing a finding", () => {
+  test("a dismiss that finishes after another review was opened leaves that one's findings", async () => {
+    const h = harness();
+    const other = review({ key: "r14", number: 14, title: "Fix retries" });
+    h.publish([review(), other]);
+    h.choose("#13 ");
+    const comment = { id: "c1", path: "src/cache.ts", line: 3, body: "Empty it on logout." };
+    await h.answer("review", { ...review(), comments: [comment] });
+    h.choose("src/cache.ts:3");
+    h.section.back?.();
+    h.choose("#14 ");
+    await h.answer("review", { ...other, summary: "Retries look right." });
+    await h.answer("dismiss", {});
+    // The dismiss reads #13 again; its reply must not land on #14.
+    await h.answer("review", { ...review(), comments: [{ ...comment, dismissed: true }] });
+    expect(h.section.page().title).toBe("#14");
+    expect(h.texts()).toContain("Retries look right.");
+    expect(h.texts()).not.toContain("Empty it on logout.");
+  });
+});
+
 describe("starting a review", () => {
   test("a bare #12 is refused while several repositories are watched", () => {
     const h = harness(["acme/api", "acme/web"]);
