@@ -1827,6 +1827,16 @@ Feature: Codex
     When a background command the agent started finishes
     Then its result is steered into the running turn
     And outside a goal the same result waits for the run to end
+
+  # #3328: a result that came in between a goal's turns still waited for the whole goal run,
+  # so Codex could work several goal turns without seeing it.
+  @priority-high
+  Scenario: A background command's result between Codex goal turns joins the next turn
+    Given a Codex thread is working toward a goal
+    When a background command the agent started finishes between the goal's turns
+    Then its result waits for the goal's next turn instead of the end of the run
+    And it is steered into that turn as it starts, once
+
   # Upstream 5be6bc99c234b0db92ffb0b3ebd8746fd579112b: Codex image generation became a tool row
   # with its prompt, result, failure or cancellation.
   @backlog
