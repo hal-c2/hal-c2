@@ -229,6 +229,46 @@ defmodule HalC2.Acp.SessionsTest do
     assert length(JSON.decode!(File.read!(state))["calls"]) == 24
   end
 
+  # hal-c2#3362: an agent that dies during a session or provider call says why, as a
+  # thread's agent does: how it ended and its last lines, its secrets redacted.
+  test "an agent that dies during a call says why, its secrets redacted" do
+    dies = ~S"""
+    import json, sys
+    for line in sys.stdin:
+        m = json.loads(line)
+        if m.get("method") == "initialize":
+            caps = {"providers": {}, "sessionCapabilities": {"list": {}}, "auth": {"logout": {}}}
+            print(json.dumps({"jsonrpc": "2.0", "id": m["id"],
+                              "result": {"protocolVersion": 1, "agentCapabilities": caps}}), flush=True)
+        else:
+            sys.stderr.write("panic: refused key sk-ant-api03-AbCdEf_GhIjKlMnOpQr-AA\n")
+            sys.stderr.flush()
+            sys.exit(2)
+    """
+
+    Application.put_env(:hal_c2, :acp_commands, %{"opencode" => ["python3", "-u", "-c", dies]})
+    input = %{"instanceId" => "opencode", "projectId" => "p1"}
+    ended = "#{HalC2.Acp.label("opencode")} process exited with code 2"
+    said = "#{ended}\npanic: refused key [redacted]"
+
+    assert {:error,
+            %{
+              "reason" => "providers_list_failed",
+              "message" => "Could not list ACP providers.",
+              "cause" => ^said
+            }} = Sessions.providers(input)
+
+    assert {:error, %{"reason" => "session_import_failed", "message" => ^ended, "cause" => ^said}} =
+             Sessions.list(input)
+
+    assert {:error, %{"reason" => "logout_failed", "message" => ^ended, "cause" => ^said}} =
+             Sessions.logout(%{"instanceId" => "opencode"})
+
+    # The caller's own exits are its own again.
+    refute Process.info(self(), :trap_exit) == {:trap_exit, true}
+    refute_received {:EXIT, _, _}
+  end
+
   test "an unknown project is refused" do
     assert {:error, %{"reason" => "project_not_found"}} =
              Sessions.list(%{"instanceId" => "opencode", "projectId" => "nope"})
