@@ -618,6 +618,27 @@ defmodule HalC2.CodeReviewTest do
     refute Map.has_key?(GenServer.call(@server, :reviews), @key)
   end
 
+  # #3417 (the code-review claims property): a review the user asked for is followed on
+  # its host. While the plugin watched another host, a look still read it there and
+  # queued it at a new head, where a limit held it back as ready, so the switch back
+  # dropped it with the commit it reviewed and the claim it held.
+  test "a followed review waits through a switch to another host and back", context do
+    report_findings()
+    reviewed = context.shas[1]
+    assert %{"status" => "waiting", "reviewedSha" => ^reviewed} = review()
+
+    push!(context, 2)
+    rules!(context, head: 2)
+    save_settings(%{"host" => "forgejo"})
+    refresh()
+    assert %{"status" => "waiting", "reviewedSha" => ^reviewed, "headSha" => ^reviewed} = review()
+
+    save_settings(%{"host" => "github"})
+    refresh()
+    head = context.shas[2]
+    assert %{"reviewedSha" => ^reviewed, "headSha" => ^head, "changed" => true} = review()
+  end
+
   test "a pull request closed while its review runs keeps the checkout its agent works in",
        context do
     %{"checkout" => checkout} = start_review()
