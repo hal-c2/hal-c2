@@ -186,7 +186,7 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
       {
         id: "queue-send-now",
         title: "Send a queued message now",
-        hint: "^X w",
+        hint: "^X g",
         keywords: "queue steer promote",
         action: "composer.queue.sendNow",
       },

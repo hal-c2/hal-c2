@@ -4,6 +4,7 @@ import type { OrchestrationThread } from "@hal-c2/contracts";
 
 import { fakeClient, thread } from "../../features/support/fakeClient.ts";
 import { message } from "../../features/support/threadWorld.ts";
+import { LEADER_ACTIONS } from "../keymap.ts";
 import { createHost } from "./host.ts";
 import { buildPaletteCommands, type PaletteContext } from "./paletteState.ts";
 
@@ -189,5 +190,24 @@ describe("the palette during a queued edit", () => {
         "Remove a queued message",
       ]),
     );
+  });
+
+  it("hints each leader command with the key that runs it", () => {
+    const commands = buildPaletteCommands({
+      threadId: "t1",
+      hasQueued: true,
+      queueHeld: true,
+      forceStoppable: true,
+      resumable: true,
+      allowableHost: "example.com",
+    } as PaletteContext).filter((command) => command.hint?.startsWith("^X "));
+    expect(commands.length).toBeGreaterThan(0);
+    for (const command of commands) {
+      const key = command.hint?.slice("^X ".length);
+      expect({ action: command.action, key }).toEqual({
+        action: command.action,
+        key: LEADER_ACTIONS.find((entry) => entry.action === command.action)?.key,
+      });
+    }
   });
 });
