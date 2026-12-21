@@ -79,7 +79,9 @@ defmodule HalC2.CodexTurnEndPropTest do
   runs on a new app-server. A compaction between turns goes back at once. A turn
   Codex keeps running past a stop goes on holding it, compactions in it too, until
   Codex reports it ended: the context goes back then, before the turn of a message
-  held for it starts.
+  held for it starts. So does a turn Codex starts for a goal after the run that waited
+  on the goal ended: stopped, it may still compact before it ends. Codex may refuse to
+  take the context back: it stays due, and goes back before the next turn starts.
 
   The turn runs on the fake app-server in `test/support/fake_codex.py`, which
   leaves a turn saying "wait" open; the test then plays Codex's side itself.
@@ -180,6 +182,7 @@ defmodule HalC2.CodexTurnEndPropTest do
 
   defp start do
     Process.delete(:lost)
+    Process.delete(:late_turn)
     Process.put(:earlier, [])
     home = HalC2.Prop.scratch_home("codex-turn-end")
     work = Path.join(home, "work")
@@ -188,6 +191,9 @@ defmodule HalC2.CodexTurnEndPropTest do
     # While this file exists the app-server acknowledges a stop and keeps the turn.
     ignore = Path.join(home, "ignore-interrupt")
     Process.put(:ignore_interrupt, ignore)
+    # While this file exists the app-server refuses the next context put back, once.
+    refuse_inject = Path.join(home, "refuse-inject")
+    Process.put(:refuse_inject, refuse_inject)
 
     # The codex command is a file of its own, so `upgrade/0` can replace it in place.
     codex = Path.join(home, "codex")
@@ -197,7 +203,7 @@ defmodule HalC2.CodexTurnEndPropTest do
 
     File.write!(codex, """
     #!/bin/sh
-    FAKE_CODEX_LOG=#{log} FAKE_CODEX_IGNORE_INTERRUPT_FILE=#{ignore} exec python3 -u #{@fake_codex} "$@"
+    FAKE_CODEX_LOG=#{log} FAKE_CODEX_IGNORE_INTERRUPT_FILE=#{ignore} FAKE_CODEX_REJECT_INJECT_FILE=#{refuse_inject} exec python3 -u #{@fake_codex} "$@"
     """)
 
     File.chmod!(codex, 0o755)
@@ -301,7 +307,9 @@ defmodule HalC2.CodexTurnEndPropTest do
   # compactions: each compaction's shown status, in order; compacted: Codex compacted
   # inside the running turn; injects: how often the context went back to Codex. log:
   # the turns started (`:start`) and the context put back (`:inject`), in the order the
-  # app-server got them (nil: not compared).
+  # app-server got them (nil: not compared). refusing: the app-server refuses the next
+  # context put back. A phase of :late is a turn Codex started for a goal no run waits
+  # on, between runs.
   def initial_state,
     do: %{
       phase: :running,
@@ -321,7 +329,8 @@ defmodule HalC2.CodexTurnEndPropTest do
       compactions: [],
       compacted: false,
       injects: 0,
-      log: nil
+      log: nil,
+      refusing: false
     }
 
   # Every call has the same arguments, so each request after an ambiguity is of its
@@ -381,18 +390,30 @@ defmodule HalC2.CodexTurnEndPropTest do
           {2, {:call, __MODULE__, :end_turn, [:completed]}},
           {1, {:call, __MODULE__, :end_turn, [oneof([:failed, :interrupted])]}},
           {1, {:call, __MODULE__, :end_turn, [:stream]}},
-          {1, {:call, __MODULE__, :stop_ignored, []}}
+          {1, {:call, __MODULE__, :stop_ignored, []}},
+          {1, {:call, __MODULE__, :refuse_inject, []}}
         ])
 
       :leftover ->
         frequency([
           {2, {:call, __MODULE__, :compact, []}},
           {2, {:call, __MODULE__, :follow_up, [oneof([:honoured, :ignored])]}},
-          {1, {:call, __MODULE__, :end_turn, [oneof([:completed, :interrupted, :stream])]}}
+          {1, {:call, __MODULE__, :end_turn, [oneof([:completed, :interrupted, :stream])]}},
+          {1, {:call, __MODULE__, :refuse_inject, []}}
         ])
 
       :reported ->
-        frequency([{3, next}, {1, {:call, __MODULE__, :compact_idle, []}}])
+        frequency([
+          {3, next},
+          {1, {:call, __MODULE__, :compact_idle, []}},
+          {1, {:call, __MODULE__, :late_goal_turn, []}}
+        ])
+
+      :late ->
+        frequency([
+          {2, {:call, __MODULE__, :compact, []}},
+          {2, {:call, __MODULE__, :end_late, []}}
+        ])
 
       # The app-server died mid-turn (no provider turn compared): the next message's
       # turn runs on a new one.
@@ -565,7 +586,15 @@ defmodule HalC2.CodexTurnEndPropTest do
 
   def precondition(state, {:call, _, :fail_write, [_how, _scope]}), do: state.phase == :running
   def precondition(state, {:call, _, :hook, [_event, _stopped]}), do: state.phase == :running
-  def precondition(state, {:call, _, :compact, []}), do: state.phase in [:running, :leftover]
+
+  def precondition(state, {:call, _, :compact, []}),
+    do: state.phase in [:running, :leftover, :late]
+
+  def precondition(state, {:call, _, :refuse_inject, []}),
+    do: state.phase in [:running, :leftover] and not state.refusing
+
+  def precondition(state, {:call, _, :late_goal_turn, []}), do: state.phase == :reported
+  def precondition(state, {:call, _, :end_late, []}), do: state.phase == :late
   def precondition(state, {:call, _, :stop_ignored, []}), do: state.phase == :running
   def precondition(state, {:call, _, :compact_idle, []}), do: state.phase == :reported
   def precondition(state, {:call, _, :fail_end, [_kind, _scope]}), do: state.phase == :running
@@ -672,9 +701,23 @@ defmodule HalC2.CodexTurnEndPropTest do
     %{state | phase: :ended, pt: pt, compacted: false}
   end
 
-  # A compaction in a left-over turn is no item of the thread's.
-  def next_state(%{phase: :leftover} = state, _result, {:call, _, :compact, []}),
-    do: %{state | compacted: true}
+  # A compaction in a left-over turn, or a late one of a goal's, is no item of the
+  # thread's.
+  def next_state(%{phase: phase} = state, _result, {:call, _, :compact, []})
+      when phase in [:leftover, :late],
+      do: %{state | compacted: true}
+
+  def next_state(state, _result, {:call, _, :refuse_inject, []}), do: %{state | refusing: true}
+
+  # Codex starts a turn for a goal after the run that waited on it ended: the runtime
+  # stops it, and Codex runs on until it reports the turn's end, when what a compaction
+  # in it dropped goes back.
+  def next_state(state, _result, {:call, _, :late_goal_turn, []}), do: %{state | phase: :late}
+
+  def next_state(state, _result, {:call, _, :end_late, []}) do
+    state = if state.compacted, do: restored(state), else: state
+    %{state | phase: :reported}
+  end
 
   def next_state(state, _result, {:call, _, :compact, []}),
     do: %{state | compactions: state.compactions ++ ["completed"], compacted: true}
@@ -689,44 +732,15 @@ defmodule HalC2.CodexTurnEndPropTest do
 
   # What a compaction inside the turn dropped goes back once Codex reports the turn's
   # end; an app-server gone took it along.
-  def next_state(state, result, {:call, _, :end_turn, [kind]} = call)
-      when state.phase == :running and state.compacted do
+  def next_state(%{phase: :running} = state, _result, {:call, _, :end_turn, [kind]}) do
     state =
-      if kind in [:completed, :failed, :interrupted],
-        do: restored(state),
-        else: %{state | compacted: false}
+      cond do
+        not state.compacted -> state
+        kind in [:completed, :failed, :interrupted] -> restored(state)
+        true -> %{state | compacted: false}
+      end
 
-    next_state(state, result, call)
-  end
-
-  def next_state(state, _result, {:call, _, :end_turn, [kind]}) do
-    case kind do
-      :completed ->
-        %{state | phase: :reported, run: "completed", searches: searched(state, "cancelled")}
-
-      :failed ->
-        %{state | phase: :reported, run: "failed", searches: searched(state, "failed")}
-
-      :interrupted ->
-        %{
-          state
-          | phase: :reported,
-            run: "interrupted",
-            subs: settle(state, "interrupted"),
-            searches: searched(state, "interrupted")
-        }
-
-      # A write the app-server no longer takes, or output it closed while it runs
-      # on, retires it, as its death does.
-      dead when dead in [:stream, :deaf, :mute] ->
-        %{
-          state
-          | phase: :ended,
-            run: "failed",
-            subs: settle(state, "failed"),
-            searches: searched(state, "failed")
-        }
-    end
+    turn_ended(state, kind)
   end
 
   # The stream dies after Codex reported the turn's end: the run keeps how
@@ -752,6 +766,8 @@ defmodule HalC2.CodexTurnEndPropTest do
   # back; or acknowledges the stop and goes on, and the message's run fails, the
   # provider turn still left over.
   def next_state(state, _result, {:call, _, :follow_up, [:honoured]}) do
+    # Refused at the left-over turn's end, it goes back as the message's turn starts.
+    state = if state.compacted, do: restored(state), else: state
     state = if state.compacted, do: restored(state), else: state
 
     %{
@@ -784,8 +800,17 @@ defmodule HalC2.CodexTurnEndPropTest do
 
   # The next turn runs; the subagents the earlier ones left running carry on, unless
   # the codex command was upgraded: the turn's new app-server does not hold them.
-  def next_state(state, _result, {:call, _, :next_turn, [_n]}),
-    do: %{
+  # Context Codex refused to take back after the last turn goes back before this one
+  # starts, on the same app-server: a new one never had the context to lose.
+  def next_state(state, _result, {:call, _, :next_turn, [_n]}) do
+    state =
+      cond do
+        not state.compacted -> state
+        state.upgraded or state.phase != :reported -> %{state | compacted: false}
+        true -> restored(state)
+      end
+
+    %{
       state
       | phase: :running,
         run: "running",
@@ -797,6 +822,7 @@ defmodule HalC2.CodexTurnEndPropTest do
         hook: nil,
         log: logged(state, :start)
     }
+  end
 
   def next_state(state, _result, {:call, _, :upgrade, []}), do: %{state | upgraded: true}
 
@@ -826,7 +852,42 @@ defmodule HalC2.CodexTurnEndPropTest do
   # The turn running now, or last: 1 for the first.
   defp turn(state), do: length(state.earlier) + 1
 
-  # The context a compaction dropped goes back to Codex.
+  # The rest of the model's state as the running turn ends `kind` way.
+  defp turn_ended(state, kind) do
+    case kind do
+      :completed ->
+        %{state | phase: :reported, run: "completed", searches: searched(state, "cancelled")}
+
+      :failed ->
+        %{state | phase: :reported, run: "failed", searches: searched(state, "failed")}
+
+      :interrupted ->
+        %{
+          state
+          | phase: :reported,
+            run: "interrupted",
+            subs: settle(state, "interrupted"),
+            searches: searched(state, "interrupted")
+        }
+
+      # A write the app-server no longer takes, or output it closed while it runs
+      # on, retires it, as its death does.
+      dead when dead in [:stream, :deaf, :mute] ->
+        %{
+          state
+          | phase: :ended,
+            run: "failed",
+            subs: settle(state, "failed"),
+            searches: searched(state, "failed")
+        }
+    end
+  end
+
+  # The context a compaction dropped goes back to Codex, or (`refusing`) Codex refuses it
+  # and it stays due.
+  defp restored(%{refusing: true} = state),
+    do: %{state | refusing: false, injects: state.injects + 1, log: logged(state, :inject)}
+
   defp restored(state),
     do: %{state | compacted: false, injects: state.injects + 1, log: logged(state, :inject)}
 
@@ -1035,7 +1096,8 @@ defmodule HalC2.CodexTurnEndPropTest do
 
   defp compact_round(more) do
     before = injects()
-    params = %{"threadId" => Process.get(:native_thread), "turnId" => Process.get(:native_turn)}
+    turn = Process.get(:late_turn) || Process.get(:native_turn)
+    params = %{"threadId" => Process.get(:native_thread), "turnId" => turn}
 
     item = %{
       "type" => "contextCompaction",
@@ -1058,6 +1120,38 @@ defmodule HalC2.CodexTurnEndPropTest do
     params = %{"threadId" => Process.get(:native_thread), "item" => item}
     notify("item/started", params)
     notify("item/completed", params)
+    settle_runtime()
+    observed()
+  end
+
+  # The app-server refuses the next context put back to it.
+  def refuse_inject do
+    File.write!(Process.get(:refuse_inject), "")
+    observed()
+  end
+
+  # Codex starts a turn for its goal, active again, after the run that waited on it
+  # ended, and goes on with it when the runtime stops it.
+  def late_goal_turn do
+    thread = Process.get(:native_thread)
+    late = "late-#{System.unique_integer([:positive])}"
+    Process.put(:late_turn, late)
+    File.write!(Process.get(:ignore_interrupt), "")
+    goal = %{"objective" => "Keep going", "status" => "active"}
+    notify("thread/goal/updated", %{"threadId" => thread, "goal" => goal})
+    notify("turn/started", %{"threadId" => thread, "turn" => %{"id" => late}})
+    settle_runtime()
+    observed()
+  end
+
+  # Codex reports the late turn ended, and the goal gone.
+  def end_late do
+    thread = Process.get(:native_thread)
+    late = Process.delete(:late_turn)
+    turn = %{"id" => late, "status" => "interrupted"}
+    notify("turn/completed", %{"threadId" => thread, "turn" => turn})
+    notify("thread/goal/cleared", %{"threadId" => thread})
+    File.rm(Process.get(:ignore_interrupt))
     settle_runtime()
     observed()
   end

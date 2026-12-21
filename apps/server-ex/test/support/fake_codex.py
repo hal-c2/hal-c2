@@ -973,6 +973,10 @@ for line in sys.stdin:
     elif method == "thread/backgroundTerminals/list":
         stays = [{"processId": "4275"}] if os.path.exists("terminal-stays") else []
         send({"id": mid, "result": {"data": stays, "nextCursor": None}})
+    elif method == "thread/inject_items" and os.path.exists(os.environ.get("FAKE_CODEX_REJECT_INJECT_FILE", "/nonexistent")):
+        # The file FAKE_CODEX_REJECT_INJECT_FILE names has the next injection refused, once.
+        os.remove(os.environ["FAKE_CODEX_REJECT_INJECT_FILE"])
+        send({"id": mid, "error": {"code": -32600, "message": "thread not loaded"}})
     elif method == "thread/inject_items":
         send({"id": mid, "result": {}})
     elif method == "turn/interrupt" and os.path.exists("interrupt-unanswered"):

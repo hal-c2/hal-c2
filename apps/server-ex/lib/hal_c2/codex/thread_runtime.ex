@@ -332,7 +332,8 @@ defmodule HalC2.Codex.ThreadRuntime do
        stopped: false,
        # A turn Codex did not end when asked to stop (`{:interrupt_deadline, _}`), so may
        # still be running: `%{turn:, thread:, provider_turn:}`, and `hold:` while the next
-       # turn waits for it to end (`stop_leftover/1`). The next turn stops it first.
+       # turn waits for it to end (`stop_leftover/1`). The next turn stops it first. One
+       # Codex started for a goal no run waits on (`stop_goal_turn/2`) has no provider turn.
        leftover: nil,
        # A usage-limit failure whose reset Codex had not named when the turn
        # stopped: `%{ids: the turn's ids}` while its reset is still unknown.
@@ -2326,8 +2327,11 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp mcp_connectors(_state, %{sandbox: true}), do: []
   defp mcp_connectors(state, _turn), do: HalC2.Mcp.Connectors.for_thread(state.thread_id)
 
-  # `input` in place of the turn's message: a retry's (`retry_overloaded/1`).
+  # `input` in place of the turn's message: a retry's (`retry_overloaded/1`). Context a
+  # compaction dropped that Codex refused to take back goes back first.
   defp start_native_turn(state, turn, input \\ nil) do
+    state = restore_compacted(state)
+
     {approval, reviewer, sandbox} =
       Map.get(@runtime_policies, turn.runtime_mode, @runtime_policies["full-access"])
 
@@ -2418,7 +2422,8 @@ defmodule HalC2.Codex.ThreadRuntime do
   # messages. Never into a running turn: Codex takes them as more of the turn's
   # input, compacts again and loops (upstream #25911), so a compaction inside a
   # turn waits for that turn's end (`restore_compacted/1`). Awaited, so they are
-  # back before the next turn starts.
+  # back before the next turn starts. Ones Codex refuses stay due: the next turn's
+  # start tries again before Codex gets it (`start_native_turn/3`).
   defp restore_context(%{context: context} = state) when is_map(context) do
     items =
       for {key, entry} <- Enum.sort(context), do: context_item(key, entry)
@@ -2427,17 +2432,16 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     case Connection.call(state.conn, "thread/inject_items", params, 10_000) do
       {:ok, _} ->
-        :ok
+        %{state | compacted: false}
 
       {:error, reason} ->
         Logger.warning("codex context not restored after compaction: #{inspect(reason)}")
+        state
     end
-
-    %{state | compacted: false}
   catch
     :exit, reason ->
       Logger.warning("codex context not restored after compaction: #{inspect(reason)}")
-      %{state | compacted: false}
+      state
   end
 
   defp restore_context(state), do: %{state | compacted: false}
@@ -2833,7 +2837,7 @@ defmodule HalC2.Codex.ThreadRuntime do
     state = state |> leftover_ended(status) |> restore_compacted()
 
     # The turn held for it (`stop_leftover/1`) starts now, after the context a
-    # compaction in the left-over turn dropped is back.
+    # compaction in the left-over turn dropped is back (or, refused, as it starts).
     if held? and state.turn, do: begin_held(state, leftover), else: state
   end
 
@@ -4076,11 +4080,17 @@ defmodule HalC2.Codex.ThreadRuntime do
     end_turn(state, "completed", nil)
   end
 
-  # A turn Codex starts for a goal no run waits on is stopped, the goal paused.
+  # A turn Codex starts for a goal no run waits on is stopped, the goal paused. Codex
+  # runs it until it reports its end, so it is left over (`stop_leftover/1`): a
+  # compaction in it waits for that end, and so does the next turn.
   defp stop_goal_turn(state, native) do
     state = pause_goal(state)
     interrupt_unwaited(state, state.native_thread_id, native)
-    state
+
+    leftover =
+      state.leftover || %{turn: native, thread: state.native_thread_id, provider_turn: nil}
+
+    %{state | leftover: leftover}
   end
 
   # Stops a turn no run waits on without waiting for Codex's answer, which may come late
