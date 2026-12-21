@@ -2295,10 +2295,14 @@ defmodule HalC2.Acp do
 
     with {:ok, command, env} <- command(id, runtime_mode) do
       trapping(last_words, fn ->
-        opts = [cmd: command, handler: self(), cd: cwd, env: env, dialect: :v2]
-        opts = if last_words, do: opts ++ [program: program(id), stderr_tail: true], else: opts
+        conn_opts = [cmd: command, handler: self(), cd: cwd, env: env, dialect: :v2]
 
-        with {:ok, conn} <- Connection.start_link(opts) do
+        conn_opts =
+          if last_words,
+            do: conn_opts ++ [program: program(id), stderr_tail: true],
+            else: conn_opts
+
+        with {:ok, conn} <- Connection.start_link(conn_opts) do
           try do
             timeout = Application.get_env(:hal_c2, :acp_initialize_timeout, 30_000)
 
