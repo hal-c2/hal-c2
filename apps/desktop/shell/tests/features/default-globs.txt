@@ -347,6 +347,8 @@ providers/usage.feature:A custom price is saved*
 providers/usage.feature:An offline environment is marked*
 providers/usage.feature:Environments with different prices*
 providers/usage.feature:A reset marked for removal*
+providers/usage.feature:What a proxy handed out*
+providers/usage.feature:What each account a proxy pools*
 mc/platform/storage-layout.feature:The desktop app's home directory outranks*
 mc/platform/storage-layout.feature:The desktop app's control socket lives*
 mc/platform/storage-layout.feature:The desktop app on Windows keeps*

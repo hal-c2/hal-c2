@@ -172,13 +172,15 @@ defmodule HalC2Plugins.CliProxyApi do
   end
 
   # What the proxy's accounts used, for HAL-C2's usage page, read from the plugin's
-  # own file in the scan's process. Kept out of the page's totals: the agents that
-  # route through the proxy already count those turns from their transcripts, and a
-  # request does not say which client sent it.
+  # own files in the scan's process, each account by the name the page gives it
+  # (`usage-labels.json`, written as the accounts are read). Kept out of the page's
+  # totals: the agents that route through the proxy already count those turns from
+  # their transcripts, and a request does not say which client sent it.
   @impl HalC2.Plugins.UsageSource.Own
   def usage_sources(_settings) do
     dir = Host.data_dir(@id)
     usage = Usage.load(read_json(dir, "usage.json", []))
+    labels = Usage.load_labels(read_json(dir, "usage-labels.json", %{}))
 
     {:ok,
      [
@@ -186,7 +188,7 @@ defmodule HalC2Plugins.CliProxyApi do
          "id" => dir,
          "label" => "CLIProxyAPI",
          "countsInTotals" => false,
-         "records" => Usage.records(usage)
+         "records" => Usage.records(usage, labels)
        }
      ]}
   end
@@ -223,6 +225,8 @@ defmodule HalC2Plugins.CliProxyApi do
       auto_port: auto_port(dir),
       repicked: false,
       usage: Usage.load(read_json(dir, "usage.json", [])),
+      # The accounts' names in usage (`Usage.labels/3`), kept for accounts since removed.
+      usage_labels: Usage.load_labels(read_json(dir, "usage-labels.json", %{})),
       # Why the proxy gives no usage, when it refuses its usage queue.
       usage_note: nil,
       spec: nil,
@@ -1062,7 +1066,13 @@ defmodule HalC2Plugins.CliProxyApi do
   defp accounts(state, conn) do
     case Api.get(conn, "/credentials") do
       {:ok, %{"files" => files}, _} when is_list(files) ->
-        %{state | accounts: for(%{} = file <- files, do: account(file))}
+        accounts = for(%{} = file <- files, do: account(file))
+        labels = Usage.labels(accounts, state.usage_labels, state.usage)
+
+        if labels != state.usage_labels,
+          do: replace(Path.join(state.dir, "usage-labels.json"), JSON.encode!(labels))
+
+        %{state | accounts: accounts, usage_labels: labels}
 
       {:ok, _, _} ->
         state
@@ -1839,10 +1849,8 @@ defmodule HalC2Plugins.CliProxyApi do
     end
   end
 
-  defp usage_rows(state) do
-    labels = Map.new(state.accounts, &{&1["id"], &1["email"] || &1["name"]})
-    Usage.rows(state.usage, Date.utc_today(), @usage_days, labels)
-  end
+  defp usage_rows(state),
+    do: Usage.rows(state.usage, Date.utc_today(), @usage_days, state.usage_labels)
 
   defp status(state) do
     {phase, message} = phase(state)

@@ -2057,6 +2057,8 @@ providers/usage.feature: An offline environment is marked not saved and can be r
 providers/usage.feature: Environments still scanning are shown as they finish
 providers/usage.feature: Environments with different prices show the price as mixed
 providers/usage.feature: Usage can be filtered by environment
+providers/usage.feature: What a proxy handed out shows beside the totals, not in them
+providers/usage.feature: What each account a proxy pools used shows under it
 settings/agent-sandbox.feature: A host the sandbox refused offers to allow it from the thread
 settings/agent-sandbox.feature: A project on another MC shows that MC's sandbox
 settings/agent-sandbox.feature: The composer says when the project's agents run in the sandbox

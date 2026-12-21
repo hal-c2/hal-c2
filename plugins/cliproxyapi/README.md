@@ -49,7 +49,9 @@ API: copy the folder into an MC's `plugins` folder to install it.
     failures, normalizes token/latency/cost/reasoning/tier fields, and computes
     live KPI summaries.
   - `usage.ex` sums the proxy's usage per day, account and model (including
-    cached tokens and estimated cost), 30 days at most.
+    cached tokens and estimated cost), 30 days at most, and hands Usage one record
+    per hour, account and model, each account named by its email or name as kept
+    in `usage-labels.json`.
   - `hubs.ex` is the ledger of usage limit hubs and their keys, and adopts the
     hubs once configured in core settings on the first run.
   - `usage_limits.ex` reads a hub's pooled accounts for Limits (usage through

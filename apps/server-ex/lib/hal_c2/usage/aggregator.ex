@@ -93,6 +93,14 @@ defmodule HalC2.Usage.Aggregator do
     end
   end
 
+  @doc "What `record`, as `add/4` takes it, costs at the aggregator's rates."
+  def cost(acc, {_ts, model, _session, totals, reported, _key, speed}) do
+    {cost, _source, _savings} =
+      Pricing.price(acc.rates, acc.overrides, model, totals, reported, speed)
+
+    cost
+  end
+
   defp put(acc, {_, _, _, model} = bucket_key, session, totals, reported, speed, count) do
     {cost, source, savings} =
       Pricing.price(acc.rates, acc.overrides, model, totals, reported, speed)

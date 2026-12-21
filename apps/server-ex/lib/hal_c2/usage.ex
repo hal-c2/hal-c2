@@ -582,15 +582,25 @@ defmodule HalC2.Usage do
 
   # A usage-source plugin's source (`HalC2.Plugins.UsageSource`): its records bucket
   # under the plugin's id, and the source is fingerprinted by what the plugin read.
-  defp aggregate_plugin({plugin, source}, aggregator, host) do
-    {aggregator, malformed} =
-      Enum.reduce(source["records"], {aggregator, 0}, fn record, {aggregator, malformed} ->
+  # What each account named in the records used in the window goes along with the
+  # source: one row an account, however many hours and models it used.
+  @doc false
+  def aggregate_plugin({plugin, source}, aggregator, host) do
+    {aggregator, malformed, accounts} =
+      Enum.reduce(source["records"], {aggregator, 0, %{}}, fn record,
+                                                              {aggregator, malformed, accounts} ->
         case plugin_record(record) do
-          {record, count} ->
-            {elem(Aggregator.add(aggregator, plugin, record, count), 1), malformed}
+          {record, count, account} ->
+            case Aggregator.add(aggregator, plugin, record, count) do
+              {true, aggregator} ->
+                {aggregator, malformed, add_account(accounts, account, record, count, aggregator)}
+
+              {false, aggregator} ->
+                {aggregator, malformed, accounts}
+            end
 
           nil ->
-            {aggregator, malformed + 1}
+            {aggregator, malformed + 1, accounts}
         end
       end)
 
@@ -621,8 +631,31 @@ defmodule HalC2.Usage do
        "distinctSessions" => 0,
        "message" => if(message != "", do: message),
        "label" => if(label == "", do: plugin, else: label),
-       "countsInTotals" => source["countsInTotals"] != false
+       "countsInTotals" => source["countsInTotals"] != false,
+       "accounts" =>
+         accounts
+         |> Enum.sort_by(fn {name, {_, tokens, _}} -> {-tokens, name} end)
+         |> Enum.map(fn {name, {requests, tokens, cost}} ->
+           %{
+             "account" => name,
+             "requests" => requests,
+             "totalTokens" => tokens,
+             "costUsd" => cost
+           }
+         end)
      }, aggregator}
+  end
+
+  defp add_account(accounts, nil, _record, _count, _aggregator), do: accounts
+
+  defp add_account(accounts, account, record, count, aggregator) do
+    {uncached, cached, creation, output, _reasoning} = elem(record, 3)
+    tokens = uncached + cached + creation + output
+    cost = Aggregator.cost(aggregator, record)
+
+    Map.update(accounts, account, {count, tokens, cost}, fn {r, t, c} ->
+      {r + count, t + tokens, c + cost}
+    end)
   end
 
   defp plugin_record(%{"at" => at, "model" => model} = record)
@@ -637,8 +670,11 @@ defmodule HalC2.Usage do
       cost = record["costUsd"]
       cost = if is_number(cost) and cost >= 0, do: cost
 
+      account = if is_binary(record["account"]), do: String.trim(record["account"])
+
       {{DateTime.to_unix(time, :millisecond), model, "", totals, cost, nil, nil},
-       if(is_integer(record["requests"]), do: max(record["requests"], 0), else: 1)}
+       if(is_integer(record["requests"]), do: max(record["requests"], 0), else: 1),
+       if(account != "", do: account)}
     else
       _ -> nil
     end

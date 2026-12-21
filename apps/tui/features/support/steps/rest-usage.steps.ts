@@ -4,6 +4,7 @@ import { expect } from "bun:test";
 import { DEFAULT_SERVER_SETTINGS, type OrchestrationThread } from "@hal-c2/contracts";
 
 import type { TuiSelectState } from "../../../src/host/composerState.ts";
+import { plural } from "../../../src/host/sections/shared.ts";
 import { step } from "../../steps.ts";
 import { objectRows } from "../design.ts";
 import { PROVIDERS, thread } from "../fakeClient.ts";
@@ -201,45 +202,71 @@ step("the user opens Usage in the TUI", async (ctx: SettingsWorld) => {
 });
 
 // A usage-source plugin's requests, which Codex's transcripts already count.
+// The proxy answering beside Codex: its requests counted apart from the totals, and
+// what each account it pools used as the MC sums them, most tokens first.
+function proxySummary(
+  ctx: SettingsWorld,
+  requests: number,
+  accounts: { account: string; requests: number; totalTokens: number; costUsd: number }[],
+) {
+  ctx.nowMs = NOW_MS;
+  const fake = ctx.fake ?? useClient(ctx);
+  fake.settings.on("server.getUsageSummary", (payload) => {
+    const input = payload as { sinceDay: string; untilDay: string; timeZone: string };
+    const source = (provider: string, home: string) => ({
+      fingerprint: { hostId: "h", provider, resolvedHomePath: home, volumeId: "" },
+      status: "ok",
+      scannedFiles: 1,
+      skippedFiles: 0,
+      malformedRecords: 0,
+      distinctSessions: 1,
+      message: null,
+    });
+    return {
+      contractVersion: 6,
+      readAt: iso(NOW_MS),
+      ...input,
+      buckets: [
+        bucket("codex", "gpt-5", input.untilDay, [900_000, 300_000, 50_000], 4.2),
+        {
+          ...bucket("cliproxyapi", "gpt-5", input.untilDay, [900_000, 0, 50_000], 3.1),
+          records: requests,
+        },
+      ],
+      sources: [
+        source("codex", "/home/a/.codex"),
+        {
+          ...source("cliproxyapi", "/data/plugins/cliproxyapi"),
+          label: "CLIProxyAPI",
+          countsInTotals: false,
+          accounts: accounts.toSorted((a, b) => b.totalTokens - a.totalTokens),
+        },
+      ],
+      pricing: { status: "fresh", source: "litellm", fetchedAt: iso(NOW_MS), knownModels: 3 },
+      scanDurationMs: 12,
+    };
+  });
+}
+
 step(
   "a connected environment whose CLIProxyAPI handed out {int} requests",
-  (ctx: SettingsWorld, requests: number) => {
-    ctx.nowMs = NOW_MS;
-    const fake = ctx.fake ?? useClient(ctx);
-    fake.settings.on("server.getUsageSummary", (payload) => {
-      const input = payload as { sinceDay: string; untilDay: string; timeZone: string };
-      const source = (provider: string, home: string) => ({
-        fingerprint: { hostId: "h", provider, resolvedHomePath: home, volumeId: "" },
-        status: "ok",
-        scannedFiles: 1,
-        skippedFiles: 0,
-        malformedRecords: 0,
-        distinctSessions: 1,
-        message: null,
-      });
-      return {
-        contractVersion: 6,
-        readAt: iso(NOW_MS),
-        ...input,
-        buckets: [
-          bucket("codex", "gpt-5", input.untilDay, [900_000, 300_000, 50_000], 4.2),
-          {
-            ...bucket("cliproxyapi", "gpt-5", input.untilDay, [900_000, 0, 50_000], 3.1),
-            records: requests,
-          },
-        ],
-        sources: [
-          source("codex", "/home/a/.codex"),
-          {
-            ...source("cliproxyapi", "/data/plugins/cliproxyapi"),
-            label: "CLIProxyAPI",
-            countsInTotals: false,
-          },
-        ],
-        pricing: { status: "fresh", source: "litellm", fetchedAt: iso(NOW_MS), knownModels: 3 },
-        scanDurationMs: 12,
-      };
-    });
+  (ctx: SettingsWorld, requests: number) => proxySummary(ctx, requests, []),
+);
+
+step(
+  "a connected environment whose CLIProxyAPI pooled these accounts:",
+  (ctx: SettingsWorld, table: string[][]) => {
+    const accounts = table.slice(1).map(([account, requests, tokens, cost]) => ({
+      account: account!,
+      requests: Number(requests),
+      totalTokens: Number(tokens),
+      costUsd: Number(cost),
+    }));
+    proxySummary(
+      ctx,
+      accounts.reduce((sum, a) => sum + a.requests, 0),
+      accounts,
+    );
   },
 );
 
@@ -256,6 +283,25 @@ step(
     // Codex first, the proxy after it though it cost less; the total is Codex's alone.
     expect(text.indexOf("Codex")).toBeLessThan(text.indexOf("CLIProxyAPI"));
     expect(text).toContain("Total $4.20 estimated");
+  },
+);
+
+step(
+  "the proxy's accounts show under it, the most used first:",
+  async (ctx: SettingsWorld, table: string[][]) => {
+    const text = pageText(ctx);
+    const lines = text.split("\n").filter((line) => line.includes("@example.com"));
+    expect(lines).toEqual(
+      table
+        .slice(1)
+        .map(([account, requests]) =>
+          expect.stringContaining(`${account} · ${plural(Number(requests), "request")}`),
+        ),
+    );
+    // Under the proxy's heading, after the totals they are not part of.
+    expect(text.indexOf("CLIProxyAPI (not in total)")).toBeLessThan(text.indexOf(lines[0]!));
+    expect(text).toContain("Total $4.20 estimated");
+    expect(await paneWords(ctx)).toContain(table[1]![0]!);
   },
 );
 
