@@ -3181,7 +3181,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       end)
     end
 
-    %{state | session_id: session_id}
+    %{state | session_id: session_id, turn: left_session(state.turn, session_id)}
   end
 
   # An answer is under way from its first partial message: should the prompt end
@@ -5147,6 +5147,18 @@ defmodule HalC2.Claude.ThreadRuntime do
           if(kind == :web, do: %{"output" => output}, else: %{})
         )
     end
+  end
+
+  # Native `/clear` goes on in a new session (Upstream #35054). Where the turn would
+  # resume the conversation (`:head`, `:resumed_at`) is a message of the session it
+  # left, which a rewind to the turn would ask the new one to resume at (#3320): the
+  # turn holds no such point until Claude writes in the new session. A turn continues
+  # the session it resumes; a fork's new session holds its parent's messages.
+  defp left_session(turn, session_id) do
+    continued = Map.get(turn, :on_session, if(turn[:fork] == nil, do: turn[:native_thread_id]))
+
+    turn = if continued in [nil, session_id], do: turn, else: Map.drop(turn, [:head, :resumed_at])
+    Map.put(turn, :on_session, session_id)
   end
 
   # A turn the user stopped before Claude wrote anything leaves the conversation where
