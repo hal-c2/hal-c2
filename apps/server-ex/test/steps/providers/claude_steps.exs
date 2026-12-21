@@ -6411,7 +6411,7 @@ defmodule HalC2.Steps.Providers.Claude do
     end
   end
 
-  step ~r/^the subagent is (?<status>completed|cancelled|failed)$/,
+  step ~r/^the subagent is (?<status>completed|cancelled|failed|interrupted)$/,
        %{args: [status]} = context do
     World.await_value(context, @thread, fn state ->
       match?([%{"status" => ^status}], StreamState.list(state, "subagent"))
@@ -11449,6 +11449,31 @@ defmodule HalC2.Steps.Providers.Claude do
     [subagent] = StreamState.list(state, "subagent")
     assert %{"status" => "interrupted"} = subagent_item(state, subagent)
     assert World.row(context, @thread)["pendingBackgroundTasks"] == []
+    context
+  end
+
+  # The background subagent of a finished turn still runs while the next turn ("wait",
+  # held open by the fake) runs on the same process; Force stop kills its runtime.
+  step "the user force stops a Claude turn while an earlier turn's background subagents still run",
+       context do
+    context = background_subagent(context)
+    context = World.post_message(context, @thread, "wait for me")
+    %{"id" => run_id} = World.await_running(context, @thread)
+
+    World.await_provider_log(
+      context,
+      "claude",
+      &(get_in(&1, ["in", "message", "content"]) == "wait for me")
+    )
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.force-stop",
+        "threadId" => World.thread_id(context, @thread),
+        "runId" => run_id
+      })
+
+    World.await_runs(context, @thread, ["completed", "interrupted"])
     context
   end
 

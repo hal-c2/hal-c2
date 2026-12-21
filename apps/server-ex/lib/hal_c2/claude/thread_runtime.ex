@@ -1227,8 +1227,9 @@ defmodule HalC2.Claude.ThreadRuntime do
         state.turn ->
           end_turn(state, "failed", exit_failure(reason))
 
+        # Between turns the exit cut off the background work it ran, as a release does.
         true ->
-          end_work(state, "failed")
+          end_work(state, "interrupted")
       end
 
     # A wake waiting for its run ends there, cut short, and the work it started with it.
