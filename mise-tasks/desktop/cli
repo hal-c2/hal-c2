@@ -20,6 +20,11 @@ if [[ ! "$rev" =~ ^[0-9a-f]{40}$ ]]; then
   echo "${rev:-none}" >&2
   exit 1
 fi
+# The pin alone, for whatever keys on it (desktop.yml's cache of the built ljos).
+if [[ "${1:-}" == "--pinned-rev" ]]; then
+  echo "$rev"
+  exit 0
+fi
 prefix="$root/.hal-c2/ljos-cli"
 # Built again only when the pin moves; the first build compiles Ljós (minutes).
 if [[ "$(cat "$prefix/rev" 2>/dev/null)" != "$rev" ]]; then
