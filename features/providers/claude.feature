@@ -762,7 +762,9 @@ Feature: Claude
 
   # Upstream #25986: switching a cold idle Claude thread to another provider still triggered Claude
   # compaction before handing off.
-  @backlog @shared @priority-high
+  # Blocked on "Sending to a long idle Claude thread compacts it first" (#1378): the MC has no
+  # compaction before a send and no compact chip yet, so there is nothing to switch away from.
+  @backlog @blocked @shared @priority-high
   Scenario: Switching a cold idle Claude thread to another provider sends without compacting first
     Given a long idle Claude thread that would compact before its next Claude send
     When the user switches the thread's model to Codex
