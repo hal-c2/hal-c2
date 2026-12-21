@@ -529,7 +529,7 @@ impl PullRequestThread {
                 "headBranch": text(&self.pull_request, "headBranch"),
                 "baseBranch": text(&self.pull_request, "baseBranch"),
                 "branches": format!(
-                    "{} → {}",
+                    "{} › {}",
                     text(&self.pull_request, "headBranch"),
                     text(&self.pull_request, "baseBranch")
                 ),

@@ -337,7 +337,7 @@ pub fn register(steps: &mut Steps) {
                     && brick.shows(w, "Fix tax rounding").unwrap_or(false)
             })?;
             expect!(
-                brick.shows(world, "#12 · octocat · topic-12 → main")?,
+                brick.shows(world, "#12 · octocat · topic-12 › main")?,
                 "the pull request's number, author and branches are not drawn"
             );
             Ok(())

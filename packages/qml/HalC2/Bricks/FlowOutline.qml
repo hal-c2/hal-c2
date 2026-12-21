@@ -56,8 +56,8 @@ ListView {
         const row = Outline.rows(nodes, edges, nodeTypes, run).find(candidate => candidate.node.id === nodeId);
         if (!row)
             return [];
-        const into = row.inputs.map(wire => ({ edgeId: wire.edgeId, label: qsTr("%1 ← %2 · %3").arg(wire.port).arg(wire.other).arg(wire.otherPort) }));
-        return into.concat(row.outputs.map(wire => ({ edgeId: wire.edgeId, label: qsTr("%1 → %2 · %3").arg(wire.port).arg(wire.other).arg(wire.otherPort) })));
+        const into = row.inputs.map(wire => ({ edgeId: wire.edgeId, label: qsTr("%1 ‹ %2 · %3").arg(wire.port).arg(wire.other).arg(wire.otherPort) }));
+        return into.concat(row.outputs.map(wire => ({ edgeId: wire.edgeId, label: qsTr("%1 › %2 · %3").arg(wire.port).arg(wire.other).arg(wire.otherPort) })));
     }
 
     // The node types that can be added, by category then label.
@@ -235,7 +235,7 @@ ListView {
                         required property var modelData
 
                         Layout.fillWidth: true
-                        text: qsTr("%1 ← %2 · %3").arg(modelData.port).arg(modelData.other).arg(modelData.otherPort)
+                        text: qsTr("%1 ‹ %2 · %3").arg(modelData.port).arg(modelData.other).arg(modelData.otherPort)
                         color: outline.muted
                         elide: Text.ElideRight
                         font.pixelSize: Math.round(12 * Theme.fontScale)
@@ -249,7 +249,7 @@ ListView {
                         required property var modelData
 
                         Layout.fillWidth: true
-                        text: qsTr("%1 → %2 · %3").arg(modelData.port).arg(modelData.other).arg(modelData.otherPort)
+                        text: qsTr("%1 › %2 · %3").arg(modelData.port).arg(modelData.other).arg(modelData.otherPort)
                         color: outline.muted
                         elide: Text.ElideRight
                         font.pixelSize: Math.round(12 * Theme.fontScale)

@@ -126,7 +126,7 @@ pub fn detail_of(detail: &Json) -> Json {
         "author": login(detail.get("author")),
         "state": if draft && state == "open" { "draft" } else { state },
         "stateLabel": state_label,
-        "branches": format!("{} → {}", text(detail, "headBranch"), text(detail, "baseBranch")),
+        "branches": format!("{} › {}", text(detail, "headBranch"), text(detail, "baseBranch")),
         "labels": labels,
         "reviewers": reviewers,
         "mergeability": text(detail, "mergeability"),

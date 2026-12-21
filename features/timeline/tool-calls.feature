@@ -700,7 +700,7 @@ Feature: Tool calls and file changes
   Scenario: A file change that renamed a file shows where it came from
     Given the agent renamed "src/cart.ts" to "src/basket.ts"
     When the user opens the file change's details
-    Then the details list the rename as "src/cart.ts → src/basket.ts"
+    Then the details list the rename as "src/cart.ts › src/basket.ts"
 
   @shared
   Scenario: A call is labelled by what it did
