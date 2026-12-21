@@ -715,7 +715,7 @@ Feature: CLIProxyAPI
       Then the account "user@example.com" is healthy again
       And the page shows rich account health without credentials
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario: Recent requests expose useful KPIs but never upstream diagnostics
       Given the CLIProxyAPI plugin runs the fake binary
       And the proxy handed out a failed request with credentials in its diagnostics
@@ -726,7 +726,7 @@ Feature: CLIProxyAPI
 
   Rule: Routing and user config survive a managed proxy restart
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario: Choosing a routing strategy preserves it and the user's other config
       Given the CLIProxyAPI plugin runs the fake binary
       And the fake CLIProxyAPI holds custom user config
@@ -746,9 +746,7 @@ Feature: CLIProxyAPI
       And the page shows the "claude" key "sk-a…mnop"
       And the page shows the log line "POST /v1/messages 200"
 
-    # The MC scenarios above check the state and message the page is given; no page step
-    # shows them yet.
-    @desktop @mobile @backlog
+    @desktop @mobile @backlog-mobile
     Scenario: The page says why the proxy is not running
       Given the CLIProxyAPI page with the proxy "failed" saying "Port 18561 is in use by another program"
       Then the page says the proxy did not start, saying "Port 18561 is in use by another program"

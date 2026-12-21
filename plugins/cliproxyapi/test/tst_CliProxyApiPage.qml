@@ -1312,6 +1312,7 @@ Item {
                         tokens: 1500,
                         reasoningEffort: "",
                         serviceTier: "",
+                        errorCode: "rate_limited",
                         error: "rate limited\nretry after 60s"
                     }
                 ]
@@ -1319,6 +1320,10 @@ Item {
             tryVerify(() => find("cliproxyapiRequest:r1") !== null);
             verify(find("cliproxyapiRequest:r2") !== null);
             verify(find("cliproxyapiRequest:r1").visible);
+            // The proxy's error code shows beside a failed request, and nothing beside a good one.
+            compare(find("cliproxyapiRequestCode:r2").text, "rate_limited");
+            verify(find("cliproxyapiRequestCode:r2").visible);
+            verify(!find("cliproxyapiRequestCode:r1").visible);
             mouseClick(find("cliproxyapiRequestsFailed"));
             tryVerify(() => find("cliproxyapiRequest:r1") === null);
             verify(find("cliproxyapiRequest:r2") !== null);
