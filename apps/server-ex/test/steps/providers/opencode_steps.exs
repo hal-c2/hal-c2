@@ -4920,10 +4920,10 @@ defmodule HalC2.Steps.Providers.Opencode do
     }
   end
 
-  defp child_said(text, child \\ @session) do
+  defp child_said(text, child \\ @session, message_id \\ "child-late") do
     child_update(child, %{
       "sessionUpdate" => "agent_message_chunk",
-      "messageId" => "child-late",
+      "messageId" => message_id,
       "content" => %{"type" => "text", "text" => text}
     })
   end
@@ -5080,6 +5080,116 @@ defmodule HalC2.Steps.Providers.Opencode do
     assert [%{"status" => "completed"}, %{"status" => "completed"}] = subagents(context)
     context
   end
+
+  # --- a resumed call's own report (upstream pingdotgg/t3code#36386) -----------------------------
+
+  # The first call's run said its answer, but OpenCode's report of that run's end never came;
+  # the agent then calls the child again by its session, which starts a run of its own.
+  step "the completion report for an earlier call to the same child was lost", context do
+    context
+    |> started_a([steer_turn(true)])
+    |> child_reports(child_said("First answer.", @session, "child-run-1"))
+    |> steer()
+  end
+
+  step "the resumed child reports its result", context do
+    context
+    |> child_reports(child_said("Second answer.", @session, "child-run-2"))
+    |> child_reports(child_status(@root, @session, "completed"))
+  end
+
+  step "both calls leave the running list and the resumed call shows its own result", context do
+    await_no_background(context)
+
+    results =
+      for sub <- subagents(context),
+          do: {get_in(sub, ["nativeTaskRef", "nativeId"]), sub["status"], sub["result"]}
+
+    assert Enum.sort(results) == [
+             {"call-1", "completed", "First answer."},
+             {"task-2", "completed", "Second answer."}
+           ]
+
+    context
+  end
+
+  # --- HAL-C2's tools on the first turn (upstream pingdotgg/t3code#35084) -------------------------
+  #
+  # OpenCode takes a session's MCP servers in `session/new` (or `session/load`) and registers
+  # each before it answers (its ACP agent awaits `mcp.add` for every server), and the MC
+  # prompts only the session that answer names. The first turn is held until the step has
+  # called one of HAL-C2's tools with what OpenCode was given.
+
+  step "a new OpenCode 2 thread attaches its per-thread HAL-C2 MCP server", context do
+    HalC2.Test.Mc.ensure(HalC2.Mcp)
+
+    turn = %{
+      "match" => "first",
+      "steps" => [%{"waitFile" => "tools-called"}, %{"text" => "Done."}]
+    }
+
+    context |> opencode_2([turn]) |> FakeAcp.thread(@thread) |> Map.put(:thread, @thread)
+  end
+
+  step "the first prompt is sent immediately afterward", context do
+    context = FakeAcp.send_message(context, "first")
+    await_fake(context, fn _log -> prompts(context) != [] end)
+    context
+  end
+
+  step "HAL-C2 waits for OpenCode's MCP tool list to include the newly attached tools before sending the prompt",
+       context do
+    methods = for %{"recv" => %{"method" => method}} <- FakeAcp.log(context), do: method
+    sessions = Enum.filter(methods, &(&1 in ~w(session/new session/load session/resume)))
+
+    assert ["session/new"] = sessions
+
+    assert Enum.find_index(methods, &(&1 == "session/new")) <
+             Enum.find_index(methods, &(&1 == "session/prompt"))
+
+    assert server_names(context) == ["hal-c2"]
+    # The prompt names the session OpenCode's answer to `session/new` gave.
+    assert [%{"sessionId" => @root}] = prompts(context)
+    context
+  end
+
+  step "the agent can call HAL-C2's MCP tools on that first turn", context do
+    [%{"params" => %{"mcpServers" => servers}}] = FakeAcp.received(context, "session/new")
+    server = Enum.find(servers, &(&1["name"] == "hal-c2"))
+
+    body =
+      JSON.encode!(%{
+        "jsonrpc" => "2.0",
+        "id" => 1,
+        "method" => "tools/call",
+        "params" => %{"name" => "hal_c2_thread_list", "arguments" => %{}}
+      })
+
+    # The tools find the calling thread through its sidebar row.
+    thread_id = World.thread_id(context, @thread)
+    :ok = HalC2.Shell.subscribe(self())
+    World.await_row(thread_id, & &1)
+
+    assert {200, %{"result" => %{"structuredContent" => listed}}} =
+             HalC2.Mcp.handle(mcp_authorization(server), body)
+
+    assert listed["currentThreadId"] == thread_id
+
+    assert [%{"status" => "running"}] =
+             thread_id |> HalC2.Streams.state() |> StreamState.list("run")
+
+    File.write!(Path.join(FakeAcp.fake(context).dir, "tools-called"), "")
+    FakeAcp.await_run(context, "completed")
+    context
+  end
+
+  # The credential the `hal-c2` server was given: in a header over HTTP, else in the
+  # bridge command's environment.
+  defp mcp_authorization(%{"headers" => headers}),
+    do: Enum.find_value(headers, &(&1["name"] == "Authorization" && &1["value"]))
+
+  defp mcp_authorization(%{"env" => env}),
+    do: Enum.find_value(env, &(&1["name"] == "HAL_C2_ACP_MCP_AUTHORIZATION" && &1["value"]))
 
   # --- OpenCode 2.2's own subagent shapes ------------------------------------------------------
   #
