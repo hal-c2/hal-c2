@@ -3340,7 +3340,10 @@ Feature: Claude
     Then Claude receives that choice
 
   # Upstream #36384: Claude can show a full draft before asking a question.
-  @backlog @shared @priority-high
+  # The MC shows the draft as Claude's own assistant message, which the clients already
+  # render as Markdown in the timeline above the question card; their runners have no
+  # steps for it yet.
+  @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Claude can show a full draft before asking a question
     Given Claude has a Markdown draft the user needs to review during a turn
     When Claude sends it with send_to_user before asking a question

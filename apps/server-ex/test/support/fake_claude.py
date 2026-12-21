@@ -540,6 +540,20 @@ for line in sys.stdin:
     if os.path.exists(os.environ.get("FAKE_CLAUDE_REJECT_RESUME_FILE", "")) and text == "Continue where you left off.":
         send({"type": "result", "subtype": "success", "is_error": True, "api_error_status": 429, "result": "Rate limited", "session_id": session})
         continue
+    # "draft then ask" with the draft on the lines after it: as Claude 5.1+ does, the text
+    # it writes before its tool calls arrives only as a summary, so it sends the draft
+    # whole with HAL-C2's send_to_user, then asks about it (Upstream #36384).
+    if text.startswith("draft then ask\n"):
+        draft = text.split("\n", 1)[1]
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}d", "role": "assistant", "content": [
+            {"type": "thinking", "thinking": "Drafted the announcement."},
+            {"type": "tool_use", "id": f"send-{turn}", "name": "mcp__hal-c2__send_to_user", "input": {"message": draft}}]}})
+        send({"type": "user", "session_id": session, "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": f"send-{turn}", "content": [{"type": "text", "text": json.dumps({"message": "Shown to the user. Don't repeat it."})}]}]}})
+        send({"type": "control_request", "request_id": "perm-1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": [
+            {"question": "Should I post the draft above?", "header": "Draft", "multiSelect": False,
+             "options": [{"label": "Post it", "description": ""}, {"label": "Revise it", "description": ""}]}]}}})
+        continue
     # "/compact": Claude summarises the conversation (compact_boundary) and answers with
     # a result that echoes the message's uuid, as Claude Code 2.1.285 does.
     if command == "/compact":
