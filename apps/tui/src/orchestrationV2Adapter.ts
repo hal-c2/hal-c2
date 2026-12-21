@@ -840,7 +840,6 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       .filter((run) => run.status === "queued")
       .map((run) => [run.id as string, run] as const),
   );
-  const compacting = compactsRun(projection.runs.find(isActiveRun), projection.messages);
   const intents = new Map<string, TuiMessageIntent>();
   for (const turnItem of projection.turnItems) {
     if (turnItem.type !== "user_message") continue;
@@ -885,6 +884,11 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
   const latestRun = deriveLatestThreadRun(settled);
   const runStop = runStopOf(projection);
   const runtime = deriveThreadRuntime(settled);
+  // The run Send now names (the session's active turn), so the label and the skip agree.
+  const compacting = compactsRun(
+    projection.runs.find((run) => run.id === runtime?.activeRunId),
+    projection.messages,
+  );
   const proposedPlans = projection.plans.flatMap((plan) => {
     if (plan.kind !== "proposed_plan") return [];
     const item = projection.turnItems.findLast(

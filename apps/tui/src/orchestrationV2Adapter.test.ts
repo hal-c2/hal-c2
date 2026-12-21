@@ -16,6 +16,7 @@ import {
   presentTuiShell,
   compactsRun,
   presentTuiThread,
+  type TuiQueuedMessage,
   type TuiThreadExtras,
 } from "./orchestrationV2Adapter.ts";
 
@@ -404,6 +405,53 @@ describe("orchestration V2 TUI presentation", () => {
     expect((result as TuiThreadExtras).pendingBackgroundTasks).toEqual([
       { taskId: "bg-1", description: "dev server" },
     ]);
+  });
+
+  it("offers to skip the compaction on a queued message only while the active run is a bare /compact", () => {
+    const base = projection();
+    const run = (id: string, fields: Record<string, unknown>) => ({
+      id: RunId.make(id),
+      threadId,
+      ordinal: id === "run-active" ? 1 : 2,
+      requestedAt: now,
+      startedAt: fields.status === "queued" ? null : now,
+      completedAt: null,
+      userMessageId: `m-${id}`,
+      queuePosition: null,
+      ...fields,
+    });
+    const message = (id: string, runId: string, text: string) => ({
+      id,
+      threadId,
+      runId: RunId.make(runId),
+      nodeId: null,
+      role: "user",
+      text,
+      attachments: [],
+      streaming: false,
+      createdAt: now,
+      updatedAt: now,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const queuedOf = (activeText: string) =>
+      presentTuiThread({
+        ...base,
+        runs: [
+          run("run-active", { status: "running" }),
+          run("run-q", { status: "queued", queuePosition: 1 }),
+        ],
+        messages: [
+          message("m-run-active", "run-active", activeText),
+          message("m-run-q", "run-q", "a"),
+        ],
+      } as never).messages.find((entry) => (entry.id as string) === "m-run-q") as
+        | { queued?: TuiQueuedMessage }
+        | undefined;
+
+    expect(queuedOf("/compact")?.queued?.compacting).toBe(true);
+    expect(queuedOf("/compact keep the tests")?.queued?.compacting).toBeUndefined();
+    expect(queuedOf("fix the bug")?.queued?.compacting).toBeUndefined();
   });
 
   it("says the queue is held only while a held run waits in it", () => {
