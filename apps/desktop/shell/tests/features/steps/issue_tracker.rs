@@ -301,14 +301,41 @@ fn answer(mc: &mut FakeMc, rpc: &Rpc) -> Outcome {
     }
 }
 
-/// The settings the MC part refuses, and why: its `validate_settings`.
+/// The access an agent may run with, as the MC part's `@runtime_modes`.
+const RUNTIME_MODES: [&str; 4] = [
+    "approval-required",
+    "auto-accept-edits",
+    "auto",
+    "full-access",
+];
+
+/// The settings the MC part refuses, and why: its `validate_settings`, check for check, so a
+/// row the fake accepts is one the MC would.
 fn refused(settings: &Json) -> Option<String> {
     let repositories = &settings["repositories"];
+    let part = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+    };
     let named = |each: &Json| {
         each.as_str().is_some_and(|name| {
             let parts: Vec<&str> = name.split('/').collect();
-            parts.len() == 2 && parts.iter().all(|part| !part.is_empty())
+            parts.len() == 2 && parts.iter().all(|each| part(each))
         })
+    };
+    // An agent names its provider, and any model, options and access it gives are well formed.
+    let agent = |agent: &Json| {
+        agent["provider"]
+            .as_str()
+            .is_some_and(|provider| !provider.trim().is_empty())
+            && (agent["model"].is_null() || agent["model"].is_string())
+            && (agent["modelOptions"].is_null() || agent["modelOptions"].is_object())
+            && (agent["runtimeMode"].is_null()
+                || agent["runtimeMode"]
+                    .as_str()
+                    .is_some_and(|mode| RUNTIME_MODES.contains(&mode)))
     };
     if !(repositories.is_null()
         || repositories
@@ -321,7 +348,7 @@ fn refused(settings: &Json) -> Option<String> {
         return Some("pollMinutes: look at most once a minute.".into());
     }
     for role in ["prioritising", "followingUp", "summarising", "implementing"] {
-        if text(&settings[role]["provider"]).trim().is_empty() {
+        if !agent(&settings[role]) {
             return Some(format!("{role}: name the agent that runs it."));
         }
     }
@@ -334,6 +361,10 @@ fn refused(settings: &Json) -> Option<String> {
         if text(&settings[prompt]).trim().is_empty() {
             return Some(format!("{prompt}: the prompt cannot be empty."));
         }
+    }
+    let label = &settings["issueLabel"];
+    if !(label.is_null() || label.is_string()) {
+        return Some("issueLabel: give it as text.".into());
     }
     None
 }
