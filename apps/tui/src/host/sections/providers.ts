@@ -166,6 +166,9 @@ export function providersSection(host: SectionHost): SettingsSection {
   let flow: { readonly id: string; readonly paste: boolean } | null = null;
   // Counts Connect presses, so only the latest one's stream may report.
   let attempt = 0;
+  // The sign-in the latest Connect started: its id once the MC names it (its stream or the
+  // start's reply, even after the page left), whether it is over, and the start in flight.
+  let started: { id: string | null; over: boolean; settled: Promise<void> } | null = null;
   // Counts leaves, so a sign-in whose save lands after the page left does not start.
   let visit = 0;
   const leaveProvider = () => {
@@ -173,6 +176,7 @@ export function providersSection(host: SectionHost): SettingsSection {
     stopSignIn?.();
     stopSignIn = null;
     flow = null;
+    started = null;
     revealed = false;
     signIn = null;
   };
@@ -206,7 +210,9 @@ export function providersSection(host: SectionHost): SettingsSection {
     const at = visit;
     const mine = ++attempt;
     const current = () => visit === at && attempt === mine;
-    void host.track(
+    const record = { id: null as string | null, over: false, settled: Promise.resolve() };
+    started = record;
+    record.settled = host.track(
       changeSettings(client, LOCAL, (current) =>
         withInstance(
           current as Json,
@@ -219,6 +225,8 @@ export function providersSection(host: SectionHost): SettingsSection {
           stopSignIn =
             client.subscribeProviderAuth?.(provider.instanceId, (state) => {
               if (!current()) return;
+              record.id = state.flowId ?? record.id;
+              record.over = ["succeeded", "failed", "cancelled"].includes(state.phase ?? "");
               signIn = signInText(state) ?? signIn;
               flow =
                 state.flowId &&
@@ -234,7 +242,9 @@ export function providersSection(host: SectionHost): SettingsSection {
         })
         .then(
           // The sign-in's own stream tells how it goes; the reply only starts it.
-          () => {
+          (reply) => {
+            const named = (reply as { flowId?: string | null } | undefined)?.flowId;
+            if (record.id === null && named) record.id = named;
             if (current()) load();
           },
           (cause) => {
@@ -276,21 +286,37 @@ export function providersSection(host: SectionHost): SettingsSection {
    * signed in meanwhile keeps its account.
    */
   const useCodexCliLogin = (provider: WireProvider) => {
-    const running = flow;
+    const running = started;
     leaveProvider();
-    const cancelled = running
-      ? client
-          .mcCall("provider.auth.cancel", { instanceId: provider.instanceId, flowId: running.id })
-          // Already over is the same as cancelled.
-          .then(
-            () => {},
-            () => {},
-          )
-      : Promise.resolve();
+    // A sign-in still starting is waited for, so its id is known; one that cannot be
+    // cancelled keeps the managed mode, and the user is told why.
+    const cancelled: Promise<boolean> =
+      running === null
+        ? Promise.resolve(true)
+        : running.settled.then(() =>
+            running.id === null || running.over
+              ? true
+              : client
+                  .mcCall("provider.auth.cancel", {
+                    instanceId: provider.instanceId,
+                    flowId: running.id,
+                  })
+                  .then(
+                    () => true,
+                    (cause) => {
+                      host.status(
+                        `Could not stop the ChatGPT sign-in: ${errorText(cause)}`,
+                        "error",
+                      );
+                      return false;
+                    },
+                  ),
+          );
     void host.track(
       cancelled
-        .then(() => client.getServerConfig())
+        .then((stopped) => (stopped ? client.getServerConfig() : null))
         .then((config) => {
+          if (config === null) return;
           const now = (config.providers as unknown as WireProvider[] | undefined)?.find(
             (known) => known.instanceId === provider.instanceId,
           );

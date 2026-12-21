@@ -245,6 +245,7 @@ describe("providers settings", () => {
 
   it("cancels the running sign-in before saving the Codex CLI's login", async () => {
     const { host, fake, document, streams, waiting } = await openCodex();
+    fake.settings.on("provider.auth.cancel", () => ({}));
     host.dispatch("section.activate", { id: "connect-chatgpt" });
     await host.settled();
     streams[0]!.push(waiting);
@@ -261,6 +262,44 @@ describe("providers settings", () => {
       methods.lastIndexOf("hal-c2.writeSettings"),
     );
     expect(JSON.stringify(document.settings)).toContain('"existing"');
+    host.destroy();
+  });
+
+  it("cancels a sign-in still starting before saving the Codex CLI's login", async () => {
+    const { host, fake, document } = await openCodex();
+    // A first press saved the managed mode, so the CLI's login is offered while the next starts.
+    host.dispatch("section.activate", { id: "connect-chatgpt" });
+    await host.settled();
+    fake.settings.on("provider.auth.start", () => ({ instanceId: "codex", flowId: "flow-2" }));
+    fake.settings.on("provider.auth.cancel", () => ({}));
+    const start = fake.settings.hold("provider.auth.start");
+    host.dispatch("section.activate", { id: "connect-chatgpt" });
+    await start.arrived;
+    // The stream has said nothing yet, so only the start's reply names the sign-in.
+    host.dispatch("section.activate", { id: "use-codex-cli" });
+    start.release();
+    await host.settled();
+    expect(fake.settings.callsTo("provider.auth.cancel")[0]?.payload).toEqual({
+      instanceId: "codex",
+      flowId: "flow-2",
+    });
+    expect(JSON.stringify(document.settings)).toContain('"existing"');
+    host.destroy();
+  });
+
+  it("keeps the ChatGPT login when its sign-in cannot be cancelled", async () => {
+    const { host, fake, document, streams, waiting } = await openCodex();
+    fake.settings.on("provider.auth.cancel", () => {
+      throw new Error("The MC is busy.");
+    });
+    host.dispatch("section.activate", { id: "connect-chatgpt" });
+    await host.settled();
+    streams[0]!.push(waiting);
+    await host.settled();
+    host.dispatch("section.activate", { id: "use-codex-cli" });
+    await host.settled();
+    expect(fake.settings.callsTo("provider.auth.cancel")).toHaveLength(1);
+    expect(JSON.stringify(document.settings)).not.toContain('"existing"');
     host.destroy();
   });
 
