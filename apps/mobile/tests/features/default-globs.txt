@@ -10,6 +10,7 @@ composer/queue-and-steer.feature:A queued message cannot be edited while a quest
 composer/queue-and-steer.feature:A queued message offers to send it now*
 composer/queue-and-steer.feature:A queued message that quotes the agent*
 composer/queue-and-steer.feature:A queued message on a stopped thread*
+composer/queue-and-steer.feature:Send now during a compaction offers to skip it
 composer/queue-and-steer.feature:A second save of a queued message*
 composer/queue-and-steer.feature:Leaving the thread keeps the edit
 composer/queue-and-steer.feature:A save that finishes after a newer edit began*
