@@ -29,15 +29,19 @@ export function clip(text: string, width: number): string {
 
 /**
  * `text` broken into rows of at most `width` columns: at its own newlines, then at spaces,
- * and inside a word only when the word alone is wider than a row.
+ * and inside a word only when the word alone is wider than a row. With `maxRows`, wrapping
+ * stops once more than `maxRows` rows exist (the result then has `maxRows + 1` rows or so), so
+ * a huge text costs no more than the rows kept.
  */
-export function wrapCells(text: string, width: number): string[] {
+export function wrapCells(text: string, width: number, maxRows = Infinity): string[] {
   const rows: string[] = [];
   for (const paragraph of text.replace(/\s+$/, "").split("\n")) {
     let row = "";
     for (const word of paragraph.split(" ")) {
+      if (rows.length > maxRows) return rows;
       let rest = word;
       while (Bun.stringWidth(rest) > width) {
+        if (rows.length > maxRows) return rows;
         if (row !== "") {
           rows.push(row);
           row = "";

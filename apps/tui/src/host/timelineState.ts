@@ -1252,7 +1252,7 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
   ];
 }
 
-/** Most rows an error's detail takes; a longer one ends in a count of what is left. */
+/** Most rows an error's detail takes; a longer one ends in a line saying the rest is cut. */
 const ERROR_DETAIL_ROWS = 40;
 
 /** The rows of an error's detail when the row's own line would clip it; null when it fits. */
@@ -1265,10 +1265,11 @@ function errorDetailRows(entry: WorkLogEntry, ctx: RowContext): string[] | null 
     Bun.stringWidth(detail) <=
       Math.max(8, ctx.width - Bun.stringWidth(workLogLabel(entry)) - 8 - toolMark(entry).length);
   if (fits) return null;
-  const rows = wrapCells(detail, Math.max(8, ctx.width - 6));
+  // Wrapping stops past the cap: a huge detail is not wrapped whole on every rebuild.
+  const rows = wrapCells(detail, Math.max(8, ctx.width - 6), ERROR_DETAIL_ROWS);
   return rows.length <= ERROR_DETAIL_ROWS
     ? rows
-    : [...rows.slice(0, ERROR_DETAIL_ROWS), `… ${rows.length - ERROR_DETAIL_ROWS} more lines`];
+    : [...rows.slice(0, ERROR_DETAIL_ROWS), "… more lines"];
 }
 
 /** The last lines of an output: what an opened command shows. */

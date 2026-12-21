@@ -63,4 +63,26 @@ describe("an error row's detail", () => {
     expect(rows.some((row) => row.includes("exit 1"))).toBe(true);
     expect(rows.filter((row) => row.startsWith("    "))).toEqual([]);
   });
+
+  it("shows 40 rows then says the rest is cut, however long the detail is", () => {
+    const lines = Array.from({ length: 100 }, (_, i) => `line ${i}`);
+    const rows = rowsOf(lines.join("\n"), 50);
+    const at = rows.findIndex((row) => row.includes("line 0"));
+    expect(rows.slice(at, at + 40).map((row) => row.trim())).toEqual(lines.slice(0, 40));
+    expect(rows[at + 40]?.trim()).toBe("… more lines");
+    expect(rows.length).toBe(at + 41);
+  });
+
+  it("keeps a detail of exactly 40 rows whole", () => {
+    const lines = Array.from({ length: 40 }, (_, i) => `line ${i}`);
+    const text = rowsOf(lines.join("\n"), 50).join("\n");
+    expect(text).toContain("line 39");
+    expect(text).not.toContain("more lines");
+  });
+
+  it("caps one huge unbroken token", () => {
+    const rows = rowsOf("x".repeat(2_000_000), 50);
+    expect(rows.filter((row) => row.startsWith("    ")).length).toBe(41);
+    expect(rows.at(-1)?.trim()).toBe("… more lines");
+  });
 });
