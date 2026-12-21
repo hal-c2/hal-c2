@@ -433,7 +433,9 @@ defmodule HalC2.Acp.ThreadRuntime do
               format(reason)
           end
 
-        finish(state, "failed", start_failure(label, failure))
+        # A registry agent that died starting (`exits/1`) adds what it last printed.
+        failure = HalC2.Acp.Stderr.last_words(start_failure(label, failure), reason)
+        finish(state, "failed", failure)
         {:reply, :ok, %{state | turn: nil}}
     end
   end
