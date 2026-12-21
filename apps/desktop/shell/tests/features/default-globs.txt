@@ -115,6 +115,7 @@ composer/queue-and-steer.feature:A queued message's attachments are listed*
 composer/queue-and-steer.feature:Editing a queued message can drop its attachments
 composer/queue-and-steer.feature:A queued message offers to send it now*
 composer/queue-and-steer.feature:A queued message on a stopped thread*
+composer/queue-and-steer.feature:Send now during a compaction offers to skip it
 composer/queue-and-steer.feature:One queue action at a time
 composer/queue-and-steer.feature:The steer shortcut sends the first queued message*
 composer/queue-and-steer.feature:Sending with Mod+Enter during a turn*

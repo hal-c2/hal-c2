@@ -398,6 +398,7 @@ composer/queue-and-steer.feature: One queue action at a time
 composer/queue-and-steer.feature: Queued messages are listed in the order they run
 composer/queue-and-steer.feature: Removing a queued message cancels its run
 composer/queue-and-steer.feature: Saving an edited queued message changes it and gives the draft back
+composer/queue-and-steer.feature: Send now during a compaction offers to skip it
 composer/queue-and-steer.feature: Sending with Mod+Enter during a turn follows the follow-up setting [queue, Mod+Enter, is queued]
 composer/queue-and-steer.feature: Sending with Mod+Enter during a turn follows the follow-up setting [queue, Mod+Shift+Enter, steers the running turn]
 composer/queue-and-steer.feature: Sending with Mod+Enter during a turn follows the follow-up setting [steer, Mod+Enter, steers the running turn]
