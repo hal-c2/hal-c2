@@ -14,7 +14,9 @@ import * as DateTime from "effect/DateTime";
 
 import {
   presentTuiShell,
+  compactsRun,
   presentTuiThread,
+  type TuiQueuedMessage,
   type TuiThreadExtras,
 } from "./orchestrationV2Adapter.ts";
 
@@ -405,6 +407,53 @@ describe("orchestration V2 TUI presentation", () => {
     ]);
   });
 
+  it("offers to skip the compaction on a queued message only while the active run is a bare /compact", () => {
+    const base = projection();
+    const run = (id: string, fields: Record<string, unknown>) => ({
+      id: RunId.make(id),
+      threadId,
+      ordinal: id === "run-active" ? 1 : 2,
+      requestedAt: now,
+      startedAt: fields.status === "queued" ? null : now,
+      completedAt: null,
+      userMessageId: `m-${id}`,
+      queuePosition: null,
+      ...fields,
+    });
+    const message = (id: string, runId: string, text: string) => ({
+      id,
+      threadId,
+      runId: RunId.make(runId),
+      nodeId: null,
+      role: "user",
+      text,
+      attachments: [],
+      streaming: false,
+      createdAt: now,
+      updatedAt: now,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const queuedOf = (activeText: string) =>
+      presentTuiThread({
+        ...base,
+        runs: [
+          run("run-active", { status: "running" }),
+          run("run-q", { status: "queued", queuePosition: 1 }),
+        ],
+        messages: [
+          message("m-run-active", "run-active", activeText),
+          message("m-run-q", "run-q", "a"),
+        ],
+      } as never).messages.find((entry) => (entry.id as string) === "m-run-q") as
+        | { queued?: TuiQueuedMessage }
+        | undefined;
+
+    expect(queuedOf("/compact")?.queued?.compacting).toBe(true);
+    expect(queuedOf("/compact keep the tests")?.queued?.compacting).toBeUndefined();
+    expect(queuedOf("fix the bug")?.queued?.compacting).toBeUndefined();
+  });
+
   it("says the queue is held only while a held run waits in it", () => {
     const base = projection();
     const queued = (queueHeld: boolean) => ({
@@ -515,5 +564,27 @@ describe("orchestration V2 TUI presentation", () => {
       expect(stopNotice("completed").detail).toBeUndefined();
       expect(stopNotice("interrupted", "Loop").detail).toBe("The agent is repeating itself.");
     });
+  });
+});
+
+describe("compactsRun", () => {
+  const run = { userMessageId: "m" };
+  const compacts = (text: string, attachments: unknown[] = []) =>
+    compactsRun(run, [{ id: "m", text, attachments }]);
+
+  it("is true only for a bare /compact, however spaced or cased", () => {
+    expect(compacts("/compact")).toBe(true);
+    expect(compacts("  /COMPACT \n")).toBe(true);
+  });
+
+  it("is false when instructions or an attachment make it a message the provider reads", () => {
+    expect(compacts("/compact keep the tests")).toBe(false);
+    expect(compacts("/compact", [{ id: "a" }])).toBe(false);
+    expect(compacts("/logout")).toBe(false);
+  });
+
+  it("is false without a run or before its message is read", () => {
+    expect(compactsRun(undefined, [{ id: "m", text: "/compact" }])).toBe(false);
+    expect(compactsRun(run, [])).toBe(false);
   });
 });

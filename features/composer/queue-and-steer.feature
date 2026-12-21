@@ -520,7 +520,7 @@ Feature: Follow-ups while the agent is working
 
   # Upstream #25837: Send now during a compaction is offered even where the provider cannot
   # steer, and skips the compaction.
-  @shared @backlog-tui @priority-high
+  @shared @priority-high
   Scenario: Send now during a compaction offers to skip it
     Given the thread is compacting its context and "a" is queued
     Then the user is offered to skip the compaction and send "a"

@@ -257,29 +257,34 @@ const line = (
 ): TimelineLine => ({ text, action, payload, right, image: null, parts: null });
 
 /** A waiting message's status and its controls: Send now, Edit and Remove (no reordering). The status is a part too, since parts replace the line's text when drawn. */
-const QUEUED_CONTROLS_WIDTH = Bun.stringWidth("  ⏩ Send now · ✎ Edit · ✕ Remove");
+const SEND_NOW = "⏩ Send now";
+/** Send now during a compaction stops it first, and says so. */
+const SKIP_COMPACTION = "⏩ Skip compaction and send";
+const sendNowLabel = (queued: TuiQueuedMessage) => (queued.compacting ? SKIP_COMPACTION : SEND_NOW);
+const queuedControlsWidth = (queued: TuiQueuedMessage) =>
+  Bun.stringWidth(`  ${sendNowLabel(queued)} · ✎ Edit · ✕ Remove`);
 
-const queuedLine = (waiting: string, runId: string, palette: Palette): TimelineLine => ({
+const queuedLine = (waiting: string, queued: TuiQueuedMessage, palette: Palette): TimelineLine => ({
   ...line(styled(chunk(waiting, { fg: palette.warning }))),
   parts: [
     { text: styled(chunk(waiting, { fg: palette.warning })), action: "", payload: null },
     { text: styled(chunk("  ")), action: "", payload: null },
     {
-      text: styled(chunk("⏩ Send now", { fg: palette.warning })),
+      text: styled(chunk(sendNowLabel(queued), { fg: palette.warning })),
       action: "composer.queue.sendNow",
-      payload: { runId },
+      payload: { runId: queued.runId },
     },
     { text: styled(chunk(" · ", { fg: palette.dim })), action: "", payload: null },
     {
       text: styled(chunk("✎ Edit", { fg: palette.dim })),
       action: "composer.queue.edit",
-      payload: { runId },
+      payload: { runId: queued.runId },
     },
     { text: styled(chunk(" · ", { fg: palette.dim })), action: "", payload: null },
     {
       text: styled(chunk("✕ Remove", { fg: palette.dim })),
       action: "composer.queue.remove",
-      payload: { runId },
+      payload: { runId: queued.runId },
     },
   ],
 });
@@ -895,7 +900,7 @@ function pushFoldable(
         Math.max(
           longest,
           sender ? Bun.stringWidth(sender) : 0,
-          waiting ? Bun.stringWidth(waiting) + QUEUED_CONTROLS_WIDTH : 0,
+          waiting ? Bun.stringWidth(waiting) + queuedControlsWidth(queued!) : 0,
           marker && !waiting ? Bun.stringWidth(marker) : 0,
         ) + 4,
       ),
@@ -906,7 +911,7 @@ function pushFoldable(
       attachmentLines(attachment, Math.max(8, innerWidth), ctx),
     );
     const head = [
-      ...(waiting && queued ? [queuedLine(waiting, queued.runId, palette)] : []),
+      ...(waiting && queued ? [queuedLine(waiting, queued, palette)] : []),
       ...(marker && !waiting ? [line(styled(chunk(marker, { fg: palette.dim })))] : []),
       ...(sender && senderThreadId
         ? [

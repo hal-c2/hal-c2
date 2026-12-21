@@ -263,3 +263,40 @@ step(
     expect(callsTo(ctx, effect === "send" ? "removeQueued" : "sendQueuedNow")).toHaveLength(0);
   },
 );
+
+// --- Send now during a compaction ----------------------------------------------------------
+
+step(
+  "the thread is compacting its context and {string} is queued",
+  async (ctx: World, text: string) => {
+    await updateThread(
+      ctx,
+      (detail) =>
+        ({
+          ...detail,
+          session: { ...(detail.session as object), status: "running", activeTurnId: "turn-live" },
+          messages: [
+            ...detail.messages,
+            message(`queued-${text}`, "user", text, 5, {
+              queued: { runId: runOf(text), position: 1, held: false, compacting: true },
+            } as never),
+          ],
+        }) as unknown as OrchestrationThread,
+    );
+  },
+);
+
+step(
+  "the user is offered to skip the compaction and send {string}",
+  async (ctx: World, text: string) => {
+    expect(labels(ctx, text)[0]).toBe("⏩ Skip compaction and send");
+    const send = controlsOf(ctx, text)[0]!;
+    expect(send.action).toBe("composer.queue.sendNow");
+    ctx.host!.dispatch(send.action, send.payload);
+    await settle(ctx);
+    // The MC decides how the message goes next; the TUI names the turn it would skip.
+    expect(callsTo(ctx, "sendQueuedNow").map((call) => call.args.slice(1))).toEqual([
+      [runOf(text), "turn-live"],
+    ]);
+  },
+);
