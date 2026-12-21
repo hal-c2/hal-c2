@@ -1,6 +1,7 @@
 import {
   USAGE_CONTRACT_VERSION,
   USAGE_MERGE_COMPATIBLE_SINCE,
+  type UsageSource,
   type UsageSourceAccount,
   type UsageSummary,
 } from "@hal-c2/contracts";
@@ -47,41 +48,137 @@ interface ProviderTotal {
   unpricedRecords: number;
 }
 
-/**
- * A summary's buckets added up per provider, the costliest first, and after
- * them the plugin sources other sources already count (such as CLIProxyAPI's).
- */
-export function usageByProvider(summary: UsageSummary): ProviderTotal[] {
-  const sources = new Map(summary.sources.map((source) => [source.fingerprint.provider, source]));
-  const totals = new Map<string, ProviderTotal>();
-  for (const bucket of summary.buckets) {
-    const source = sources.get(bucket.provider);
-    const total = totals.get(bucket.provider) ?? {
-      provider: bucket.provider,
-      label: source?.label ?? PROVIDERS[bucket.provider] ?? bucket.provider,
-      inTotals: source?.countsInTotals !== false,
-      accounts: source?.accounts ?? [],
-      requests: 0,
-      inputTokens: 0,
-      outputTokens: 0,
-      costUsd: 0,
-      unpricedRecords: 0,
-    };
-    total.inputTokens +=
-      bucket.totals.uncachedInputTokens +
-      bucket.totals.cachedInputTokens +
-      bucket.totals.cacheCreationTokens;
-    // Reasoning is part of output already.
-    total.outputTokens += bucket.totals.outputTokens;
-    total.costUsd += bucket.costUsd;
-    total.unpricedRecords += bucket.unpricedRecords;
-    total.requests += bucket.records;
-    totals.set(bucket.provider, total);
-  }
-  return [...totals.values()].toSorted(
-    (a, b) => Number(b.inTotals) - Number(a.inTotals) || b.costUsd - a.costUsd,
-  );
+/** One environment's answer for the totals, and the label its notices name it by. */
+export interface UsageContribution {
+  readonly id: string;
+  readonly label: string;
+  readonly summary: UsageSummary;
 }
+
+/** What the environments' answers add up to, each transcript directory counted once. */
+export interface MergedUsage {
+  /** Per provider, the costliest first, then the plugin sources other sources already count. */
+  readonly totals: ProviderTotal[];
+  /** Records the counted sources could not understand. */
+  readonly skippedRecords: number;
+  /** `<label>: <directory>` for each source a newer read of another environment counts. */
+  readonly duplicates: readonly string[];
+}
+
+/** The transcript directory a source read, as the desktop keys it. */
+const fingerprintOf = (source: UsageSource): string => {
+  const print = source.fingerprint;
+  return [print.hostId, print.provider, print.resolvedHomePath, print.volumeId].join(" ");
+};
+
+const readAt = (summary: UsageSummary): number => {
+  const at = Date.parse(summary.readAt);
+  return Number.isNaN(at) ? -Infinity : at;
+};
+
+/**
+ * The environments' answers merged as the desktop merges them: the newest read
+ * (the lower id on a tie) owns each transcript directory, so a directory two
+ * environments read counts once, and an environment keeps only the providers
+ * whose directories it owns. A provider an answer names no source for is kept.
+ */
+export function mergeUsage(contributions: readonly UsageContribution[]): MergedUsage {
+  const newest = contributions.toSorted(
+    (a, b) => readAt(b.summary) - readAt(a.summary) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  );
+  const owners = new Map<string, string>();
+  const duplicates: string[] = [];
+  for (const contribution of newest) {
+    for (const source of contribution.summary.sources) {
+      if (source.status === "missing") continue;
+      const key = fingerprintOf(source);
+      if (owners.has(key)) {
+        duplicates.push(`${contribution.label}: ${source.fingerprint.resolvedHomePath}`);
+        continue;
+      }
+      owners.set(key, contribution.id);
+    }
+  }
+
+  const labels = new Map<string, string>();
+  const aside = new Set<string>();
+  const accounts = new Map<string, Map<string, UsageSourceAccount>>();
+  const totals = new Map<string, ProviderTotal>();
+  let skippedRecords = 0;
+  for (const contribution of newest) {
+    const live = contribution.summary.sources.filter((source) => source.status !== "missing");
+    const owned = live.filter((source) => owners.get(fingerprintOf(source)) === contribution.id);
+    const counted = new Set(owned.map((source) => source.fingerprint.provider));
+    const disowned = new Set(
+      live.map((source) => source.fingerprint.provider).filter((id) => !counted.has(id)),
+    );
+    for (const source of owned) {
+      const provider = source.fingerprint.provider;
+      skippedRecords += source.malformedRecords ?? 0;
+      if (source.label !== undefined && !labels.has(provider)) labels.set(provider, source.label);
+      if (source.countsInTotals === false) aside.add(provider);
+      const named = accounts.get(provider) ?? new Map<string, UsageSourceAccount>();
+      for (const account of source.accounts ?? []) {
+        const before = named.get(account.account);
+        named.set(
+          account.account,
+          before === undefined
+            ? account
+            : {
+                account: account.account,
+                requests: before.requests + account.requests,
+                totalTokens: before.totalTokens + account.totalTokens,
+                costUsd: before.costUsd + account.costUsd,
+              },
+        );
+      }
+      accounts.set(provider, named);
+    }
+    for (const bucket of contribution.summary.buckets) {
+      if (disowned.has(bucket.provider)) continue;
+      const total = totals.get(bucket.provider) ?? {
+        provider: bucket.provider,
+        label: bucket.provider,
+        inTotals: true,
+        accounts: [],
+        requests: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0,
+        unpricedRecords: 0,
+      };
+      total.inputTokens +=
+        bucket.totals.uncachedInputTokens +
+        bucket.totals.cachedInputTokens +
+        bucket.totals.cacheCreationTokens;
+      // Reasoning is part of output already.
+      total.outputTokens += bucket.totals.outputTokens;
+      total.costUsd += bucket.costUsd;
+      total.unpricedRecords += bucket.unpricedRecords;
+      total.requests += bucket.records;
+      totals.set(bucket.provider, total);
+    }
+  }
+  const listed = [...totals.values()].map((total): ProviderTotal => ({
+    ...total,
+    label: labels.get(total.provider) ?? PROVIDERS[total.provider] ?? total.provider,
+    inTotals: !aside.has(total.provider),
+    accounts: [...(accounts.get(total.provider)?.values() ?? [])].toSorted(
+      (a, b) => b.totalTokens - a.totalTokens,
+    ),
+  }));
+  return {
+    totals: listed.toSorted(
+      (a, b) => Number(b.inTotals) - Number(a.inTotals) || b.costUsd - a.costUsd,
+    ),
+    skippedRecords,
+    duplicates,
+  };
+}
+
+/** One summary's buckets added up per provider, as {@link mergeUsage} adds them. */
+export const usageByProvider = (summary: UsageSummary): ProviderTotal[] =>
+  mergeUsage([{ id: "", label: "", summary }]).totals;
 
 /** The days (and for the past 24 hours the minutes) a read covers, in the user's zone. */
 function windowInput(days: UsageView["days"], now: number, timeZone: string) {
@@ -255,7 +352,7 @@ export function usageSection(host: SectionHost, views: UsageViewStore): Settings
       const chosen = targets();
       const spread = chosen.length > 1;
       const labelOf = (machine: Machine) => machine.label;
-      const ready: UsageSummary[] = [];
+      const ready: UsageContribution[] = [];
       for (const machine of chosen) {
         const answer = answers.get(machine.id);
         if (answer === undefined) continue;
@@ -282,7 +379,7 @@ export function usageSection(host: SectionHost, views: UsageViewStore): Settings
             text: `${labelOf(machine)} runs an older server version and is excluded from totals.`,
           });
         } else {
-          ready.push(answer.summary);
+          ready.push({ id: machine.id, label: labelOf(machine), summary: answer.summary });
         }
       }
       const reading = chosen.some((machine) => answers.get(machine.id)?.status === "scanning");
@@ -291,13 +388,21 @@ export function usageSection(host: SectionHost, views: UsageViewStore): Settings
         if (reading && !spread) items.push({ kind: "note", text: "Reading usage…" });
         else if (reading && !failed) items.push({ kind: "note", text: "Reading usage…" });
       } else {
-        const merged = {
-          buckets: ready.flatMap((summary) => summary.buckets),
-          sources: ready.flatMap((summary) => summary.sources),
-        } as unknown as UsageSummary;
+        const merged = mergeUsage(ready);
+        if (merged.duplicates.length > 0)
+          items.push({
+            kind: "note",
+            text: `Counted once across environments sharing a transcript directory: ${merged.duplicates.join(", ")}`,
+          });
+        if (merged.skippedRecords > 0)
+          items.push({
+            kind: "note",
+            tone: "warning",
+            text: `Skipped ${plural(merged.skippedRecords, "session record")} that could not be read.`,
+          });
         const by = view.metric === "tokens";
         const tokensOf = (total: ProviderTotal) => total.inputTokens + total.outputTokens;
-        const all = usageByProvider(merged).toSorted(
+        const all = merged.totals.toSorted(
           (a, b) =>
             Number(b.inTotals) - Number(a.inTotals) ||
             (by ? tokensOf(b) - tokensOf(a) : b.costUsd - a.costUsd),
