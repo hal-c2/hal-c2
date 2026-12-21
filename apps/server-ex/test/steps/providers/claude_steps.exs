@@ -11564,6 +11564,10 @@ defmodule HalC2.Steps.Providers.Claude do
 
   # Claude keeps transcripts (`FAKE_SESSIONS`) in a config directory of the test's own.
   step "a Claude thread is running on an existing Claude session", context do
+    on_existing_session(context)
+  end
+
+  defp on_existing_session(context) do
     context = World.fake_providers(context)
     World.put_os_env("CLAUDE_CONFIG_DIR", Mc.tmp_dir(context.mc, "claude-clear"))
     World.put_os_env("FAKE_SESSIONS", "1")
@@ -11572,11 +11576,104 @@ defmodule HalC2.Steps.Providers.Claude do
     Map.put(context, :cleared_session, native_session(context))
   end
 
+  # The same, reverted to its first turn first: the /clear turn starts at that turn's message.
+  step "a Claude thread was reverted to an earlier turn of its Claude session", context do
+    context = on_existing_session(context)
+    context = World.post_message(context, @thread, "second question")
+    World.await_runs(context, @thread, ["completed", "completed"])
+    context = World.rollback(context, @thread, 1, %{"restoreFiles" => false})
+    assert {:ok, _} = context.reply
+    context
+  end
+
   step "the user runs native {string} and Claude initializes a new session id",
        %{args: [command]} = context do
-    context = World.post_message(context, @thread, command)
-    World.await_runs(context, @thread, ["completed", "completed"])
+    Map.put(context, :clear_run, completed_run(context, command))
+  end
+
+  step "the /clear turn records no message from the cleared session as where to resume",
+       context do
+    turn =
+      World.stream(context, @thread)
+      |> StreamState.list("provider-turn")
+      |> Enum.find(&(&1["ordinal"] == context.clear_run["ordinal"]))
+
+    assert get_in(turn, ["nativeTurnRef", "nativeId"]) == nil
+    assert native_session(context) not in [nil, context.cleared_session]
     context
+  end
+
+  step "once Claude answered in the new session, reverting to the /clear turn is refused",
+       context do
+    completed_run(context, "after the clear")
+
+    context =
+      World.rollback(context, @thread, context.clear_run["ordinal"], %{"restoreFiles" => false})
+
+    assert {:error, message} = context.reply
+    assert message =~ "no message was recorded for that turn"
+    context
+  end
+
+  # A new process resumes the new session, which Claude wrote in, at no message.
+  step "a new Claude process resumes the post-clear session whole", context do
+    session = native_session(context)
+    :ok = HalC2.Orchestration.release_session(World.thread_id(context, @thread))
+    completed_run(context, "where are we")
+
+    argv = last_argv(context)
+    assert flag_value(argv, "--resume") == session
+    refute Enum.any?(argv, &String.starts_with?(&1, "--resume-session-at"))
+    reply = List.last(World.replies(context, @thread))
+    assert reply =~ "resumed at None" and reply =~ "after the clear"
+    refute reply =~ "before the clear"
+    context
+  end
+
+  step "Claude answers in the new session", context do
+    completed_run(context, "after the clear")
+    context
+  end
+
+  step "the user reverts to the turn before the /clear", context do
+    target = context.clear_run["ordinal"] - 1
+    context = World.rollback(context, @thread, target, %{"restoreFiles" => false})
+    assert {:ok, _} = context.reply
+
+    head =
+      World.stream(context, @thread)
+      |> StreamState.list("provider-turn")
+      |> Enum.find_value(&(&1["ordinal"] == target && get_in(&1, ["nativeTurnRef", "nativeId"])))
+
+    assert is_binary(head)
+    Map.put(context, :reverted_head, head)
+  end
+
+  # Claude resumes the session the turn's message is in, at that message, not the
+  # post-clear session (which holds no such message).
+  step "the next Claude process resumes the cleared session at that turn's message", context do
+    assert native_session(context) == context.cleared_session
+    completed_run(context, "where are we")
+
+    argv = last_argv(context)
+    assert flag_value(argv, "--resume") == context.cleared_session
+    assert "--resume-session-at=#{context.reverted_head}" in argv
+    reply = List.last(World.replies(context, @thread))
+    assert reply =~ "resumed at #{context.reverted_head}" and reply =~ "before the clear"
+    refute reply =~ "after the clear"
+    context
+  end
+
+  # Sends `text` and waits for its run to complete, which it gives.
+  defp completed_run(context, text) do
+    before = length(World.runs(context, @thread))
+    World.post_message(context, @thread, text)
+
+    World.await_value(context, @thread, fn state ->
+      runs = StreamState.list(state, "run")
+      latest = Enum.max_by(runs, & &1["ordinal"])
+      length(runs) == before + 1 and latest["status"] == "completed" and latest
+    end)
   end
 
   step "the thread records the new session id", context do

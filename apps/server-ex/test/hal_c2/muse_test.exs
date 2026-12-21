@@ -337,6 +337,44 @@ defmodule HalC2.MuseTest do
     assert mark.() == nil
   end
 
+  # hal-c2#3340: Muse queues a steer until its turn takes it in, echoing the steer's
+  # command id on the `userMessage` it records; a stop before that drops it. The
+  # stopped turn quotes each steer Muse never took in, and only those.
+  @tag :tmp_dir
+  test "a stop quotes the steers Muse never took in", %{tmp_dir: dir} do
+    start_streams(dir)
+    state = runtime_state(%{interrupted: true})
+    steers = [{"cmd-read", "read this one"}, {"cmd-queued", "use the staging database"}]
+    state = %{state | turn: Map.put(state.turn, :unread_steers, steers)}
+
+    took_in = %{
+      "itemId" => "user-steer-1",
+      "kind" => "userMessage",
+      "status" => "completed",
+      "turnId" => "turn-1",
+      "revision" => 1,
+      "commandId" => "cmd-read",
+      "steered" => true
+    }
+
+    {:noreply, state} = notify(state, "item/completed", %{"item" => took_in})
+
+    {:noreply, _} =
+      notify(state, "turn/completed", %{"turnId" => "turn-1", "terminal" => "cancelled"})
+
+    stream = HalC2.Streams.Server.state(HalC2.Streams.ensure("thread-1"))
+    notices = Enum.filter(StreamState.list(stream, "turn-item"), &(&1["type"] == "system_notice"))
+
+    assert [%{"title" => "Muse Code never read your steer", "message" => message}] = notices
+    assert message =~ ~s("use the staging database")
+    refute message =~ "read this one"
+  end
+
+  defp notify(state, method, params) do
+    params = Map.put(params, "sessionId", "session-1")
+    ThreadRuntime.handle_info({:json_rpc, self(), {:notification, method, params}}, state)
+  end
+
   defp start_streams(dir) do
     start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
     start_supervised!(HalC2.Streams)

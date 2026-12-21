@@ -18,6 +18,7 @@ import {
   AuthPairingLink,
   AuthRevokeClientSessionInput,
   AuthRevokePairingLinkInput,
+  AuthEnvironmentPermission,
   AuthEnvironmentScope,
   AuthTokenExchangeRequest,
   AuthSessionRenewResult,
@@ -146,6 +147,7 @@ export class EnvironmentScopeRequiredError extends Schema.TaggedError<Environmen
   {
     code: Schema.Literal("insufficient_scope"),
     requiredScope: AuthEnvironmentScope,
+    requiredPermission: Schema.optionalKey(AuthEnvironmentPermission),
     traceId: TrimmedNonEmptyString,
   },
   { httpApiStatus: 403 },

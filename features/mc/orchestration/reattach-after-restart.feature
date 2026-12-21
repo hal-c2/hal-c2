@@ -13,6 +13,8 @@
 #   https://github.com/pingdotgg/t3code/pull/34833
 #   https://github.com/hal-c2/hal-c2/issues/3374, apps/server-ex/lib/hal_c2/orchestration.ex
 #     (a Stop's 15 s to be marked unanswered, watched again after a restart; upstream #27252, #34840)
+#   https://github.com/hal-c2/hal-c2/issues/3375, apps/server-ex/lib/hal_c2/acp/thread_runtime.ex
+#     (a Stop the thread recorded but the runtime's save does not hold is sent again on adopting)
 #
 # A program started without durability, as every scenario of
 # recovery-and-idle-sessions.feature's is, still dies at the next boot.
@@ -331,6 +333,28 @@ Feature: Reattaching to provider programs after a restart
         | codex       | interrupted |
         | claudeAgent | interrupted |
         | antigravity | failed      |
+
+    # hal-c2#3375: a runtime kept that a Stop was out only in its own save, so a Stop the MC
+    # recorded and then went before sending it, or before saving that it had, was lost:
+    # the adopted turn ran on as if no one had pressed Stop.
+    Scenario Outline: A Stop the MC went before sending still stops the turn
+      Given thread "t1" has a running turn on "<provider>"
+      And the user's Stop of "t1" is recorded but has not reached the provider
+      When the MC dies
+      And the MC restarts
+      Then the run of "t1" is interrupted
+
+      Examples:
+        | provider    |
+        | codex       |
+        | claudeAgent |
+        | cursor      |
+        | grok        |
+        | opencode    |
+        | antigravity |
+        | pi          |
+        | muse        |
+        | acpRegistry |
 
     Scenario: A second Antigravity thread leaves an adopted program's files alone
       Given thread "t1" has a running turn on "antigravity"

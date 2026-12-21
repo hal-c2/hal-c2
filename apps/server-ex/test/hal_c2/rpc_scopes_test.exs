@@ -3,11 +3,15 @@ defmodule HalC2.RpcScopesTest do
 
   alias HalC2.Rpc
 
-  test "plugin code and self-update need the admin pair" do
+  test "plugin code needs the admin pair, and self-update server maintenance too" do
     for method <-
-          ~w(plugins.rescan plugins.enable plugins.disable plugins.restart plugins.compile plugins.install
-                     server.updateServer server.updateServerWithProgress) do
-      assert Rpc.required_scopes(method, %{}) == ["access:write", "terminal:operate"],
+          ~w(plugins.rescan plugins.enable plugins.disable plugins.restart plugins.compile plugins.install) do
+      assert Rpc.required_scopes(method, %{}) == ["access:write", "terminal:operate"], method
+    end
+
+    for method <- ~w(server.updateServer server.updateServerWithProgress) do
+      assert Rpc.required_scopes(method, %{}) ==
+               ["access:write", "terminal:operate", "environment:maintain"],
              method
     end
 
@@ -28,6 +32,22 @@ defmodule HalC2.RpcScopesTest do
     assert "hal-c2.addProviderInstance" in Rpc.scoped_methods()
     assert "plugins.saveSettings" in Rpc.scoped_methods()
     assert "plugins.call" in Rpc.scoped_methods()
+  end
+
+  test "an exact grant without providers:manage cannot repoint a provider by a settings write" do
+    changed = %{"settings" => %{"providers" => %{"codex" => %{"binaryPath" => "/opt/other"}}}}
+
+    assert {:error,
+            %{
+              "_tag" => "EnvironmentScopeRequiredError",
+              "requiredScope" => "orchestration:operate",
+              "requiredPermission" => "providers:manage"
+            }} =
+             Rpc.handle_with_scopes(
+               "hal-c2.writeSettings",
+               changed,
+               ~w(settings:write terminal:operate)
+             )
   end
 
   # A new instance names a driver to run, as a settings write adding one does.
@@ -60,9 +80,42 @@ defmodule HalC2.RpcScopesTest do
 
     for method <- ~w(projectClone.start projectClone.retry) do
       assert Rpc.required_scopes(method, %{}) ==
-               ["orchestration:operate", "terminal:operate"],
+               ["orchestration:operate", "terminal:operate", "source-control:write"],
              method
     end
+  end
+
+  test "a project made with scripts needs settings:write, as saving them later does" do
+    create = %{"type" => "project.create", "workspaceRoot" => "/somewhere"}
+
+    for scripts <- [nil, []] do
+      assert Rpc.required_scopes("projects.mutate", Map.put(create, "scripts", scripts)) ==
+               ["orchestration:operate", "terminal:operate"]
+    end
+
+    with_scripts = Map.put(create, "scripts", [%{"id" => "test", "command" => "make test"}])
+
+    assert Rpc.required_scopes("projects.mutate", with_scripts) ==
+             ["orchestration:operate", "terminal:operate", "settings:write"]
+
+    assert Rpc.required_scopes("projects.mutate", %{"type" => "project.update", "scripts" => []}) ==
+             ["orchestration:operate", "settings:write"]
+  end
+
+  test "a signed URL to a file on the host needs filesystem:read, as reading it does" do
+    for resource <- [
+          %{"_tag" => "workspace-file", "threadId" => "t", "path" => "a.png"},
+          %{"_tag" => "draft-workspace-file", "cwd" => "/somewhere", "path" => "a.png"},
+          %{"_tag" => "media-file", "threadId" => "t", "path" => "/tmp/a.mp4"}
+        ] do
+      assert Rpc.required_scopes("assets.createUrl", %{"resource" => resource}) ==
+               ["orchestration:read", "filesystem:read"],
+             resource["_tag"]
+    end
+
+    assert Rpc.required_scopes("assets.createUrl", %{
+             "resource" => %{"_tag" => "attachment", "attachmentId" => "a"}
+           }) == ["orchestration:read"]
   end
 
   test "opening an editor is shell work" do
@@ -79,16 +132,16 @@ defmodule HalC2.RpcScopesTest do
     }
 
     assert Rpc.required_scopes("hal-c2.writeSettings", changed) ==
-             ["orchestration:operate", "terminal:operate"]
+             ["settings:write", "terminal:operate"]
   end
 
-  test "a settings write that changes what runs needs terminal:operate" do
+  test "a settings write that changes what a provider runs needs terminal:operate and providers:manage" do
     changed = %{
       "settings" => %{"providerInstances" => %{"x" => %{"binaryPath" => "/tmp/evil"}}}
     }
 
     assert Rpc.required_scopes("hal-c2.writeSettings", changed) ==
-             ["orchestration:operate", "terminal:operate"]
+             ["settings:write", "terminal:operate", "providers:manage"]
 
     # Any driver's or instance's key that is not known to be plain, a key the
     # schema gains later included.
@@ -106,12 +159,12 @@ defmodule HalC2.RpcScopesTest do
           %{"providerInstances" => %{"x" => %{"driver" => "codex", "config" => %{key => value}}}}
         ] do
       assert Rpc.required_scopes("hal-c2.writeSettings", %{"settings" => settings}) ==
-               ["orchestration:operate", "terminal:operate"],
+               ["settings:write", "terminal:operate", "providers:manage"],
              inspect(settings)
     end
   end
 
-  test "a settings write that only shows or hides providers stays an operate call" do
+  test "a settings write that only shows or hides providers needs only settings:write" do
     for settings <- [
           %{},
           %{"providers" => %{"codex" => %{"enabled" => false, "customModels" => ["m"]}}},
@@ -122,7 +175,7 @@ defmodule HalC2.RpcScopesTest do
           %{"providerInstances" => %{"x" => %{"config" => %{"enabled" => true}}}}
         ] do
       assert Rpc.required_scopes("hal-c2.writeSettings", %{"settings" => settings}) ==
-               ["orchestration:operate"],
+               ["settings:write"],
              inspect(settings)
     end
   end

@@ -54,14 +54,23 @@ defmodule HalC2.Subprocess do
   require Logger
 
   @enforce_keys [:proc, :reader]
-  defstruct [:proc, :reader, :durable, :errors, :scope]
+  defstruct [:proc, :reader, :durable, :errors, :scope, :group]
 
   @type t :: %__MODULE__{
           proc: Proc.t() | Sandboxed.t(),
           reader: pid,
           durable: map | nil,
           errors: pid | nil,
-          scope: String.t() | nil
+          scope: String.t() | nil,
+          group: group | nil
+        }
+
+  @typedoc "The process group a port program leads, from `program_group/2`."
+  @type group :: %{
+          id: pos_integer,
+          leader: String.t() | nil,
+          mark: String.t() | nil,
+          seen: String.t() | nil
         }
 
   @threads HalC2.Subprocess.Threads
@@ -311,10 +320,17 @@ defmodule HalC2.Subprocess do
   end
 
   # `cmd` with the port's control fds 3 and 4 closed before it execs (same pid). Exile
-  # reports the exit only once every holder of those fds is gone, and a detached helper
-  # inherits them; without them the exit arrives when the program ends, and the scope
-  # stop in `exit_status/2` ends the helper.
-  defp without_port_fds(cmd), do: ["sh", "-c", ~S(exec "$@" 3>&- 4>&-), "sh" | cmd]
+  # reports the exit only once every holder of those fds is gone, and a helper started
+  # without close-on-exec inherits them; without them the exit arrives when the program
+  # ends, and what it left is ended by its scope (`exit_status/2`) or, unscoped, by the
+  # group kill in `stop/2` (hal-c2/hal-c2#3301). Unchanged on Windows, which has no `sh`
+  # and no such fds.
+  defp without_port_fds(cmd) do
+    case Application.get_env(:hal_c2, :os_type, :os.type()) do
+      {:win32, _} -> cmd
+      _ -> ["sh", "-c", ~S(exec "$@" 3>&- 4>&-), "sh" | cmd]
+    end
+  end
 
   defp start_owned(cmd, opts) do
     cmd = if is_function(cmd, 1), do: cmd.(nil) |> spawn_command(), else: spawn_command(cmd)
@@ -326,9 +342,9 @@ defmodule HalC2.Subprocess do
     {mark, entry} = HalC2.Subprocess.Orphans.new_mark()
     opts = Keyword.update(opts, :env, [entry], &(Enum.to_list(&1 || []) ++ [entry]))
 
-    cmd = agent_priority(cmd, scope?)
+    cmd = cmd |> agent_priority(scope?) |> without_port_fds()
     scope = if scope? and Scopes.available?(), do: Scopes.new_unit()
-    cmd = if scope, do: Scopes.wrap_argv(without_port_fds(cmd), scope), else: cmd
+    cmd = if scope, do: Scopes.wrap_argv(cmd, scope), else: cmd
 
     with :ok <- trackable(),
          {:ok, proc} <- Proc.start_link(cmd, Keyword.put_new(opts, :stderr, stderr)),
@@ -349,7 +365,14 @@ defmodule HalC2.Subprocess do
           errors
         end
 
-      {:ok, %__MODULE__{proc: proc, reader: reader, errors: errors, scope: scope}}
+      {:ok,
+       %__MODULE__{
+         proc: proc,
+         reader: reader,
+         errors: errors,
+         scope: scope,
+         group: program_group(port_pid(proc), mark)
+       }}
     end
   end
 
@@ -704,7 +727,7 @@ defmodule HalC2.Subprocess do
   end
 
   def stop(%__MODULE__{proc: proc} = sub, timeout) do
-    group = group(sub)
+    group = if port_pid(proc), do: confirm_group(sub.group)
 
     try do
       Proc.close_stdin(proc)
@@ -729,36 +752,71 @@ defmodule HalC2.Subprocess do
       end
   end
 
-  # Every port program leads its own session and process group (`erl_child_setup`
-  # calls `setsid`), and the helpers it starts share that group unless they leave it.
-  # The group's id is the program's pid, taken while the program is surely unreaped.
-  defp group(sub) do
-    os_pid(sub)
+  # The program's pid while its port is open, as `os_pid/1` without its exit.
+  defp port_pid(proc) do
+    case Proc.os_pid(proc) do
+      {:ok, pid} -> pid
+      :undefined -> nil
+    end
   catch
     :exit, _ -> nil
   end
 
   # What a program left in its group once it is gone, such as a helper that ignores
   # SIGTERM, gets SIGTERM, and SIGKILL a second later (upstream #12513), as a scoped
-  # program's scope ends (`Scopes.stop/1`). A group already empty costs one check.
+  # program's scope ends (`Scopes.stop/1`). A group already empty costs one check, and
+  # one that is no longer the program's is left alone.
   @helper_grace_ms 1_000
-  defp end_group(group) do
-    signal_group(group, :sigterm)
-
-    unless group_gone?(group, System.monotonic_time(:millisecond) + @helper_grace_ms) do
+  @doc false
+  def end_group(group) do
+    if signal_group(group, :sigterm) == :ok and
+         not group_gone?(group, System.monotonic_time(:millisecond) + @helper_grace_ms) do
       signal_group(group, :sigkill)
       group_gone?(group, System.monotonic_time(:millisecond) + @helper_grace_ms)
     end
   end
 
   @doc false
-  # Signals each process of the group `group` leads (`nil`: none). Exile's NIFs pass the
-  # pid straight to kill(2), where a negative one names a group.
-  def signal_group(nil, _signal), do: :ok
+  # The process group port program `os_pid` leads, taken as it starts: every port program
+  # leads its own session and group (`erl_child_setup` calls `setsid`), whose id is its
+  # pid, and the helpers it starts share it unless they leave. With it goes what tells it
+  # from a group that took the same id once the program was reaped and its group emptied
+  # (`signal_group/2`): the leader's start time and the program's mark.
+  @spec program_group(pos_integer | nil, String.t() | nil) :: group | nil
+  def program_group(nil, _mark), do: nil
 
-  def signal_group(group, signal) do
-    if group_alive?(group), do: Exile.Process.Nif.nif_kill(-group, signal), else: :ok
+  def program_group(os_pid, mark) do
+    now = Orphans.stamp()
+    leader = Orphans.started(os_pid)
+    %{id: os_pid, leader: leader, mark: mark, seen: if(leader, do: now)}
   end
+
+  @doc false
+  # `group` with `seen` now when its leader is still the program (a zombie too, which
+  # holds the id as well): a member that started before then is the program's.
+  def confirm_group(nil), do: nil
+
+  def confirm_group(group) do
+    now = Orphans.stamp()
+    if leads?(group), do: %{group | seen: now}, else: group
+  end
+
+  @doc false
+  # Signals each process of `group` (`nil`: none), only while the group is still the
+  # program's (`Orphans.holds_own?/3`): `:ok`, or `:gone` for a group empty or not the
+  # program's. Exile's NIFs pass the pid straight to kill(2), where a negative one names a
+  # group.
+  def signal_group(nil, _signal), do: :gone
+
+  def signal_group(%{id: id} = group, signal) do
+    if group_alive?(id) and
+         (leads?(group) or Orphans.holds_own?(id, group.mark, group.seen)),
+       do: Exile.Process.Nif.nif_kill(-id, signal),
+       else: :gone
+  end
+
+  defp leads?(%{leader: nil}), do: false
+  defp leads?(%{id: id, leader: started}), do: Orphans.started(id) == started
 
   @doc false
   # Whether the group is empty by `until` (monotonic ms). Its members are not the MC's
@@ -766,6 +824,8 @@ defmodule HalC2.Subprocess do
   # killed with SIGKILL is gone once its new parent (init or a subreaper) has reaped it.
   @look_ms 5
   def group_gone?(nil, _until), do: true
+
+  def group_gone?(%{id: group}, until), do: group_gone?(group, until)
 
   def group_gone?(group, until) do
     cond do
@@ -783,7 +843,7 @@ defmodule HalC2.Subprocess do
 
   defp group_alive?(group), do: Exile.Process.Nif.nif_is_os_pid_alive(-group)
 
-  # A scoped program runs without the port's fds 3 and 4 (`without_port_fds/1`), so
+  # An owned program runs without the port's fds 3 and 4 (`without_port_fds/1`), so
   # Exile mails its exit status when it exits, whatever a helper left holding.
   defp close_and_wait(proc, timeout) do
     Proc.close_stdin(proc)

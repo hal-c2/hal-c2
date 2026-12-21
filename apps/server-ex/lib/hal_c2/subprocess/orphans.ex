@@ -334,6 +334,105 @@ defmodule HalC2.Subprocess.Orphans do
   end
 
   @doc """
+  Now, as `started/1` would read it for a process starting now, for `older?/2`; nil
+  when it cannot be read.
+  """
+  def stamp do
+    if File.dir?("/proc/self") do
+      # Seconds since boot to the hundredth, the clock and tick (USER_HZ) a stat's start is in.
+      with {:ok, uptime} <- File.read("/proc/uptime"),
+           [seconds, hundredths | _] <- String.split(uptime, [".", " "]),
+           boot when boot != "" <- boot_id() do
+        "#{boot}:#{seconds}#{hundredths}"
+      else
+        _ -> nil
+      end
+    else
+      Calendar.strftime(DateTime.utc_now(), "%a %b %d %H:%M:%S %Y")
+    end
+  end
+
+  @doc """
+  Whether a running process in the process group `group` is one of the program that led
+  it: one carrying its `mark`, or one that started before `seen` (`stamp/0`, taken when
+  the program was known to still lead the group; nil when it never was). The system
+  gives the group's id to no new process while the group has a member, so a group
+  holding one of these is still the program's. Marks are read only where `/proc` is.
+  """
+  def holds_own?(group, mark, seen) do
+    entry = if is_binary(mark) and mark != "", do: "#{@mark_var}=#{mark}"
+
+    group
+    |> group_members()
+    |> Enum.any?(fn {pid, started} ->
+      older?(started, seen) or (entry != nil and marked?(pid, entry))
+    end)
+  end
+
+  # `{pid, start time}` of each running process in `group`, read lazily: `/proc`, or `ps`.
+  defp group_members(group) do
+    if File.dir?("/proc/self") do
+      case File.ls("/proc") do
+        {:ok, names} ->
+          names
+          |> Stream.filter(&(&1 =~ ~r/^\d+$/))
+          |> Stream.flat_map(fn name ->
+            case process_result(name) do
+              {:ok, {state, started, ^group}} when state not in ["Z", "X"] -> [{name, started}]
+              _ -> []
+            end
+          end)
+
+        {:error, _} ->
+          []
+      end
+    else
+      ps_group_members(group)
+    end
+  end
+
+  @doc false
+  # macOS's reading of `group_members/1`, run as `ps_process_result/1` runs `ps`; none
+  # when `ps` fails or does not answer in time, which proves nothing about the group.
+  @ps_members_ms 10_000
+  def ps_group_members(group) do
+    {runner, ref} =
+      spawn_monitor(fn ->
+        out =
+          try do
+            System.cmd("ps", ["-A", "-o", "pid=,state=,pgid=,lstart="],
+              stderr_to_stdout: true,
+              env: [{"LC_ALL", "C"}, {"TZ", "UTC"}]
+            )
+          rescue
+            _ -> {"", 1}
+          end
+
+        exit({:ps, out})
+      end)
+
+    receive do
+      {:DOWN, ^ref, :process, ^runner, {:ps, {out, 0}}} -> parse_ps_members(out, group)
+      {:DOWN, ^ref, :process, ^runner, _failed} -> []
+    after
+      @ps_members_ms ->
+        Process.demonitor(ref, [:flush])
+        Process.exit(runner, :kill)
+        []
+    end
+  end
+
+  @doc false
+  # The running processes of `group` in the output of `ps -o pid=,state=,pgid=,lstart=`.
+  def parse_ps_members(out, group) do
+    for line <- String.split(out, "\n", trim: true),
+        [pid, state, pgid, started] <- [String.split(String.trim(line), ~r/\s+/, parts: 4)],
+        Integer.parse(pgid) == {group, ""},
+        String.first(state) not in ["Z", "X"],
+        do: {pid, String.trim(started)}
+  end
+
+  @doc """
   Whether the process `pid` runs no more code: no such process, or one that
   exited and waits to be reaped. An identity that cannot be read counts as
   not gone: the callers are deciding whether a program whose kill may have
@@ -1144,18 +1243,42 @@ defmodule HalC2.Subprocess.Orphans do
   end
 
   @doc false
-  # Whether start time `started` is before `since`, both `<boot>:<ticks>`. Never across
-  # boots, whose ticks do not compare.
+  # Whether start time `started` is before `since`: both `<boot>:<ticks>`, never across
+  # boots, whose ticks do not compare, or both `ps`'s `lstart` in the C locale and UTC
+  # (macOS), to the second. Both are cut down to their unit, so only a start in an
+  # earlier one is surely before.
   def older?(_started, nil), do: false
 
   def older?(started, since) do
-    with [boot, ticks] <- String.split(started, ":"),
-         [^boot, since_ticks] <- String.split(since, ":"),
-         {ticks, ""} <- Integer.parse(ticks),
-         {since_ticks, ""} <- Integer.parse(since_ticks) do
-      ticks < since_ticks
-    else
+    case {instant(started), instant(since)} do
+      {{clock, at}, {clock, since_at}} -> at < since_at
       _ -> false
+    end
+  end
+
+  @months ~w(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)
+  defp instant(stamp) when is_binary(stamp) do
+    with [boot, ticks] <- String.split(stamp, ":"),
+         {ticks, ""} <- Integer.parse(ticks) do
+      {boot, ticks}
+    else
+      _ -> lstart(stamp)
+    end
+  end
+
+  defp instant(_stamp), do: nil
+
+  defp lstart(stamp) do
+    with [_weekday, month, day, time, year] <- String.split(stamp),
+         index when is_integer(index) <- Enum.find_index(@months, &(&1 == month)),
+         {day, ""} <- Integer.parse(day),
+         {year, ""} <- Integer.parse(year),
+         {:ok, date} <- Date.new(year, index + 1, day),
+         {:ok, time} <- Time.from_iso8601(time),
+         {:ok, at} <- NaiveDateTime.new(date, time) do
+      {:utc, NaiveDateTime.diff(at, ~N[1970-01-01 00:00:00])}
+    else
+      _ -> nil
     end
   end
 

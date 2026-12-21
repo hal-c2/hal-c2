@@ -3,6 +3,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35886
 #   https://github.com/pingdotgg/t3code/pull/35885
 #   https://github.com/pingdotgg/t3code/pull/26555
+#   https://github.com/hal-c2/hal-c2/issues/3367 (a kept app-server that died at a write lost how it ended)
 #   https://github.com/pingdotgg/t3code/pull/36526
 #   https://github.com/pingdotgg/t3code/pull/36331
 #   https://github.com/pingdotgg/t3code/pull/30019
@@ -219,6 +220,15 @@ Feature: Codex
     When the user sends a follow-up message
     Then Codex receives the message during the running turn
 
+  # hal-c2#3331: Codex holds a steer it accepted until the turn's next step, and drops it
+  # if the turn is stopped first, so the user never learned it was lost.
+  Scenario: Stopping Codex says which steers it never read
+    Given a Codex turn is running
+    And the user steers the Codex turn with "use the staging database" before Codex reads it
+    When the user stops the Codex turn
+    Then the Codex thread shows a notice quoting "use the staging database"
+    And the notice asks the user to send it again if it is needed
+
   Scenario: Codex's plan and task list are shown during the turn
     Given the thread is in plan mode on Codex
     When Codex updates its plan
@@ -426,6 +436,15 @@ Feature: Codex
     And later requests to that app-server fail with the same error
     And the next Codex turn starts a new app-server
 
+  # hal-c2#3367: an app-server the MC keeps that died at a write said only that it stopped
+  # taking input; how it ended and what it printed were lost.
+  Scenario: A Codex app-server the MC keeps that dies at a write says how it ended
+    Given a Codex app-server the MC keeps is answering a request
+    When it closes its input, prints "config is not trusted" and exits with code 3
+    And the MC writes it another request
+    Then both requests fail saying "Codex App Server process exited with code 3"
+    And the failures carry "config is not trusted"
+
   # Upstream #26188: after the shared app-server was killed (an OOM killer took its whole
   # scope), every later Codex turn failed until the server restarted.
   Scenario Outline: Codex starts a new app-server after its old one was killed
@@ -487,6 +506,15 @@ Feature: Codex
       | action  | does                     | result                                      |
       | Stop    | stops the turn           | no retry is started and the run ends        |
       | a steer | steers "also check docs" | the retried turn receives "also check docs" |
+
+  # hal-c2#3402: a turn Codex ends as overloaded drops the steers it accepted and never
+  # read, so a retry that then completed had lost them without a word.
+  Scenario: A steer Codex never read goes out with the retry of an overloaded turn
+    Given a Codex turn is running
+    And the user steers the Codex turn with "use the staging database" before Codex reads it
+    When Codex ends the turn because its servers are overloaded
+    Then the retried turn receives "use the staging database"
+    And the Codex thread shows no notice of unread steers
 
   # Upstream #19733: the reader ends the session on a line above 128 MiB.
   @backlog
@@ -948,7 +976,7 @@ Feature: Codex
     Then the next message carries HAL-C2's runtime and tool instructions again
 
   # Upstream #17265: unfinished Codex compactions settle when their turn ends; failed and stopped labels win.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A compaction Codex never finished ends with its turn
     Given Codex started compacting the thread and never reported the compaction finished
     When the turn <ends>
@@ -961,7 +989,7 @@ Feature: Codex
       | fails                  | Failed  |
 
   # Upstream #27399: a Codex hook that stopped the turn on purpose left only "Stopped by the provider".
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A turn a Codex hook stopped says why
     Given a Codex hook stops the running turn with the reason "Run /handoff before compacting"
     When Codex ends the turn as interrupted
@@ -1808,6 +1836,16 @@ Feature: Codex
     When a background command the agent started finishes
     Then its result is steered into the running turn
     And outside a goal the same result waits for the run to end
+
+  # #3328: a result that came in between a goal's turns still waited for the whole goal run,
+  # so Codex could work several goal turns without seeing it.
+  @priority-high
+  Scenario: A background command's result between Codex goal turns joins the next turn
+    Given a Codex thread is working toward a goal
+    When a background command the agent started finishes between the goal's turns
+    Then its result waits for the goal's next turn instead of the end of the run
+    And it is steered into that turn as it starts, once
+
   # Upstream 5be6bc99c234b0db92ffb0b3ebd8746fd579112b: Codex image generation became a tool row
   # with its prompt, result, failure or cancellation.
   @backlog
@@ -2005,7 +2043,7 @@ Feature: Codex
     And Reinstall after updating keeps the active newer version instead of downgrading to the pin
 
   # Upstream #35885: accept hook event names newer than the pinned protocol.
-  @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: New Codex hook names preserve stop reasons
     When a Codex hook with an unfamiliar event name stops a run
     Then the user sees the hook's stop reason
@@ -2064,7 +2102,7 @@ Feature: Codex
   # Upstream #32177: settle unfinished web searches when turns end. A completed turn does
   # not show the search succeeded, so it is cancelled; otherwise it shares the turn's
   # failed or interrupted status.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario Outline: An unfinished Codex search settles with its turn
     Given Codex started a web search but never reported its outcome
     When the turn <ends>

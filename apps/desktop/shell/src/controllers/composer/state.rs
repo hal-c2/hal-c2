@@ -86,6 +86,8 @@ impl Composer {
             "resumable": self.resumable_run(engine).unwrap_or_default(),
             "resuming": self.resuming.contains(&self.thread),
             "queueEditBlocked": "",
+            // The running turn is a bare `/compact`: Send now skips it.
+            "compacting": false,
         });
         let (Some(_), Some(obj)) = (&thread, self.timeline) else {
             return state;
@@ -332,6 +334,9 @@ impl Composer {
             }
             let messages = t.entities("message");
             let queued = model::queued(runs.values(), |id| messages.get(id));
+            let compacting = model::compacts(active_run.and_then(|id| runs.get(id)), |id| {
+                messages.get(id)
+            });
             // Listed at the end as being saved, with nothing to do to it
             // until the MC has it.
             let pending: Vec<Json> = on_the_way
@@ -344,9 +349,12 @@ impl Composer {
                            "attachments": attachments, "pending": true})
                 })
                 .collect();
-            (approvals, questions, plan, tasks, queued, pending)
+            (
+                approvals, questions, plan, tasks, queued, pending, compacting,
+            )
         });
-        if let Some((approvals, questions, plan, tasks, mut queued, pending)) = read {
+        if let Some((approvals, questions, plan, tasks, mut queued, pending, compacting)) = read {
+            state["compacting"] = json!(compacting);
             // Why the queued messages cannot be edited now, empty when they
             // can.
             state["queueEditBlocked"] = json!(if questions.is_empty() {

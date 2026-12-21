@@ -26,7 +26,7 @@ defmodule HalC2.Muse.ThreadRuntime do
   alias HalC2.Subprocess.Durable
   alias HalC2.Muse
   alias HalC2.Orchestration
-  alias HalC2.Orchestration.{AppliedModel, Entities, NativeSubagent}
+  alias HalC2.Orchestration.{AppliedModel, Entities, NativeSubagent, UnreadSteers}
 
   @state_version 5
   @registry HalC2.Muse.Registry
@@ -198,6 +198,9 @@ defmodule HalC2.Muse.ThreadRuntime do
          {:ok, restored} <- code_change(nil, snapshot.state, nil) do
       # A stop Muse answered keeps its bound across the move.
       if restored.turn != nil and restored.interrupted, do: settle_later(restored.turn)
+      # A stop the save does not hold is sent once adopted: Muse's stop waits on its
+      # answer, which must not hold the boot's reattach (`:resend_stop`).
+      if restored.turn != nil and not restored.interrupted, do: send(self(), :resend_stop)
       {:reply, :ok, Durable.restored(restored, :conn, conn, snapshot)}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
@@ -299,15 +302,26 @@ defmodule HalC2.Muse.ThreadRuntime do
 
   def handle_call({:steer, run_id, message}, _from, %{turn: turn, compact: false} = state)
       when turn != nil and not state.interrupted and turn.ids.run == run_id do
+    # Muse queues a steer until its turn takes it in, echoing the command id on the
+    # `userMessage` it then records; a stop before that drops it (`announce_unread/1`).
+    id = Muse.command_id()
+
     params = %{
+      "commandId" => id,
       "expectedTurnId" => state.native,
       "input" => input(message.text, message.attachments)
     }
 
     case command(state, "turn/steer", params) do
-      {:ok, %{"turnId" => turn_id}} when turn_id == state.native -> {:reply, :ok, state}
-      {:ok, _} -> {:reply, {:error, "Muse steered a different turn."}, state}
-      {:error, reason} -> {:reply, {:error, format(reason)}, state}
+      {:ok, %{"turnId" => turn_id}} when turn_id == state.native ->
+        unread = Map.get(turn, :unread_steers, []) ++ [{id, message.text}]
+        {:reply, :ok, %{state | turn: Map.put(turn, :unread_steers, unread)}}
+
+      {:ok, _} ->
+        {:reply, {:error, "Muse steered a different turn."}, state}
+
+      {:error, reason} ->
+        {:reply, {:error, format(reason)}, state}
     end
   end
 
@@ -429,6 +443,20 @@ defmodule HalC2.Muse.ThreadRuntime do
   def handle_info({:settle_interrupt, run_id}, %{turn: %{ids: %{run: run_id}}} = state)
       when state.interrupted,
       do: {:noreply, state |> end_turn("interrupted", nil) |> close_host()}
+
+  # A Stop the thread recorded that the adopted save does not hold as sent: the MC went
+  # between the two, before this runtime asked Muse to stop or before it saved that it
+  # had. The stop goes out now, or the turn would run on (hal-c2#3375).
+  def handle_info(:resend_stop, %{turn: turn, interrupted: false} = state) when turn != nil do
+    if stop_requested?(state) do
+      {:reply, _, state} = handle_call(:interrupt, nil, state)
+      {:noreply, state}
+    else
+      {:noreply, state}
+    end
+  end
+
+  def handle_info(:resend_stop, state), do: {:noreply, state}
 
   # A turn stuck in a provider retry past its window stops as the user's Stop does, and
   # fails with the retry's failure (`HalC2.Orchestration.TurnWriter.retrying/2`).
@@ -918,6 +946,9 @@ defmodule HalC2.Muse.ThreadRuntime do
     previous = state.muse[item["itemId"]]
 
     cond do
+      item["kind"] == "userMessage" and is_binary(item["commandId"]) ->
+        steer_read(state, item["commandId"])
+
       item["kind"] in @skipped_items ->
         state
 
@@ -1835,8 +1866,11 @@ defmodule HalC2.Muse.ThreadRuntime do
   # --- end of turn -------------------------------------------------------------------
 
   defp end_turn(state, status, failure) do
+    state = flush(state)
+    state = if status in ["interrupted", "cancelled"], do: announce_unread(state), else: state
+
     state =
-      state |> flush() |> end_subagents(status) |> close_open_items(status) |> cancel_requests()
+      state |> end_subagents(status) |> close_open_items(status) |> cancel_requests()
 
     finish(state, status, failure)
 
@@ -1851,6 +1885,27 @@ defmodule HalC2.Muse.ThreadRuntime do
         compact: false
     }
   end
+
+  defp steer_read(%{turn: %{unread_steers: [_ | _] = steers}} = state, id),
+    do: %{state | turn: %{state.turn | unread_steers: List.keydelete(steers, id, 0)}}
+
+  defp steer_read(state, _id), do: state
+
+  # A turn stopped before Muse took in the steers it queued drops them, and the next
+  # turn never sees them (hal-c2#3340): the thread quotes each and asks for it again.
+  defp announce_unread(%{turn: %{unread_steers: [_ | _] = steers} = turn} = state) do
+    texts = for {_id, text} <- steers, do: text
+    titles = {"Muse Code never read your steer", "Muse Code never read your steers"}
+    fields = UnreadSteers.notice(texts, titles, "The turn stopped before Muse Code read")
+    native = "unread-steers:#{turn.ids.provider_turn}"
+
+    state
+    |> ensure_item(native, :notice, fields)
+    |> finish_item(native, "completed", & &1)
+    |> Map.update!(:turn, &Map.put(&1, :unread_steers, []))
+  end
+
+  defp announce_unread(state), do: state
 
   defp put_present(map, _key, nil), do: map
   defp put_present(map, _key, []), do: map

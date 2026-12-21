@@ -197,7 +197,7 @@ const UNRECORDED = new Set([
 export function fakeClient({
   detail: initialDetail,
   shellSnapshot = shell(),
-  sendReply = () => Promise.resolve(),
+  sendReply = () => Promise.resolve(undefined),
   respondUserInput = () => Promise.resolve(),
   browseFilesystem = async (partialPath) => ({ parentPath: partialPath, entries: [] }) as never,
   discoverSourceControl = async () =>
@@ -625,6 +625,9 @@ export function fakeClient({
     // Every fake thread has a run to stop unless a step says otherwise.
     interruptibleRun: async (threadId: string) => `run-${threadId}`,
     resumeQueue: async () => {},
+    sendQueuedNow: async () => {},
+    editQueued: async () => {},
+    removeQueued: async () => {},
     forceStop: async () => {},
     resumeRun: async () => {},
     renameThread,

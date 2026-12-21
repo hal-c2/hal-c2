@@ -485,6 +485,7 @@ export function createHost(options: HostOptions): Host {
     composerWidth: () => composerSurfaceWidth(layout.chatWidth),
     paneReplacedChanged: () => publishLayout(),
     onQuestionChange: () => composer?.sync(),
+    ownChangesSettled: (threadId) => composer?.ownChangesSettled(threadId) ?? Promise.resolve(),
     copyToClipboard: options.copyToClipboard,
     mutedThreads: options.mutedThreads,
   });
@@ -1191,6 +1192,10 @@ export function createHost(options: HostOptions): Host {
           context.threadId !== null &&
           detail?.id === context.threadId &&
           (detail as typeof detail & TuiThreadExtras).queueHeld === true,
+        hasQueued:
+          context.threadId !== null &&
+          detail?.id === context.threadId &&
+          detail.messages.some((m) => (m as { queued?: unknown }).queued !== undefined),
         forceStoppable:
           context.threadId !== null &&
           detail?.id === context.threadId &&

@@ -402,6 +402,62 @@ defmodule HalC2.Steps.Providers.Codex do
     context
   end
 
+  # Codex accepts the steer and holds it for its turn's next step, which never comes
+  # before the stop: the fake leaves steers pending while the gate file "queue-steer"
+  # exists. The steer reaches the runtime before the dispatch returns.
+  step "the user steers the Codex turn with {string} before Codex reads it",
+       %{args: [text]} = context do
+    gate = Path.join(context.mc.home, "gate")
+    File.mkdir_p!(gate)
+    File.touch!(Path.join(gate, "queue-steer"))
+
+    World.post_message(context, @thread, text, %{
+      "dispatchMode" => %{"type" => "start_immediately"}
+    })
+
+    steer =
+      World.await_provider_log(context, "codex", &(get_in(&1, ["in", "method"]) == "turn/steer"))
+
+    assert [%{"text" => ^text} | _] = get_in(steer, ["in", "params", "input"])
+    context
+  end
+
+  step "the user stops the Codex turn", context do
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "commandId" => "cmd-#{System.unique_integer([:positive])}",
+        "threadId" => World.thread_id(context, @thread)
+      })
+
+    World.await_runs(context, @thread, ["interrupted"])
+    context
+  end
+
+  step "the Codex thread shows a notice quoting {string}", %{args: [text]} = context do
+    notice =
+      World.await_value(context, @thread, fn state ->
+        Enum.find(
+          StreamState.list(state, "turn-item"),
+          &(&1["type"] == "system_notice" and &1["message"] =~ ~s("#{text}"))
+        )
+      end)
+
+    assert notice["status"] == "completed"
+    assert notice["title"] == "Codex never read your steer"
+    Map.put(context, :notice, notice)
+  end
+
+  step "the Codex thread shows no notice of unread steers", context do
+    notices =
+      for %{"type" => "system_notice", "title" => "Codex never read" <> _} = item <-
+            StreamState.list(World.state(context, @thread), "turn-item"),
+          do: item
+
+    assert notices == []
+    context
+  end
+
   # --- questions asked without waiting ---------------------------------------------------
 
   # Codex's async question: an agent message that carries questions and waits for no

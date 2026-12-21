@@ -564,6 +564,10 @@ function itemPayload(
         .join(" · ");
       return { title: itemSummary(item), ...(detail ? { detail } : {}), status, data: item };
     }
+    // The MC titles a run's end "Interrupted" and its message says who stopped it, or why
+    // a hook did (turn_writer.ex `stopped_by`). The row leads with the message: it clips its tail.
+    case "run_interrupt_result":
+      return { title: item.message, status, data: item };
     case "error":
       if (item.retry) {
         return {
@@ -706,9 +710,15 @@ export interface TuiSubagent {
 
 /** A queued run's place in line, on its user message. */
 export interface TuiQueuedMessage {
+  readonly runId: string;
   readonly position: number | null;
   /** The queue waits for the user (after a restart, or a usage limit). */
   readonly held: boolean;
+  /**
+   * The running turn is a bare `/compact`, which the MC cannot steer: Send now stops it and
+   * runs this message next (the MC's `Compact.bare/1`; upstream #25837).
+   */
+  readonly compacting?: boolean;
 }
 
 /** How a user's message reached the agent: queued, steered, or queued then promoted. */
@@ -806,6 +816,27 @@ const isActiveRun = (run: OrchestrationV2ThreadProjection["runs"][number]) =>
   run.status === "running" ||
   run.status === "waiting";
 
+/**
+ * Whether `run` compacts the context as a turn of its own: its message is a bare `/compact`,
+ * however spaced or cased, with nothing attached. A compaction the provider starts inside a
+ * turn is not one: a message sent now steers that turn.
+ */
+export function compactsRun(
+  run: { readonly userMessageId: string } | undefined,
+  messages: ReadonlyArray<{
+    readonly id: string;
+    readonly text: string;
+    readonly attachments?: ReadonlyArray<unknown>;
+  }>,
+): boolean {
+  const message = run && messages.find((candidate) => candidate.id === run.userMessageId);
+  return (
+    message !== undefined &&
+    (message.attachments?.length ?? 0) === 0 &&
+    message.text.trim().toLowerCase() === "/compact"
+  );
+}
+
 export function presentTuiThread(projection: OrchestrationV2ThreadProjection): OrchestrationThread {
   const thread = projection.thread;
   const queuedRuns = new Map(
@@ -857,6 +888,11 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
   const latestRun = deriveLatestThreadRun(settled);
   const runStop = runStopOf(projection);
   const runtime = deriveThreadRuntime(settled);
+  // The run Send now names (the session's active turn), so the label and the skip agree.
+  const compacting = compactsRun(
+    projection.runs.find((run) => run.id === runtime?.activeRunId),
+    projection.messages,
+  );
   const proposedPlans = projection.plans.flatMap((plan) => {
     if (plan.kind !== "proposed_plan") return [];
     const item = projection.turnItems.findLast(
@@ -965,8 +1001,10 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       ...(message.runId !== null && queuedRuns.has(message.runId)
         ? {
             queued: {
+              runId: message.runId,
               position: queuedRuns.get(message.runId)!.queuePosition ?? null,
               held: queuedRuns.get(message.runId)!.queueHeld === true,
+              ...(compacting ? { compacting } : {}),
             } satisfies TuiQueuedMessage,
           }
         : {}),

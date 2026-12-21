@@ -300,6 +300,10 @@ export function makeClusterClient(
     interruptibleRun: (threadId) => clientForThread(threadId).interruptibleRun(threadId),
     forceStop: (threadId, runId) => clientForThread(threadId).forceStop(threadId, runId),
     resumeQueue: (threadId) => clientForThread(threadId).resumeQueue(threadId),
+    sendQueuedNow: (threadId, ...rest) =>
+      clientForThread(threadId).sendQueuedNow(threadId, ...rest),
+    editQueued: (threadId, ...rest) => clientForThread(threadId).editQueued(threadId, ...rest),
+    removeQueued: (threadId, runId) => clientForThread(threadId).removeQueued(threadId, runId),
     resumeRun: (threadId, runId) => clientForThread(threadId).resumeRun(threadId, runId),
     approve: (threadId, ...rest) => clientForThread(threadId).approve(threadId, ...rest),
     respondUserInput: (threadId, ...rest) =>
@@ -307,8 +311,8 @@ export function makeClusterClient(
     setRuntimeMode: (threadId, mode) => clientForThread(threadId).setRuntimeMode(threadId, mode),
     setInteractionMode: (threadId, mode) =>
       clientForThread(threadId).setInteractionMode(threadId, mode),
-    setThreadModel: (threadId, modelSelection) =>
-      clientForThread(threadId).setThreadModel(threadId, modelSelection),
+    setThreadModel: (threadId, modelSelection, selectionBase) =>
+      clientForThread(threadId).setThreadModel(threadId, modelSelection, selectionBase),
     renameThread: (threadId, title) => clientForThread(threadId).renameThread(threadId, title),
     archiveThread: (threadId) => clientForThread(threadId).archiveThread(threadId),
     unarchiveThread: (threadId) => clientForThread(threadId).unarchiveThread(threadId),

@@ -140,6 +140,44 @@ defmodule HalC2.Steps.Providers.CodexRuntime do
     context
   end
 
+  # --- an app-server the MC keeps that dies at a write (hal-c2#3367) ---------------------
+
+  # With its stderr kept, as a thread's runtime keeps an adopted app-server's.
+  step "a Codex app-server the MC keeps is answering a request", context do
+    durable = durable_codex(stderr_tail: true)
+    :ok = Connection.ask(durable, "test/hang", %{}, :open)
+    Map.put(context, :durable, durable)
+  end
+
+  step "it closes its input, prints {string} and exits with code {int}",
+       %{args: [said, code]} = context do
+    {:ok, _} = Connection.call(context.durable, "test/die", %{"said" => said, "code" => code})
+    context
+  end
+
+  step "the MC writes it another request", context do
+    :ok = Connection.ask(context.durable, "test/hang", %{}, :later)
+    context
+  end
+
+  step "both requests fail saying {string}", %{args: [message]} = context do
+    durable = context.durable
+
+    errors =
+      for label <- [:open, :later] do
+        assert_receive {:json_rpc, ^durable, {:reply, ^label, {:error, error}}}, 5_000
+        assert error["message"] == message
+        error
+      end
+
+    Map.put(context, :errors, errors)
+  end
+
+  step "the failures carry {string}", %{args: [said]} = context do
+    for error <- context.errors, do: assert(error["stderr"] == said)
+    context
+  end
+
   # --- an app-server that closes its output ----------------------------------------------
 
   step "Codex closes its output and keeps running", context do
@@ -204,19 +242,22 @@ defmodule HalC2.Steps.Providers.CodexRuntime do
   # An app-server as the MC keeps it across its own restart (the default off Windows),
   # started on its own, since the test MC starts the thread's owned. Only its start is
   # durable: what the scenario starts after it is as the test MC starts it.
-  defp durable_codex do
+  defp durable_codex(opts \\ []) do
     fake = Path.join(File.cwd!(), "test/support/fake_codex.py")
     previous = Application.fetch_env(:hal_c2, :durable_programs)
     Application.put_env(:hal_c2, :durable_programs, true)
 
     {:ok, conn} =
       try do
-        GenServer.start(Connection,
-          cmd: ["python3", "-u", fake],
-          handler: self(),
-          program: "Codex App Server",
-          eof_grace: 250,
-          durable: "durable Codex"
+        GenServer.start(
+          Connection,
+          [
+            cmd: ["python3", "-u", fake],
+            handler: self(),
+            program: "Codex App Server",
+            eof_grace: 250,
+            durable: "durable Codex"
+          ] ++ opts
         )
       after
         case previous do

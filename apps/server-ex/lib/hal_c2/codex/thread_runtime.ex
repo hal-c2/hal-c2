@@ -27,7 +27,16 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   alias HalC2.Codex.{GeneratedImages, Goals}
   alias HalC2.Orchestration
-  alias HalC2.Orchestration.{AppliedModel, Entities, TurnWatch, Unrecorded, UserFacingErrors}
+
+  alias HalC2.Orchestration.{
+    AppliedModel,
+    Entities,
+    TurnWatch,
+    UnreadSteers,
+    Unrecorded,
+    UserFacingErrors
+  }
+
   alias HalC2.JsonRpc.Connection
   alias HalC2.Subprocess.Durable
 
@@ -370,6 +379,9 @@ defmodule HalC2.Codex.ThreadRuntime do
        goal_thread: nil,
        goal_hold: nil,
        goal_stop: false,
+       # Background results that came in while a goal's run waits for its next turn,
+       # `{item, origin_run_id}` oldest first (`goal_wake/3`).
+       goal_wakes: [],
        # A run whose turn Codex ended as overloaded, retried in the same conversation
        # (`hold_for_overload/2`), and the error code Codex last reported for the turn.
        overload: nil,
@@ -419,7 +431,8 @@ defmodule HalC2.Codex.ThreadRuntime do
       with %{overload: %{hold: hold, attempt: attempt}} when hold != nil <- restored,
            do: Process.send_after(self(), {:overload_retry, hold}, overload_delay_ms(attempt))
 
-      {:reply, :ok, Durable.restored(restored, :conn, conn, snapshot)}
+      state = Durable.restored(restored, :conn, conn, snapshot)
+      {:reply, :ok, resend_stop(state)}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -600,20 +613,29 @@ defmodule HalC2.Codex.ThreadRuntime do
       do: {:reply, :ok, %{state | overload: %{overload | steers: overload.steers ++ [message]}}}
 
   # Codex refuses the steer if its turn has moved on, so a late steer fails cleanly.
+  # One it accepts waits until the turn's next step records it as a `userMessage`; a
+  # stop before that drops it (`announce_unread/1`), and an overloaded end carries it
+  # into the retry (`hold_for_overload/2`).
   def handle_call(
         {:steer, run_id, message},
         _from,
-        %{turn: %{ids: %{run: run_id}, native_turn_id: turn_id}} = state
+        %{turn: %{ids: %{run: run_id}, native_turn_id: turn_id} = turn} = state
       ) do
+    input = codex_input(message)
+
     params = %{
       "threadId" => state.native_thread_id,
       "expectedTurnId" => turn_id,
-      "input" => codex_input(message)
+      "input" => input
     }
 
     case Connection.call(state.conn, "turn/steer", params, steer_call_timeout()) do
-      {:ok, _} -> {:reply, :ok, state}
-      {:error, reason} -> {:reply, {:error, rpc_message(reason)}, state}
+      {:ok, _} ->
+        unread = Map.get(turn, :unread_steers, []) ++ [{user_message_key(input), message}]
+        {:reply, :ok, %{state | turn: Map.put(turn, :unread_steers, unread)}}
+
+      {:error, reason} ->
+        {:reply, {:error, rpc_message(reason)}, state}
     end
   end
 
@@ -1147,9 +1169,12 @@ defmodule HalC2.Codex.ThreadRuntime do
     Durable.leaving(state, &flush(&1, :timer))
 
     # A turn left running goes with the app-server, as do its terminals.
+    # Results a goal's next turn waited for are delivered after the run; with the MC
+    # stopping they stay in the saved state, as the run does.
     unless HalC2.Orchestration.Recovery.stopping?(),
       do:
         state
+        |> release_goal_wakes()
         |> leftover_ended("interrupted")
         |> Map.put(:conn, nil)
         |> end_background("interrupted")
@@ -1204,6 +1229,7 @@ defmodule HalC2.Codex.ThreadRuntime do
      |> Map.put_new(:goal, nil)
      |> Map.put_new(:goal_thread, nil)
      |> Map.put_new(:goal_hold, nil)
+     |> Map.put_new(:goal_wakes, [])
      |> Map.put_new(:goal_stop, false)
      |> Map.put_new(:overload, nil)
      |> Map.put_new(:failure_code, nil)
@@ -1428,11 +1454,30 @@ defmodule HalC2.Codex.ThreadRuntime do
     end
   end
 
+  # A Stop the thread recorded that the save does not hold as sent: the MC went between
+  # the two, before this runtime asked Codex to stop or before it saved that it had.
+  # The interrupt goes out now, or the turn would run on (hal-c2#3375).
+  defp resend_stop(%{turn: %{}, stopped: false} = state) do
+    if stop_requested?(state) do
+      {:reply, _, state} = handle_call(:interrupt, nil, state)
+      state
+    else
+      state
+    end
+  end
+
+  defp resend_stop(state), do: state
+
   # The run is Codex's turn `native_turn` from here.
   defp native_turn_started(state, turn, native_turn) do
     at = Entities.now()
     ids = Map.put(turn.ids, :provider_turn, "provider-turn:codex:#{native_turn}")
-    turn = %{turn | ids: ids} |> Map.put(:native_turn_id, native_turn)
+
+    turn =
+      %{turn | ids: ids}
+      |> Map.put(:native_turn_id, native_turn)
+      |> Map.put(:initial_echo, user_message_key(codex_input(turn)))
+
     # As `started/1` does, with Codex's native turn and thread.
     TurnWatch.claim(state.thread_id, ids.run)
     # Codex can leave the turn's tier out of its rollout; Usage prices it at this. Codex
@@ -1648,6 +1693,54 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   defp user_message_text(_content), do: ""
+
+  # What identifies a user message: its text and its images. A `userMessage` item
+  # carries no id of the steer it records (`turn/steer` answers with the turn's id
+  # only), so the whole input is the key, and an attachment-only steer is not `""`.
+  defp user_message_key(content) when is_list(content) do
+    {user_message_text(content), for(%{"type" => "image", "url" => url} <- content, do: url)}
+  end
+
+  defp user_message_key(_content), do: {"", []}
+
+  # The turn's own prompt is echoed as a `userMessage` too, first: it is consumed once,
+  # never taken for a steer that happens to carry the same input.
+  defp steer_read(%{turn: %{initial_echo: key} = turn} = state, key),
+    do: %{state | turn: Map.delete(turn, :initial_echo)}
+
+  defp steer_read(%{turn: %{unread_steers: [_ | _] = steers}} = state, key),
+    do: %{state | turn: %{state.turn | unread_steers: List.keydelete(steers, key, 0)}}
+
+  defp steer_read(state, _key), do: state
+
+  # A turn stopped before Codex took in the steers it accepted drops them, as does one
+  # stopped while it waited to retry an overloaded turn with them, and the next turn
+  # never sees them (hal-c2#3331): the thread quotes each and asks for it again.
+  defp announce_unread(%{turn: turn} = state) do
+    held = (state[:overload] || %{})[:steers] || []
+    texts = for message <- unread_messages(turn) ++ held, do: message.text
+
+    if texts == [] do
+      state
+    else
+      titles = {"Codex never read your steer", "Codex never read your steers"}
+      fields = UnreadSteers.notice(texts, titles, "The turn stopped before Codex read")
+      native = "unread-steers:#{turn.ids.run}:#{System.unique_integer([:positive])}"
+
+      state
+      |> ensure_item(native, :notice, fields)
+      |> finish_item(native, "completed", & &1)
+      |> Map.update!(:turn, &Map.put(&1, :unread_steers, []))
+    end
+  end
+
+  # The steers Codex accepted in the turn and never took in, oldest first. A runtime
+  # upgraded in place may hold them as their text alone.
+  defp unread_messages(turn) do
+    for {_key, message} <- Map.get(turn, :unread_steers, []) do
+      if is_binary(message), do: %{text: message, attachments: []}, else: message
+    end
+  end
 
   # Codex's `spawnAgent` tool: each thread it starts is a subagent of this turn.
 
@@ -3204,6 +3297,14 @@ defmodule HalC2.Codex.ThreadRuntime do
     state
   end
 
+  # Codex took a steer in: the turn recorded it.
+  defp notification(
+         "item/completed",
+         %{"threadId" => thread, "item" => %{"type" => "userMessage"} = item},
+         %{native_thread_id: thread} = state
+       ),
+       do: steer_read(state, user_message_key(item["content"]))
+
   # A final reply is the one the turn's generated images join.
   defp notification("item/completed", %{"item" => %{"type" => "agentMessage"} = item}, state),
     do: state |> flush() |> complete_item(item) |> GeneratedImages.answered(item)
@@ -3645,6 +3746,7 @@ defmodule HalC2.Codex.ThreadRuntime do
   # it the event stream) is gone, not because Codex reported the turn's end.
   defp end_turn(state, status, failure, stream \\ :open) do
     state = flush(state)
+    state = if status == "interrupted", do: announce_unread(state), else: state
 
     state =
       Enum.reduce(Map.keys(state.requests), state, &resolve_request(&2, &1, nil, "cancelled"))
@@ -3716,6 +3818,8 @@ defmodule HalC2.Codex.ThreadRuntime do
     })
     |> Map.put(:last_turn_status, status)
     |> Map.put(:last_run, run_id)
+    # A goal's run ended before Codex's next turn: what waited for it comes after.
+    |> release_goal_wakes()
     # Windows reported while the turn was ending already name the reset.
     |> learn_reset(Map.get(state, :rate_limits))
   end
@@ -4080,11 +4184,15 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   # Codex's next turn for the goal: the run's next provider turn.
+  # Background results that came in while the run waited for it are steered into it.
   defp adopt_goal_turn(state, native) do
     case next_provider_turn(state, native) do
-      {:ok, state} -> %{state | goal_hold: nil}
+      {:ok, state} ->
+        release_goal_wakes(%{state | goal_hold: nil})
+
       # The run ended meanwhile (its thread was deleted): nothing watches the turn.
-      :ended -> stop_goal_turn(%{state | turn: nil, goal_hold: nil}, native)
+      :ended ->
+        %{state | turn: nil, goal_hold: nil} |> release_goal_wakes() |> stop_goal_turn(native)
     end
   end
 
@@ -4175,7 +4283,8 @@ defmodule HalC2.Codex.ThreadRuntime do
   # Codex ends a turn failed with `serverOverloaded`, without retrying it itself, when
   # its servers are overloaded. The MC retries it (upstream #25611, CodexAdapterV2's
   # retryCapacityFailure): after a wait it starts a turn in the same conversation with
-  # no input, so Codex goes on from its own history and the message is not sent twice.
+  # no input but the steers Codex never took in, so Codex goes on from its own history
+  # and the message is not sent twice.
   # That turn is the run's next provider turn; the run stays Working through the wait,
   # its retry entry (`terminal-failure:<a failed provider turn>`) showing the attempt.
   # Attempts count over the run, as upstream's do: a sixth overloaded end fails it.
@@ -4296,23 +4405,32 @@ defmodule HalC2.Codex.ThreadRuntime do
     hold = System.unique_integer([:positive])
     Process.send_after(self(), {:overload_retry, hold}, overload_delay_ms(attempt))
 
+    # The overloaded turn drops the steers Codex accepted and never took in (hal-c2#3402):
+    # they go out with the retry, ahead of any the user sends during the wait.
+    unread = unread_messages(state.turn)
+
+    turn =
+      %{state.turn | ids: Map.delete(ids, :provider_turn), native_turn_id: nil}
+      |> Map.put(:unread_steers, [])
+
     %{
       state
-      | turn: %{state.turn | ids: Map.delete(ids, :provider_turn), native_turn_id: nil},
+      | turn: turn,
         requests: %{},
         overload: %{
           attempt: attempt,
           hold: hold,
           native: native,
           failure: failure,
-          steers: []
+          steers: unread
         }
     }
     |> unrecorded_provider_turn(ids.run, "failed")
   end
 
-  # The retry: a turn in the same conversation, its input only what the user steered
-  # with during the wait. A retry Codex does not start fails the run, as overloaded.
+  # The retry: a turn in the same conversation, its input only the steers Codex never
+  # took in, those the overloaded turn accepted and those sent during the wait. A retry
+  # Codex does not start fails the run, as overloaded, and says which steers it dropped.
   defp retry_overloaded(%{overload: overload} = state) do
     input = Enum.flat_map(overload.steers, &codex_input/1)
 
@@ -4330,7 +4448,10 @@ defmodule HalC2.Codex.ThreadRuntime do
 
       {:error, reason, state} ->
         Logger.warning("codex overloaded turn not retried: #{inspect(reason)}")
-        end_turn(%{state | overload: %{overload | hold: nil}}, "failed", overload.failure)
+
+        %{state | overload: %{overload | hold: nil}}
+        |> announce_unread()
+        |> end_turn("failed", overload.failure)
     end
   end
 
@@ -4593,8 +4714,28 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     end_item(state, item_id, node_id, command_status(item), &command_result(&1, item))
     # Codex does not hear of it by itself: the thread tells it, after any running turn.
-    wake(state, item, entry[:origin_run_id])
-    %{state | background: background}
+    goal_wake(%{state | background: background}, item, entry[:origin_run_id])
+  end
+
+  # Between a goal's turns there is no turn to steer a result into, and queued it would
+  # wait for the whole goal: it waits for the goal's next turn instead, and is steered
+  # into it as it starts (`adopt_goal_turn/2`). A run that ends first, or a runtime
+  # that stops, delivers it as it would have been, after the run
+  # (`release_goal_wakes/1`).
+  defp goal_wake(%{turn: %{}, goal_hold: hold} = state, item, origin_run_id) when hold != nil,
+    do: %{state | goal_wakes: state.goal_wakes ++ [{item, origin_run_id}]}
+
+  defp goal_wake(state, item, origin_run_id) do
+    wake(state, item, origin_run_id)
+    state
+  end
+
+  # Each held result once, in the order they came in.
+  defp release_goal_wakes(%{goal_wakes: []} = state), do: state
+
+  defp release_goal_wakes(state) do
+    for {item, origin_run_id} <- state.goal_wakes, do: wake(state, item, origin_run_id)
+    %{state | goal_wakes: []}
   end
 
   # A turn telling Codex that a command it left in the background ended

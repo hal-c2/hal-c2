@@ -256,6 +256,39 @@ const line = (
   right: TimelineLine["right"] = null,
 ): TimelineLine => ({ text, action, payload, right, image: null, parts: null });
 
+/** A waiting message's status and its controls: Send now, Edit and Remove (no reordering). The status is a part too, since parts replace the line's text when drawn. */
+const SEND_NOW = "⏩ Send now";
+/** Send now during a compaction stops it first, and says so. */
+const SKIP_COMPACTION = "⏩ Skip compaction and send";
+const sendNowLabel = (queued: TuiQueuedMessage) => (queued.compacting ? SKIP_COMPACTION : SEND_NOW);
+const queuedControlsWidth = (queued: TuiQueuedMessage) =>
+  Bun.stringWidth(`  ${sendNowLabel(queued)} · ✎ Edit · ✕ Remove`);
+
+const queuedLine = (waiting: string, queued: TuiQueuedMessage, palette: Palette): TimelineLine => ({
+  ...line(styled(chunk(waiting, { fg: palette.warning }))),
+  parts: [
+    { text: styled(chunk(waiting, { fg: palette.warning })), action: "", payload: null },
+    { text: styled(chunk("  ")), action: "", payload: null },
+    {
+      text: styled(chunk(sendNowLabel(queued), { fg: palette.warning })),
+      action: "composer.queue.sendNow",
+      payload: { runId: queued.runId },
+    },
+    { text: styled(chunk(" · ", { fg: palette.dim })), action: "", payload: null },
+    {
+      text: styled(chunk("✎ Edit", { fg: palette.dim })),
+      action: "composer.queue.edit",
+      payload: { runId: queued.runId },
+    },
+    { text: styled(chunk(" · ", { fg: palette.dim })), action: "", payload: null },
+    {
+      text: styled(chunk("✕ Remove", { fg: palette.dim })),
+      action: "composer.queue.remove",
+      payload: { runId: queued.runId },
+    },
+  ],
+});
+
 const item = (
   key: string,
   kind: TimelineItem["kind"],
@@ -853,9 +886,7 @@ function pushFoldable(
       : null;
     // A message waiting for its turn says so, and where it stands in line.
     const queued = (message as { queued?: TuiQueuedMessage }).queued;
-    const waiting = queued
-      ? `⏸ queued${queued.position === null ? "" : ` · ${queued.position}`}${queued.held ? " · held" : ""}`
-      : null;
+    const waiting = queued ? `⏸ queued${queued.held ? " · held" : ""}` : null;
     // A message that has gone out says how it reached the agent.
     const marker = intentMarker((message as { intent?: TuiMessageIntent }).intent);
     const canCollapse = shouldCollapseUserMessage(rawBody);
@@ -869,7 +900,7 @@ function pushFoldable(
         Math.max(
           longest,
           sender ? Bun.stringWidth(sender) : 0,
-          waiting ? Bun.stringWidth(waiting) : 0,
+          waiting ? Bun.stringWidth(waiting) + queuedControlsWidth(queued!) : 0,
           marker && !waiting ? Bun.stringWidth(marker) : 0,
         ) + 4,
       ),
@@ -880,7 +911,7 @@ function pushFoldable(
       attachmentLines(attachment, Math.max(8, innerWidth), ctx),
     );
     const head = [
-      ...(waiting ? [line(styled(chunk(waiting, { fg: palette.warning })))] : []),
+      ...(waiting && queued ? [queuedLine(waiting, queued, palette)] : []),
       ...(marker && !waiting ? [line(styled(chunk(marker, { fg: palette.dim })))] : []),
       ...(sender && senderThreadId
         ? [

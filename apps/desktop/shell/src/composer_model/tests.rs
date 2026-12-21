@@ -572,3 +572,23 @@ fn antigravity_unavailable_flags_unready_or_unlisted_models() {
         &pick("unlisted-model")
     ));
 }
+
+#[test]
+fn only_a_bare_compact_is_a_compaction_turn() {
+    let run = obj(json!({"id": "run-1", "userMessageId": "m"}));
+    let compacts_with = |message: Json| {
+        let message = obj(message);
+        compacts(Some(&run), |id| (id == "m").then_some(&message))
+    };
+    assert!(compacts_with(json!({"text": "/compact"})));
+    assert!(compacts_with(json!({"text": "  /COMPACT \n"})));
+    // Instructions or an attachment make it a message the provider reads.
+    assert!(!compacts_with(json!({"text": "/compact keep the tests"})));
+    assert!(!compacts_with(
+        json!({"text": "/compact", "attachments": [{"id": "a"}]})
+    ));
+    assert!(!compacts_with(json!({"text": "/logout"})));
+    // No run, or its message not read yet.
+    assert!(!compacts(None, |_| None));
+    assert!(!compacts(Some(&run), |_| None));
+}
