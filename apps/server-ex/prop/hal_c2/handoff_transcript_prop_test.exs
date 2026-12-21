@@ -8,7 +8,8 @@ defmodule HalC2.HandoffTranscriptPropTest do
   never as a link the next agent cannot open (the imported history of
   `legacy_summary/1` too); a record its payload cannot read is unavailable, not a crash;
   a quote's words, a link among them, are left as they are; and the PR writer's
-  transcript (`captured: false`) has the markers without what they captured. How a history too long for its budget gives way is
+  transcript (`captured: false`) has the markers without what they captured; the history
+  starts after the latest native `/clear`, unless the reader asks to reach past it. How a history too long for its budget gives way is
   `HalC2.HandoffHistoryPropTest`'s. A plain `forall`: the transcript is pure over the
   thread's state.
   """
@@ -131,6 +132,94 @@ defmodule HalC2.HandoffTranscriptPropTest do
       |> when_fail(IO.puts("failed #{inspect(failed)}:\n#{whole}"))
       |> aggregate(Enum.map(refs, &elem(&1, 0)))
     end
+  end
+
+  # A bare `/clear` any run may have been sent, on any provider, however its run ended
+  # (#3397): only a Claude run that completed cleared its conversation, and the history
+  # starts after the latest such run, as a transcript of the runs after it alone does.
+  # With `cleared: true` (the PR writer's) it reaches back past it, as if no provider
+  # had cleared anything. A run rolled back since takes its `/clear` back with it.
+  property "a handoff starts after the latest Claude /clear, unless asked to reach past it",
+    numtests: HalC2.Prop.numtests(200) do
+    forall [turns, max_chars] <- [turns(), budget()] do
+      forall clears <- vector(length(turns), clear()) do
+        ordinal = length(turns) + 1
+        state = cleared_state(turns, clears)
+
+        since =
+          for {{instance, "completed"}, k} <- Enum.with_index(clears, 1),
+              instance in ~w(claudeAgent claude-work),
+              reduce: 0,
+              do: (_ -> k)
+
+        # The same thread with every `/clear` sent in a Codex provider thread, which
+        # clears nothing: the runs read the same, under the same instances.
+        unclearing = cleared_state(turns, clears, "pt-codex")
+
+        transcript = Handoff.transcript(state, ordinal, 0, max_chars)
+
+        checks = [
+          after_clear: transcript == Handoff.transcript(state, ordinal, since, max_chars),
+          reaches_past:
+            Handoff.transcript(state, ordinal, 0, max_chars, cleared: true) ==
+              Handoff.transcript(unclearing, ordinal, 0, max_chars)
+        ]
+
+        failed = for {name, false} <- checks, do: name
+
+        (failed == [])
+        |> when_fail(IO.puts("failed #{inspect(failed)} since #{since}:\n#{transcript}"))
+        |> aggregate(cleared: since > 0)
+      end
+    end
+  end
+
+  # A `/clear` sent in a run, or none: on which instance (`claude-work` a Claude one its
+  # provider thread names) and how the run ended.
+  defp clear do
+    frequency([
+      {3, nil},
+      {2,
+       {oneof(["claudeAgent", "claude-work", "codex"]), oneof(~w(completed failed rolled_back))}}
+    ])
+  end
+
+  # `state/1` of `turns`, with each run `clears` marks sent a bare `/clear` on its instance,
+  # in its provider thread (`claudeAgent` names none) or in `provider_thread`.
+  defp cleared_state(turns, clears, provider_thread \\ nil) do
+    marks = clears |> Enum.with_index(1) |> Map.new(fn {mark, k} -> {"run-#{k}", mark} end)
+
+    provider_threads = [
+      {"provider-thread", %{"id" => "pt-claude-work", "driver" => "claudeAgent"}},
+      {"provider-thread", %{"id" => "pt-codex", "driver" => "codex"}}
+    ]
+
+    turns
+    |> rows()
+    |> Enum.map(fn
+      {"run", run} = row ->
+        case marks[run["id"]] do
+          nil ->
+            row
+
+          {instance, status} ->
+            own = if instance != "claudeAgent", do: "pt-#{instance}"
+
+            {"run",
+             Map.merge(run, %{
+               "providerInstanceId" => instance,
+               "providerThreadId" => provider_thread || own,
+               "status" => status
+             })}
+        end
+
+      {"message", %{"role" => "user", "runId" => id} = message} = row ->
+        if marks[id], do: {"message", Map.put(message, "text", " /clear ")}, else: row
+
+      row ->
+        row
+    end)
+    |> state(provider_threads)
   end
 
   # One to eight runs, each a request, sometimes a command, and usually an answer.
@@ -293,7 +382,9 @@ defmodule HalC2.HandoffTranscriptPropTest do
 
   defp at(i), do: "2026-10-01T10:00:#{String.pad_leading("#{i}", 2, "0")}Z"
 
-  defp state(turns) do
+  defp state(turns), do: turns |> rows() |> state([])
+
+  defp rows(turns) do
     entries = entries(turns)
 
     turns
@@ -302,7 +393,6 @@ defmodule HalC2.HandoffTranscriptPropTest do
       [{"run", %{"id" => "run-#{ordinal}", "ordinal" => ordinal, "status" => "completed"}}]
     end)
     |> Kernel.++(Enum.map(entries, &row(&1, entries)))
-    |> state([])
   end
 
   # Folds `{kind, entity}` rows into a thread's state, one event each.

@@ -1475,13 +1475,14 @@ defmodule HalC2.GitActions do
   # ran, including in the turn that is running it. The thread's runs that were rolled back are not part of it. A thread this MC does
   # not hold gives nothing. What a message's references captured (a terminal's output, a
   # review comment) is left out: the description is published, and that is not the
-  # thread's work.
+  # thread's work. A `/clear` cleared the agent's conversation, not the work before it.
   defp thread_history(thread_id) when is_binary(thread_id) do
     HalC2.Streams.read(
       thread_id,
       &HalC2.Orchestration.Handoff.transcript(&1, 1_000_000, 0, @thread_history_chars,
         running: true,
-        captured: false
+        captured: false,
+        cleared: true
       )
     )
   end
