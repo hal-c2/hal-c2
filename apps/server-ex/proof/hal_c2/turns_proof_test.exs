@@ -135,6 +135,8 @@ defmodule HalC2.TurnsProofTest do
         "arms the {:interrupt_deadline, _} fallback once Codex acknowledges a stop; ends no run",
       "HalC2.Orchestration.stop_unanswered/2" =>
         "marks a stop's request unanswered after its grace, for the Force stop offer; changes no run",
+      "HalC2.Orchestration.rewatch_stops/1" =>
+        "arms stop_unanswered/2 again for a reattached run after a restart; changes no run",
       "HalC2.Orchestration.handle/2" =>
         "serves reads and other RPCs; messages arrive by dispatch/1",
       "HalC2.Orchestration.launch_thread/2" =>

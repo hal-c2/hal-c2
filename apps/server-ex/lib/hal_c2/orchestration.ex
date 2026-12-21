@@ -4841,9 +4841,36 @@ defmodule HalC2.Orchestration do
   # A stop the agent has not acted on within `:stop_unanswered_ms` (15 s) is marked
   # unanswered (`unresponsiveAt`): the clients say "Agent not responding to Stop" and
   # offer Force stop. The run keeps running meanwhile: its agent may still be at work.
-  defp watch_stop(thread_id, run_id) do
-    after_ms = Application.get_env(:hal_c2, :stop_unanswered_ms, 15_000)
+  defp watch_stop(thread_id, run_id, after_ms \\ stop_unanswered_ms()) do
     {:ok, _} = :timer.apply_after(after_ms, __MODULE__, :stop_unanswered, [thread_id, run_id])
+    :ok
+  end
+
+  defp stop_unanswered_ms, do: Application.get_env(:hal_c2, :stop_unanswered_ms, 15_000)
+
+  @doc """
+  Watches again each stop of thread `thread_id` that an earlier MC was watching
+  (`watch_stop/3` keeps its deadline only in memory, hal-c2#3374): a stop of a run
+  still active, not yet marked unanswered, is marked once what is left of its 15 s
+  from the request has passed, at once if it already has. Recovery calls it for each
+  thread whose turn it reattached after a restart.
+  """
+  def rewatch_stops(thread_id) do
+    state = HalC2.Streams.state(thread_id)
+    requests = StreamState.get(state, "turn-item")
+    now = DateTime.utc_now()
+
+    for %{"id" => run_id, "status" => status} <- StreamState.list(state, "run"),
+        status in @active_statuses,
+        %{"startedAt" => at} = request <- [
+          requests["turn-item:run:#{run_id}:signal:interrupt-request"]
+        ],
+        request["unresponsiveAt"] == nil,
+        {:ok, requested, _} <- [DateTime.from_iso8601(at)] do
+      left = stop_unanswered_ms() - DateTime.diff(now, requested, :millisecond)
+      watch_stop(thread_id, run_id, max(left, 0))
+    end
+
     :ok
   end
 

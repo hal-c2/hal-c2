@@ -1537,8 +1537,9 @@ Feature: OpenCode
     And threads in another project without that configuration do not list it
 
   # Upstream #34840: when OpenCode 2 never answers a Stop within the deadline, the stop fails so
-  # the client offers Force stop, and a late finish still marks the turn interrupted.
-  @backlog @shared @priority-high
+  # the client offers Force stop, and a late finish still marks the turn interrupted. The
+  # clients show it from the same unanswered-stop state as any agent's (mc/orchestration/runs.feature).
+  @mc @shared @plugin-opencode @priority-high @backlog-desktop @backlog-mobile
   Scenario: An unanswered Stop on OpenCode 2 offers Force stop and honours a late finish
     Given an OpenCode 2 turn is running
     When the user chooses Stop and OpenCode 2 does not answer within the stop timeout
