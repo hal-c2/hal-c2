@@ -32,6 +32,7 @@
 //! session refused, or still not described once the last wait runs out, then
 //! locks the MC's own icon with why, until settings open again.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -179,6 +180,8 @@ pub struct Identity {
     /// Bumped as the connection drops, so a read the last one started is
     /// dropped.
     session_read: u64,
+    /// The read under way, ended as the connection drops.
+    session_reader: Option<auth_session::Reader>,
     /// Whether the route was settings.
     in_settings: bool,
 }
@@ -202,6 +205,7 @@ impl Controller for Identity {
             session_waiting: None,
             session_failure: None,
             session_read: 0,
+            session_reader: None,
             in_settings: false,
         }
     }
@@ -253,6 +257,9 @@ impl Controller for Identity {
                     c.may_operate = None;
                     c.session_failure = None;
                     c.session_read += 1;
+                    if let Some(reader) = c.session_reader.take() {
+                        reader.cancel(engine);
+                    }
                     // What waited finds the environment unreachable.
                     for then in c.session_waiting.take().unwrap_or_default() {
                         then(c, engine);
@@ -697,10 +704,10 @@ impl Identity {
             .unwrap_or_default()
     }
 
-    fn lock_of(&self, engine: &Engine, environment_id: &str) -> &'static str {
+    fn lock_of(&self, engine: &Engine, environment_id: &str) -> Cow<'static, str> {
         let online = store::with(engine, |s| s.environment_online(environment_id));
         if !self.mc.is_ready() || !online || self.settings.settings(environment_id).is_none() {
-            return "Connect to this environment to change its icon.";
+            return "Connect to this environment to change its icon.".into();
         }
         let keeps_icons = self
             .descriptors
@@ -708,16 +715,20 @@ impl Identity {
             .and_then(|d| environment_settings::at(d, "capabilities.environmentIcon"))
             == Some(&Json::Bool(true));
         if !keeps_icons {
-            return "This environment's server is too old to keep an icon. Update it to choose one.";
+            return "This environment's server is too old to keep an icon. Update it to choose one."
+                .into();
         }
         let own = environment_id == self.mc.environment();
         if own && self.may_operate == Some(false) {
-            return "Your session on this environment cannot change its settings.";
+            return "Your session on this environment cannot change its settings.".into();
         }
-        if own && self.may_operate.is_none() && self.session_failure.is_some() {
-            return "This environment did not say what your session may change. Open settings again to ask it again.";
+        if own
+            && self.may_operate.is_none()
+            && let Some(why) = &self.session_failure
+        {
+            return format!("{why} Open settings again to ask it again.").into();
         }
-        ""
+        "".into()
     }
 
     /// Settings opening ask again for a session not described yet.
@@ -784,11 +795,12 @@ impl Identity {
         self.session_waiting = Some(vec![then]);
         let me = self.me.clone();
         let read = self.session_read;
-        auth_session::read(engine, &self.mc, move |engine, answer| {
+        let reader = auth_session::read(engine, &self.mc, move |engine, answer| {
             me.run_after(engine, move |c, engine| {
                 if c.session_read != read {
                     return;
                 }
+                c.session_reader = None;
                 let waiting = c.session_waiting.take().unwrap_or_default();
                 match answer {
                     // A session that lists its scopes and lacks this one may
@@ -819,6 +831,7 @@ impl Identity {
                 c.refresh_environments(engine);
             });
         });
+        self.session_reader = Some(reader);
     }
 
     fn set_environment_kind(&mut self, engine: &Engine, environment_id: &str, kind: &str) {
@@ -827,7 +840,7 @@ impl Identity {
         }
         let lock = self.lock_of(engine, environment_id);
         if !lock.is_empty() {
-            not_changed(engine, lock);
+            not_changed(engine, &lock);
             return;
         }
         // With nothing detected the MC shows a server, so that kind clears

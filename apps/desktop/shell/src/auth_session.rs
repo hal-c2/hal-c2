@@ -4,8 +4,12 @@
 //! Each attempt waits longer than the one before, up to [`WAITS_MS`]'s last.
 //! An attempt that lapses unanswered is asked again; its request stays out,
 //! and the first answer from any attempt settles the read. A refusal settles
-//! it at once. Only the last attempt lapsing unanswered, or a refusal, is a
-//! failure, so a host that answers in ten seconds is not one.
+//! it at once. A request nothing answered (the connection closed first) is
+//! not a refusal: its attempt's wait runs on, and is asked again when it
+//! lapses. Only the last attempt lapsing unanswered, or a refusal, is a
+//! failure, so a host that answers in ten seconds is not one. Whoever started
+//! the read can end it ([`Reader::cancel`]): nothing is asked or handed over
+//! after.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -67,6 +71,17 @@ impl Reading {
         Step::Settle(answer)
     }
 
+    /// An attempt's request came back without an answer: nothing until its
+    /// wait lapses and it is asked again.
+    pub fn lost(&mut self) -> Step {
+        Step::Nothing
+    }
+
+    /// The read is ended by whoever started it: nothing follows.
+    pub fn cancel(&mut self) {
+        self.settled = true;
+    }
+
     /// Attempt `attempt`'s wait ran out.
     pub fn lapsed(&mut self, attempt: usize) -> Step {
         if self.settled || attempt != self.attempt {
@@ -77,7 +92,7 @@ impl Reading {
             self.settled = true;
             let seconds = WAITS_MS[attempt] / 1000;
             return Step::Settle(Err(format!(
-                "It did not describe your session within {seconds} seconds."
+                "This environment did not describe your session within {seconds} seconds."
             )));
         };
         self.attempt = next;
@@ -97,9 +112,27 @@ struct Read {
     then: Option<Then>,
 }
 
+/// A read under way, to end it with.
+pub struct Reader(Rc<RefCell<Read>>);
+
+impl Reader {
+    /// Ends the read: no attempt is asked or answer handed over after, and
+    /// the requests still out are let go.
+    pub fn cancel(&self, engine: &Engine) {
+        let mut read = self.0.borrow_mut();
+        read.reading.cancel();
+        schedule::clear(engine, &mut read.timer);
+        read.then = None;
+    }
+}
+
 /// Reads the session of the shell's own MC, and hands what it came to to
-/// `then` once.
-pub fn read(engine: &Engine, mc: &Rc<dyn Mc>, then: impl FnOnce(&Engine, Answer) + 'static) {
+/// `then` once, unless the read is cancelled first.
+pub fn read(
+    engine: &Engine,
+    mc: &Rc<dyn Mc>,
+    then: impl FnOnce(&Engine, Answer) + 'static,
+) -> Reader {
     let (reading, step) = Reading::start();
     let read = Rc::new(RefCell::new(Read {
         reading,
@@ -107,6 +140,7 @@ pub fn read(engine: &Engine, mc: &Rc<dyn Mc>, then: impl FnOnce(&Engine, Answer)
         then: Some(Box::new(then)),
     }));
     follow(engine, mc, &read, step);
+    Reader(read)
 }
 
 fn follow(engine: &Engine, mc: &Rc<dyn Mc>, read: &Rc<RefCell<Read>>, step: Step) {
@@ -126,10 +160,13 @@ fn follow(engine: &Engine, mc: &Rc<dyn Mc>, read: &Rc<RefCell<Read>>, step: Step
             let answered = {
                 let (mc, read) = (mc.clone(), read.clone());
                 move |engine: &Engine, result: Result<Json, McError>| {
-                    let step = read
-                        .borrow_mut()
-                        .reading
-                        .answered(result.map_err(|e| e.message));
+                    let step = {
+                        let reading = &mut read.borrow_mut().reading;
+                        match result {
+                            Err(e) if e.unanswered() => reading.lost(),
+                            result => reading.answered(result.map_err(|e| refused(&e.message))),
+                        }
+                    };
                     follow(engine, &mc, &read, step);
                 }
             };
@@ -150,6 +187,16 @@ fn follow(engine: &Engine, mc: &Rc<dyn Mc>, read: &Rc<RefCell<Read>>, step: Step
             read.borrow_mut().timer = Some(timer);
             mc.get(PATH, Box::new(answered));
         }
+    }
+}
+
+/// Why the MC would not describe the session, as one sentence.
+fn refused(message: &str) -> String {
+    let message = message.trim().trim_end_matches('.');
+    if message.is_empty() {
+        "This environment refused to describe your session.".to_owned()
+    } else {
+        format!("This environment refused to describe your session: {message}.")
     }
 }
 

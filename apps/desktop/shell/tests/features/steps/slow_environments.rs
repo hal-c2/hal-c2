@@ -23,7 +23,9 @@ use crate::world::World;
 use crate::{expect, fail};
 
 /// What the shell says while the session was never described.
-const UNDESCRIBED: &str = "This environment did not say what your session may change. Open settings again to ask it again.";
+const UNDESCRIBED: &str = "This environment did not describe your session within 60 seconds. Open settings again to ask it again.";
+/// What it says once the MC refuses to describe it.
+const REFUSED: &str = "This environment refused to describe your session: This session may not be described. Open settings again to ask it again.";
 
 #[derive(Default)]
 struct Slow {
@@ -229,7 +231,7 @@ pub fn register(steps: &mut Steps) {
             reopen_settings(world)?;
             // Opening asks again, so the failure goes while it does.
             wait_asked(world, asked + WAITS_MS.len() + 1)?;
-            expect_lock(world, UNDESCRIBED)?;
+            expect_lock(world, REFUSED)?;
             expect!(
                 session_wait(world).is_none(),
                 "a refused session is asked for again"

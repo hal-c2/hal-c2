@@ -580,7 +580,7 @@ pub struct Palette {
     message_matches: HashMap<String, String>,
     message_query: String,
     /// The environments asked for `message_query`'s matches.
-    message_asked: HashSet<String>,
+    message_asked: HashMap<String, Asked>,
     /// What each environment last found, and for which query: shown for
     /// that query while the environment cannot be asked.
     message_found: HashMap<String, (String, Vec<(String, String)>)>,
@@ -727,7 +727,7 @@ impl Controller for Palette {
             use_regex: false,
             message_matches: HashMap::new(),
             message_query: String::new(),
-            message_asked: HashSet::new(),
+            message_asked: HashMap::new(),
             message_found: HashMap::new(),
             browse_environment: String::new(),
             browse_query: String::new(),
@@ -2166,33 +2166,41 @@ impl Palette {
             return;
         }
         // Each MC answers for its own threads.
-        let online: Vec<String> = store::with(engine, |s| {
-            s.environments()
-                .into_iter()
-                .filter(|e| s.environment_online(e))
-                .collect()
-        });
+        let online = online_environments(engine);
         // What an environment out of reach found for this query stays; it
         // is asked again once it connects (search_reconnected).
         self.message_matches.clear();
         for (environment, (asked, found)) in &self.message_found {
-            if *asked == query && !online.contains(environment) {
+            if *asked == query && !online.iter().any(|(e, _)| e == environment) {
                 self.message_matches.extend(found.iter().cloned());
             }
         }
         self.message_query = query;
         self.message_asked.clear();
-        for environment in online {
-            self.search_messages_on(environment, generation);
+        self.count_pending();
+        // What stays shows now, not with the first answer: there may be none.
+        if online.is_empty() || !self.message_matches.is_empty() {
+            self.refilter(engine, true);
+        }
+        for (environment, connection) in online {
+            self.search_messages_on(environment, connection, generation);
         }
     }
 
-    /// Asks `environment` for the threads whose messages match the query.
-    fn search_messages_on(&mut self, environment: String, generation: u64) {
+    /// Asks `environment`, on its connection `connection`, for the threads
+    /// whose messages match the query. An ask still out on an earlier
+    /// connection gives way to this one.
+    fn search_messages_on(&mut self, environment: String, connection: u64, generation: u64) {
         let raw: String = self.query.trim().chars().take(200).collect();
         let payload = json!({"query": raw, "limit": MESSAGE_LIMIT});
-        self.pending += 1;
-        self.message_asked.insert(environment.clone());
+        self.message_asked.insert(
+            environment.clone(),
+            Asked {
+                connection,
+                reply: Reply::Out,
+            },
+        );
+        self.count_pending();
         let env = environment.clone();
         let query = self.message_query.clone();
         self.ask_mc(
@@ -2203,7 +2211,21 @@ impl Palette {
                 if generation != c.generation || c.mode != Mode::Command {
                     return;
                 }
-                c.pending = c.pending.saturating_sub(1);
+                let Some(asked) = c
+                    .message_asked
+                    .get_mut(&env)
+                    .filter(|a| a.connection == connection && a.reply == Reply::Out)
+                else {
+                    return;
+                };
+                asked.reply = if result.is_ok() {
+                    Reply::Answered
+                } else {
+                    Reply::Failed
+                };
+                c.count_pending();
+                // A failure keeps what it found before, and is named
+                // (status) until it is asked again on its next connection.
                 if let Ok(answer) = result {
                     let found: Vec<(String, String)> = answer["matches"]
                         .as_array()
@@ -2233,8 +2255,18 @@ impl Palette {
         );
     }
 
+    /// The thread search's asks still out.
+    fn count_pending(&mut self) {
+        self.pending = self
+            .message_asked
+            .values()
+            .filter(|a| a.reply == Reply::Out)
+            .count();
+    }
+
     /// An environment that connects while a thread search shows is searched
-    /// too, or again.
+    /// too, or again: one not asked yet, or asked on an earlier connection
+    /// (it may have gone and come back within one change of the store).
     fn search_reconnected(&mut self, engine: &Engine) {
         if !self.open
             || self.mode != Mode::Command
@@ -2243,20 +2275,43 @@ impl Palette {
         {
             return;
         }
-        let mut joined: Vec<String> = store::with(engine, |s| {
-            s.environments()
-                .into_iter()
-                .filter(|e| s.environment_online(e))
-                .collect()
+        let mut joined = online_environments(engine);
+        joined.retain(|(e, connection)| {
+            self.message_asked
+                .get(e)
+                .is_none_or(|a| a.connection != *connection)
         });
-        // One that went away meanwhile is asked again when it is back.
-        self.message_asked.retain(|e| joined.contains(e));
-        joined.retain(|e| !self.message_asked.contains(e));
-        joined.sort();
         let generation = self.generation;
-        for environment in joined {
-            self.search_messages_on(environment, generation);
+        for (environment, connection) in joined {
+            self.search_messages_on(environment, connection, generation);
         }
+    }
+
+    /// The environments a thread search did not reach: offline, or online
+    /// and failed to answer it, each by its label.
+    fn not_searched(&self, engine: &Engine) -> (Vec<String>, Vec<String>) {
+        store::with(engine, |s| {
+            let label = |e: &String| {
+                let label = text_of(&s.environment(e), "label");
+                if label.is_empty() { e.clone() } else { label }
+            };
+            let (mut offline, mut failed) = (BTreeMap::new(), BTreeMap::new());
+            for e in s.environments() {
+                if !s.environment_online(&e) {
+                    offline.insert(e.clone(), label(&e));
+                } else if self
+                    .message_asked
+                    .get(&e)
+                    .is_some_and(|a| a.reply == Reply::Failed)
+                {
+                    failed.insert(e.clone(), label(&e));
+                }
+            }
+            (
+                offline.into_values().collect(),
+                failed.into_values().collect(),
+            )
+        })
     }
 
     fn search_folders(&mut self, engine: &Engine, generation: u64) {
@@ -2449,29 +2504,22 @@ impl Palette {
     /// A line over the results: the environments a thread search did not
     /// reach, or the content search's count ("3 results in 2 files").
     pub fn status(&self, engine: &Engine) -> String {
-        // A thread search only reaches the environments that are online:
-        // the others are named.
+        // A thread search only reaches the environments that are online and
+        // answer it: the others are named.
         if self.mode == Mode::Command
             && self.views.is_empty()
             && !self.query.starts_with('>')
             && normalize(&self.query).chars().count() >= 2
         {
-            let skipped: BTreeMap<String, String> = store::with(engine, |s| {
-                s.environments()
-                    .into_iter()
-                    .filter(|e| !s.environment_online(e))
-                    .map(|e| {
-                        let label = text_of(&s.environment(&e), "label");
-                        let label = if label.is_empty() { e.clone() } else { label };
-                        (e, label)
-                    })
-                    .collect()
-            });
-            if skipped.is_empty() {
-                return String::new();
+            let (offline, failed) = self.not_searched(engine);
+            let mut said = Vec::new();
+            if !offline.is_empty() {
+                said.push(format!("Not searched (offline): {}", offline.join(", ")));
             }
-            let labels: Vec<String> = skipped.into_values().collect();
-            return format!("Not searched (offline): {}", labels.join(", "));
+            if !failed.is_empty() {
+                said.push(format!("Not searched (failed): {}", failed.join(", ")));
+            }
+            return said.join(" · ");
         }
         if self.mode != Mode::Content || self.query.trim().is_empty() {
             return String::new();
@@ -2583,6 +2631,37 @@ fn with_haystacks(mut entries: Vec<Entry>) -> Vec<Entry> {
         entry.haystack = simplified(&entry.terms.join(" "));
     }
     entries
+}
+
+/// An environment asked for a thread search: on which of its connections,
+/// and what came of it.
+#[derive(Clone, Copy, Debug)]
+struct Asked {
+    connection: u64,
+    reply: Reply,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reply {
+    Out,
+    Answered,
+    Failed,
+}
+
+/// The online environments, each with the connection its MC is on, in order.
+fn online_environments(engine: &Engine) -> Vec<(String, u64)> {
+    let mut online: Vec<(String, u64)> = store::with(engine, |s| {
+        s.environments()
+            .into_iter()
+            .filter(|e| s.environment_online(e))
+            .map(|e| {
+                let connection = s.environment_connection(&e);
+                (e, connection)
+            })
+            .collect()
+    });
+    online.sort();
+    online
 }
 
 fn text_of(row: &store::Row, key: &str) -> String {
