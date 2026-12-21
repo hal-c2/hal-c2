@@ -468,7 +468,10 @@ defmodule HalC2.GitHub do
         env: HalC2.Subprocess.Env.overlay([{"GH_PROMPT_DISABLED", "1"} | pin_env()])
       ] ++
         if(cwd && File.dir?(cwd), do: [cd: cwd], else: []) ++
-        if(opts[:input], do: [input: Enum.reject([opts[:input]], &(&1 == ""))], else: [])
+        if(opts[:input],
+          do: [input: Enum.reject([opts[:input]], &(IO.iodata_length(&1) == 0))],
+          else: []
+        )
 
     max = opts[:max_bytes] || :infinity
 
