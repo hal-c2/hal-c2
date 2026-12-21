@@ -1,8 +1,8 @@
 defmodule HalC2.PullRequestSyncPropTest do
   @moduledoc """
-  A state machine over two threads and the three pull requests they may link, against
-  `HalC2.PullRequests.Sync` reading a fake `gh` (GitHub's 1 and 2) and a fake Bitbucket
-  REST API (Bitbucket's 3): links, the host's answer changing
+  A state machine over two threads and the four pull requests they may link, against
+  `HalC2.PullRequests.Sync` reading a fake `gh` (GitHub's 1 and 2), a fake Bitbucket
+  REST API (Bitbucket's 3) and a fake `glab` (GitLab's merge request 4): links, the host's answer changing
   (open, merged, merged with no merge time yet, closed a moment ago, closed days ago),
   threads settled and unsettled,
   `request/1`, the 15 minutes between reads passing, and the Sync process restarting.
@@ -28,7 +28,7 @@ defmodule HalC2.PullRequestSyncPropTest do
   - a read fetches the text of the newest GitHub comment (the quote a wake carries) only
     when no link to the pull request holds that comment yet, in one batch, and a read
     whose comments did not change fetches none;
-  - a read the host refuses (GitHub's FORBIDDEN, Bitbucket's HTTP 403) changes no link and is asked again at
+  - a read the host refuses (GitHub's FORBIDDEN, Bitbucket's and GitLab's HTTP 403) changes no link and is asked again at
     the next sweep, even of a pull request read lately; after 8 refused in a row its
     links are marked refused, those never read included, and the sweep leaves the pull
     request alone; a request reads it again, and a read the host answers clears the
@@ -46,10 +46,12 @@ defmodule HalC2.PullRequestSyncPropTest do
   @moduletag timeout: :infinity
 
   @threads ~w(t1 t2)
-  @numbers [1, 2, 3]
-  # GitHub's pull requests; the rest are Bitbucket's.
+  @numbers [1, 2, 3, 4]
+  # GitHub's pull requests; 3 is Bitbucket's and 4 GitLab's.
   @github [1, 2]
+  @gitlab 4
   @bitbucket_path "/repositories/acme/shop/pullrequests/3"
+  @gitlab_path "projects/acme%2Flab/merge_requests/4"
   @fake_gh Path.expand("../../test/support/fake_gh.py", __DIR__)
   @slow 15 * 60_000
   @refusal_limit 8
@@ -450,9 +452,13 @@ defmodule HalC2.PullRequestSyncPropTest do
   defp ref(n) when n in @github,
     do: %{"host" => "github.com", "repository" => "acme/app", "number" => n}
 
+  defp ref(@gitlab),
+    do: %{"host" => "gitlab.com", "repository" => "acme/lab", "number" => @gitlab}
+
   defp ref(n), do: %{"host" => "bitbucket.org", "repository" => "acme/shop", "number" => n}
 
   defp url(n) when n in @github, do: "https://github.com/acme/app/pull/#{n}"
+  defp url(@gitlab), do: "https://gitlab.com/acme/lab/-/merge_requests/#{@gitlab}"
   defp url(n), do: "https://bitbucket.org/acme/shop/pull-requests/#{n}"
 
   defp dispatch(thread, command) do
@@ -519,12 +525,16 @@ defmodule HalC2.PullRequestSyncPropTest do
           do: 3
 
     lines = binary_part(File.read!(log()), before, File.stat!(log()).size - before)
+    calls = lines |> String.split("\n", trim: true) |> Enum.map(&JSON.decode!/1)
+
+    gitlab =
+      for %{"cmd" => "glab", "args" => args} <- calls,
+          Enum.join(args, " ") =~ @gitlab_path,
+          do: @gitlab
 
     requests =
-      lines
-      |> String.split("\n", trim: true)
-      |> Enum.map(&JSON.decode!/1)
-      |> Enum.filter(&(Enum.join(&1["args"], " ") =~ "api graphql"))
+      calls
+      |> Enum.filter(&(&1["cmd"] == "gh" and Enum.join(&1["args"], " ") =~ "api graphql"))
       |> Enum.map(&JSON.decode!(&1["stdin"]))
 
     {requests
@@ -533,6 +543,7 @@ defmodule HalC2.PullRequestSyncPropTest do
        if query =~ "PullRequestSummaries", do: numbers(query), else: []
      end)
      |> Enum.concat(bitbucket)
+     |> Enum.concat(gitlab)
      |> Enum.sort(),
      requests
      |> Enum.flat_map(fn request ->
@@ -558,13 +569,18 @@ defmodule HalC2.PullRequestSyncPropTest do
     File.mkdir_p!(work)
     File.mkdir_p!(bin)
     File.ln_s!(@fake_gh, Path.join(bin, "gh"))
+    File.ln_s!(@fake_gh, Path.join(bin, "glab"))
     File.write!(rules_path(), "[]")
     File.write!(log_path(), "")
 
-    {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
-
-    {_, 0} =
-      System.cmd("git", ~w(remote add origin https://github.com/acme/app.git), cd: work)
+    for {dir, remote} <- [
+          {work, "https://github.com/acme/app.git"},
+          {Path.join(home, "lab"), "https://gitlab.com/acme/lab.git"}
+        ] do
+      File.mkdir_p!(dir)
+      {_, 0} = System.cmd("git", ~w(init -q -b main), cd: dir)
+      {_, 0} = System.cmd("git", ["remote", "add", "origin", remote], cd: dir)
+    end
 
     HalC2.Prop.put_system_env("PATH", bin <> ":" <> System.get_env("PATH"))
     HalC2.Prop.put_system_env("FAKE_GH_RULES", rules_path())
@@ -572,16 +588,21 @@ defmodule HalC2.PullRequestSyncPropTest do
     HalC2.Prop.put_env(:gh_command, "gh")
   end
 
+  # "demo", the GitHub checkout the threads are in, and "lab", the GitLab checkout
+  # merge request 4 is read through.
   defp project(home) do
-    {:ok, _} =
-      HalC2.Projects.mutate(%{
-        "type" => "project.create",
-        "projectId" => "demo",
-        "title" => "demo",
-        "workspaceRoot" => Path.join(home, "work")
-      })
+    for {id, dir} <- [{"demo", "work"}, {"lab", "lab"}] do
+      {:ok, _} =
+        HalC2.Projects.mutate(%{
+          "type" => "project.create",
+          "projectId" => id,
+          "title" => id,
+          "workspaceRoot" => Path.join(home, dir)
+        })
 
-    HalC2.Streams.flush_shell("demo")
+      HalC2.Streams.flush_shell(id)
+    end
+
     :sys.get_state(HalC2.Shell)
   end
 
@@ -693,6 +714,7 @@ defmodule HalC2.PullRequestSyncPropTest do
       end)
 
     rules = [
+      gitlab(answers[@gitlab], now),
       %{"args" => ["stacks?pull_request="], "stdout" => []},
       %{
         "args" => ["api graphql"],
@@ -704,6 +726,46 @@ defmodule HalC2.PullRequestSyncPropTest do
     ]
 
     File.write!(rules_path(), JSON.encode!(rules))
+  end
+
+  # glab's answer for merge request 4: GitLab's 403 for a refusal, as for a project this
+  # account may not read, else the merge request in that state.
+  defp gitlab(:refused, _now),
+    do: %{
+      "cmd" => "glab",
+      "args" => [@gitlab_path],
+      "exit" => 1,
+      "stderr" => "glab: 403 Forbidden (HTTP 403)\n"
+    }
+
+  defp gitlab(answer, now) do
+    {state, merged_at, closed_at} =
+      case answer do
+        :open -> {"opened", nil, nil}
+        :merged -> {"merged", iso(now - 3_600_000), nil}
+        :merged_untimed -> {"merged", nil, nil}
+        :closed -> {"closed", nil, iso(now - 3_600_000)}
+        :old_closed -> {"closed", nil, iso(now - 2 * 86_400_000)}
+      end
+
+    %{
+      "cmd" => "glab",
+      "args" => [@gitlab_path],
+      "stdout" => %{
+        "iid" => @gitlab,
+        "title" => "MR 4",
+        "web_url" => url(@gitlab),
+        "state" => state,
+        "draft" => false,
+        "source_branch" => "feature/4",
+        "target_branch" => "main",
+        "sha" => "abc",
+        "updated_at" => "2030-01-01T00:00:00Z",
+        "merged_at" => merged_at,
+        "closed_at" => closed_at,
+        "head_pipeline" => nil
+      }
+    }
   end
 
   # The last ten of the member's comments on `n`, oldest first, as the summary reads them.
