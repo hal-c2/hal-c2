@@ -162,12 +162,17 @@ export function providersSection(host: SectionHost): SettingsSection {
   let revealed = false;
   let signIn: { readonly message: string; readonly tone: "dim" | "warning" } | null = null;
   let stopSignIn: (() => void) | null = null;
+  // The running sign-in's id, and whether it takes a pasted address, from its stream.
+  let flow: { readonly id: string; readonly paste: boolean } | null = null;
+  // Counts Connect presses, so only the latest one's stream may report.
+  let attempt = 0;
   // Counts leaves, so a sign-in whose save lands after the page left does not start.
   let visit = 0;
   const leaveProvider = () => {
     visit += 1;
     stopSignIn?.();
     stopSignIn = null;
+    flow = null;
     revealed = false;
     signIn = null;
   };
@@ -196,7 +201,11 @@ export function providersSection(host: SectionHost): SettingsSection {
    */
   const connectChatGpt = (provider: WireProvider) => {
     stopSignIn?.();
+    stopSignIn = null;
+    flow = null;
     const at = visit;
+    const mine = ++attempt;
+    const current = () => visit === at && attempt === mine;
     void host.track(
       changeSettings(client, LOCAL, (current) =>
         withInstance(
@@ -206,24 +215,94 @@ export function providersSection(host: SectionHost): SettingsSection {
         ),
       )
         .then(() => {
-          if (visit !== at) return;
+          if (!current()) return;
           stopSignIn =
             client.subscribeProviderAuth?.(provider.instanceId, (state) => {
+              if (!current()) return;
               signIn = signInText(state) ?? signIn;
+              flow =
+                state.flowId &&
+                (state.phase === "waiting" || state.phase === "verifying") &&
+                state.interaction?.type === "browser"
+                  ? { id: state.flowId, paste: state.interaction.acceptsCallback === true }
+                  : null;
+              // Signed in: the page shows the account, not Connect.
+              if (state.phase === "succeeded") load();
               host.refresh();
             }) ?? null;
           return client.mcCall("provider.auth.start", { instanceId: provider.instanceId });
         })
         .then(
           // The sign-in's own stream tells how it goes; the reply only starts it.
-          load,
+          () => {
+            if (current()) load();
+          },
           (cause) => {
             // A failure lands on the page it started on, not on one opened since.
+            if (!current()) return;
+            signIn = { message: errorText(cause), tone: "warning" };
+            host.refresh();
+          },
+        ),
+    );
+  };
+
+  /** Completes the running sign-in from the address the browser ended on, when it could not reach the MC. */
+  const pasteCallback = (provider: WireProvider, callbackUrl: string) => {
+    const running = flow;
+    const at = visit;
+    if (running === null || callbackUrl.trim() === "") return;
+    void host.track(
+      client
+        .mcCall("provider.auth.complete", {
+          instanceId: provider.instanceId,
+          flowId: running.id,
+          callbackUrl: callbackUrl.trim(),
+        })
+        .then(
+          () => {},
+          (cause) => {
             if (visit !== at) return;
             signIn = { message: errorText(cause), tone: "warning" };
             host.refresh();
           },
         ),
+    );
+  };
+
+  /**
+   * Falls back to the Codex CLI's own login: the page leaves the sign-in and the MC cancels
+   * it first, so it cannot finish into the managed home after the switch. An instance that
+   * signed in meanwhile keeps its account.
+   */
+  const useCodexCliLogin = (provider: WireProvider) => {
+    const running = flow;
+    leaveProvider();
+    const cancelled = running
+      ? client
+          .mcCall("provider.auth.cancel", { instanceId: provider.instanceId, flowId: running.id })
+          // Already over is the same as cancelled.
+          .then(
+            () => {},
+            () => {},
+          )
+      : Promise.resolve();
+    void host.track(
+      cancelled
+        .then(() => client.getServerConfig())
+        .then((config) => {
+          const now = (config.providers as unknown as WireProvider[] | undefined)?.find(
+            (known) => known.instanceId === provider.instanceId,
+          );
+          if (now?.auth?.status === "authenticated") {
+            load();
+            return;
+          }
+          edit(provider, (instance) => setupMode(instance, "existing"));
+        })
+        .catch((cause) => {
+          host.status(`Could not save ${provider.instanceId}: ${errorText(cause)}`, "error");
+        }),
     );
   };
 
@@ -338,7 +417,19 @@ export function providersSection(host: SectionHost): SettingsSection {
         id: "use-codex-cli",
         label: "Use the Codex CLI's login",
         value: "",
-        run: () => edit(provider, (instance) => setupMode(instance, "existing")),
+        run: () => useCodexCliLogin(provider),
+      });
+    }
+    if (flow?.paste && !signedIn) {
+      rows.push({
+        kind: "row",
+        id: "paste-callback",
+        label: "Paste the final address",
+        value: "when its page did not load",
+        run: () =>
+          host.ask({ label: "Final address", placeholder: "http://localhost:…" }, (typed) =>
+            pasteCallback(provider, typed),
+          ),
       });
     }
     if (signIn !== null) rows.push({ kind: "note", text: signIn.message, tone: signIn.tone });
