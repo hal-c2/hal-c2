@@ -33,6 +33,8 @@
 #   apps/tui/src/models.ts (flattened model list, unavailable providers skipped)
 #   apps/tui/src/components/ChatView.tsx (plan toggle, access, model and effort shortcuts)
 #   apps/server-ex/lib/hal_c2/orchestration.ex (thread.runtime-mode.set, thread.interaction-mode.set, thread.model-selection.set)
+#   apps/server-ex/lib/hal_c2/load_balancing.ex (hal-c2.placeThread, asked at the first send)
+#   apps/desktop/shell/src/controllers/composer/send.rs (place: one or several models' first send asks the MC)
 #   apps/web/src/components/chat/TraitsPicker.tsx
 #   apps/web/src/components/chat/ProviderModelPicker.tsx (trigger: provider icon and model name)
 #   apps/web/src/components/chat/ModelPickerContent.tsx (search, favourites, disabled reasons, jump keys)
@@ -1172,7 +1174,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     And a favourite whose model is gone can still be unfavourited in settings
 
   # Upstream #35658: auto-balanced drafts recheck machine load before sending.
-  @backlog @mc @desktop @tui @priority-high
+  @mc @desktop @tui @priority-high
   Scenario: Auto balance checks load again at first send
     Given another eligible machine became less busy while the user wrote an automatic draft
     When the user sends the first message

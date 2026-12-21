@@ -250,6 +250,7 @@ composer/model-and-mode.feature: A thread whose saved permissions its provider n
 composer/model-and-mode.feature: An agent's own options do not crowd the model control
 composer/model-and-mode.feature: An effort outside the model's levels steps from the model's default
 composer/model-and-mode.feature: At the default chat width the machine, workspace and branch each have their own control
+composer/model-and-mode.feature: Auto balance checks load again at first send
 composer/model-and-mode.feature: Auto balance is refused while the draft has attachments
 composer/model-and-mode.feature: Checkouts of one repository are one project in the new-thread picker
 composer/model-and-mode.feature: Choosing another effort takes Ultrathink off the prompt

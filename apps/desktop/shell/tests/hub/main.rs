@@ -61,6 +61,7 @@ mod mc_plugin;
 mod mc_plugin_parity;
 mod menus;
 mod mermaid_parity_prop;
+mod models_placement_prop;
 mod navigation;
 mod navigation_prop;
 mod notice_stack_parity_prop;

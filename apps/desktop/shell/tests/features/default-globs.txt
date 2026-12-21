@@ -246,6 +246,7 @@ composer/model-and-mode.feature:Checkouts of one repository*
 composer/model-and-mode.feature:The user lets a new thread's machine*
 composer/model-and-mode.feature:The user takes a new thread off Auto balance
 composer/model-and-mode.feature:Auto balance is refused*
+composer/model-and-mode.feature:Auto balance checks load again at first send
 composer/model-and-mode.feature:A machine is named the way*
 composer/model-and-mode.feature:The only connected machine is still shown*
 composer/model-and-mode.feature:A started thread names its machine*

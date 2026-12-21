@@ -138,6 +138,29 @@ struct ModelLaunch {
 
 type Placed = Box<dyn FnOnce(&mut Composer, &Engine, String, String)>;
 
+/// The worktree each model of a several-model first message starts in: off
+/// the draft's base, the new worktree's or the checkout's branch. None
+/// without one.
+fn models_worktree(strategy: &Obj) -> Option<Json> {
+    let base = match field(strategy, "type") {
+        "worktree" => field(strategy, "baseRef"),
+        "root" => field(strategy, "branch"),
+        _ => "",
+    };
+    if base.is_empty() {
+        return None;
+    }
+    let mut worktree = json!({"type": "worktree", "baseRef": base});
+    if strategy
+        .get("startFromOrigin")
+        .and_then(Json::as_bool)
+        .unwrap_or(false)
+    {
+        worktree["startFromOrigin"] = json!(true);
+    }
+    Some(worktree)
+}
+
 fn not_connected(engine: &Engine) {
     toast(
         engine,
@@ -1021,14 +1044,16 @@ impl Composer {
     /// The pick stands for a draft the user tied to its machine, and
     /// whenever the MC cannot be followed: it refuses, takes longer than
     /// [`PLACEMENT_WAIT_MS`], or names a project or machine this shell
-    /// cannot reach. Balancing never holds a first message back.
+    /// cannot reach. Balancing never holds a first message back. The MC
+    /// is told each agent the first message runs on (`instances`), and
+    /// chooses only a machine that can run them all.
     fn place(
         &mut self,
         engine: &Engine,
         environment_id: &str,
         project_id: &str,
         tied: bool,
-        instance_id: &str,
+        instances: &[&str],
         then: Placed,
     ) {
         let mut machines = store::with(engine, |s| s.environments());
@@ -1044,8 +1069,20 @@ impl Composer {
             return;
         }
         let mut input = json!({"environmentId": environment_id, "projectId": project_id});
-        if !instance_id.is_empty() {
-            input["instanceId"] = json!(instance_id);
+        let mut agents: Vec<&str> = Vec::new();
+        for instance in instances {
+            if !instance.is_empty() && !agents.contains(instance) {
+                agents.push(instance);
+            }
+        }
+        match agents.as_slice() {
+            [] => {}
+            [one] => input["instanceId"] = json!(one),
+            // An older MC reads only `instanceId`.
+            several => {
+                input["instanceId"] = json!(several[0]);
+                input["instanceIds"] = json!(several);
+            }
         }
         // The MC's answer or the wait running out, whichever is first.
         let pending: Rc<RefCell<Option<Placed>>> = Rc::new(RefCell::new(Some(then)));
@@ -1234,15 +1271,48 @@ impl Composer {
         };
 
         if let Some(models) = multiple {
-            return self.submit_to_models(
+            let Some(worktree) = models_worktree(&place.strategy) else {
+                toast(
+                    engine,
+                    "warning",
+                    "Choose models and a base branch",
+                    MULTIPLE_NEED_GIT,
+                );
+                return true;
+            };
+            // Placed as one thread is: every model's thread starts on the
+            // machine chosen, each a worktree off the same base.
+            self.launching.insert(draft_id.to_owned());
+            self.publish(engine);
+            let has_files = prompt.attachments.iter().any(|a| a.file);
+            let instances: Vec<String> = models
+                .iter()
+                .map(|m| field(m, "instanceId").to_owned())
+                .collect();
+            let instances: Vec<&str> = instances.iter().map(String::as_str).collect();
+            let draft_id = draft_id.to_owned();
+            self.place(
                 engine,
-                draft_id,
-                models,
-                input,
-                &place.strategy,
                 &place.environment_id,
-                prompt,
+                &place.project_id,
+                place.tied || has_files,
+                &instances,
+                Box::new(move |c, engine, environment_id, project_id| {
+                    c.launching.remove(&draft_id);
+                    let mut input = input;
+                    input.insert("projectId".into(), json!(project_id));
+                    c.submit_to_models(
+                        engine,
+                        &draft_id,
+                        models,
+                        input,
+                        worktree,
+                        &environment_id,
+                        prompt,
+                    );
+                }),
             );
+            return true;
         }
         // The prompt leaves the composer as a follow-up's does, and comes
         // back if the launch fails.
@@ -1291,7 +1361,7 @@ impl Composer {
             &place.environment_id,
             &place.project_id,
             place.tied || has_files,
-            field(&model_selection, "instanceId"),
+            &[field(&model_selection, "instanceId")],
             Box::new(move |c, engine, environment_id, project_id| {
                 let mut input = input;
                 if environment_id != picked.environment_id || project_id != picked.project_id {
@@ -1511,32 +1581,10 @@ impl Composer {
         draft_id: &str,
         models: Vec<Obj>,
         input: Obj,
-        strategy: &Obj,
+        worktree: Json,
         environment_id: &str,
         prompt: Prompt,
-    ) -> bool {
-        let base = match field(strategy, "type") {
-            "worktree" => field(strategy, "baseRef"),
-            "root" => field(strategy, "branch"),
-            _ => "",
-        };
-        if base.is_empty() {
-            toast(
-                engine,
-                "warning",
-                "Choose models and a base branch",
-                MULTIPLE_NEED_GIT,
-            );
-            return true;
-        }
-        let mut worktree = json!({"type": "worktree", "baseRef": base});
-        if strategy
-            .get("startFromOrigin")
-            .and_then(Json::as_bool)
-            .unwrap_or(false)
-        {
-            worktree["startFromOrigin"] = json!(true);
-        }
+    ) {
         kept::edit_draft(engine, draft_id, |kept| {
             kept.attachments.clear();
             kept.excerpts.clear();
@@ -1613,7 +1661,6 @@ impl Composer {
         }
         kept::save(engine);
         self.publish(engine);
-        true
     }
 
     fn start_model(&mut self, one: ModelLaunch, launch: Obj) {
