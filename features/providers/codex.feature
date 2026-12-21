@@ -219,6 +219,15 @@ Feature: Codex
     When the user sends a follow-up message
     Then Codex receives the message during the running turn
 
+  # hal-c2#3331: Codex holds a steer it accepted until the turn's next step, and drops it
+  # if the turn is stopped first, so the user never learned it was lost.
+  Scenario: Stopping Codex says which steers it never read
+    Given a Codex turn is running
+    And the user steers the Codex turn with "use the staging database" before Codex reads it
+    When the user stops the Codex turn
+    Then the Codex thread shows a notice quoting "use the staging database"
+    And the notice asks the user to send it again if it is needed
+
   Scenario: Codex's plan and task list are shown during the turn
     Given the thread is in plan mode on Codex
     When Codex updates its plan

@@ -27,7 +27,16 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   alias HalC2.Codex.{GeneratedImages, Goals}
   alias HalC2.Orchestration
-  alias HalC2.Orchestration.{AppliedModel, Entities, TurnWatch, Unrecorded, UserFacingErrors}
+
+  alias HalC2.Orchestration.{
+    AppliedModel,
+    Entities,
+    TurnWatch,
+    UnreadSteers,
+    Unrecorded,
+    UserFacingErrors
+  }
+
   alias HalC2.JsonRpc.Connection
   alias HalC2.Subprocess.Durable
 
@@ -600,20 +609,28 @@ defmodule HalC2.Codex.ThreadRuntime do
       do: {:reply, :ok, %{state | overload: %{overload | steers: overload.steers ++ [message]}}}
 
   # Codex refuses the steer if its turn has moved on, so a late steer fails cleanly.
+  # One it accepts waits until the turn's next step records it as a `userMessage`; a
+  # stop before that drops it (`announce_unread/1`).
   def handle_call(
         {:steer, run_id, message},
         _from,
-        %{turn: %{ids: %{run: run_id}, native_turn_id: turn_id}} = state
+        %{turn: %{ids: %{run: run_id}, native_turn_id: turn_id} = turn} = state
       ) do
+    input = codex_input(message)
+
     params = %{
       "threadId" => state.native_thread_id,
       "expectedTurnId" => turn_id,
-      "input" => codex_input(message)
+      "input" => input
     }
 
     case Connection.call(state.conn, "turn/steer", params, steer_call_timeout()) do
-      {:ok, _} -> {:reply, :ok, state}
-      {:error, reason} -> {:reply, {:error, rpc_message(reason)}, state}
+      {:ok, _} ->
+        unread = Map.get(turn, :unread_steers, []) ++ [{user_message_text(input), message.text}]
+        {:reply, :ok, %{state | turn: Map.put(turn, :unread_steers, unread)}}
+
+      {:error, reason} ->
+        {:reply, {:error, rpc_message(reason)}, state}
     end
   end
 
@@ -1648,6 +1665,32 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   defp user_message_text(_content), do: ""
+
+  defp steer_read(%{turn: %{unread_steers: [_ | _] = steers}} = state, text),
+    do: %{state | turn: %{state.turn | unread_steers: List.keydelete(steers, text, 0)}}
+
+  defp steer_read(state, _text), do: state
+
+  # A turn stopped before Codex took in the steers it accepted drops them, as does one
+  # stopped while it waited to retry an overloaded turn with them, and the next turn
+  # never sees them (hal-c2#3331): the thread quotes each and asks for it again.
+  defp announce_unread(%{turn: turn} = state) do
+    held = for message <- (state[:overload] || %{})[:steers] || [], do: message.text
+    texts = for({_sent, text} <- Map.get(turn, :unread_steers, []), do: text) ++ held
+
+    if texts == [] do
+      state
+    else
+      titles = {"Codex never read your steer", "Codex never read your steers"}
+      fields = UnreadSteers.notice(texts, titles, "The turn stopped before Codex read")
+      native = "unread-steers:#{turn.ids.run}:#{System.unique_integer([:positive])}"
+
+      state
+      |> ensure_item(native, :notice, fields)
+      |> finish_item(native, "completed", & &1)
+      |> Map.update!(:turn, &Map.put(&1, :unread_steers, []))
+    end
+  end
 
   # Codex's `spawnAgent` tool: each thread it starts is a subagent of this turn.
 
@@ -3204,6 +3247,14 @@ defmodule HalC2.Codex.ThreadRuntime do
     state
   end
 
+  # Codex took a steer in: the turn recorded it.
+  defp notification(
+         "item/completed",
+         %{"threadId" => thread, "item" => %{"type" => "userMessage"} = item},
+         %{native_thread_id: thread} = state
+       ),
+       do: steer_read(state, user_message_text(item["content"]))
+
   # A final reply is the one the turn's generated images join.
   defp notification("item/completed", %{"item" => %{"type" => "agentMessage"} = item}, state),
     do: state |> flush() |> complete_item(item) |> GeneratedImages.answered(item)
@@ -3645,6 +3696,7 @@ defmodule HalC2.Codex.ThreadRuntime do
   # it the event stream) is gone, not because Codex reported the turn's end.
   defp end_turn(state, status, failure, stream \\ :open) do
     state = flush(state)
+    state = if status == "interrupted", do: announce_unread(state), else: state
 
     state =
       Enum.reduce(Map.keys(state.requests), state, &resolve_request(&2, &1, nil, "cancelled"))
