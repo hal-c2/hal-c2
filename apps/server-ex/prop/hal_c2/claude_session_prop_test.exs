@@ -753,6 +753,7 @@ defmodule HalC2.ClaudeSessionPropTest do
 
   def postcondition(_state, {:call, _, :force_stop, _}, seen),
     do: seen.status == "interrupted" and interrupted?(seen.ended)
+
   def postcondition(_state, {:call, _, :lose, [_]}, _seen), do: true
 
   # Nothing reaches Claude before it has answered about the server.
