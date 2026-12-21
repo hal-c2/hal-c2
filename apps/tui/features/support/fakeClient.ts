@@ -190,6 +190,7 @@ const UNRECORDED = new Set([
   "subscribeOpenShellOperation",
   "subscribeMcStream",
   "subscribeSpacePresence",
+  "subscribeProviderAuth",
   "subscribePlugins",
   "readSettings",
 ]);
