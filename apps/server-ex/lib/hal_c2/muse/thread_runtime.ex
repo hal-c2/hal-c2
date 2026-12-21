@@ -198,6 +198,9 @@ defmodule HalC2.Muse.ThreadRuntime do
          {:ok, restored} <- code_change(nil, snapshot.state, nil) do
       # A stop Muse answered keeps its bound across the move.
       if restored.turn != nil and restored.interrupted, do: settle_later(restored.turn)
+      # A stop the save does not hold is sent once adopted: Muse's stop waits on its
+      # answer, which must not hold the boot's reattach (`:resend_stop`).
+      if restored.turn != nil and not restored.interrupted, do: send(self(), :resend_stop)
       {:reply, :ok, Durable.restored(restored, :conn, conn, snapshot)}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
@@ -440,6 +443,20 @@ defmodule HalC2.Muse.ThreadRuntime do
   def handle_info({:settle_interrupt, run_id}, %{turn: %{ids: %{run: run_id}}} = state)
       when state.interrupted,
       do: {:noreply, state |> end_turn("interrupted", nil) |> close_host()}
+
+  # A Stop the thread recorded that the adopted save does not hold as sent: the MC went
+  # between the two, before this runtime asked Muse to stop or before it saved that it
+  # had. The stop goes out now, or the turn would run on (hal-c2#3375).
+  def handle_info(:resend_stop, %{turn: turn, interrupted: false} = state) when turn != nil do
+    if stop_requested?(state) do
+      {:reply, _, state} = handle_call(:interrupt, nil, state)
+      {:noreply, state}
+    else
+      {:noreply, state}
+    end
+  end
+
+  def handle_info(:resend_stop, state), do: {:noreply, state}
 
   # A turn stuck in a provider retry past its window stops as the user's Stop does, and
   # fails with the retry's failure (`HalC2.Orchestration.TurnWriter.retrying/2`).

@@ -428,7 +428,8 @@ defmodule HalC2.Codex.ThreadRuntime do
       with %{overload: %{hold: hold, attempt: attempt}} when hold != nil <- restored,
            do: Process.send_after(self(), {:overload_retry, hold}, overload_delay_ms(attempt))
 
-      {:reply, :ok, Durable.restored(restored, :conn, conn, snapshot)}
+      state = Durable.restored(restored, :conn, conn, snapshot)
+      {:reply, :ok, resend_stop(state)}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -1444,6 +1445,20 @@ defmodule HalC2.Codex.ThreadRuntime do
       true -> :ok
     end
   end
+
+  # A Stop the thread recorded that the save does not hold as sent: the MC went between
+  # the two, before this runtime asked Codex to stop or before it saved that it had.
+  # The interrupt goes out now, or the turn would run on (hal-c2#3375).
+  defp resend_stop(%{turn: %{}, stopped: false} = state) do
+    if stop_requested?(state) do
+      {:reply, _, state} = handle_call(:interrupt, nil, state)
+      state
+    else
+      state
+    end
+  end
+
+  defp resend_stop(state), do: state
 
   # The run is Codex's turn `native_turn` from here.
   defp native_turn_started(state, turn, native_turn) do
