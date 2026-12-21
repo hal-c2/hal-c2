@@ -330,7 +330,7 @@ fn shown_group_key(engine: &Engine) -> Option<String> {
 
 /// The logical project a new thread starts in without being told: the
 /// scoped one, else the one the window shows, else the first.
-fn default_group(engine: &Engine) -> Option<ProjectGroup> {
+pub fn default_group(engine: &Engine) -> Option<ProjectGroup> {
     sidebar::scope(engine)
         .and_then(|key| sidebar::group(engine, &key))
         .or_else(|| shown_group_key(engine).and_then(|key| sidebar::group(engine, &key)))

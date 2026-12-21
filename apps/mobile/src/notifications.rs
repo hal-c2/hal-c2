@@ -735,8 +735,12 @@ pub fn start(engine: &Engine) {
 
 /// A `hal-c2:` link the system opened the app with: a thread link
 /// shows that thread once the phone has it; other links go to
-/// Pairing (Notifications::openLink).
+/// Pairing (Notifications::openLink). A link carrying a prompt opens it
+/// unsent, as the desktop does ([`hal_c2_shell::prompt_links`]).
 pub fn open_link(engine: &Engine, received: &str) {
+    if hal_c2_shell::prompt_links::open(engine, received) {
+        return;
+    }
     let (environment, thread) = push_inbox::parse_thread_link(received);
     if environment.is_empty() {
         pairing::offer_link(engine, received);

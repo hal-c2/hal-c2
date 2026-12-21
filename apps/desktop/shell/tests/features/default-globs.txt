@@ -909,3 +909,6 @@ navigation/qt-scenarios.feature
 threads/qt-scenarios.feature
 timeline/notifications.feature:A notification's action runs it
 timeline/notifications.feature:Dismissing the last notification hides the notifications
+composer/prompt-links.feature:A prompt link opens a draft and never sends it
+composer/prompt-links.feature:A prompt link cannot change how the thread runs*
+composer/prompt-links.feature:A prompt link asks before replacing*

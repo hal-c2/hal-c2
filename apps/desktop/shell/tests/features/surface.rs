@@ -125,3 +125,19 @@ pub fn composer(_world: &mut World) -> crate::harness::Outcome<Option<crate::bri
 pub fn plugin_window(_world: &mut World) -> crate::harness::Outcome<Option<crate::brick::Brick>> {
     Ok(None)
 }
+
+/// The client is connected to the MC of the machine named `label`.
+pub fn connect_to(world: &mut World, label: &str) -> crate::harness::Outcome {
+    world.mc.label = label.to_owned();
+    if world.shell_subscriptions() == 0 {
+        world.connect()?;
+    }
+    world.sync()
+}
+
+/// The system opens the app with the `hal-c2:` link `url`: on the
+/// desktop the shell's `link.open`, as a link clicked in the app is.
+pub fn open_link(world: &mut World, url: &str) -> crate::harness::Outcome {
+    world.dispatch("link.open", serde_json::json!({"url": url}))?;
+    world.sync()
+}
