@@ -1433,7 +1433,7 @@ export function createComposer(options: ComposerOptions): Composer {
     };
   };
 
-  /** SelectOverlay's window: as many two-row options as the popover holds, around the highlighted one. */
+  /** SelectOverlay's window: as many options as the popover holds, around the highlighted one. */
   /** An option with a description of its own takes two rows; a list without any, one each. */
   const rowsPerOption = (current: Picker) =>
     current.options.some((option) => option.description && option.description !== option.label)
