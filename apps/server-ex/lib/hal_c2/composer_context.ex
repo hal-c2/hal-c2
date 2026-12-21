@@ -25,10 +25,31 @@ defmodule HalC2.ComposerContext do
   # JavaScript's Number.MAX_SAFE_INTEGER, the contract's limit on an offset.
   @citation_offset_max 9_007_199_254_740_991
 
+  # What the agent reads for a message of attachments and no words (upstream #16480).
+  @attachments_only "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]"
+
   @doc "The text a provider reads for a message with `context` (or nil)."
   def for_provider(text, context) do
     {text, citations} = cited(text)
     with_context(text, context) <> citations
+  end
+
+  @doc """
+  `for_provider/2` for a message that carries `attachments`. One with no words of its
+  own, blank or only links to its images, asks the agent to respond to what is attached
+  instead, so a provider is never handed an empty turn; the message keeps its text.
+  """
+  def for_provider(text, context, attachments) do
+    if attachments != [] and attachments_only?(text),
+      do: @attachments_only,
+      else: for_provider(text, context)
+  end
+
+  defp attachments_only?(text) do
+    occurrences = occurrences(text)
+
+    Enum.all?(occurrences, &(&1.kind == "image")) and
+      String.trim(replace(text, occurrences, fn _ -> "" end)) == ""
   end
 
   defp with_context(text, context) do

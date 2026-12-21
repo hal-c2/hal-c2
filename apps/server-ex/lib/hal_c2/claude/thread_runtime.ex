@@ -84,6 +84,8 @@ defmodule HalC2.Claude.ThreadRuntime do
   @web_tools ~w(WebSearch WebFetch)
   # Claude's subagent tool; "Task" before Claude Code 2.1.
   @agent_tools ~w(Agent Task)
+  # HAL-C2's `send_to_user`, as Claude names it (`HalC2.Mcp.Tools`).
+  @send_to_user ~w(mcp__hal-c2__send_to_user mcp__hal_c2__send_to_user)
   # What an MCP tool's elicitation card offers (`ask_elicitation/4`).
   @elicitation_decisions ~w(accept acceptForSession decline cancel)
   # The turn item types of `tool_kind/2`'s kinds.
@@ -2642,6 +2644,19 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # --- messages ------------------------------------------------------------------
 
+  # Claude confirms a live model change (`retune/2`) with a replayed local-command
+  # frame, "Set model to ...". It belongs to no turn: confirmed after a turn's result,
+  # it is no wake, and an idle thread stays free to switch provider (Upstream #34498).
+  defp receive_message(
+         %{
+           "type" => "user",
+           "isReplay" => true,
+           "message" => %{"content" => "<local-command-stdout>" <> _}
+         },
+         state
+       ),
+       do: state
+
   # What a subagent says and does (a message under its tool call, `parent_tool_use_id`)
   # is its own (`sidechain/3`), never a wake. It keeps its place among a wake's messages
   # waiting for their run, where the call that started the subagent may be.
@@ -4492,6 +4507,22 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp assistant_block(%{"type" => "tool_use", "name" => name}, _id, _index, state)
        when name in ["AskUserQuestion", "ExitPlanMode"],
        do: state
+
+  # A message Claude sends with `send_to_user` is Claude's own text, shown whole where
+  # Claude sent it: what it writes before a tool call may reach the MC only as a
+  # summary (upstream #36384). A blank one shows nothing. Its tool result finds no item
+  # and adds nothing.
+  defp assistant_block(
+         %{"type" => "tool_use", "name" => name, "input" => %{"message" => text}},
+         id,
+         index,
+         state
+       )
+       when name in @send_to_user and is_binary(text) do
+    if String.trim(text) == "",
+      do: state,
+      else: assistant_block(%{"type" => "text", "text" => text}, id, index, state)
+  end
 
   # A subagent; its task's messages end it (`task_started`, `task_notification`).
   defp assistant_block(

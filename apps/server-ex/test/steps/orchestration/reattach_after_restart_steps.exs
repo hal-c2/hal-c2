@@ -129,9 +129,10 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
     context = context |> durable() |> World.fake_providers() |> install(provider)
     fields = if provider == "antigravity", do: %{"model" => "antigravity-default"}, else: %{}
     context = World.launch_on(context, thread, instance(provider), text, fields)
+    waits? = String.starts_with?(text, @wait)
 
     run =
-      if text == @wait, do: World.await_running(context, thread), else: latest(context, thread)
+      if waits?, do: World.await_running(context, thread), else: latest(context, thread)
 
     context =
       context
@@ -142,8 +143,8 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
 
     # Where no program is durable (Windows) there is nothing to save or reattach.
     if Durable.enabled?() do
-      await_checkpoint(context, thread, text == @wait)
-      if text == @wait and provider == "claudeAgent", do: await_session(context, thread)
+      await_checkpoint(context, thread, waits?)
+      if waits? and provider == "claudeAgent", do: await_session(context, thread)
       Map.put(context, :program, program(context, thread))
     else
       context
@@ -295,6 +296,69 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
     await_status(context, thread, "interrupted")
     context
   end
+
+  # The fake leaves the `session/cancel` of a waiting prompt that says so unanswered, as
+  # OpenCode 2 may (upstream #34840).
+  step(
+    ~r/^thread "(?<thread>[^"]+)" has a running turn on "(?<provider>[^"]+)" that does not answer Stop$/,
+    %{args: [thread, provider]} = context,
+    do: turn_on(context, thread, provider, @wait <> "; it ignores the stop")
+  )
+
+  # The earlier MC's watch on the Stop (`:stop_unanswered_ms`) went with it in a real
+  # restart. Here the VM, and the timer, outlive that MC, so the earlier MC watches for
+  # longer than the scenario runs; the restart sets what is left.
+  step "the user stopped {string}", %{args: [thread]} = context do
+    World.put_app_env(:stop_unanswered_ms, 600_000)
+
+    {reply, context} =
+      World.dispatch(context, %{
+        "type" => "run.interrupt",
+        "commandId" => "command:stop-#{thread}",
+        "threadId" => World.thread_id(context, thread)
+      })
+
+    assert {:ok, _} = reply
+    assert stop_request(context, thread)
+    assert status(context, thread) == "running"
+    context
+  end
+
+  # The Stop's 15 s, scaled: run out by the restart, or a second after it.
+  step ~r/^the MC restarts with the Stop's 15 seconds run out (?<when>while it was down|after it is back)$/,
+       %{args: [thread_when]} = context do
+    {:ok, requested, _} =
+      DateTime.from_iso8601(stop_request(context, context.thread)["startedAt"])
+
+    passed = DateTime.diff(DateTime.utc_now(), requested, :millisecond)
+    after_ms = if thread_when == "after it is back", do: passed + 1_000, else: passed
+    World.put_app_env(:stop_unanswered_ms, after_ms)
+
+    %{context | mc: HalC2.Test.Mc.restart(context.mc), clients: %{}}
+    |> Map.put(:stop_after_ms, after_ms)
+  end
+
+  # What the clients show for a stop marked unanswered (mc/orchestration/runs.feature).
+  step ~r/^15 seconds after the Stop, "(?<thread>[^"]+)" says "Agent not responding to Stop" and offers "Force stop"$/,
+       %{args: [thread]} = context do
+    World.await_state(context, thread, &stop_request(context, &1)["unresponsiveAt"])
+
+    request = stop_request(context, thread)
+    {:ok, requested, _} = DateTime.from_iso8601(request["startedAt"])
+    {:ok, marked, _} = DateTime.from_iso8601(request["unresponsiveAt"])
+    assert DateTime.diff(marked, requested, :millisecond) >= context.stop_after_ms
+    refute request["forcedAt"]
+    context
+  end
+
+  defp stop_request(context, thread) when is_binary(thread),
+    do: stop_request(context, World.state(context, thread))
+
+  defp stop_request(context, state),
+    do:
+      HalC2.StreamState.get(state, "turn-item")[
+        "turn-item:run:#{context.running}:signal:interrupt-request"
+      ]
 
   step "no continuation message is sent to {string} after reattaching",
        %{args: [thread]} = context do

@@ -125,6 +125,7 @@ mcp_servers = {}  # the MCP servers the host handed over stdin (mcp_set_servers)
 both_asking = {}  # a "subagent and parent approve" turn's open asks: request id -> (subagent tool id | None, command)
 compacting = False  # a "compact, then wait" turn is compacting the conversation
 foreground = None  # the Bash call a "run a foreground command" turn is still running
+finish_on_model = False  # a "finish as the model changes" turn waits for a change of model
 
 # Claude gives up the compaction it is at when the user steers or stops the turn, and
 # reports it as failed.
@@ -390,8 +391,20 @@ for line in sys.stdin:
                 os.remove(fail)
                 send({"type": "control_response", "response": {"subtype": "error", "request_id": msg["request_id"], "error": "Could not apply the settings"}})
                 continue
-            if msg["request"].get("settings", {}).get("model"):
-                running = msg["request"]["settings"]["model"]
+            model = msg["request"].get("settings", {}).get("model")
+            # A "finish as the model changes" turn ends as the change arrives: Claude
+            # finished it before taking the change.
+            if model and finish_on_model:
+                send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}f", "role": "assistant", "content": [{"type": "text", "text": "Finished"}]}})
+                send({"type": "result", "subtype": "success", "is_error": False, "result": "Finished", "session_id": session})
+                finish_on_model = False
+            # Claude Code confirms a change of model with a replayed local-command frame
+            # that belongs to no turn, before it answers (Upstream #34498).
+            if model and model != running:
+                send({"type": "user", "session_id": session, "parent_tool_use_id": None, "isReplay": True, "uuid": str(uuid.uuid4()),
+                      "message": {"role": "user", "content": f"<local-command-stdout>Set model to {model}</local-command-stdout>"}})
+            if model:
+                running = model
         if sub == "initialize":
             dialogs = msg["request"].get("supportedDialogKinds", [])
         # FAKE_CLAUDE_COMMANDS is a JSON list of the slash command names it reports.
@@ -539,6 +552,20 @@ for line in sys.stdin:
     # automatic resume with a 429 naming no reset.
     if os.path.exists(os.environ.get("FAKE_CLAUDE_REJECT_RESUME_FILE", "")) and text == "Continue where you left off.":
         send({"type": "result", "subtype": "success", "is_error": True, "api_error_status": 429, "result": "Rate limited", "session_id": session})
+        continue
+    # "draft then ask" with the draft on the lines after it: as Claude 5.1+ does, the text
+    # it writes before its tool calls arrives only as a summary, so it sends the draft
+    # whole with HAL-C2's send_to_user, then asks about it (Upstream #36384).
+    if text.startswith("draft then ask\n"):
+        draft = text.split("\n", 1)[1]
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}d", "role": "assistant", "content": [
+            {"type": "thinking", "thinking": "Drafted the announcement."},
+            {"type": "tool_use", "id": f"send-{turn}", "name": "mcp__hal-c2__send_to_user", "input": {"message": draft}}]}})
+        send({"type": "user", "session_id": session, "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": f"send-{turn}", "content": [{"type": "text", "text": json.dumps({"message": "Shown to the user. Don't repeat it."})}]}]}})
+        send({"type": "control_request", "request_id": "perm-1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": [
+            {"question": "Should I post the draft above?", "header": "Draft", "multiSelect": False,
+             "options": [{"label": "Post it", "description": ""}, {"label": "Revise it", "description": ""}]}]}}})
         continue
     # "/compact": Claude summarises the conversation (compact_boundary) and answers with
     # a result that echoes the message's uuid, as Claude Code 2.1.285 does.
@@ -693,6 +720,10 @@ for line in sys.stdin:
     # the turn stays open with a tool call pending.
     # "wait in a long tool call" is one Claude had started, which a steer interrupts
     # (Upstream #34183).
+    # "finish as the model changes": the turn runs on until the host changes the model.
+    if "finish as the model changes" in text:
+        finish_on_model = True
+        continue
     if "leave a tool pending" in text or "wait in a long tool call" in text:
         pending_tool = f"tool-pending-{turn}"
         pending_kind = "interrupted" if "wait in a long tool call" in text else "cancelled"

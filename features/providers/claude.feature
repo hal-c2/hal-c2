@@ -3340,7 +3340,10 @@ Feature: Claude
     Then Claude receives that choice
 
   # Upstream #36384: Claude can show a full draft before asking a question.
-  @backlog @shared @priority-high
+  # The MC shows the draft as Claude's own assistant message, which the clients already
+  # render as Markdown in the timeline above the question card; their runners have no
+  # steps for it yet.
+  @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Claude can show a full draft before asking a question
     Given Claude has a Markdown draft the user needs to review during a turn
     When Claude sends it with send_to_user before asking a question
@@ -3395,7 +3398,8 @@ Feature: Claude
     Then the user sees Claude's explanation of the refusal
 
   # Upstream #34498: switching the Claude model no longer blocks a later provider switch.
-  @backlog @shared @priority-high
+  # The MC decides: a client sends the next message as it sends any other.
+  @priority-high
   Scenario: Changing the Claude model leaves an idle thread free to switch provider
     Given Claude confirmed a model change and has no background work
     When the user sends the next message to another provider

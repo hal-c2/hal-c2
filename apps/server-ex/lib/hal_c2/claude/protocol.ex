@@ -76,6 +76,15 @@ defmodule HalC2.Claude.Protocol do
   A background command or monitor keeps this thread Working only while you mark it with `hal_c2_background_wait`. Mark the background work whose result you need before you are done (tests, a build, a deploy you watch) with its task id; leave dev servers, watchers and other processes left running unmarked. Pass `waiting: false` when you stop waiting on it.
   """
 
+  # Claude 5.1+ returns text written before a tool call only as a summary (upstream
+  # #36384); Claude's adapter shows what `send_to_user` sends as Claude's own text.
+  @send_to_user_note """
+
+  ### Text the user must read mid-turn
+
+  Text you write before a tool call may reach the user only as a one-line summary. When the user must read something in full before your turn ends, such as a draft, a code block, or what a question you're about to ask refers to, send it with `send_to_user`. Put everything else in your final reply.
+  """
+
   # HAL-C2's tools allowed without a prompt, and what they are for. The server
   # itself, with its credential, goes over stdin (`mcp_servers/1`).
   # Instructions appended in the instance's launch arguments follow HAL-C2's
@@ -117,6 +126,7 @@ defmodule HalC2.Claude.Protocol do
         runtime: %{harness: "Claude Code", model: opts[:model], effort: opts[:effort]}
       ) <>
         @background_wait_note <>
+        @send_to_user_note <>
         if(workers_only, do: HalC2.Mcp.workers_only_note(), else: "") <>
         case appended(opts) do
           "" -> ""

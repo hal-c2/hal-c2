@@ -53,7 +53,7 @@ to parse are ordinary text.
 
 ## Provider projection
 
-[`HalC2.ComposerContext.for_provider/2`](../../apps/server-ex/lib/hal_c2/composer_context.ex) builds what the provider reads at turn start, in a steer and in typed answers, so the persisted message stays readable:
+[`HalC2.ComposerContext.for_provider/3`](../../apps/server-ex/lib/hal_c2/composer_context.ex) builds what the provider reads at turn start, in a steer, in typed answers and in a handoff's replayed history (where a quote reads as its quoted words and comment), so the persisted message stays readable. A message with attachments and no words of its own (blank, or only links to its images) reaches the provider as the attached-files prompt instead; the stored text stays as typed:
 
 1. Every reference becomes an in-place marker: `[Image: shot.png; ref=ctx_1]`.
 2. A trailing `<hal_c2_context version="1">` envelope holds one `<context kind id>` entry per unique

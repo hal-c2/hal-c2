@@ -17,7 +17,7 @@ defmodule HalC2.Mcp.Tools do
                   hal_c2_thread_search hal_c2_environment_read hal_c2_environment_preferences_update
                   hal_c2_project_list hal_c2_project_read list_scheduled_tasks schedule_task
                   update_scheduled_task delete_scheduled_task run_scheduled_task_now
-                  hal_c2_preview_list hal_c2_preview_close hal_c2_background_wait)
+                  hal_c2_preview_list hal_c2_preview_close hal_c2_background_wait send_to_user)
 
   @areas [
     HalC2.Mcp.Tools.Threads,
@@ -53,7 +53,8 @@ defmodule HalC2.Mcp.Tools do
 
   # The tools a run that may only read is pre-approved for, as Claude names them
   # (`mcp__hal-c2__<tool>`): the advertised ones that only read, mirroring the
-  # read-only annotations upstream's Claude adapter cross-checks.
+  # read-only annotations upstream's Claude adapter cross-checks. `send_to_user` only
+  # shows the caller's own thread a message, so a run that may only read may send one.
   @read_only ~w(orchestrator_capabilities list_scheduled_tasks hal_c2_thread_list
                 hal_c2_thread_wait hal_c2_pending_request_list hal_c2_pending_request_read
                 hal_c2_thread_configuration hal_c2_thread_transfers hal_c2_worktree_status
@@ -62,7 +63,7 @@ defmodule HalC2.Mcp.Tools do
                 hal_c2_queue_list hal_c2_queue_read list_thread_pull_requests
                 list_pull_request_subscriptions
                 hal_c2_page_list hal_c2_page_read hal_c2_page_search
-                hal_c2_page_links hal_c2_space_dead_links)
+                hal_c2_page_links hal_c2_space_dead_links send_to_user)
 
   @doc "The read-only tools' Claude names, of those this MC advertises."
   @spec read_only_allowed() :: [String.t()]
@@ -97,7 +98,7 @@ defmodule HalC2.Mcp.Tools do
       @implemented ++ @delegation ++ @preview ++ @devices ++ Enum.flat_map(@areas, & &1.tools())
 
     for tool <- definitions(), tool["name"] in names do
-      Map.take(tool, ["name", "description", "inputSchema"])
+      Map.take(tool, ["name", "description", "inputSchema", "_meta"])
     end
   end
 
@@ -527,6 +528,18 @@ defmodule HalC2.Mcp.Tools do
          :ok <- no_escalation(me, thread(row["id"]) || row) do
       interrupt(row["id"], args, me["id"])
     end
+  end
+
+  # Claude 5.1+ returns text written before a tool call only as a summary, while tool
+  # input arrives whole (upstream #36384). Claude's adapter shows the message from the
+  # call itself, as Claude's own text; this only acknowledges it. Other providers'
+  # text arrives whole, and their adapters would show the call as a tool call.
+  def run("send_to_user", _args, caller) do
+    if Orchestration.runtime(caller.instance) == HalC2.Claude.ThreadRuntime,
+      do: {:ok, %{"message" => "Shown to the user. Don't repeat it."}},
+      else:
+        {:error, "invalid_request",
+         "This provider shows your text in full: write the message in your reply."}
   end
 
   @nothing_awaited "None of these IDs is running background work on this thread, so this request registers no wait for them. If the task already finished, read its output now. Otherwise pass the task ID of a background command or Monitor you started. Subagent, Agent tool and delegate_task IDs don't go here."

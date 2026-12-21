@@ -188,4 +188,17 @@ describe("new-thread parity with the web UI", () => {
       }),
     ).toBe("missing-message");
   });
+
+  it("Given a task of only images, when validating, then creation is allowed", () => {
+    expect(
+      validateNewThread({
+        hasProject: true,
+        message: "",
+        hasAttachments: true,
+        hasModelSelection: true,
+        workspaceMode: "current",
+        branch: "main",
+      }),
+    ).toBeNull();
+  });
 });
