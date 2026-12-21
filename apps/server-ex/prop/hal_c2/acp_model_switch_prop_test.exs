@@ -230,6 +230,9 @@ defmodule HalC2.AcpModelSwitchPropTest do
   def stop_turn(n, model) do
     detach()
     id = "m#{n}"
+    # A later turn handed the thread quotes the stopped message, so only what the agent
+    # heard during the stop counts.
+    seen = length(agent_log())
     hold = Path.join(Process.get(:home), "session.hold")
     {_, 0} = System.cmd("mkfifo", [hold])
     Application.put_env(:hal_c2, :runtime_stop_budget_ms, 50)
@@ -272,14 +275,13 @@ defmodule HalC2.AcpModelSwitchPropTest do
       {:ok, _} = Task.await(sending, 30_000)
       {status, _text} = await_turn(id)
 
-      prompts =
-        for %{"event" => "request", "method" => "session/prompt"} = entry <- agent_log(),
-            text = Enum.map_join(entry["params"]["prompt"], &(&1["text"] || "")),
-            String.contains?(text, "stop before"),
-            do: text
+      heard = Enum.drop(agent_log(), seen)
 
-      cancels =
-        for %{"event" => "request", "method" => "session/cancel"} = e <- agent_log(), do: e
+      prompts =
+        for %{"event" => "request", "method" => "session/prompt"} = entry <- heard,
+            do: Enum.map_join(entry["params"]["prompt"], &(&1["text"] || ""))
+
+      cancels = for %{"event" => "request", "method" => "session/cancel"} = e <- heard, do: e
 
       {status, prompts, cancels}
     after
