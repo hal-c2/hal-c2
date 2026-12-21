@@ -65,6 +65,10 @@ defmodule HalC2.ClaudeSessionStartPropTest do
 
     def handle_call(:exited, _from, state), do: {:reply, :ok, %{state | exited: true}}
 
+    # No program stands behind it, so stopping the session finds no process group to end
+    # (`Subprocess.stop/2`), as with a program already reaped.
+    def handle_call(:os_pid, _from, state), do: {:reply, :undefined, state}
+
     def handle_call({:write_stdin, _data}, _from, state) do
       {{:value, outcome}, writes} = :queue.out(state.writes)
       reply = if outcome == :ok, do: :ok, else: {:error, outcome}
