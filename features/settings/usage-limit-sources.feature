@@ -26,7 +26,7 @@ Feature: Usage limit sources
   its hubs as usage sources, putting their accounts' limits next to the
   machine's own in Limits. Without the plugin there are no hubs; the MC's own
   providers report as they always did. Hubs are managed on the plugin's page,
-  which phones and the terminal client do not show yet.
+  which the terminal client does not show yet.
 
   Background:
     Given an MC the user administers
@@ -46,7 +46,7 @@ Feature: Usage limit sources
   # Hubs are managed on the plugin's page; proved by
   # plugins/cliproxyapi/test/tst_CliProxyApiPage.qml until this file's desktop
   # runner drives plugin pages.
-  @desktop @backlog-desktop
+  @desktop @mobile @backlog-desktop @backlog-mobile
   Scenario: The plugin's page shows a hub without its key
     Given the user added a hub with its management key
     When the user opens the CLIProxyAPI page
@@ -67,10 +67,11 @@ Feature: Usage limit sources
     And the hub's accounts appear in limits
     And core settings no longer hold the hub
 
-  # Phones and the terminal client show no plugin pages yet, so hubs cannot be
-  # managed there; their accounts still appear in Limits (the scenarios below).
-  @backlog @mobile @tui
-  Scenario: Hubs are managed from a phone and the terminal client
+  # The terminal client shows no plugin pages yet, so hubs cannot be managed
+  # there; their accounts still appear in Limits (the scenarios below). Phones
+  # show the page, so they manage hubs as the desktop does (the page's scenarios).
+  @backlog @tui
+  Scenario: Hubs are managed from the terminal client
     When the user opens the CLIProxyAPI page
     Then the user can add and remove hubs
 
@@ -103,20 +104,20 @@ Feature: Usage limit sources
     When the redeem request is sent again after a dropped connection
     Then the hub counts one redemption
 
-  @shared @backlog-mobile
+  @shared
   Scenario: A hub's accounts are pooled into limits
     Given the hub "Team hub" reports a Codex account
     When the user views limits
     Then Codex limits include the account "codex-ops" of the hub
 
-  @shared @backlog-mobile
+  @shared
   Scenario: An account both a hub and this machine report counts once
     Given Codex is signed in here as "sam@example.com"
     And the hub "Team hub" reports the Codex account "sam@example.com"
     When the user views limits
     Then Codex limits count one account
 
-  @shared @backlog-mobile
+  @shared
   Scenario: A hub that cannot be read is named in limits
     Given the hub "Team hub" cannot be read: "Hub unreachable."
     When the user views limits
@@ -136,7 +137,7 @@ Feature: Usage limit sources
       | answers with HTTP 502                           | it answered with HTTP 502                                     |
       | does not answer in time                         | it timed out                                                  |
 
-  @shared @backlog-mobile
+  @shared
   Scenario: A reset credit a hub also reports is spent through the hub
     Given Codex has a reset credit banked
     And the hub "Team hub" reports the Codex account "sam@example.com" with a banked reset credit
@@ -146,7 +147,7 @@ Feature: Usage limit sources
   # Hubs are managed on the plugin's page; proved by
   # plugins/cliproxyapi/test/tst_CliProxyApiPage.qml until this file's desktop
   # runner drives plugin pages.
-  @desktop @backlog-desktop
+  @desktop @mobile @backlog-desktop @backlog-mobile
   Scenario: The user adds a hub
     When the user adds a hub with a URL and management key but no label
     Then the hub is listed under the hub's host name
@@ -166,12 +167,12 @@ Feature: Usage limit sources
     Then it reads them from under "/cliproxy"
     And the hub's accounts appear in limits
 
-  @desktop @backlog-desktop
+  @desktop @mobile @backlog-desktop @backlog-mobile
   Scenario: A hub cannot be added without a URL and key
     When the user fills in a URL but no management key
     Then the user cannot add the hub
 
-  @desktop @backlog-desktop
+  @desktop @mobile @backlog-desktop @backlog-mobile
   Scenario: The user removes a hub
     Given a hub "Team hub"
     When the user removes "Team hub" and confirms

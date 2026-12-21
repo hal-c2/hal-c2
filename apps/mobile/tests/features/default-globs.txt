@@ -26,6 +26,11 @@ flows/mobile.feature
 flows/editor.feature
 flows/plugin-flows.feature
 flows/capabilities.feature
+plugins/plugin-contributions.feature
+plugins/cliproxyapi.feature:The page *
+settings/usage-limit-sources.feature
+planning/planner.feature
+source-control/agent-code-review.feature
 files/file-viewer-and-editing.feature
 mobile/pairing-and-environments.feature
 connections/connection-health.feature:An app that starts with its environment*

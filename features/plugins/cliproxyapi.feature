@@ -19,7 +19,7 @@
 # against HalC2.Test.FakeCliProxyApi (the management API and the release downloads) and
 # test/support/fake_cli_proxy_api.sh in place of the binary: the real one is never
 # downloaded or run. The page's scenarios run in the desktop's tst_Features against a
-# fake MC part (CliProxyApiSteps.cpp). Phones show no plugin pages yet (@backlog-mobile).
+# fake MC part (CliProxyApiSteps.cpp), and in the phone's, which shows the page as a tab too.
 # The terminal client shows no plugin pages, so there are no @tui scenarios here; how
 # Usage shows the proxy on each client is in providers/usage.feature.
 
@@ -714,7 +714,7 @@ Feature: CLIProxyAPI
 
   Rule: The page shows the proxy and what it holds
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: The page shows the proxy, its accounts, usage, keys and log
       Given the CLIProxyAPI page with the proxy running and the "claude" account "user@example.com"
       Then the page shows the proxy running CLIProxyAPI 8.1.29
@@ -730,22 +730,22 @@ Feature: CLIProxyAPI
       Given the CLIProxyAPI page with the proxy "failed" saying "Port 18561 is in use by another program"
       Then the page says the proxy did not start, saying "Port 18561 is in use by another program"
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: The page says when it is connected to a proxy it did not start
       Given the CLIProxyAPI page connected to the proxy at "http://127.0.0.1:18317"
       Then the page says it is connected to the proxy at "http://127.0.0.1:18317"
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: The page says why a proxy gives no usage
       Given the CLIProxyAPI page with the proxy giving no usage, saying "usage statistics are off"
       Then the page says the proxy gives no usage, saying "usage statistics are off"
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: The page says why an instance of the plugin's was not added
       Given the CLIProxyAPI page with "Codex via CLIProxyAPI" not added, saying "a provider instance of the user's"
       Then the page shows "Codex via CLIProxyAPI" as not added, saying "a provider instance of the user's"
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: The page signs in by asking for the address the browser ended on
       Given the CLIProxyAPI page with the proxy running
       When the user signs in to Claude on the page
@@ -753,7 +753,7 @@ Feature: CLIProxyAPI
       When the user pastes "http://localhost:54545/callback?code=abc&state=st-1" on the page
       Then the page asked the MC to finish the sign-in with that address
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: The page says when the proxy refused the management key
       Given the CLIProxyAPI page with the proxy refusing the management key saying "invalid management key"
       Then the page says the proxy refused the management key "invalid management key"

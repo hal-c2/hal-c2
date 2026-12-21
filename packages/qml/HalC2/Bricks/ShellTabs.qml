@@ -27,8 +27,10 @@ Rectangle {
     // `trailingInset` how much of the strip's right end they cover.
     property bool windowControls: true
     property real trailingInset: 0
+    // Tabs a finger wide and tall, for a touchscreen layout (the phone's).
+    property bool touch: false
 
-    implicitHeight: Theme.control.xl
+    implicitHeight: touch ? 48 : Theme.control.xl
     color: Theme.palette.color("canvas", "#0f0f12")
 
     DragHandler {
@@ -58,60 +60,90 @@ Rectangle {
         anchors.rightMargin: strip.trailingInset
         spacing: Theme.space.xxs
 
-        Repeater {
-            model: strip.tabs
+        // The tabs, scrolled sideways when there are more than fit: a
+        // phone's width holds two or three.
+        Flickable {
+            id: scroller
 
-            delegate: AbstractButton {
-                id: tab
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            contentWidth: tabsRow.implicitWidth
+            contentHeight: height
+            flickableDirection: Flickable.HorizontalFlick
+            interactive: contentWidth > width
+            boundsBehavior: Flickable.StopAtBounds
+            clip: interactive
 
-                required property var modelData
-                readonly property bool active: strip.selected === modelData.key
+            function reveal(tab) {
+                let to = contentX;
+                if (tab.x < to)
+                    to = tab.x;
+                else if (tab.x + tab.width > to + width)
+                    to = tab.x + tab.width - width;
+                contentX = Math.max(0, Math.min(to, contentWidth - width));
+            }
 
-                objectName: "tab:" + modelData.key
-                implicitWidth: row.implicitWidth + 2 * Theme.space.sm
-                implicitHeight: Theme.control.md
-                Layout.alignment: Qt.AlignVCenter
-                hoverEnabled: true
-                Accessible.role: Accessible.PageTab
-                Accessible.name: modelData.title
-                Keys.onReturnPressed: clicked()
-                Keys.onEnterPressed: clicked()
-                onClicked: Shell.dispatch("tabs.select", { key: tab.modelData.key })
-                background: Rectangle {
-                    color: tab.active ? Theme.palette.color("surfaceRaised", "#1f1f24") : tab.hovered || tab.visualFocus ? Theme.palette.color("surface", "#141416") : "transparent"
-                    radius: Theme.radiusSm
-                    // Keyboard focus draws a ring: the fill alone does not
-                    // change on the active tab, whose fill already shows.
-                    border.width: tab.visualFocus ? 1 : 0
-                    border.color: Theme.palette.color("focus", "#3b82f6")
-                }
+            RowLayout {
+                id: tabsRow
 
-                RowLayout {
-                    id: row
+                height: scroller.height
+                spacing: Theme.space.xxs
 
-                    anchors.centerIn: parent
-                    spacing: Theme.space.xs
+                Repeater {
+                    model: strip.tabs
 
-                    ShellIcon {
-                        visible: (tab.modelData.icon ?? "").length > 0
-                        name: tab.modelData.icon ?? ""
-                        size: Theme.icon.sm
-                        color: tab.active ? strip.foreground : strip.muted
+                    delegate: AbstractButton {
+                        id: tab
+
+                        required property var modelData
+                        readonly property bool active: strip.selected === modelData.key
+
+                        objectName: "tab:" + modelData.key
+                        implicitWidth: row.implicitWidth + 2 * (strip.touch ? Theme.space.md : Theme.space.sm)
+                        implicitHeight: strip.touch ? 44 : Theme.control.md
                         Layout.alignment: Qt.AlignVCenter
-                    }
+                        hoverEnabled: true
+                        Accessible.role: Accessible.PageTab
+                        Accessible.name: modelData.title
+                        Keys.onReturnPressed: clicked()
+                        Keys.onEnterPressed: clicked()
+                        onClicked: Shell.dispatch("tabs.select", { key: tab.modelData.key })
+                        // The chosen tab comes into view when the strip scrolls.
+                        onActiveChanged: if (active)
+                            scroller.reveal(tab)
+                        background: Rectangle {
+                            color: tab.active ? Theme.palette.color("surfaceRaised", "#1f1f24") : tab.hovered || tab.visualFocus ? Theme.palette.color("surface", "#141416") : "transparent"
+                            radius: Theme.radiusSm
+                            // Keyboard focus draws a ring: the fill alone does not
+                            // change on the active tab, whose fill already shows.
+                            border.width: tab.visualFocus ? 1 : 0
+                            border.color: Theme.palette.color("focus", "#3b82f6")
+                        }
 
-                    Text {
-                        text: tab.modelData.title
-                        color: tab.active ? strip.foreground : strip.muted
-                        font.pixelSize: Theme.type.meta.size
-                        Layout.alignment: Qt.AlignVCenter
+                        RowLayout {
+                            id: row
+
+                            anchors.centerIn: parent
+                            spacing: Theme.space.xs
+
+                            ShellIcon {
+                                visible: (tab.modelData.icon ?? "").length > 0
+                                name: tab.modelData.icon ?? ""
+                                size: Theme.icon.sm
+                                color: tab.active ? strip.foreground : strip.muted
+                                Layout.alignment: Qt.AlignVCenter
+                            }
+
+                            Text {
+                                text: tab.modelData.title
+                                color: tab.active ? strip.foreground : strip.muted
+                                font.pixelSize: strip.touch ? Theme.type.body.size : Theme.type.meta.size
+                                Layout.alignment: Qt.AlignVCenter
+                            }
+                        }
                     }
                 }
             }
-        }
-
-        Item {
-            Layout.fillWidth: true
         }
 
         // The window's connection while no thread's header shows it.
