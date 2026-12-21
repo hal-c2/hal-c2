@@ -1136,7 +1136,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
 
   # Upstream #31739: a model picked in the composer stayed in the draft until a composer send, so
   # an answered question or a message from another agent ran on the old model.
-  @backlog @shared @mc @priority-high
+  @shared @mc @priority-high @backlog-desktop @backlog-mobile @backlog-tui
   Scenario Outline: A model picked in the composer runs the next turn however it starts
     Given the thread runs on "gpt-5.4"
     When the user picks "gpt-5.5" in the composer without sending
