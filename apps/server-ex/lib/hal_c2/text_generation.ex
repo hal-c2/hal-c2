@@ -1058,14 +1058,14 @@ defmodule HalC2.TextGeneration do
       String.contains?(String.downcase(message), "sandbox")
   end
 
-  # An OpenCode generation the model provider failed, in fixed plain words: the
-  # provider's own text (sometimes only "<none>") never reaches the user.
   # How an agent that died ended (`HalC2.Acp.with_agent/5`'s `last_words`): the failure
   # its calls met, or the exit of a call that found its connection already stopped.
   defp died(%{"ended" => true, "message" => message} = error) when is_binary(message), do: error
   defp died({{:shutdown, {:ended, error}}, _call}), do: died(error)
   defp died(_reason), do: nil
 
+  # An OpenCode generation the model provider failed, in fixed plain words: the
+  # provider's own text (sometimes only "<none>") never reaches the user.
   defp opencode_failure(error) do
     message = String.downcase(to_string(error["message"] || ""))
     data = if is_map(error["data"]), do: error["data"], else: %{}
