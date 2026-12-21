@@ -3,8 +3,9 @@ defmodule HalC2Plugins.CliProxyApi.Hubs do
   The CLIProxyAPI hubs whose pooled accounts join Limits, kept in the plugin's
   data folder: `hubs.json` (id, label, url, enabled) and one `0600` file per
   hub's management key under `hub-keys/`. A hub here is any CLIProxyAPI the
-  user points the plugin at for its accounts' limits — the proxy this plugin
-  runs or connects to is one only when the user adds it.
+  user points the plugin at for its accounts' limits. The proxy this plugin
+  runs or connects to is read without being added (`UsageLimits.targets/2`),
+  and a hub at its address is skipped then.
 
   Hubs once lived in core settings (`settings.usageLimitSources`, kind
   `cliproxy`), their keys sealed by the MC in `<data>/secrets`. The bundled
