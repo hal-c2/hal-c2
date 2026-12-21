@@ -194,4 +194,39 @@ defmodule HalC2.ComposerContextTest do
 
     assert text =~ ~s|hal_c2_thread_read({"threadId": "th-9"})|
   end
+
+  describe "a message of attachments" do
+    @attachments_only "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]"
+    @attached [%{"id" => "att_1", "type" => "image", "name" => "shot.png"}]
+    @records %{
+      "records" => [@image, %{"contextId" => "m1", "kind" => "mention", "path" => "a.ts"}]
+    }
+
+    test "with no words, or only links to its images, asks the agent to respond to them" do
+      for text <- [
+            "",
+            "  \n",
+            "![shot.png](hal-c2-context://v1/image/ctx_i)",
+            " [a](hal-c2-context://v1/image/ctx_i)\n![b](hal-c2-context://v1/image/ctx_j) "
+          ] do
+        assert ComposerContext.for_provider(text, @records, @attached) == @attachments_only
+      end
+    end
+
+    test "with words or a link to anything else is read as it was written" do
+      for text <- [
+            "What is wrong here?",
+            "![shot.png](hal-c2-context://v1/image/ctx_i) what is wrong here?",
+            "[a.ts](hal-c2-context://v1/mention/m1)",
+            "![shot.png](hal-c2-context://v1/image/ctx_i) [a.ts](hal-c2-context://v1/mention/m1)"
+          ] do
+        assert ComposerContext.for_provider(text, @records, @attached) ==
+                 ComposerContext.for_provider(text, @records)
+      end
+    end
+
+    test "without attachments, no text stays no text" do
+      assert ComposerContext.for_provider("", nil, []) == ""
+    end
+  end
 end

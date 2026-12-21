@@ -4233,7 +4233,12 @@ defmodule HalC2.OrchestrationPropTest do
 
   # What Codex is sent for a message: its text with the context it links to (#3089).
   defp for_provider(message),
-    do: HalC2.ComposerContext.for_provider(message["text"], message["context"])
+    do:
+      HalC2.ComposerContext.for_provider(
+        message["text"],
+        message["context"],
+        message["attachments"] || []
+      )
 
   # The texts of every `turn/steer` Codex was sent, in order. Each call reads only
   # the lines the log gained since the last (`:steer_log` holds where it stopped and

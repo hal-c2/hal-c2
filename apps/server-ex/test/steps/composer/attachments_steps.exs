@@ -8,6 +8,9 @@ defmodule HalC2.Steps.Composer.Attachments do
 
   # A drawing that would run a script twice over, by its `<script>` and its `onload`,
   # if it were ever opened as a document of the MC's origin.
+  # What the agent reads for a message of images and no words (upstream #16480).
+  @attachments_only "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]"
+
   @scripted_svg ~s{<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8" onload="alert(1)">} <>
                   ~s{<script>alert(2)</script><circle cx="4" cy="4" r="4"/></svg>}
 
@@ -247,6 +250,175 @@ defmodule HalC2.Steps.Composer.Attachments do
     end
 
     context
+  end
+
+  # --- a message of only images (upstream #16480) ---------------------------------------
+
+  step ~r/^the draft carries "(?<name>[^"]+)" and (?<text>no text|only a reference to it|a reference to "[^"]+"|"[^"]*")$/,
+       %{args: [name, text]} = context do
+    Map.put(context, :image_draft, %{name: name, text: text})
+  end
+
+  # Sent twice, as the composer sends it: to the open thread, and as the first message
+  # of a new task (`orchestration.launchThread`). Each send uploads the image afresh, as
+  # an upload is claimed into the thread its message goes to.
+  step "the user sends it, in a thread or as a new task", context do
+    context = World.providers(context)
+    thread = World.current(context)
+
+    {in_thread, context} =
+      send_image_draft(context, thread, fn context, text, fields ->
+        {{:ok, _}, context} =
+          World.dispatch(context, World.message_command(context, thread, text, fields))
+
+        context
+      end)
+
+    id = "th-new-task-#{System.unique_integer([:positive])}"
+
+    {new_task, context} =
+      send_image_draft(context, "New task", fn context, text, fields ->
+        input = %{
+          "commandId" => "cmd-launch-#{System.unique_integer([:positive])}",
+          "threadId" => id,
+          "projectId" => World.project(context).id,
+          "title" => "New task",
+          "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+          "runtimeMode" => "full-access",
+          "interactionMode" => "default",
+          "workspaceStrategy" => %{"type" => "root"},
+          "initialMessage" =>
+            Map.merge(%{"messageId" => "msg-#{System.unique_integer([:positive])}"}, fields)
+            |> Map.put("text", text)
+        }
+
+        {reply, context} = World.call(context, "orchestration.launchThread", input)
+        assert {:ok, %{"threadId" => ^id}} = reply
+        put_in(context, [:threads, "New task"], id)
+      end)
+
+    Map.put(context, :image_sends, [in_thread, new_task])
+  end
+
+  step ~r/^the agent receives (?<prompt>the prompt saying the user attached files without more text|the message unchanged)$/,
+       %{args: [prompt]} = context do
+    for send <- context.image_sends do
+      opening =
+        if prompt == "the message unchanged",
+          do: send.said,
+          else: @attachments_only <> "\n\n"
+
+      assert String.starts_with?(send.received, opening),
+             "#{send.thread}: the agent received #{inspect(send.received)}"
+
+      assert send.received =~ ~s([Attached image "#{send.name}" is saved at: ),
+             "#{send.thread}: the agent was not told where the image is"
+
+      if prompt == "the message unchanged", do: refute(send.received =~ @attachments_only)
+    end
+
+    context
+  end
+
+  step "{string} stays attached to the message", %{args: [name]} = context do
+    for send <- context.image_sends do
+      message =
+        context
+        |> World.state(send.thread)
+        |> HalC2.StreamState.list("message")
+        |> Enum.find(&(&1["id"] == send.message_id))
+
+      assert [%{"name" => ^name, "type" => "image"}] = message["attachments"]
+      assert message["text"] == send.text, "#{send.thread}: the message does not read as typed"
+    end
+
+    context
+  end
+
+  # Uploads the draft's image, sends the draft with `dispatch`, waits until the provider
+  # has the turn, and returns what was sent and what the provider read.
+  defp send_image_draft(context, thread, dispatch) do
+    %{name: name, text: draft} = context.image_draft
+    bytes = <<137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3>>
+
+    {%{"attachmentId" => id, "relativeUrl" => "/api/attachments/upload/" <> token}, context} =
+      World.call!(context, "attachments.createUploadUrl", %{
+        "type" => "image",
+        "name" => name,
+        "mimeType" => "image/png",
+        "sizeBytes" => byte_size(bytes)
+      })
+
+    :ok = HalC2.Attachments.store(token, bytes)
+
+    image = %{
+      "type" => "image",
+      "id" => id,
+      "name" => name,
+      "mimeType" => "image/png",
+      "sizeBytes" => byte_size(bytes)
+    }
+
+    # The text, the context records its links point at, and how the provider reads it.
+    {text, records, said} =
+      case draft do
+        "no text" ->
+          {"", nil, ""}
+
+        "only a reference to it" ->
+          record = %{
+            "contextId" => "img1",
+            "kind" => "image",
+            "attachmentId" => id,
+            "name" => name,
+            "mimeType" => "image/png",
+            "sizeBytes" => byte_size(bytes)
+          }
+
+          {"![#{name}](hal-c2-context://v1/image/img1)", [record], "[Image: #{name}; ref=img1]"}
+
+        "a reference to " <> file ->
+          file = String.trim(file, ~s("))
+
+          {"[#{file}](hal-c2-context://v1/mention/m1)",
+           [%{"contextId" => "m1", "kind" => "mention", "path" => file}],
+           "[Mention: #{file}; ref=m1]"}
+
+        typed ->
+          typed = String.trim(typed, ~s("))
+          {typed, nil, typed}
+      end
+
+    message_id = "msg-#{System.unique_integer([:positive])}"
+
+    fields =
+      %{"messageId" => message_id, "attachments" => [image]}
+      |> then(&if records, do: Map.put(&1, "context", %{"records" => records}), else: &1)
+
+    before = length(World.provider_inputs(context))
+    context = dispatch.(context, text, fields)
+
+    World.await_state(context, thread, fn state ->
+      Enum.any?(
+        HalC2.StreamState.list(state, "run"),
+        &(&1["status"] not in ["starting", "queued"])
+      )
+    end)
+
+    inputs = World.provider_inputs(context)
+    assert length(inputs) == before + 1
+
+    received =
+      inputs |> List.last() |> Enum.filter(&(&1["type"] == "text")) |> Enum.map_join(& &1["text"])
+
+    {%{
+       thread: thread,
+       name: name,
+       text: text,
+       said: said,
+       message_id: message_id,
+       received: received
+     }, context}
   end
 
   defp attachment_resource(id, disposition),
