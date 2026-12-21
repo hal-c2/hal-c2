@@ -82,7 +82,7 @@ fn issue(number: i64, title: &str, labels: &[&str]) -> Json {
 }
 
 /// `issue` put on GitHub, replacing one of its number; the issue to change.
-fn on_github<'a>(mc: &'a mut FakeMc, made: Json) -> &'a mut Json {
+fn on_github(mc: &mut FakeMc, made: Json) -> &mut Json {
     let issues = state(mc)
         .github
         .entry(text(&made["repository"]))
