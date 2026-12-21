@@ -294,7 +294,7 @@ defmodule HalC2.Steps.Providers.ProviderInstancesCustom do
       Enum.map_reduce(changes, context, fn {method, payload}, context ->
         {reply, context} = World.call(context, method, payload, "viewer")
         assert {:error, _message, %{"_tag" => "EnvironmentScopeRequiredError"}} = reply
-        {reply, context}
+        {{method, reply}, context}
       end)
 
     # Nothing changed.
@@ -303,13 +303,28 @@ defmodule HalC2.Steps.Providers.ProviderInstancesCustom do
   end
 
   # What a client words as "this session can only view them": what the session
-  # holds, and what a change needs.
+  # holds, and what a change needs. A change needs its own permission where it has one
+  # (`HalC2.Auth.Scopes`), which a client that knows only the older scopes reads as
+  # the operate scope it was split from.
+  @needs %{
+    "hal-c2.writeSettings" => "settings:write",
+    "server.refreshProviders" => "orchestration:operate",
+    "server.updateProvider" => "providers:manage",
+    "provider.auth.start" => "providers:manage",
+    "provider.auth.logout" => "providers:manage"
+  }
+
   step "each refusal names the access a change needs", context do
     assert context.viewer_scopes == ["orchestration:read"]
 
-    for {:error, message, detail} <- context.refusals do
-      assert detail["requiredScope"] == "orchestration:operate"
-      assert message == "orchestration:operate is required"
+    assert context.refusals |> Enum.map(&elem(&1, 0)) |> Enum.sort() ==
+             Enum.sort(Map.keys(@needs))
+
+    for {method, {:error, message, detail}} <- context.refusals do
+      needs = @needs[method]
+      assert detail["requiredScope"] == "orchestration:operate", method
+      assert detail["requiredPermission"] == needs, method
+      assert message == "#{needs} is required", method
     end
 
     context

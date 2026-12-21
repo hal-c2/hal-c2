@@ -823,7 +823,13 @@ defmodule HalC2.Pi.ThreadRuntime do
     case :gen_server.check_response(message, state.steers, true) do
       {reply, {from, timer, steer}, steers} ->
         Process.cancel_timer(timer)
-        {:noreply, %{state | steers: steers} |> steered(from, reply, steer) |> stop_pi()}
+        late? = stop_out?(state)
+
+        {:noreply,
+         %{state | steers: steers}
+         |> steered(from, reply, steer)
+         |> clear_late(late?, reply)
+         |> stop_pi()}
 
       _ ->
         {:noreply, state}
@@ -1538,6 +1544,24 @@ defmodule HalC2.Pi.ThreadRuntime do
     %{state | stop_waits: false}
   end
 
+  # Whether the running turn's Stop has gone out to Pi (`send_stop/2`).
+  defp stop_out?(%{turn: turn, interrupted: true, stop_waits: false, conn: conn})
+       when turn != nil and conn != nil,
+       do: true
+
+  defp stop_out?(_state), do: false
+
+  # A steer Pi took after its turn's Stop went out, past the Stop's wait (an input
+  # handler slower than `stop_wait_ms/0`), joined Pi's queue after the clear and would
+  # run once the aborted run ends: the queue is cleared again, and the stopped turn's
+  # notice quotes what that clear took too (hal-c2#3431).
+  defp clear_late(%{turn: %{ids: %{run: run}}} = state, true, {:reply, {:ok, _}}) do
+    Connection.ask(state.conn, "clear_queue", %{}, {:clear_queue, run})
+    state
+  end
+
+  defp clear_late(state, _late?, _reply), do: state
+
   # One notice for a Stop: what `clear_queue` took (`cleared`), then what the Stop held
   # back. A turn that ends first names what was held back as it ends (`end_turn/3`).
   defp announce_stop_unread(state, cleared),
@@ -1552,15 +1576,17 @@ defmodule HalC2.Pi.ThreadRuntime do
   end
 
   # The stopped turn quotes each message Pi never read (one Pi held queued, or one the
-  # runtime held for a compaction), and asks for it again.
+  # runtime held for a compaction), and asks for it again, in one notice: what a later
+  # clear takes (`clear_late/3`) joins the turn's notice.
   defp announce_unread(state, []), do: state
 
   defp announce_unread(state, texts) do
+    texts = Map.get(state.turn, :unread, []) ++ texts
     titles = {"Pi never read your message", "Pi never read your messages"}
     fields = UnreadSteers.notice(texts, titles, "The turn stopped before Pi read")
-    native = "#{state.turn.ids.run}:unread:#{System.unique_integer([:positive])}"
+    native = "#{state.turn.ids.run}:unread"
 
-    state
+    %{state | turn: Map.put(state.turn, :unread, texts)}
     |> flush()
     |> ensure_item(native, :notice, fields)
     |> finish_item(native, "completed", &Map.merge(&1, fields))

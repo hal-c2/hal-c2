@@ -137,6 +137,7 @@
 #   https://github.com/pingdotgg/t3code/pull/23584
 #   https://github.com/hal-c2/hal-c2/issues/3362 (an agent that died mid-request said only :closed)
 #   https://github.com/hal-c2/hal-c2/issues/3412 (an ACP call outside a thread said nothing of why its agent died)
+#   https://github.com/hal-c2/hal-c2/issues/3460 (ACP sign-in, the Antigravity model refresh and a failed thread launch said nothing of why the agent died)
 
 @plugin-acp-registry @mc @priority-low
 Feature: ACP registry agents
@@ -2240,6 +2241,12 @@ Feature: ACP registry agents
     Given "acme" dies printing a key as it opens a session
     When the MC checks the instance
     Then the check says "acme" exited with code 3 and printed "panic: refused key [redacted]"
+
+  # hal-c2#3460: and so does an agent that dies as its thread starts it.
+  Scenario: A registry agent that dies as its thread starts it says why
+    Given "acme" dies printing a key as it starts
+    When a thread on "acme" sends its first message
+    Then the turn fails saying "acme" could not start, exited with code 3 and printed "panic: refused key [redacted]"
 
   Scenario: A sign-out from session settings the agent does not answer in a minute times out
     When the user signs out from session settings and "acme" does not answer within 60 seconds

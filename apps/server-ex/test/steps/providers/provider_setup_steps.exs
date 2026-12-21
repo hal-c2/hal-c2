@@ -48,6 +48,32 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     {state, ctx}
   end
 
+  # Starts a sign-in the agent dies during, accepting its sign-in page first when
+  # `accept?`, and keeps the failed state it shows as `:shown`.
+  defp signed_in_until_dying(ctx, accept?) do
+    {%{"flowId" => flow_id}, ctx} = start_sign_in(ctx)
+
+    ctx =
+      if accept? do
+        {%{"interaction" => interaction}, ctx} = Acp.await_auth(ctx, "grok", waiting?(flow_id))
+
+        {_, ctx} =
+          World.call!(ctx, "provider.auth.respond", %{
+            "instanceId" => "grok",
+            "flowId" => flow_id,
+            "interactionId" => interaction["id"],
+            "response" => %{"type" => "browser", "action" => "accept"}
+          })
+
+        ctx
+      else
+        ctx
+      end
+
+    {state, ctx} = Acp.await_auth(ctx, "grok", &(&1["phase"] == "failed"))
+    Map.put(ctx, :shown, state)
+  end
+
   defp waiting?(flow_id), do: &(&1["phase"] == "waiting" and &1["flowId"] == flow_id)
 
   # The config snapshot a client gets when it opens its settings.
@@ -741,6 +767,28 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
 
     {state, ctx} = Acp.await_auth(ctx, "grok", &(&1["message"] != nil))
     Map.put(ctx, :refreshed, state)
+  end
+
+  # The agent dies at `method` once the methods are listed, so only the sign-in meets it;
+  # dying at `session/new`, it first has the user accept its sign-in page.
+  step "the user signs in and the agent dies printing a key when it is sent {string}",
+       %{args: [method]} = context do
+    said = "panic: refused key sk-ant-api03-AbCdEf_GhIjKlMnOpQr-AA\n"
+    Acp.control(context, "grok", %{"die" => [method], "stderr" => said, "exitCode" => 3})
+    signed_in_until_dying(context, method == "session/new")
+  end
+
+  step "the user signs in and the agent dies after printing a sign-in code", context do
+    said = "Enter WXYZ-9876 at https://acme.test/device\npanic: refused key sk-ant-api03-AbCd\n"
+    Acp.control(context, "grok", %{"die" => ["authenticate"], "stderr" => said, "exitCode" => 3})
+    signed_in_until_dying(context, false)
+  end
+
+  step "the sign-in fails saying {string} and the agent printed {string}",
+       %{args: [failure, said]} = context do
+    assert context.shown["message"] == "#{failure}\n#{said}"
+    refute inspect(context.shown) =~ "sk-ant-api03"
+    context
   end
 
   step "the user is told the agent exited with code {int} and printed {string}",

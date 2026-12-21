@@ -592,20 +592,20 @@ Feature: Agent code review
       When the pull request #12 is opened on "acme/api"
       Then #12 is held back by the review limit, saying "octocat's pull requests had 1 reviews in the last day, this machine's share of what the settings allow while laptop is out of reach"
 
-    @desktop @mobile @tui @backlog-tui
+    @desktop @mobile @tui
     Scenario: The reviews page says why a pull request is not reviewed and lets the user approve it
       Given #13 by "stranger", who is not a member or collaborator, is listed
       When the user opens the review of #13 on the "Reviews" page
       Then it says "stranger" is not a member or collaborator
       And the user can approve #13 at the commit shown, and withdraw the approval
 
-    @desktop @mobile @tui @backlog-tui
+    @desktop @mobile @tui
     Scenario: The reviews page lets the user withdraw an approval of any commit
       Given #13 by "stranger", who is not a member or collaborator, is listed with an approval of an earlier commit
       When the user opens the review of #13 on the "Reviews" page
       Then the user can withdraw the approval of #13
 
-    @desktop @mobile @tui @backlog-tui
+    @desktop @mobile @tui
     Scenario: A push while the reviews page is open is shown before it can be approved
       Given #13 by "stranger", who is not a member or collaborator, is listed
       And the user opens the review of #13 on the "Reviews" page
@@ -613,7 +613,7 @@ Feature: Agent code review
       Then the page says #13 was pushed since the user opened it
       And the user approves #13 only at the new commit, once they have taken it in
 
-    @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-desktop @backlog-mobile
     Scenario: A retarget while the reviews page is open is shown before it can be approved
       Given #13 by "stranger", who is not a member or collaborator, is listed
       And the user opens the review of #13 on the "Reviews" page
@@ -621,7 +621,7 @@ Feature: Agent code review
       Then the page says #13 goes into "release" now, not "main"
       And the user approves #13 only into "release", once they have taken it in
 
-    @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-desktop @backlog-mobile
     Scenario: The settings warn of a trusted login another account holds, while they are open
       Given the user opens the settings of "code-review", which trust "stranger"
       When a look finds the login "stranger" held by another account than the one it is bound to
@@ -754,7 +754,7 @@ Feature: Agent code review
       When the user resets the review prompt
       Then the next review uses the plugin's default prompt
 
-    @desktop @mobile @tui @backlog-tui
+    @desktop @mobile @tui
     Scenario: Resetting the prompt leaves the user's other changes unsaved
       Given the user opens the settings of "code-review"
       And the user changed the review prompt and turned off REVIEW.md
@@ -1030,13 +1030,13 @@ Feature: Agent code review
       Then the review of #12 is failed saying "Run `hal-c2-service openshell install`."
       And no agent ran on this machine for the review of #12
 
-    @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-desktop @backlog-mobile
     Scenario: The settings warn that an agent that cannot run in a sandbox fails its reviews
       Given "code-review" reviews with an agent that cannot run in a sandbox
       When the user opens the settings of "code-review"
       Then they read that its reviews fail, and to pick Claude or Codex
 
-    @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui @plugin-cliproxyapi
+    @desktop @mobile @tui @backlog-desktop @backlog-mobile @plugin-cliproxyapi
     Scenario: The settings warn that an agent with no API key for a sandbox fails its reviews
       Given "code-review" reviews with Claude signed in on this machine, with no API key
       And the CLIProxyAPI plugin has added "Claude via CLIProxyAPI"
@@ -1246,7 +1246,7 @@ Feature: Agent code review
       Then the review of #12 is stopped saying its sandbox closed when its lease was lost
       And its agent's programs are stopped
 
-    @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-desktop @backlog-mobile
     Scenario Outline: A built-in sandboxed review the MC stopped says why
       Given the review of #12 in the built-in sandbox was stopped because <cause>
       When the user opens the review of #12 on the "Reviews" page
@@ -1751,13 +1751,13 @@ Feature: Agent code review
       Then the reviews list shows #12 waiting without its summary or comments
       And opening the review of #12 reads its verdict, summary and comments
 
-    @desktop @mobile @tui @backlog-tui
+    @desktop @mobile @tui
     Scenario: The reviews page lists reviews by state
       Given reviews of #12 running, #13 waiting to be published and #14 failed
       When the user switches to the "Reviews" tab
       Then #12, #13 and #14 are listed with their states
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: The reviews page shows a review's findings and publishes them
       Given the review of #13 is waiting with two comments
       When the user opens the review of #13 on the "Reviews" page
@@ -1801,7 +1801,7 @@ Feature: Agent code review
       Then "https://example.com/guide" is shown
       And nothing opens
 
-    @desktop @mobile @tui @backlog-tui
+    @desktop @mobile @tui
     Scenario: The reviews page shows a check the machine blocked as a problem of the machine
       Given the review of #13 is waiting with a check its machine blocked
       When the user opens the review of #13 on the "Reviews" page
@@ -1838,13 +1838,13 @@ Feature: Agent code review
       When #12 is reviewed
       Then its thread is listed with the review mark and the state of the review
 
-    @desktop @mobile @tui @backlog-tui
+    @desktop @mobile @tui
     Scenario: The user starts a review from the reviews page
       Given "code-review" watches "acme/api" selectively
       When the user starts a review of #12 from the "Reviews" tab
       Then the review of #12 is listed as running
 
-    @desktop @mobile @tui @backlog-tui
+    @desktop @mobile @tui
     Scenario: The reviews page says until when reviews are paused, and resumes them
       Given reviews are paused until the usage limit resets at "2026-11-22T19:00:00Z", with #12 queued
       When the user switches to the "Reviews" tab
@@ -1852,14 +1852,14 @@ Feature: Agent code review
       When the user resumes the reviews from the page
       Then the MC is asked to resume them, and the page no longer says they are paused
 
-    @desktop @mobile @tui @backlog-tui
+    @desktop @mobile @tui
     Scenario: The reviews page starts a queued review now
       Given the review of #13 is queued
       When the user opens the review of #13 on the "Reviews" page
       And the user asks to review it now
       Then the MC is asked to review #13 now, and it is listed as running
 
-    @desktop @mobile @tui @backlog-tui
+    @desktop @mobile @tui
     Scenario: The reviews page finds a pull request by its number, title or branch
       Given reviews of #12 running, #13 waiting to be published and #14 failed
       When the user switches to the "Reviews" tab
@@ -2155,14 +2155,14 @@ Feature: Agent code review
       And the user publishes the review of #12
       Then it is published without posting it again, as the pull request already has the review of this commit
 
-    @desktop @mobile @tui @backlog-tui
+    @desktop @mobile @tui
     Scenario: The reviews page shows which machine reviews a pull request
       Given the review of #12 is running on the user's machine "laptop"
       When the user opens the review of #12 on the "Reviews" page
       Then the review says "Reviewing on laptop"
       And it cannot be reviewed again on this machine
 
-    @desktop @mobile @tui @backlog-tui
+    @desktop @mobile @tui
     Scenario: The reviews page lets the user review here what a machine out of reach had
       Given the review of #12 is running on the user's machine "laptop", which is out of reach
       When the user opens the review of #12 on the "Reviews" page

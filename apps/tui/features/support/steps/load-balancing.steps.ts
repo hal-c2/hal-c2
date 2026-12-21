@@ -12,6 +12,7 @@ import { step } from "../../steps.ts";
 import { addProject, change, env, flush, IDLE, ui, type EnvProject } from "../environment.ts";
 import { palette, statusText, threadRows } from "../threadUi.ts";
 import { pressKey, settle, typeText, type World } from "../world.ts";
+import { linkMachine } from "../settingsWorld.ts";
 import { chooseInPicker, newThread, runPaletteCommand } from "./controls.steps.ts";
 
 interface BalancingWorld extends World {
@@ -242,6 +243,9 @@ step("{string} does not answer in time", (ctx: World, machine: string) => {
 });
 
 step("{string} is offline", (ctx: World, machine: string) => {
+  // A machine the scenario's cluster does not name is a member the settings pages list (usage).
+  if (!env(ctx).machines.some((candidate) => candidate.label === machine))
+    return void linkMachine(ctx, machine, false);
   change(ctx, () => {
     machineNamed(ctx, machine).online = false;
   });
