@@ -157,7 +157,7 @@ Feature: Follow-ups while the agent is working
     Then the composer stays at the bottom of the window
     And only the conversation scrolls
 
-  @desktop
+  @desktop @tui
   Scenario: Editing the last queued message from the composer and cancelling restores the prior draft
     Given "fix typo" is queued
     And the user has typed "unrelated draft"

@@ -197,3 +197,33 @@ step("the queued message ends as {string}", async (ctx: World, text: string) => 
   await settle(ctx);
   expect(callsTo(ctx, "editQueued").at(-1)!.args[2]).toBe(text);
 });
+
+// --- Cancelling an edit ------------------------------------------------------------------
+
+step(
+  "the user starts editing the last queued message from the start of the composer",
+  async (ctx: World) => {
+    ctx.host!.dispatch("composer.queue.edit");
+    await settle(ctx);
+  },
+);
+
+step("the composer holds {string}", async (ctx: World, text: string) => {
+  await settle(ctx);
+  expect((ctx.host!.state.get("composer") as { text: string }).text).toBe(text);
+});
+
+step("the composer holds {string} again", async (ctx: World, text: string) => {
+  await settle(ctx);
+  expect((ctx.host!.state.get("composer") as { text: string }).text).toBe(text);
+});
+
+step("the user cancels the edit", async (ctx: World) => {
+  ctx.host!.dispatch("composer.escape");
+  await settle(ctx);
+});
+
+step("the queued message still reads {string}", async (ctx: World, text: string) => {
+  expect(callsTo(ctx, "editQueued")).toHaveLength(0);
+  expect(labels(ctx, text)).toContain("✎ Edit");
+});

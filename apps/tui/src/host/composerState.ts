@@ -373,7 +373,12 @@ interface Draft {
   readonly text: string;
   readonly images: ReadonlyArray<ComposerImageAttachment>;
   /** Set while a queued message is edited in the prompt: sending saves it, in its place. */
-  readonly editing?: { readonly runId: string; readonly stashed: string };
+  readonly editing?: {
+    readonly runId: string;
+    readonly stashed: string;
+    /** The message as queued, to tell an untouched edit from a changed one. */
+    readonly original: string;
+  };
 }
 
 interface NewDraft {
@@ -515,6 +520,8 @@ export interface Composer {
     readonly page: boolean;
     readonly workspaceMode: NewThreadWorkspaceMode | null;
     readonly threadId: string | null;
+    /** A queued message is open for editing in the prompt. */
+    readonly editingQueued: boolean;
     readonly interactionMode: ProviderInteractionMode;
     readonly attachmentCount: number;
     readonly referenceCount: number;
@@ -771,7 +778,12 @@ export function createComposer(options: ComposerOptions): Composer {
     if (!key) return;
     const had = drafts.has(key);
     const next = update(draftFor(key));
-    if (next.text.length === 0 && next.images.length === 0 && !next.contexts?.length) {
+    if (
+      next.text.length === 0 &&
+      next.images.length === 0 &&
+      !next.contexts?.length &&
+      !next.editing
+    ) {
       drafts.delete(key);
     } else drafts.set(key, next);
     publish();
@@ -1064,9 +1076,11 @@ export function createComposer(options: ComposerOptions): Composer {
     const notice =
       failure !== undefined
         ? `Not sent: ${failure}`
-        : ((key !== null && (detail as TuiThreadExtras | null)?.resumableRunId !== undefined
-            ? resumeRefusals.get(key)
-            : undefined) ?? providerNotice(model));
+        : draft.editing
+          ? "editing queued message · Esc to cancel"
+          : ((key !== null && (detail as TuiThreadExtras | null)?.resumableRunId !== undefined
+              ? resumeRefusals.get(key)
+              : undefined) ?? providerNotice(model));
     // Wrapped to the box by word, so the way to fix it is never cut off.
     const noticeLines: string[] = [];
     if (notice) {
@@ -2665,9 +2679,13 @@ export function createComposer(options: ComposerOptions): Composer {
       setDraft(key, (draft) => ({
         ...draft,
         text: picked.text,
-        editing: { runId: picked.runId, stashed: draft.editing?.stashed ?? draft.text },
+        editing: {
+          runId: picked.runId,
+          stashed: draft.editing?.stashed ?? draft.text,
+          original: picked.text,
+        },
       }));
-      store.setStatus("Editing the queued message. Send saves it.", "info");
+      store.setStatus("Editing the queued message. Send saves it, Esc cancels.", "info");
       return;
     }
     const active = detail.session?.activeTurnId ?? null;
@@ -2681,6 +2699,41 @@ export function createComposer(options: ComposerOptions): Composer {
         (error: unknown) =>
           store.setStatus(`Failed to change the queue. ${errorText(error)}`, "error"),
       ),
+    );
+  };
+
+  // Ends an open edit of a queued message: the queued message stays as it was and the draft
+  // typed before the edit comes back.
+  const cancelQueuedEdit = (): boolean => {
+    const key = target();
+    const draft = draftFor(key);
+    if (!draft.editing) return false;
+    const { stashed } = draft.editing;
+    setDraft(key, () => ({ text: stashed, images: [] }));
+    store.setStatus("Edit cancelled. The queued message is unchanged.", "info");
+    return true;
+  };
+
+  // The message being edited left the queue (the MC sent it, or it was removed elsewhere): the
+  // edit ends and is never sent as a new message. A changed edit over an empty draft is kept
+  // in the prompt, as nothing else holds it; otherwise the draft typed before comes back.
+  const endVanishedEdit = (detail: OrchestrationThread | null) => {
+    if (!detail) return;
+    const key = threadTarget(detail.id);
+    const editing = drafts.get(key)?.editing;
+    if (!editing) return;
+    const stillQueued = detail.messages.some(
+      (m) => (m as { queued?: TuiQueuedMessage }).queued?.runId === editing.runId,
+    );
+    if (stillQueued) return;
+    const draft = draftFor(key);
+    const keep = editing.stashed === "" && draft.text.trim() !== editing.original.trim();
+    setDraft(key, () => ({ text: keep ? draft.text : editing.stashed, images: [] }));
+    store.setStatus(
+      keep
+        ? "The queued message is no longer queued. Your unsaved edit was kept in the prompt."
+        : "The queued message is no longer queued. The edit ended.",
+      "warning",
     );
   };
 
@@ -2705,7 +2758,7 @@ export function createComposer(options: ComposerOptions): Composer {
             setDraft(key, (current) => ({
               ...current,
               text,
-              editing: { runId: editing.runId, stashed: current.text },
+              editing: { ...editing, stashed: current.text },
             }));
             store.setStatus(
               `Could not save the edited queued message. ${errorText(error)}`,
@@ -2757,6 +2810,7 @@ export function createComposer(options: ComposerOptions): Composer {
       else closeNewThread();
       return;
     }
+    if (cancelQueuedEdit()) return;
     const key = target();
     const draft = draftFor(key);
     if (draft.text.length > 0 || draft.images.length > 0) {
@@ -3236,6 +3290,7 @@ export function createComposer(options: ComposerOptions): Composer {
       interactionOverrides.delete(detail.id);
     }
     settlePick(detail);
+    endVanishedEdit(detail);
     publish();
   };
 
@@ -3303,6 +3358,9 @@ export function createComposer(options: ComposerOptions): Composer {
         return true;
       case "composer.queue.edit":
         queuedAction(payload, "edit");
+        return true;
+      case "composer.queue.cancelEdit":
+        cancelQueuedEdit();
         return true;
       case "composer.forceStop":
         forceStop();
@@ -3548,6 +3606,7 @@ export function createComposer(options: ComposerOptions): Composer {
         page: page !== null,
         workspaceMode: newDraft?.workspaceMode ?? null,
         threadId: detail?.id ?? null,
+        editingQueued: draftFor(target()).editing !== undefined,
         interactionMode: newDraft
           ? newDraft.interactionMode
           : page
