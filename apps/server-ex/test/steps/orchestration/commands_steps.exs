@@ -1444,6 +1444,10 @@ defmodule HalC2.Steps.Orchestration.Commands do
 
     :erlang.trace_pattern({HalC2.Store, :reduce_stream, 5}, true, [])
     :erlang.trace_pattern({HalC2.Store, :reduce_stream, 6}, true, [])
+    # The sidebar row rebuild is a timer in the stream's own process, 250 ms
+    # after a commit: not the command being decided, but indistinguishable by
+    # process. Its call and return bracket the reads it makes (`collect_traced/3`).
+    :erlang.trace_pattern({HalC2.Projection, :row, 3}, [{:_, [], [{:return_trace}]}], [])
     :erlang.trace(:all, true, [:call, {:tracer, self()}])
 
     ExUnit.Callbacks.on_exit(fn -> disarm_reads() end)
@@ -1455,12 +1459,14 @@ defmodule HalC2.Steps.Orchestration.Commands do
     :erlang.trace_pattern({HalC2.StreamState, :list, 2}, false, [])
     :erlang.trace_pattern({HalC2.Store, :reduce_stream, 5}, false, [])
     :erlang.trace_pattern({HalC2.Store, :reduce_stream, 6}, false, [])
+    :erlang.trace_pattern({HalC2.Projection, :row, 3}, false, [])
     :ok
   end
 
   defp drain_trace do
     receive do
       {:trace, _, :call, _} -> drain_trace()
+      {:trace, _, :return_from, _, _} -> drain_trace()
     after
       0 -> :ok
     end
@@ -1475,12 +1481,23 @@ defmodule HalC2.Steps.Orchestration.Commands do
       5_000 -> :ok
     end
 
-    collect_traced([])
+    collect_traced([], MapSet.new())
   end
 
-  defp collect_traced(acc) do
+  # Reads in order of arrival; a process's own events arrive in its order, so
+  # the ones between its `row/3` call and return are the rebuild's and dropped.
+  defp collect_traced(acc, rebuilding) do
     receive do
-      {:trace, _pid, :call, {module, fun, _args}} -> collect_traced([{module, fun} | acc])
+      {:trace, pid, :call, {HalC2.Projection, :row, _}} ->
+        collect_traced(acc, MapSet.put(rebuilding, pid))
+
+      {:trace, pid, :return_from, {HalC2.Projection, :row, _}, _} ->
+        collect_traced(acc, MapSet.delete(rebuilding, pid))
+
+      {:trace, pid, :call, {module, fun, _args}} ->
+        if MapSet.member?(rebuilding, pid),
+          do: collect_traced(acc, rebuilding),
+          else: collect_traced([{module, fun} | acc], rebuilding)
     after
       0 -> acc
     end
