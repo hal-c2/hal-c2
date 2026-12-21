@@ -547,7 +547,8 @@ impl Sut {
                 let (instance, model) = MODELS[index];
                 self.picked_at = Some(self.seen());
                 self.last_pick = Some(format!("{instance}/{model}"));
-                self.picks.push((format!("{instance}/{model}"), self.seen()));
+                self.picks
+                    .push((format!("{instance}/{model}"), self.seen()));
                 self.hub.dispatch(
                     "composer.model.select",
                     json!({"instanceId": instance, "model": model}),
