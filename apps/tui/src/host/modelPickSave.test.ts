@@ -370,6 +370,20 @@ describe("saving a model pick on a thread", () => {
     t.host.destroy();
   });
 
+  it("answers the question when the pick it waited on fails, and still says so", async () => {
+    const t = boot(asking());
+    await t.pick("gpt-5-codex");
+    t.host.dispatch("userInput.submit");
+    await tick();
+
+    await t.held[0]!.answer("failed");
+    expect(t.calls.filter((call) => call.method === "respondUserInput")).toHaveLength(1);
+    expect(t.status().kind).toBe("error");
+    expect(t.status().text).toContain("Answer sent.");
+    expect(t.status().text).toContain("model change failed");
+    t.host.destroy();
+  });
+
   it("says a pick reaches a running Claude turn, and the next turn elsewhere", async () => {
     const claude = PROVIDERS.map((provider) =>
       provider.instanceId === "claude" ? { ...provider, driver: "claudeAgent" } : provider,

@@ -848,7 +848,11 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           // Keep the answer until the stream resolves the request; set the
           // panel aside so it cannot be sent twice meanwhile.
           setQuestion({ deferred: true });
-          store.setStatus("Answer sent.", "success");
+          // A pick refused or failed while the answer waited still shows.
+          const { status: said, statusKind: kind } = store.getState();
+          if (kind === "warning" || kind === "error")
+            store.setStatus(`Answer sent. ${said}`, kind);
+          else store.setStatus("Answer sent.", "success");
         },
         (error) => {
           if (answering === requestId) answering = null;
