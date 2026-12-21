@@ -4208,6 +4208,10 @@ defmodule HalC2.Claude.ThreadRuntime do
     end
   end
 
+  @reset_after ~r/\(reset after ((?:\d+[hms] ?)+)\)/
+  # The first such message is the proxy's own; its cooldown, when it names one, follows it.
+  @pool_cooldown ~r/All credentials for model [^\s()]+ are cooling down(?: \(reset after ((?:\d+[hms] ?)+)\))?/
+
   # A failed turn's structured failure. A turn stopped by a usage limit reports the
   # latest window's reset, or none when any window's reset is unknown.
   defp failure(result, turn) do
@@ -4278,7 +4282,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       )
 
     with true <- status == 429 or text =~ "rate_limit_error",
-         [_, cooldown] <- Regex.run(~r/\(reset after ((?:\d+[hms] ?)+)\)/, text),
+         cooldown when is_binary(cooldown) <- gateway_cooldown(text),
          seconds when seconds > 0 <- cooldown_seconds(cooldown) do
       reset_at((result["arrivedAt"] || now_s()) + seconds)
     else
@@ -4287,6 +4291,18 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   defp gateway_reset(_result, _status), do: nil
+
+  # A proxy whose credentials are all cooling down (CLIProxyAPI) names its own cooldown
+  # right after saying so, and nests the last credential's error after it: only the
+  # outer cooldown is the pool's, so a reset only inside "(last error: …)" is unknown
+  # (Upstream #36642).
+  defp gateway_cooldown(text) do
+    case Regex.run(@pool_cooldown, text) do
+      nil -> with [_, cooldown] <- Regex.run(@reset_after, text), do: cooldown
+      [_, cooldown] -> cooldown
+      [_] -> nil
+    end
+  end
 
   defp cooldown_seconds(cooldown) do
     ~r/(\d+)([hms])/

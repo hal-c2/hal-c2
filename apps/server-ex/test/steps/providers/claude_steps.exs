@@ -4254,9 +4254,10 @@ defmodule HalC2.Steps.Providers.Claude do
 
   # The same gateway failure, reported as the 429 it is rather than wrapped in a 503.
   # No `rate_limit_error` marker: a direct 429 must not need one.
-  defp gateway_429(context, message) do
+  defp gateway_429(context, message), do: api_error_429(context, "API Error: 429 " <> message)
+
+  defp api_error_429(context, text) do
     context = running_turn(context)
-    text = "API Error: 429 " <> message
 
     claude_says(context, %{
       "type" => "assistant",
@@ -4278,6 +4279,67 @@ defmodule HalC2.Steps.Providers.Claude do
   step ~r/^a Claude turn ends at 13:00 with a direct 429 API error saying "(?<text>[^"]+)"$/,
        %{args: [text]} = context do
     context |> at_13_00() |> gateway_429(text)
+  end
+
+  # A proxy (CLIProxyAPI) whose credentials are all cooling down says so, then nests the
+  # last credential's error (Upstream #36642), as Claude reports it.
+  defp proxy_429(context, outer),
+    do:
+      api_error_429(
+        context,
+        "API Error: Request rejected (429) · All credentials for model claude-opus-5-5 " <>
+          "are cooling down" <> outer
+      )
+
+  step "a proxy reports that all credentials are cooling down with a reset only inside the last credential error",
+       context do
+    Map.put(context, :proxy_cooldown, " (last error: rate_limit_error (reset after 1h))")
+  end
+
+  step "Claude reports that limit", context do
+    context |> at_13_00() |> proxy_429(context.proxy_cooldown)
+  end
+
+  step "Claude reports that all credentials are cooling down for 5 minutes with a nested last error resetting in an hour",
+       context do
+    context
+    |> at_13_00()
+    |> proxy_429(
+      " (reset after 5m) (last error: All credentials for model upstream are cooling down " <>
+        "(reset after 1h))"
+    )
+  end
+
+  step "the pool's reset time remains unknown", context do
+    World.await_runs(context, @thread, ["failed"])
+
+    World.await_row(
+      World.thread_id(context, @thread),
+      &(&1["lastErrorClass"] == "usage_limit" and &1["usageLimitResetAt"] == nil)
+    )
+
+    items = StreamState.list(World.stream(context, @thread), "turn-item")
+
+    assert %{"failure" => %{"class" => "usage_limit"} = failure} =
+             Enum.find(items, &(&1["type"] == "error"))
+
+    assert failure["resetAt"] == nil
+    context
+  end
+
+  step "the pool's cooldown ends in 5 minutes", context do
+    World.await_runs(context, @thread, ["failed"])
+
+    row =
+      World.await_row(
+        World.thread_id(context, @thread),
+        &(&1["lastErrorClass"] == "usage_limit" and is_binary(&1["usageLimitResetAt"]))
+      )
+
+    {:ok, reset_at, _} = DateTime.from_iso8601(row["usageLimitResetAt"])
+    reset_s = DateTime.to_unix(reset_at)
+    assert reset_s in (context.ended_from_s + 300)..(System.system_time(:second) + 300)
+    context
   end
 
   # A turn already refused by a weekly window, then ended by a gateway's direct 429:

@@ -4047,8 +4047,9 @@ Red"} <- StreamState.get(state, "message")[message],
 
   # --- usage-limit resets learned late ----------------------------------------------------------------------
 
-  # A turn that stops on the weekly limit, with the snapshot the scenario gives it.
-  defp usage_stop(context, snapshot) do
+  # A turn that stops on the weekly limit, with the snapshot the scenario gives it and
+  # Codex's own words about it.
+  defp usage_stop(context, snapshot, message \\ "You've hit your usage limit.") do
     context = start_waiting(context)
     {_, runtime} = World.codex_runtime(context, @thread)
 
@@ -4056,7 +4057,7 @@ Red"} <- StreamState.get(state, "message")[message],
 
     codex_error(
       context,
-      %{"message" => "You've hit your usage limit.", "codexErrorInfo" => "usageLimitExceeded"},
+      %{"message" => message, "codexErrorInfo" => "usageLimitExceeded"},
       false
     )
 
@@ -4064,7 +4065,7 @@ Red"} <- StreamState.get(state, "message")[message],
       "turn" => %{
         "id" => runtime.turn.native_turn_id,
         "status" => "failed",
-        "error" => %{"message" => "You've hit your usage limit."}
+        "error" => %{"message" => message}
       }
     })
 
@@ -4083,6 +4084,58 @@ Red"} <- StreamState.get(state, "message")[message],
     World.await_value(context, @thread, fn state ->
       Enum.find(StreamState.list(state, "turn-item"), &(&1["type"] == "error" and &1["failure"]))
     end)["failure"]
+  end
+
+  # --- a proxied limit's reset in Codex's words -------------------------------------------------
+
+  # CLIProxyAPI strips the snapshot's resets; Codex still writes the proxy's reset into its
+  # failure, in its own local time. Codex runs in Dhaka (UTC+6, no daylight saving), so
+  # its 3:37 PM is 09:37 UTC, whatever the MC's own zone.
+  step "the proxy omits the reset from its limits but Codex reports a local retry time",
+       context do
+    context = World.fake_providers(context)
+
+    World.merge_settings(%{
+      "providerInstances" => %{
+        "codex" => %{
+          "driver" => "codex",
+          "enabled" => true,
+          "environment" => [%{"name" => "TZ", "value" => ":Asia/Dhaka"}]
+        }
+      }
+    })
+
+    Map.put(
+      context,
+      :codex_limit_text,
+      "You’ve hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to " <>
+        "purchase more credits or try again at Nov 11th, 2033 3:37 PM."
+    )
+  end
+
+  step "the thread reaches that limit", context do
+    usage_stop(context, weekly_snapshot(nil), context.codex_limit_text)
+  end
+
+  # Codex prints no seconds, so the first minute past its time.
+  step "the user can resume at the reported time interpreted in Codex's time zone", context do
+    shell =
+      World.await_value(context, @thread, fn state ->
+        shell = HalC2.Projection.Shell.thread_shell(state)
+        if shell["usageLimitResetAt"] != nil, do: shell
+      end)
+
+    assert shell["usageLimitResetAt"] == "2033-11-11T09:38:00.000Z"
+    assert shell["lastErrorClass"] == "usage_limit"
+
+    assert %{"limitRecovery" => %{"resetAt" => "2033-11-11T09:38:00.000Z"}} =
+             HalC2.Orchestration.LimitRecovery.command(
+               shell,
+               true,
+               System.system_time(:millisecond)
+             )
+
+    context
   end
 
   step "a Codex turn stopped on a usage limit before Codex said when the limit resets", context do

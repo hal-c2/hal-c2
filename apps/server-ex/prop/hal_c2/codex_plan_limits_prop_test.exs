@@ -45,6 +45,7 @@ defmodule HalC2.CodexPlanLimitsPropTest do
     :failed,
     :usage,
     :retry_usage,
+    :retry_429_text,
     {@personal, :details},
     {@personal, :json},
     {@personal, :prose},
@@ -157,12 +158,17 @@ defmodule HalC2.CodexPlanLimitsPropTest do
 
   # An ordinary usage stop takes its reset from the windows already reported.
   def next_state(state, _result, {:call, _, :end_turn, [ended]}),
-    do: %{state | running: false, ended: ended, reset: usage?(ended) and state.windows}
+    do: %{
+      state
+      | running: false,
+        ended: ended,
+        reset: usage?(ended) and (state.windows or ended == :retry_429_text)
+    }
 
   def next_state(state, _result, {:call, _, :report_windows, []}),
     do: %{state | windows: true, reset: state.reset or usage?(state.ended)}
 
-  defp usage?(ended), do: ended in [:usage, :retry_usage]
+  defp usage?(ended), do: ended in [:usage, :retry_usage, :retry_429_text]
 
   # The child's thread runs at the effort its spawn reported, or at none.
   def postcondition(_state, {:call, _, :spawn, [_, effort]}, seen),
@@ -181,6 +187,11 @@ defmodule HalC2.CodexPlanLimitsPropTest do
     do: %{code: code, class: "usage_limit", reset: false, message: message(code)}
 
   # An ordinary usage stop carries Codex's own code for it.
+  # A retry on 429 stopped at its deadline fails as a usage limit with the reset its
+  # message words, whatever windows Codex reported.
+  defp ended(%{ended: :retry_429_text, reset: reset}),
+    do: %{code: "responseStreamDisconnected", class: "usage_limit", reset: reset, message: :any}
+
   defp ended(%{ended: ended, reset: reset}) when ended in [:usage, :retry_usage],
     do: %{code: "usageLimitExceeded", class: "usage_limit", reset: reset, message: :any}
 
@@ -281,6 +292,27 @@ defmodule HalC2.CodexPlanLimitsPropTest do
             "error" => %{
               "message" => "Reconnecting... 1/5",
               "codexErrorInfo" => "usageLimitExceeded"
+            }
+          })
+        )
+
+        settle_runtime()
+        {pid, %{turn: %{retry_window: %{token: token, timer: timer}}}} = runtime()
+        Process.cancel_timer(timer)
+        send(pid, {:retry_deadline, token})
+
+      :retry_429_text ->
+        notify(
+          "error",
+          Map.merge(context(), %{
+            "willRetry" => true,
+            "error" => %{
+              "message" => "Reconnecting... 1/5",
+              "codexErrorInfo" => %{
+                "responseStreamDisconnected" => %{"httpStatusCode" => 429}
+              },
+              "additionalDetails" =>
+                "You've hit your usage limit, try again at Nov 11th, 2033 3:37 PM."
             }
           })
         )

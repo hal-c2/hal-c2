@@ -107,6 +107,83 @@ defmodule HalC2.ProviderUsageLimits.Codex do
 
   defp reset_credits(_), do: nil
 
+  @reset_text ~r/[Tt]ry again at (?:([A-Z][a-z]{2}) (\d{1,2})(?:st|nd|rd|th), (\d{4}) )?(\d{1,2}):(\d{2}) ([AP]M)\./
+  @months ~w(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)
+
+  @doc """
+  The reset Codex wrote into a usage-limit failure (ISO), or nil: "Try again at
+  3:37 PM." for today, "try again at Nov 11th, 2026 3:37 PM." otherwise, in Codex's
+  own local time. It is all a proxy that strips the rate-limit snapshot (CLIProxyAPI)
+  leaves (upstream #32188). `failed_at` dates today's form; `zone` is Codex's
+  (`zone/1`). Codex drops the seconds, so the reset is the minute after; the later of
+  a repeated hour is taken, so a resume never fires early, and a time already past is
+  nil.
+  """
+  def message_reset(message, %DateTime{} = failed_at, zone) when is_binary(message) do
+    with [_, month, day, year, hour, minute, meridiem] <- Regex.run(@reset_text, message),
+         {:ok, date} <- reset_date(month, day, year, failed_at, zone),
+         hour = rem(String.to_integer(hour), 12) + if(meridiem == "PM", do: 12, else: 0),
+         {:ok, time} <- Time.new(hour, String.to_integer(minute), 0),
+         %DateTime{} = reset <- local_to_utc(date, time, zone),
+         reset = DateTime.add(reset, 60),
+         :gt <- DateTime.compare(reset, failed_at) do
+      Limits.iso(DateTime.to_iso8601(reset))
+    else
+      _ -> nil
+    end
+  end
+
+  def message_reset(_message, _failed_at, _zone), do: nil
+
+  @doc """
+  The zone Codex prints reset times in: the `TZ` in `env` (its instance's variables)
+  when it names a zone, else the MC's own (`:local`), which Codex inherits.
+  """
+  def zone(env) do
+    name = String.trim_leading(to_string(Map.new(env)["TZ"]), ":")
+
+    case DateTime.shift_zone(DateTime.utc_now(), name, Tz.TimeZoneDatabase) do
+      {:ok, _} when name != "" -> name
+      _ -> :local
+    end
+  end
+
+  defp reset_date("", "", "", failed_at, zone), do: {:ok, local_date(failed_at, zone)}
+
+  defp reset_date(month, day, year, _failed_at, _zone) do
+    case Enum.find_index(@months, &(&1 == month)) do
+      nil -> :error
+      index -> Date.new(String.to_integer(year), index + 1, String.to_integer(day))
+    end
+  end
+
+  defp local_date(at, :local) do
+    {date, _} =
+      :calendar.universal_time_to_local_time(NaiveDateTime.to_erl(DateTime.to_naive(at)))
+
+    Date.from_erl!(date)
+  end
+
+  defp local_date(at, zone),
+    do: DateTime.to_date(DateTime.shift_zone!(at, zone, Tz.TimeZoneDatabase))
+
+  defp local_to_utc(date, time, :local) do
+    case :calendar.local_time_to_universal_time_dst({Date.to_erl(date), Time.to_erl(time)}) do
+      [] -> nil
+      utc -> utc |> Enum.max() |> NaiveDateTime.from_erl!() |> DateTime.from_naive!("Etc/UTC")
+    end
+  end
+
+  defp local_to_utc(date, time, zone) do
+    case DateTime.new(date, time, zone, Tz.TimeZoneDatabase) do
+      {:ok, local} -> local
+      {:ambiguous, _, later} -> later
+      {:gap, _, after_gap} -> after_gap
+      _ -> nil
+    end
+    |> then(&(&1 && DateTime.shift_zone!(&1, "Etc/UTC", Tz.TimeZoneDatabase)))
+  end
+
   @doc """
   The plan as the Codex provider labels it (`ChatGPT Pro 200 Subscription`), by
   the name OpenAI currently gives it. A plan a newer Codex names and this
