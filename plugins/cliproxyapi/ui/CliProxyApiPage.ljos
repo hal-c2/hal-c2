@@ -1638,6 +1638,14 @@ Rectangle {
                                             color: "primary"
                                             text: String(reqRow.modelData.serviceTier ?? "")
                                         }
+                                        Badge {
+                                            objectName: "cliproxyapiRequestCode:" + reqRow.modelData.id
+                                            visible: String(reqRow.modelData.errorCode ?? "").length > 0
+                                            size: "xs"
+                                            variant: "outline"
+                                            color: "error"
+                                            text: String(reqRow.modelData.errorCode ?? "")
+                                        }
                                     }
 
                                     Text {

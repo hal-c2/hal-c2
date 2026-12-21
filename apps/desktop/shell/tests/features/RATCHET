@@ -1644,6 +1644,7 @@ plugins/cliproxyapi.feature: An OAuth provider contributed by a proxy plugin can
 plugins/cliproxyapi.feature: An OpenAI-compatible key group keeps its name, models and priority
 plugins/cliproxyapi.feature: An account can be verified, refreshed and have its cooldown reset
 plugins/cliproxyapi.feature: An extra standalone provider is added only on request and kept across restarts
+plugins/cliproxyapi.feature: Choosing a routing strategy preserves it and the user's other config
 plugins/cliproxyapi.feature: Device OAuth providers show a code and finish when the user approves it [kimi-ai]
 plugins/cliproxyapi.feature: Device OAuth providers show a code and finish when the user approves it [kimi]
 plugins/cliproxyapi.feature: Device OAuth providers show a code and finish when the user approves it [meta]
@@ -1658,11 +1659,13 @@ plugins/cliproxyapi.feature: Every upstream API key family is supported [vertex]
 plugins/cliproxyapi.feature: Every upstream API key family is supported [xai]
 plugins/cliproxyapi.feature: Local providers route through the proxy and standalone instances return when takeover ends
 plugins/cliproxyapi.feature: Reauthentication can target one credential
+plugins/cliproxyapi.feature: Recent requests expose useful KPIs but never upstream diagnostics
 plugins/cliproxyapi.feature: Takeover can be limited to one local provider
 plugins/cliproxyapi.feature: The page says when it is connected to a proxy it did not start
 plugins/cliproxyapi.feature: The page says when the proxy refused the management key
 plugins/cliproxyapi.feature: The page says why a proxy gives no usage
 plugins/cliproxyapi.feature: The page says why an instance of the plugin's was not added
+plugins/cliproxyapi.feature: The page says why the proxy is not running
 plugins/cliproxyapi.feature: The page shows the proxy, its accounts, usage, keys and log
 plugins/cliproxyapi.feature: The page signs in by asking for the address the browser ended on
 plugins/keymaps.feature: Resetting keybindings removes every override

@@ -14,7 +14,7 @@ use serde_json::{Map, Value as Json, json};
 
 use super::mc_plugin::{
     FakePluginPart, entry_of, fake_plugin_part, manifest, named, package, publish_topic,
-    run_fake_plugin, shown_named, switch_to_tab,
+    run_fake_plugin, save_plugin_setting, shown_named, switch_to_tab,
 };
 use super::plugin::{click_item, shell};
 use crate::brick::Brick;
@@ -94,6 +94,10 @@ struct FakeCliProxyApi {
     takeover: bool,
     /// The providers takeover routes, when the user chose some.
     takeover_providers: Option<Vec<String>>,
+    /// Requests the proxy handed out, as the MC part lists them sanitized.
+    requests: Vec<Json>,
+    in_flight: u64,
+    routing: String,
 }
 
 impl Default for FakeCliProxyApi {
@@ -116,6 +120,9 @@ impl Default for FakeCliProxyApi {
             local: Vec::new(),
             takeover: false,
             takeover_providers: None,
+            requests: Vec::new(),
+            in_flight: 0,
+            routing: "round-robin".into(),
         }
     }
 }
@@ -197,6 +204,7 @@ fn status(mc: &mut FakeMc) -> Json {
            "keyProviders": families,
            "takeOverLocalProviders": fake.takeover,
            "takeOverProviders": takeover_selection(fake),
+           "routingStrategy": fake.routing,
            "instances": instance_rows(fake)})
 }
 
@@ -351,6 +359,45 @@ fn add_key(fake: &mut FakeCliProxyApi, input: &Json) -> Result<(), String> {
     Ok(())
 }
 
+/// A failed request as the MC part lists it once it has stripped the
+/// proxy's diagnostics: its headers, query, body and upstream answer gone,
+/// its error's credentials redacted (plugins/cliproxyapi/mc/requests.ex).
+fn sanitized_failed_request() -> Json {
+    json!({"id": "req-secret", "provider": "claude", "model": "claude-sonnet-4",
+           "account": SIGNED_IN, "failed": true, "statusCode": 429,
+           "latencyMs": 300, "ttftMs": 40, "inputTokens": 50, "outputTokens": 10,
+           "cachedTokens": 5, "tokens": 65, "estimatedCostUsd": 0.25,
+           "errorCode": "rate_limited", "error": "Bearer [redacted] api_key=[redacted]"})
+}
+
+/// The `requests` topic: the sanitized items and their summary, as
+/// `Requests.summary` adds them up.
+fn requests(mc: &mut FakeMc) -> Json {
+    let fake = state(mc);
+    let items = &fake.requests;
+    let count = items.len() as u64;
+    let failed = items
+        .iter()
+        .filter(|each| each["failed"] == json!(true))
+        .count() as u64;
+    let sum = |key: &str| -> f64 { items.iter().filter_map(|each| each[key].as_f64()).sum() };
+    let average = |key: &str| (count > 0).then(|| sum(key) / count as f64);
+    let latency_max = items
+        .iter()
+        .filter_map(|each| each["latencyMs"].as_f64())
+        .fold(None, |max: Option<f64>, each| {
+            Some(max.map_or(each, |m| m.max(each)))
+        });
+    let success = (count > 0).then(|| (count - failed) as f64 * 100.0 / count as f64);
+    json!({"summary": {"requests": count, "failed": failed, "successRate": success,
+                       "tokens": sum("tokens"), "inputTokens": sum("inputTokens"),
+                       "outputTokens": sum("outputTokens"), "cachedTokens": sum("cachedTokens"),
+                       "reasoningTokens": 0, "avgLatencyMs": average("latencyMs"),
+                       "p95LatencyMs": latency_max, "avgTtftMs": average("ttftMs"),
+                       "estimatedCostUsd": sum("estimatedCostUsd"), "inFlight": fake.in_flight},
+           "items": items})
+}
+
 fn logs(mc: &mut FakeMc) -> Json {
     if state(mc).email.is_empty() {
         return json!([]);
@@ -363,11 +410,11 @@ fn view(mc: &mut FakeMc) -> Json {
     json!({"status": status(mc), "accounts": accounts(mc),
            "signIn": state(mc).sign_in.clone(), "usage": usage(mc),
            "usageNote": state(mc).usage_note.clone(),
-           "logs": logs(mc), "keys": keys(mc), "hubs": []})
+           "logs": logs(mc), "keys": keys(mc), "hubs": [], "requests": requests(mc)})
 }
 
 fn publish(mc: &mut FakeMc) -> Outcome {
-    let topics: [(&str, Json); 6] = [
+    let topics: [(&str, Json); 7] = [
         ("status", status(mc)),
         (
             "accounts",
@@ -380,6 +427,7 @@ fn publish(mc: &mut FakeMc) -> Outcome {
         ("keys", json!({"keys": keys(mc)})),
         ("hubs", json!({"hubs": []})),
         ("logs", json!({"lines": logs(mc)})),
+        ("requests", requests(mc)),
     ];
     let names: Vec<String> = topics.iter().map(|(name, _)| name.to_string()).collect();
     {
@@ -475,6 +523,17 @@ fn answer(mc: &mut FakeMc, rpc: &Rpc) -> Outcome {
         if !fake.extras.contains(&name) {
             fake.extras.push(name);
         }
+        let answer = view(mc);
+        mc.reply(rpc, answer);
+        return publish(mc);
+    }
+    if method == "setRouting" {
+        let strategy = text(&input["strategy"]);
+        if !["round-robin", "weighted-round-robin", "fill-first"].contains(&strategy.as_str()) {
+            mc.refuse(rpc, &format!("Unknown routing strategy {strategy}."));
+            return Ok(());
+        }
+        state(mc).routing = strategy;
         let answer = view(mc);
         mc.reply(rpc, answer);
         return publish(mc);
@@ -804,6 +863,7 @@ pub fn register(steps: &mut Steps) {
     register_account_health(steps);
     register_keys(steps);
     register_providers(steps);
+    register_activity(steps);
 }
 
 /// The last `method` call the page made, once `count` of them have reached the MC.
@@ -1533,4 +1593,180 @@ fn wait_row_added(world: &mut World, name: &str) -> Outcome {
         |w| badge_of(w, brick, name) == "Added",
         |w| format!("{name} to be added, not {}", badge_of(w, brick, name)),
     )
+}
+
+/// What the proxy's diagnostics held, which the MC part strips before any
+/// client sees a request (apps/server-ex/test/steps/plugins/cliproxyapi_steps.exs).
+const DIAGNOSTIC_SECRETS: [&str; 6] = [
+    "sk-upstream-secret",
+    "header-secret",
+    "request-secret",
+    "sk-query-secret",
+    "sk-body-secret",
+    "raw upstream body",
+];
+
+const ROUTING: [(&str, &str); 3] = [
+    ("round-robin", "Round robin"),
+    ("weighted-round-robin", "Weighted round robin"),
+    ("fill-first", "Fill first"),
+];
+
+fn routing_label(strategy: &str) -> Outcome<&'static str> {
+    match ROUTING.iter().find(|(id, _)| *id == strategy) {
+        Some((_, label)) => Ok(label),
+        None => crate::fail!("no routing strategy {strategy}"),
+    }
+}
+
+/// Recent requests and their KPIs, the routing strategy and the port, and why
+/// the proxy is not running. Stripping the proxy's diagnostics and keeping the
+/// user's own config sections are the MC part's; here the page shows what it
+/// is given and asks for the change.
+fn register_activity(steps: &mut Steps) {
+    steps.step(
+        "the proxy handed out a failed request with credentials in its diagnostics",
+        |world, _, _| {
+            state(&mut world.mc).requests = vec![sanitized_failed_request()];
+            Ok(())
+        },
+    );
+    steps.step(
+        r"the proxy reports (\d+) requests in flight",
+        |world, c, _| {
+            state(&mut world.mc).in_flight = c[0].parse().unwrap_or_default();
+            Ok(())
+        },
+    );
+    steps.step(
+        "the page shows sanitized recent requests and their summary",
+        |world, _, _| {
+            wait_draws(world, "cliproxyapiKpiRequests", "1 · 0%")?;
+            wait_draws(world, "cliproxyapiKpiRequests", "1 failed")?;
+            wait_draws(world, "cliproxyapiKpiTokens", "65")?;
+            wait_draws(world, "cliproxyapiKpiLatency", "300 ms")?;
+            wait_draws(world, "cliproxyapiKpiLatency", "p95 300 ms · 2 in flight")?;
+            let row = "cliproxyapiRequest:req-secret";
+            for drawn in [
+                "429",
+                "Claude · claude-sonnet-4 · user@example.com",
+                "300 ms",
+                "TTFT 40 ms",
+                "Bearer [redacted] api_key=[redacted]",
+            ] {
+                wait_draws(world, row, drawn)?;
+            }
+            wait_says(world, "cliproxyapiRequestCode:req-secret", "rate_limited")
+        },
+    );
+    steps.step(
+        "the page never shows diagnostic credentials",
+        |world, _, _| {
+            let brick = shell(world)?;
+            let page = shown_named(world, "cliproxyapiPage")?;
+            for secret in DIAGNOSTIC_SECRETS {
+                expect!(
+                    !brick.shows_under(world, page, secret).unwrap_or(true),
+                    "the page shows {secret}"
+                );
+            }
+            Ok(())
+        },
+    );
+
+    // The user's own sections of the proxy's config are the MC part's to keep.
+    steps.step(
+        "the fake CLIProxyAPI holds custom user config",
+        |_, _, _| Ok(()),
+    );
+    steps.step(
+        &format!("the user chooses the {Q} routing strategy"),
+        |world, c, _| {
+            let label = routing_label(&c[0])?;
+            let index = ROUTING
+                .iter()
+                .position(|(id, _)| *id == c[0])
+                .unwrap_or_default();
+            let brick = shell(world)?;
+            let select = shown_named(world, "cliproxyapiRoutingStrategy")?;
+            let model =
+                hal_c2_shell::json::from_value(world.engine(), &brick.read(world, select, "model"));
+            expect!(
+                model.as_array().and_then(|m| m.get(index)) == Some(&json!(label)),
+                "the routing choices are {}",
+                show(&model)
+            );
+            let before = asked(&world.mc, "setRouting").len();
+            expect!(
+                world
+                    .engine()
+                    .emit_by_name(select, "activated", &[Value::Int(index as i32)])
+                    .is_ok(),
+                "the routing strategy cannot be chosen"
+            );
+            world.sync()?;
+            let asking = wait_asked_nth(world, "setRouting", before + 1)?;
+            expect!(
+                asking == json!({"strategy": c[0]}),
+                "the MC was asked {}",
+                show(&asking)
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("the page shows the routing strategy {Q}"),
+        |world, c, _| {
+            let label = routing_label(&c[0])?;
+            wait_draws(world, "cliproxyapiRoutingStrategy", label)
+        },
+    );
+    steps.step(
+        r"the user sets the CLIProxyAPI port to (\d+)",
+        |world, c, _| {
+            let port: i32 = c[0].parse().unwrap_or_default();
+            let saved = save_plugin_setting(world, ID, "port", Value::Int(port))?;
+            expect!(
+                saved["port"].as_f64() == Some(f64::from(port)),
+                "the MC was sent {}",
+                show(&saved)
+            );
+            // The MC part restarts the proxy on the port it was given.
+            state(&mut world.mc).address = format!("http://127.0.0.1:{port}");
+            publish(&mut world.mc)?;
+            // Back from Settings, as the user leaves it, to the page's tab.
+            world.dispatch("settings.back", json!({}))?;
+            switch_to_tab(world, "CLIProxyAPI")
+        },
+    );
+    steps.step(
+        &format!("the proxy config preserves user sections and the routing strategy {Q}"),
+        |world, c, _| {
+            let label = routing_label(&c[0])?;
+            let address = state(&mut world.mc).address.clone();
+            wait_says(
+                world,
+                "cliproxyapiState",
+                &format!("Running CLIProxyAPI 8.1.29 at {address}"),
+            )?;
+            wait_draws(world, "cliproxyapiRoutingStrategy", label)
+        },
+    );
+
+    steps.step(
+        &format!("the CLIProxyAPI page with the proxy {Q} saying {Q}"),
+        |world, c, _| {
+            let fake = state(&mut world.mc);
+            fake.state = c[0].clone();
+            fake.message = c[1].clone();
+            open_page(world)
+        },
+    );
+    steps.step(
+        &format!("the page says the proxy did not start, saying {Q}"),
+        |world, c, _| {
+            wait_says(world, "cliproxyapiState", "CLIProxyAPI did not start")?;
+            wait_says(world, "cliproxyapiMessage", &c[0])
+        },
+    );
 }
