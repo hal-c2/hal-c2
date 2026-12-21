@@ -220,6 +220,8 @@ composer/model-and-mode.feature: A machine is named the way its owner would know
 composer/model-and-mode.feature: A machine is named the way its owner would know it [the one being used, , , This device]
 composer/model-and-mode.feature: A machine is named the way its owner would know it [the one being used, laptop, Work Mac, laptop]
 composer/model-and-mode.feature: A machine is named the way its owner would know it [the one being used, local, Work Mac, Work Mac]
+composer/model-and-mode.feature: A model picked in the composer runs the next turn however it starts [another agent sends a message to the thread]
+composer/model-and-mode.feature: A model picked in the composer runs the next turn however it starts [the user answers the agent's question]
 composer/model-and-mode.feature: A model that cannot be used says why and cannot be chosen
 composer/model-and-mode.feature: A model the provider has just added is marked as new
 composer/model-and-mode.feature: A new thread can run on a machine that has other projects
