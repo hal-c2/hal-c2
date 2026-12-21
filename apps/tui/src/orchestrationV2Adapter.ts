@@ -706,6 +706,7 @@ export interface TuiSubagent {
 
 /** A queued run's place in line, on its user message. */
 export interface TuiQueuedMessage {
+  readonly runId: string;
   readonly position: number | null;
   /** The queue waits for the user (after a restart, or a usage limit). */
   readonly held: boolean;
@@ -965,6 +966,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       ...(message.runId !== null && queuedRuns.has(message.runId)
         ? {
             queued: {
+              runId: message.runId,
               position: queuedRuns.get(message.runId)!.queuePosition ?? null,
               held: queuedRuns.get(message.runId)!.queueHeld === true,
             } satisfies TuiQueuedMessage,

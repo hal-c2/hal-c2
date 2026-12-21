@@ -256,6 +256,34 @@ const line = (
   right: TimelineLine["right"] = null,
 ): TimelineLine => ({ text, action, payload, right, image: null, parts: null });
 
+/** A waiting message's status and its controls: Send now, Edit and Remove (no reordering). The status is a part too, since parts replace the line's text when drawn. */
+const QUEUED_CONTROLS_WIDTH = Bun.stringWidth("  ⏩ Send now · ✎ Edit · ✕ Remove");
+
+const queuedLine = (waiting: string, runId: string, palette: Palette): TimelineLine => ({
+  ...line(styled(chunk(waiting, { fg: palette.warning }))),
+  parts: [
+    { text: styled(chunk(waiting, { fg: palette.warning })), action: "", payload: null },
+    { text: styled(chunk("  ")), action: "", payload: null },
+    {
+      text: styled(chunk("⏩ Send now", { fg: palette.warning })),
+      action: "composer.queue.sendNow",
+      payload: { runId },
+    },
+    { text: styled(chunk(" · ", { fg: palette.dim })), action: "", payload: null },
+    {
+      text: styled(chunk("✎ Edit", { fg: palette.dim })),
+      action: "composer.queue.edit",
+      payload: { runId },
+    },
+    { text: styled(chunk(" · ", { fg: palette.dim })), action: "", payload: null },
+    {
+      text: styled(chunk("✕ Remove", { fg: palette.dim })),
+      action: "composer.queue.remove",
+      payload: { runId },
+    },
+  ],
+});
+
 const item = (
   key: string,
   kind: TimelineItem["kind"],
@@ -853,9 +881,7 @@ function pushFoldable(
       : null;
     // A message waiting for its turn says so, and where it stands in line.
     const queued = (message as { queued?: TuiQueuedMessage }).queued;
-    const waiting = queued
-      ? `⏸ queued${queued.position === null ? "" : ` · ${queued.position}`}${queued.held ? " · held" : ""}`
-      : null;
+    const waiting = queued ? `⏸ queued${queued.held ? " · held" : ""}` : null;
     // A message that has gone out says how it reached the agent.
     const marker = intentMarker((message as { intent?: TuiMessageIntent }).intent);
     const canCollapse = shouldCollapseUserMessage(rawBody);
@@ -869,7 +895,7 @@ function pushFoldable(
         Math.max(
           longest,
           sender ? Bun.stringWidth(sender) : 0,
-          waiting ? Bun.stringWidth(waiting) : 0,
+          waiting ? Bun.stringWidth(waiting) + QUEUED_CONTROLS_WIDTH : 0,
           marker && !waiting ? Bun.stringWidth(marker) : 0,
         ) + 4,
       ),
@@ -880,7 +906,7 @@ function pushFoldable(
       attachmentLines(attachment, Math.max(8, innerWidth), ctx),
     );
     const head = [
-      ...(waiting ? [line(styled(chunk(waiting, { fg: palette.warning })))] : []),
+      ...(waiting && queued ? [queuedLine(waiting, queued.runId, palette)] : []),
       ...(marker && !waiting ? [line(styled(chunk(marker, { fg: palette.dim })))] : []),
       ...(sender && senderThreadId
         ? [

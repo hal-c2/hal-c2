@@ -625,6 +625,9 @@ export function fakeClient({
     // Every fake thread has a run to stop unless a step says otherwise.
     interruptibleRun: async (threadId: string) => `run-${threadId}`,
     resumeQueue: async () => {},
+    sendQueuedNow: async () => {},
+    editQueued: async () => {},
+    removeQueued: async () => {},
     forceStop: async () => {},
     resumeRun: async () => {},
     renameThread,

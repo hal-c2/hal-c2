@@ -157,7 +157,7 @@ Feature: Follow-ups while the agent is working
     Then the composer stays at the bottom of the window
     And only the conversation scrolls
 
-  @desktop
+  @desktop @tui
   Scenario: Editing the last queued message from the composer and cancelling restores the prior draft
     Given "fix typo" is queued
     And the user has typed "unrelated draft"
@@ -286,7 +286,7 @@ Feature: Follow-ups while the agent is working
 
   # Upstream #25169: starting or ending an edit let a second save go out while the first was
   # still on its way, and the older one could land last.
-  @shared @backlog-tui @priority-high
+  @shared @priority-high
   Scenario: A second save of a queued message waits for the first
     Given "fix typo" is queued
     And the user saved "fix all typos" over it and the MC has not answered yet
@@ -488,7 +488,7 @@ Feature: Follow-ups while the agent is working
 
   # Upstream #25846: a queued message offers Send now first, then edit and remove; no position
   # numbers and no way to reorder it.
-  @shared @backlog-tui @priority-high
+  @shared @priority-high
   Scenario: A queued message offers to send it now, edit it or remove it
     Given "a" and "b" are queued
     When the user looks at "b" in the queue
@@ -497,7 +497,7 @@ Feature: Follow-ups while the agent is working
 
   # Upstream #26355: a message sent now from the queue showed both in the turn and still in the
   # queue, and queued messages showed in the timeline before they were sent.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: A queued message sent now is shown once
     Given "a", "b" and "c" are queued while a turn runs
     When the user sends "a" now and then sends "b" now
@@ -556,7 +556,7 @@ Feature: Follow-ups while the agent is working
 
   # Upstream #22790: a stopped thread offers Send now on a held queued message instead of a
   # disabled Steer; a running thread keeps Steer.
-  @shared @backlog-tui @priority-high
+  @shared @priority-high
   Scenario: A queued message on a stopped thread is offered to send now
     Given "a", "b" and "c" are queued and held, and the turn is no longer running
     When the user looks at "b" in the queue
