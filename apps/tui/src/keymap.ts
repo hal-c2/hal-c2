@@ -38,8 +38,8 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       {
         keys: "^X …",
         description:
-          "Leader: n new · k commands · f filter · l panel · a agents · e terminal · s settings · b files · p Spaces · o flows · q resume queue",
-        chords: ["ctrl+x", "n", "k", "f", "l", "a", "e", "s", "b", "p", "o", "q"],
+          "Leader: n new · k commands · f filter · l panel · a agents · e terminal · s settings · b files · p Spaces · o flows · q resume queue · w allow host",
+        chords: ["ctrl+x", "n", "k", "f", "l", "a", "e", "s", "b", "p", "o", "q", "w"],
       },
     ],
   },
@@ -308,6 +308,7 @@ export const LEADER_ACTIONS: ReadonlyArray<{
   { key: "q", title: "Resume the queue", action: "composer.queue.resume" },
   { key: "x", title: "Force stop", action: "composer.forceStop" },
   { key: "r", title: "Resume", action: "composer.run.resume" },
+  { key: "w", title: "Allow the refused host", action: "composer.notice.allowHost" },
 ];
 
 const LEADER_LAYER: KeymapLayer = {

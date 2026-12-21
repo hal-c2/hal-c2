@@ -57,6 +57,7 @@ import {
   type VcsSwitchRefResult,
   McSettingsDocument,
   RunId,
+  TurnItemId,
   WS_METHODS,
 } from "@hal-c2/contracts";
 import {
@@ -78,6 +79,7 @@ import {
   interruptibleThreadRun,
   respondToThreadApproval,
   respondToThreadUserInput,
+  allowSandboxHost,
   resumeThreadQueue,
   resumeThreadRun,
   setThreadAutoSettle as setThreadAutoSettleOp,
@@ -689,6 +691,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly forceStop: (threadId: ThreadId, runId: string) => Promise<void>;
   /** Starts a held queue again (`queue.resume`). */
   readonly resumeQueue: (threadId: ThreadId) => Promise<void>;
+  /** A refusal notice's Allow: adds its host to the project's allowed hosts (`sandbox-host.allow`). */
+  readonly allowSandboxHost: (threadId: ThreadId, itemId: string) => Promise<void>;
   /**
    * Send a queued message now: it joins the running turn, or stops it and runs next (the MC
    * decides which, `queued-message.promote-to-steer`); with no turn running it starts first
@@ -1280,6 +1284,11 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     forceStop: (threadId, runId) =>
       runtime.runPromise(
         forceStopThreadRun({ threadId, runId: RunId.make(runId) }).pipe(Effect.asVoid),
+      ),
+
+    allowSandboxHost: (threadId, itemId) =>
+      runtime.runPromise(
+        allowSandboxHost({ threadId, itemId: TurnItemId.make(itemId) }).pipe(Effect.asVoid),
       ),
 
     resumeQueue: (threadId) =>

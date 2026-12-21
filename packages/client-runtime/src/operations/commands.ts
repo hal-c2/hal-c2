@@ -10,6 +10,7 @@ import {
   type ChatAttachment,
   type MessageId,
   type ModelSelection,
+  type TurnItemId,
   type OrchestrationV2Command,
   type OrchestrationV2CreationSource,
   type PlanId,
@@ -1023,6 +1024,18 @@ export const resumeThreadQueue = Effect.fn("EnvironmentCommands.resumeThreadQueu
     type: "queue.resume",
     commandId: yield* allocateCommandId(input),
     threadId: input.threadId,
+  });
+});
+
+/** Allow the host a sandbox refusal notice names (`sandbox-host.allow`) for the thread's project. */
+export const allowSandboxHost = Effect.fn("EnvironmentCommands.allowSandboxHost")(function* (
+  input: ThreadCommandInput & { readonly itemId: TurnItemId },
+) {
+  return yield* dispatch({
+    type: "sandbox-host.allow",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    itemId: input.itemId,
   });
 });
 
