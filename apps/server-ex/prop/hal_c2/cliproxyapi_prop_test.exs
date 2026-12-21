@@ -1,6 +1,7 @@
 Code.require_file("../../../../plugins/cliproxyapi/mc/usage.ex", __DIR__)
 Code.require_file("../../../../plugins/cliproxyapi/mc/proxy.ex", __DIR__)
 Code.require_file("../../../../plugins/cliproxyapi/mc/hubs.ex", __DIR__)
+Code.require_file("../../../../plugins/cliproxyapi/mc/usage_limits.ex", __DIR__)
 Code.require_file("../../../../plugins/cliproxyapi/mc/instances.ex", __DIR__)
 Code.require_file("../../../../plugins/cliproxyapi/mc/requests.ex", __DIR__)
 Code.require_file("../../../../plugins/cliproxyapi/mc/oauth.ex", __DIR__)
@@ -35,13 +36,14 @@ defmodule HalC2.CliProxyApiPropTest do
   management API, the MC's settings and the host answer it, so a model of it would be
   a model of the fake proxy; `features/plugins/cliproxyapi.feature` drives it through
   each of those answers instead. Pure properties below also cover takeover restoration,
-  device sign-in transitions, and the recent-request sanitization boundary.
+  device sign-in transitions, the recent-request sanitization boundary, and the hub
+  ledger with what Limits reads from it beside the plugin's own proxy.
   """
   use ExUnit.Case, async: false
   use PropCheck
   use PropCheck.StateM
 
-  alias HalC2Plugins.CliProxyApi.{Hubs, Instances, OAuth, Proxy, Requests, Usage}
+  alias HalC2Plugins.CliProxyApi.{Hubs, Instances, OAuth, Proxy, Requests, Usage, UsageLimits}
 
   @today ~D[2026-11-19]
   @accounts ["a1", "a2", "k1", "unknown"]
@@ -322,8 +324,17 @@ defmodule HalC2.CliProxyApiPropTest do
 
   @hub_urls ["https://a.example", "https://b.example:8318", "http://127.0.0.1:8317"]
   @hub_keys ["key-1-secret", "key-2-secret"]
+  # Which proxy each address reaches, written out rather than computed.
+  @proxy_of %{
+    "https://a.example" => :a,
+    "https://b.example:8318" => :b,
+    "http://127.0.0.1:8317" => :local,
+    "http://localhost:8317/" => :local,
+    "http://[::1]:8317" => :local,
+    "https://c.example" => :c
+  }
 
-  property "the hub ledger is what was added, keys beside it and never in it",
+  property "the hub ledger is what was added, keys beside it and never in it, and Limits reads each proxy once",
     numtests: HalC2.Prop.numtests(200) do
     forall ops <- list(hub_op()) do
       dir =
@@ -407,7 +418,30 @@ defmodule HalC2.CliProxyApiPropTest do
       end
 
     listed == expected and Hubs.enabled(dir) == enabled and
-      Enum.all?(model, fn {id, _, key} -> Hubs.key(dir, id) == key end) and keys_kept_out
+      Enum.all?(model, fn {id, _, key} -> Hubs.key(dir, id) == key end) and keys_kept_out and
+      Enum.all?(owns(), &(UsageLimits.targets(dir, &1) == expected_targets(enabled, &1)))
+  end
+
+  # The plugin's own proxy as the plugin's server hands it to Limits: on its way,
+  # answering, or failed, at each address.
+  defp owns do
+    [nil] ++
+      for url <- Map.keys(@proxy_of),
+          own <- [%{"url" => url, "key" => "mgmt"}, %{"url" => url, "error" => "down"}],
+          do: own
+  end
+
+  # An answering proxy is read first and stands for the hubs at its address; a failed
+  # one is listed with its error unless a hub at its address stands for it.
+  defp expected_targets(enabled, own) do
+    hubs = Enum.map(enabled, &{:hub, &1})
+    at_own = fn {:hub, hub} -> own && @proxy_of[hub["url"]] == @proxy_of[own["url"]] end
+
+    case own do
+      nil -> hubs
+      %{"key" => _} -> [{:own, own} | Enum.reject(hubs, at_own)]
+      %{"error" => _} -> if Enum.any?(hubs, at_own), do: hubs, else: [{:own, own} | hubs]
+    end
   end
 
   # -- The supervisor ------------------------------------------------------------

@@ -9,6 +9,12 @@ defmodule HalC2Plugins.CliProxyApi.UsageLimits do
   account's own provider maps them, so a hub account pools with the same
   account read natively.
 
+  The proxy the plugin itself runs or connects to is a source too, `own`: the
+  plugin's server hands it over as `%{"url", "key"}` while the proxy answers,
+  `%{"url", "error"}` while it has failed, or nil while it is on its way (starting,
+  connecting, downloading), when it is left out. It is read like a hub, and stands
+  for any hub at its address, so that proxy is read and counted once.
+
   Every failure is a short message fit for the source's `error` row.
   """
 
@@ -27,14 +33,21 @@ defmodule HalC2Plugins.CliProxyApi.UsageLimits do
   # Makes a redemption's request id the same from every HAL-C2 environment.
   @redeem_namespace Base.decode16!("6f1c2a9e2d4b4c1e9a7f3b8d5e0c1a42", case: :lower)
 
+  @own_id "cliproxyapi"
+  @own_label "CLIProxyAPI"
+
+  @doc "The id the plugin's own proxy reports under."
+  def own_id, do: @own_id
+
   @doc """
-  Every enabled hub as a usage limit source snapshot. A hub that cannot be
-  read keeps its row with `error` set; reads run a few at a time.
+  The plugin's own proxy, then every enabled hub, as usage limit source
+  snapshots. A source that cannot be read keeps its row with `error` set;
+  reads run a few at a time.
   """
-  def sources(dir) do
+  def sources(dir, own \\ nil) do
     dir
-    |> Hubs.enabled()
-    |> Task.async_stream(&read_source(dir, &1),
+    |> targets(own)
+    |> Task.async_stream(&read_target(dir, &1),
       max_concurrency: 4,
       timeout: 120_000,
       on_timeout: :kill_task,
@@ -42,12 +55,83 @@ defmodule HalC2Plugins.CliProxyApi.UsageLimits do
     )
     |> Enum.map(fn
       {:ok, snapshot} -> snapshot
-      {:exit, {hub, _}} -> failed(hub, "The hub management request failed.")
+      {:exit, {target, _}} -> failed(target, "The hub management request failed.")
     end)
   end
 
-  @doc "Redeems a reset credit of a hub account, for `provider.consumeResetCredit`."
-  def consume_source(dir, source_id, account_id, credit_id) do
+  @doc """
+  What `sources/2` reads: `{:own, own}` first while the plugin's proxy reports,
+  then `{:hub, hub}` for every enabled hub. The own proxy stands for a hub at
+  its address while it answers; while it has failed, such a hub (perhaps with a
+  key that works) stands for it instead.
+  """
+  def targets(dir, own) do
+    hubs = Hubs.enabled(dir)
+
+    case own do
+      %{"url" => url, "key" => key} when is_binary(key) and key != "" ->
+        [{:own, own} | for(hub <- hubs, not same_proxy?(hub["url"], url), do: {:hub, hub})]
+
+      %{"url" => url, "error" => _} ->
+        hubs = for hub <- hubs, do: {:hub, hub}
+
+        if Enum.any?(hubs, fn {:hub, hub} -> same_proxy?(hub["url"], url) end),
+          do: hubs,
+          else: [{:own, own} | hubs]
+
+      _ ->
+        for hub <- hubs, do: {:hub, hub}
+    end
+  end
+
+  @doc """
+  Whether two addresses reach the same proxy: the same scheme, host and port,
+  where `localhost`, `::1` and `127.x.x.x` are one host. The path does not
+  count; a hub is read at its host (`management/4`).
+  """
+  def same_proxy?(a, b) do
+    endpoint = endpoint(a)
+    endpoint != nil and endpoint == endpoint(b)
+  end
+
+  defp endpoint(url) when is_binary(url) do
+    case URI.parse(String.trim(url)) do
+      %URI{scheme: scheme, host: host, port: port}
+      when scheme in ["http", "https"] and host not in [nil, ""] ->
+        {scheme, loopback(String.downcase(host)), port}
+
+      _ ->
+        nil
+    end
+  end
+
+  defp endpoint(_url), do: nil
+
+  defp loopback(host) do
+    case :inet.parse_address(to_charlist(host)) do
+      {:ok, {127, _, _, _}} -> "127.0.0.1"
+      {:ok, {0, 0, 0, 0, 0, 0, 0, 1}} -> "127.0.0.1"
+      _ -> if host == "localhost", do: "127.0.0.1", else: host
+    end
+  end
+
+  @doc """
+  Redeems a reset credit of an account of the plugin's own proxy or of a hub,
+  for `provider.consumeResetCredit`.
+  """
+  def consume_source(dir, source_id, account_id, credit_id, own \\ nil)
+
+  def consume_source(_dir, @own_id, account_id, credit_id, own) do
+    case own do
+      %{"url" => url, "key" => key} when is_binary(key) and key != "" ->
+        consume(%{"url" => url}, key, account_id, credit_id)
+
+      _ ->
+        {:error, "CLIProxyAPI is not running."}
+    end
+  end
+
+  def consume_source(dir, source_id, account_id, credit_id, _own) do
     hub = Hubs.get(dir, source_id)
     key = if hub, do: Hubs.key(dir, source_id), else: ""
 
@@ -58,23 +142,35 @@ defmodule HalC2Plugins.CliProxyApi.UsageLimits do
     end
   end
 
-  defp read_source(dir, hub) do
+  defp read_target(_dir, {:own, %{"error" => error}} = target), do: failed(target, error)
+
+  defp read_target(_dir, {:own, own} = target) do
+    case read_accounts(own, own["key"]) do
+      {:ok, accounts} -> Map.put(base(target), "accounts", accounts)
+      {:error, _} -> failed(target, "CLIProxyAPI could not list its accounts.")
+    end
+  end
+
+  defp read_target(dir, {:hub, hub}) do
     case Hubs.key(dir, hub["id"]) do
       "" ->
-        failed(hub, "No management key configured.")
+        failed({:hub, hub}, "No management key configured.")
 
       key ->
         case read_accounts(hub, key) do
-          {:ok, accounts} -> Map.put(base(hub), "accounts", accounts)
-          {:error, detail} -> failed(hub, detail)
+          {:ok, accounts} -> Map.put(base({:hub, hub}), "accounts", accounts)
+          {:error, detail} -> failed({:hub, hub}, detail)
         end
     end
   end
 
-  defp failed(hub, error),
-    do: base(hub) |> Map.merge(%{"accounts" => [], "error" => error})
+  defp failed(target, error),
+    do: base(target) |> Map.merge(%{"accounts" => [], "error" => error})
 
-  defp base(hub),
+  defp base({:own, _own}),
+    do: %{"id" => @own_id, "label" => @own_label, "checkedAt" => now()}
+
+  defp base({:hub, hub}),
     do: %{"id" => hub["id"], "label" => label(hub), "checkedAt" => now()}
 
   @doc "A hub's display label: its configured one, else its host, else its id."
