@@ -912,6 +912,16 @@ defmodule HalC2.GitTest do
     assert taken |> Agent.get(& &1) |> Enum.reverse() |> IO.iodata_length() == 200_000
   end
 
+  # Exile raises on an empty write: a checkpoint prune with no refs to read failed
+  # its `cat-file --batch-check` this way.
+  test "empty input runs git with its stdin closed", %{tmp_dir: dir} do
+    git = Path.join(dir, "git")
+    File.write!(git, "#!/bin/sh\nexec cat\n")
+    install_fake_git(dir, git)
+
+    assert {:ok, %{status: 0, out: ""}} = HalC2.Git.run(dir, ["cat-file"], input: "")
+  end
+
   # A git whose output is taken as it arrives is stopped once it passes `max_bytes`:
   # the caller is handed no more than the chunk that crossed it, however much git
   # would go on to write, rather than all of it until the deadline.

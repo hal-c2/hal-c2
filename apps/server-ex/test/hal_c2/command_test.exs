@@ -64,6 +64,12 @@ defmodule HalC2.CommandTest do
     assert {:ok, %{code: 0, stdout: "hi\n"}} = HalC2.Command.run("cat", [], input: "hi\n")
   end
 
+  # Exile raises on an empty write, which took the caller down with it.
+  test "empty input runs the command with its stdin closed" do
+    assert {:ok, %{code: 0, stdout: ""}} = HalC2.Command.run("cat", [], input: "")
+    assert {:ok, %{code: 0, stdout: ""}} = HalC2.Command.run("cat", [], input: [])
+  end
+
   test "a command that writes past the limit fails and is stopped" do
     assert {:error, {:output_limit, message}} =
              HalC2.Command.run("sh", ["-c", "trap '' TERM; exec yes"], max_bytes: 1_000)

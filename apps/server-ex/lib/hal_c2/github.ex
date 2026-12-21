@@ -459,6 +459,8 @@ defmodule HalC2.GitHub do
     args =
       if is_binary(opts[:etag]), do: args ++ ["-H", "If-None-Match: " <> opts[:etag]], else: args
 
+    # No chunk for empty input (a pull request with no body): Exile raises on an
+    # empty write.
     exile =
       [
         stderr: :consume,
@@ -466,7 +468,10 @@ defmodule HalC2.GitHub do
         env: HalC2.Subprocess.Env.overlay([{"GH_PROMPT_DISABLED", "1"} | pin_env()])
       ] ++
         if(cwd && File.dir?(cwd), do: [cd: cwd], else: []) ++
-        if(opts[:input], do: [input: [opts[:input]]], else: [])
+        if(opts[:input],
+          do: [input: Enum.reject([opts[:input]], &(IO.iodata_length(&1) == 0))],
+          else: []
+        )
 
     max = opts[:max_bytes] || :infinity
 
