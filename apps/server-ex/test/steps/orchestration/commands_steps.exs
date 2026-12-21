@@ -1556,10 +1556,14 @@ defmodule HalC2.Steps.Orchestration.Commands do
     context = answer(context, World.message_command(context, thread, "approve this"))
     assert {:ok, _} = context.reply
     request = World.await_request(context, thread)
+    thread_id = World.thread_id(context, thread)
+    # The turn's start scheduled the thread's sidebar row, which reads its history;
+    # write it now so its debounce cannot fire while the answer is being decided.
+    HalC2.Streams.flush_shell(thread_id)
 
     traced_answer(context, %{
       "type" => "runtime-request.respond",
-      "threadId" => World.thread_id(context, thread),
+      "threadId" => thread_id,
       "requestId" => request["id"],
       "decision" => "accept"
     })

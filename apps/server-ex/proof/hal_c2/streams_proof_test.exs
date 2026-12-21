@@ -120,6 +120,7 @@ defmodule HalC2.StreamsProofTest do
       "HalC2.Streams.Server handle_cast {:more, _, _}" => @read,
       "HalC2.Streams.Server handle_cast {:more, _, _, _}" => @read,
       "HalC2.Streams.Server handle_info :shell" => @sidebar,
+      "HalC2.Streams.Server handle_info {:shell, _}" => @sidebar,
       "HalC2.Streams.Server handle_info {:EXIT, _, :normal}" => @ignored
     },
     environment: %{
