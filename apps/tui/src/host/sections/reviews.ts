@@ -199,7 +199,8 @@ export function reviewsSection(host: SectionHost): SettingsSection {
     const asked = listed(key)?.version;
     void call("review", { key }).then(
       (result) => {
-        if (!still()) return;
+        // A dismiss's reread can land after the user opened another review.
+        if (!still() || open !== key) return;
         detail = result as Review;
         // The review changed while it was read: read what it says now.
         const now = listed(key);
