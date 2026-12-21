@@ -117,7 +117,7 @@ defmodule HalC2.CliProxyApiRequestsTest do
     assert Usage.load(Usage.dump(usage)) == usage
   end
 
-  test "usage is kept per hour and handed to HAL-C2's Usage per hour and model" do
+  test "usage is kept per hour and handed to HAL-C2's Usage per hour, account and model" do
     today = ~D[2026-12-17]
     later = %{hd(@records) | "timestamp" => "2026-12-17T11:30:00Z", "request_id" => "three"}
     other = %{later | "auth_id" => "claude-other.json", "estimated_cost_usd" => nil}
@@ -127,10 +127,14 @@ defmodule HalC2.CliProxyApiRequestsTest do
     assert usage |> Usage.rows(today, 7) |> Map.new(&{&1["account"], &1["requests"]}) ==
              %{"claude-user.json" => 3, "claude-other.json" => 1}
 
-    # Usage gets each hour across accounts; cached input is not input twice.
-    assert Usage.records(usage) == [
+    # Usage gets each hour, account and model, the account by the name it is given
+    # (else its id); cached input is not input twice.
+    labels = %{"claude-user.json" => "user@example.com"}
+
+    assert Usage.records(usage, labels) == [
              %{
                "at" => "2026-12-17T10:00:00Z",
+               "account" => "user@example.com",
                "model" => "claude-sonnet-4",
                "requests" => 2,
                "inputTokens" => 135,
@@ -139,16 +143,28 @@ defmodule HalC2.CliProxyApiRequestsTest do
                "reasoningTokens" => 5,
                "costUsd" => 0.75
              },
-             # One request of the hour reported no cost, so the hour has none.
+             # Its one request reported no cost, so the account's hour has none.
              %{
                "at" => "2026-12-17T11:00:00Z",
+               "account" => "claude-other.json",
                "model" => "claude-sonnet-4",
-               "requests" => 2,
-               "inputTokens" => 180,
-               "cachedInputTokens" => 20,
-               "outputTokens" => 40,
-               "reasoningTokens" => 10,
+               "requests" => 1,
+               "inputTokens" => 90,
+               "cachedInputTokens" => 10,
+               "outputTokens" => 20,
+               "reasoningTokens" => 5,
                "costUsd" => nil
+             },
+             %{
+               "at" => "2026-12-17T11:00:00Z",
+               "account" => "user@example.com",
+               "model" => "claude-sonnet-4",
+               "requests" => 1,
+               "inputTokens" => 90,
+               "cachedInputTokens" => 10,
+               "outputTokens" => 20,
+               "reasoningTokens" => 5,
+               "costUsd" => 0.5
              }
            ]
 
