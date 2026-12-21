@@ -99,6 +99,7 @@ defmodule HalC2.StreamRelayProofTest do
       "HalC2.Streams.Server handle_call {:get, _, _}" => @read,
       "HalC2.Streams.Server handle_call :flush_shell" => @shell,
       "HalC2.Streams.Server handle_info :shell" => @shell,
+      "HalC2.Streams.Server handle_info {:shell, _}" => @shell,
       "HalC2.Streams.Server handle_info :timeout" =>
         "the idle stop, of a stream with no subscribers; another model's",
       "HalC2.Web.Socket handle_info {:hal_c2_stream, _, _}" =>
