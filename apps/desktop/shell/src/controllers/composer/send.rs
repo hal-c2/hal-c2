@@ -868,7 +868,7 @@ impl Composer {
     /// so it never moves the revision a send was made against.
     fn finish_send(&mut self, engine: &Engine, target: &str, error: Option<McError>) {
         self.end_send(engine, target, error);
-        self.save_pick(engine, target);
+        self.settle_pick(engine, target);
     }
 
     fn end_send(&mut self, engine: &Engine, target: &str, error: Option<McError>) {

@@ -5,8 +5,11 @@
 
 use hal_c2_shell::controllers::composer::kept;
 use hal_c2_shell::controllers::settings::Settings;
+use std::rc::Rc;
+
 use serde_json::{Value, json};
 
+use crate::fake_mc::FakeMc;
 use crate::harness::{Outcome, Q, Steps, show, text};
 use crate::steps::launch::{FakeLaunches, launch_calls};
 use crate::steps::provider_settings::publish_providers_on;
@@ -28,6 +31,12 @@ struct Unheard {
 #[derive(Default)]
 struct Started {
     model: Option<String>,
+}
+
+/// The MC starts (or resumes) a turn: it runs on what the thread holds now.
+fn turn_starts(mc: &mut FakeMc) {
+    let model = model_of(&mc.threads.get(THREAD).cloned().unwrap_or_default());
+    mc.part::<Started>().model = Some(model);
 }
 
 fn composer(world: &World) -> Value {
@@ -246,41 +255,30 @@ pub fn register(steps: &mut Steps) {
     steps.step("the user answers the agent's question", |world, _, _| {
         let labels = ["Postgres", "SQLite"].map(String::from);
         ask_question(world, "Which database?", &labels)?;
+        // The turn resumes when the MC takes the answer.
+        world.mc.effects.push(Rc::new(|mc, command| {
+            if command["type"] == json!("runtime-request.respond") {
+                turn_starts(mc);
+            }
+        }));
         pick_answer(world, "SQLite")?;
-        // The answer waits for the pick's save.
-        expect!(
-            commands_of(world, "runtime-request.respond").is_empty(),
-            "the answer went before the pick was saved: {}",
-            world.describe_commands()
-        );
-        world.mc.answer_held();
+        // An answer sent beside the save may be taken before it.
+        world.mc.answer_held_newest_first();
         world.wait_for_with(
             |w| !commands_of(w, "runtime-request.respond").is_empty(),
             |w| format!("the answer; the MC has {}", w.describe_commands()),
         )?;
-        let save = index_of(world, |command| {
-            command["type"] == json!("thread.model-selection.set")
-        });
-        let respond = index_of(world, |command| {
-            command["type"] == json!("runtime-request.respond")
-        });
-        expect!(
-            matches!((save, respond), (Some(save), Some(respond)) if save < respond),
-            "the pick saved before the answer; the MC has {}",
-            world.describe_commands()
-        );
-        // The MC took the save before it answered, and the answer after.
-        let model = model_of(&own_row(world));
-        world.mc.part::<Started>().model = Some(model);
         world.sync()
     });
     steps.step(
         "another agent sends a message to the thread",
         |world, _, _| {
+            // The pick governs the turns started once its save is taken
+            // (model-and-mode.feature): the save goes first, then the other
+            // agent's message starts the turn.
             world.mc.answer_held();
             world.sync()?;
-            let model = model_of(&own_row(world));
-            world.mc.part::<Started>().model = Some(model);
+            turn_starts(&mut world.mc);
             Ok(())
         },
     );

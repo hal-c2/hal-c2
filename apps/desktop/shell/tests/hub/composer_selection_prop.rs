@@ -11,7 +11,10 @@
 //! it is made (upstream #31739), against the revision it was made on and
 //! past this client's own changes, so once everything is answered the
 //! thread runs the user's latest pick unless another client changed it
-//! since. Picks, sends, this client's own
+//! since, and a question answered meanwhile resumes the turn on that pick
+//! too, never on an earlier one. A pick's save refused for a change made
+//! elsewhere drops that pick, never a newer one. Picks, sends, answers to
+//! the agent's questions, this client's own
 //! access and interaction mode changes, changes made on another client,
 //! held answers, rows that come before or after an answer or lag behind
 //! them, refusals and reconnects are interleaved. Two MCs: one whose
@@ -63,6 +66,9 @@ enum Op {
     /// mode (2).
     Elsewhere(usize, usize),
     Submit(bool),
+    /// The user answers the agent's question: the MC resumes the turn on
+    /// what the thread holds when it takes the answer.
+    Answer,
     Hold,
     /// The held answers go, in the order their commands came.
     AnswerHeld,
@@ -81,6 +87,7 @@ fn op() -> impl Strategy<Value = Op> {
         2 => (0..2usize, any::<bool>()).prop_map(|(m, a)| Op::PickAccess(m, a)),
         2 => (0..3usize, 0..MODELS.len()).prop_map(|(f, i)| Op::Elsewhere(f, i)),
         3 => any::<bool>().prop_map(Op::Submit),
+        1 => Just(Op::Answer),
         1 => Just(Op::Hold),
         1 => Just(Op::AnswerHeld),
         1 => Just(Op::Lag),
@@ -136,9 +143,16 @@ struct Sut {
     picked_at: Option<i64>,
     /// The user's latest pick, instance/model.
     last_pick: Option<String>,
+    /// Every pick, instance/model and the revision it was made at.
+    picks: Vec<(String, i64)>,
+    /// Each answer sent, by request id: how many picks the user had made.
+    answers: Vec<(String, usize)>,
     submission: Option<Submission>,
     decided: Vec<usize>,
     sent: u32,
+    answered: u32,
+    /// The "Model not changed" toasts already judged.
+    refusals_seen: Vec<String>,
     violations: Vec<String>,
 }
 
@@ -169,9 +183,13 @@ impl Sut {
             ack_first: true,
             picked_at: None,
             last_pick: None,
+            picks: Vec::new(),
+            answers: Vec::new(),
             submission: None,
             decided: Vec::new(),
             sent: 0,
+            answered: 0,
+            refusals_seen: Vec::new(),
             violations: Vec::new(),
         };
         sut.publish();
@@ -266,6 +284,37 @@ impl Sut {
             self.decide(index);
         }
         self.check_refused();
+        self.check_refused_picks();
+    }
+
+    /// Whether the user's latest pick has stood since it was made: no change
+    /// from elsewhere came after it.
+    fn latest_pick_stands(&self) -> Option<String> {
+        let (pick, at) = (self.last_pick.clone()?, self.picked_at?);
+        (self.kind == Kind::Named && !self.foreign_within(at, self.revision)).then_some(pick)
+    }
+
+    /// A pick's save refused for a change made elsewhere says so: only ever
+    /// for a pick made before that change, never while the latest pick
+    /// stands.
+    fn check_refused_picks(&mut self) {
+        let fresh: Vec<String> = self.hub.published("toasts")["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|toast| toast["title"] == "Model not changed")
+            .filter_map(|toast| toast["id"].as_str().map(str::to_owned))
+            .filter(|id| !self.refusals_seen.contains(id))
+            .collect();
+        if fresh.is_empty() {
+            return;
+        }
+        self.refusals_seen.extend(fresh);
+        if let Some(pick) = self.latest_pick_stands() {
+            self.violate(format!(
+                "an older pick's refusal said the model was not changed while {pick} stands"
+            ));
+        }
     }
 
     /// The MC decides a command: refuses one based on a revision the thread
@@ -363,6 +412,25 @@ impl Sut {
         }
         if kind == "message.dispatch" {
             self.took(&command);
+        }
+        // The answer resumes the turn on what the thread holds now: the
+        // pick the user had made when they answered, or one made since,
+        // unless a change from elsewhere came after it.
+        if kind == "runtime-request.respond" && self.kind == Kind::Named {
+            let picked = self
+                .answers
+                .iter()
+                .find(|(id, _)| command["requestId"] == json!(id))
+                .map_or(0, |(_, picked)| *picked);
+            let runs = name_of(&self.selection);
+            if let Some((pick, at)) = picked.checked_sub(1).map(|i| self.picks[i].clone())
+                && !self.foreign_within(at, self.revision)
+                && !self.picks[picked - 1..].iter().any(|(p, _)| *p == runs)
+            {
+                self.violate(format!(
+                    "an answer resumed the turn on {runs} after the user picked {pick}"
+                ));
+            }
         }
         let mut answer = json!({"sequence": index});
         if self.kind == Kind::Named && moves {
@@ -479,6 +547,7 @@ impl Sut {
                 let (instance, model) = MODELS[index];
                 self.picked_at = Some(self.seen());
                 self.last_pick = Some(format!("{instance}/{model}"));
+                self.picks.push((format!("{instance}/{model}"), self.seen()));
                 self.hub.dispatch(
                     "composer.model.select",
                     json!({"instanceId": instance, "model": model}),
@@ -522,6 +591,15 @@ impl Sut {
                 );
                 self.hub
                     .dispatch("composer.submit", json!({"intent": "foreground"}));
+            }
+            Op::Answer => {
+                self.answered += 1;
+                let id = format!("q{}", self.answered);
+                self.answers.push((id.clone(), self.picks.len()));
+                self.hub.dispatch(
+                    "composer.question.answer",
+                    json!({"requestId": id, "answers": {"db": "SQLite"}}),
+                );
             }
             Op::Hold => self.holding = true,
             Op::AnswerHeld => self.holding = false,
@@ -650,6 +728,39 @@ fn a_refused_save_keeps_a_newer_pick_of_the_same_model() {
         Op::PickModel(0),
         Op::Elsewhere(1, 0),
         Op::PickModel(1),
+    ];
+    run(Kind::Named, ops).unwrap();
+}
+
+/// A second pick made while the first one's save is on its way, then a
+/// question answered: the answer waited only for the first save, and went
+/// before the second pick's, so the turn resumed on the first pick.
+#[test]
+fn an_answer_waits_for_the_latest_pick_to_be_saved() {
+    let ops = vec![
+        Op::Hold,
+        Op::PickModel(1),
+        Op::PickModel(2),
+        Op::Answer,
+        Op::AnswerHeld,
+    ];
+    run(Kind::Named, ops).unwrap();
+}
+
+/// A pick saved while answers are held, picked again past a change made
+/// elsewhere and sent: the send carried the newer pick, so nothing marked it
+/// as newer, and the first save's refusal dropped it and said the model was
+/// not changed.
+#[test]
+fn a_refused_save_keeps_a_newer_pick_a_send_carries() {
+    let ops = vec![
+        Op::Hold,
+        Op::PickModel(1),
+        Op::PickModel(0),
+        Op::Elsewhere(1, 0),
+        Op::PickModel(1),
+        Op::Submit(false),
+        Op::AnswerHeld,
     ];
     run(Kind::Named, ops).unwrap();
 }

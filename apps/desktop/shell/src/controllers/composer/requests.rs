@@ -675,8 +675,8 @@ impl Composer {
         // A model picked just before answering is saved first, so the turn
         // the answer resumes runs on it.
         let target = self.thread.clone();
-        if self.own_pending(&target) {
-            self.after_own
+        if self.pick_settling(&target) {
+            self.after_pick
                 .entry(target)
                 .or_default()
                 .push(Box::new(answer));
@@ -1129,7 +1129,28 @@ impl Composer {
             return;
         }
         self.unsaved_picks.insert(target.to_owned());
+        *self.pick_generation.entry(target.to_owned()).or_default() += 1;
         self.save_pick(engine, target);
+    }
+
+    /// Whether the thread's latest pick is still on its way to being saved:
+    /// one waiting to go, or this client's own change (the save among them)
+    /// still unanswered.
+    fn pick_settling(&self, target: &str) -> bool {
+        self.own_pending(target) || self.unsaved_picks.contains(target)
+    }
+
+    /// Saves the thread's latest pick if it waits, then lets the answers
+    /// that waited for it go once nothing is left to save: never on an
+    /// earlier pick's answer while a newer one has yet to go.
+    pub(super) fn settle_pick(&mut self, engine: &Engine, target: &str) {
+        self.save_pick(engine, target);
+        if self.pick_settling(target) {
+            return;
+        }
+        for answer in self.after_pick.remove(target).unwrap_or_default() {
+            answer(self, engine);
+        }
     }
 
     /// Saves the thread's latest pick (`thread.model-selection.set`) once
@@ -1140,7 +1161,7 @@ impl Composer {
     /// change, which a send and an answer wait for (`dispatch_all`,
     /// `respond`). A refusal for a change made elsewhere drops the pick;
     /// any other failure keeps it, for the next send to carry.
-    pub(super) fn save_pick(&mut self, engine: &Engine, target: &str) {
+    fn save_pick(&mut self, engine: &Engine, target: &str) {
         if !self.unsaved_picks.contains(target)
             || self.own_pending(target)
             || kept::read(engine, |d| d.queues.contains_key(target))
@@ -1166,6 +1187,7 @@ impl Composer {
             "createdAt": now_iso(engine),
         });
         let target = target.to_owned();
+        let generation = self.pick_generation.get(&target).copied();
         let own = self.own_sent(engine, &target);
         self.mc.dispatch_command(
             &thread.environment_id,
@@ -1175,9 +1197,10 @@ impl Composer {
                     let current =
                         kept::draft_of(engine, &target).model_selection.as_ref() == Some(&pick);
                     if error.detail["code"] == "selection-stale" {
-                        // A newer pick waiting to be saved, made against
-                        // its own base, speaks for itself.
-                        if current && !c.unsaved_picks.contains(&target) {
+                        // Only this save's pick goes: a newer one, made
+                        // against its own base, speaks for itself, whether
+                        // its save is still to come or a send carried it.
+                        if current && c.pick_generation.get(&target).copied() == generation {
                             kept::edit_draft(engine, &target, kept::Draft::drop_picks);
                             kept::save(engine);
                             c.toast_stale(

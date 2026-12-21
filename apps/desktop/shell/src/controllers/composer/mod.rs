@@ -207,6 +207,12 @@ pub struct Composer {
     /// The threads whose latest model pick waits to be saved (`save_pick`)
     /// until this client's own changes to them are answered.
     unsaved_picks: HashSet<String>,
+    /// Each thread's count of model picks: a save names the pick it made
+    /// (`save_pick`), so a refusal drops that pick and never a newer one.
+    pick_generation: HashMap<String, u64>,
+    /// Question answers and approvals waiting for the thread's latest pick
+    /// to be saved (`settle_pick`), so the turn they resume runs on it.
+    after_pick: HashMap<String, Vec<AfterOwn>>,
     /// This window's "Not connected: queue not resumed" toast, while it may
     /// still show.
     not_connected_toast: String,
@@ -434,6 +440,8 @@ impl Controller for Composer {
             own: HashMap::new(),
             after_own: HashMap::new(),
             unsaved_picks: HashSet::new(),
+            pick_generation: HashMap::new(),
+            after_pick: HashMap::new(),
             not_connected_toast: String::new(),
             queue_busy: HashSet::new(),
             resuming: HashSet::new(),
@@ -1284,7 +1292,7 @@ impl Composer {
         self.forget_taken_picks(engine);
         // A pick made while the answer was on its way is saved now, made
         // past it.
-        self.save_pick(engine, target);
+        self.settle_pick(engine, target);
         self.publish(engine);
     }
 
