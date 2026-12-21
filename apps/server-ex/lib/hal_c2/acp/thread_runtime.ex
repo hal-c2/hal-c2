@@ -3479,7 +3479,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp child_call(state, session) do
     calls = for {_id, entry} = call <- state.subagents, entry.session == session, do: call
 
-    case Enum.reject(calls, fn {_id, entry} -> entry.done end) do
+    case Enum.reject(calls, fn {_id, entry} -> Map.get(entry, :done, false) end) do
       [] -> newest(calls)
       running -> newest(running)
     end
