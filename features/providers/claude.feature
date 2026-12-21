@@ -812,7 +812,7 @@ Feature: Claude
 
   # Upstream #25122: the MC's own compaction still turned threads Working everywhere their state
   # is listed, and moved them to the top when it ended.
-  # Blocked on "Sending to a long idle Claude thread compacts it first" (#1378).
+  # Blocked on compacting idle Claude threads before their prompt cache expires (#1378).
   @backlog @blocked @mc @shared
   Scenario: A compaction before the cache expires stays quiet
     Given idle Claude threads are compacted before their prompt cache expires
@@ -822,7 +822,8 @@ Feature: Claude
     And the timeline of "t1" shows "Context automatically compacted before cache expiry" with the token counts
 
   # Upstream #25122
-  @backlog @mc @shared
+  # Blocked on compacting idle Claude threads before their prompt cache expires (#1378).
+  @backlog @blocked @mc @shared
   Scenario: A compaction the MC started that fails still surfaces
     Given idle Claude threads are compacted before their prompt cache expires
     When the MC's compaction of the idle thread "t1" fails
@@ -830,7 +831,8 @@ Feature: Claude
 
   # Upstream #25122: the hidden "/compact" restarted the auto-settle clock and counted as the
   # thread's latest message.
-  @backlog @mc
+  # Blocked on compacting idle Claude threads before their prompt cache expires (#1378).
+  @backlog @blocked @mc
   Scenario: A compaction the MC started does not count as the thread's latest activity
     Given idle Claude threads are compacted before their prompt cache expires
     And the user's last message in "t1" was "Ship it"
@@ -839,7 +841,8 @@ Feature: Claude
     And "t1" settles on its own as if the compaction had not run
 
   # Upstream #25286: Mark unread rewound to the compaction's run, which came after the user's turn.
-  @backlog @mc @shared
+  # Blocked on compacting idle Claude threads before their prompt cache expires (#1378).
+  @backlog @blocked @mc @shared
   Scenario: A thread the MC compacted can still be marked unread
     Given idle Claude threads are compacted before their prompt cache expires
     And the user has read "t1"

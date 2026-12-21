@@ -448,7 +448,8 @@ Feature: General settings
       And it explains that every selected environment must support restart continuation
 
     # Upstream #21682: an opt-in beta row compacts idle Claude threads before the prompt cache expires.
-    @backlog @mc @shared @plugin-claude
+    # Blocked on compacting idle Claude threads before their prompt cache expires (#1378).
+    @backlog @blocked @mc @shared @plugin-claude
     Scenario: Compacting idle Claude threads is off until the user turns it on
       Given the user never changed "Compact idle Claude threads (beta)"
       Then "Compact idle Claude threads (beta)" is off
