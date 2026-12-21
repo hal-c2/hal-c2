@@ -663,7 +663,7 @@ Feature: Follow-ups while the agent is working
     When the user resumes the queue from the command palette
     Then the MC is asked to resume the queue
 
-  # Sources: apps/tui/src/keymap.ts (^X w, m and d), apps/tui/src/host/paletteState.ts.
+  # Sources: apps/tui/src/keymap.ts (^X g, m and d), apps/tui/src/host/paletteState.ts.
   # The desktop reaches a queued message by its row; the terminal has no pointer on every
   # path, so the palette and the leader keys ask which one when several wait.
   @tui
