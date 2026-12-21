@@ -53,7 +53,7 @@ describe("editing a queued message", () => {
     expect(get("composer").text).toBe("unrelated draft");
   });
 
-  it("ends the edit when its message leaves the queue, and never sends it", () => {
+  it("ends the edit when its message leaves the queue, and never sends it", async () => {
     const { fake, host, get, type } = boot();
     type("unrelated draft");
     host.dispatch("composer.queue.edit", { runId: "run-a" });
@@ -62,8 +62,11 @@ describe("editing a queued message", () => {
     expect(get("composer").noticeLines.join(" ")).not.toContain("Esc to cancel");
     expect(get("status").text).toContain("no longer queued");
     host.dispatch("composer.submit");
-    expect(fake.calls.filter((call) => call.method === "editQueued")).toHaveLength(0);
-    expect(fake.calls.filter((call) => call.method === "sendReply")).toHaveLength(0);
+    await host.idle();
+    const sent = (method: string) => fake.calls.filter((call) => call.method === method);
+    expect(sent("editQueued")).toHaveLength(0);
+    // The restored draft goes out as a reply; the vanished message's text does not.
+    expect(sent("sendReply").map((call) => call.args[1])).toEqual(["unrelated draft"]);
   });
 
   it("keeps a changed edit in an empty prompt when its message leaves the queue", () => {
