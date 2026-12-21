@@ -750,3 +750,63 @@ describe("a Cursor session whose thread moved into a worktree", () => {
     expect(resumed.map((r) => r.storeCwd)).toEqual([undefined, undefined]);
   });
 });
+
+describe("a Cursor run's token usage", () => {
+  const turn = (input: number, output: number, reasoningTokens?: number) =>
+    ({
+      type: "turn-ended",
+      usage: {
+        inputTokens: input,
+        outputTokens: output,
+        cacheReadTokens: 100,
+        cacheWriteTokens: 10,
+        ...(reasoningTokens === undefined ? {} : { reasoningTokens }),
+      },
+    }) as InteractionUpdate;
+
+  function usage(fill: { usedTokens: number; maxTokens: number } | undefined) {
+    const { sdk } = fakeSdk([turn(1_000, 200, 50), turn(2_000, 300)]);
+    const withFill = async (options: AgentOptions) => ({
+      ...(await sdk.createAgent(options)),
+      contextUsage: async () => fill,
+    });
+    return { ...sdk, createAgent: withFill };
+  }
+
+  const prompt = { sessionId: "agent-1", prompt: [{ type: "text", text: "hello" }] };
+
+  it("adds up every turn of the run and reports the context fill before answering", async () => {
+    const sdk = usage({ usedTokens: 8_304, maxTokens: 200_000 });
+    await sdk.store.save(credentials);
+    const { call, out } = client(sdk);
+    await call("session/new", { cwd: "/work" });
+    const answer = await call("session/prompt", prompt);
+    expect(answer.result).toEqual({
+      stopReason: "end_turn",
+      usage: {
+        totalTokens: 3_720,
+        inputTokens: 3_000,
+        outputTokens: 500,
+        cachedReadTokens: 200,
+        cachedWriteTokens: 20,
+        thoughtTokens: 50,
+      },
+    });
+    const meter = out.findIndex((m: any) => m.params?.update?.sessionUpdate === "usage_update");
+    expect((out[meter] as any).params.update).toEqual({
+      sessionUpdate: "usage_update",
+      used: 8_304,
+      size: 200_000,
+    });
+    expect(meter).toBeLessThan(out.indexOf(answer as never));
+  });
+
+  it("reports no fill when Cursor saved none", async () => {
+    const sdk = usage(undefined);
+    await sdk.store.save(credentials);
+    const { call, out } = client(sdk);
+    await call("session/new", { cwd: "/work" });
+    expect((await call("session/prompt", prompt)).result.usage.totalTokens).toBe(3_720);
+    expect(out.some((m: any) => m.params?.update?.sessionUpdate === "usage_update")).toBe(false);
+  });
+});

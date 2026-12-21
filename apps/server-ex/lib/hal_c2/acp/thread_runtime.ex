@@ -1250,12 +1250,54 @@ defmodule HalC2.Acp.ThreadRuntime do
     # A run the agent itself cancelled (not the user's stop) cancels its subagents.
     cancelled = not state.interrupted and match?({:ok, %{"stopReason" => "cancelled"}}, result)
     state = record_turn(%{state | prompt: nil, agent_cancelled: cancelled})
+    state = prompt_usage(state, result)
     state = compacted(state, status)
     state = end_turn(state, status, failure)
     # A turn that did not complete takes its background work, and earlier turns', down.
     state = if status == "completed", do: state, else: stop_work(state, status)
     {:noreply, if(ended?(result), do: dropped(state), else: state)}
   end
+
+  # The tokens a turn used, from ACP's prompt answer, beside the context fill its
+  # `usage_update` left on the provider turn. Only Cursor's sidecar is known to count a
+  # whole run there (upstream #36323); other agents' counts are not guessed at.
+  defp prompt_usage(%{turn: %{ids: ids}} = state, {:ok, %{"usage" => %{} = usage}}) do
+    if HalC2.Acp.driver(state.agent) == "cursor" do
+      count = fn key -> if is_integer(usage[key]) and usage[key] >= 0, do: usage[key] end
+
+      totals =
+        Map.reject(
+          %{
+            "inputTokens" => count.("inputTokens"),
+            "cachedInputTokens" => count.("cachedReadTokens"),
+            "outputTokens" => count.("outputTokens"),
+            "reasoningOutputTokens" => count.("thoughtTokens")
+          },
+          fn {_, value} -> value == nil end
+        )
+
+      commit(state, fn stream ->
+        [
+          HalC2.StreamState.get(stream, "provider-turn")[ids[:provider_turn]] &&
+            Orchestration.upsert(stream, "provider-turn", ids.provider_turn, fn turn ->
+              base = turn["tokenUsage"] || %{"usedTokens" => count.("totalTokens") || 0}
+
+              Map.put(
+                turn,
+                "tokenUsage",
+                base |> Map.merge(totals) |> Map.put("updatedAt", Entities.now())
+              )
+            end)
+        ]
+      end)
+
+      state
+    else
+      state
+    end
+  end
+
+  defp prompt_usage(state, _result), do: state
 
   # The connection failed the call because the agent ended (`HalC2.JsonRpc.Connection`
   # marks those errors `"ended"`): it is on its way out, and the next message starts

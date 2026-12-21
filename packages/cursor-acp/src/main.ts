@@ -48,6 +48,11 @@ const local = (
 ): CursorAgent => {
   const cwd = options.local?.cwd;
   const where = { runtime: "local" as const, ...(cwd === undefined ? {} : { cwd }) };
+  let platform: Promise<CursorAgentPlatform> | undefined;
+  const checkpoints = () =>
+    store !== undefined
+      ? Promise.resolve(store)
+      : (platform ??= createAgentPlatform(cwd === undefined ? {} : { workspaceRef: cwd }));
   return {
     agentId: agent.agentId,
     send: (message, sendOptions) => agent.send(message, sendOptions),
@@ -60,7 +65,24 @@ const local = (
     },
     cancelRun: (runId) =>
       store === undefined ? Agent.cancelRun(runId, where) : store.cancelRun(runId),
+    contextUsage: async () =>
+      contextFill(await (await checkpoints()).checkpointStore.loadLatest(agent.agentId)),
   };
+};
+
+// The SDK types a checkpoint loosely; Cursor keeps the context fill on its
+// `tokenDetails`, which reads as zeros when it was never set.
+const contextFill = (checkpoint: unknown) => {
+  const details = (checkpoint as { tokenDetails?: { usedTokens?: unknown; maxTokens?: unknown } })
+    ?.tokenDetails;
+  const usedTokens = Number(details?.usedTokens);
+  const maxTokens = Number(details?.maxTokens);
+  return Number.isSafeInteger(usedTokens) &&
+    usedTokens >= 0 &&
+    Number.isSafeInteger(maxTokens) &&
+    maxTokens > 0
+    ? { usedTokens, maxTokens }
+    : undefined;
 };
 
 const resume = async (agentId: string, options: AgentOptions, storeCwd?: string) => {

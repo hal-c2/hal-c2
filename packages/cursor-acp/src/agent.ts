@@ -66,7 +66,37 @@ export interface CursorAgent {
   /** One page of the agent's runs; Cursor's local stores list them oldest first. */
   readonly listRuns?: (cursor: string | undefined) => Promise<RunPage>;
   readonly cancelRun?: (runId: string) => Promise<void>;
+  /** How full the agent's context is at its latest checkpoint, when Cursor saved one. */
+  readonly contextUsage?: () => Promise<ContextUsage | undefined>;
 }
+
+export interface ContextUsage {
+  readonly usedTokens: number;
+  readonly maxTokens: number;
+}
+
+/** The tokens one turn of a run used, as Cursor's `turn-ended` reports them. */
+type TurnUsage = NonNullable<Extract<InteractionUpdate, { type: "turn-ended" }>["usage"]>;
+
+/** ACP's prompt `usage`: a run's turns added up (upstream #36323). */
+export const addUsage = (turns: ReadonlyArray<TurnUsage>) => {
+  if (turns.length === 0) return undefined;
+  const sum = (pick: (turn: TurnUsage) => number) =>
+    turns.reduce((total, turn) => total + pick(turn), 0);
+  const inputTokens = sum((t) => t.inputTokens);
+  const outputTokens = sum((t) => t.outputTokens);
+  const cachedReadTokens = sum((t) => t.cacheReadTokens);
+  const cachedWriteTokens = sum((t) => t.cacheWriteTokens);
+  const reasoned = turns.some((t) => t.reasoningTokens !== undefined);
+  return {
+    totalTokens: inputTokens + outputTokens + cachedReadTokens + cachedWriteTokens,
+    inputTokens,
+    outputTokens,
+    cachedReadTokens,
+    cachedWriteTokens,
+    ...(reasoned ? { thoughtTokens: sum((t) => t.reasoningTokens ?? 0) } : {}),
+  };
+};
 
 export interface RunPage {
   readonly items: ReadonlyArray<{ readonly id: string; readonly status: string }>;
@@ -459,6 +489,7 @@ export function makeCursorAcp(input: {
       (childSession, update) => notify(childSession, update),
       { suppressText: compacting },
     );
+    const used: TurnUsage[] = [];
     const send = () =>
       guard(
         current.agent.send(message, {
@@ -467,7 +498,10 @@ export function makeCursorAcp(input: {
           // No servers on a send: the SDK turns a send's into an override that
           // replaces the user's own. HAL-C2's ride at creation and resume
           // instead, where they merge with the settings' servers.
-          onDelta: ({ update }) => updates(update),
+          onDelta: ({ update }) => {
+            if (update.type === "turn-ended" && update.usage !== undefined) used.push(update.usage);
+            return updates(update);
+          },
         }),
       );
     const recover = current.recoverActiveRun;
@@ -488,14 +522,26 @@ export function makeCursorAcp(input: {
     try {
       const result = await run.wait();
       const failure = updates.finish(result);
-      if (result.status === "cancelled") return { stopReason: "cancelled" };
+      if (failure === undefined || result.status === "cancelled") {
+        // The context meter: Cursor keeps the fill on its checkpoint, not its deltas.
+        const fill = await current.agent.contextUsage?.().catch(() => undefined);
+        if (fill !== undefined)
+          notify(sessionId, {
+            sessionUpdate: "usage_update",
+            used: fill.usedTokens,
+            size: fill.maxTokens,
+          });
+      }
+      const usage = addUsage(used);
+      const answer = usage === undefined ? {} : { usage };
+      if (result.status === "cancelled") return { stopReason: "cancelled", ...answer };
       if (failure !== undefined)
         throw new RpcError(
           -32603,
           explainFailure(failure.message, current.model.id, input.mode),
           failure.code ? { code: failure.code } : undefined,
         );
-      return { stopReason: "end_turn" };
+      return { stopReason: "end_turn", ...answer };
     } finally {
       current.run = undefined;
     }

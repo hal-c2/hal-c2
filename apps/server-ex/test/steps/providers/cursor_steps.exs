@@ -2839,4 +2839,60 @@ defmodule HalC2.Steps.Providers.Cursor do
 
     context
   end
+
+  # --- token usage and context fill (upstream #36323) ----------------------------------
+
+  # A run of two model turns: Cursor reports each turn's tokens as it ends, and keeps
+  # the context fill on the agent's checkpoint.
+  step "a Cursor turn reports token counts and the model's context limit", context do
+    ctx = ready_cursor(context)
+
+    Acp.control(ctx, "cursor-cursor", %{
+      "turnUsage" => [
+        %{
+          "inputTokens" => 1200,
+          "outputTokens" => 340,
+          "cacheReadTokens" => 800,
+          "cacheWriteTokens" => 0,
+          "reasoningTokens" => 40
+        },
+        %{
+          "inputTokens" => 600,
+          "outputTokens" => 60,
+          "cacheReadTokens" => 400,
+          "cacheWriteTokens" => 0
+        }
+      ],
+      "contextFill" => %{"usedTokens" => 9150, "maxTokens" => 200_000}
+    })
+
+    launch_cursor(ctx, "use some tokens")
+  end
+
+  step "the user checks the thread's usage", context do
+    assert [%{"status" => "completed"}] = Acp.await_runs(context.threads["Cursor"], 1)
+    state = Acp.stream(context.threads["Cursor"])
+
+    Map.put(context, :usage, %{
+      turn: state |> HalC2.StreamState.list("provider-turn") |> List.last(),
+      thread: state |> HalC2.StreamState.list("provider-thread") |> List.first()
+    })
+  end
+
+  step "the user sees the token totals and how much of the context window is in use",
+       context do
+    %{turn: turn, thread: thread} = context.usage
+
+    assert %{
+             "usedTokens" => 9150,
+             "maxTokens" => 200_000,
+             "inputTokens" => 1800,
+             "cachedInputTokens" => 1200,
+             "outputTokens" => 400,
+             "reasoningOutputTokens" => 40
+           } = turn["tokenUsage"]
+
+    assert %{"usedTokens" => 9150, "maxTokens" => 200_000} = thread["contextUsage"]
+    context
+  end
 end

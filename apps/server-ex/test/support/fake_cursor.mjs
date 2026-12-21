@@ -214,6 +214,8 @@ const makeAgent = (options, resumed) => {
       log({ event: "cancelRun", agentId, runId });
       runStore.settle(agentId, runId, "cancelled");
     },
+    // The fill Cursor keeps on the agent's latest checkpoint: `control.contextFill`.
+    contextUsage: async () => control.contextFill,
     send: async (message, sendOptions) => {
       const settleRun = startRun();
       const images = typeof message === "string" ? [] : (message.images ?? []);
@@ -729,6 +731,13 @@ const makeAgent = (options, resumed) => {
               },
             });
             return { status: "cancelled" };
+          }
+          if (message.includes("use some tokens")) {
+            // A run of two model turns, each reporting what it used.
+            say("Counted.");
+            for (const usage of control.turnUsage ?? [])
+              sendOptions.onDelta({ update: { type: "turn-ended", usage } });
+            return { status: "finished" };
           }
           if (message.includes("outlive the MC")) {
             // A run still going when the MC stops: it never ends, so Cursor's

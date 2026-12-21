@@ -934,7 +934,7 @@ Feature: Cursor
     Then the Cursor prompt includes the skill's instructions with its frontmatter removed
 
   # Upstream #36323: Cursor shows token usage and context fill.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Cursor shows token usage and context fill
     Given a Cursor turn reports token counts and the model's context limit
     When the user checks the thread's usage
