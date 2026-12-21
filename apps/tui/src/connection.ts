@@ -68,6 +68,7 @@ import {
 import {
   archiveThread as archiveThreadOp,
   cancelQueuedRun,
+  editQueuedRun,
   promoteQueuedRun,
   startQueuedRun,
   createProject as createProjectOp,
@@ -698,6 +699,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     runId: string,
     activeRunId: string | null,
   ) => Promise<void>;
+  /** Saves a queued message's new text in its place in line (`queued-run.edit`). */
+  readonly editQueued: (threadId: ThreadId, runId: string, text: string) => Promise<void>;
   /** Drops a queued message (`queued-run.cancel`). */
   readonly removeQueued: (threadId: ThreadId, runId: string) => Promise<void>;
   /**
@@ -1281,6 +1284,11 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
               targetRunId: RunId.make(activeRunId),
             })
         ).pipe(Effect.asVoid),
+      ),
+
+    editQueued: (threadId, runId, text) =>
+      runtime.runPromise(
+        editQueuedRun({ threadId, runId: RunId.make(runId), text }).pipe(Effect.asVoid),
       ),
 
     removeQueued: (threadId, runId) =>

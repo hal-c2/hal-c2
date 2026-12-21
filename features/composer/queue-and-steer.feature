@@ -286,7 +286,7 @@ Feature: Follow-ups while the agent is working
 
   # Upstream #25169: starting or ending an edit let a second save go out while the first was
   # still on its way, and the older one could land last.
-  @shared @backlog-tui @priority-high
+  @shared @priority-high
   Scenario: A second save of a queued message waits for the first
     Given "fix typo" is queued
     And the user saved "fix all typos" over it and the MC has not answered yet
@@ -488,7 +488,7 @@ Feature: Follow-ups while the agent is working
 
   # Upstream #25846: a queued message offers Send now first, then edit and remove; no position
   # numbers and no way to reorder it.
-  @shared @backlog-tui @priority-high
+  @shared @priority-high
   Scenario: A queued message offers to send it now, edit it or remove it
     Given "a" and "b" are queued
     When the user looks at "b" in the queue

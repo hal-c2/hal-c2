@@ -1,5 +1,4 @@
 // composer/queue-and-steer.feature: a queued message offers Send now, Edit and Remove.
-// The first scenario stays @backlog-tui: the TUI still numbers the queue ("⏸ queued · 1").
 import { expect } from "bun:test";
 
 import type { OrchestrationThread } from "@hal-c2/contracts";
@@ -137,3 +136,64 @@ step(
     expect(labels(ctx, text)).toContain("⏩ Send now");
   },
 );
+
+// --- Editing a queued message in place ---------------------------------------------------
+
+/** Saves of an edit the MC has not answered yet, oldest first. */
+const pendingSaves = new WeakMap<World, Array<() => void>>();
+
+step("{string} is queued", async (ctx: World, text: string) => {
+  await queue(ctx, [text], true, false);
+  const releases: Array<() => void> = [];
+  pendingSaves.set(ctx, releases);
+  ctx.fake!.override("editQueued", () => new Promise<void>((resolve) => releases.push(resolve)));
+  // settle() must not wait for the host to go idle while the MC holds a save.
+  ctx.held = 1;
+});
+
+/** Edit loads the message into the prompt; the text then replaces it and is sent. */
+async function editAndSave(ctx: World, from: string, to: string) {
+  const edit = controlsOf(ctx, from).find((part) => part.action === "composer.queue.edit")!;
+  ctx.host!.dispatch(edit.action, edit.payload);
+  await settle(ctx);
+  ctx.host!.dispatch("composer.text.set", { text: to });
+  ctx.host!.dispatch("composer.submit");
+  await settle(ctx);
+}
+
+step(
+  "the user saved {string} over it and the MC has not answered yet",
+  async (ctx: World, text: string) => {
+    await editAndSave(ctx, "fix typo", text);
+    expect(callsTo(ctx, "editQueued")).toHaveLength(1);
+  },
+);
+
+step("the user edits it again and saves {string}", async (ctx: World, text: string) => {
+  await editAndSave(ctx, "fix typo", text);
+});
+
+step(
+  "{string} is sent only after the MC answered the first save",
+  async (ctx: World, text: string) => {
+    expect(callsTo(ctx, "editQueued")).toHaveLength(1);
+    pendingSaves.get(ctx)!.shift()!();
+    await settle(ctx);
+    const saves = callsTo(ctx, "editQueued").map((call) => call.args.slice(1));
+    expect(saves).toEqual([
+      [runOf("fix typo"), "fix all typos"],
+      [runOf("fix typo"), text],
+    ]);
+  },
+);
+
+step("the queued message ends as {string}", async (ctx: World, text: string) => {
+  // Answer whatever is still waiting, one save at a time as they are sent.
+  for (let round = 0; round < 3; round += 1) {
+    for (const release of pendingSaves.get(ctx)!.splice(0)) release();
+    await settle(ctx);
+  }
+  ctx.held = 0;
+  await settle(ctx);
+  expect(callsTo(ctx, "editQueued").at(-1)!.args[2]).toBe(text);
+});

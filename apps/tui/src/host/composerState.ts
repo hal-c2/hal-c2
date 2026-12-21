@@ -372,6 +372,8 @@ interface Draft {
   readonly contexts?: ReadonlyArray<KnownComposerContextRecord>;
   readonly text: string;
   readonly images: ReadonlyArray<ComposerImageAttachment>;
+  /** Set while a queued message is edited in the prompt: sending saves it, in its place. */
+  readonly editing?: { readonly runId: string; readonly stashed: string };
 }
 
 interface NewDraft {
@@ -2431,6 +2433,10 @@ export function createComposer(options: ComposerOptions): Composer {
       store.setStatus("Select a thread (Alt+↑/↓ or click) to send a message.");
       return;
     }
+    if (draft.editing && typed.length > 0) {
+      saveQueuedEdit(detail.id, key, draft);
+      return;
+    }
     // The machine it is leaving would refuse the message: the draft waits for the thread.
     const moving = store
       .getState()
@@ -2639,8 +2645,8 @@ export function createComposer(options: ComposerOptions): Composer {
 
   // A queued message's row controls and the palette (the oldest queued one without a run).
   // Send now joins or replaces the running turn, or starts first on a stopped thread. Remove
-  // drops it; Edit takes it back into the prompt, ahead of what is typed there. The MC
-  // answers a refusal in words.
+  // drops it. Edit loads it into the prompt; sending then saves it in its place in line
+  // (`queued-run.edit`) and gives back what was typed before. The MC answers a refusal in words.
   const queuedAction = (payload: unknown, kind: "now" | "remove" | "edit") => {
     const detail = selectedDetail();
     if (!detail) return;
@@ -2654,29 +2660,59 @@ export function createComposer(options: ComposerOptions): Composer {
       store.setStatus("Nothing is queued.", "info");
       return;
     }
-    const key = target();
+    if (kind === "edit") {
+      const key = target();
+      setDraft(key, (draft) => ({
+        ...draft,
+        text: picked.text,
+        editing: { runId: picked.runId, stashed: draft.editing?.stashed ?? draft.text },
+      }));
+      store.setStatus("Editing the queued message. Send saves it.", "info");
+      return;
+    }
     const active = detail.session?.activeTurnId ?? null;
-    const done = {
-      now: "Sent now.",
-      remove: "Removed from the queue.",
-      edit: "Back in the prompt.",
-    }[kind];
+    const done = { now: "Sent now.", remove: "Removed from the queue." }[kind];
     void track(
       (kind === "now"
         ? client.sendQueuedNow(detail.id, picked.runId, active === null ? null : String(active))
         : client.removeQueued(detail.id, picked.runId)
       ).then(
-        () => {
-          if (kind === "edit") {
-            setDraft(key, (draft) => ({
-              ...draft,
-              text: draft.text.length > 0 ? `${picked.text}\n${draft.text}` : picked.text,
-            }));
-          }
-          store.setStatus(done, "success");
-        },
+        () => store.setStatus(done, "success"),
         (error: unknown) =>
           store.setStatus(`Failed to change the queue. ${errorText(error)}`, "error"),
+      ),
+    );
+  };
+
+  // Saves of an edited queued message go out one after another, so an older save never lands
+  // after a newer one.
+  let editSaves: Promise<unknown> = Promise.resolve();
+  const saveQueuedEdit = (
+    threadId: OrchestrationThread["id"],
+    key: string | null,
+    draft: Draft,
+  ) => {
+    const editing = draft.editing!;
+    const text = draft.text.trim();
+    // The text is kept to be sent next, and the draft goes back to what it was.
+    setDraft(key, () => ({ text: editing.stashed, images: [] }));
+    editSaves = editSaves.then(() =>
+      track(
+        client.editQueued(threadId, editing.runId, text).then(
+          () => store.setStatus("Queued message saved.", "success"),
+          (error: unknown) => {
+            // Back in the prompt, still the edit, so nothing typed is lost.
+            setDraft(key, (current) => ({
+              ...current,
+              text,
+              editing: { runId: editing.runId, stashed: current.text },
+            }));
+            store.setStatus(
+              `Could not save the edited queued message. ${errorText(error)}`,
+              "error",
+            );
+          },
+        ),
       ),
     );
   };
