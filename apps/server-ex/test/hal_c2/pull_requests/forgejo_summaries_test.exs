@@ -79,6 +79,7 @@ defmodule HalC2.PullRequests.ForgejoSummariesTest do
     Map.merge(
       %{
         "/api/v1/user" => {200, %{"login" => "agent"}},
+        "/api/v1/repos/acme/shop" => {200, %{"full_name" => "acme/shop"}},
         "/api/v1/repos/acme/shop/collaborators" => {200, [%{"login" => "maint"}]},
         "/api/v1/repos/acme/shop/pulls/7" => {200, pull()},
         "/api/v1/repos/acme/shop/pulls/7/reviews" =>
@@ -364,6 +365,34 @@ defmodule HalC2.PullRequests.ForgejoSummariesTest do
   test "a pull request the server does not have is absent", %{tmp_dir: tmp} do
     {base, _log} = serve(tmp, routes(%{"/api/v1/repos/acme/shop/pulls/7" => {404, %{}}}))
     assert summarize(base) == nil
+  end
+
+  test "a pull request whose repository is hidden from this account is refused",
+       %{tmp_dir: tmp} do
+    {base, _log} =
+      serve(
+        tmp,
+        routes(%{
+          "/api/v1/repos/acme/shop" => {404, %{"message" => "The target couldn't be found."}},
+          "/api/v1/repos/acme/shop/pulls/7" => {404, %{}}
+        })
+      )
+
+    assert {:error, {:forbidden, said}} = summarize(base)
+    assert said =~ "acme/shop#7: this account cannot see its repository"
+    assert said =~ "Forgejo repository or pull request was not found."
+  end
+
+  test "a pull request the server denies this account is refused", %{tmp_dir: tmp} do
+    {base, _log} =
+      serve(
+        tmp,
+        routes(%{"/api/v1/repos/acme/shop/pulls/7" => {403, %{"message" => "no access"}}})
+      )
+
+    assert {:error, {:forbidden, said}} = summarize(base)
+    assert said =~ "acme/shop#7: Forgejo API request failed (HTTP 403)"
+    assert said =~ "no access"
   end
 
   test "a failed read is an error, not an absent pull request", %{tmp_dir: tmp} do

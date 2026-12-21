@@ -36,8 +36,13 @@ defmodule HalC2.PullRequests.Forgejo do
   Summaries of `refs` (`[{repository, number}]`) on the Forgejo server the checkout at
   `cwd` (whose remote is `remote_url`) signs in to, keyed `{downcased repository,
   number}`. A pull request the server says it does not have is absent; one whose read
-  failed (the server unreachable, a refusal) is `{:error, reason}`, so a caller can tell
-  the server saying nothing from not being heard.
+  failed (the server unreachable, the sign-in refused) is `{:error, reason}`, so a caller
+  can tell the server saying nothing from not being heard. One this account may not see is
+  `{:error, {:forbidden, message}}`, which ends its watch (`HalC2.PullRequests.Sync`):
+  the server refused it (HTTP 403), or answered 404 for its repository as well, as
+  Forgejo and Gitea answer for a private repository rather than say it exists. A
+  repository that was deleted reads the same; one that answers while its pull request
+  does not keeps it absent.
   """
   def summaries(cwd, remote_url, refs) do
     target = [remote_url: remote_url]
@@ -70,7 +75,7 @@ defmodule HalC2.PullRequests.Forgejo do
     base = "repos/#{Forgejo.encode_repository(repository)}"
 
     with {:ok, %{"number" => ^number, "title" => title} = pull} <-
-           pull_read(get(cwd, target, "#{base}/pulls/#{number}")),
+           pull_read(get(cwd, target, "#{base}/pulls/#{number}"), fn -> get(cwd, target, base) end),
          head when is_binary(head) <- Forgejo.head_branch(pull),
          base_branch when is_binary(base_branch) <- get_in(pull, ["base", "ref"]),
          {:ok, reviews} <- pages(cwd, target, "#{base}/pulls/#{number}/reviews"),
@@ -139,6 +144,9 @@ defmodule HalC2.PullRequests.Forgejo do
       :missing ->
         nil
 
+      {:error, {:forbidden, detail}} ->
+        {:error, {:forbidden, "#{repository}##{number}: #{detail}"}}
+
       {:error, reason} = error ->
         Logger.debug("Forgejo pull request #{repository}##{number}: #{inspect(reason)}")
         error
@@ -148,10 +156,25 @@ defmodule HalC2.PullRequests.Forgejo do
     end
   end
 
-  # Only the pull request's own 404 says it does not exist; one on any later read of it
-  # is a failed read.
-  defp pull_read({:error, {:not_found, _}}), do: :missing
-  defp pull_read(other), do: other
+  # Only the pull request's own 404 says it does not exist, and only while its
+  # repository answers (`repository` reads it); one on any later read of it is a failed
+  # read. Forgejo and Gitea answer 404, not 403, for a private repository the account
+  # may not read, so a repository that 404s too is refused: the watch cannot tell a
+  # hidden repository from a deleted one, and neither will answer again.
+  defp pull_read({:error, {:not_found, _}}, repository) do
+    case repository.() do
+      {:ok, _} ->
+        :missing
+
+      {:error, {:not_found, said}} ->
+        {:error, {:forbidden, "this account cannot see its repository, or it is gone: " <> said}}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp pull_read(other, _repository), do: other
 
   defp state(%{"merged" => true}), do: "merged"
   defp state(%{"state" => "closed"}), do: "closed"
