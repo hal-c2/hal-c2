@@ -1469,6 +1469,12 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     context
   end
 
+  # Its next launch, the one in the worktree, offers neither `session/resume` nor
+  # `session/load`.
+  step "the agent can neither resume nor load sessions", context do
+    Acp.control(context, "acme", %{"reopen" => false})
+  end
+
   step "the user sends a follow-up in the moved thread", context do
     Acp.follow_up(context, context.thread, "carry on")
     assert [_, %{"status" => "completed"}] = Acp.await_runs(thread(context), 2)
@@ -1513,6 +1519,22 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     assert [%{"params" => %{"sessionId" => ^session}}] =
              Acp.requests(context, "acme", "session/resume")
 
+    handed_thread(context, worktree, session)
+  end
+
+  step "the follow-up starts a new session there that is handed the thread's history",
+       context do
+    %{worktree: worktree} = context.moved
+
+    # Nothing to reopen the thread's session with, so the agent is not asked to.
+    assert [] = Acp.requests(context, "acme", "session/resume")
+    assert [] = Acp.requests(context, "acme", "session/load")
+    handed_thread(context, worktree, context.native_session)
+  end
+
+  # The follow-up ran in a new session in `worktree`, in place of `session`, and its
+  # prompt carried the thread so far.
+  defp handed_thread(context, worktree, session) do
     assert [_, %{"params" => %{"cwd" => ^worktree}}] =
              Acp.requests(context, "acme", "session/new")
 

@@ -26,6 +26,10 @@ defmodule HalC2.AcpModelSwitchPropTest do
   A thread moved to another folder (into a worktree, say) runs its next turn in an
   agent started there, which resumes the thread's session. A turn in the folder the
   last one ran in, with nothing in between, keeps the agent and its session.
+
+  An agent that can neither resume nor load a session loses it whenever it is started
+  again: on a move, a restart, a reset, a stop or a settle. Its next turn runs in a new
+  session handed the thread (hal-c2#3345).
   """
 
   use ExUnit.Case, async: false
@@ -48,46 +52,73 @@ defmodule HalC2.AcpModelSwitchPropTest do
   property "a session that cannot switch models refuses every model change, and a lost one is handed the thread",
     numtests: HalC2.Prop.numtests(20),
     max_size: 12 do
-    forall switchable <- boolean() do
-      forall cmds <- commands(__MODULE__, initial_state(switchable)) do
+    forall [switchable, reopen] <- [boolean(), boolean()] do
+      forall cmds <- commands(__MODULE__, initial_state(switchable, reopen)) do
         trap_exit do
           HalC2.Prop.explain(
             fn ->
-              start_case(switchable)
-
-              try do
-                {history, state, result} = run_commands(__MODULE__, cmds)
-
-                if result != :ok,
-                  do: IO.puts(HalC2.Prop.report(cmds, history, state, result))
-
-                result == :ok
-              after
-                HalC2.Prop.stop_services()
-                HalC2.Acp.forget("grok")
-                Application.delete_env(:hal_c2, :acp_commands)
-              end
+              run_case(switchable, reopen, cmds)
               |> aggregate(command_names(cmds))
             end,
-            fn -> %{switchable: switchable, cmds: cmds} end
+            fn -> %{switchable: switchable, reopen: reopen, cmds: cmds} end
           )
         end
       end
     end
   end
 
-  def initial_state, do: initial_state(true)
+  # The sequence that shows a moved thread's turn running in the old folder, which the
+  # generated cases reach only now and then: every kind of agent runs it on every run.
+  test "a thread moved between turns runs its next turn in the new folder" do
+    for switchable <- [true, false], reopen <- [true, false] do
+      cmds =
+        [
+          {:call, __MODULE__, :turn, [0, "acme/fast", nil]},
+          {:call, __MODULE__, :turn, [1, "acme/fast", nil]},
+          {:call, __MODULE__, :move, [1]},
+          {:call, __MODULE__, :turn, [2, "acme/fast", nil]}
+        ]
+        |> Enum.with_index(1)
+        |> Enum.map(fn {call, n} -> {:set, {:var, n}, call} end)
 
-  def initial_state(switchable),
+      cmds = [{:init, initial_state(switchable, reopen)} | cmds]
+
+      assert run_case(switchable, reopen, cmds),
+             inspect(%{switchable: switchable, reopen: reopen})
+    end
+  end
+
+  defp run_case(switchable, reopen, cmds) do
+    start_case(switchable, reopen)
+
+    try do
+      {history, state, result} = run_commands(__MODULE__, cmds)
+
+      if result != :ok,
+        do: IO.puts(HalC2.Prop.report(cmds, history, state, result))
+
+      result == :ok
+    after
+      HalC2.Prop.stop_services()
+      HalC2.Acp.forget("grok")
+      Application.delete_env(:hal_c2, :acp_commands)
+    end
+  end
+
+  def initial_state, do: initial_state(true, true)
+
+  # `reopen`: the agent can resume or load the thread's session in a new process.
+  def initial_state(switchable, reopen),
     do: %{
       switchable: switchable,
+      reopen: reopen,
       sends: 0,
       turns: 0,
       opened: false,
       lost: false,
       model: "acme/fast",
-      # The folder the thread works in (`folder/1`), the one its last turn was served
-      # in, and whether nothing but moves happened since that turn.
+      # The folder the thread works in (`folder/1`), the one the agent was last started
+      # in for a turn, and whether nothing but moves happened since a turn was served.
       dir: 0,
       served: nil,
       quiet: false
@@ -118,8 +149,11 @@ defmodule HalC2.AcpModelSwitchPropTest do
 
   # The stop lands while the thread's session reopens. A session the agent lost would
   # open as a new one, which the next turn could not be handed the thread through.
+  # So would the session an agent that cannot reopen one opens after the stop's detach.
   def precondition(state, {:call, _, :stop_turn, [n, model]}),
-    do: n == state.sends and model == state.model and state.opened and not state.lost
+    do:
+      n == state.sends and model == state.model and state.opened and not state.lost and
+        state.reopen
 
   def precondition(state, {:call, _, :move, [to]}), do: to == 1 - state.dir
 
@@ -149,26 +183,42 @@ defmodule HalC2.AcpModelSwitchPropTest do
 
   defp advance(state, _result, {:call, _, :move, [to]}), do: %{state | dir: to}
 
-  # The refused turn's session is open; what it was to be handed waits for the next turn.
+  # The refused turn's session is open, in an agent started in the thread's folder; what
+  # it was to be handed waits for the next turn.
   defp advance(state, _result, {:call, _, :broken_turn, [_]}),
-    do: %{state | sends: state.sends + 1, opened: true}
+    do: %{moved(state) | sends: state.sends + 1, opened: true, served: state.dir}
 
   defp advance(state, _result, {:call, _, :set_model, [model]}),
     do: if(refused?(state, model), do: state, else: %{state | model: model})
 
-  # The stopped message is never sent, so no later turn is handed it.
+  # The stopped message is never sent, so no later turn is handed it. Its detach had the
+  # agent started again in the thread's folder.
   defp advance(state, _result, {:call, _, :stop_turn, [_, _]}),
-    do: %{state | sends: state.sends + 1}
+    do: %{state | sends: state.sends + 1, served: state.dir}
 
   # Only a session the agent had can be lost.
   defp advance(state, _result, {:call, _, :restart, [true]}),
     do: %{state | lost: state.opened}
 
+  # The next turn starts the agent again, which loses the session when it cannot
+  # reopen one.
+  defp advance(%{reopen: false} = state, _result, {:call, _, name, _})
+       when name in [:restart, :reset, :detach, :settle],
+       do: %{state | lost: state.opened}
+
   defp advance(state, _result, _call), do: state
+
+  # An agent that cannot reopen sessions, started again in a folder the thread moved to,
+  # has lost the thread's session.
+  defp moved(%{reopen: false, opened: true, served: served, dir: dir} = state)
+       when served != dir,
+       do: %{state | lost: true}
+
+  defp moved(state), do: state
 
   def postcondition(state, {:call, _, :turn, [_, model, level]}, result) do
     # A lost session is handed the thread, even when it holds only a refused turn.
-    handed = if state.lost, do: " with #{state.turns} earlier turns", else: ""
+    handed = if moved(state).lost, do: " with #{state.turns} earlier turns", else: ""
 
     if refused?(state, model),
       do: result == {:error, @refused},
@@ -207,14 +257,16 @@ defmodule HalC2.AcpModelSwitchPropTest do
   defp served?(_state, _model, _level, _handed, _result), do: false
 
   # The agent that served a turn was started in the thread's folder. One started
-  # elsewhere for the last turn is not kept; a quiet one in the same folder is, and the
-  # thread's session goes on either way.
+  # elsewhere for the last turn is not kept; a quiet one in the same folder is. The
+  # thread's session goes on either way, unless the agent cannot reopen it.
   defp ran_where?(state, %{first: true, dir: dir}), do: dir == state.dir
 
   defp ran_where?(state, where) do
-    where.dir == state.dir and
-      (state.served == state.dir or not where.same_agent) and
-      (not state.quiet or (where.same_session and (state.served != state.dir or where.same_agent)))
+    kept = state.served == state.dir
+
+    where.dir == state.dir and (kept or not where.same_agent) and
+      (not state.quiet or
+         (where.same_session == (kept or state.reopen) and (not kept or where.same_agent)))
   end
 
   # The model an agent that cannot switch reports is its own business.
@@ -514,7 +566,7 @@ defmodule HalC2.AcpModelSwitchPropTest do
   end
 
   # An agent that names no models opens sessions that cannot switch them.
-  defp start_case(switchable) do
+  defp start_case(switchable, reopen) do
     home = HalC2.Prop.scratch_home("acp-model-switch")
     Process.put(:home, home)
     work = Path.join(home, "work")
@@ -534,6 +586,7 @@ defmodule HalC2.AcpModelSwitchPropTest do
     control =
       Map.merge(control, %{
         "loseSessions" => true,
+        "reopen" => reopen,
         "sessionHold" => Path.join(home, "session.hold")
       })
 

@@ -1946,7 +1946,9 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp fork_first(_state, turn), do: {:ok, turn}
 
-  # Continue the recorded session when the agent can; otherwise start a new one.
+  # Continue the recorded session when the agent can; otherwise start a new one, handed
+  # the thread (`fresh_session/2`), as an agent that cannot reopen sessions at all is
+  # after every relaunch: a move, a restart, a new mode or trust (hal-c2#3345).
   defp open_session(state, %{native_thread_id: native} = turn) when is_binary(native) do
     servers = mcp_servers(state, turn)
 
@@ -1973,7 +1975,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         end
 
       true ->
-        new_session(state, turn)
+        fresh_session(state, turn)
     end
   end
 

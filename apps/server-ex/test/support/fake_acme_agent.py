@@ -373,8 +373,12 @@ def prompt(pid, sid, text):
         return finish(pid, sid, "")
     finish(pid, sid, "Hello from %s" % NAME)
 
+# "reopen": false, an agent that can neither resume nor load a session it made.
 def initialize_result():
-    caps = {"loadSession": True, "sessionCapabilities": {"resume": {}, "list": {}, "delete": {}}}
+    if CONTROL.get("reopen", True):
+        caps = {"loadSession": True, "sessionCapabilities": {"resume": {}, "list": {}, "delete": {}}}
+    else:
+        caps = {"sessionCapabilities": {"list": {}, "delete": {}}}
     if CONTROL.get("providerConfig", True):
         caps["providers"] = {}
     if CONTROL.get("logout", True):
