@@ -472,7 +472,8 @@ defmodule HalC2.Claude.ThreadRuntime do
       # And a wake waiting for its run, whose delivery went with the old MC (#3108).
       owned_wake(restored)
 
-      {:reply, :ok, Durable.restored(restored, :session, session, snapshot)}
+      state = Durable.restored(restored, :session, session, snapshot)
+      {:reply, :ok, resend_stop(state)}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -982,6 +983,16 @@ defmodule HalC2.Claude.ThreadRuntime do
     Process.send_after(self(), {:settle_interrupt, turn.ids.run}, settle)
     %{state | interrupted: true}
   end
+
+  # A Stop the thread recorded that the save does not hold as sent: the MC went between
+  # the two, before this runtime asked Claude to stop or before it saved that it had.
+  # The interrupt goes out now, or the turn would run on (hal-c2#3375).
+  defp resend_stop(%{turn: turn, session: session, interrupted: false} = state)
+       when turn != nil and session != nil do
+    if stop_requested?(state), do: interrupt_now(state), else: state
+  end
+
+  defp resend_stop(state), do: state
 
   # What a CLI stopped for another instance's (`ensure_session/2`), or one killed for
   # not answering on reattaching, had already sent belongs to no turn of this one, and
