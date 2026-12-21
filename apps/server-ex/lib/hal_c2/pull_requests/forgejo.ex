@@ -53,14 +53,14 @@ defmodule HalC2.PullRequests.Forgejo do
     |> Enum.flat_map(fn {repository, numbers} ->
       target = Keyword.put(target, :repository, repository)
 
-      case collaborators(cwd, target, repository) do
-        {:ok, trusted} ->
+      case shown_collaborators(cwd, target, repository) do
+        {:ok, trusted, shown?} ->
           protections = protections(cwd, target, repository)
+          seen = %{viewer: viewer, trusted: trusted, protections: protections, shown?: shown?}
 
           for number <- Enum.uniq(numbers),
               is_integer(number) and number > 0,
-              summary =
-                summary(cwd, target, repository, number, viewer, trusted, protections),
+              summary = summary(cwd, target, repository, number, seen),
               do: {{String.downcase(repository), number}, summary}
 
         {:error, reason} = error ->
@@ -71,11 +71,17 @@ defmodule HalC2.PullRequests.Forgejo do
     |> Map.new()
   end
 
-  defp summary(cwd, target, repository, number, viewer, trusted, protections) do
+  # `seen` is what the batch read once for the repository: the signed-in `viewer`, the
+  # `trusted` accounts, its branch `protections`, and whether it was `shown?`
+  # (`shown_collaborators/3`).
+  defp summary(cwd, target, repository, number, seen) do
+    %{viewer: viewer, trusted: trusted, protections: protections} = seen
     base = "repos/#{Forgejo.encode_repository(repository)}"
 
+    shown = if seen.shown?, do: fn -> {:ok, :shown} end, else: fn -> get(cwd, target, base) end
+
     with {:ok, %{"number" => ^number, "title" => title} = pull} <-
-           pull_read(get(cwd, target, "#{base}/pulls/#{number}"), fn -> get(cwd, target, base) end),
+           pull_read(get(cwd, target, "#{base}/pulls/#{number}"), shown),
          head when is_binary(head) <- Forgejo.head_branch(pull),
          base_branch when is_binary(base_branch) <- get_in(pull, ["base", "ref"]),
          {:ok, reviews} <- pages(cwd, target, "#{base}/pulls/#{number}/reviews"),
@@ -157,8 +163,9 @@ defmodule HalC2.PullRequests.Forgejo do
   end
 
   # Only the pull request's own 404 says it does not exist, and only while its
-  # repository answers (`repository` reads it); one on any later read of it is a failed
-  # read. Forgejo and Gitea answer 404, not 403, for a private repository the account
+  # repository answers (`repository` reads it, or stands for the batch's collaborators
+  # read that already showed it, so an absent pull request, swept again each time as on
+  # GitHub, costs one read a sweep); one on any later read of it is a failed read. Forgejo and Gitea answer 404, not 403, for a private repository the account
   # may not read, so a repository that 404s too is refused: the watch cannot tell a
   # hidden repository from a deleted one, and neither will answer again.
   defp pull_read({:error, {:not_found, _}}, repository) do
@@ -474,20 +481,31 @@ defmodule HalC2.PullRequests.Forgejo do
     end
   end
 
-  # Who the repository lists as collaborators, `{:ok, logins}`; none when the account
-  # may not see them. Another failure is an error: a missing collaborator would read
-  # as a stranger.
-  defp collaborators(cwd, target, repository) do
+  # Who the repository lists as collaborators, `{:ok, logins, shown?}`; none when the
+  # account may not see them. Another failure is an error: a missing collaborator would
+  # read as a stranger. `shown?` is whether the answer showed the repository exists: a
+  # list does, and so does a 403 (an account that may read it but not its
+  # collaborators); a 404 does not, as Forgejo and Gitea answer it for a repository this
+  # account may not see, nor does a refused sign-in.
+  defp shown_collaborators(cwd, target, repository) do
     case pages(cwd, target, "repos/#{Forgejo.encode_repository(repository)}/collaborators") do
       {:ok, rows} ->
-        {:ok, rows |> MapSet.new(&down(login(&1) || "")) |> MapSet.delete("")}
+        {:ok, rows |> MapSet.new(&down(login(&1) || "")) |> MapSet.delete(""), true}
 
-      {:error, {reason, _}} when reason in [:forbidden, :not_found, :unauthenticated] ->
-        {:ok, MapSet.new()}
+      {:error, {:forbidden, _}} ->
+        {:ok, MapSet.new(), true}
+
+      {:error, {reason, _}} when reason in [:not_found, :unauthenticated] ->
+        {:ok, MapSet.new(), false}
 
       error ->
         error
     end
+  end
+
+  defp collaborators(cwd, target, repository) do
+    with {:ok, trusted, _shown?} <- shown_collaborators(cwd, target, repository),
+         do: {:ok, trusted}
   end
 
   defp viewer(cwd, target) do

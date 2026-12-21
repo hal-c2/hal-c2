@@ -1046,8 +1046,8 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     |> HalC2.Steps.SourceControl.Shared.forgejo_api(forgejo_routes(pr), "codeberg.org")
   end
 
-  # A repository the server hides from this account answers 404, its pull requests too,
-  # as Forgejo and Gitea answer one that is private.
+  # A repository the server hides from this account answers 404, its collaborators and
+  # pull requests too, as Forgejo and Gitea answer one that is private.
   defp forgejo_routes(pr) do
     base = "/api/v1/repos/acme/forge"
     hidden = {404, %{"message" => "The target couldn't be found."}}
@@ -1059,7 +1059,7 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     %{
       "/api/v1/user" => {200, %{"login" => "octocat"}},
       base => visible.({200, %{"full_name" => "acme/forge", "private" => true}}),
-      "#{base}/collaborators" => {200, [%{"login" => "maint"}]},
+      "#{base}/collaborators" => visible.({200, [%{"login" => "maint"}]}),
       "#{base}/pulls/7" => fn conn ->
         visible.(
           {200,
