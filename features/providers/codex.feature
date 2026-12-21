@@ -647,7 +647,7 @@ Feature: Codex
 
   # Upstream #23361: a turn stopped by a ChatGPT sharing limit showed Codex's raw error. OpenAI's
   # partner guidelines give each limit its own recovery.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A turn stopped by a ChatGPT plan limit says how to recover
     Given Codex is signed in with <plan>
     When a turn stops because the plan's limit for other apps is reached
@@ -741,6 +741,7 @@ Feature: Codex
     And a model that does not offer Fast keeps its own default
 
   # Upstream #20537: slow model discovery threw away a successful account check.
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A signed-in Codex stays signed in when its model list is slow to arrive
     Given Codex's account check succeeds
     And Codex's model list does not arrive before the check's deadline
@@ -868,7 +869,7 @@ Feature: Codex
       | "example.com:1455/auth/callback?code=abc"              | the address is refused as not the callback |
 
   # Upstream #22541: a patch touching several files listed only the first.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A Codex change to several files lists every file
     When Codex applies one patch that edits "a.ts", adds "b.ts", deletes "e.ts" and renames "c.ts" to "d.ts"
     Then the change in the timeline lists "a.ts", "b.ts", "e.ts" and "d.ts"
