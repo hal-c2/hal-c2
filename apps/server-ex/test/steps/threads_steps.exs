@@ -797,6 +797,186 @@ defmodule HalC2.Steps.Threads do
     context
   end
 
+  # The fake Codex asks a question and its turn waits for the answer.
+  step "{string} is waiting for an answer to a question", %{args: [thread]} = context do
+    waiting_for_question(context, thread)
+  end
+
+  step "{string} was snoozed while waiting for an answer to a question",
+       %{args: [thread]} = context do
+    context
+    |> waiting_for_question(thread)
+    |> snooze_until_tomorrow(thread)
+    |> tap(&assert_parked(&1, thread))
+  end
+
+  # Parked by its snooze: the question it was snoozed over does not wake it.
+  step "the question can still be answered from the thread", context do
+    assert_parked(context, "Refactor cart")
+    context = World.answer_questions(context, "Refactor cart", "Red")
+    assert {:ok, _} = context.reply
+
+    World.await_row(
+      World.thread_id(context, "Refactor cart"),
+      &(&1["pendingRuntimeRequest"] == nil)
+    )
+
+    context
+  end
+
+  # A question asked after the snooze, beside the one it was snoozed over.
+  step "the agent asks a newer question", context do
+    snoozed_at = JS.epoch_ms(World.thread(context, "Refactor cart")["snoozedAt"])
+    id = "request-#{System.unique_integer([:positive])}"
+
+    World.put_entity(context, "Refactor cart", "runtime-request", id, %{
+      "s" => %{
+        "id" => id,
+        "threadId" => World.thread_id(context, "Refactor cart"),
+        "status" => "pending",
+        "kind" => "user_input",
+        "createdAt" => JS.iso(snoozed_at + 1)
+      }
+    })
+  end
+
+  step "the user answers the question", context do
+    context = World.answer_questions(context, "Refactor cart", "Red")
+    assert {:ok, _} = context.reply
+    context
+  end
+
+  step "the user wakes the thread", context do
+    id = World.thread_id(context, "Refactor cart")
+    {reply, context} = World.dispatch(context, %{"type" => "thread.unsnooze", "threadId" => id})
+    assert {:ok, _} = reply
+    context
+  end
+
+  step ~r/^"(?<thread>[^"]+)" is no longer snoozed$/, %{args: [thread]} = context do
+    World.await_row(
+      World.thread_id(context, thread),
+      &(not Settlement.snoozed?(&1, System.os_time(:millisecond)))
+    )
+
+    context
+  end
+
+  # Snoozed, then woken by a run that began and failed after the snooze; the snooze
+  # stays on record, as an early wake leaves it.
+  step "{string} was snoozed until tomorrow 09:00 and woke early because its run failed",
+       %{args: [thread]} = context do
+    until = World.local_time(context, "tomorrow 09:00")
+    id = World.thread_id(context, thread)
+
+    {{:ok, _}, context} =
+      World.dispatch(context, %{
+        "type" => "thread.snooze",
+        "threadId" => id,
+        "snoozedUntil" => until
+      })
+
+    context
+    |> World.patch_thread(thread, %{"snoozedAt" => World.iso_from_now(-120_000)})
+    |> World.add_run(thread, "failed", World.iso_from_now(-60_000), %{
+      "completedAt" => World.iso_from_now(-30_000)
+    })
+    |> await_failed(thread)
+    |> tap(&refute(Settlement.snoozed?(World.row(&1, thread), now())))
+  end
+
+  # The row as the snooze left it: flushing the stream's debounced row is its receipt,
+  # where an await could match a row the first snooze left in the mailbox.
+  step "{string} is snoozed until tomorrow 09:00", %{args: [thread]} = context do
+    assert {:ok, _} = context.reply
+    :ok = HalC2.Streams.flush_shell(World.thread_id(context, thread))
+    row = World.row(context, thread)
+    assert Settlement.snoozed?(row, now())
+    assert row["snoozedUntil"] == World.local_time(context, "tomorrow 09:00")
+    context
+  end
+
+  step "it is no longer among the active threads", context do
+    row = World.row(context, "Refactor cart")
+    assert Settlement.snoozed?(row, now())
+    assert HalC2.Mcp.Tools.list_item(row)["snoozed"] == true
+    context
+  end
+
+  # Send now on a message queued behind the running turn steers it in; the fake Codex
+  # answers the steer and ends its turn, and the queued run it came from is cancelled.
+  step "the user steered a running turn with a queued message", context do
+    # A thread of its own: the Background's has no provider for a turn to run on.
+    title = "Steered cart"
+    context = World.working_thread(context, title)
+    {{:ok, _}, context} = World.send_message(context, title, "one more thing")
+    assert [{"one more thing", queued}] = World.queued(context, title)
+    [running] = Enum.filter(World.runs(context, title), &(&1["status"] == "running"))
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "queued-message.promote-to-steer",
+        "threadId" => World.thread_id(context, title),
+        "queuedRunId" => queued["id"],
+        "targetRunId" => running["id"]
+      })
+
+    Map.put(context, :turn_thread, title)
+  end
+
+  # No two-minute wait for a run to take the steered message: the snooze is offered
+  # (`Settlement.queued_turn_start?/2`, which the clients mirror) and accepted.
+  step "the user can snooze the thread immediately", context do
+    id = World.thread_id(context, context.turn_thread)
+    row = World.await_row(id, &(&1["activeRunId"] == nil and &1["activityRunStatus"] == nil))
+    refute Settlement.queued_turn_start?(row, now())
+
+    {reply, context} =
+      World.dispatch(context, %{
+        "type" => "thread.snooze",
+        "threadId" => id,
+        "snoozedUntil" => World.local_time(context, "tomorrow")
+      })
+
+    assert {:ok, _} = reply
+    context
+  end
+
+  defp waiting_for_question(context, thread) do
+    context = context |> World.providers() |> World.dispatch_message(thread, "ask me something")
+    assert {:ok, _} = context.reply
+
+    World.await_row(
+      World.thread_id(context, thread),
+      &match?(%{"kind" => "user_input"}, &1["pendingRuntimeRequest"])
+    )
+
+    context
+  end
+
+  defp snooze_until_tomorrow(context, thread) do
+    until = World.local_time(context, "tomorrow")
+    id = World.thread_id(context, thread)
+
+    {reply, context} =
+      World.dispatch(context, %{
+        "type" => "thread.snooze",
+        "threadId" => id,
+        "snoozedUntil" => until
+      })
+
+    assert {:ok, _} = reply
+    World.await_row(id, &(&1["snoozedUntil"] == until))
+    Map.put(context, :reply, reply)
+  end
+
+  defp assert_parked(context, thread) do
+    row = World.await_row(World.thread_id(context, thread), &(&1["snoozedUntil"] != nil))
+    assert Settlement.snoozed?(row, now()), "#{thread} is not parked by its snooze"
+  end
+
+  defp now, do: System.os_time(:millisecond)
+
   # --- unread-and-status.feature ---------------------------------------------------
 
   # The shell sits at its prompt after forking a subshell that waits, as a prompt theme's
