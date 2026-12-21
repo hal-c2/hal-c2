@@ -1093,9 +1093,12 @@ defmodule HalC2.Acp.ThreadRuntime do
   # that turn's end), gets fifteen seconds and then fails with its process
   # stopped (`:antigravity_cancel_timeout`); Cursor ten, ending interrupted
   # (`:cursor_cancel_timeout`); every other agent ten, ending interrupted
-  # (`:acp_cancel_timeout`, #382).
+  # (`:acp_cancel_timeout`, #382). OpenCode gets none (upstream #34840): its
+  # turn keeps running, so the MC marks the stop unanswered and offers Force
+  # stop (`HalC2.Orchestration.stop_unanswered/2`), and a late answer still
+  # ends it interrupted (`answered/2`).
   defp arm_cancel_timeout(state) do
-    {message, timeout} =
+    deadline =
       cond do
         bounded_cancel?(state) ->
           {:antigravity_cancel_timeout, HalC2.Acp.Antigravity.cancel_timeout()}
@@ -1103,11 +1106,15 @@ defmodule HalC2.Acp.ThreadRuntime do
         HalC2.Acp.driver(state.agent) == "cursor" ->
           {:cursor_cancel_timeout, HalC2.Acp.cursor_cancel_timeout()}
 
+        opencode?(state) ->
+          nil
+
         true ->
           {:acp_cancel_timeout, HalC2.Acp.cancel_timeout()}
       end
 
-    Process.send_after(self(), {message, state.turn.ids.run}, timeout)
+    with {message, timeout} <- deadline,
+         do: Process.send_after(self(), {message, state.turn.ids.run}, timeout)
   end
 
   defp bounded_cancel?(%{turn: %{ids: %{run: run}}} = state),

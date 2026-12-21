@@ -8,7 +8,10 @@ defmodule HalC2.OpencodeSteerPropTest do
   or failing it, as the steer lands (so OpenCode answers the steer in a loop of its own);
   steer the running turn, with a message whose own loop answers, fails, or keeps working
   until the next steer joins, ends or fails it; interrupt it; rename the thread; send a
-  message and stop it while its session opens, which never reaches OpenCode (#1737).
+  message and stop it while its session opens, which never reaches OpenCode (#1737);
+  send a message whose turn ignores the stop, so the stop is marked unanswered with the
+  turn still running, and finish that turn later on its own, which still ends it
+  interrupted and shows its late answer (upstream #34840).
 
   Turns run on the fake `opencode acp` in `test/support/fake_acp.py`. The model checks
   that each turn ends once, with the status of the last loop it ran (a failed loop
@@ -54,6 +57,10 @@ defmodule HalC2.OpencodeSteerPropTest do
             System.put_env("FAKE_ACP_SESSIONS", sessions)
             System.put_env("FAKE_ACP_HOLD_OPEN", Path.join(home, "hold-open"))
             System.put_env("FAKE_ACP_TRACE", Path.join(home, "opencode.trace"))
+            # The MC's deadlines scaled in their order: a stop is marked unanswered
+            # after an ACP agent's deadline to answer a cancel would have passed.
+            Application.put_env(:hal_c2, :acp_cancel_timeout_ms, 100)
+            Application.put_env(:hal_c2, :stop_unanswered_ms, 300)
             bin = install_fake(home)
 
             HalC2.Prop.start_services([
@@ -90,6 +97,8 @@ defmodule HalC2.OpencodeSteerPropTest do
             System.delete_env("FAKE_ACP_SESSIONS")
             System.delete_env("FAKE_ACP_HOLD_OPEN")
             System.delete_env("FAKE_ACP_TRACE")
+            Application.delete_env(:hal_c2, :acp_cancel_timeout_ms)
+            Application.delete_env(:hal_c2, :stop_unanswered_ms)
 
             (result == :ok)
             |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
@@ -104,13 +113,15 @@ defmodule HalC2.OpencodeSteerPropTest do
   # --- model ----------------------------------------------------------------------
 
   # runs: [{msg, status}] in the order they were made; turn: the running turn's msg,
-  # and how its current loop takes a steer; replies: the steers' answers, in order;
+  # and how its current loop takes a steer (:ignores: it ignores the stop); stopped:
+  # whether that turn ignored a stop; replies: the steers' and late answers, in order;
   # title: the thread's; session_title: OpenCode's session's (nil before a turn).
   def initial_state,
     do: %{
       runs: [],
       turn: nil,
       how: nil,
+      stopped: false,
       replies: [],
       next: 1,
       title: "OpenCode",
@@ -121,11 +132,17 @@ defmodule HalC2.OpencodeSteerPropTest do
 
   def command(%{turn: nil, next: next}) do
     frequency([
-      {4, {:call, __MODULE__, :send, ["m#{next}", oneof([:joins, :ends, :fails])]}},
+      {4, {:call, __MODULE__, :send, ["m#{next}", oneof([:joins, :ends, :fails, :ignores])]}},
       {1, {:call, __MODULE__, :stop_opening, ["m#{next}"]}},
       {1, rename()}
     ])
   end
+
+  def command(%{turn: turn, how: :ignores, stopped: true}),
+    do: frequency([{3, {:call, __MODULE__, :finish_late, [turn]}}, {1, rename()}])
+
+  def command(%{how: :ignores}),
+    do: frequency([{3, {:call, __MODULE__, :interrupt, [:ignores]}}, {1, rename()}])
 
   # `how` is the turn's, for the harness to know whether the steer ends its loop.
   def command(%{next: next, how: how}) do
@@ -133,7 +150,7 @@ defmodule HalC2.OpencodeSteerPropTest do
 
     frequency([
       {3, {:call, __MODULE__, :steer, ["m#{next}", outcome, how]}},
-      {1, {:call, __MODULE__, :interrupt, []}},
+      {1, {:call, __MODULE__, :interrupt, [how]}},
       {1, rename()}
     ])
   end
@@ -143,7 +160,13 @@ defmodule HalC2.OpencodeSteerPropTest do
   def precondition(_state, {:call, _, :rename, _}), do: true
 
   def precondition(%{turn: turn, how: how}, {:call, _, :steer, [_, _, steered]}),
-    do: turn != nil and steered == how
+    do: turn != nil and steered == how and how != :ignores
+
+  def precondition(%{turn: turn, how: how, stopped: stopped}, {:call, _, :interrupt, [stopping]}),
+    do: turn != nil and stopping == how and not stopped
+
+  def precondition(%{turn: turn, stopped: stopped}, {:call, _, :finish_late, [msg]}),
+    do: stopped and turn == msg
 
   def precondition(%{turn: turn}, {:call, _, _, _}), do: turn != nil
 
@@ -156,6 +179,7 @@ defmodule HalC2.OpencodeSteerPropTest do
         runs: runs,
         turn: msg,
         how: how,
+        stopped: false,
         session_title: state.title
     }
   end
@@ -182,19 +206,30 @@ defmodule HalC2.OpencodeSteerPropTest do
     end
   end
 
+  # A turn that ignores the stop keeps running, its stop marked unanswered; when it
+  # finishes on its own it ends interrupted all the same, with its late answer.
+  def next_state(state, _result, {:call, _, :interrupt, [:ignores]}), do: %{state | stopped: true}
   def next_state(state, _result, {:call, _, :interrupt, _}), do: end_turn(state, "interrupted")
+
+  def next_state(state, _result, {:call, _, :finish_late, [msg]}),
+    do: end_turn(state, "interrupted", [late(msg)])
 
   # `last`: the answer of the loop that ended the turn.
   defp end_turn(%{turn: turn} = state, status, last \\ []) do
     runs = Enum.map(state.runs, fn {m, s} -> if m == turn, do: {m, status}, else: {m, s} end)
-    %{state | runs: runs, turn: nil, how: nil, replies: state.replies ++ last}
+    %{state | runs: runs, turn: nil, how: nil, stopped: false, replies: state.replies ++ last}
   end
 
   def postcondition(state, call, {reply, projection}) do
     model = next_state(state, nil, call)
 
     reply == :ok and
-      projection == %{runs: model.runs, replies: model.replies, title: model.session_title}
+      projection == %{
+        runs: model.runs,
+        replies: model.replies,
+        title: model.session_title,
+        unanswered: if(model.stopped, do: [model.turn], else: [])
+      }
   end
 
   # --- commands ---------------------------------------------------------------------
@@ -214,17 +249,20 @@ defmodule HalC2.OpencodeSteerPropTest do
   end
 
   # `how`: whether the turn's loop takes a steer in (:joins), or ends (:ends) or fails
-  # (:fails) as it lands.
-  def send(msg, how) do
-    text =
-      case how do
-        :joins -> "wait #{msg}"
-        :ends -> "wait #{msg}, it ends as steered"
-        :fails -> "wait #{msg}, it fails as steered"
-      end
+  # (:fails) as it lands, or ignores the stop (:ignores).
+  def send(msg, how),
+    do:
+      reply(
+        Orchestration.dispatch(message(msg, send_text(msg, how), "queue_after_active", "auto")),
+        []
+      )
 
-    reply(Orchestration.dispatch(message(msg, text, "queue_after_active", "auto")), [])
-  end
+  defp send_text(msg, :joins), do: "wait #{msg}"
+  defp send_text(msg, :ends), do: "wait #{msg}, it ends as steered"
+  defp send_text(msg, :fails), do: "wait #{msg}, it fails as steered"
+  defp send_text(msg, :ignores), do: "wait #{msg}, it ignores the stop"
+
+  defp late(msg), do: "late: " <> send_text(msg, :ignores)
 
   # `outcome`: whether the steer's loop, if it runs one of its own, answers, fails, or
   # keeps working (`{:keeps, how}`, `how` as for `send/2`); `how`: the turn's.
@@ -235,7 +273,7 @@ defmodule HalC2.OpencodeSteerPropTest do
 
     # A loop of its own that keeps working ends no run, and shows its answer.
     if match?({:keeps, _}, outcome) and how != :joins,
-      do: reply(result, [], "steered: " <> text),
+      do: reply(result, [], replies: "steered: " <> text),
       else: reply(result, active_runs())
   end
 
@@ -357,9 +395,28 @@ defmodule HalC2.OpencodeSteerPropTest do
     end
   end
 
-  def interrupt do
+  # `how`: the turn's. One that ignores the stop keeps running until its stop is marked
+  # unanswered.
+  def interrupt(:ignores) do
+    running = for run <- runs(current()), run["status"] in @active, do: run["userMessageId"]
+    result = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @tid})
+    reply(result, [], Enum.map(running, &{:unanswered, &1}))
+  end
+
+  def interrupt(_how) do
     ending = active_runs()
     reply(Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @tid}), ending)
+  end
+
+  # Lets the turn of `msg`, which ignored its stop, finish on its own (the fake's
+  # `stop_waiting`): it ends, and shows its late answer, only if the MC still holds
+  # its connection.
+  def finish_late(msg) do
+    trace = System.fetch_env!("FAKE_ACP_TRACE")
+    ending = active_runs()
+    File.write!(trace <> ".finish", "")
+    System.cmd("kill", ["-USR1", File.read!(trace <> ".waiting")], stderr_to_stdout: true)
+    reply({:ok, %{}}, ending, replies: late(msg))
   end
 
   defp message(msg, text, mode, intent) do
@@ -391,8 +448,9 @@ defmodule HalC2.OpencodeSteerPropTest do
 
   defp active_runs, do: for(run <- runs(current()), run["status"] in @active, do: run["id"])
 
-  # `shown`: an answer the thread shows once it settled.
-  defp reply(result, ending, shown \\ nil) do
+  # `until`: what the thread shows once it settled, an answer (`replies:`) or a running
+  # turn's stop marked unanswered (`unanswered:`, its msg).
+  defp reply(result, ending, until \\ []) do
     reply =
       case result do
         {:ok, %{}} -> :ok
@@ -400,12 +458,12 @@ defmodule HalC2.OpencodeSteerPropTest do
         other -> {:unexpected, other}
       end
 
-    {reply, settled(ending, shown, System.monotonic_time(:millisecond) + @wait_ms)}
+    {reply, settled(ending, until, System.monotonic_time(:millisecond) + @wait_ms)}
   end
 
   # Waits until the runs in `ending` ended, no run is still starting, and the thread
-  # shows `shown`.
-  defp settled(ending, shown, deadline) do
+  # shows `until`.
+  defp settled(ending, until, deadline) do
     flush()
     state = current()
     by_id = Map.new(runs(state), &{&1["id"], &1})
@@ -416,11 +474,11 @@ defmodule HalC2.OpencodeSteerPropTest do
 
     projection = projection(state)
 
-    if quiet? and (shown == nil or shown in projection.replies) do
+    if quiet? and Enum.all?(until, fn {key, value} -> value in Map.fetch!(projection, key) end) do
       projection
     else
       receive do
-        {:hal_c2_stream, @tid, _} -> settled(ending, shown, deadline)
+        {:hal_c2_stream, @tid, _} -> settled(ending, until, deadline)
       after
         max(deadline - System.monotonic_time(:millisecond), 0) -> {:timeout, projection}
       end
@@ -436,15 +494,25 @@ defmodule HalC2.OpencodeSteerPropTest do
   end
 
   defp projection(state) do
+    items = StreamState.get(state, "turn-item")
+
     %{
       runs: for(run <- runs(state), do: {run["userMessageId"], run["status"]}),
       replies:
         for(
           m <- state |> StreamState.list("message") |> Enum.sort_by(& &1["createdAt"]),
-          m["role"] == "assistant" and String.starts_with?(m["text"] || "", "steered:"),
+          m["role"] == "assistant" and String.starts_with?(m["text"] || "", ["steered:", "late:"]),
           do: String.trim_trailing(m["text"])
         ),
-      title: session_title(state)
+      title: session_title(state),
+      # The running turns whose stop is marked unanswered.
+      unanswered:
+        for(
+          run <- runs(state),
+          run["status"] in @active,
+          items["turn-item:run:#{run["id"]}:signal:interrupt-request"]["unresponsiveAt"],
+          do: run["userMessageId"]
+        )
     }
   end
 

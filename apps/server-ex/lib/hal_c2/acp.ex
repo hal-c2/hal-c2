@@ -512,7 +512,8 @@ defmodule HalC2.Acp do
   How long a stopped turn of any other ACP agent waits for the agent to answer
   its prompt after `session/cancel` before the turn ends as interrupted anyway
   and its process is stopped (#382). Antigravity has its own, longer bound
-  (`HalC2.Acp.Antigravity.cancel_timeout/0`).
+  (`HalC2.Acp.Antigravity.cancel_timeout/0`); OpenCode has none, and is offered
+  Force stop instead (upstream #34840).
   """
   def cancel_timeout,
     do: Application.get_env(:hal_c2, :acp_cancel_timeout_ms, 10_000)
