@@ -169,7 +169,10 @@ defmodule HalC2.StreamsPropTest do
   # reads: reader => %{id: stream, fold: the stream as the reader took it}
   # shell: stream => what `shell_row/1` last saw of its row, while nothing but streamed
   #   deltas (`delta?/1`) were committed to it since
-  def initial_state, do: %{seq: 0, streams: %{}, subs: %{}, tags: 0, reads: %{}, shell: %{}}
+  # flushed: the streams whose row was written with nothing committed to them since, so
+  #   their debounce timers, when they fire, write nothing more
+  def initial_state,
+    do: %{seq: 0, streams: %{}, subs: %{}, tags: 0, reads: %{}, shell: %{}, flushed: MapSet.new()}
 
   def command(state) do
     base = [
@@ -203,7 +206,8 @@ defmodule HalC2.StreamsPropTest do
       {1, {:call, __MODULE__, :restart_store, []}},
       {2, {:call, __MODULE__, :bulk, [stream(), oneof([600, @max_replay + 1])]}},
       {6, {:call, __MODULE__, :open_read, [oneof(@readers), stream()]}},
-      {3, {:call, __MODULE__, :shell_row, [stream()]}}
+      {3, {:call, __MODULE__, :shell_row, [stream()]}},
+      {3, {:call, __MODULE__, :debounce, [stream()]}}
     ]
 
     reads = Map.keys(state.reads)
@@ -636,10 +640,12 @@ defmodule HalC2.StreamsPropTest do
     do: stop_subs(state, fn {_, s} -> s == id end)
 
   def next_state(state, _result, {:call, _, :to_legacy, [id, _]}),
-    do: stop_subs(state, fn {_, s} -> s == id end)
+    do: state |> stop_subs(fn {_, s} -> s == id end) |> unflushed(id)
 
   def next_state(state, _result, {:call, _, :locked_load, [id, _]}),
-    do: stop_subs(state, fn {_, s} -> s == id end)
+    do: state |> stop_subs(fn {_, s} -> s == id end) |> unflushed(id)
+
+  def next_state(state, _result, {:call, _, :locked_write, [id]}), do: unflushed(state, id)
 
   def next_state(state, _result, {:call, _, :restart_streams, []}),
     do: stop_subs(state, fn _ -> true end)
@@ -662,7 +668,10 @@ defmodule HalC2.StreamsPropTest do
     do: %{state | reads: Map.delete(state.reads, reader)}
 
   def next_state(state, result, {:call, _, :shell_row, [id]}),
-    do: put_in(state.shell[id], result)
+    do: state |> put_in([:shell, id], result) |> flushed(id)
+
+  # Every timer has fired, the pending one writing the row.
+  def next_state(state, _result, {:call, _, :debounce, [id]}), do: flushed(state, id)
 
   # Each delta is a commit of its own, as the turn writer flushes them, so a watcher
   # is told of each one.
@@ -670,6 +679,7 @@ defmodule HalC2.StreamsPropTest do
     changes
     |> Enum.reduce(state, &append(&2, id, [&1]))
     |> put_in([:shell, id], result)
+    |> flushed(id)
   end
 
   def next_state(state, _result, _call), do: state
@@ -681,11 +691,22 @@ defmodule HalC2.StreamsPropTest do
     changes = Enum.reject(changes, &match?({_, _, :unchanged}, &1))
 
     cond do
-      changes == [] -> state
-      Enum.all?(changes, &delta?/1) -> append_changes(state, id, changes)
-      true -> state |> append_changes(id, changes) |> Map.update!(:shell, &Map.delete(&1, id))
+      changes == [] ->
+        state
+
+      Enum.all?(changes, &delta?/1) ->
+        state |> append_changes(id, changes) |> unflushed(id)
+
+      true ->
+        state
+        |> append_changes(id, changes)
+        |> Map.update!(:shell, &Map.delete(&1, id))
+        |> unflushed(id)
     end
   end
+
+  defp flushed(state, id), do: %{state | flushed: MapSet.put(state.flushed, id)}
+  defp unflushed(state, id), do: %{state | flushed: MapSet.delete(state.flushed, id)}
 
   # A reply streaming in: text appended to a transcript entry already there. The
   # generators append only to an entry that has the text.
@@ -833,6 +854,20 @@ defmodule HalC2.StreamsPropTest do
     end
   end
 
+  # Only the pending timer writes the row, as it is; one a flush or an earlier timer
+  # overtook writes nothing.
+  def postcondition(state, {:call, _, :debounce, [id]}, %{pushed: pushed, fired: fired}) do
+    kept =
+      case state.shell do
+        %{^id => %{now: seen}} -> Enum.all?(pushed ++ fired, &(&1 == seen))
+        _ -> true
+      end
+
+    tagged(:one_timer_writes, length(fired) <= 1) and
+      tagged(:flush_settled, fired == [] or not MapSet.member?(state.flushed, id)) and
+      tagged(:debounced_row_kept, kept)
+  end
+
   # The reply changed nothing the row shows, nor did anything since it was last seen.
   def postcondition(state, {:call, _, :stream_reply, [id, _]}, got) do
     postcondition(state, {:call, __MODULE__, :shell_row, [id]}, got.before) and
@@ -968,10 +1003,10 @@ defmodule HalC2.StreamsPropTest do
 
   defp collector(name), do: Process.get({:collector, name})
 
-  def commit(id, changes), do: Streams.commit(id, :thread, changes)
+  def commit(id, changes), do: Streams.commit(id, :thread, changes) |> timer_set(id)
 
   def transact(id, changes),
-    do: Streams.transact(id, :thread, fn st -> {changes, comparable(st)} end)
+    do: Streams.transact(id, :thread, fn st -> {changes, comparable(st)} end) |> timer_set(id)
 
   # A failing decision fails its caller only: the stream, its state and its
   # subscribers stay as they were (`subscribers`/`check` see to the last two).
@@ -994,7 +1029,37 @@ defmodule HalC2.StreamsPropTest do
     Streams.stop(id)
   end
 
-  def bulk(id, n), do: Streams.commit(id, :thread, bulk_changes(n))
+  def bulk(id, n), do: Streams.commit(id, :thread, bulk_changes(n)) |> timer_set(id)
+
+  # Keeps the sidebar row timer the stream set (its message), for `debounce/1` to
+  # deliver as time passing would; passes `result` through.
+  defp timer_set(result, id) do
+    with [{pid, _}] <- Registry.lookup(HalC2.Streams.Registry, id),
+         %{shell_scheduled: ref} when is_reference(ref) <- :sys.get_state(pid),
+         do: Process.put({:timers, id}, [{pid, ref} | Process.get({:timers, id}, [])])
+
+    result
+  end
+
+  # Time passing for the stream's sidebar row: every timer it set fires, those a flush
+  # or an earlier timer overtook as well, in the order they were set. `pushed` holds
+  # the rows put before (a timer that fired on its own), `fired` the rows they put.
+  def debounce(id) do
+    timers = Process.delete({:timers, id}) || []
+    pid = with [{pid, _}] <- Registry.lookup(HalC2.Streams.Registry, id), do: pid
+
+    # What the stream already put reaches the recorder before this sync does.
+    if is_pid(pid), do: :ok = Streams.flush_shell(id)
+    pushed = ShellRecorder.take(Process.get(:shell), id)
+
+    if is_pid(pid) do
+      for {^pid, ref} <- Enum.reverse(timers), do: send(pid, {:shell, ref})
+      # Nothing is pending now, so this only orders their rows before the take.
+      :ok = Streams.flush_shell(id)
+    end
+
+    %{pushed: pushed, fired: ShellRecorder.take(Process.get(:shell), id)}
+  end
 
   defp kept?(seen, got), do: got.now == seen and Enum.all?(got.pushed, &(&1 == seen))
 
@@ -1004,7 +1069,7 @@ defmodule HalC2.StreamsPropTest do
     before = shell_row(id)
 
     for change <- changes do
-      {:ok, _} = Streams.commit(id, :thread, [change])
+      {:ok, _} = commit(id, [change])
       :ok = Streams.flush_shell(id)
     end
 

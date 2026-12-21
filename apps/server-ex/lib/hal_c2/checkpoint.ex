@@ -852,6 +852,8 @@ defmodule HalC2.Checkpoint do
   # The populated submodules under `cwd` the commits (checkpoints, or HEAD) record,
   # read from their trees; a commit without `.gitmodules` (or no commit: a HEAD not
   # born yet) records none.
+  defp recorded_submodules(_cwd, []), do: {:ok, []}
+
   defp recorded_submodules(cwd, commits) do
     input = Enum.map_join(commits, &"#{&1}:.gitmodules\n")
 

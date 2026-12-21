@@ -17,8 +17,8 @@
 # (steps in test/steps/plugins/memory_steps.exs); what the agents call is fed to the
 # plugin as the MC's turn feed would. The page is covered by
 # plugins/memory/test/tst_MemoryPage.qml against a fake MC part; desktop tst_Features
-# steps are the follow-up that takes the @backlog-desktop tags off, and phones show
-# no plugin pages yet (@backlog-mobile).
+# steps are the follow-up that takes the @backlog-desktop tags off, and the phone's
+# runner takes the same steps for the @backlog-mobile ones.
 
 @plugin-memory
 Feature: Memory

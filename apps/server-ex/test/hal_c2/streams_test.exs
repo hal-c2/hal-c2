@@ -709,6 +709,26 @@ defmodule HalC2.StreamsTest do
              for({{_, "th-4"}, kind_row} <- HalC2.Shell.rows(), do: kind_row)
   end
 
+  # The row reads every message and turn item a thread has in memory, so a flush that
+  # left its timer to fire rebuilt it once more for nothing, in the middle of whatever
+  # the stream decided next (a control command on a long thread, say).
+  test "a flushed sidebar row is not rebuilt when its debounce fires" do
+    {:ok, _} = Streams.commit("th-22", :thread, thread("th-22"))
+    server = Streams.ensure("th-22")
+    :ok = Streams.flush_shell("th-22")
+
+    :erlang.trace_pattern({HalC2.Projection, :row, 3}, true, [])
+    on_exit(fn -> :erlang.trace_pattern({HalC2.Projection, :row, 3}, false, []) end)
+    :erlang.trace(server, true, [:receive, :call])
+
+    # The debounce the commit set, delivered after the flush and now handled.
+    assert_receive {:trace, ^server, :receive, {:shell, _ref}}, 5_000
+    _ = :sys.get_state(server)
+    :erlang.trace(server, false, [:receive, :call])
+
+    refute_received {:trace, ^server, :call, {HalC2.Projection, :row, _}}
+  end
+
   # The first row of `id` the shell has sent this process, whatever else came with it
   # or before it.
   defp shell_row_sent(id) do

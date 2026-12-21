@@ -189,9 +189,12 @@ defmodule HalC2.Command do
   defp signal_group(group, signal), do: HalC2.Subprocess.signal_group(group, signal)
   defp gone?(group, until), do: HalC2.Subprocess.group_gone?(group, until)
 
+  # Empty input only closes stdin: Exile raises on an empty write, which kills its
+  # server and with it the run.
   defp write(process, input) do
     with :ok <- Exile.Process.change_pipe_owner(process, :stdin, self()),
-         :ok <- Exile.Process.write(process, input) do
+         :ok <-
+           if(IO.iodata_length(input) == 0, do: :ok, else: Exile.Process.write(process, input)) do
       Exile.Process.close_stdin(process)
     end
   end

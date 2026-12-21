@@ -1048,6 +1048,143 @@ Item {
             compare(find("cliproxyapiKeyValue").text, "");
         }
 
+        function test_an_openai_compatible_key_group_sends_its_priority_and_models() {
+            plugin.publish("status", test.status({
+                keyProviders: [
+                    { id: "claude", label: "Claude" },
+                    { id: "openai-compatibility", label: "OpenAI-compatible" }
+                ]
+            }));
+            tryVerify(() => find("cliproxyapiKeyProvider") !== null);
+            verify(!find("cliproxyapiKeyPriority").visible);
+            verify(!find("cliproxyapiKeyModels").visible);
+            find("cliproxyapiKeyProvider").currentIndex = 1;
+            tryVerify(() => find("cliproxyapiKeyPriority").visible && find("cliproxyapiKeyModels").visible);
+            find("cliproxyapiKeyValue").text = "sk-group";
+            find("cliproxyapiKeyGroup").text = "Team";
+            find("cliproxyapiKeyPriority").text = "7";
+            find("cliproxyapiKeyModels").text = "gpt-5=latest, gpt-4o";
+            mouseClick(find("cliproxyapiAddKey"));
+            compare(asked(), [
+                {
+                    method: "addKey",
+                    input: {
+                        provider: "openai-compatibility",
+                        apiKey: "sk-group",
+                        baseUrl: "",
+                        groupName: "Team",
+                        priority: 7,
+                        models: [{ name: "gpt-5", alias: "latest" }, { name: "gpt-4o" }]
+                    }
+                }
+            ]);
+            compare(find("cliproxyapiKeyPriority").text, "");
+            compare(find("cliproxyapiKeyModels").text, "");
+        }
+
+        function test_a_priority_that_is_not_a_whole_number_is_left_to_the_mc() {
+            plugin.publish("status", test.status({
+                keyProviders: [{ id: "openai-compatibility", label: "OpenAI-compatible" }]
+            }));
+            tryVerify(() => find("cliproxyapiKeyPriority").visible);
+            plugin.refusal = "Priority is a whole number.";
+            find("cliproxyapiKeyValue").text = "sk-group";
+            find("cliproxyapiKeyPriority").text = "high";
+            mouseClick(find("cliproxyapiAddKey"));
+            compare(asked()[0].input.priority, "high");
+            tryVerify(() => find("cliproxyapiProblem").text === "Priority is a whole number.");
+            // What was typed stays to be corrected.
+            compare(find("cliproxyapiKeyValue").text, "sk-group");
+        }
+
+        function test_a_key_is_headed_by_the_mc_family_label() {
+            plugin.publish("status", test.status({
+                keyProviders: [{ id: "meta", label: "Meta / Muse" }]
+            }));
+            plugin.publish("keys", {
+                keys: [{ provider: "meta", id: "m1", masked: "sk-t…mnop", baseUrl: "https://api.example.com" }]
+            });
+            tryVerify(() => find("cliproxyapiKey:meta:0") !== null);
+            compare(find("cliproxyapiKey:meta:0").children[1].children[0].text, "Meta / Muse · sk-t…mnop · https://api.example.com");
+        }
+
+        function test_a_standalone_provider_is_added_from_the_page() {
+            // claude and codex have rows; the rest can be added.
+            tryVerify(() => find("cliproxyapiStandaloneProvider") !== null);
+            compare(find("cliproxyapiStandaloneProvider").model, ["Gemini", "OpenCode", "Pi", "Kimi", "Qwen"]);
+            find("cliproxyapiStandaloneProvider").currentIndex = 1;
+            mouseClick(find("cliproxyapiAddStandalone"));
+            compare(asked(), [{ method: "addInstance", input: { name: "opencode" } }]);
+        }
+
+        function test_a_standalone_pick_follows_its_provider_and_is_never_sent_as_another() {
+            const row = name => ({ name: name, instanceId: "plugin_cliproxyapi_" + name, label: name + " via CLIProxyAPI", state: "added" });
+            tryVerify(() => find("cliproxyapiStandaloneProvider") !== null);
+            const select = find("cliproxyapiStandaloneProvider");
+            const add = find("cliproxyapiAddStandalone");
+            // The user picks Pi with the keyboard, as the control itself picks: assigning
+            // currentIndex here would break the Select's index binding.
+            select.box.forceActiveFocus();
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Down);
+            compare(select.currentText, "Pi");
+
+            // Gemini gets a row elsewhere: the list shifts, the pick stays on Pi.
+            plugin.publish("status", test.status({ instances: ["claude", "codex", "gemini"].map(row) }));
+            compare(select.model, ["OpenCode", "Pi", "Kimi", "Qwen"]);
+            compare(select.currentText, "Pi");
+            mouseClick(add);
+            compare(asked(), [{ method: "addInstance", input: { name: "pi" } }]);
+
+            // Pi is added: nothing is chosen, and Add sends nothing.
+            plugin.publish("status", test.status({ instances: ["claude", "codex", "gemini", "pi"].map(row) }));
+            compare(select.model, ["OpenCode", "Kimi", "Qwen"]);
+            compare(select.currentIndex, -1);
+            verify(!add.enabled);
+            mouseClick(add);
+            compare(asked().length, 1);
+
+            // The next pick is sent as picked.
+            select.box.forceActiveFocus();
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Down);
+            compare(select.currentText, "Qwen");
+            mouseClick(add);
+            compare(asked()[1], { method: "addInstance", input: { name: "qwen" } });
+        }
+
+        function test_takeover_is_limited_to_the_chosen_providers() {
+            plugin.publish("status", test.status({ takeOverProviders: ["claude", "codex"] }));
+            tryVerify(() => find("cliproxyapiTakeOver:claude").variant === "soft");
+            compare(find("cliproxyapiTakeOver:qwen").variant, "ghost");
+            mouseClick(find("cliproxyapiTakeOver:claude"));
+            mouseClick(find("cliproxyapiTakeOver:qwen"));
+            compare(asked(), [
+                { method: "setTakeOver", input: { providers: ["codex"] } },
+                { method: "setTakeOver", input: { providers: ["claude", "codex", "qwen"] } }
+            ]);
+        }
+
+        function test_a_taken_over_row_names_its_local_instance() {
+            plugin.publish("status", test.status({
+                takeOverLocalProviders: true,
+                takeOverProviders: ["qwen", "gemini"],
+                instances: [
+                    { name: "claude", instanceId: "plugin_cliproxyapi_claude", label: "Claude via CLIProxyAPI", state: "added" },
+                    { name: "gemini", instanceId: "gemini-local", localInstanceId: "gemini-local", label: "Gemini CLI", state: "routed" },
+                    { name: "qwen", instanceId: "qwen", localInstanceId: "qwen", label: "Qwen via CLIProxyAPI", state: "not_installed" }
+                ]
+            }));
+            tryVerify(() => find("cliproxyapiInstanceBadge:gemini").text === "Routed");
+            compare(find("cliproxyapiInstanceText:gemini").text, "Gemini CLI (gemini-local) · routed through CLIProxyAPI");
+            compare(find("cliproxyapiInstanceBadge:qwen").text, "Not installed");
+            compare(find("cliproxyapiInstanceText:qwen").text, "Qwen via CLIProxyAPI (qwen) · not installed on this machine");
+            compare(find("cliproxyapiInstanceText:claude").text, "Claude via CLIProxyAPI · in Settings → Providers");
+            compare(find("cliproxyapiTakeOver:qwen").variant, "soft");
+            compare(find("cliproxyapiTakeOver:claude").variant, "ghost");
+        }
+
         function test_new_key_shapes_render_with_their_badges() {
             plugin.publish("keys", {
                 keys: [
@@ -1175,6 +1312,7 @@ Item {
                         tokens: 1500,
                         reasoningEffort: "",
                         serviceTier: "",
+                        errorCode: "rate_limited",
                         error: "rate limited\nretry after 60s"
                     }
                 ]
@@ -1182,6 +1320,10 @@ Item {
             tryVerify(() => find("cliproxyapiRequest:r1") !== null);
             verify(find("cliproxyapiRequest:r2") !== null);
             verify(find("cliproxyapiRequest:r1").visible);
+            // The proxy's error code shows beside a failed request, and nothing beside a good one.
+            compare(find("cliproxyapiRequestCode:r2").text, "rate_limited");
+            verify(find("cliproxyapiRequestCode:r2").visible);
+            verify(!find("cliproxyapiRequestCode:r1").visible);
             mouseClick(find("cliproxyapiRequestsFailed"));
             tryVerify(() => find("cliproxyapiRequest:r1") === null);
             verify(find("cliproxyapiRequest:r2") !== null);

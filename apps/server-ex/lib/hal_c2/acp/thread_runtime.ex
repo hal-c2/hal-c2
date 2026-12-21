@@ -1457,8 +1457,13 @@ defmodule HalC2.Acp.ThreadRuntime do
   # Background work stops with the agent process either way (released when idle, or
   # stopped with its thread); when the MC itself stops, its next boot ends what is
   # left (`HalC2.Orchestration.Recovery`).
+  #
+  # It leaves the registry first, as a release does: the turn it fails here lets the
+  # thread's queue start the next one while this runtime still stops its agent, and a
+  # lookup must start a new runtime for it, not hand it this one.
   @impl true
   def terminate(reason, %{turn: turn} = state) when turn != nil do
+    Registry.unregister(@registry, state.thread_id)
     Durable.leaving(state, &flush(&1, :timer))
     close_mcp_bridge(state)
 
@@ -1475,6 +1480,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   def terminate(_reason, state) do
+    Registry.unregister(@registry, state.thread_id)
     Durable.leaving(state, &flush(&1, :timer))
     close_mcp_bridge(state)
     # Stopping with the MC, its work goes on in the program, or the next boot ends it.

@@ -2572,15 +2572,16 @@ defmodule HalC2.Steps.Providers.Cursor do
     context.threads["Cursor"] |> HalC2.ProviderLog.path() |> File.read!()
   end
 
+  # The log's NTIVE records; the CANON lines beside them are HAL-C2's committed changes.
   step "the protocol log records the model and mode of the run", context do
-    options =
-      context
-      |> protocol_log()
-      |> String.split("\n", trim: true)
-      |> Enum.map(fn line ->
-        line |> String.split("NTIVE: ", parts: 2) |> List.last() |> JSON.decode!()
-      end)
-      |> Enum.find(&(&1["kind"] == "session-options"))
+    assert [options | _] =
+             for(
+               line <- context |> protocol_log() |> String.split("\n", trim: true),
+               [_, json] <- [Regex.run(~r/^\[[^\]]+\] NTIVE: (.*)$/, line)],
+               record = JSON.decode!(json),
+               record["kind"] == "session-options",
+               do: record
+             )
 
     assert options["model"] == "gpt-5"
     assert options["permissionMode"] == "full-access"

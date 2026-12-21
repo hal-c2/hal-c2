@@ -141,9 +141,17 @@ fn count(value: &Json) -> usize {
     value.as_array().map_or(0, Vec::len)
 }
 
-/// The desktop's own window, drawn by DefaultShell as the app draws it.
+/// The app's own window: the surface's (the phone's root), or else
+/// DefaultShell as the desktop draws it.
 pub fn shell(world: &mut World) -> Outcome<Brick> {
     if let Some((brick, _)) = world.part::<PluginWorld>().window {
+        return Ok(brick);
+    }
+    if let Some(brick) = crate::surface::plugin_window(world)? {
+        let Some(root) = brick.root(world) else {
+            fail!("the app's window is not on screen")
+        };
+        world.part::<PluginWorld>().window = Some((brick, root));
         return Ok(brick);
     }
     if world.shell_subscriptions() == 0 {

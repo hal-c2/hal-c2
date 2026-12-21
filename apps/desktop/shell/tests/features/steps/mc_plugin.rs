@@ -779,6 +779,41 @@ fn set_setting(world: &mut World, key: &str, value: Value) -> Outcome {
     call(world, page, "set", &[string(key), value]).map(|_| ())
 }
 
+/// Sets `key` to `value` on plugin `id`'s settings page and saves it, as the
+/// user does; answers the settings the MC was sent.
+pub fn save_plugin_setting(world: &mut World, id: &str, key: &str, value: Value) -> Outcome<Json> {
+    let before = calls_of(world, "plugins.saveSettings").len();
+    open_settings(world, id)?;
+    set_setting(world, key, value)?;
+    let save = wait_named(world, "pluginSettingsSave")?;
+    let brick = shell(world)?;
+    let page = wait_named(world, "pluginSettings")?;
+    world.wait_for_with(
+        |w| brick.flag(w, save, "visible") && brick.flag(w, save, "enabled"),
+        |w| {
+            format!(
+                "Save to be enabled (dirty {}, saving {:?})",
+                brick.flag(w, page, "dirty"),
+                brick.read(w, page, "saving")
+            )
+        },
+    )?;
+    // A plugin with many settings has Save below the fold, out of a pointer's
+    // reach: the button is pressed as its own `clicked` does.
+    expect!(
+        world.engine().emit_by_name(save, "clicked", &[]).is_ok(),
+        "Save cannot be pressed"
+    );
+    world.sync()?;
+    world.wait_for("the settings to be saved", |w| {
+        calls_of(w, "plugins.saveSettings").len() > before
+    })?;
+    Ok(calls_of(world, "plugins.saveSettings")
+        .pop()
+        .map(|rpc| rpc.payload["settings"].clone())
+        .unwrap_or_default())
+}
+
 fn ask_page(world: &mut World, page: ObjectId, environment: &str) -> Outcome {
     call(world, page, "ask", &[string(environment)]).map(|_| ())
 }

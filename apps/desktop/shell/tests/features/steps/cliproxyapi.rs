@@ -14,7 +14,7 @@ use serde_json::{Map, Value as Json, json};
 
 use super::mc_plugin::{
     FakePluginPart, entry_of, fake_plugin_part, manifest, named, package, publish_topic,
-    run_fake_plugin, shown_named, switch_to_tab,
+    run_fake_plugin, save_plugin_setting, shown_named, switch_to_tab,
 };
 use super::plugin::{click_item, shell};
 use crate::brick::Brick;
@@ -42,6 +42,30 @@ const OAUTH: [(&str, &str, &str); 8] = [
     ("meta", "Meta / Muse", "device"),
 ];
 
+/// The upstream key families the MC part takes, with its labels (cliproxyapi.ex).
+const KEY_FAMILIES: [(&str, &str); 8] = [
+    ("claude", "Claude"),
+    ("codex", "Codex"),
+    ("gemini", "Gemini"),
+    ("vertex", "Vertex"),
+    ("xai", "xAI"),
+    ("meta", "Meta / Muse"),
+    ("interactions", "Interactions"),
+    ("openai-compatibility", "OpenAI-compatible"),
+];
+
+/// The local providers the plugin adds standalone or takes over, with the
+/// names of their instances (plugins/cliproxyapi/mc/instances.ex).
+const LOCAL: [(&str, &str); 7] = [
+    ("claude", "Claude"),
+    ("codex", "Codex"),
+    ("gemini", "Gemini"),
+    ("opencode", "OpenCode"),
+    ("pi", "Pi"),
+    ("kimi", "Kimi"),
+    ("qwen", "Qwen"),
+];
+
 /// The MC part's state: the proxy's, its accounts and the sign-in under way.
 struct FakeCliProxyApi {
     mode: String,
@@ -61,6 +85,19 @@ struct FakeCliProxyApi {
     plugin_oauth: Vec<Json>,
     /// Whether the provider approved the device sign-in under way.
     approved: bool,
+    /// Upstream keys added from the page, masked as the MC part lists them.
+    keys: Vec<Json>,
+    /// Standalone providers added beyond Claude and Codex.
+    extras: Vec<String>,
+    /// The local providers installed on the machine: (name, instance).
+    local: Vec<(String, String)>,
+    takeover: bool,
+    /// The providers takeover routes, when the user chose some.
+    takeover_providers: Option<Vec<String>>,
+    /// Requests the proxy handed out, as the MC part lists them sanitized.
+    requests: Vec<Json>,
+    in_flight: u64,
+    routing: String,
 }
 
 impl Default for FakeCliProxyApi {
@@ -78,6 +115,14 @@ impl Default for FakeCliProxyApi {
             accounts: Vec::new(),
             plugin_oauth: Vec::new(),
             approved: false,
+            keys: Vec::new(),
+            extras: Vec::new(),
+            local: Vec::new(),
+            takeover: false,
+            takeover_providers: None,
+            requests: Vec::new(),
+            in_flight: 0,
+            routing: "round-robin".into(),
         }
     }
 }
@@ -91,20 +136,76 @@ fn instance(name: &str, label: &str) -> Json {
            "label": label, "state": "added"})
 }
 
+fn local_label(name: &str) -> String {
+    let named = LOCAL
+        .iter()
+        .find(|(id, _)| *id == name)
+        .map_or(name, |(_, label)| label);
+    format!("{named} via CLIProxyAPI")
+}
+
+fn takeover_selection(fake: &FakeCliProxyApi) -> Vec<String> {
+    fake.takeover_providers
+        .clone()
+        .unwrap_or_else(|| LOCAL.iter().map(|(name, _)| name.to_string()).collect())
+}
+
+/// The page's provider rows, as the MC part's `instance_rows` gives them:
+/// standalone instances, and under takeover a route for each chosen provider
+/// in place of its standalone one.
+fn instance_rows(fake: &FakeCliProxyApi) -> Vec<Json> {
+    let mut names = vec!["claude".to_owned(), "codex".to_owned()];
+    for extra in &fake.extras {
+        if !names.contains(extra) {
+            names.push(extra.clone());
+        }
+    }
+    let standalone = names.iter().map(|name| {
+        let mut row = instance(name, &local_label(name));
+        if name == "codex" && !fake.codex_taken.is_empty() {
+            row["state"] = json!("taken");
+            row["message"] = json!(fake.codex_taken);
+        }
+        row
+    });
+    if !fake.takeover {
+        return standalone.collect();
+    }
+    let selected = takeover_selection(fake);
+    let routes =
+        selected.iter().map(
+            |name| match fake.local.iter().find(|(local, _)| local == name) {
+                Some((_, id)) => json!({"name": name, "instanceId": id, "localInstanceId": id,
+                                    "label": local_label(name).replace(" via CLIProxyAPI", ""),
+                                    "state": "routed", "status": "routed", "message": null}),
+                None => json!({"name": name, "instanceId": name, "localInstanceId": name,
+                           "label": local_label(name), "state": "not_installed",
+                           "status": "not_installed", "message": null}),
+            },
+        );
+    standalone
+        .filter(|row| !selected.contains(&text(&row["name"])))
+        .chain(routes)
+        .collect()
+}
+
 fn status(mc: &mut FakeMc) -> Json {
     let fake = state(mc);
-    let mut codex = instance("codex", "Codex via CLIProxyAPI");
-    if !fake.codex_taken.is_empty() {
-        codex["state"] = json!("taken");
-        codex["message"] = json!(fake.codex_taken);
-    }
+    let families: Vec<Json> = KEY_FAMILIES
+        .iter()
+        .map(|(id, label)| json!({"id": id, "label": label}))
+        .collect();
     json!({"mode": fake.mode, "state": fake.state, "message": fake.message,
            "pid": 4242, "restarts": 0, "output": [], "version": "8.1.29",
            "pinned": "8.1.29", "latest": null,
            "binary": "/data/cliproxyapi/bin/cli-proxy-api", "source": "download",
            "address": fake.address, "error": null,
            "oauthProviders": oauth_providers(fake),
-           "instances": [instance("claude", "Claude via CLIProxyAPI"), codex]})
+           "keyProviders": families,
+           "takeOverLocalProviders": fake.takeover,
+           "takeOverProviders": takeover_selection(fake),
+           "routingStrategy": fake.routing,
+           "instances": instance_rows(fake)})
 }
 
 fn oauth_providers(fake: &FakeCliProxyApi) -> Json {
@@ -206,11 +307,95 @@ fn usage(mc: &mut FakeMc) -> Json {
 }
 
 fn keys(mc: &mut FakeMc) -> Json {
-    if state(mc).email.is_empty() {
-        return json!([]);
+    let fake = state(mc);
+    let mut listed = Vec::new();
+    if !fake.email.is_empty() {
+        listed.push(
+            json!({"provider": "claude", "id": "k1", "name": "", "baseUrl": "",
+                           "keys": ["sk-a…mnop"]}),
+        );
     }
-    json!([{"provider": "claude", "id": "k1", "name": "", "baseUrl": "",
-            "keys": ["sk-a…mnop"]}])
+    listed.extend(fake.keys.iter().cloned());
+    Json::Array(listed)
+}
+
+/// A key as the MC part shows it: its first and last four characters.
+fn mask(key: &str) -> String {
+    let chars: Vec<char> = key.chars().collect();
+    if chars.len() <= 10 {
+        return "…".into();
+    }
+    let head: String = chars[..4].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{head}…{tail}")
+}
+
+/// `addKey`, as the MC part checks and lists it: the key masked, its group
+/// named by an id that says nothing of it.
+fn add_key(fake: &mut FakeCliProxyApi, input: &Json) -> Result<(), String> {
+    let provider = text(&input["provider"]);
+    if !KEY_FAMILIES.iter().any(|(id, _)| *id == provider) {
+        return Err(format!("Unknown key provider {provider}."));
+    }
+    let priority = &input["priority"];
+    if !priority.is_null() && !priority.is_i64() {
+        return Err("Priority is a whole number.".into());
+    }
+    let masked = mask(&text(&input["apiKey"]));
+    let group = input["groupName"].as_str().filter(|name| !name.is_empty());
+    let models: Vec<Json> = input["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect();
+    let id = format!("key-{}", fake.keys.len() + 1);
+    fake.keys.push(
+        json!({"provider": provider, "id": id, "name": group, "groupName": group,
+                          "baseUrl": input["baseUrl"].as_str().filter(|url| !url.is_empty()),
+                          "priority": priority, "disabled": false, "models": models,
+                          "keys": [masked], "masked": masked}),
+    );
+    Ok(())
+}
+
+/// A failed request as the MC part lists it once it has stripped the
+/// proxy's diagnostics: its headers, query, body and upstream answer gone,
+/// its error's credentials redacted (plugins/cliproxyapi/mc/requests.ex).
+fn sanitized_failed_request() -> Json {
+    json!({"id": "req-secret", "provider": "claude", "model": "claude-sonnet-4",
+           "account": SIGNED_IN, "failed": true, "statusCode": 429,
+           "latencyMs": 300, "ttftMs": 40, "inputTokens": 50, "outputTokens": 10,
+           "cachedTokens": 5, "tokens": 65, "estimatedCostUsd": 0.25,
+           "errorCode": "rate_limited", "error": "Bearer [redacted] api_key=[redacted]"})
+}
+
+/// The `requests` topic: the sanitized items and their summary, as
+/// `Requests.summary` adds them up.
+fn requests(mc: &mut FakeMc) -> Json {
+    let fake = state(mc);
+    let items = &fake.requests;
+    let count = items.len() as u64;
+    let failed = items
+        .iter()
+        .filter(|each| each["failed"] == json!(true))
+        .count() as u64;
+    let sum = |key: &str| -> f64 { items.iter().filter_map(|each| each[key].as_f64()).sum() };
+    let average = |key: &str| (count > 0).then(|| sum(key) / count as f64);
+    let latency_max = items
+        .iter()
+        .filter_map(|each| each["latencyMs"].as_f64())
+        .fold(None, |max: Option<f64>, each| {
+            Some(max.map_or(each, |m| m.max(each)))
+        });
+    let success = (count > 0).then(|| (count - failed) as f64 * 100.0 / count as f64);
+    json!({"summary": {"requests": count, "failed": failed, "successRate": success,
+                       "tokens": sum("tokens"), "inputTokens": sum("inputTokens"),
+                       "outputTokens": sum("outputTokens"), "cachedTokens": sum("cachedTokens"),
+                       "reasoningTokens": 0, "avgLatencyMs": average("latencyMs"),
+                       "p95LatencyMs": latency_max, "avgTtftMs": average("ttftMs"),
+                       "estimatedCostUsd": sum("estimatedCostUsd"), "inFlight": fake.in_flight},
+           "items": items})
 }
 
 fn logs(mc: &mut FakeMc) -> Json {
@@ -225,11 +410,11 @@ fn view(mc: &mut FakeMc) -> Json {
     json!({"status": status(mc), "accounts": accounts(mc),
            "signIn": state(mc).sign_in.clone(), "usage": usage(mc),
            "usageNote": state(mc).usage_note.clone(),
-           "logs": logs(mc), "keys": keys(mc), "hubs": []})
+           "logs": logs(mc), "keys": keys(mc), "hubs": [], "requests": requests(mc)})
 }
 
 fn publish(mc: &mut FakeMc) -> Outcome {
-    let topics: [(&str, Json); 6] = [
+    let topics: [(&str, Json); 7] = [
         ("status", status(mc)),
         (
             "accounts",
@@ -242,6 +427,7 @@ fn publish(mc: &mut FakeMc) -> Outcome {
         ("keys", json!({"keys": keys(mc)})),
         ("hubs", json!({"hubs": []})),
         ("logs", json!({"lines": logs(mc)})),
+        ("requests", requests(mc)),
     ];
     let names: Vec<String> = topics.iter().map(|(name, _)| name.to_string()).collect();
     {
@@ -303,6 +489,65 @@ fn answer(mc: &mut FakeMc, rpc: &Rpc) -> Outcome {
         }
         signed_in(fake);
         mc.reply(rpc, json!({"signIn": null}));
+        return publish(mc);
+    }
+    if method == "addKey" {
+        if let Err(refusal) = add_key(state(mc), &input) {
+            mc.refuse(rpc, &refusal);
+            return Ok(());
+        }
+        let listed = keys(mc);
+        mc.reply(rpc, json!({"keys": listed}));
+        return publish(mc);
+    }
+    if method == "removeKey" {
+        let fake = state(mc);
+        let before = fake.keys.len();
+        fake.keys
+            .retain(|each| each["provider"] != input["provider"] || each["id"] != input["id"]);
+        if fake.keys.len() == before {
+            mc.refuse(rpc, "No such key.");
+            return Ok(());
+        }
+        let listed = keys(mc);
+        mc.reply(rpc, json!({"keys": listed}));
+        return publish(mc);
+    }
+    if method == "addInstance" {
+        let name = text(&input["name"]);
+        if !LOCAL.iter().any(|(id, _)| *id == name) {
+            mc.refuse(rpc, &format!("No standalone provider {name}."));
+            return Ok(());
+        }
+        let fake = state(mc);
+        if !fake.extras.contains(&name) {
+            fake.extras.push(name);
+        }
+        let answer = view(mc);
+        mc.reply(rpc, answer);
+        return publish(mc);
+    }
+    if method == "setRouting" {
+        let strategy = text(&input["strategy"]);
+        if !["round-robin", "weighted-round-robin", "fill-first"].contains(&strategy.as_str()) {
+            mc.refuse(rpc, &format!("Unknown routing strategy {strategy}."));
+            return Ok(());
+        }
+        state(mc).routing = strategy;
+        let answer = view(mc);
+        mc.reply(rpc, answer);
+        return publish(mc);
+    }
+    if method == "setTakeOver" {
+        let fake = state(mc);
+        if let Some(enabled) = input["enabled"].as_bool() {
+            fake.takeover = enabled;
+        }
+        if let Some(chosen) = input["providers"].as_array() {
+            fake.takeover_providers = Some(chosen.iter().map(text).collect());
+        }
+        let answer = view(mc);
+        mc.reply(rpc, answer);
         return publish(mc);
     }
     if let Some(change) = credential_change(&method) {
@@ -616,6 +861,9 @@ pub fn register(steps: &mut Steps) {
 
     register_sign_in(steps);
     register_account_health(steps);
+    register_keys(steps);
+    register_providers(steps);
+    register_activity(steps);
 }
 
 /// The last `method` call the page made, once `count` of them have reached the MC.
@@ -919,6 +1167,606 @@ fn register_account_health(steps: &mut Steps) {
                 "the page shows the quota's secret"
             );
             Ok(())
+        },
+    );
+}
+
+/// The page's row for the key `masked` of `provider`, by its place in the list.
+fn key_row(world: &mut World, provider: &str, masked: &str) -> Outcome<(String, Json)> {
+    let listed = keys(&mut world.mc);
+    let found = listed
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .find(|(_, each)| each["provider"] == json!(provider) && each["masked"] == json!(masked));
+    match found {
+        Some((index, key)) => Ok((format!("cliproxyapiKey:{provider}:{index}"), key.clone())),
+        None => crate::fail!("no {provider} key {masked} is listed"),
+    }
+}
+
+fn family_label(provider: &str) -> &'static str {
+    KEY_FAMILIES
+        .iter()
+        .find(|(id, _)| *id == provider)
+        .map_or("", |(_, label)| label)
+}
+
+/// The user picks the key family `provider` and types the key.
+fn type_key(world: &mut World, provider: &str, key: &str) -> Outcome {
+    let at = KEY_FAMILIES.iter().position(|(id, _)| *id == provider);
+    expect!(at.is_some(), "no key family {provider}");
+    let brick = shell(world)?;
+    let select = shown_named(world, "cliproxyapiKeyProvider")?;
+    brick.write(
+        world,
+        select,
+        "currentIndex",
+        Value::from(at.unwrap_or_default() as f64),
+    )?;
+    let value = shown_named(world, "cliproxyapiKeyValue")?;
+    brick.write(world, value, "text", Value::from(key))
+}
+
+fn write_named(world: &mut World, object_name: &str, value: &str) -> Outcome {
+    let brick = shell(world)?;
+    let input = shown_named(world, object_name)?;
+    brick.write(world, input, "text", Value::from(value))
+}
+
+/// Upstream keys of every family, added and removed from the page.
+fn register_keys(steps: &mut Steps) {
+    steps.step(
+        &format!("the user adds the {Q} API key {Q} with the base URL {Q}"),
+        |world, c, _| {
+            type_key(world, &c[0], &c[1])?;
+            write_named(world, "cliproxyapiKeyBase", &c[2])?;
+            let before = asked(&world.mc, "addKey").len();
+            click(world, "cliproxyapiAddKey")?;
+            let adding = wait_asked_nth(world, "addKey", before + 1)?;
+            expect!(
+                adding["provider"] == json!(c[0])
+                    && adding["apiKey"] == json!(c[1])
+                    && adding["baseUrl"] == json!(c[2]),
+                "the MC was asked {}",
+                show(&adding)
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("the page shows the {Q} key {Q} with the base URL {Q}"),
+        |world, c, _| {
+            let (row, _) = key_row(world, &c[0], &c[1])?;
+            let label = family_label(&c[0]);
+            wait_draws(world, &row, &format!("{label} · {} · {}", c[1], c[2]))
+        },
+    );
+    steps.step(
+        &format!("the page never shows the key {Q}"),
+        |world, c, _| {
+            // The typed key is cleared once the MC took it.
+            let brick = shell(world)?;
+            world.wait_for_with(
+                |w| text_of(w, brick, "cliproxyapiKeyValue").is_empty(),
+                |_| "the key input to be cleared".into(),
+            )?;
+            let page = shown_named(world, "cliproxyapiPage")?;
+            expect!(
+                !brick.shows_under(world, page, &c[0]).unwrap_or(true),
+                "the page shows the key {}",
+                c[0]
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("the user removes the {Q} key {Q}"),
+        |world, c, _| {
+            let (_, key) = key_row(world, &c[0], &c[1])?;
+            let id = text(&key["id"]);
+            click(world, &format!("cliproxyapiRemoveKey:{}:{id}", c[0]))?;
+            let removing = wait_asked(world, "removeKey")?;
+            expect!(
+                removing == json!({"provider": c[0], "id": id}),
+                "the MC was asked {}",
+                show(&removing)
+            );
+            Ok(())
+        },
+    );
+    steps.step("the page shows no upstream keys", |world, _, _| {
+        for (provider, _) in KEY_FAMILIES {
+            wait_gone(world, &format!("cliproxyapiKey:{provider}:0"))?;
+        }
+        Ok(())
+    });
+    steps.step(
+        &format!(
+            "the user adds an {Q} key {Q} in group {Q} with priority (\\d+) and model {Q} aliased {Q}"
+        ),
+        |world, c, _| {
+            type_key(world, &c[0], &c[1])?;
+            write_named(world, "cliproxyapiKeyGroup", &c[2])?;
+            write_named(world, "cliproxyapiKeyPriority", &c[3])?;
+            write_named(world, "cliproxyapiKeyModels", &format!("{}={}", c[4], c[5]))?;
+            click(world, "cliproxyapiAddKey")?;
+            let adding = wait_asked(world, "addKey")?;
+            let priority: i64 = c[3].parse().unwrap_or_default();
+            expect!(
+                adding["groupName"] == json!(c[2])
+                    && adding["priority"] == json!(priority)
+                    && adding["models"] == json!([{"name": c[4], "alias": c[5]}]),
+                "the MC was asked {}",
+                show(&adding)
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!(
+            "the page shows the {Q} key group {Q} with priority (\\d+) and model {Q} aliased {Q}"
+        ),
+        |world, c, _| {
+            let listed = keys(&mut world.mc);
+            let found = listed
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .find(|(_, each)| {
+                    each["provider"] == json!(c[0]) && each["groupName"] == json!(c[1])
+                });
+            let Some((at, group)) = found else {
+                crate::fail!("no {} group {} is listed", c[0], c[1]);
+            };
+            let row = format!("cliproxyapiKey:{}:{at}", c[0]);
+            // Headed by its family, masked key and name, as the page joins them.
+            let headline = format!(
+                "{} · {} · {}",
+                family_label(&c[0]),
+                text(&group["masked"]),
+                c[1]
+            );
+            wait_draws(world, &row, &headline)?;
+            wait_draws(world, &row, &c[1])?;
+            wait_draws(world, &row, &format!("P{}", c[2]))?;
+            wait_draws(world, &row, &format!("{} → {}", c[4], c[3]))
+        },
+    );
+}
+
+/// The badge text the page gives a provider row in `state`.
+fn row_badge(state: &str) -> &'static str {
+    match state {
+        "routed" => "Routed",
+        "added" => "Added",
+        "not_installed" => "Not installed",
+        "conflict" => "Conflict",
+        "disabled" => "Disabled",
+        "dismissed" => "Removed",
+        _ => "Checking",
+    }
+}
+
+fn badge_of(w: &World, brick: Brick, name: &str) -> String {
+    text_of(w, brick, &format!("cliproxyapiInstanceBadge:{name}"))
+}
+
+/// Waits until the row of the local provider `name` says `state` on the
+/// instance `on`.
+fn wait_row(world: &mut World, name: &str, state: &str, on: &str) -> Outcome {
+    let brick = shell(world)?;
+    let badge = row_badge(state);
+    let row = format!("cliproxyapiInstanceText:{name}");
+    let instance = format!("({on})");
+    world.wait_for_with(
+        |w| badge_of(w, brick, name) == badge && text_of(w, brick, &row).contains(&instance),
+        |w| {
+            format!(
+                "{name} to be {badge} on {on}, not {} {}",
+                badge_of(w, brick, name),
+                text_of(w, brick, &row)
+            )
+        },
+    )
+}
+
+/// Clicks the takeover switch over to `on`, and checks what the MC was asked.
+fn set_takeover(world: &mut World, on: bool) -> Outcome {
+    let brick = shell(world)?;
+    let switch = shown_named(world, "cliproxyapiTakeOverSwitch")?;
+    expect!(
+        brick.flag(world, switch, "checked") != on,
+        "takeover is already {on}"
+    );
+    let before = asked(&world.mc, "setTakeOver").len();
+    click(world, "cliproxyapiTakeOverSwitch")?;
+    let asking = wait_asked_nth(world, "setTakeOver", before + 1)?;
+    expect!(
+        asking == json!({"enabled": on}),
+        "the MC was asked {}",
+        show(&asking)
+    );
+    Ok(())
+}
+
+/// Standalone providers and the takeover of local ones, from the page's
+/// "Routing & providers" rows. Settings → Providers and the providers' own
+/// configs are the MC's scenarios' to check: on the desktop, those steps
+/// check the rows the page draws from what the MC part found there.
+fn register_providers(steps: &mut Steps) {
+    steps.step(
+        &format!("the user adds standalone provider {Q}"),
+        |world, c, _| {
+            let fake = state(&mut world.mc);
+            let listed: Vec<String> = instance_rows(fake)
+                .iter()
+                .map(|row| text(&row["name"]))
+                .collect();
+            let addable: Vec<&str> = LOCAL
+                .iter()
+                .map(|(name, _)| *name)
+                .filter(|name| !listed.iter().any(|each| each == name))
+                .collect();
+            let at = addable.iter().position(|name| *name == c[0]);
+            expect!(at.is_some(), "{} cannot be added", c[0]);
+            let brick = shell(world)?;
+            let select = shown_named(world, "cliproxyapiStandaloneProvider")?;
+            brick.write(
+                world,
+                select,
+                "currentIndex",
+                Value::from(at.unwrap_or_default() as f64),
+            )?;
+            click(world, "cliproxyapiAddStandalone")?;
+            let adding = wait_asked(world, "addInstance")?;
+            expect!(
+                adding == json!({"name": c[0]}),
+                "the MC was asked {}",
+                show(&adding)
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("Settings → Providers has {Q} named {Q}"),
+        |world, c, _| {
+            let name = c[0].strip_prefix("plugin_cliproxyapi_");
+            expect!(name.is_some(), "{} is not the plugin's", c[0]);
+            let name = name.unwrap_or_default().to_owned();
+            let brick = shell(world)?;
+            let row = format!("cliproxyapiInstanceText:{name}");
+            let wanted = format!("{} · in Settings → Providers", c[1]);
+            world.wait_for_with(
+                |w| badge_of(w, brick, &name) == "Added" && text_of(w, brick, &row) == wanted,
+                |w| format!("{row} to say {wanted}, not {}", text_of(w, brick, &row)),
+            )
+        },
+    );
+    steps.step(
+        &format!("Settings → Providers has no {Q}"),
+        |world, c, _| {
+            let name = c[0].strip_prefix("plugin_cliproxyapi_");
+            expect!(name.is_some(), "{} is not the plugin's", c[0]);
+            let name = name.unwrap_or_default().to_owned();
+            let brick = shell(world)?;
+            world.wait_for_with(
+                |w| badge_of(w, brick, &name) != "Added",
+                |_| format!("the page to list no standalone {name}"),
+            )
+        },
+    );
+    steps.step(
+        "the standalone OpenCode provider uses the proxy with the plugin's client key",
+        |world, _, _| {
+            // Its config is the MC's to check; the page lists it added.
+            wait_row_added(world, "opencode")
+        },
+    );
+    steps.step(
+        "the user turns the CLIProxyAPI plugin off and on again",
+        |world, _, _| {
+            // The MC part starts again from what it kept: its standalone
+            // providers, takeover and keys stay; a sign-in under way does not.
+            let fake = state(&mut world.mc);
+            fake.sign_in = Json::Null;
+            fake.approved = false;
+            open_page(world)
+        },
+    );
+    steps.step("the local providers are installed:", |world, _, table| {
+        let header = table.first().cloned().unwrap_or_default();
+        let column = |name: &str| header.iter().position(|each| each == name);
+        let (Some(name), Some(instance)) = (column("name"), column("instance")) else {
+            crate::fail!("the table names no name or instance");
+        };
+        state(&mut world.mc).local = table
+            .iter()
+            .skip(1)
+            .map(|row| (row[name].clone(), row[instance].clone()))
+            .collect();
+        Ok(())
+    });
+    steps.step("the user enables local provider takeover", |world, _, _| {
+        set_takeover(world, true)
+    });
+    steps.step(
+        "the user disables local provider takeover",
+        |world, _, _| set_takeover(world, false),
+    );
+    steps.step(
+        &format!("the user enables local provider takeover only for {Q}"),
+        |world, c, _| {
+            let only = c[0].clone();
+            let brick = shell(world)?;
+            // Picks the one provider first, then lets go of the others.
+            for (name, _) in std::iter::once((only.as_str(), "")).chain(LOCAL) {
+                let selected = takeover_selection(state(&mut world.mc)).contains(&name.to_owned());
+                if selected == (name == only) {
+                    continue;
+                }
+                let chip = format!("cliproxyapiTakeOver:{name}");
+                click(world, &chip)?;
+                let variant = if name == only { "soft" } else { "ghost" };
+                let target = shown_named(world, &chip)?;
+                world.wait_for_with(
+                    |w| brick.text_of(w, target, "variant") == variant,
+                    |_| format!("{chip} to be {variant}"),
+                )?;
+            }
+            let chosen = takeover_selection(state(&mut world.mc));
+            expect!(
+                chosen == vec![only.clone()],
+                "takeover routes {}",
+                chosen.join(", ")
+            );
+            set_takeover(world, true)
+        },
+    );
+    steps.step(
+        "the local provider routes point at the proxy without duplicates",
+        |world, _, _| {
+            // Each installed provider takeover routes is one row, on its own
+            // instance; the providers' configs are the MC's to check.
+            let fake = state(&mut world.mc);
+            let selected = takeover_selection(fake);
+            let routed: Vec<(String, String)> = fake
+                .local
+                .iter()
+                .filter(|(name, _)| selected.contains(name))
+                .cloned()
+                .collect();
+            for (name, instance) in routed {
+                wait_row(world, &name, "routed", &instance)?;
+            }
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("the page shows local provider {Q} as {Q} on {Q}"),
+        |world, c, _| wait_row(world, &c[0], &c[1], &c[2]),
+    );
+    steps.step(
+        "the local Claude account files stay where the user keeps them",
+        |_, _, _| {
+            // The MC's to check: the page never touches the account files.
+            Ok(())
+        },
+    );
+    steps.step(
+        "no local providers are routed through the plugin",
+        |world, _, _| {
+            let brick = shell(world)?;
+            world.wait_for_with(
+                |w| {
+                    LOCAL
+                        .iter()
+                        .all(|(name, _)| badge_of(w, brick, name) != "Routed")
+                },
+                |_| "no row to say routed".into(),
+            )
+        },
+    );
+    steps.step(
+        &format!("the local provider {Q} has no plugin route"),
+        |world, c, _| {
+            let brick = shell(world)?;
+            let instance = format!("({})", c[0]);
+            world.wait_for_with(
+                |w| {
+                    LOCAL.iter().all(|(name, _)| {
+                        !text_of(w, brick, &format!("cliproxyapiInstanceText:{name}"))
+                            .contains(&instance)
+                    })
+                },
+                |_| format!("no row to route {}", c[0]),
+            )
+        },
+    );
+}
+
+fn wait_row_added(world: &mut World, name: &str) -> Outcome {
+    let brick = shell(world)?;
+    world.wait_for_with(
+        |w| badge_of(w, brick, name) == "Added",
+        |w| format!("{name} to be added, not {}", badge_of(w, brick, name)),
+    )
+}
+
+/// What the proxy's diagnostics held, which the MC part strips before any
+/// client sees a request (apps/server-ex/test/steps/plugins/cliproxyapi_steps.exs).
+const DIAGNOSTIC_SECRETS: [&str; 6] = [
+    "sk-upstream-secret",
+    "header-secret",
+    "request-secret",
+    "sk-query-secret",
+    "sk-body-secret",
+    "raw upstream body",
+];
+
+const ROUTING: [(&str, &str); 3] = [
+    ("round-robin", "Round robin"),
+    ("weighted-round-robin", "Weighted round robin"),
+    ("fill-first", "Fill first"),
+];
+
+fn routing_label(strategy: &str) -> Outcome<&'static str> {
+    match ROUTING.iter().find(|(id, _)| *id == strategy) {
+        Some((_, label)) => Ok(label),
+        None => crate::fail!("no routing strategy {strategy}"),
+    }
+}
+
+/// Recent requests and their KPIs, the routing strategy and the port, and why
+/// the proxy is not running. Stripping the proxy's diagnostics and keeping the
+/// user's own config sections are the MC part's; here the page shows what it
+/// is given and asks for the change.
+fn register_activity(steps: &mut Steps) {
+    steps.step(
+        "the proxy handed out a failed request with credentials in its diagnostics",
+        |world, _, _| {
+            state(&mut world.mc).requests = vec![sanitized_failed_request()];
+            Ok(())
+        },
+    );
+    steps.step(
+        r"the proxy reports (\d+) requests in flight",
+        |world, c, _| {
+            state(&mut world.mc).in_flight = c[0].parse().unwrap_or_default();
+            Ok(())
+        },
+    );
+    steps.step(
+        "the page shows sanitized recent requests and their summary",
+        |world, _, _| {
+            wait_draws(world, "cliproxyapiKpiRequests", "1 · 0%")?;
+            wait_draws(world, "cliproxyapiKpiRequests", "1 failed")?;
+            wait_draws(world, "cliproxyapiKpiTokens", "65")?;
+            wait_draws(world, "cliproxyapiKpiLatency", "300 ms")?;
+            wait_draws(world, "cliproxyapiKpiLatency", "p95 300 ms · 2 in flight")?;
+            let row = "cliproxyapiRequest:req-secret";
+            for drawn in [
+                "429",
+                "Claude · claude-sonnet-4 · user@example.com",
+                "300 ms",
+                "TTFT 40 ms",
+                "Bearer [redacted] api_key=[redacted]",
+            ] {
+                wait_draws(world, row, drawn)?;
+            }
+            wait_says(world, "cliproxyapiRequestCode:req-secret", "rate_limited")
+        },
+    );
+    steps.step(
+        "the page never shows diagnostic credentials",
+        |world, _, _| {
+            let brick = shell(world)?;
+            let page = shown_named(world, "cliproxyapiPage")?;
+            for secret in DIAGNOSTIC_SECRETS {
+                expect!(
+                    !brick.shows_under(world, page, secret).unwrap_or(true),
+                    "the page shows {secret}"
+                );
+            }
+            Ok(())
+        },
+    );
+
+    // The user's own sections of the proxy's config are the MC part's to keep.
+    steps.step(
+        "the fake CLIProxyAPI holds custom user config",
+        |_, _, _| Ok(()),
+    );
+    steps.step(
+        &format!("the user chooses the {Q} routing strategy"),
+        |world, c, _| {
+            let label = routing_label(&c[0])?;
+            let index = ROUTING
+                .iter()
+                .position(|(id, _)| *id == c[0])
+                .unwrap_or_default();
+            let brick = shell(world)?;
+            let select = shown_named(world, "cliproxyapiRoutingStrategy")?;
+            let model =
+                hal_c2_shell::json::from_value(world.engine(), &brick.read(world, select, "model"));
+            expect!(
+                model.as_array().and_then(|m| m.get(index)) == Some(&json!(label)),
+                "the routing choices are {}",
+                show(&model)
+            );
+            let before = asked(&world.mc, "setRouting").len();
+            expect!(
+                world
+                    .engine()
+                    .emit_by_name(select, "activated", &[Value::Int(index as i32)])
+                    .is_ok(),
+                "the routing strategy cannot be chosen"
+            );
+            world.sync()?;
+            let asking = wait_asked_nth(world, "setRouting", before + 1)?;
+            expect!(
+                asking == json!({"strategy": c[0]}),
+                "the MC was asked {}",
+                show(&asking)
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("the page shows the routing strategy {Q}"),
+        |world, c, _| {
+            let label = routing_label(&c[0])?;
+            wait_draws(world, "cliproxyapiRoutingStrategy", label)
+        },
+    );
+    steps.step(
+        r"the user sets the CLIProxyAPI port to (\d+)",
+        |world, c, _| {
+            let port: i32 = c[0].parse().unwrap_or_default();
+            let saved = save_plugin_setting(world, ID, "port", Value::Int(port))?;
+            expect!(
+                saved["port"].as_f64() == Some(f64::from(port)),
+                "the MC was sent {}",
+                show(&saved)
+            );
+            // The MC part restarts the proxy on the port it was given.
+            state(&mut world.mc).address = format!("http://127.0.0.1:{port}");
+            publish(&mut world.mc)?;
+            // Back from Settings, as the user leaves it, to the page's tab.
+            world.dispatch("settings.back", json!({}))?;
+            switch_to_tab(world, "CLIProxyAPI")
+        },
+    );
+    steps.step(
+        &format!("the proxy config preserves user sections and the routing strategy {Q}"),
+        |world, c, _| {
+            let label = routing_label(&c[0])?;
+            let address = state(&mut world.mc).address.clone();
+            wait_says(
+                world,
+                "cliproxyapiState",
+                &format!("Running CLIProxyAPI 8.1.29 at {address}"),
+            )?;
+            wait_draws(world, "cliproxyapiRoutingStrategy", label)
+        },
+    );
+
+    steps.step(
+        &format!("the CLIProxyAPI page with the proxy {Q} saying {Q}"),
+        |world, c, _| {
+            let fake = state(&mut world.mc);
+            fake.state = c[0].clone();
+            fake.message = c[1].clone();
+            open_page(world)
+        },
+    );
+    steps.step(
+        &format!("the page says the proxy did not start, saying {Q}"),
+        |world, c, _| {
+            wait_says(world, "cliproxyapiState", "CLIProxyAPI did not start")?;
+            wait_says(world, "cliproxyapiMessage", &c[0])
         },
     );
 }
