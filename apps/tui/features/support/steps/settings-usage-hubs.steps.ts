@@ -221,6 +221,18 @@ step("usage says {string}", async (ctx: SettingsWorld, notice: string) => {
   expect(await paneWords(ctx)).toContain(notice);
 });
 
+step(
+  "usage says this app must be updated to show {string}",
+  async (ctx: SettingsWorld, label: string) => {
+    const text = sectionState(ctx)
+      .lines.map((line) => line.trim())
+      .join(" ");
+    expect(text).toContain(`${label} reports usage in a newer format`);
+    expect(text).toContain("Update this app");
+    expect(await paneWords(ctx)).toContain("Update this app");
+  },
+);
+
 type LimitsWorld = SettingsWorld & { resetOutcome?: string };
 
 /** Spending a credit spends only the credit the payload names in the fake's limits too. */

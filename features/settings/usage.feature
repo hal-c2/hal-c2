@@ -407,7 +407,7 @@ Feature: Usage and limits
 
     # Upstream #8208: an environment on a newer usage contract than this app is left out, and the
     # notice says the app is the side that is behind.
-    @shared @backlog @priority-low
+    @shared @backlog-desktop @backlog-mobile @priority-low
     Scenario: An environment on a newer usage format is left out and the app is named as behind
       Given "server" reports usage in a newer format than this app reads
       When the user views usage for all environments

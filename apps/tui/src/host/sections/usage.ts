@@ -1,4 +1,9 @@
-import type { UsageSourceAccount, UsageSummary } from "@hal-c2/contracts";
+import {
+  USAGE_CONTRACT_VERSION,
+  USAGE_MERGE_COMPATIBLE_SINCE,
+  type UsageSourceAccount,
+  type UsageSummary,
+} from "@hal-c2/contracts";
 import { formatTokens, formatUsd } from "@hal-c2/shared/usageFormat";
 
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
@@ -16,10 +21,6 @@ const WINDOW_LABELS: Readonly<Record<UsageView["days"], string>> = {
   30: "past 30 days",
   90: "past 90 days",
 };
-
-/** The summary contracts whose figures add up (the desktop's range). */
-const CONTRACT_SINCE = 4;
-const CONTRACT = 6;
 
 /** What an environment's read stands at. */
 type Answer =
@@ -103,8 +104,13 @@ function windowInput(days: UsageView["days"], now: number, timeZone: string) {
   };
 }
 
-const compatible = (summary: UsageSummary): boolean =>
-  summary.contractVersion >= CONTRACT_SINCE && summary.contractVersion <= CONTRACT;
+/** Whether a summary's figures add up with this client's: older than the contract's range, newer than it, or within. */
+const fit = (summary: UsageSummary): "older" | "newer" | "ok" =>
+  summary.contractVersion < USAGE_MERGE_COMPATIBLE_SINCE
+    ? "older"
+    : summary.contractVersion > USAGE_CONTRACT_VERSION
+      ? "newer"
+      : "ok";
 
 const next = <T>(choices: ReadonlyArray<T>, current: T): T =>
   choices[(choices.indexOf(current) + 1) % choices.length]!;
@@ -131,9 +137,12 @@ export function usageSection(host: SectionHost, views: UsageViewStore): Settings
     scope === null ? machines : machines.filter((machine) => machine.id === scope);
 
   const choose = (change: Partial<UsageView>) => {
+    const before = view;
     view = { ...view, ...change };
     views.save(view);
-    read();
+    // The metric only changes how the held summaries show; only a new window needs a read.
+    if (change.days !== undefined && change.days !== before.days) read();
+    else host.refresh();
   };
 
   /** Reads the window from every machine in scope. A refresh asks for the latest model prices first, as the desktop does. */
@@ -260,7 +269,13 @@ export function usageSection(host: SectionHost, views: UsageViewStore): Settings
           });
         } else if (answer.status === "scanning") {
           if (spread) items.push({ kind: "note", text: `${labelOf(machine)} is still scanning.` });
-        } else if (!compatible(answer.summary)) {
+        } else if (fit(answer.summary) === "newer") {
+          items.push({
+            kind: "note",
+            tone: "warning",
+            text: `${labelOf(machine)} reports usage in a newer format. Update this app to show it.`,
+          });
+        } else if (fit(answer.summary) === "older") {
           items.push({
             kind: "note",
             tone: "warning",

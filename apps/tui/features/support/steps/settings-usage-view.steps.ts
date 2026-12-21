@@ -187,6 +187,13 @@ step("{string} runs an older server version", (ctx: SettingsWorld, label: string
   addMachine(ctx, label).contractVersion = 3;
 });
 
+step(
+  "{string} reports usage in a newer format than this app reads",
+  (ctx: SettingsWorld, label: string) => {
+    addMachine(ctx, label).contractVersion = 7;
+  },
+);
+
 step("the user views usage for all environments", async (ctx: SettingsWorld) => {
   await openUsage(ctx);
   await setRow(ctx, "Environment", "All environments");
