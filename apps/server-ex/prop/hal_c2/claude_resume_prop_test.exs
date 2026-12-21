@@ -24,7 +24,9 @@ defmodule HalC2.ClaudeResumePropTest do
   the next turn to resume (Upstream #34762). A turn whose run ended before Claude
   got it leaves where to resume as it found it, unless a later turn started meanwhile.
   After a `/clear` the thread records the session Claude went on in, and a new process
-  resumes that one whole, never the cleared one (Upstream #35054).
+  resumes that one whole, never the cleared one (Upstream #35054); the `/clear` turn
+  records no message of the cleared one as where a rewind to it resumes, even one it
+  started at after a rewind (#3320).
   A turn stopped before Claude wrote leaves where to resume as it found it too, unless
   it went on in a new conversation: that one is resumed whole.
   """
@@ -144,7 +146,12 @@ defmodule HalC2.ClaudeResumePropTest do
         {if(pending, do: 6, else: 2),
          {:call, __MODULE__, :stopped, [n, frequency([{1, :halfway}, {2, :silent}])]}},
         {if(pending, do: 3, else: 1), {:call, __MODULE__, :unstarted, [n]}},
-        {if(state.fresh, do: 1, else: 2), {:call, __MODULE__, :cleared, [n]}},
+        # Mostly when it matters too: a `/clear` the new process starts at the message.
+        {cond do
+           state.fresh -> 1
+           pending -> 4
+           true -> 2
+         end, {:call, __MODULE__, :cleared, [n]}},
         {if(pending, do: 3, else: 1),
          {:call, __MODULE__, :abandoned, [n, frequency([{1, false}, {2, true}])]}},
         # Mostly when it matters: a live process with a message a new one would resume
@@ -286,7 +293,7 @@ defmodule HalC2.ClaudeResumePropTest do
   def postcondition(_state, {:call, _, :cleared, _}, seen),
     do:
       seen.status == "completed" and is_binary(seen.session) and seen.session != seen.before and
-        seen.head == nil
+        seen.head == nil and seen.turn_head == nil
 
   def postcondition(_state, {:call, _, :rewind, _}, seen), do: seen == :ok
   def postcondition(_state, {:call, _, :release, []}, seen), do: seen == :ok
@@ -364,7 +371,7 @@ defmodule HalC2.ClaudeResumePropTest do
   end
 
   # Native `/clear`: Claude starts a new session, which the thread records, with nothing
-  # in it to resume at.
+  # in it to resume at, for the thread or a rewind to the turn (`turn_head`).
   def cleared(n) do
     before = native_session()
 
@@ -373,7 +380,13 @@ defmodule HalC2.ClaudeResumePropTest do
       |> send_message("/clear")
       |> await_run(&(&1["status"] in ["completed", "failed", "interrupted"]))
 
-    %{status: run["status"], session: native_session(), before: before, head: head()}
+    %{
+      status: run["status"],
+      session: native_session(),
+      before: before,
+      head: head(),
+      turn_head: turn_head(run["ordinal"])
+    }
   end
 
   # A turn whose new process Claude ends at startup, before it answers, for a reason other
@@ -540,6 +553,13 @@ defmodule HalC2.ClaudeResumePropTest do
       [thread] -> get_in(thread, ["nativeConversationHeadRef", "nativeId"])
       [] -> nil
     end
+  end
+
+  # The message a rewind to run `ordinal` resumes at: its provider turn's.
+  defp turn_head(ordinal) do
+    current()
+    |> StreamState.list("provider-turn")
+    |> Enum.find_value(&(&1["ordinal"] == ordinal && get_in(&1, ["nativeTurnRef", "nativeId"])))
   end
 
   # How many Claude processes were started resuming a session.

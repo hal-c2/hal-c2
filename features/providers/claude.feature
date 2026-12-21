@@ -3259,6 +3259,17 @@ Feature: Claude
     Then the thread records the new session id
     And reopening or continuing the thread later resumes the post-clear session instead of the cleared one
 
+  # #3320: a /clear turn that started at the message a revert went back to kept that message,
+  # from the cleared session, as where a revert to it resumes, while the thread resumes the new
+  # session: Claude would be asked to resume the new session at a message only the old one has.
+  @mc @plugin-claude
+  Scenario: Reverting to a Claude /clear turn never resumes the new session at a message from the cleared one
+    Given a Claude thread was reverted to an earlier turn of its Claude session
+    When the user runs native "/clear" and Claude initializes a new session id
+    Then the /clear turn records no message from the cleared session as where to resume
+    And once Claude answered in the new session, reverting to the /clear turn is refused
+    And a new Claude process resumes the post-clear session whole
+
   # Upstream #33806: Claude context meter honours CLAUDE_CODE_AUTO_COMPACT_WINDOW.
   @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Claude's context meter follows its environment window
