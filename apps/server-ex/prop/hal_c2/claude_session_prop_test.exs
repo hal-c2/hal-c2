@@ -28,7 +28,9 @@ defmodule HalC2.ClaudeSessionPropTest do
   runs is refused, and the work and its Claude process are kept; any other turn runs,
   on the same process when it takes the selection live, so the work survives it,
   unless Claude started the turn and it failed: that ends the work and keeps the
-  process. Stopping between turns ends the background work with its process. Plan
+  process. Stopping between turns ends the background work with its process, and so
+  does the MC letting go of the runtime: no subagent of the thread is left running
+  (Upstream #36569). Plan
   mode Claude entered itself lasts one turn: the next one runs in the thread's mode. A
   prompt Claude acknowledges but never starts a turn for fails, keeps the process, and
   keeps no room in the conversation for an answer that is not coming (#1735), unless
@@ -442,8 +444,7 @@ defmodule HalC2.ClaudeSessionPropTest do
         not (text == :compact and (state.marked or state.lost))
 
   # The MC lets go of an idle runtime only; a transcript is lost with no process up.
-  def precondition(%{held: nil} = state, {:call, _, :let_go, []}),
-    do: state.session and not state.background
+  def precondition(%{held: nil} = state, {:call, _, :let_go, []}), do: state.session
 
   def precondition(%{held: nil} = state, {:call, _, :lose, [_]}),
     do: state.launch != nil and not state.session and not state.lost
@@ -503,7 +504,9 @@ defmodule HalC2.ClaudeSessionPropTest do
   def next_state(state, _result, {:call, _, :break_command, [broken]}),
     do: %{state | broken: broken}
 
-  def next_state(state, _result, {:call, _, :let_go, []}), do: %{state | session: false}
+  def next_state(state, _result, {:call, _, :let_go, []}),
+    do: %{state | session: false, background: false}
+
   def next_state(state, _result, {:call, _, :lose, [_]}), do: %{state | lost: true}
 
   def next_state(state, _result, {:call, _, :held_turn, [n, model, fast, text]}),
@@ -684,7 +687,7 @@ defmodule HalC2.ClaudeSessionPropTest do
   def postcondition(_state, {:call, _, :trust, [_]}, seen), do: seen == :ok
   def postcondition(_state, {:call, _, :unreadable, [_]}, seen), do: seen == :ok
   def postcondition(_state, {:call, _, :break_command, [_]}, seen), do: seen == :ok
-  def postcondition(_state, {:call, _, :let_go, []}, seen), do: seen == :ok
+  def postcondition(_state, {:call, _, :let_go, []}, seen), do: seen == %{running: []}
   def postcondition(_state, {:call, _, :lose, [_]}, _seen), do: true
 
   # Nothing reaches Claude before it has answered about the server.
@@ -959,7 +962,8 @@ defmodule HalC2.ClaudeSessionPropTest do
     %{stopped: stopped, held: held?()}
   end
 
-  # The MC lets go of the thread's idle runtime, as IdleSessions or a restart does.
+  # The MC lets go of the thread's runtime between turns, as IdleSessions or a
+  # release does, background work or not: the subagents it leaves still running.
   def let_go do
     [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, @tid)
     ref = Process.monitor(pid)
@@ -970,6 +974,13 @@ defmodule HalC2.ClaudeSessionPropTest do
     after
       @wait_ms -> raise "the runtime was not let go of"
     end
+
+    running =
+      for %{"status" => status} = subagent <- StreamState.list(current(@tid), "subagent"),
+          status in ["running", "waiting"],
+          do: subagent["id"]
+
+    %{running: running}
   end
 
   # Claude loses what the thread's session saved: its messages, or the transcript; or

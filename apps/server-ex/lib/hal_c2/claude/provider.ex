@@ -264,6 +264,74 @@ defmodule HalC2.Claude.Provider do
     |> Map.merge(Map.take(HalC2.Settings.instance_env(instance), @auth_env_keys))
   end
 
+  @compact_buffer 33_000
+  @compact_env "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+
+  @doc """
+  `launch` with the window after which Claude compacts the conversation by itself:
+  the instance's Auto-compact after (`setting`) goes to the CLI with its other
+  settings, and as `CLAUDE_CODE_AUTO_COMPACT_WINDOW` there too, which Claude ranks
+  above the setting, so it wins over the variable in Claude's environment (Upstream
+  #35737). Blank, that variable (`env`, `env_value/2`) decides, and the launch keeps it
+  for the meter (`:compact_env`, Upstream #33806); neither, and Claude's default does.
+  A window outside 100,000 to 1,000,000 tokens is none.
+  """
+  @spec auto_compact(map, term, term) :: map
+  def auto_compact(launch, setting, env) do
+    case {compact_window(setting), compact_window(env)} do
+      {nil, nil} ->
+        launch
+
+      {nil, tokens} ->
+        Map.put(launch, :compact_env, tokens)
+
+      {tokens, _} ->
+        variables = Map.put(launch.settings["env"] || %{}, @compact_env, "#{tokens}")
+
+        settings =
+          launch.settings |> Map.put("autoCompactWindow", tokens) |> Map.put("env", variables)
+
+        %{launch | settings: settings}
+    end
+  end
+
+  @doc """
+  Where Claude launched as `launch` compacts on its own, for the meter: 33,000 tokens
+  before its window (`auto_compact/3`) when that is smaller than the model's `max`
+  (Upstream #22654), else nil: Claude compacts where it would for the model.
+  """
+  @spec compacts_at(map, term) :: pos_integer | nil
+  def compacts_at(launch, max) do
+    variables = launch.settings["env"]
+
+    window =
+      (is_map(variables) && compact_window(variables[@compact_env])) || launch[:compact_env] ||
+        launch.settings["autoCompactWindow"]
+
+    if is_integer(window) and is_integer(max) and window < max,
+      do: window - @compact_buffer
+  end
+
+  defp compact_window(window) when is_binary(window) do
+    case Integer.parse(String.trim(window)) do
+      {tokens, ""} when tokens >= 100_000 and tokens <= 1_000_000 -> tokens
+      _ -> nil
+    end
+  end
+
+  defp compact_window(_window), do: nil
+
+  @doc """
+  The variable `key` as the Claude of instance `instance` reads it: the `env` of its
+  settings file, which Claude applies over its own environment, else the instance's
+  variables in HAL-C2 settings, else the MC's environment.
+  """
+  @spec env_value(String.t(), String.t()) :: String.t() | nil
+  def env_value(instance, key) do
+    settings_env(instance, [key])[key] || HalC2.Settings.instance_env(instance)[key] ||
+      System.get_env(key)
+  end
+
   # The `env` object of the instance's Claude settings file, keyed as written.
   # Only that fixed file under the instance's config directory is read.
   # sobelow_skip ["Traversal.FileModule"]
