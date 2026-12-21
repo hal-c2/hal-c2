@@ -84,12 +84,14 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     cut off included. This holds whatever the laptop is called, even a name (which
     its error carries) holding what a rate limit says, such as `laptop429`;
   - a take the laptop holds when it is cut off (`lose_take`: its answer is lost) is
-    withdrawn, and the review goes on to the next machine: "tower", a second bare
-    `:peer` node connected in some cases where reviews need a sandbox, which holds
-    every take until let go (`release_tower`), or, with none, it runs here. The
-    laptop's take, let go while it is away, leaves a stale queued row there. The
-    review keeps the withdrawal, stopped or discarded or not, and the laptop is told
-    once it connects again, so that row is gone once this machine settles
+    withdrawn, and the review, unless the user stopped it, goes on to the next
+    machine: "tower", a second bare `:peer` node connected in some cases where
+    reviews need a sandbox, which holds every take until let go (`release_tower`),
+    or, with none, it runs here. The laptop's take, let go while it is away, leaves
+    a stale queued row there, of a review the user stopped too (the laptop hears of
+    a Stop only once it answers the take). The review keeps the withdrawal, stopped
+    or discarded or not, and the laptop is told once it connects again, so that row
+    is gone once this machine settles
     (`reconnect` answers the laptop's rows); one back but not answering keeps it
     until it connects again answering. A take the tower holds of a review the
     user stopped is withdrawn once it lands (`release_tower` answers the tower's
@@ -450,7 +452,8 @@ defmodule HalC2.CodeReviewClaimsPropTest do
 
   # `sandbox: true`: every review needs a sandbox this machine cannot open.
   # `auto: true`: the repository posts its reviews on its own. `machine`: the name the
-  # laptop goes by. `tower: true`: the tower is connected (with `sandbox`).
+  # laptop goes by. `tower: true`: the tower is connected (with `sandbox`). `met: false`:
+  # the laptop was never yet in reach.
   defp replay(steps, opts \\ []) do
     {cmds, history, state, result, left} = run_replay(steps, opts)
 
@@ -464,15 +467,16 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     auto = Keyword.get(opts, :auto, false)
     machine = Keyword.get(opts, :machine, "laptop")
     tower = Keyword.get(opts, :tower, false)
+    met = Keyword.get(opts, :met, true)
     Process.flag(:trap_exit, true)
     Process.put(:cr_init_auto, auto)
 
     cmds =
-      [{:init, initial_state(true, sandbox, auto, tower)}] ++
+      [{:init, initial_state(met, sandbox, auto, tower)}] ++
         for {{name, args}, i} <- Enum.with_index(steps, 1),
             do: {:set, {:var, i}, {:call, __MODULE__, name, args}}
 
-    begin_case(true, sandbox, auto, machine, tower)
+    begin_case(met, sandbox, auto, machine, tower)
     Keyword.get(opts, :before, fn -> :ok end).()
     {history, state, result} = run_commands(__MODULE__, cmds)
     {cmds, history, state, result, end_case()}
@@ -659,9 +663,11 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   end
 
   # #2773: as below, but the laptop is cut off before it answers, so the run withdraws
-  # a take whose review is gone (`{:withdrawn, ...}` with no review). The laptop, told
-  # of the Stop while in reach, refuses the take, and has no row of #1 once back. (The
-  # withdrawal kept there repeats the one the Stop kept, which the laptop answered.)
+  # a take whose review is gone (`{:withdrawn, ...}` with no review). The laptop takes
+  # it while away, as it hears of a Stop only once it answers the take; back, it is
+  # told and has no row of #1. (The run's withdrawal repeats the one the Stop kept.
+  # #2 is discarded first: back, the laptop would take it while the stale row of #1
+  # still shows.)
   test "a review discarded while the laptop holds a take it then loses is withdrawn there" do
     replay(
       [
@@ -671,6 +677,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
         {:stop, ["acme/api#1"]},
         {:discard, ["acme/api#1"]},
         {:lose_take, []},
+        {:discard, ["acme/api#2"]},
         {:reconnect, []}
       ],
       sandbox: true
@@ -709,6 +716,18 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     ]
   end
 
+  # #3417: with no laptop in reach, #1 (which the user asked for) and #2 fail at their
+  # sandboxes, and #1 is pushed. The look on Forgejo still read #1, followed, on GitHub
+  # and queued it at its new head, where the limit held it back as ready; the switch
+  # back dropped it with the commit it reviewed and its claim, and ran it again.
+  test "a host switch keeps a failed review's claim of the commit it reviewed" do
+    replay(
+      [{:start, ["acme/api#1"]}, {:refresh, []}, {:push, ["acme/api#1"]}, {:host_change, []}],
+      sandbox: true,
+      met: false
+    )
+  end
+
   # #2757: the user stops #1 while the laptop holds its take, and discards it before
   # the laptop answers, which then refuses the take.
   test "a review discarded while the laptop holds its take is refused there" do
@@ -722,6 +741,29 @@ defmodule HalC2.CodeReviewClaimsPropTest do
         {:hold_take, [false]}
       ],
       sandbox: true
+    )
+  end
+
+  # #2579 (main check): the user stops #2 while the laptop holds its take, and the
+  # laptop is cut off before it answers. Stop tells the laptop only once the take is
+  # answered, and that answer is lost, so the take lands there as an unstopped one
+  # would: a stale row of #2, which the discard keeps the withdrawal of. The laptop,
+  # still away when the tower lets #1 go, still has it.
+  test "a stopped review whose take the laptop lost leaves a stale row there until it is back" do
+    replay(
+      [
+        {:push, ["acme/api#2"]},
+        {:hold_take, [true]},
+        {:start, ["acme/api#2"]},
+        {:stop, ["acme/api#2"]},
+        {:lose_take, []},
+        {:discard, ["acme/api#2"]},
+        {:stop, ["acme/api#1"]},
+        {:release_tower, []},
+        {:hold_take, [false]}
+      ],
+      sandbox: true,
+      tower: true
     )
   end
 
@@ -1284,8 +1326,11 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   # review queued at the head there is now, a stale row this machine cannot read. The
   # run withdraws the take, which the laptop is told of once back (`reconnect`), and
   # goes on, unless the user stopped it: to the tower, or with none, it runs here, its
-  # thread id the one it had for the take.
-  defp step(%{handing: {key, false, :laptop}} = m, {:call, _, :lose_take, []}) do
+  # thread id the one it had for the take. One the user stopped leaves the same row:
+  # the run tells the laptop of a Stop only once the take is answered (`{:handed,
+  # ...}`), and that answer is lost, so the review keeps the withdrawal (a discard
+  # too) until the laptop is back.
+  defp step(%{handing: {key, stopped, :laptop}} = m, {:call, _, :lose_take, []}) do
     row = {m.prs[key], "queued", false, nil}
 
     m = %{
@@ -1297,13 +1342,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     }
 
     {m, :ok} = step(m, {:call, __MODULE__, :disconnect, []})
-    {carry_on(m, key), :ok}
-  end
-
-  # One the user stopped the laptop was told of while in reach, and refuses.
-  defp step(%{handing: {key, true, :laptop}} = m, {:call, _, :lose_take, []}) do
-    m = %{m | handing: nil, take_hold: false, rows: Map.delete(m.rows, key)}
-    step(m, {:call, __MODULE__, :disconnect, []})
+    {if(stopped, do: m, else: carry_on(m, key)), :ok}
   end
 
   # The tower lets go of the take of a review the user stopped, and is told the review

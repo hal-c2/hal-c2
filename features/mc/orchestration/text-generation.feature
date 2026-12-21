@@ -20,6 +20,7 @@
 #   https://github.com/pingdotgg/t3code/pull/29656
 #   https://github.com/pingdotgg/t3code/pull/33741
 #   https://github.com/pingdotgg/t3code/pull/25743
+#   https://github.com/hal-c2/hal-c2/pull/3406
 #   apps/server-ex/lib/hal_c2/text_generation.ex (model selection, fallback, thread titles,
 #     branch names, output normalization)
 #   apps/server-ex/lib/hal_c2/text_generation/prompts.ex, style.ex
@@ -851,6 +852,14 @@ Feature: Generated titles, branch names and source control text
     When pull request text is generated for that thread's branch
     Then the writer is given a short account of the thread's visible history with the check and its result
     And turns that were rolled back are left out of it
+
+  # #3406's review: what a message's reference captured (a terminal's output, a review comment)
+  # reached the writer, whose words are published, as if it were the thread's own work.
+  @mc
+  Scenario: Pull request text from a thread is not given what its messages attached
+    Given a thread ran "mix test" and it passed, asked about a terminal excerpt
+    When pull request text is generated for that thread's branch
+    Then the writer is given the excerpt's marker but not what it captured
 
   # Upstream #18291: the agent usually runs the checks and creates the PR in the same turn.
   @mc

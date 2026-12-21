@@ -311,8 +311,10 @@ defmodule HalC2.Pi.ThreadRuntime do
       # A stop of a turn the store failed keeps its deadline across the move.
       if restored.interrupted and unrecorded?(restored), do: abort_later(restored.turn)
 
-      {:reply, :ok,
-       Durable.restored(%{restored | steers: :gen_server.reqids_new()}, :conn, conn, snapshot)}
+      state =
+        Durable.restored(%{restored | steers: :gen_server.reqids_new()}, :conn, conn, snapshot)
+
+      {:reply, :ok, resend_stop(state)}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -1446,6 +1448,20 @@ defmodule HalC2.Pi.ThreadRuntime do
   end
 
   defp held_texts(state), do: for({_from, steer} <- state.held_steers, do: steer.text)
+
+  # A Stop the thread recorded that the save does not hold as sent: the MC went between
+  # the two, before this runtime aborted Pi or before it saved that it had. The abort
+  # goes out now, or the turn would run on (hal-c2#3375).
+  defp resend_stop(%{turn: turn, interrupted: false} = state) when turn != nil do
+    if stop_requested?(state) do
+      {:reply, _, state} = handle_call(:interrupt, nil, state)
+      state
+    else
+      state
+    end
+  end
+
+  defp resend_stop(state), do: state
 
   # Pi's `abort` goes on to the steers and follow-ups still in its queue (upstream
   # #27514), so a Stop takes them out first (`clear_queue`, Pi 0.84.4): their texts.

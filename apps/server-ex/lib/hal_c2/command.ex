@@ -84,13 +84,19 @@ defmodule HalC2.Command do
     mode = opts[:output] || :error
     deadline = System.monotonic_time(:millisecond) + timeout
 
+    # The mark tells the program's own processes from others (`HalC2.Subprocess.signal_group/2`).
+    {mark, entry} = HalC2.Subprocess.Orphans.new_mark()
+
     exile =
-      [stderr: :consume, env: HalC2.Subprocess.Env.overlay(opts[:env] || [])] ++
+      [
+        stderr: :consume,
+        env: HalC2.Subprocess.Env.overlay(Enum.to_list(opts[:env] || []) ++ [entry])
+      ] ++
         if(opts[:cd], do: [cd: opts[:cd]], else: [])
 
     # The program is owned by a task, so its link and messages never reach the caller;
     # the task returns only once the program has exited, however the run ends.
-    task = Task.async(fn -> own(argv, exile, opts[:input], deadline, max, mode) end)
+    task = Task.async(fn -> own(argv, exile, mark, opts[:input], deadline, max, mode) end)
 
     case Task.await(task, :infinity) do
       {:limit, stream} ->
@@ -110,17 +116,17 @@ defmodule HalC2.Command do
   # Reads in one task and writes the input in another, so this one is free to stop the
   # program at the deadline. A program that closed its streams still has until the
   # deadline to exit.
-  defp own(argv, exile, input, deadline, max, mode) do
+  defp own(argv, exile, mark, input, deadline, max, mode) do
     case Exile.Process.start_link(argv, exile) do
-      {:ok, process} -> run_owned(process, input, deadline, max, mode)
+      {:ok, process} -> run_owned(process, mark, input, deadline, max, mode)
       {:error, reason} -> {:error, inspect(reason)}
     end
   rescue
     error -> {:error, Exception.message(error)}
   end
 
-  defp run_owned(process, input, deadline, max, mode) do
-    group = group(process)
+  defp run_owned(process, mark, input, deadline, max, mode) do
+    group = HalC2.Subprocess.program_group(os_pid(process), mark)
     reader = Task.async(fn -> read(process, max, mode) end)
     writer = if input, do: Task.async(fn -> write(process, input) end)
     left = fn -> max(0, deadline - System.monotonic_time(:millisecond)) end
@@ -150,10 +156,7 @@ defmodule HalC2.Command do
     outcome
   end
 
-  # Every port program leads its own session and process group (`erl_child_setup`
-  # calls `setsid`), and its children share that group unless they leave it. The
-  # group's id is the program's pid, taken while the program is surely unreaped.
-  defp group(process) do
+  defp os_pid(process) do
     case Exile.Process.os_pid(process) do
       {:ok, os_pid} -> os_pid
       :undefined -> nil
@@ -169,6 +172,7 @@ defmodule HalC2.Command do
   @grace_ms 500
   defp stop(process, group, outcome) do
     until = System.monotonic_time(:millisecond) + @grace_ms
+    group = HalC2.Subprocess.confirm_group(group)
     signal_group(group, :sigterm)
 
     try do

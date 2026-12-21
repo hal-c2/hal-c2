@@ -14,7 +14,9 @@ defmodule HalC2.OpencodeSteerPropTest do
   interrupted and shows its late answer (upstream #34840); stop such a turn just before
   the MC goes down, so the watch on the stop goes with it; restart the MC while such a
   turn runs, the next one adopting its program, which runs durable: a stop still
-  unanswered is watched again and marked once its time is up (hal-c2#3374); queue a
+  unanswered is watched again and marked once its time is up (hal-c2#3374); stop a turn
+  and have the MC go after recording the stop but before sending it, the next one
+  sending it on adopting the program (hal-c2#3375); queue a
   message behind the running turn and crash the runtime running it, which fails the
   turn and runs the message on a new runtime, not the dying one (main check
   50702864003).
@@ -170,6 +172,7 @@ defmodule HalC2.OpencodeSteerPropTest do
       frequency([
         {3, {:call, __MODULE__, :interrupt, [:ignores]}},
         {2, {:call, __MODULE__, :stop_before_restart, []}},
+        {1, {:call, __MODULE__, :stop_unsent_before_restart, [:ignores]}},
         {1, {:call, __MODULE__, :restart, []}},
         {1, rename()}
       ])
@@ -181,6 +184,7 @@ defmodule HalC2.OpencodeSteerPropTest do
     frequency([
       {3, {:call, __MODULE__, :steer, ["m#{next}", outcome, how]}},
       {1, {:call, __MODULE__, :interrupt, [how]}},
+      {1, {:call, __MODULE__, :stop_unsent_before_restart, [how]}},
       {1, {:call, __MODULE__, :crash, ["m#{next}", oneof([:joins, :ends, :fails])]}},
       {1, rename()}
     ])
@@ -203,6 +207,12 @@ defmodule HalC2.OpencodeSteerPropTest do
     do: how == :ignores and stopped == false
 
   def precondition(%{how: how}, {:call, _, :restart, []}), do: how == :ignores
+
+  def precondition(
+        %{turn: turn, how: how, stopped: stopped},
+        {:call, _, :stop_unsent_before_restart, [stopping]}
+      ),
+      do: turn != nil and stopping == how and stopped == false
 
   def precondition(%{turn: turn, how: how}, {:call, _, :crash, _}),
     do: turn != nil and how != :ignores
@@ -263,6 +273,14 @@ defmodule HalC2.OpencodeSteerPropTest do
     do: %{state | stopped: true}
 
   def next_state(state, _result, {:call, _, :restart, []}), do: state
+
+  # The next MC sends the stop the last one recorded but never sent: the turn ends
+  # interrupted, or, one that ignores it, runs on with its stop marked unanswered.
+  def next_state(state, _result, {:call, _, :stop_unsent_before_restart, [:ignores]}),
+    do: %{state | stopped: true}
+
+  def next_state(state, _result, {:call, _, :stop_unsent_before_restart, _}),
+    do: end_turn(state, "interrupted")
 
   # The crashed runtime's turn fails; the message queued behind it is the running turn.
   def next_state(state, result, {:call, _, :crash, [msg, how]}),
@@ -497,10 +515,53 @@ defmodule HalC2.OpencodeSteerPropTest do
     reply(result, [])
   end
 
+  # Records the stop of the running turn as `run.interrupt` does, and the MC goes down
+  # before that stop's effect asks the runtime, so the program's save holds no stop
+  # (`restart/0`). The next MC sends it on adopting the program (hal-c2#3375).
+  def stop_unsent_before_restart(how) do
+    ending = if how == :ignores, do: [], else: active_runs()
+
+    :ok =
+      HalC2.Streams.transact(@tid, :thread, fn state ->
+        [run] = for run <- runs(state), run["status"] in @active, do: run
+        id = "turn-item:run:#{run["id"]}:signal:interrupt-request"
+
+        ids = %{
+          thread: @tid,
+          run: run["id"],
+          root_node: run["rootNodeId"],
+          provider_thread: run["providerThreadId"]
+        }
+
+        fields = %{
+          "title" => "Interrupt requested",
+          "message" => "Interrupt requested",
+          "stoppedBy" => "user",
+          "holdQueue" => true
+        }
+
+        item =
+          Orchestration.Entities.turn_item(
+            ids,
+            id,
+            "run_interrupt_request",
+            Orchestration.next_ordinal(state),
+            "completed",
+            Orchestration.Entities.now(),
+            fields
+          )
+
+        {[Orchestration.create("turn-item", id, item)], :ok}
+      end)
+
+    restart(ending)
+  end
+
   # The MC goes down once the program has saved where its turn is, and the next one
   # settles what it left and adopts the program (`Recovery.run/0`, `Recovery.continue/0`).
-  # It shows a stop still unanswered once that stop's time is up.
-  def restart do
+  # It shows a stop still unanswered once that stop's time is up, and the runs in
+  # `ending` ended.
+  def restart(ending \\ []) do
     Application.put_env(:hal_c2, :stop_unanswered_ms, @stop_ms)
     [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, @tid)
     await_saved(:sys.get_state(runtime), System.monotonic_time(:millisecond) + @wait_ms)
@@ -522,12 +583,13 @@ defmodule HalC2.OpencodeSteerPropTest do
     stopped =
       for run <- runs(current()),
           run["status"] in @active,
+          run["id"] not in ending,
           StreamState.get(current(), "turn-item")[
             "turn-item:run:#{run["id"]}:signal:interrupt-request"
           ],
           do: {:unanswered, run["userMessageId"]}
 
-    reply({:ok, %{}}, [], stopped)
+    reply({:ok, %{}}, ending, stopped)
   end
 
   # Waits until the program's checkpoint has the runtime's turn, stopped if it is.

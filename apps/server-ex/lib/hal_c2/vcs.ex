@@ -56,7 +56,8 @@ defmodule HalC2.Vcs do
     if File.dir?(cwd) and index_locked?(cwd, 5_000), do: @index_locked
   end
 
-  defp status_timeout,
+  @doc "Git status's time limit in ms (`:vcs_status_limits`); the status watcher's reads get it too."
+  def status_timeout,
     do: Application.get_env(:hal_c2, :vcs_status_limits, [])[:timeout] || @status_timeout
 
   defp read_local_status(cwd, check_lock?) do
@@ -297,7 +298,8 @@ defmodule HalC2.Vcs do
   def default_ref?(head, nil), do: head in ["main", "master"]
   def default_ref?(head, default), do: head == default
 
-  defp not_a_repo,
+  @doc "The local status of a folder that is no repository, or whose status cannot be read."
+  def not_a_repo,
     do: %{
       "isRepo" => false,
       "hasPrimaryRemote" => false,

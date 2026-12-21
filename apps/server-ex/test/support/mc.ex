@@ -3884,6 +3884,7 @@ defmodule HalC2.Test.Mc.World do
       "FAKE_CLAUDE_MCP_LOG" => Path.join(context.mc.home, "claude-mcp.jsonl"),
       # The gates `open_gate/3` opens.
       "FAKE_CLAUDE_GATE" => Path.join(context.mc.home, "gate"),
+      "FAKE_CODEX_GATE" => Path.join(context.mc.home, "gate"),
       "FAKE_CODEX_TRACE" => logs["codex"],
       "FAKE_ACP_TRACE" => logs["acp"],
       # OpenCode's sessions, which every fake reads (a fork reads its source's).

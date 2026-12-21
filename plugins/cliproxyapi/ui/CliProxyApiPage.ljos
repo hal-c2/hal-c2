@@ -338,16 +338,16 @@ Rectangle {
             case "not_installed":
             return qsTr("%1 · not installed on this machine").arg(instance.label);
             case "disabled":
-            return qsTr("%1 · disabled in Settings → Providers").arg(instance.label);
+            return qsTr("%1 · disabled in Settings › Providers").arg(instance.label);
             case "dismissed":
-            return qsTr("%1 · deleted from Settings → Providers").arg(instance.label);
+            return qsTr("%1 · deleted from Settings › Providers").arg(instance.label);
             case "taken":
             case "withheld":
             return qsTr("%1 · not added: %2").arg(instance.label).arg(instance.message ?? "");
             case "remove_failed":
             return qsTr("%1 · could not be removed: %2").arg(instance.label).arg(instance.message ?? "");
             case "added":
-            return qsTr("%1 · in Settings → Providers").arg(instance.label);
+            return qsTr("%1 · in Settings › Providers").arg(instance.label);
             default:
             return instance.message ? qsTr("%1 · cannot be checked: %2").arg(instance.label).arg(instance.message) : qsTr("%1 · not checked yet").arg(instance.label);
         }
@@ -1789,7 +1789,7 @@ Rectangle {
                                                 required property unknown modelData
                                                 size: "xs"
                                                 variant: "ghost"
-                                                text: modelData.alias ? (modelData.alias + " → " + modelData.name) : String(modelData.name ?? "")
+                                                text: modelData.alias ? (modelData.alias + " › " + modelData.name) : String(modelData.name ?? "")
                                             }
                                         }
                                     }
@@ -1810,92 +1810,112 @@ Rectangle {
                             }
                         }
 
-                        Flow {
+                        // Three rows that end at the card's right edge, whatever its width: the
+                        // provider and the base URL, the group's own fields, then the key and its button.
+                        Column {
+                            id: addKeyForm
+
+                            readonly property real gap: 6
+
                             width: parent.width
-                            spacing: 6
+                            spacing: gap
 
-                            Select {
-                                id: keyProviderSelect
-                                objectName: "cliproxyapiKeyProvider"
-                                size: "sm"
-                                width: Math.min(160, parent.width)
-                                model: page.keyProviderList.map(p => p.label || page.providerLabel(p.id))
-                                currentIndex: 0
+                            Row {
+                                width: parent.width
+                                spacing: addKeyForm.gap
+
+                                Select {
+                                    id: keyProviderSelect
+                                    objectName: "cliproxyapiKeyProvider"
+                                    size: "sm"
+                                    width: Math.min(160, Math.floor(parent.width * 0.4))
+                                    model: page.keyProviderList.map(p => p.label || page.providerLabel(p.id))
+                                    currentIndex: 0
+                                }
+
+                                Input {
+                                    id: baseUrl
+                                    objectName: "cliproxyapiKeyBase"
+                                    size: "sm"
+                                    width: parent.width - keyProviderSelect.width - addKeyForm.gap
+                                    placeholder: qsTr("Base URL (optional)")
+                                }
                             }
 
-                            Input {
-                                id: keyGroup
-                                objectName: "cliproxyapiKeyGroup"
+                            Row {
                                 visible: page.selectedKeyProviderId === "openai-compatibility"
-                                size: "sm"
-                                width: Math.min(140, parent.width)
-                                placeholder: qsTr("Group name")
+                                width: parent.width
+                                spacing: addKeyForm.gap
+
+                                Input {
+                                    id: keyGroup
+                                    objectName: "cliproxyapiKeyGroup"
+                                    size: "sm"
+                                    width: Math.floor((parent.width - 3 * addKeyForm.gap) * 0.25)
+                                    placeholder: qsTr("Group name")
+                                }
+
+                                Input {
+                                    id: keyPriority
+                                    objectName: "cliproxyapiKeyPriority"
+                                    size: "sm"
+                                    width: Math.floor((parent.width - 3 * addKeyForm.gap) * 0.2)
+                                    placeholder: qsTr("Priority")
+                                }
+
+                                Input {
+                                    id: keyModels
+                                    objectName: "cliproxyapiKeyModels"
+                                    size: "sm"
+                                    width: parent.width - keyGroup.width - keyPriority.width - 2 * addKeyForm.gap
+                                    placeholder: qsTr("Models (gpt-5=alias, …)")
+                                }
                             }
 
-                            Input {
-                                id: keyPriority
-                                objectName: "cliproxyapiKeyPriority"
-                                visible: page.selectedKeyProviderId === "openai-compatibility"
-                                size: "sm"
-                                width: Math.min(90, parent.width)
-                                placeholder: qsTr("Priority")
-                            }
+                            Row {
+                                width: parent.width
+                                spacing: addKeyForm.gap
 
-                            Input {
-                                id: keyModels
-                                objectName: "cliproxyapiKeyModels"
-                                visible: page.selectedKeyProviderId === "openai-compatibility"
-                                size: "sm"
-                                width: Math.max(120, Math.min(220, parent.width))
-                                placeholder: qsTr("Models (gpt-5=alias, …)")
-                            }
+                                Input {
+                                    id: apiKey
+                                    objectName: "cliproxyapiKeyValue"
+                                    size: "sm"
+                                    width: parent.width - addKeyBtn.width - addKeyForm.gap
+                                    echoMode: TextInput.Password
+                                    placeholder: qsTr("API key")
+                                }
 
-                            Input {
-                                id: apiKey
-                                objectName: "cliproxyapiKeyValue"
-                                size: "sm"
-                                width: Math.max(120, Math.min(180, parent.width))
-                                echoMode: TextInput.Password
-                                placeholder: qsTr("API key")
-                            }
-
-                            Input {
-                                id: baseUrl
-                                objectName: "cliproxyapiKeyBase"
-                                size: "sm"
-                                width: Math.max(120, Math.min(180, parent.width))
-                                placeholder: qsTr("Base URL (optional)")
-                            }
-
-                            Button {
-                                objectName: "cliproxyapiAddKey"
-                                size: "sm"
-                                color: "primary"
-                                enabled: page.running && apiKey.text.trim().length > 0
-                                text: qsTr("Add key")
-                                onClicked: {
-                                    const payload = {
-                                        provider: page.selectedKeyProviderId,
-                                        apiKey: apiKey.text,
-                                        baseUrl: baseUrl.text
-                                    };
-                                    if (page.selectedKeyProviderId === "openai-compatibility") {
-                                        payload.groupName = keyGroup.text.trim();
-                                        // A priority that is not a whole number goes as typed, for the MC to refuse.
-                                        const priority = keyPriority.text.trim();
-                                        if (priority.length > 0)
-                                            payload.priority = /^-?\d+$/.test(priority) ? Number(priority) : priority;
-                                        const models = page.parseModels(keyModels.text);
-                                        if (models.length > 0)
-                                            payload.models = models;
+                                Button {
+                                    id: addKeyBtn
+                                    objectName: "cliproxyapiAddKey"
+                                    size: "sm"
+                                    color: "primary"
+                                    enabled: page.running && apiKey.text.trim().length > 0
+                                    text: qsTr("Add key")
+                                    onClicked: {
+                                        const payload = {
+                                            provider: page.selectedKeyProviderId,
+                                            apiKey: apiKey.text,
+                                            baseUrl: baseUrl.text
+                                        };
+                                        if (page.selectedKeyProviderId === "openai-compatibility") {
+                                            payload.groupName = keyGroup.text.trim();
+                                            // A priority that is not a whole number goes as typed, for the MC to refuse.
+                                            const priority = keyPriority.text.trim();
+                                            if (priority.length > 0)
+                                                payload.priority = /^-?\d+$/.test(priority) ? Number(priority) : priority;
+                                            const models = page.parseModels(keyModels.text);
+                                            if (models.length > 0)
+                                                payload.models = models;
+                                        }
+                                        page.start("addKey", payload, () => {
+                                            apiKey.text = "";
+                                            baseUrl.text = "";
+                                            keyGroup.text = "";
+                                            keyPriority.text = "";
+                                            keyModels.text = "";
+                                        });
                                     }
-                                    page.start("addKey", payload, () => {
-                                        apiKey.text = "";
-                                        baseUrl.text = "";
-                                        keyGroup.text = "";
-                                        keyPriority.text = "";
-                                        keyModels.text = "";
-                                    });
                                 }
                             }
                         }

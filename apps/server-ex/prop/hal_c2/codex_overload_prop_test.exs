@@ -24,9 +24,15 @@ defmodule HalC2.CodexOverloadPropTest do
   (`HalC2.Orchestration.Unrecorded`): its runtime stops, and the run fails once the
   store takes it again.
 
+  The user may also steer the running turn: Codex accepts the steer and holds it until
+  the turn takes it in (the test says when). Stop quotes every steer of the run Codex
+  never took in, and every one held for a retry that never started, in one notice
+  (hal-c2#3331); a run that ends any other way says nothing of them.
+
   The run is on the fake app-server in `test/support/fake_codex.py`: its turns wait
   (the user's message and every steer say "wait"), so the test plays Codex's side, and
-  fires the retry timer itself (the runtime's own is set far off).
+  fires the retry timer itself (the runtime's own is set far off). Its gate file
+  "queue-steer" keeps it from taking in a steer on its own.
   """
 
   use ExUnit.Case, async: false
@@ -73,6 +79,7 @@ defmodule HalC2.CodexOverloadPropTest do
 
             System.delete_env("FAKE_CODEX_TRACE")
             System.delete_env("FAKE_CODEX_PROCESS_TURN_IDS")
+            System.delete_env("FAKE_CODEX_GATE")
 
             (result == :ok)
             |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
@@ -94,6 +101,10 @@ defmodule HalC2.CodexOverloadPropTest do
     Process.put(:trace, trace)
     Process.delete(:hold)
     System.put_env("FAKE_CODEX_TRACE", trace)
+    gate = Path.join(home, "gate")
+    File.mkdir_p!(gate)
+    File.touch!(Path.join(gate, "queue-steer"))
+    System.put_env("FAKE_CODEX_GATE", gate)
     # The runtime a refused retry stops starts a new app-server for the next run.
     System.put_env("FAKE_CODEX_PROCESS_TURN_IDS", "1")
     Application.put_env(:hal_c2, :codex_command, ["python3", "-u", @fake_codex])
@@ -156,6 +167,8 @@ defmodule HalC2.CodexOverloadPropTest do
   # :gone (ended, its runtime stopped). runs: the thread's runs' statuses, oldest first.
   # attempts: the retries the latest run has had. starts: the `turn/start`s sent, the
   # last with `input` (its texts). steers: what the user steered with during this wait.
+  # unread: the steers Codex accepted in the run's turns and has not taken in, oldest
+  # first. notices: the texts each Stop's notice quotes, oldest first.
   # entries: the retry entries, as `{status, title, attempt, wait, turn}`, oldest first,
   # the wait nil for Codex's own, and turn the provider turn the entry opened in (its
   # item is that turn's, so a later retry in the turn reopens it).
@@ -168,6 +181,8 @@ defmodule HalC2.CodexOverloadPropTest do
       input: [@message],
       provider_turns: 1,
       steers: [],
+      unread: [],
+      notices: [],
       entries: []
     }
 
@@ -179,7 +194,12 @@ defmodule HalC2.CodexOverloadPropTest do
       {2, {:call, __MODULE__, :say, []}},
       {2, {:call, __MODULE__, :codex_retries, [oneof([nil, range(1, 5)])]}},
       {1, {:call, __MODULE__, :finish, []}},
-      {1, {:call, __MODULE__, :stop, []}}
+      # A Stop with steers Codex has yet to take in is the one that must quote them.
+      {if(state.unread == [], do: 1, else: 4), {:call, __MODULE__, :stop, []}},
+      {2, {:call, __MODULE__, :steer, [oneof(["check the docs", "run the tests"])]}},
+      # Codex echoes the turn's own prompt as a userMessage; no steer is taken in by it.
+      {1, {:call, __MODULE__, :echo_prompt, []}}
+      | for(text <- Enum.take(state.unread, 1), do: {2, {:call, __MODULE__, :take_in, [text]}})
     ])
   end
 
@@ -202,12 +222,17 @@ defmodule HalC2.CodexOverloadPropTest do
   def command(%{phase: :gone}), do: {:call, __MODULE__, :new_run, []}
 
   def precondition(state, {:call, _, name, _})
-      when name in [:overload, :say, :finish, :codex_retries],
+      when name in [:overload, :say, :finish, :codex_retries, :echo_prompt],
       do: state.phase == :turn
 
   def precondition(state, {:call, _, name, _})
-      when name in [:release, :release_unrecorded, :steer],
+      when name in [:release, :release_unrecorded],
       do: state.phase == :held
+
+  def precondition(state, {:call, _, :steer, _}), do: state.phase in [:turn, :held]
+
+  def precondition(state, {:call, _, :take_in, [text]}),
+    do: state.phase == :turn and List.first(state.unread) == text
 
   def precondition(state, {:call, _, :stop, []}), do: state.phase in [:turn, :held]
 
@@ -255,11 +280,24 @@ defmodule HalC2.CodexOverloadPropTest do
   def next_state(state, _result, {:call, _, :finish, []}),
     do: ended(state, "completed", "Provider recovered")
 
-  def next_state(state, _result, {:call, _, :stop, []}),
-    do: ended(state, "interrupted", "Provider retry stopped")
+  def next_state(state, _result, {:call, _, :stop, []}) do
+    notices =
+      case state.unread ++ state.steers do
+        [] -> state.notices
+        texts -> state.notices ++ [texts]
+      end
+
+    ended(%{state | notices: notices}, "interrupted", "Provider retry stopped")
+  end
+
+  def next_state(%{phase: :held} = state, _result, {:call, _, :steer, [text]}),
+    do: %{state | steers: state.steers ++ [text]}
 
   def next_state(state, _result, {:call, _, :steer, [text]}),
-    do: %{state | steers: state.steers ++ [text]}
+    do: %{state | unread: state.unread ++ [text]}
+
+  def next_state(state, _result, {:call, _, :take_in, [_text]}),
+    do: %{state | unread: tl(state.unread)}
 
   def next_state(state, _result, {:call, _, :release, []}),
     do: %{
@@ -292,6 +330,7 @@ defmodule HalC2.CodexOverloadPropTest do
       state
       | phase: :ended,
         runs: earlier ++ [run],
+        unread: [],
         entries: close_entry(state.entries, run, title)
     }
   end
@@ -339,7 +378,8 @@ defmodule HalC2.CodexOverloadPropTest do
       input: expected.input,
       provider_turns: expected.provider_turns,
       entries: expected.entries |> Enum.map(fn {s, t, a, _, _} -> {s, t, a} end) |> Enum.sort(),
-      waits: for({"running", _, _, wait, _} <- expected.entries, do: wait)
+      waits: for({"running", _, _, wait, _} <- expected.entries, do: wait),
+      notices: expected.notices
     }
   end
 
@@ -441,7 +481,7 @@ defmodule HalC2.CodexOverloadPropTest do
     observed()
   end
 
-  # The user steers while the run waits to retry.
+  # The user steers the running turn, or the run waiting to retry.
   def steer(text) do
     {:ok, _} =
       Orchestration.dispatch(%{
@@ -455,6 +495,26 @@ defmodule HalC2.CodexOverloadPropTest do
         "dispatchMode" => %{"type" => "steer_active"}
       })
 
+    settle_runtime()
+    observed()
+  end
+
+  # Codex records the turn's own prompt (the run's first message).
+  def echo_prompt do
+    take_in(@message)
+  end
+
+  # The running turn takes in the steer: Codex records it, as it does the turn's input.
+  def take_in(text) do
+    item = %{
+      "type" => "userMessage",
+      "id" => "user-#{System.unique_integer([:positive])}",
+      "content" => [%{"type" => "text", "text" => text}]
+    }
+
+    turn = native_turn()
+    notify("item/started", %{"turnId" => turn, "item" => item})
+    notify("item/completed", %{"turnId" => turn, "item" => item})
     settle_runtime()
     observed()
   end
@@ -573,7 +633,13 @@ defmodule HalC2.CodexOverloadPropTest do
         entries
         |> Enum.map(&{&1["status"], &1["title"], &1["retry"]["attempt"]})
         |> Enum.sort(),
-      waits: for(%{"status" => "running"} = item <- entries, do: item["retry"]["retryDelayMs"])
+      waits: for(%{"status" => "running"} = item <- entries, do: item["retry"]["retryDelayMs"]),
+      notices:
+        for(
+          %{"type" => "system_notice", "title" => "Codex never read" <> _} = item <-
+            state |> StreamState.list("turn-item") |> Enum.sort_by(& &1["createdAt"]),
+          do: for([_, quoted] <- Regex.scan(~r/"([^"]*)"/, item["message"]), do: quoted)
+        )
     }
   end
 
