@@ -240,6 +240,8 @@ defmodule HalC2.TurnsProofTest do
         "reads the connection an MCP app's requests use; changes nothing",
       "HalC2.Codex.ThreadRuntime handle_call {:mcp_origin_run_id, _, _}" =>
         "reads the run id that issued an MCP tool call for flow attribution; changes no run",
+      "HalC2.Codex.ThreadRuntime handle_call :mcp_resume" =>
+        "opens an unloaded native thread again for an MCP app's request; no run changes",
       # A turn held for a left-over one is between turns for what Codex asks meanwhile.
       "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:request, _, _, _}}" => @items,
       "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:request, _, \"item/tool/requestUserInput\", _}}" =>

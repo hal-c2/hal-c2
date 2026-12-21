@@ -1802,7 +1802,7 @@ Feature: Codex
     And Codex does not try to create a second goal
 
   # Upstream #33268: a background command's result waited for the goal's run to end, once for 49 hours.
-  @backlog @priority-high
+  @priority-high
   Scenario: A background command's result reaches a Codex goal while it runs
     Given a Codex thread is working toward a goal
     When a background command the agent started finishes
@@ -2238,7 +2238,7 @@ Feature: Codex
         | 900    | 420, and the app scrolls inside it |
 
     # Upstream #29498: Fix #29433: Restore Codex MCP apps after thread unload.
-    @backlog @shared @priority-high
+    @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
     Scenario: A Codex app interaction resumes an unloaded thread
       Given Codex has unloaded the native thread hosting an MCP app
       When the user interacts with the app

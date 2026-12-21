@@ -93,7 +93,12 @@ def send(msg):
         write(fake_codex_images.outgoing(msg))
     goals.sent(msg)
 
-goals.setup(send)
+# A goal's turn the fake plays in fake_codex_goals.py is the running one a steer reaches.
+def goal_wait(ctx):
+    global waiting_ctx
+    waiting_ctx = ctx
+
+goals.setup(send, goal_wait)
 
 def write(msg):
     # FAKE_CODEX_FRAMING plays the wire's shapes: "split" writes a message in two
@@ -281,6 +286,12 @@ for line in sys.stdin:
         continue
     if method == "test/exit":
         sys.exit(1)
+    # "test/turn" makes the turn it names the running one a steer reaches, for a test
+    # that plays Codex's turns itself.
+    if method == "test/turn":
+        waiting_ctx = {"threadId": params["threadId"], "turnId": params["turnId"]}
+        send({"id": mid, "result": {}})
+        continue
     if method == "test/garbage":
         sys.stdout.write("this is not a protocol message\n")
         sys.stdout.flush()
@@ -404,6 +415,9 @@ for line in sys.stdin:
         hold = os.environ.get("FAKE_CODEX_HOLD_OPEN")
         while hold and os.path.exists(hold):
             time.sleep(0.02)
+        # Resuming a thread Codex unloaded ("thread-unloaded") loads it again.
+        if method == "thread/resume" and os.path.exists("thread-unloaded"):
+            os.remove("thread-unloaded")
         # FAKE_CODEX_SESSION_LOG collects each thread/start and thread/resume's params.
         if os.environ.get("FAKE_CODEX_SESSION_LOG"):
             with open(os.environ["FAKE_CODEX_SESSION_LOG"], "a") as f:
@@ -510,7 +524,7 @@ for line in sys.stdin:
             rollout_append({"type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": usage}}})
             say(ctx, "say spent")
             continue
-        if fake_codex_images.turn(ctx, text, send) or fake_codex_mcp_apps.play(text, ctx, turn_id, send):
+        if goals.turn(ctx) or fake_codex_images.turn(ctx, text, send) or fake_codex_mcp_apps.play(text, ctx, turn_id, send):
             continue
         if any(cue in text for cue in ("stream paragraphs", "stream titles", "stream a title last", "stream a reply")):
             stream_reply(ctx, text)
