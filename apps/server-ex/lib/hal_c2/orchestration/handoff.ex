@@ -1154,7 +1154,7 @@ defmodule HalC2.Orchestration.Handoff do
   # `notification`: it says what happened, and is no one's request. One another
   # thread's agent sent (`HalC2.Mcp`) is that agent's request, said as such.
   defp message_entry(message) do
-    case String.trim(message["text"] || "") do
+    case replayed_text(message) do
       "" ->
         []
 
@@ -1163,6 +1163,20 @@ defmodule HalC2.Orchestration.Handoff do
     end
     |> Enum.map(fn {run, at, {kind, value}} -> {run, at, kind, value} end)
   end
+
+  # A message of only images was read by its provider as the attached-files prompt
+  # (`HalC2.ComposerContext.for_provider/3`); the next one reads the same.
+  defp replayed_text(%{"role" => "user"} = message) do
+    text = message["text"] || ""
+    prompt = HalC2.ComposerContext.for_provider(text, nil, List.wrap(message["attachments"]))
+
+    # Only that prompt is taken: the rest of the text replays as stored.
+    if prompt != HalC2.ComposerContext.for_provider(text, nil),
+      do: prompt,
+      else: String.trim(text)
+  end
+
+  defp replayed_text(message), do: String.trim(message["text"] || "")
 
   # The other attachments stay behind, but a message folded into a file
   # (`HalC2.Attachments.fold_long_text/3`) is the user's words: its text names the file,

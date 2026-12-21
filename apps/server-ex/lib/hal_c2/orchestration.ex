@@ -5494,7 +5494,12 @@ defmodule HalC2.Orchestration do
   # (`Plugins.Host.steer/4`): its steer is a redirect meant to cut the turn short.
   defp steer_input(message) do
     %{
-      text: HalC2.ComposerContext.for_provider(message["text"] || "", message["context"]),
+      text:
+        HalC2.ComposerContext.for_provider(
+          message["text"] || "",
+          message["context"],
+          message["attachments"] || []
+        ),
       attachments: provider_attachments(message["attachments"]),
       priority: if(deferred_steer?(message), do: :next, else: :now),
       # The model the user steers on, which a runtime that can switch the running turn
@@ -7876,7 +7881,8 @@ defmodule HalC2.Orchestration do
     # A bare `/compact` or `/logout`, however it is spaced or cased, reaches the
     # provider as the command it runs.
     provider_text =
-      maintenance(command) || HalC2.ComposerContext.for_provider(text, command["context"])
+      maintenance(command) ||
+        HalC2.ComposerContext.for_provider(text, command["context"], command["attachments"] || [])
 
     attachments = provider_attachments(command["attachments"])
     # A wake sends the provider nothing (see `wake` below), and `/compact` or `/logout`
