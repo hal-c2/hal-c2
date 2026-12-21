@@ -906,6 +906,114 @@ Item {
             ]);
         }
 
+        function test_device_providers_say_they_sign_in_with_a_code() {
+            plugin.publish("status", test.status({
+                oauthProviders: [
+                    { id: "antigravity", label: "Antigravity", flow: "redirect" },
+                    { id: "meta", label: "Meta / Muse", flow: "device" },
+                    { id: "zai", label: "Z.ai", flow: "device" }
+                ]
+            }));
+            tryVerify(() => find("cliproxyapiSignIn:zai") !== null);
+            compare(find("cliproxyapiSignIn:antigravity").text, "Sign in to Antigravity");
+            compare(find("cliproxyapiSignIn:meta").text, "Sign in to Meta / Muse with a code");
+            compare(find("cliproxyapiSignIn:zai").text, "Sign in to Z.ai with a code");
+            plugin.publish("accounts", {
+                accounts: [{ id: "zai-u@example.com.json", name: "zai-u@example.com.json", provider: "zai", email: "u@example.com", status: "active", disabled: false, unavailable: false }],
+                signIn: null
+            });
+            // An account of a provider the proxy's plugin added takes the proxy's name for it.
+            tryVerify(() => find("cliproxyapiAccount:zai-u@example.com.json") !== null);
+            verify(collectTexts(find("cliproxyapiAccount:zai-u@example.com.json")).some(t => t === "Z.ai · u@example.com"));
+        }
+
+        function test_signing_in_again_targets_the_one_credential() {
+            const one = { id: "one.json", name: "one.json", provider: "claude", email: "one@example.com", status: "error", disabled: false, unavailable: false, authIndex: 2, requiresSignIn: true };
+            plugin.publish("accounts", { accounts: [one], signIn: null });
+            tryVerify(() => find("cliproxyapiSignInAgain:one.json") !== null);
+            verify(find("cliproxyapiNeedsSignIn:one.json").visible);
+            mouseClick(find("cliproxyapiSignInAgain:one.json"));
+            compare(asked(), [
+                {
+                    method: "signIn",
+                    input: { provider: "claude", name: "one.json", authIndex: 2 }
+                }
+            ]);
+            // Only one sign-in waits at a time.
+            plugin.publish("accounts", {
+                accounts: [one],
+                signIn: { provider: "claude", flow: "redirect", url: "https://claude.ai/oauth/authorize?state=st-2", state: "st-2", status: "wait", error: null }
+            });
+            tryVerify(() => !find("cliproxyapiSignInAgain:one.json").enabled);
+        }
+
+        function test_rich_account_health_is_shown() {
+            plugin.publish("accounts", {
+                accounts: [
+                    {
+                        id: "claude-user@example.com.json",
+                        name: "claude-user@example.com.json",
+                        provider: "claude",
+                        email: "user@example.com",
+                        label: "Work account",
+                        account: "team",
+                        status: "active",
+                        statusMessage: "Inference verified",
+                        disabled: false,
+                        unavailable: false,
+                        authIndex: 4,
+                        priority: 3,
+                        weight: 2,
+                        note: "Secondary pool",
+                        success: 9,
+                        failed: 3,
+                        recentRequests: 12,
+                        nextRetryAfter: 0,
+                        requiresSignIn: false,
+                        inferenceVerified: true,
+                        quota: { label: "Team quota", used: 12 }
+                    }
+                ],
+                signIn: null
+            });
+            const name = "claude-user@example.com.json";
+            tryVerify(() => find("cliproxyapiAccountLine:" + name) !== null);
+            compare(find("cliproxyapiAccountLine:" + name).text, "Work account · team · active · Inference verified · Secondary pool");
+            verify(find("cliproxyapiVerified:" + name).visible);
+            verify(!find("cliproxyapiNeedsSignIn:" + name).visible);
+            verify(!find("cliproxyapiResetCooldown:" + name).visible);
+            compare(find("cliproxyapiQuota:" + name).text, "Team quota · 12 used");
+            const texts = collectTexts(find("cliproxyapiAccount:" + name));
+            for (const wanted of ["P3", "W2", "9 ok / 3 err", "12 recent"])
+                verify(texts.indexOf(wanted) >= 0, wanted + " in " + JSON.stringify(texts));
+        }
+
+        // Every way the MC can phrase an account's quota, as its account line shows it.
+        function test_an_account_quota_is_read_from_its_display_fields_data() {
+            return [
+                { tag: "used of limit", quota: { label: "Team quota", used: 12, limit: 100 }, want: "Team quota · 12 used of 100" },
+                { tag: "used of total", quota: { label: "Team quota", used: 12, total: 250 }, want: "Team quota · 12 used of 250" },
+                { tag: "limit over total", quota: { label: "Team quota", used: 12, limit: 100, total: 250 }, want: "Team quota · 12 used of 100" },
+                { tag: "used alone", quota: { label: "Team quota", used: 12 }, want: "Team quota · 12 used" },
+                { tag: "remaining", quota: { label: "Team quota", remaining: 40 }, want: "Team quota · 40 left" },
+                { tag: "percent", quota: { label: "Team quota", percent: 30 }, want: "Team quota · 30% used" },
+                { tag: "percentage", quota: { label: "Team quota", percentage: 30 }, want: "Team quota · 30% used" },
+                { tag: "empty", quota: {}, want: "" },
+                { tag: "missing", quota: undefined, want: "" }
+            ];
+        }
+
+        function test_an_account_quota_is_read_from_its_display_fields(row) {
+            const name = "quota.json";
+            const account = { id: name, name: name, provider: "claude", status: "active", disabled: false, unavailable: false };
+            if (row.quota !== undefined)
+                account.quota = row.quota;
+            plugin.publish("accounts", { accounts: [account], signIn: null });
+            tryVerify(() => find("cliproxyapiQuota:" + name) !== null);
+            compare(find("cliproxyapiQuota:" + name).text, row.want);
+            compare(find("cliproxyapiQuota:" + name).visible, row.want.length > 0);
+        }
+
         function test_an_openai_compatible_key_shows_its_group_field() {
             plugin.publish("status", test.status({
                 keyProviders: [
