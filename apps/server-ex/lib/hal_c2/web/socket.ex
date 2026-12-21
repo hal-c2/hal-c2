@@ -676,13 +676,7 @@ defmodule HalC2.Web.Socket do
     if scope == nil do
       run_rpc(state, id, environment, method, payload)
     else
-      error = %{
-        "_tag" => "EnvironmentScopeRequiredError",
-        "requiredScope" => scope,
-        "message" => "#{scope} is required"
-      }
-
-      reply_traced(id, method, started, {:error, error})
+      reply_traced(id, method, started, {:error, HalC2.Auth.Scopes.required_error(scope)})
       state
     end
   end
@@ -1737,9 +1731,9 @@ defmodule HalC2.Web.Socket do
   defp allowed?(%{scopes: :all}, _scope), do: true
   defp allowed?(%{scopes: scopes}, scope), do: scope in scopes
 
-  # The scope each shape needs.
-  defp shape_scope({:terminal, _, _}), do: "terminal:operate"
-  defp shape_scope({:terminals, _}), do: "terminal:operate"
+  # The scope each shape needs. Watching a terminal shows its output, `terminal:read`.
+  defp shape_scope({:terminal, _, _}), do: ["terminal:operate", "terminal:read"]
+  defp shape_scope({:terminals, _}), do: ["terminal:operate", "terminal:read"]
   # By environment, as its MC form needs, wherever it is served.
   defp shape_scope({:environment, _, shape}) do
     {:ok, local} = Protocol.at_mc(shape, node())
@@ -1752,14 +1746,15 @@ defmodule HalC2.Web.Socket do
   # thread needs to read threads as well as write.
   defp shape_scope({:git_action, _, %{"action" => action, "threadId" => thread}})
        when action in ["create_pr", "commit_push_pr"] and is_binary(thread),
-       do: ["orchestration:operate", "orchestration:read"]
+       do: ["orchestration:operate", "orchestration:read", "source-control:write"]
 
   # Starting a server upgrade is `server.updateServer` by subscription, so it asks
   # what that RPC asks (#1782), not merely operate.
-  defp shape_scope({:server_update, _, _}), do: ["access:write", "terminal:operate"]
+  defp shape_scope({:server_update, _, _}),
+    do: ["access:write", "terminal:operate", "environment:maintain"]
 
-  defp shape_scope({kind, _, _}) when kind in [:git_action, :preview_automation],
-    do: "orchestration:operate"
+  defp shape_scope({:git_action, _, _}), do: ["orchestration:operate", "source-control:write"]
+  defp shape_scope({:preview_automation, _, _}), do: "preview:operate"
 
   defp shape_scope({:desktop_update_control, _}), do: "orchestration:operate"
   defp shape_scope(_shape), do: "orchestration:read"

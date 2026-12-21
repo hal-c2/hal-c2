@@ -7,9 +7,23 @@ The environment issues its own sessions and enforces their capabilities.
 Pairing delegates a set of scopes. Exchanging a bootstrap credential can narrow
 that grant but cannot widen it. Ordinary pairing does not grant access-management
 authority. Creating another pairing link requires both
-`access:write` and every scope being delegated. The
+`access:write` and a grant covering every scope being delegated. The
 [auth handlers](../../apps/server-ex/lib/hal_c2/auth.ex) enforce this at issuance;
 client labels and device metadata have no authorization role.
+
+### Narrower scopes keep older grants whole
+
+Sensitive actions (settings, providers, server maintenance, source control, files,
+previews, diagnostics, watching terminals) have scopes split out of the original
+eight. Grants already stored and older clients name only the original eight, and a
+client fails to decode a scope name it does not know. So nothing is migrated and the
+[vocabulary](../../apps/server-ex/lib/hal_c2/auth/scopes.ex) is read at check time: a
+grant naming only original scopes holds every child of its parents, and a grant
+naming any newer scope is exact. On the wire `scopes` keeps the original names and
+`permissions` carries the exact grant; a refusal names the original parent as
+`requiredScope` and the exact one as `requiredPermission`. A narrower grant is
+covered when everything it may do its parent grant may too, so a request in the old
+vocabulary cannot be stored as one that re-expands past its parent.
 
 The access read model contains pairing metadata, never recoverable pairing
 secrets. Only the creation response returns the raw credential. Otherwise read
@@ -52,7 +66,8 @@ or DPoP children with normal expiry and revocation.
 ## The environment is the filesystem boundary
 
 Projects are organizational boundaries, not filesystem sandboxes.
-`orchestration:read` permits reading files the server account can read, including
+`filesystem:read` (held by every `orchestration:read` grant in the original
+vocabulary) permits reading files the server account can read, including
 absolute paths outside a project. This lets clients display artifacts that an
 agent writes in a temporary directory. Relative paths and writes still follow
 the [workspace path rules](../../apps/server-ex/lib/hal_c2/workspace.ex).

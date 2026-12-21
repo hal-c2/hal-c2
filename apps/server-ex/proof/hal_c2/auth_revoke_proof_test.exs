@@ -76,6 +76,8 @@ defmodule HalC2.AuthRevokeProofTest do
       "HalC2.Auth.list_sessions/1" => @outside,
       "HalC2.Auth.ticket_scopes/1" => @outside,
       "HalC2.Auth.standard_scopes/0" => @outside,
+      "HalC2.Auth.granted/1" =>
+        "names a grant's scopes and permissions for clients; reads no state",
       "HalC2.Auth.create_pairing_link/1" => @outside,
       "HalC2.Auth.create_pairing_link/2" => @outside,
       "HalC2.Auth.create_cluster_invite/0" => @outside,

@@ -114,6 +114,42 @@ export const AuthAdministrativeScopes = [
   AuthRelayWriteScope,
 ] as const;
 
+// Narrower scopes split out of the ones above (upstream's scope split). A grant naming
+// none of them is in the older vocabulary, where each parent includes its children; a
+// grant naming any of them is exact. `scopes` on the wire stays in the older vocabulary
+// so older clients keep decoding it; `permissions` is the exact grant.
+export const AuthSettingsWriteScope = "settings:write" as const;
+export const AuthProvidersManageScope = "providers:manage" as const;
+export const AuthEnvironmentMaintainScope = "environment:maintain" as const;
+export const AuthSourceControlWriteScope = "source-control:write" as const;
+export const AuthFilesystemReadScope = "filesystem:read" as const;
+export const AuthFilesystemWriteScope = "filesystem:write" as const;
+export const AuthPreviewOperateScope = "preview:operate" as const;
+export const AuthDiagnosticsReadScope = "diagnostics:read" as const;
+export const AuthTerminalReadScope = "terminal:read" as const;
+export const AuthEnvironmentPermission = Schema.Literals([
+  AuthOrchestrationReadScope,
+  AuthOrchestrationOperateScope,
+  AuthTerminalOperateScope,
+  AuthReviewWriteScope,
+  AuthAccessReadScope,
+  AuthAccessWriteScope,
+  AuthRelayReadScope,
+  AuthRelayWriteScope,
+  AuthSettingsWriteScope,
+  AuthProvidersManageScope,
+  AuthEnvironmentMaintainScope,
+  AuthSourceControlWriteScope,
+  AuthFilesystemReadScope,
+  AuthFilesystemWriteScope,
+  AuthPreviewOperateScope,
+  AuthDiagnosticsReadScope,
+  AuthTerminalReadScope,
+]);
+export type AuthEnvironmentPermission = typeof AuthEnvironmentPermission.Type;
+export const AuthEnvironmentPermissions = Schema.Array(AuthEnvironmentPermission);
+export type AuthEnvironmentPermissions = typeof AuthEnvironmentPermissions.Type;
+
 export const AuthTokenExchangeGrantType =
   "urn:ietf:params:oauth:grant-type:token-exchange" as const;
 export const AuthAccessTokenType = "urn:ietf:params:oauth:token-type:access_token" as const;
@@ -156,6 +192,7 @@ export type AuthBrowserSessionRequest = typeof AuthBrowserSessionRequest.Type;
 export const AuthBrowserSessionResult = Schema.Struct({
   authenticated: Schema.Literal(true),
   scopes: AuthEnvironmentScopes,
+  permissions: Schema.optionalKey(AuthEnvironmentPermissions),
   sessionMethod: ServerAuthSessionMethod,
   expiresAt: Schema.DateTimeUtc,
 });
@@ -201,6 +238,7 @@ export const AuthAccessTokenResult = Schema.Struct({
   token_type: Schema.Literals(["Bearer", "DPoP"]),
   expires_in: Schema.Number,
   scope: TrimmedNonEmptyString,
+  permissions: Schema.optionalKey(AuthEnvironmentPermissions),
 });
 export type AuthAccessTokenResult = typeof AuthAccessTokenResult.Type;
 
@@ -227,6 +265,7 @@ export type AuthPairingCredentialResult = typeof AuthPairingCredentialResult.Typ
 export const AuthPairingLink = Schema.Struct({
   id: TrimmedNonEmptyString,
   scopes: AuthEnvironmentScopes,
+  permissions: Schema.optionalKey(AuthEnvironmentPermissions),
   subject: TrimmedNonEmptyString,
   label: Schema.optionalKey(TrimmedNonEmptyString),
   createdAt: Schema.DateTimeUtc,
@@ -251,6 +290,7 @@ export const AuthClientSession = Schema.Struct({
   sessionId: AuthSessionId,
   subject: TrimmedNonEmptyString,
   scopes: AuthEnvironmentScopes,
+  permissions: Schema.optionalKey(AuthEnvironmentPermissions),
   method: ServerAuthSessionMethod,
   client: AuthClientMetadata,
   issuedAt: Schema.DateTimeUtc,
@@ -307,6 +347,7 @@ export class EnvironmentAuthorizationError extends Schema.TaggedError<Environmen
   {
     message: Schema.String,
     requiredScope: AuthEnvironmentScope,
+    requiredPermission: Schema.optionalKey(AuthEnvironmentPermission),
   },
 ) {}
 
@@ -349,7 +390,7 @@ export type AuthRevokeClientSessionInput = typeof AuthRevokeClientSessionInput.T
 
 export const AuthCreatePairingCredentialInput = Schema.Struct({
   label: Schema.optionalKey(TrimmedNonEmptyString),
-  scopes: Schema.optionalKey(AuthEnvironmentScopes),
+  scopes: Schema.optionalKey(AuthEnvironmentPermissions),
 });
 export type AuthCreatePairingCredentialInput = typeof AuthCreatePairingCredentialInput.Type;
 
@@ -357,6 +398,7 @@ export const AuthSessionState = Schema.Struct({
   authenticated: Schema.Boolean,
   auth: ServerAuthDescriptor,
   scopes: Schema.optionalKey(AuthEnvironmentScopes),
+  permissions: Schema.optionalKey(AuthEnvironmentPermissions),
   sessionMethod: Schema.optionalKey(ServerAuthSessionMethod),
   expiresAt: Schema.optionalKey(Schema.DateTimeUtc),
 });

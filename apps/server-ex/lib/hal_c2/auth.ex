@@ -34,6 +34,7 @@ defmodule HalC2.Auth do
   use GenServer
 
   alias Exqlite.Sqlite3
+  alias HalC2.Auth.Scopes
 
   @pairing_ttl :timer.minutes(5)
   @session_ttl :timer.hours(24 * 30)
@@ -207,6 +208,7 @@ defmodule HalC2.Auth do
            %{
              id: String.t(),
              scopes: [String.t()],
+             permissions: [String.t()],
              expires_at: integer,
              proof_jkt: String.t() | nil
            }}
@@ -222,7 +224,13 @@ defmodule HalC2.Auth do
           if expires_at > now(),
             do:
               {:ok,
-               %{id: id, scopes: String.split(scopes), expires_at: expires_at, proof_jkt: jkt}},
+               %{
+                 id: id,
+                 scopes: String.split(scopes),
+                 permissions: Scopes.effective(String.split(scopes)),
+                 expires_at: expires_at,
+                 proof_jkt: jkt
+               }},
             else: :error
 
         [] ->
@@ -302,7 +310,13 @@ defmodule HalC2.Auth do
   tickets open sockets with the MC's own token's scopes.
   """
   def local_session,
-    do: %{id: nil, scopes: @admin_scopes, expires_at: @dev_expires_at, proof_jkt: nil}
+    do: %{
+      id: nil,
+      scopes: @admin_scopes,
+      permissions: Scopes.effective(@admin_scopes),
+      expires_at: @dev_expires_at,
+      proof_jkt: nil
+    }
 
   @doc "`authenticate/1` without the reason: `{:ok, session}` or `:error`."
   @spec request_session(Plug.Conn.t()) :: {:ok, map} | :error
@@ -432,7 +446,7 @@ defmodule HalC2.Auth do
 
       # A ticket bought with the MC's access token (`local_session/0`).
       [{_, _, nil, _, _}] ->
-        {:ok, @admin_scopes}
+        {:ok, Scopes.effective(@admin_scopes)}
 
       [{_, _, session_id, _, _}] ->
         session_scopes(session_id)
@@ -444,13 +458,13 @@ defmodule HalC2.Auth do
 
   def standard_scopes, do: @standard_scopes
 
-  @doc "A session's scopes, while it is valid: `{:ok, scopes}`."
+  @doc "What a session may do (`HalC2.Auth.Scopes.effective/1`), while it is valid: `{:ok, scopes}`."
   @spec session_scopes(String.t()) :: {:ok, [String.t()]} | :error
   def session_scopes(session_id) do
     with_db(HalC2.Store.path(), fn db ->
       case query(db, "SELECT scopes, expires_at FROM auth_sessions WHERE id = ?1", [session_id]) do
         [[scopes, expires_at]] ->
-          if expires_at > now(), do: {:ok, String.split(scopes)}, else: :error
+          if expires_at > now(), do: {:ok, Scopes.effective(String.split(scopes))}, else: :error
 
         [] ->
           :error
@@ -662,7 +676,7 @@ defmodule HalC2.Auth do
             {:ok, granted, subject, events} ->
               requested = client[:scopes] || granted
 
-              if Enum.all?(requested, &(&1 in granted)) do
+              if Scopes.covers?(granted, requested) do
                 case HalC2.Auth.Dpop.claim(client[:proof]) do
                   :ok ->
                     # Desktop restarts forget the previous token, so its session is replaced.
@@ -770,7 +784,7 @@ defmodule HalC2.Auth do
   end
 
   def handle_call({:create_link, input}, _from, state) do
-    scopes = Enum.filter(input["scopes"] || @standard_scopes, &(&1 in @admin_scopes))
+    scopes = Enum.filter(input["scopes"] || @standard_scopes, &(&1 in Scopes.all()))
     create_link(input, scopes, state)
   end
 
@@ -851,7 +865,8 @@ defmodule HalC2.Auth do
 
       listed =
         Map.drop(link, ["credential"])
-        |> Map.merge(%{"scopes" => scopes, "subject" => input["subject"] || "pairing-link"})
+        |> Map.merge(%{"subject" => input["subject"] || "pairing-link"})
+        |> Map.merge(granted(scopes))
 
       state = broadcast(state, [event("pairingLinkUpserted", listed)])
       {:reply, {:ok, Map.take(link, ~w(id credential label expiresAt))}, state}
@@ -868,8 +883,8 @@ defmodule HalC2.Auth do
     creator = if creator == :all, do: @admin_scopes, else: creator
 
     if is_list(requested) and requested != [] and is_list(creator) and
-         Enum.all?(requested, &(&1 in @admin_scopes)) and requested == Enum.uniq(requested) and
-         Enum.all?(requested, &(&1 in creator)),
+         Enum.all?(requested, &(&1 in Scopes.all())) and requested == Enum.uniq(requested) and
+         Scopes.covers?(creator, requested),
        do: {:ok, requested},
        else: {:error, :invalid_scope}
   end
@@ -1122,11 +1137,11 @@ defmodule HalC2.Auth do
             ) do
         %{
           "id" => id,
-          "scopes" => scopes(scopes),
           "subject" => "pairing-link",
           "createdAt" => iso(created || expires - @pairing_ttl),
           "expiresAt" => iso(expires)
         }
+        |> Map.merge(granted(scopes(scopes)))
         |> put_present("label", label)
       end
     end)
@@ -1158,7 +1173,6 @@ defmodule HalC2.Auth do
       %{
         "sessionId" => id,
         "subject" => "client",
-        "scopes" => String.split(scopes),
         "method" => session_method(jkt),
         "client" =>
           %{"deviceType" => device || device_type(agent)}
@@ -1174,6 +1188,7 @@ defmodule HalC2.Auth do
         "connected" => MapSet.member?(online, id),
         "current" => false
       }
+      |> Map.merge(granted(String.split(scopes)))
     end
   end
 
@@ -1298,6 +1313,14 @@ defmodule HalC2.Auth do
 
   defp scopes(nil), do: @standard_scopes
   defp scopes(text), do: String.split(text)
+
+  @doc """
+  A grant as clients are told it: `scopes` in the legacy vocabulary older clients
+  decode, and `permissions`, everything it may do (`HalC2.Auth.Scopes`).
+  """
+  @spec granted([String.t()]) :: %{String.t() => [String.t()]}
+  def granted(scopes),
+    do: %{"scopes" => Scopes.told(scopes), "permissions" => Scopes.effective(scopes)}
 
   defp put_present(map, _key, nil), do: map
   defp put_present(map, key, value), do: Map.put(map, key, value)

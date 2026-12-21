@@ -7,7 +7,8 @@ defmodule HalC2.RpcScopesTest do
     for method <-
           ~w(plugins.rescan plugins.enable plugins.disable plugins.restart plugins.compile plugins.install
                      server.updateServer server.updateServerWithProgress) do
-      assert Rpc.required_scopes(method, %{}) == ["access:write", "terminal:operate"],
+      assert Rpc.required_scopes(method, %{}) -- ["environment:maintain"] ==
+               ["access:write", "terminal:operate"],
              method
     end
 
@@ -60,7 +61,7 @@ defmodule HalC2.RpcScopesTest do
 
     for method <- ~w(projectClone.start projectClone.retry) do
       assert Rpc.required_scopes(method, %{}) ==
-               ["orchestration:operate", "terminal:operate"],
+               ["orchestration:operate", "terminal:operate", "source-control:write"],
              method
     end
   end
@@ -79,7 +80,7 @@ defmodule HalC2.RpcScopesTest do
     }
 
     assert Rpc.required_scopes("hal-c2.writeSettings", changed) ==
-             ["orchestration:operate", "terminal:operate"]
+             ["settings:write", "terminal:operate"]
   end
 
   test "a settings write that changes what runs needs terminal:operate" do
@@ -88,7 +89,7 @@ defmodule HalC2.RpcScopesTest do
     }
 
     assert Rpc.required_scopes("hal-c2.writeSettings", changed) ==
-             ["orchestration:operate", "terminal:operate"]
+             ["settings:write", "terminal:operate"]
 
     # Any driver's or instance's key that is not known to be plain, a key the
     # schema gains later included.
@@ -106,12 +107,12 @@ defmodule HalC2.RpcScopesTest do
           %{"providerInstances" => %{"x" => %{"driver" => "codex", "config" => %{key => value}}}}
         ] do
       assert Rpc.required_scopes("hal-c2.writeSettings", %{"settings" => settings}) ==
-               ["orchestration:operate", "terminal:operate"],
+               ["settings:write", "terminal:operate"],
              inspect(settings)
     end
   end
 
-  test "a settings write that only shows or hides providers stays an operate call" do
+  test "a settings write that only shows or hides providers needs only settings:write" do
     for settings <- [
           %{},
           %{"providers" => %{"codex" => %{"enabled" => false, "customModels" => ["m"]}}},
@@ -122,7 +123,7 @@ defmodule HalC2.RpcScopesTest do
           %{"providerInstances" => %{"x" => %{"config" => %{"enabled" => true}}}}
         ] do
       assert Rpc.required_scopes("hal-c2.writeSettings", %{"settings" => settings}) ==
-               ["orchestration:operate"],
+               ["settings:write"],
              inspect(settings)
     end
   end
