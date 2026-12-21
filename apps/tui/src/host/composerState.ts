@@ -76,6 +76,7 @@ import {
   providerReady,
   reasoningChoicesForSelection,
   resolveModelSelection,
+  standingBase,
   steppedEffort,
   withModelSelectionOption,
   withoutUltrathinkPrefix,
@@ -553,6 +554,9 @@ type ProjectRow = NonNullable<Parameters<typeof resolveProjectSettings>[2]> & {
   readonly newThreadRuntimeMode?: RuntimeMode | undefined;
 };
 
+/** A thread's id, as the client's thread calls take it. */
+type ThreadKey = OrchestrationThread["id"];
+
 export function createComposer(options: ComposerOptions): Composer {
   const { client, store, state } = options;
   const palette = options.palette ?? THEME;
@@ -572,7 +576,9 @@ export function createComposer(options: ComposerOptions): Composer {
    * A mode change of this client's own moves the thread's revision on without
    * replacing the pick; its reply says to which revision (`nextPick`).
    */
-  const ownModeSent = (detail: OrchestrationThread): OwnSelectionChange => {
+  const ownModeSent = (
+    detail: Pick<OrchestrationThread, "id" | "selectionRevision">,
+  ): OwnSelectionChange => {
     const change: OwnSelectionChange = {
       sentAt: detail.selectionRevision ?? null,
       outcome: "pending",
@@ -588,35 +594,60 @@ export function createComposer(options: ComposerOptions): Composer {
    * every reply that moved the thread, and one that keeps none never counts the
    * change (`nextPick`), so each thread's own MC decides, wherever it runs.
    */
-  const ownModeAnswered = (change: OwnSelectionChange, revision: number | undefined | null) => {
+  const ownModeAnswered = (
+    threadId: ThreadKey,
+    change: OwnSelectionChange,
+    revision: number | undefined | null,
+  ) => {
     change.outcome = revision ?? "none";
     settlePick(selectedDetail());
+    savePick(threadId);
     publish();
   };
+  /** Threads whose latest pick waits to be saved until their own changes are answered. */
+  const unsavedPicks = new Set<ThreadKey>();
+  /** Each thread's pick save on its way, which a send waits for. */
+  const pickSaves = new Map<ThreadKey, Promise<unknown>>();
   /**
    * The user's model pick on an existing thread: held for the next send, and on an MC
    * that keeps selection revisions saved at once (`thread.model-selection.set` against
    * the revision it was picked on), so a turn that starts any other way runs on it.
-   * The save is an own change like a mode change, so its revision is accounted for; a
-   * stale refusal drops the pick as a refused send does. An MC without revisions takes
-   * the pick at send instead.
+   * The save is an own change like a mode change, so its revision is accounted for. An
+   * MC without revisions takes the pick at send instead.
    */
   const pickOnThread = (detail: OrchestrationThread, selection: ModelSelection) => {
     modelOverrides.set(detail.id, pickHere(detail, selection));
-    const base = detail.selectionRevision;
-    if (base === undefined) return;
-    const change = ownModeSent(detail);
-    void track(
-      client.setThreadModel(detail.id, selection, base).then(
-        (revision) => ownModeAnswered(change, revision),
+    if (detail.selectionRevision === undefined) return;
+    unsavedPicks.add(detail.id);
+    savePick(detail.id);
+  };
+  /**
+   * Saves the thread's latest pick once none of this client's own changes is on its
+   * way, against the revision their replies moved the thread to (`standingBase`):
+   * picks made in quick succession (an effort key held down) are coalesced into one
+   * save, and never refused for each other. A stale refusal is another client's change.
+   */
+  const savePick = (threadId: ThreadKey) => {
+    if (!unsavedPicks.has(threadId) || ownModePending(threadId)) return;
+    unsavedPicks.delete(threadId);
+    const pick = modelOverrides.get(threadId);
+    const base = pick ? standingBase(pick) : null;
+    if (!pick || base === null) return;
+    const change = ownModeSent({ id: threadId, selectionRevision: base });
+    const saved = track(
+      client.setThreadModel(threadId, pick.selection, base).then(
+        (revision) => {
+          if (pickSaves.get(threadId) === saved) pickSaves.delete(threadId);
+          ownModeAnswered(threadId, change, revision);
+        },
         (error) => {
-          ownModeAnswered(change, null);
+          if (pickSaves.get(threadId) === saved) pickSaves.delete(threadId);
           const stale = selectionStaleRefusal(error);
+          // A newer pick waiting to be saved speaks for itself once it is.
+          const current = modelOverrides.get(threadId)?.selection === pick.selection;
           // Any other failure keeps the pick: the send still carries it.
-          if (stale && modelOverrides.get(detail.id)?.selection === selection) {
-            modelOverrides.delete(detail.id);
-          }
-          if (stale) {
+          if (stale && current) modelOverrides.delete(threadId);
+          if (stale && current) {
             const now = stale.modelSelection ?? selectedDetail()?.modelSelection ?? null;
             store.setStatus(
               now
@@ -624,16 +655,23 @@ export function createComposer(options: ComposerOptions): Composer {
                 : "This thread's model changed elsewhere. Pick again.",
               "warning",
             );
-          } else {
+          } else if (!stale) {
             store.setStatus(
               `model change failed: ${error instanceof Error ? error.message : String(error)}`,
               "error",
             );
           }
-          publish();
+          ownModeAnswered(threadId, change, null);
         },
       ),
     );
+    pickSaves.set(threadId, saved);
+  };
+  /** Waits until no pick save is on its way to the thread, the ones it sets off included. */
+  const pickSaved = async (threadId: ThreadKey): Promise<void> => {
+    for (let saving = pickSaves.get(threadId); saving; saving = pickSaves.get(threadId)) {
+      await saving.catch(() => {});
+    }
   };
   /**
    * A pick gives way once the thread moves past it, its own send being taken
@@ -2067,9 +2105,9 @@ export function createComposer(options: ComposerOptions): Composer {
     const change = ownModeSent(detail);
     void track(
       client.setRuntimeMode(detail.id, mode).then(
-        (revision) => ownModeAnswered(change, revision),
+        (revision) => ownModeAnswered(detail.id, change, revision),
         (error) => {
-          ownModeAnswered(change, null);
+          ownModeAnswered(detail.id, change, null);
           store.setStatus(`access change failed: ${String(error)}`, "error");
         },
       ),
@@ -2099,9 +2137,9 @@ export function createComposer(options: ComposerOptions): Composer {
     const change = ownModeSent(detail);
     void track(
       client.setInteractionMode(threadId, next).then(
-        (revision) => ownModeAnswered(change, revision),
+        (revision) => ownModeAnswered(threadId, change, revision),
         (error) => {
-          ownModeAnswered(change, null);
+          ownModeAnswered(threadId, change, null);
           if (interactionOverrides.get(threadId) === next) interactionOverrides.delete(threadId);
           store.setStatus(`mode change failed: ${String(error)}`, "error");
           publish();
@@ -2529,17 +2567,25 @@ export function createComposer(options: ComposerOptions): Composer {
     // only on a steer or a provider switch, so the pick is made the thread's first, as
     // before: the thread then shows what the turn runs, and the pick is dropped.
     const threadTakes = detail.selectionRevision === undefined ? pick?.selection : undefined;
+    // A pick still being saved goes first, so the message carries it against the revision
+    // its save moved the thread to. One refused meanwhile goes as it was, for the MC to
+    // refuse the message too; a newer one goes in its place.
+    let sent = pick;
     void track(
-      Promise.resolve()
+      pickSaved(detail.id)
+        .then(() => {
+          unsavedPicks.delete(detail.id);
+          sent = modelOverrides.get(detail.id) ?? pick;
+        })
         .then(() => (threadTakes ? client.setThreadModel(detail.id, threadTakes) : undefined))
         .then(() =>
           client.sendReply(
             { ...detail, interactionMode: threadInteraction(detail) },
             text,
             submitted.images.map((image) => image.upload),
-            pick?.selection,
+            sent?.selection,
             contexts.length > 0 ? { version: 1 as const, records: [...contexts] } : undefined,
-            pick?.base ?? undefined,
+            (sent && standingBase(sent)) ?? undefined,
           ),
         )
         .then(
@@ -2561,7 +2607,8 @@ export function createComposer(options: ComposerOptions): Composer {
             // The thread changed elsewhere first: the pick goes, and the words stay to check.
             const stale = selectionStaleRefusal(error);
             if (stale) {
-              if (modelOverrides.get(detail.id) === pick) modelOverrides.delete(detail.id);
+              if (modelOverrides.get(detail.id)?.selection === sent?.selection)
+                modelOverrides.delete(detail.id);
               const now = stale.modelSelection ?? selectedDetail()?.modelSelection ?? null;
               const moved = now
                 ? `This thread moved to ${modelButtonLabel(now)} on ${providerLabel(now)} elsewhere. Check it and send again.`

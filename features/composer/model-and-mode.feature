@@ -1147,6 +1147,25 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
       | start                                             |
       | the user answers the agent's question             |
       | another agent sends a message to the thread       |
+
+  # A pick is saved when it is made (upstream #31739), against the revision it was made on: a pick
+  # made before the last one's save answers is the user's own, and never refused for it.
+  @shared @priority-high @backlog-desktop @backlog-mobile
+  Scenario: Picks made one after another are all the user's own
+    Given a thread runs on "gpt-5" here
+    And the thread's MC is slow to answer a model change
+    When the user picks "gpt-5-codex" and then low effort before the first is saved
+    Then each pick is saved against the revision the one before it made
+    And nothing says the thread moved elsewhere, and the composer shows "gpt-5-codex" at low effort
+
+  @shared @priority-high @backlog-desktop @backlog-mobile
+  Scenario: A pick made against a selection that moved elsewhere is refused
+    Given a thread runs on "gpt-5" here
+    And another client has moved the thread to "claude-opus", which this client has not heard yet
+    When the user picks "gpt-5-codex" for its next turn
+    Then the user is told "This thread moved to Opus on Claude elsewhere. Pick again."
+    And the composer shows "claude-opus" once the change arrives
+
   # Upstream #28459: a started worktree thread's workspace label read only "Worktree", which did not
   # say which of several worktrees of one repository it was in.
   @backlog @desktop @priority-low
