@@ -274,12 +274,12 @@ pub fn register(steps: &mut Steps) {
         "another agent sends a message to the thread",
         |world, _, _| {
             // The pick governs the turns started once its save is taken
-            // (model-and-mode.feature): the save goes first, then the other
-            // agent's message starts the turn.
+            // (model-and-mode.feature): the other agent's message reaches
+            // the MC behind the save, and its turn starts on what the MC
+            // holds when it takes the message.
+            world.mc.defer(turn_starts);
             world.mc.answer_held();
-            world.sync()?;
-            turn_starts(&mut world.mc);
-            Ok(())
+            world.sync()
         },
     );
     steps.step(&format!("that turn runs on {Q}"), |world, c, _| {
