@@ -660,6 +660,64 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     Map.put(context, :prompt, List.last(World.claude_prompts(context)))
   end
 
+  step "a message to {string} referenced a file, a terminal excerpt and a pull request comment",
+       %{args: [thread]} = context do
+    records = [
+      %{
+        "contextId" => "ctx_file",
+        "kind" => "file",
+        "attachmentId" => "att_cart",
+        "name" => "cart.ex",
+        "mimeType" => "text/plain",
+        "sizeBytes" => 12
+      },
+      %{
+        "contextId" => "ctx_term",
+        "kind" => "terminal",
+        "terminalLabel" => "Build",
+        "lineStart" => 7,
+        "lineEnd" => 7,
+        "text" => "error: cart total is negative"
+      },
+      %{
+        "contextId" => "ctx_review",
+        "kind" => "review-comment",
+        "filePath" => "lib/cart.ex",
+        "rangeLabel" => "L12",
+        "startIndex" => 12,
+        "endIndex" => 12,
+        "sectionTitle" => "total",
+        "text" => "Discounts can exceed the total"
+      }
+    ]
+
+    text =
+      "Look at [cart.ex](hal-c2-context://v1/file/ctx_file), " <>
+        "[Build](hal-c2-context://v1/terminal/ctx_term) and " <>
+        "[L12](hal-c2-context://v1/review-comment/ctx_review)"
+
+    run(context, thread, text, %{"context" => %{"version" => 1, "records" => records}})
+  end
+
+  step "the handoff reads each reference as the marker its provider read, not as its link",
+       context do
+    transcript = transcript(context.prompt)
+    refute transcript =~ "hal-c2-context:"
+
+    assert transcript =~
+             "User: Look at [File: cart.ex; ref=ctx_file], [Terminal: Build; ref=ctx_term] " <>
+               "and [Review comment: L12; ref=ctx_review]"
+
+    context
+  end
+
+  step "it carries the text of the terminal excerpt and the comment", context do
+    transcript = transcript(context.prompt)
+    assert transcript =~ "7 | error: cart total is negative"
+    assert transcript =~ "  Discounts can exceed the total"
+    context
+  end
+
   step "the handoff gives the MC's message as a notice and the other agent's as theirs",
        context do
     transcript = transcript(context.prompt)
