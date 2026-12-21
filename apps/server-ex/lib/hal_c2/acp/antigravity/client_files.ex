@@ -33,19 +33,25 @@ defmodule HalC2.Acp.Antigravity.ClientFiles do
   def read(_cwd, _params, _opts),
     do: {:error, %{"code" => -32602, "message" => "fs/read_text_file needs a path"}}
 
-  @doc "`fs/write_text_file` for `cwd`: parent folders are made as needed."
+  @doc """
+  `fs/write_text_file` for `cwd`: parent folders are made as needed, one at a
+  time below the checked path, and a new file is created only where nothing
+  (not even a dangling link) stands yet.
+  """
   def write(cwd, %{"path" => requested, "content" => content})
       when is_binary(requested) and is_binary(content) do
     with {:ok, path} <- resolve(cwd, requested, [cwd]) do
-      case File.mkdir_p(Path.dirname(path)) do
-        :ok ->
-          case File.write(path, content) do
-            :ok -> {:ok, %{}}
-            _ -> refuse("Could not write '#{requested}'.")
-          end
+      dir = Path.dirname(path)
 
-        _ ->
-          refuse("Could not write '#{requested}'.")
+      # The folders are re-read once made, so a link swapped in after the check
+      # is refused rather than written through (`HalC2.Paths.canonical/1` of a
+      # path with no links in it is the path itself).
+      with :ok <- make_dirs(dir),
+           ^dir <- HalC2.Paths.canonical(dir),
+           :ok <- write_file(path, content) do
+        {:ok, %{}}
+      else
+        _ -> refuse("Could not write '#{requested}'.")
       end
     end
   end
@@ -53,37 +59,56 @@ defmodule HalC2.Acp.Antigravity.ClientFiles do
   def write(_cwd, _params),
     do: {:error, %{"code" => -32602, "message" => "fs/write_text_file needs a path and content"}}
 
-  # A relative path is read against the workspace. The path resolves through
-  # its links at its nearest existing ancestor, with any folders not yet
-  # written rejoined below that, so creating them can only happen under a
-  # checked real path: a link out of the workspace cannot escape it, however
-  # deep under it the file sits.
+  # A relative path is read against the workspace. Every link along the path is
+  # followed and each `..` leaves what the parts before it resolved to, as the
+  # system reads it; past the first part that does not exist yet the rest is
+  # read as written, and resolved once more in case a `..` there leads back
+  # into folders that exist (`new/../link/file`), as making the folders would.
+  # So a link out of the workspace cannot carry a file out of it, however deep
+  # under the link it sits, and neither can a link to a place not made yet.
   defp resolve(cwd, requested, roots) do
     absolute =
-      if Path.type(requested) == :absolute,
-        do: Path.expand(requested),
-        else: Path.expand(requested, cwd)
+      if Path.type(requested) == :absolute, do: requested, else: Path.join(cwd, requested)
 
-    real = real_path(absolute)
+    real =
+      with first when is_binary(first) <- HalC2.Paths.canonical(absolute),
+           do: HalC2.Paths.canonical(first)
 
-    if Enum.any?(roots, &inside?(real, &1)),
+    if real && Enum.any?(roots, &inside?(real, &1)),
       do: {:ok, real},
       else: refuse("Path '#{requested}' is outside the session workspace.")
   end
 
-  defp real_path(path) do
-    case HalC2.Paths.real(path) do
-      {:ok, real} -> real
-      _ -> join_rest(Path.dirname(path), [Path.basename(path)])
+  # `dir` holds no links (it is a resolved path), so each folder missing from it
+  # is made in place, and one that appeared meanwhile must be a folder, not a link.
+  defp make_dirs(dir) do
+    case File.lstat(dir) do
+      {:ok, %File.Stat{type: :directory}} ->
+        :ok
+
+      {:error, :enoent} ->
+        with :ok <- make_dirs(Path.dirname(dir)), do: make_dir(dir)
+
+      _ ->
+        :error
     end
   end
 
-  defp join_rest("/", rest), do: Path.join(["/" | rest])
+  defp make_dir(dir) do
+    case :file.make_dir(dir) do
+      {:error, :eexist} -> if match?({:ok, %{type: :directory}}, File.lstat(dir)), do: :ok
+      other -> other
+    end
+  end
 
-  defp join_rest(dir, rest) do
-    case HalC2.Paths.real(dir) do
-      {:ok, real} -> Path.join([real | rest])
-      _ -> join_rest(Path.dirname(dir), [Path.basename(dir) | rest])
+  # A new file is opened exclusively, which no link at its place can redirect.
+  # `path` is the resolved one `resolve/3` found inside the workspace.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp write_file(path, content) do
+    case File.lstat(path) do
+      {:error, :enoent} -> File.write(path, content, [:exclusive])
+      {:ok, %File.Stat{type: :regular}} -> File.write(path, content)
+      _ -> :error
     end
   end
 

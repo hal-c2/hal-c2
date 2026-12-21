@@ -1,0 +1,70 @@
+defmodule HalC2.AntigravityClientFilesTest do
+  # Where Antigravity's `fs/write_text_file` may land: only inside the workspace
+  # once every link along the path is followed (upstream #26184).
+  use ExUnit.Case, async: true
+
+  alias HalC2.Acp.Antigravity.ClientFiles
+
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: tmp} do
+    ws = Path.join(tmp, "ws")
+    outside = Path.join(tmp, "outside")
+    File.mkdir_p!(ws)
+    File.mkdir_p!(outside)
+    %{ws: ws, outside: outside}
+  end
+
+  defp write(cwd, path), do: ClientFiles.write(cwd, %{"path" => path, "content" => "x\n"})
+
+  defp outside?({:error, %{"message" => message}}),
+    do: message =~ "outside the session workspace."
+
+  defp outside?(_), do: false
+
+  test "missing folders under a link out of the workspace are refused", ctx do
+    File.ln_s!(ctx.outside, Path.join(ctx.ws, "out"))
+
+    assert outside?(write(ctx.ws, "out/a/b/file.txt"))
+    assert outside?(write(ctx.ws, Path.join(ctx.ws, "out/a/b/file.txt")))
+    assert File.ls!(ctx.outside) == []
+  end
+
+  test "a link out of the workspace to a place that does not exist yet is refused", ctx do
+    File.ln_s!(Path.join(ctx.outside, "x"), Path.join(ctx.ws, "out"))
+
+    assert outside?(write(ctx.ws, "out"))
+    assert outside?(write(ctx.ws, "out/a/file.txt"))
+    assert File.ls!(ctx.outside) == []
+  end
+
+  test "`..` leaves what a link resolved to, as the system reads it", ctx do
+    File.mkdir_p!(Path.join(ctx.outside, "deep"))
+    File.ln_s!(Path.join(ctx.outside, "deep"), Path.join(ctx.ws, "d"))
+
+    assert outside?(write(ctx.ws, "d/../planted.txt"))
+    assert outside?(write(ctx.ws, "../outside/planted.txt"))
+    assert outside?(write(ctx.ws, "new/../../outside/planted.txt"))
+    assert outside?(write(ctx.ws, "new/../d/planted.txt"))
+    assert File.ls!(ctx.outside) == ["deep"]
+    assert File.ls!(ctx.ws) == ["d"]
+  end
+
+  test "a link inside the workspace to a folder inside it is written through", ctx do
+    File.mkdir_p!(Path.join(ctx.ws, "src"))
+    File.ln_s!("src", Path.join(ctx.ws, "alias"))
+
+    assert {:ok, %{}} = write(ctx.ws, "alias/a/file.txt")
+    assert File.read!(Path.join(ctx.ws, "src/a/file.txt")) == "x\n"
+  end
+
+  test "a workspace reached through a link is the workspace", ctx do
+    linked = Path.join(Path.dirname(ctx.ws), "linked")
+    File.ln_s!(ctx.ws, linked)
+
+    assert {:ok, %{}} = write(linked, "a/file.txt")
+    assert {:ok, %{}} = write(linked, Path.join(linked, "b/file.txt"))
+    assert File.read!(Path.join(ctx.ws, "a/file.txt")) == "x\n"
+    assert File.read!(Path.join(ctx.ws, "b/file.txt")) == "x\n"
+  end
+end
