@@ -6,11 +6,11 @@ defmodule HalC2.Steps.Composer.Attachments do
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
-  # A drawing that would run a script twice over, by its `<script>` and its `onload`,
-  # if it were ever opened as a document of the MC's origin.
   # What the agent reads for a message of images and no words (upstream #16480).
   @attachments_only "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]"
 
+  # A drawing that would run a script twice over, by its `<script>` and its `onload`,
+  # if it were ever opened as a document of the MC's origin.
   @scripted_svg ~s{<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8" onload="alert(1)">} <>
                   ~s{<script>alert(2)</script><circle cx="4" cy="4" r="4"/></svg>}
 
