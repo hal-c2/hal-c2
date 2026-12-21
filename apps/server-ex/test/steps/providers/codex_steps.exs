@@ -4645,6 +4645,129 @@ Red"} <- StreamState.get(state, "message")[message],
     Map.put(context, :compaction_status, item["status"])
   end
 
+  # --- a turn that compacts itself (upstream #25911) -------------------------------------------
+
+  # Codex compacts inside a turn it holds open, as it does on reaching the context
+  # limit, in a thread whose turns carry HAL-C2's context.
+  step "a Codex turn reaches its context limit and Codex compacts the conversation", context do
+    context = World.fake_providers(context)
+    Mc.ensure(HalC2.Mcp)
+    context = start_waiting(context)
+    {_, runtime} = World.codex_runtime(context, @thread)
+    assert is_map(runtime.context), "the turn carried no HAL-C2 context to restore"
+
+    item = %{"type" => "contextCompaction", "id" => "compaction-self"}
+    notify_item(context, "started", item)
+    notify_item(context, "completed", item)
+    # Handled whole, a restore it awaited included, once the item reads completed.
+    await_item(context, &(&1["type"] == "compaction" and &1["status"] == "completed"))
+    context
+  end
+
+  step "the turn carries on after compacting", context do
+    # What reached Codex while the turn ran.
+    context = Map.put(context, :inside_turn, injected(context))
+
+    message = %{"type" => "agentMessage", "id" => "msg-after-compaction"}
+    notify_item(context, "started", Map.put(message, "text", ""))
+    notify_item(context, "completed", Map.put(message, "text", "Done after compacting"))
+
+    World.complete_codex_turn(context, @thread)
+    World.await_runs(context, @thread, ["completed"])
+    context
+  end
+
+  step "the turn finishes once", context do
+    World.await_runs(context, @thread, ["completed"])
+    items = StreamState.list(World.stream(context, @thread), "turn-item")
+    assert [%{"status" => "completed"}] = Enum.filter(items, &(&1["type"] == "compaction"))
+    context
+  end
+
+  step "the thread's context is restored after the turn ends, not inside it", context do
+    assert context.inside_turn == [], "the context went into the running turn"
+
+    restored =
+      World.await_provider_log(
+        context,
+        "codex",
+        &(get_in(&1, ["in", "method"]) == "thread/inject_items")
+      )["in"]["params"]
+
+    assert [_] = injected(context)
+    {_, runtime} = World.codex_runtime(context, @thread)
+
+    texts =
+      for %{"content" => [%{"type" => "input_text", "text" => text}], "role" => "developer"} <-
+            restored["items"],
+          do: text
+
+    expected =
+      for {key, %{"kind" => kind, "value" => value}} <- Enum.sort(runtime.context),
+          kind != "untrusted",
+          do: "<#{key}>#{value}</#{key}>"
+
+    assert texts == expected
+
+    assert texts != []
+    context
+  end
+
+  defp injected(context) do
+    for %{"in" => %{"method" => "thread/inject_items"} = sent} <-
+          World.provider_log(context, "codex"),
+        do: sent
+  end
+
+  # --- a turn a managed policy refuses (upstream #34871) -----------------------------------------
+
+  step "a managed Codex policy forbids the thread's approval policy or sandbox mode", context do
+    context = World.fake_providers(context)
+    refusal = Path.join(context.mc.home, "codex-refuse-start")
+    World.put_env("FAKE_CODEX_REFUSE_START", refusal)
+
+    File.write!(
+      refusal,
+      "invalid thread settings override: invalid value for `sandbox_mode`: `DangerFullAccess` " <>
+        "is not in the allowed set [ReadOnly, WorkspaceWrite] (set by /etc/codex/requirements.toml)"
+    )
+
+    context
+  end
+
+  step "Codex refuses to start a turn with a constraint error for that setting", context do
+    context = World.launch_on(context, @thread, "codex", "hello")
+    World.await_runs(context, @thread, ["failed"])
+    context
+  end
+
+  step "the turn fails naming the managed policy, the rejected setting and value, and advising another access mode",
+       context do
+    error = World.latest_run(context, @thread)["failure"]
+    assert error =~ "managed requirements policy"
+    assert error =~ "`sandbox_mode` `DangerFullAccess`"
+    assert error =~ "Switch the thread to an access mode the policy allows."
+    refute error =~ ~r/retry/i
+    Map.put(context, :refusal, error)
+  end
+
+  step "the error hides the requirement file path and the allowed-values list", context do
+    for error <- [context.refusal, start_refusal(context)] do
+      refute error =~ "requirements.toml"
+      refute error =~ "ReadOnly"
+      refute error =~ "allowed set"
+    end
+
+    context
+  end
+
+  # The provider session's own copy of the failure, which outlives the run.
+  defp start_refusal(context) do
+    state = World.stream(context, @thread)
+    assert [%{"lastError" => error}] = StreamState.list(state, "provider-session")
+    error
+  end
+
   # --- a search that never finishes ---------------------------------------------------------
 
   # The turn's endings are the shared steps the compaction's are ("the turn completes"

@@ -1844,7 +1844,7 @@ Feature: Codex
 
   # Upstream #25911: after Codex compacted a turn on its own, the thread's context was injected
   # again into the running turn, which compacted again and kept looping.
-  @backlog @mc @plugin-codex @priority-high
+  @mc @plugin-codex @priority-high
   Scenario: A Codex turn that compacts itself finishes
     Given a Codex turn reaches its context limit and Codex compacts the conversation
     When the turn carries on after compacting
@@ -1904,6 +1904,8 @@ Feature: Codex
 
   # Upstream #34533: stray or mismatched requests to the local ChatGPT OAuth callback listener
   # aborted the sign-in instead of keeping the listener open for the real redirect.
+  # Codex's app-server owns that listener (`account/login/start`); the MC only checks a pasted
+  # callback (`HalC2.Codex.ChatGpt.validate_callback/2`) before forwarding it.
   @backlog @priority-high
   Scenario: Stray requests to the ChatGPT sign-in callback do not abort sign-in
     Given the user started signing in to Codex with ChatGPT
@@ -1946,7 +1948,7 @@ Feature: Codex
 
   # Upstream #34871: a Codex turn refused by an org-managed requirements policy showed a generic
   # "retry" error instead of naming the rejected setting and advising a different access mode.
-  @backlog @mc @shared @plugin-codex @priority-high
+  @mc @shared @plugin-codex @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: A Codex turn refused by a managed access policy explains why instead of saying retry
     Given a managed Codex policy forbids the thread's approval policy or sandbox mode
     When Codex refuses to start a turn with a constraint error for that setting

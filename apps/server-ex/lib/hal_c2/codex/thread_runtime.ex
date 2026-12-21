@@ -288,6 +288,9 @@ defmodule HalC2.Codex.ThreadRuntime do
        # The `additionalContext` Codex's history holds (`context/2`): put back
        # after Codex compacts the thread.
        context: nil,
+       # Whether Codex compacted inside the running turn: the context goes back once
+       # that turn ends (`restore_context/1`).
+       compacted: false,
        turn: nil,
        # The instance the latest turn runs as: a turn's quota belongs to it.
        instance: nil,
@@ -1138,6 +1141,7 @@ defmodule HalC2.Codex.ThreadRuntime do
      # A thread opened before workspace trust was opened trusted.
      |> Map.put_new(:trusted, true)
      |> Map.put_new(:context, nil)
+     |> Map.put_new(:compacted, false)
      |> Map.put_new(:memory_threads, %{})
      |> Map.put_new(:final_first, nil)
      |> Map.put_new(:finals, %{})
@@ -2114,7 +2118,32 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp step_failure(_step, %{"message" => "Codex App Server process exited" <> _} = exit),
     do: exit
 
-  defp step_failure(step, reason), do: {step, reason}
+  defp step_failure(step, reason), do: {step, managed_refusal(reason)}
+
+  # Codex refuses an approval policy or sandbox mode its managed requirements forbid
+  # (codex_config's `ConstraintError::InvalidValue`, upstream #34871): retrying cannot
+  # help, and the requirement's file and allowed values are the admin's. The failure
+  # names the setting and value (a compound one, `Granular(...)`, by its variant)
+  # and points at another access mode.
+  @managed_refusal ~r/invalid value for `(approval_policy|sandbox_mode)`: `([A-Za-z]{1,32})(?:\([^`]{0,512}\)| \{[^`]{0,512}\})?` is not in the allowed set /
+
+  defp managed_refusal(%{"message" => message} = reason) when is_binary(message) do
+    case Regex.run(@managed_refusal, message) do
+      [_, setting, value] ->
+        %{
+          reason
+          | "message" =>
+              "its managed requirements policy does not allow `#{setting}` `#{value}`, " <>
+                "which this thread's access mode uses. Switch the thread to an access " <>
+                "mode the policy allows."
+        }
+
+      nil ->
+        reason
+    end
+  end
+
+  defp managed_refusal(reason), do: reason
 
   defp active_writer?(%{"code" => -32600, "message" => message}) when is_binary(message),
     do: String.contains?(message, "already has an active writer")
@@ -2380,7 +2409,10 @@ defmodule HalC2.Codex.ThreadRuntime do
   # Compaction rebuilds Codex's history from the user's messages and its own
   # context, which drops HAL-C2's `additionalContext`, and Codex sends an entry
   # again only once its value changes: the entries go back in as developer
-  # messages. Awaited, so they are back before the turn goes on.
+  # messages. Never into a running turn: Codex takes them as more of the turn's
+  # input, compacts again and loops (upstream #25911), so a compaction inside a
+  # turn waits for that turn's end (`compacted`). Awaited, so they are back
+  # before the next turn starts.
   defp restore_context(%{context: context} = state) when is_map(context) do
     items =
       for {key, entry} <- Enum.sort(context), do: context_item(key, entry)
@@ -2394,12 +2426,15 @@ defmodule HalC2.Codex.ThreadRuntime do
       {:error, reason} ->
         Logger.warning("codex context not restored after compaction: #{inspect(reason)}")
     end
+
+    %{state | compacted: false}
   catch
     :exit, reason ->
       Logger.warning("codex context not restored after compaction: #{inspect(reason)}")
+      %{state | compacted: false}
   end
 
-  defp restore_context(_state), do: :ok
+  defp restore_context(state), do: %{state | compacted: false}
 
   # --- MCP apps (`HalC2.Codex.McpApps`) -----------------------------------------
 
@@ -3087,7 +3122,7 @@ defmodule HalC2.Codex.ThreadRuntime do
          %{"threadId" => thread, "item" => %{"type" => "contextCompaction"} = item},
          %{native_thread_id: thread} = state
        ) do
-    restore_context(state)
+    state = if state.turn, do: %{state | compacted: true}, else: restore_context(state)
     complete_item(flush(state), item)
   end
 
@@ -3156,6 +3191,9 @@ defmodule HalC2.Codex.ThreadRuntime do
        do: state
 
   defp notification("turn/completed", %{"turn" => turn}, state) do
+    # The turn is over: what a compaction inside it dropped goes back now.
+    state = if state.compacted, do: restore_context(state), else: state
+
     status =
       if turn["status"] in ["completed", "interrupted", "failed"],
         do: turn["status"],

@@ -462,6 +462,11 @@ for line in sys.stdin:
         if "refuse to start" in text:
             send({"id": mid, "error": {"code": -32600, "message": "turn refused"}})
             continue
+        # While the file FAKE_CODEX_REFUSE_START names exists, turn/start is refused with its text.
+        refusal = os.environ.get("FAKE_CODEX_REFUSE_START", "/nonexistent")
+        if os.path.exists(refusal):
+            send({"id": mid, "error": {"code": -32600, "message": open(refusal).read()}})
+            continue
         # With FAKE_CODEX_HOLD_TURN_START set, the turn is not started (and its
         # result not sent) until the test creates the gate file "turn-start".
         if os.environ.get("FAKE_CODEX_HOLD_TURN_START"):
