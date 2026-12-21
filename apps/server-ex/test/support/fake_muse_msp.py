@@ -31,12 +31,12 @@
 # completed); no "answer" leaves it running), {"waitInterrupt": true} (until turn/interrupt, or a
 # turn/steer, which it takes in as a userMessage item echoing the steer's commandId and
 # answers with "steered: <text>"; with "queueSteers" a steer stays queued, never taken in,
-# and the wait goes on), {"fail": error} (the turn ends
+# and the wait goes on; SIGUSR1 ends the turn failed, "Something went wrong."), {"fail": error} (the turn ends
 # failed with that `error`, e.g. a quota refusal: {"message", "quota": {"limitKind", "resetsAtMs"}}). With "interruptFails" turn/interrupt
 # answers an error, with "interruptHangs" it is never answered, and with "interruptIgnored" it is
 # answered and the turn goes on. Without a match the reply names the conversation so
 # far.
-import json, os, queue, sys, threading, uuid
+import json, os, queue, signal, sys, threading, uuid
 
 DIR = os.environ["FAKE_DIR"]
 LOG = os.path.join(DIR, "log.jsonl")
@@ -106,6 +106,8 @@ log({"start": {
 state = {"session": None, "turn": None, "late": [], "overloaded": {}}
 # What the running turn waits on: decisions, answers, interrupts and steers.
 events = queue.Queue()
+# Put from a thread: the handler runs on the main thread, which may hold the queue's lock.
+signal.signal(signal.SIGUSR1, lambda *_: threading.Thread(target=events.put, args=(("fail",),)).start())
 # Approvals with requirements still to come: approvalId -> [request, how many].
 requirements = {}
 
@@ -266,11 +268,15 @@ def run_turn(sid, turn, text, params):
         elif "usage" in step:
             notify("session/tokenUsage", {"sessionId": sid, "turnId": turn, "usage": step["usage"]})
         elif "waitInterrupt" in step:
-            event = wait(("interrupt", "steer"))
+            event = wait(("interrupt", "steer", "fail"))
             while event[0] == "steer" and event[3]:
-                event = wait(("interrupt", "steer"))
+                event = wait(("interrupt", "steer", "fail"))
             if event[0] == "interrupt":
                 terminal = "cancelled"
+                break
+            if event[0] == "fail":
+                terminal = "failed"
+                error = {"kind": "modelError", "message": "Something went wrong."}
                 break
             took = item(turn, "userMessage", "completed", 1, text=event[1],
                         commandId=event[2], steered=True)

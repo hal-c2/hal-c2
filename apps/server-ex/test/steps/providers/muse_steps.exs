@@ -1455,8 +1455,18 @@ defmodule HalC2.Steps.Providers.Muse do
     context
   end
 
+  # Muse ends the turn it waits in failed, as the fake does on SIGUSR1.
+  step "Muse Code ends the turn with an error", context do
+    %{"pid" => pid} = List.last(thread_starts(context))
+    {_, 0} = System.cmd("kill", ["-USR1", "#{pid}"])
+    FakeAcp.await_run(context, "failed")
+    Map.put(context, :ended, "failed")
+  end
+
+  # The notice's first sentence says how the turn ended: stopped, or `context.ended`.
   step "the Muse Code thread shows a notice quoting {string}", %{args: [text]} = context do
-    FakeAcp.await_run(context, "interrupted")
+    ended = Map.get(context, :ended, "interrupted")
+    FakeAcp.await_run(context, ended)
 
     notice =
       World.await_stream(World.thread_id(context, context.thread), fn state ->
@@ -1468,6 +1478,8 @@ defmodule HalC2.Steps.Providers.Muse do
 
     assert notice["status"] == "completed"
     assert notice["title"] == "Muse Code never read your steer"
+    word = if ended == "failed", do: "failed", else: "stopped"
+    assert notice["message"] =~ ~r/^The turn #{word} before Muse Code read /
     Map.put(context, :notice, notice)
   end
 

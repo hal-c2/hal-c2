@@ -303,7 +303,8 @@ defmodule HalC2.Muse.ThreadRuntime do
   def handle_call({:steer, run_id, message}, _from, %{turn: turn, compact: false} = state)
       when turn != nil and not state.interrupted and turn.ids.run == run_id do
     # Muse queues a steer until its turn takes it in, echoing the command id on the
-    # `userMessage` it then records; a stop before that drops it (`announce_unread/1`).
+    # `userMessage` it then records; a stop or a failure before that drops it
+    # (`announce_unread/2`).
     id = Muse.command_id()
 
     params = %{
@@ -1867,7 +1868,11 @@ defmodule HalC2.Muse.ThreadRuntime do
 
   defp end_turn(state, status, failure) do
     state = flush(state)
-    state = if status in ["interrupted", "cancelled"], do: announce_unread(state), else: state
+
+    state =
+      if status in ["interrupted", "cancelled", "failed"],
+        do: announce_unread(state, status),
+        else: state
 
     state =
       state |> end_subagents(status) |> close_open_items(status) |> cancel_requests()
@@ -1891,12 +1896,14 @@ defmodule HalC2.Muse.ThreadRuntime do
 
   defp steer_read(state, _id), do: state
 
-  # A turn stopped before Muse took in the steers it queued drops them, and the next
-  # turn never sees them (hal-c2#3340): the thread quotes each and asks for it again.
-  defp announce_unread(%{turn: %{unread_steers: [_ | _] = steers} = turn} = state) do
+  # A turn stopped or failed before Muse took in the steers it queued drops them, and
+  # the next turn never sees them (hal-c2#3340, hal-c2#3469): the thread quotes each and
+  # asks for it again.
+  defp announce_unread(%{turn: %{unread_steers: [_ | _] = steers} = turn} = state, status) do
     texts = for {_id, text} <- steers, do: text
     titles = {"Muse Code never read your steer", "Muse Code never read your steers"}
-    fields = UnreadSteers.notice(texts, titles, "The turn stopped before Muse Code read")
+    ended = if status == "failed", do: "failed", else: "stopped"
+    fields = UnreadSteers.notice(texts, titles, "The turn #{ended} before Muse Code read")
     native = "unread-steers:#{turn.ids.provider_turn}"
 
     state
@@ -1905,7 +1912,7 @@ defmodule HalC2.Muse.ThreadRuntime do
     |> Map.update!(:turn, &Map.put(&1, :unread_steers, []))
   end
 
-  defp announce_unread(state), do: state
+  defp announce_unread(state, _status), do: state
 
   defp put_present(map, _key, nil), do: map
   defp put_present(map, _key, []), do: map
