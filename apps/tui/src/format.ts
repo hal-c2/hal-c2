@@ -27,6 +27,37 @@ export function clip(text: string, width: number): string {
   return `${clipCells(text, width - 1)}…`;
 }
 
+/**
+ * `text` broken into rows of at most `width` columns: at its own newlines, then at spaces,
+ * and inside a word only when the word alone is wider than a row.
+ */
+export function wrapCells(text: string, width: number): string[] {
+  const rows: string[] = [];
+  for (const paragraph of text.replace(/\s+$/, "").split("\n")) {
+    let row = "";
+    for (const word of paragraph.split(" ")) {
+      let rest = word;
+      while (Bun.stringWidth(rest) > width) {
+        if (row !== "") {
+          rows.push(row);
+          row = "";
+        }
+        const head = clipCells(rest, width) || rest.slice(0, 1);
+        rows.push(head);
+        rest = rest.slice(head.length);
+      }
+      const joined = row === "" ? rest : `${row} ${rest}`;
+      if (Bun.stringWidth(joined) <= width) row = joined;
+      else {
+        rows.push(row);
+        row = rest;
+      }
+    }
+    rows.push(row);
+  }
+  return rows;
+}
+
 /** Truncate then right-pad so a fixed trailing segment sits at the right edge. */
 export function padClip(text: string, width: number): string {
   const clipped = clip(text, width);

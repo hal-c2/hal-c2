@@ -15,7 +15,7 @@ import { shouldCollapseUserMessage } from "@hal-c2/shared/chatMessages";
 import { CHAT_CONTENT_MAX_WIDTH } from "../layout.ts";
 import { deriveContextWindow, formatContextWindow } from "../contextWindow.ts";
 import { buildFileTree, collectDirPaths, flattenFileTree } from "../fileTree.ts";
-import { clip } from "../format.ts";
+import { clip, wrapCells } from "../format.ts";
 import { runnableShellCommand } from "../shellRun.ts";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../timestampFormat.ts";
 import { fileGlyph, fileTypeColor, STATUS_ICONS, TOOL_ICONS } from "../icons.ts";
@@ -1218,7 +1218,14 @@ function workGroupLines(
 // A subagent's row opens the thread it works in.
 // A file change's row opens its diff.
 // A command's row opens into its output, below the call and muted.
+// A failed call whose detail does not fit beside its label gives the detail whole, wrapped, below it.
 function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): TimelineLine[] {
+  const wrapped = errorDetailRows(entry, ctx);
+  if (wrapped)
+    return [
+      line(toolRow(entry, ctx, { label: workLogLabel(entry), preview: null })),
+      ...wrapped.map((row) => line(styled(chunk(`    ${row}`, { fg: ctx.palette.error })))),
+    ];
   if (entry.childThreadId)
     return [line(text, "thread.open", { key: threadKey(entry.childThreadId) })];
   if (entry.diff) return [line(text, "diff.item", { id: entry.id })];
@@ -1243,6 +1250,25 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
       line(styled(chunk(`    ${clip(row, Math.max(8, ctx.width - 6))}`, { fg: ctx.palette.dim }))),
     ),
   ];
+}
+
+/** Most rows an error's detail takes; a longer one ends in a count of what is left. */
+const ERROR_DETAIL_ROWS = 40;
+
+/** The rows of an error's detail when the row's own line would clip it; null when it fits. */
+function errorDetailRows(entry: WorkLogEntry, ctx: RowContext): string[] | null {
+  const detail = entry.detail?.trim();
+  if (entry.tone !== "error" || !detail || entry.command || entry.childThreadId || entry.diff)
+    return null;
+  const fits =
+    !detail.includes("\n") &&
+    Bun.stringWidth(detail) <=
+      Math.max(8, ctx.width - Bun.stringWidth(workLogLabel(entry)) - 8 - toolMark(entry).length);
+  if (fits) return null;
+  const rows = wrapCells(detail, Math.max(8, ctx.width - 6));
+  return rows.length <= ERROR_DETAIL_ROWS
+    ? rows
+    : [...rows.slice(0, ERROR_DETAIL_ROWS), `… ${rows.length - ERROR_DETAIL_ROWS} more lines`];
 }
 
 /** The last lines of an output: what an opened command shows. */
@@ -1309,6 +1335,15 @@ function callShown(
   return undefined;
 }
 
+/** The status glyph and word after a call's label. */
+function toolMark(entry: WorkLogEntry): string {
+  const status = workLogStatusKind(entry);
+  const word = workLogStatusLabel(entry);
+  // A call that neither succeeded nor failed (declined, stopped) is the neutral dash.
+  const glyph = status !== "neutral" || word !== null ? STATUS_ICONS[status].glyph : null;
+  return [glyph, word].filter((part) => part !== null).join(" ");
+}
+
 /** icon · label · status glyph · muted preview (port of ToolRow). */
 function toolRow(
   entry: WorkLogEntry,
@@ -1321,10 +1356,7 @@ function toolRow(
   const { palette, width } = ctx;
   const { label, preview } = shown;
   const status = workLogStatusKind(entry);
-  const word = workLogStatusLabel(entry);
-  // A call that neither succeeded nor failed (declined, stopped) is the neutral dash.
-  const glyph = status !== "neutral" || word !== null ? STATUS_ICONS[status].glyph : null;
-  const mark = [glyph, word].filter((part) => part !== null).join(" ");
+  const mark = toolMark(entry);
   return styled(
     chunk(`${workLogIcon(entry)} `, {
       fg: entry.tone === "error" ? palette.error : palette.accent,
