@@ -47,6 +47,7 @@ import {
   type CellPixels,
   type TimelineState,
   type TimelineView,
+  planLimitRecovery,
 } from "./timelineState.ts";
 
 // The open thread's view state (port of the timeline, approval, question,
@@ -280,7 +281,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       message,
       key,
       usageLimit:
-        row.lastErrorClass === "usage_limit" ? { resetAt: row.usageLimitResetAt ?? null } : null,
+        row.lastErrorClass === "usage_limit"
+          ? { resetAt: row.usageLimitResetAt ?? null, code: row.lastErrorCode ?? null }
+          : null,
       dismissed: dismissedErrors.get(detail.id) === key,
     };
   };
@@ -1285,6 +1288,14 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         if (action === "timeline.error.dismiss") dismissedErrors.set(detail.id, error.key);
         else dismissedErrors.delete(detail.id);
         publishTimeline();
+        return true;
+      }
+      case "timeline.error.recover": {
+        const recovery = planLimitRecovery(threadError()?.usageLimit?.code);
+        if (!recovery) return true;
+        // The notice says what was copied, so it is the status line on success.
+        if (options.copyToClipboard?.(recovery.copies)) store.setStatus(recovery.notice, "success");
+        else store.setStatus("Clipboard not supported by this terminal.", "warning");
         return true;
       }
       case "timeline.message.toggle":

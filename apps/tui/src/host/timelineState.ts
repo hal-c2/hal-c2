@@ -108,9 +108,34 @@ export const EMPTY_TIMELINE_VIEW: TimelineView = {
 /** Why the latest run failed. A usage limit reads as a warning that names when to retry. */
 export interface TimelineError {
   readonly message: string;
-  readonly usageLimit: { readonly resetAt: string | null } | null;
+  readonly usageLimit: { readonly resetAt: string | null; readonly code?: string | null } | null;
   /** The user dismissed this failure (its run and message); another one shows again. */
   readonly dismissed: boolean;
+}
+
+const PERSONAL_LIMIT = "subscription_sharing_usage_limit_exceeded";
+const WORKSPACE_LIMIT = "subscription_sharing_workplace_individual_usage_limit_exceeded";
+
+/**
+ * How each ChatGPT plan limit recovers (OpenAI's partner guidelines): a personal plan goes to its
+ * usage settings, a Business workspace member asks the admin. A terminal opens nothing, so the
+ * action copies the link or the request.
+ */
+export function planLimitRecovery(code: string | null | undefined) {
+  if (code === PERSONAL_LIMIT)
+    return {
+      action: "Manage usage",
+      copies: "https://chatgpt.com/codex/settings/usage",
+      notice: "Usage settings link copied.",
+    };
+  if (code === WORKSPACE_LIMIT)
+    return {
+      action: "Copy request for admin",
+      copies:
+        "I reached my workspace's limit for using ChatGPT in other apps (Codex). Could you increase it?",
+      notice: "Request copied · Send it to your workspace admin.",
+    };
+  return null;
 }
 
 /** One painted line; a click dispatches `action` with `payload`. */
@@ -464,6 +489,7 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
   const error = showingLatest ? input.error : null;
   if (error) {
     const reset = error.usageLimit?.resetAt;
+    const recovery = error.usageLimit ? planLimitRecovery(error.usageLimit.code) : null;
     items.push(
       item(
         "error",
@@ -477,16 +503,18 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
               )
             : line(
                 styled(
-                  error.usageLimit
-                    ? chunk(
-                        `⚠ Usage limit reached${
-                          reset
-                            ? ` · retry at ${formatDayAwareTimestamp(reset, ctx.timestampFormat, input.nowMs)}`
-                            : ""
-                        }`,
-                        { fg: palette.warning },
-                      )
-                    : chunk(`✖ ${error.message}`, { fg: palette.error }),
+                  recovery
+                    ? chunk(`⚠ ${error.message}`, { fg: palette.warning })
+                    : error.usageLimit
+                      ? chunk(
+                          `⚠ Usage limit reached${
+                            reset
+                              ? ` · retry at ${formatDayAwareTimestamp(reset, ctx.timestampFormat, input.nowMs)}`
+                              : ""
+                          }`,
+                          { fg: palette.warning },
+                        )
+                      : chunk(`✖ ${error.message}`, { fg: palette.error }),
                 ),
                 null,
                 null,
@@ -496,6 +524,14 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
                   text: styled(chunk("✕ dismiss", { fg: palette.dim })),
                 },
               ),
+          ...(recovery && !error.dismissed
+            ? [
+                line(
+                  styled(chunk(`  ⧉ ${recovery.action}`, { fg: palette.accent })),
+                  "timeline.error.recover",
+                ),
+              ]
+            : []),
         ],
         { marginTop: 1 },
       ),
@@ -1215,12 +1251,44 @@ function workGroupLines(
   return lines;
 }
 
+/** The files one provider patch touched, with where a renamed one came from. */
+function fileChanges(entry: WorkLogEntry): ReadonlyArray<{ path: string; oldPath?: string }> {
+  const changes = entry.item?.type === "file_change" ? entry.item.changes : undefined;
+  if (!Array.isArray(changes)) return [];
+  return changes.flatMap((change) =>
+    typeof change?.path === "string"
+      ? [
+          {
+            path: change.path,
+            ...(typeof change.oldPath === "string" ? { oldPath: change.oldPath } : {}),
+          },
+        ]
+      : [],
+  );
+}
+
 // A subagent's row opens the thread it works in.
 // A file change's row opens its diff.
 // A command's row opens into its output, below the call and muted.
 function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): TimelineLine[] {
   if (entry.childThreadId)
     return [line(text, "thread.open", { key: threadKey(entry.childThreadId) })];
+  const changes = fileChanges(entry);
+  if (entry.diff && changes.length > 1) {
+    // One patch to several files: a row for each, all opening the patch's diff.
+    return changes.map((change) =>
+      line(
+        toolRow(entry, ctx, {
+          label: workspaceRelative(change.path, ctx.workspaceRoot),
+          preview: change.oldPath
+            ? `from ${workspaceRelative(change.oldPath, ctx.workspaceRoot)}`
+            : null,
+        }),
+        "diff.item",
+        { id: entry.id },
+      ),
+    );
+  }
   if (entry.diff) return [line(text, "diff.item", { id: entry.id })];
   const item = entry.item;
   if (item?.type !== "command_execution" || typeof item.id !== "string") return [line(text)];
