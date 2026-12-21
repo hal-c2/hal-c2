@@ -1,5 +1,7 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/35951
+#   https://github.com/pingdotgg/t3code/pull/34794
+#   https://github.com/hal-c2/hal-c2/pull/3343
 #   https://github.com/pingdotgg/t3code/pull/35869
 #   https://github.com/pingdotgg/t3code/pull/35862
 #   https://github.com/pingdotgg/t3code/pull/35844
@@ -783,7 +785,7 @@ Feature: ACP registry agents
       | does not hold the command the registry names           | ACP Registry archive for acme did not contain 'bin/acme'.                 |
       | links its command to a file outside the install folder | ACP Registry archive command resolves outside its installation directory. |
       | links its command through another link to a file outside the install folder | ACP Registry archive command resolves outside its installation directory. |
-      | links a folder on its command's path to a folder outside the install folder | ACP Registry archive command resolves outside its installation directory. |
+      | links a folder on its command's path to a folder outside the install folder | ACP Registry archive links outside its installation directory.            |
       | names a command that is not an executable file         | ACP Registry archive command is not a regular executable file.            |
 
   Scenario: An archive whose command links to a file beside it installs
@@ -2309,7 +2311,7 @@ Feature: ACP registry agents
       | .zip     | unpacked as a zip archive                      |
       | .bin     | kept as the agent's command and made runnable  |
 
-  @backlog
+  @mc
   Scenario: A zip download is unpacked on Windows without an unzip tool
     Given the MC runs on Windows and the registry publishes "acme" as a zip download
     When the user installs "acme"
@@ -2813,7 +2815,7 @@ Feature: ACP registry agents
 
   # Upstream #26543: a binary agent was looked for only under the registry's newest version, so an
   # installed agent read as unprepared once the registry moved on.
-  @backlog @priority-high
+  @priority-high
   Scenario: An installed binary agent stays ready after the registry publishes a newer version
     Given the registry agent "devin" is installed on the environment as a binary
     When the registry publishes a newer version of "devin"
@@ -2851,7 +2853,9 @@ Feature: ACP registry agents
     And HAL-C2 tool rows show their normal HAL-C2 labels while unrelated MCP servers keep their own names
   # Upstream #34526: approving non-execute ACP permission kinds such as switch_mode or other still
   # granted terminal/create permission.
-  @backlog @priority-high
+  # The MC advertises no client terminal and refuses every terminal/create, so no
+  # approval of any kind grants one.
+  @priority-high
   Scenario: Only an approved execute permission grants terminal creation to an ACP agent
     Given an ACP agent has not been granted execute permission in the current turn
     When the user approves a "switch_mode" or "other" permission request from that agent
@@ -2860,7 +2864,7 @@ Feature: ACP registry agents
 
   # Upstream #34531: ACP registry archive installation ran chmod on extracted binaries before
   # checking symlink containment inside the install root.
-  @backlog @priority-high
+  @priority-high
   Scenario: Installing an ACP registry archive never changes permissions outside its install root
     Given an ACP registry archive contains a symlink pointing to a file outside the install root
     When the MC installs the archive
@@ -2878,6 +2882,7 @@ Feature: ACP registry agents
 
   # Upstream #34825: ACP terminal/wait_for_exit hung forever when the command exited but a
   # background child kept stdout or stderr open.
+  # Waits on the MC offering ACP terminals (hal-c2#3316).
   @backlog @priority-high
   Scenario: An ACP terminal wait returns when the command exits even if a background child holds its pipes
     Given an ACP agent runs a command that spawns a background child holding stdout open
@@ -2978,8 +2983,26 @@ Feature: ACP registry agents
     When an ACP v2 agent replaces a tool's input with only a new path
     Then the displayed arguments contain only that path
 
+  # Upstream #34794, hal-c2#3343: a thread moved into a worktree kept running its follow-ups in
+  # the old checkout, through the agent its live session had launched there. Every ACP agent
+  # is started again in the turn's folder; Cursor's session store is in cursor.feature. An
+  # agent that cannot reopen a session is handed the thread instead (hal-c2#3345).
+  @priority-high
+  Scenario Outline: An ACP thread moved into a worktree runs its follow-up there
+    Given an ACP thread started in the project folder and was later moved into a worktree
+    And <the agent's sessions>
+    When the user sends a follow-up in the moved thread
+    Then the agent is started again in the worktree
+    And <the follow-up's session>
+
+    Examples:
+      | the agent's sessions                           | the follow-up's session                                                      |
+      | the agent keeps its sessions across restarts   | the follow-up resumes the thread's session there                             |
+      | the agent loses its sessions when it restarts  | the follow-up runs in a new session that is handed the thread's history      |
+      | the agent can neither resume nor load sessions | the follow-up starts a new session there that is handed the thread's history |
+
   # Upstream #35951: ACP threads accept a model change after their session detaches.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: A detached ACP thread accepts a different model
     Given settling detached the session but kept the native conversation
     When the user chooses another model and sends a message
@@ -2992,28 +3015,38 @@ Feature: ACP registry agents
     Then the call keeps its original name
 
   # Upstream #34004: give Command Code T3's MCP endpoint over HTTP.
-  @backlog
+  @mc
   Scenario: Command Code reaches MCP on Windows from a path with spaces
     Given HAL-C2 is installed under "Program Files" on Windows
     When a Command Code session starts
     Then the agent can use HAL-C2 tools over HTTP
 
-  # Upstream #35839: reject elicitation modes the client did not advertise.
-  @backlog @priority-high
+  # Upstream #35839: reject elicitation modes the client did not advertise. T3 Code advertised
+  # forms; the MC advertises only URL requests, so a form is the mode it did not advertise.
+  @priority-high
   Scenario: ACP refuses an unadvertised elicitation mode
-    Given the client advertised only form requests
-    When an ACP agent requests a URL response
+    Given the MC advertised only URL requests to an ACP agent
+    When the agent requests a form response
     Then the request fails with invalid parameters (-32602) without asking the user
 
+  Scenario: ACP refuses an unadvertised elicitation mode while checking an agent
+    Given "acme" asks the user for a form while the MC checks it
+    Then the check goes through and "acme" is told the form is invalid parameters (-32602)
+
+  Scenario: ACP refuses an unadvertised elicitation mode while signing in
+    Given "acme" asks the user for a form while the user signs in
+    Then the sign-in goes on to the page link and "acme" is told the form is invalid parameters (-32602)
+
   # Upstream #34474: approving a Devin plan never picks its bypass-permissions option.
-  @backlog @shared @priority-high
+  # The clients send only the decision; the MC picks the agent's option.
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Approving a Devin plan preserves permission checks
     Given Devin offers bypass before its accept-edits option
     When the user approves the plan
     Then Devin receives accept-edits and permission checks remain in force
 
   # Upstream #34474: approving a Devin plan never picks its bypass-permissions option.
-  @backlog @priority-high
+  @priority-high
   Scenario: Automatic Devin plan approval also avoids bypass
     Given Devin offers bypass before accept-edits in Full access
     When the MC automatically approves the plan
@@ -3066,7 +3099,7 @@ Feature: ACP registry agents
 
   # Upstream #30544: owned ACP .cmd shim launches on Windows detached stdio pipes and hung
   # during agent startup.
-  @backlog @mc
+  @mc
   Scenario: Owned ACP .cmd shims on Windows keep stdio pipes attached
     Given HAL-C2 runs on Windows and starts an owned ACP registry agent packaged behind a ".cmd" shim
     When the MC spawns that ACP agent process
@@ -3090,7 +3123,8 @@ Feature: ACP registry agents
 
   # Upstream #30846: sending session/cancel immediately after prompting could overtake an
   # in-flight session/prompt request before it reached the agent's outgoing queue.
-  @backlog @priority-high
+  # The MC keeps back a prompt stopped before it was sent, so neither it nor a cancel goes out (hal-c2#1737).
+  @priority-high
   Scenario: Cancelling an ACP turn waits until the prompt is queued so cancel does not overtake it
     Given a user starts a prompt on an ACP agent and immediately clicks Stop
     When the provider dispatches session/cancel

@@ -38,7 +38,8 @@ defmodule HalC2.Steps.Composer.QueueAndSteer do
   end
 
   # The Background's thread runs on Codex; another provider gets its own working thread.
-  step "the thread runs on {word}", %{args: [provider]} = context do
+  # A quoted name is a model (`HalC2.Steps.Composer.ModelAndMode`).
+  step ~r/^the thread runs on (?<provider>[^"\s]+)$/, %{args: [provider]} = context do
     if World.instance(provider) == "codex" do
       context
     else
@@ -62,22 +63,7 @@ defmodule HalC2.Steps.Composer.QueueAndSteer do
   end
 
   step "the running turn receives {string}", %{args: [text]} = context do
-    title = World.current(context)
-
-    state =
-      World.await_thread(context, title, fn state ->
-        state
-        |> StreamState.list("message")
-        |> Enum.any?(&(&1["role"] == "assistant" and &1["text"] =~ "steered: #{text}"))
-      end)
-
-    user =
-      state
-      |> StreamState.list("message")
-      |> Enum.find(&(&1["role"] == "user" and &1["text"] == text))
-
-    assert user["runId"] == context.working_run
-    context
+    steered_into_working_run(context, text)
   end
 
   step "the running turn is interrupted and {string} runs next", %{args: [text]} = context do
@@ -490,7 +476,80 @@ defmodule HalC2.Steps.Composer.QueueAndSteer do
     context
   end
 
+  # The follow-up setting is the client's: with it on steer, a message sent during a turn
+  # goes out as the desktop's composer sends it (`deliveryIntent` steer), and the MC
+  # decides whether the running turn can take it.
+  step "follow-ups steer", context do
+    Map.put(context, :send_message, fn context, text ->
+      {{:ok, _}, context} =
+        World.send_message(context, World.current(context), text, %{
+          "deliveryIntent" => "steer",
+          "dispatchMode" => %{"type" => "start_immediately"}
+        })
+
+      context
+    end)
+  end
+
+  # Claude compacts the conversation by itself in the middle of a turn: the turn's text
+  # is no `/compact`, and the fake Claude reports a compaction (status compacting) and
+  # stays at it, as it does when the context fills up.
+  step "the running turn is compacting its context on its own", context do
+    title = "Claude thread"
+
+    context =
+      World.create_thread(context, title, nil, %{
+        "modelSelection" => %{"instanceId" => "claudeAgent", "model" => "sonnet"}
+      })
+
+    {{:ok, _}, context} = World.send_message(context, title, "compact, then wait")
+
+    World.await_thread(context, title, fn state ->
+      Enum.any?(
+        StreamState.list(state, "turn-item"),
+        &(&1["type"] == "compaction" and &1["status"] == "running")
+      )
+    end)
+
+    context = Map.put(context, :current, title)
+    Map.put(context, :working_run, running_run(context)["id"])
+  end
+
+  # Claude answers a steer "steered: <text>" in the turn it cut short.
+  step "{string} steers the running turn", %{args: [text]} = context do
+    steered_into_working_run(context, text)
+  end
+
+  step "it is not queued as a turn of its own", context do
+    title = World.current(context)
+    assert World.queued(context, title) == []
+    assert [%{"id" => id}] = World.runs(context, title)
+    assert id == context.working_run
+    context
+  end
+
   # --- helpers ---------------------------------------------------------------------
+
+  # The fake answers a steer "steered: <text>" in the turn it reached; the user's message
+  # belongs to the run that was working when it was sent.
+  defp steered_into_working_run(context, text) do
+    title = World.current(context)
+
+    state =
+      World.await_thread(context, title, fn state ->
+        state
+        |> StreamState.list("message")
+        |> Enum.any?(&(&1["role"] == "assistant" and &1["text"] =~ "steered: #{text}"))
+      end)
+
+    user =
+      state
+      |> StreamState.list("message")
+      |> Enum.find(&(&1["role"] == "user" and &1["text"] == text))
+
+    assert user["runId"] == context.working_run
+    context
+  end
 
   defp running_run(context) do
     run =

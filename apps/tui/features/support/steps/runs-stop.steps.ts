@@ -1,4 +1,5 @@
-// mc/orchestration/runs.feature, Stop and Force stop (upstream #27252, #28520) as the
+// mc/orchestration/runs.feature, Stop and Force stop (upstream #27252, #28520), and
+// providers/opencode.feature's unanswered OpenCode 2 Stop (upstream #34840), as the
 // terminal client shows them: Esc sends the Stop (`run.interrupt`), the thread says
 // "Stopping" while the MC's `run_interrupt_request` waits on a run that still works,
 // "Agent not responding to Stop" once the MC marks it `unresponsiveAt`, and ^X x (or the
@@ -175,3 +176,33 @@ step("the turn ends saying {string}", async (ctx: TurnWorld, says: string) => {
   expect(working(ctx)).toBeNull();
   expect(timelineText(ctx).join("\n")).toContain(says);
 });
+
+// providers/opencode.feature (upstream #34840): the client shows OpenCode's unanswered Stop
+// as any agent's, from the MC's `unresponsiveAt`, and its late finish as the run's end.
+
+step("an OpenCode 2 turn is running", async (ctx: TurnWorld) => {
+  await turns(ctx);
+  await startRun(ctx, 30);
+});
+
+step(
+  "the user chooses Stop and OpenCode 2 does not answer within the stop timeout",
+  async (ctx: TurnWorld) => {
+    await mcGivesUp(ctx, await pressStop(ctx));
+  },
+);
+
+step("the stop fails and the client offers Force stop", async (ctx: TurnWorld) => {
+  await expectForceStopOffered(ctx);
+  expect(presented(ctx).latestTurn?.state).toBe("running");
+});
+
+step(
+  "if OpenCode 2 later finishes that turn on its own, the turn is still marked interrupted",
+  async (ctx: TurnWorld) => {
+    // The MC ends the run OpenCode finished after the Stop as interrupted.
+    await settleRun(ctx, "interrupted", 30);
+    expect(presented(ctx).latestTurn?.state).toBe("interrupted");
+    expect(working(ctx)).toBeNull();
+  },
+);

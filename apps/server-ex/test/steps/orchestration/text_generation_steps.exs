@@ -1324,6 +1324,44 @@ defmodule HalC2.Steps.Orchestration.TextGeneration do
     |> Map.put(:forge, "https://gitlab.com/acme/shop.git")
   end
 
+  # One template in each place Azure DevOps looks, in its order and spelled in mixed case.
+  @azure_templates [
+    ".AzureDevOps/PULL_REQUEST_TEMPLATE.md",
+    ".vsts/pull_request_template.txt",
+    "Docs/Pull_Request_Template.md",
+    "pull_request_template.md"
+  ]
+
+  step "an Azure DevOps repository commits a pull request template under {string}, {string}, {string} or the repository root",
+       context do
+    context
+    |> commit_files(Map.new(@azure_templates, &{&1, template_body(&1)}))
+    |> Map.put(:forge, "https://dev.azure.com/acme/shop/_git/shop")
+  end
+
+  step "the MC generates a pull request description for a branch in that repository", context do
+    pull_request(context)
+  end
+
+  # The first place's template is the one the description follows; each later place is
+  # read once those before it have none.
+  step "the committed Azure DevOps pull request template is supplied to description generation",
+       context do
+    context = expect_template(context, hd(@azure_templates))
+    root = root(context)
+    World.git!(root, ["checkout", "-q", "-b", "fewer-templates", "main"])
+
+    for [gone, next] <- Enum.chunk_every(@azure_templates, 2, 1, :discard) do
+      World.git!(root, ["rm", "-q", gone])
+      World.git!(root, ["commit", "-q", "-m", "drop #{gone}"])
+
+      assert Style.pr_template(root, "HEAD", "azure-devops") ==
+               String.trim_trailing(template_body(next))
+    end
+
+    context
+  end
+
   step "no other template in {string} is used in its place", context do
     refute prompt(context) =~ "Other template"
     context

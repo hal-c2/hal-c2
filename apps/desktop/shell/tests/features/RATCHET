@@ -1637,10 +1637,35 @@ planning/planner.feature: The user picks a view with the keyboard
 planning/planner.feature: The user picks the board and its date fields from lists in the settings
 planning/planner.feature: The user picks the planner's Slack channel in its settings
 planning/planner.feature: What the user changes while the settings save is kept
+plugins/cliproxyapi.feature: A selected provider that is not installed says so
+plugins/cliproxyapi.feature: Additional redirect OAuth providers finish through the same callback [antigravity]
+plugins/cliproxyapi.feature: Additional redirect OAuth providers finish through the same callback [devin]
+plugins/cliproxyapi.feature: An OAuth provider contributed by a proxy plugin can start a device sign-in
+plugins/cliproxyapi.feature: An OpenAI-compatible key group keeps its name, models and priority
+plugins/cliproxyapi.feature: An account can be verified, refreshed and have its cooldown reset
+plugins/cliproxyapi.feature: An extra standalone provider is added only on request and kept across restarts
+plugins/cliproxyapi.feature: Choosing a routing strategy preserves it and the user's other config
+plugins/cliproxyapi.feature: Device OAuth providers show a code and finish when the user approves it [kimi-ai]
+plugins/cliproxyapi.feature: Device OAuth providers show a code and finish when the user approves it [kimi]
+plugins/cliproxyapi.feature: Device OAuth providers show a code and finish when the user approves it [meta]
+plugins/cliproxyapi.feature: Device OAuth providers show a code and finish when the user approves it [xai]
+plugins/cliproxyapi.feature: Every upstream API key family is supported [claude]
+plugins/cliproxyapi.feature: Every upstream API key family is supported [codex]
+plugins/cliproxyapi.feature: Every upstream API key family is supported [gemini]
+plugins/cliproxyapi.feature: Every upstream API key family is supported [interactions]
+plugins/cliproxyapi.feature: Every upstream API key family is supported [meta]
+plugins/cliproxyapi.feature: Every upstream API key family is supported [openai-compatibility]
+plugins/cliproxyapi.feature: Every upstream API key family is supported [vertex]
+plugins/cliproxyapi.feature: Every upstream API key family is supported [xai]
+plugins/cliproxyapi.feature: Local providers route through the proxy and standalone instances return when takeover ends
+plugins/cliproxyapi.feature: Reauthentication can target one credential
+plugins/cliproxyapi.feature: Recent requests expose useful KPIs but never upstream diagnostics
+plugins/cliproxyapi.feature: Takeover can be limited to one local provider
 plugins/cliproxyapi.feature: The page says when it is connected to a proxy it did not start
 plugins/cliproxyapi.feature: The page says when the proxy refused the management key
 plugins/cliproxyapi.feature: The page says why a proxy gives no usage
 plugins/cliproxyapi.feature: The page says why an instance of the plugin's was not added
+plugins/cliproxyapi.feature: The page says why the proxy is not running
 plugins/cliproxyapi.feature: The page shows the proxy, its accounts, usage, keys and log
 plugins/cliproxyapi.feature: The page signs in by asking for the address the browser ended on
 plugins/keymaps.feature: Resetting keybindings removes every override
@@ -2057,6 +2082,8 @@ providers/usage.feature: An offline environment is marked not saved and can be r
 providers/usage.feature: Environments still scanning are shown as they finish
 providers/usage.feature: Environments with different prices show the price as mixed
 providers/usage.feature: Usage can be filtered by environment
+providers/usage.feature: What a proxy handed out shows beside the totals, not in them
+providers/usage.feature: What each account a proxy pools used shows under it
 settings/agent-sandbox.feature: A host the sandbox refused offers to allow it from the thread
 settings/agent-sandbox.feature: A project on another MC shows that MC's sandbox
 settings/agent-sandbox.feature: The composer says when the project's agents run in the sandbox

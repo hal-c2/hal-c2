@@ -239,6 +239,10 @@ defmodule HalC2.Claude.Session do
 
   def handle_info({:subprocess_eof, _reader}, state), do: {:stop, ended(state, :normal), state}
 
+  # A program the MC keeps learns of a write it could not take only afterwards.
+  def handle_info({:subprocess_write_failed, _reader, reason}, state),
+    do: {:stop, ended(state, {:shutdown, {:write, reason}}), state}
+
   def handle_info({:EXIT, _pid, reason}, state), do: {:stop, reason, state}
 
   # The program's own exit, which ends what it left in its scope; the end of its output
@@ -291,10 +295,11 @@ defmodule HalC2.Claude.Session do
   defp await_end(%{spawner: true} = state, _deadline), do: {true, state.exit}
   defp await_end(%{exit: status}, _deadline) when is_integer(status), do: {false, status}
 
-  # A program the MC keeps reported its status before the end of its output. Only one
-  # that said nothing can be one the spawner could not exec.
+  # A program the MC keeps reported its status before the end of its output, unless it
+  # closed its stdout first. Only one that said nothing can be one the spawner could not
+  # exec.
   defp await_end(%{sub: %Subprocess{durable: %{}}} = state, deadline) do
-    case Subprocess.exited(state.sub, 0) do
+    case Subprocess.exited(state.sub, remaining(deadline)) do
       {:ok, status} -> {false, status}
       _ when state.heard -> {false, nil}
       _ -> await_spawner(state, deadline)

@@ -172,6 +172,7 @@ defmodule HalC2.JsonRpc.Connection do
            offset: if(adopt, do: adopt.offset, else: 0),
            earlier: if(adopt, do: adopt.channel.methods, else: %{}),
            log: Keyword.get(opts, :log),
+           log_tools: %{},
            program: Keyword.get(opts, :program),
            stderr_tail: Keyword.get(opts, :stderr_tail, false),
            eof_grace: Keyword.get(opts, :eof_grace),
@@ -329,6 +330,15 @@ defmodule HalC2.JsonRpc.Connection do
     :exit, _ -> {:stop, :normal, state}
   end
 
+  # A program the MC keeps learns of a write it could not take only afterwards.
+  def handle_info({:subprocess_write_failed, _reader, reason}, state) do
+    cond do
+      state.broken -> {:noreply, state}
+      state.program -> {:noreply, write_failed(reason, state)}
+      true -> {:stop, :normal, state}
+    end
+  end
+
   def handle_info(:write_failed, %{broken: error} = state),
     do: {:stop, {:shutdown, {:write_failed, error}}, state}
 
@@ -450,6 +460,7 @@ defmodule HalC2.JsonRpc.Connection do
       |> Map.put_new(:earlier, %{})
       |> Map.put_new(:offset, 0)
       |> Map.put_new(:broken, nil)
+      |> Map.put_new(:log_tools, %{})
       |> Map.put(:v, @state_version)
 
   # After what the program wrote and after what it was sent: one that goes quiet on a
@@ -471,7 +482,9 @@ defmodule HalC2.JsonRpc.Connection do
   defp checkpoint(state, _wrote), do: state
 
   defp handle_line(line, state) do
-    HalC2.ProviderLog.native(Map.get(state, :log), line)
+    # The running tools the log has seen, so it keeps a tool's start and end only.
+    tools = HalC2.ProviderLog.native(Map.get(state, :log), line, Map.get(state, :log_tools, %{}))
+    state = Map.put(state, :log_tools, tools)
 
     case JsonRpc.decode(line, state.dialect) do
       {:response, id, reply} ->

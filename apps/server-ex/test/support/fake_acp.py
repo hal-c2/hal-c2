@@ -3,7 +3,9 @@
 # steered" ends just before, or "fails as steered" fails just before, so the joining
 # prompt runs a loop of its own: one that says "its loop fails" fails, "keeps working"
 # writes a paragraph and waits as a "wait" prompt does, so the next one joins it or, as
-# above, ends or fails it). Each steer answers with a message of its own. A prompt
+# above, ends or fails it). Each steer answers with a message of its own. A "wait"
+# prompt that also says "ignores the stop" leaves session/cancel unanswered, as OpenCode 2
+# may (upstream #34840), until it finishes on its own (`stop_waiting`). A prompt
 # saying "never answered" is never answered; "approve" asks permission for a command
 # first, offering "Always allow" unless the prompt says "once only". Title and commit prompts (without
 # FAKE_TEXT_LOG) ask to run a tool, then answer JSON naming the permission outcome.
@@ -17,7 +19,7 @@
 # GET /session/:id/message[?limit=n], PATCH /session/:id ({title}) and POST /session/:id/fork ({messageID}: the
 # messages before it, with new ids, less any marked "lostOnFork") are served; each request is traced as
 # {"http": {method, path, body}}.
-import base64, errno, json, os, re, signal, sys, tempfile, threading, time
+import base64, errno, fcntl, json, os, re, signal, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # With FAKE_AUTH_FILE set, sessions need a sign-in, which creates that file: the
@@ -44,9 +46,18 @@ def load_state():
     except (OSError, ValueError):
         return {"calls": [], "deleted": [], "provider": None}
 
-def save_state(state):
-    json.dump(state, open(STATE + ".tmp", "w"))
-    os.replace(STATE + ".tmp", STATE)
+# The MC can run two of these on one state at once (a probe beside a provider call),
+# so each change is read, made and written under a lock, through a file of its own.
+def change_state(change):
+    with open(STATE + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = load_state()
+        change(state)
+        written = "%s.%d.tmp" % (STATE, os.getpid())
+        with open(written, "w") as f:
+            json.dump(state, f)
+        os.replace(written, STATE)
+        return state
 
 # With FAKE_ACP_TRACE set, the argv and every message read are appended to it as JSON lines.
 TRACE = os.environ.get("FAKE_ACP_TRACE")
@@ -206,10 +217,17 @@ if PORT:
 
 # A waiting prompt notes this process's pid in `<FAKE_ACP_TRACE>.waiting`; SIGUSR1 then fails
 # it with the JSON-RPC error in `<FAKE_ACP_TRACE>.stop`, as OpenCode fails a prompt whose
-# model request failed.
+# model request failed. One that ignores the stop, with `<FAKE_ACP_TRACE>.finish` there
+# (removed), instead answers "late: " and its prompt and ends its turn.
 def stop_waiting(*_):
     global waiting
-    if waiting and TRACE and os.path.exists(TRACE + ".stop"):
+    if waiting and TRACE and stubborn and os.path.exists(TRACE + ".finish"):
+        os.remove(TRACE + ".finish")
+        update(waiting[1], {"sessionUpdate": "agent_message_chunk", "messageId": "msg-late-%s" % waiting[0],
+                            "content": {"type": "text", "text": "late: " + stubborn}})
+        end_prompt(waiting[0], waiting[1])
+        waiting = None
+    elif waiting and TRACE and os.path.exists(TRACE + ".stop"):
         with open(TRACE + ".stop") as f:
             send({"id": waiting[0], "error": json.load(f)})
         waiting = None
@@ -237,6 +255,7 @@ cwds = {}           # session id -> the cwd it was opened in
 titling = None      # a title prompt waiting on its tool requests: {pid, sid, text, answers}
 model = "fake/one"  # the session's model, as set_config_option leaves it
 waiting = None      # prompt request id held until cancel
+stubborn = None     # the waiting prompt's text, if it ignores the stop
 pending = None      # (prompt id, session id) waiting on a permission answer
 asked = 0           # permission requests so far, numbering their ids
 
@@ -281,10 +300,10 @@ for line in sys.stdin:
     msg = json.loads(line)
     trace({"in": msg})
     method, params, mid = msg.get("method"), msg.get("params") or {}, msg.get("id")
-    state = load_state() if STATE else None
-    if state is not None and method:
-        state["calls"].append(method)
-        save_state(state)
+    if STATE and method:
+        state = change_state(lambda state: state["calls"].append(method))
+    else:
+        state = load_state() if STATE else None
     if method is None and titling and mid in ("tg-perm", "tg-read"):
         titling["answers"][mid] = msg.get("result") or {"error": msg.get("error")}
         if len(titling["answers"]) == 2:
@@ -504,6 +523,7 @@ for line in sys.stdin:
                 finish_turn(mid, sid)
         elif "wait" in text:
             waiting = (mid, sid, steered_end(text))
+            stubborn = text if "ignores the stop" in text else None
             note_waiting()
             # OpenCode names the command once it runs, with its output so far.
             # Sent after the note, so the update on the thread is the receipt
@@ -530,8 +550,7 @@ for line in sys.stdin:
             {"sessionId": "old/2", "cwd": params["cwd"]}] if s["sessionId"] not in deleted]}})
     elif method == "session/delete":
         if state is not None:
-            state["deleted"].append(params["sessionId"])
-            save_state(state)
+            change_state(lambda state: state["deleted"].append(params["sessionId"]))
         send({"id": mid, "result": {}})
     elif method == "providers/list":
         current = state["provider"] if state else {"apiType": "openai", "baseUrl": "https://api.example.com"}
@@ -539,18 +558,17 @@ for line in sys.stdin:
               "current": current}]}})
     elif method in ("providers/set", "providers/disable", "logout"):
         if state is not None and method == "providers/set":
-            state["provider"] = {"apiType": params["apiType"], "baseUrl": params["baseUrl"]}
-            state["headers"] = params.get("headers")
+            change_state(lambda state: state.update(
+                provider={"apiType": params["apiType"], "baseUrl": params["baseUrl"]},
+                headers=params.get("headers")))
         if state is not None and method == "providers/disable":
-            state["provider"] = None
-        if state is not None:
-            save_state(state)
+            change_state(lambda state: state.update(provider=None))
         if method == "logout" and AUTH_FILE and os.path.exists(AUTH_FILE):
             os.remove(AUTH_FILE)
         send({"id": mid, "result": {}})
     elif method == "session/load" and os.environ.get("FAKE_ACP_HANG_LOAD"):
         pass  # FAKE_ACP_HANG_LOAD: a load that is never answered.
-    elif method == "session/cancel" and waiting:
+    elif method == "session/cancel" and waiting and not stubborn:
         end_prompt(waiting[0], waiting[1], "cancelled")
         waiting = None
     elif mid is not None:

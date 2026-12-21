@@ -56,6 +56,8 @@ defmodule HalC2.AuthRevokeProofTest do
       "HalC2.Web.Socket handle_info {:hal_c2_server_update, _, _}" => @socket_traffic,
       "HalC2.Web.Socket handle_info {:hal_c2_desktop_update_control, _, _}" => @socket_traffic,
       "HalC2.Web.Socket handle_info {:hal_c2_watched, _, _}" => @socket_traffic,
+      "HalC2.Web.Socket handle_info {:hal_c2_watch_answer, _, _}" => @socket_traffic,
+      "HalC2.Web.Socket handle_info {:hal_c2_watch_late, _}" => @socket_traffic,
       "HalC2.Web.Socket handle_info {:hal_c2_git_action, _, _}" => @socket_traffic,
       "HalC2.Web.Socket handle_info {:hal_c2_preview_automation, _, _, _}" => @socket_traffic,
       "HalC2.Web.Socket handle_info {:hal_c2_slack, _, _, _}" => @socket_traffic,

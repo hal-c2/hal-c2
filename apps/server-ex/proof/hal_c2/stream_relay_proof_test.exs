@@ -99,6 +99,7 @@ defmodule HalC2.StreamRelayProofTest do
       "HalC2.Streams.Server handle_call {:get, _, _}" => @read,
       "HalC2.Streams.Server handle_call :flush_shell" => @shell,
       "HalC2.Streams.Server handle_info :shell" => @shell,
+      "HalC2.Streams.Server handle_info {:shell, _}" => @shell,
       "HalC2.Streams.Server handle_info :timeout" =>
         "the idle stop, of a stream with no subscribers; another model's",
       "HalC2.Web.Socket handle_info {:hal_c2_stream, _, _}" =>
@@ -120,6 +121,8 @@ defmodule HalC2.StreamRelayProofTest do
       "HalC2.Web.Socket handle_info {:hal_c2_server_update, _, _}" => @other,
       "HalC2.Web.Socket handle_info {:hal_c2_desktop_update_control, _, _}" => @other,
       "HalC2.Web.Socket handle_info {:hal_c2_watched, _, _}" => @other,
+      "HalC2.Web.Socket handle_info {:hal_c2_watch_answer, _, _}" => @other,
+      "HalC2.Web.Socket handle_info {:hal_c2_watch_late, _}" => @other,
       "HalC2.Web.Socket handle_info {:hal_c2_git_action, _, _}" => @other,
       "HalC2.Web.Socket handle_info {:hal_c2_preview_automation, _, _, _}" => @other,
       "HalC2.Web.Socket handle_info {:hal_c2_slack, _, _, _}" => @other,

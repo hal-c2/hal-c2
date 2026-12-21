@@ -1116,6 +1116,60 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
+  # Upstream #34498. The user picks another Claude model as Claude finishes its turn: the
+  # fake ends the turn as the change arrives, then confirms the change, as Claude Code
+  # does, with a replayed "Set model to" frame that comes after the turn's result.
+  step "Claude confirmed a model change and has no background work", context do
+    high = [%{"id" => "effort", "value" => "high"}]
+
+    context =
+      context
+      |> World.fake_providers()
+      |> World.launch_on(@thread, "claudeAgent", "finish as the model changes", %{
+        "model" => "claude-opus-4-6",
+        "modelSelection" => %{
+          "instanceId" => "claudeAgent",
+          "model" => "claude-opus-4-6",
+          "options" => high
+        }
+      })
+
+    World.await_provider_log(context, "claude", &match?(%{"in" => %{"type" => "user"}}, &1))
+    # The runtime takes the change live (`select/3` waits for that), and the fake sent
+    # the result and the confirmation before its answer; a second look at the runtime
+    # finds both handled.
+    context = select(context, "claude-sonnet-5", high)
+    [{runtime, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, @thread))
+    state = :sys.get_state(runtime)
+
+    assert Enum.any?(flag_changes(context), &(&1["model"] == "claude-sonnet-5[1m]"))
+    assert state.turn == nil
+    refute Enum.any?(state.work, fn {_, work} -> work.background end)
+    World.await_runs(context, @thread, ["completed"])
+    context
+  end
+
+  step "the user sends the next message to another provider", context do
+    World.send_turn(context, @thread, "hello from codex", %{
+      "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"}
+    })
+  end
+
+  # The confirmation started no run of its own: Codex takes the thread at once, and no
+  # Claude run is left for the user to stop first.
+  step "the new provider starts without requiring a force stop", context do
+    state = World.await_idle(context, @thread)
+
+    assert [
+             %{"status" => "completed"},
+             %{"status" => "completed", "providerInstanceId" => "codex"}
+           ] =
+             state |> StreamState.list("run") |> Enum.sort_by(& &1["ordinal"])
+
+    assert "Hello from codex" in World.replies(context, @thread)
+    context
+  end
+
   # --- composer ------------------------------------------------------------------------
 
   step "Claude reports the skill {string} and the command {string}",
@@ -1958,6 +2012,9 @@ defmodule HalC2.Steps.Providers.Claude do
       "summary" => "The tests pass"
     })
 
+    # The row shows nothing pending while a run is active too, so it is no receipt that
+    # the runtime has ended the subagent.
+    flush_runtime(context)
     World.await_row(World.thread_id(context, @thread), &(&1["pendingBackgroundTasks"] == []))
 
     assert [%{"status" => "completed", "result" => "The tests pass"} = subagent] =
@@ -4254,9 +4311,10 @@ defmodule HalC2.Steps.Providers.Claude do
 
   # The same gateway failure, reported as the 429 it is rather than wrapped in a 503.
   # No `rate_limit_error` marker: a direct 429 must not need one.
-  defp gateway_429(context, message) do
+  defp gateway_429(context, message), do: api_error_429(context, "API Error: 429 " <> message)
+
+  defp api_error_429(context, text) do
     context = running_turn(context)
-    text = "API Error: 429 " <> message
 
     claude_says(context, %{
       "type" => "assistant",
@@ -4278,6 +4336,67 @@ defmodule HalC2.Steps.Providers.Claude do
   step ~r/^a Claude turn ends at 13:00 with a direct 429 API error saying "(?<text>[^"]+)"$/,
        %{args: [text]} = context do
     context |> at_13_00() |> gateway_429(text)
+  end
+
+  # A proxy (CLIProxyAPI) whose credentials are all cooling down says so, then nests the
+  # last credential's error (Upstream #36642), as Claude reports it.
+  defp proxy_429(context, outer),
+    do:
+      api_error_429(
+        context,
+        "API Error: Request rejected (429) · All credentials for model claude-opus-5-5 " <>
+          "are cooling down" <> outer
+      )
+
+  step "a proxy reports that all credentials are cooling down with a reset only inside the last credential error",
+       context do
+    Map.put(context, :proxy_cooldown, " (last error: rate_limit_error (reset after 1h))")
+  end
+
+  step "Claude reports that limit", context do
+    context |> at_13_00() |> proxy_429(context.proxy_cooldown)
+  end
+
+  step "Claude reports that all credentials are cooling down for 5 minutes with a nested last error resetting in an hour",
+       context do
+    context
+    |> at_13_00()
+    |> proxy_429(
+      " (reset after 5m) (last error: All credentials for model upstream are cooling down " <>
+        "(reset after 1h))"
+    )
+  end
+
+  step "the pool's reset time remains unknown", context do
+    World.await_runs(context, @thread, ["failed"])
+
+    World.await_row(
+      World.thread_id(context, @thread),
+      &(&1["lastErrorClass"] == "usage_limit" and &1["usageLimitResetAt"] == nil)
+    )
+
+    items = StreamState.list(World.stream(context, @thread), "turn-item")
+
+    assert %{"failure" => %{"class" => "usage_limit"} = failure} =
+             Enum.find(items, &(&1["type"] == "error"))
+
+    assert failure["resetAt"] == nil
+    context
+  end
+
+  step "the pool's cooldown ends in 5 minutes", context do
+    World.await_runs(context, @thread, ["failed"])
+
+    row =
+      World.await_row(
+        World.thread_id(context, @thread),
+        &(&1["lastErrorClass"] == "usage_limit" and is_binary(&1["usageLimitResetAt"]))
+      )
+
+    {:ok, reset_at, _} = DateTime.from_iso8601(row["usageLimitResetAt"])
+    reset_s = DateTime.to_unix(reset_at)
+    assert reset_s in (context.ended_from_s + 300)..(System.system_time(:second) + 300)
+    context
   end
 
   # A turn already refused by a weekly window, then ended by a gateway's direct 429:
@@ -4556,12 +4675,56 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
-  defp command_items(context),
-    do:
+  # Upstream #23807. The fake runs `npm run build` in the foreground until the turn is
+  # stopped, and only queues a steer sent meanwhile, never taking it in.
+  step "Claude is running a foreground command", context do
+    context =
       context
-      |> World.stream(@thread)
-      |> StreamState.list("turn-item")
-      |> Enum.filter(&(&1["type"] == "command_execution"))
+      |> World.fake_providers()
+      |> World.launch_on(@thread, "claudeAgent", "run a foreground command")
+
+    World.await_value(context, @thread, fn state ->
+      Enum.any?(command_items(state), &(&1["input"] == "npm run build"))
+    end)
+
+    Map.put(context, :current, @thread)
+  end
+
+  # The steer is with Claude by the time its dispatch returns, ahead of the stop.
+  step "the user stops the turn before Claude confirms it received the steer", context do
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => World.thread_id(context, @thread)
+      })
+
+    World.await_runs(context, @thread, ["interrupted"])
+    context
+  end
+
+  step "the thread shows a notice quoting {string}", %{args: [text]} = context do
+    notice =
+      World.await_value(context, @thread, fn state ->
+        Enum.find(
+          StreamState.list(state, "turn-item"),
+          &(&1["type"] == "system_notice" and &1["message"] =~ ~s("#{text}"))
+        )
+      end)
+
+    assert notice["status"] == "completed"
+    Map.put(context, :notice, notice)
+  end
+
+  step "the notice asks the user to send it again if it is needed", context do
+    assert context.notice["message"] =~ "Send it again if you still need it."
+    context
+  end
+
+  defp command_items(%HalC2.StreamState{} = state),
+    do:
+      state |> StreamState.list("turn-item") |> Enum.filter(&(&1["type"] == "command_execution"))
+
+  defp command_items(context), do: command_items(World.stream(context, @thread))
 
   step "the command is recorded as interrupted, as Codex and Cursor record it", context do
     World.await_runs(context, @thread, ["interrupted"], 10_000)
@@ -5781,6 +5944,44 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
+  # --- messages sent mid-turn (send_to_user) ------------------------------------------------
+
+  step "Claude has a Markdown draft the user needs to review during a turn", context do
+    paragraph = String.duplicate("Every client now shows the whole draft, not a summary. ", 40)
+
+    draft =
+      "# Release notes\n\n" <>
+        paragraph <>
+        "\n\n- Threads move between machines\n- Drafts arrive whole\n\n```sh\nmise run mc\n```"
+
+    context |> World.fake_providers() |> Map.put(:draft, draft)
+  end
+
+  step "Claude sends it with send_to_user before asking a question", context do
+    context =
+      World.launch_on(context, @thread, "claudeAgent", "draft then ask\n" <> context.draft)
+
+    Map.put(context, :request, World.await_request(context, @thread))
+  end
+
+  step "the user sees the complete draft above the question", context do
+    stream = World.stream(context, @thread)
+    items = StreamState.list(stream, "turn-item")
+    question = Enum.find(items, & &1["questions"])
+    sent = Enum.filter(items, &(&1["type"] == "assistant_message"))
+
+    # The draft is Claude's own text, whole, and comes before the question; the question
+    # itself stays only the question.
+    assert [%{"text" => text, "messageId" => message_id} = draft] = sent
+    assert text == context.draft
+    assert draft["ordinal"] < question["ordinal"]
+    assert StreamState.fetch(stream, "message", message_id)["text"] == context.draft
+
+    refute Enum.any?(items, &(&1["providerToolName"] == "mcp__hal-c2__send_to_user"))
+    assert [%{"question" => "Should I post the draft above?"}] = question["questions"]
+    context
+  end
+
   step "Claude receives {string} as the answer", %{args: [answer]} = context do
     assert ~s(answered {"What should we add?": "#{answer}"}) in World.replies(context, @thread)
     context
@@ -6349,7 +6550,7 @@ defmodule HalC2.Steps.Providers.Claude do
     end
   end
 
-  step ~r/^the subagent is (?<status>completed|cancelled|failed)$/,
+  step ~r/^the subagent is (?<status>completed|cancelled|failed|interrupted)$/,
        %{args: [status]} = context do
     World.await_value(context, @thread, fn state ->
       match?([%{"status" => ^status}], StreamState.list(state, "subagent"))
@@ -6555,6 +6756,118 @@ defmodule HalC2.Steps.Providers.Claude do
     assert Enum.all?(subagents, &(&1["status"] == "completed")), inspect(subagents)
     context
   end
+
+  # --- a subagent Claude resumes by itself while the parent is idle (Upstream #23831) ---
+
+  # The fake's "start a self-resuming survey" turn launches a background subagent whose
+  # own turn ends while its command runs on: Claude reports it completed and wakes the
+  # parent, which answers. The gates "subagent-resumes" and "subagent-done" let it go on.
+  step "a background subagent reported completion while waiting", context do
+    context =
+      context
+      |> World.fake_providers()
+      |> World.launch_on(@thread, "claudeAgent", "start a self-resuming survey")
+
+    World.await_runs(context, @thread, ["completed", "completed"], 10_000)
+
+    state =
+      World.await_state(context, @thread, fn state ->
+        match?(
+          [%{"status" => "completed", "result" => "Waiting on the build"}],
+          StreamState.list(state, "subagent")
+        )
+      end)
+
+    [subagent] = StreamState.list(state, "subagent")
+    World.await_row(World.thread_id(context, @thread), &(&1["pendingBackgroundTasks"] == []))
+    Map.put(context, :subagent, subagent)
+  end
+
+  step "Claude resumes it under its original task while the parent is idle", context do
+    assert Enum.all?(World.runs(context, @thread), &(&1["status"] == "completed"))
+    World.open_gate(context, "subagent-resumes")
+
+    # Its progress is the last thing Claude reports, after its Bash call.
+    World.await_value(context, @thread, fn state ->
+      match?([%{"progress" => "Running the tests"}], StreamState.list(state, "subagent"))
+    end)
+
+    context
+  end
+
+  step "the same subagent shows as running in the thread and lineage with live progress",
+       context do
+    state = World.stream(context, @thread)
+    %{"id" => id, "childThreadId" => child_id} = context.subagent
+
+    assert [%{"id" => ^id, "childThreadId" => ^child_id} = subagent] =
+             StreamState.list(state, "subagent")
+
+    assert %{"status" => "running", "completedAt" => nil, "result" => nil} = subagent
+    assert %{"status" => "running"} = subagent_item(state, subagent)
+    assert %{"status" => "running"} = StreamState.get(state, "node")[id]
+
+    # Its parent keeps showing it as background work, as for any subagent still running.
+    World.await_row(
+      World.thread_id(context, @thread),
+      &match?([%{"taskType" => "subagent"}], &1["pendingBackgroundTasks"])
+    )
+
+    assert Enum.all?(World.runs(context, @thread), &(&1["status"] == "completed"))
+
+    # Its own thread, still the parent's subagent, shows the call it is making now.
+    child = World.await_stream(child_id, &(running?(mix_test_call(&1)) && &1))
+
+    assert %{"lineage" => %{"parentThreadId" => parent}} =
+             StreamState.get(child, "thread")[child_id]
+
+    assert parent == World.thread_id(context, @thread)
+    context
+  end
+
+  step "it settles as that same subagent when it completes again", context do
+    World.open_gate(context, "subagent-done")
+    %{"id" => id, "childThreadId" => child_id} = context.subagent
+
+    state =
+      World.await_state(context, @thread, fn state ->
+        match?(
+          [%{"status" => "completed", "result" => "The survey is done"}],
+          StreamState.list(state, "subagent")
+        )
+      end)
+
+    assert [%{"id" => ^id, "childThreadId" => ^child_id} = subagent] =
+             StreamState.list(state, "subagent")
+
+    assert %{"status" => "completed"} = subagent_item(state, subagent)
+    World.await_row(World.thread_id(context, @thread), &(&1["pendingBackgroundTasks"] == []))
+
+    child = HalC2.Streams.Server.state(HalC2.Streams.ensure(child_id))
+    assert %{"status" => "completed", "output" => "12 tests, 0 failures"} = mix_test_call(child)
+
+    assert [{"user_message", "List what is in the repo"} | _] =
+             for(
+               %{"type" => type} = item <-
+                 Enum.sort_by(StreamState.list(child, "turn-item"), & &1["ordinal"]),
+               type in ["user_message", "assistant_message"],
+               do: {type, item["text"]}
+             )
+
+    # The resume sent the subagent no message of its own.
+    assert [_] =
+             Enum.filter(StreamState.list(child, "turn-item"), &(&1["type"] == "user_message"))
+
+    # Claude wakes the parent for its end, as for any background subagent's.
+    World.await_runs(context, @thread, List.duplicate("completed", 3), 10_000)
+    context
+  end
+
+  defp mix_test_call(child),
+    do: Enum.find(StreamState.list(child, "turn-item"), &(&1["input"] == "mix test"))
+
+  defp running?(%{"status" => "running"}), do: true
+  defp running?(_item), do: false
 
   # --- notices wait for Claude's pending tools (Upstream #15892) -------------------------
 
@@ -11168,6 +11481,270 @@ defmodule HalC2.Steps.Providers.Claude do
 
     message = %{"type" => "user", "message" => %{"role" => "user", "content" => content}}
     if meta, do: Map.put(message, "tool_result_meta", meta), else: message
+  end
+
+  # --- session fidelity (Upstream #35037, #35054, #33806, #35737, #36569, #34621) --------
+
+  # The fake starts the turn and says nothing more ("wait"); the reply then comes here as
+  # Claude streams it with partial messages: a message start, a text block, its deltas.
+  step "Claude streams a root assistant reply as text deltas", context do
+    context =
+      context
+      |> World.fake_providers()
+      |> World.launch_on(@thread, "claudeAgent", "wait for the stream")
+
+    World.await_running(context, @thread)
+    stream_event(context, %{"type" => "message_start", "message" => %{"id" => "m-stream"}})
+
+    stream_event(context, %{
+      "type" => "content_block_start",
+      "index" => 0,
+      "content_block" => %{"type" => "text", "text" => ""}
+    })
+
+    stream_event(context, text_delta("First paragraph.\n\nSec"))
+    context
+  end
+
+  step "the running assistant message updates incrementally so paragraph streaming works",
+       context do
+    # The finished paragraph shows while the next one is still being written.
+    first = await_streaming(context, &(&1 =~ "First paragraph." and not (&1 =~ "Sec")))
+    stream_event(context, text_delta("ond paragraph.\n\nThi"))
+    second = await_streaming(context, &(&1 =~ "Second paragraph."))
+    assert first["id"] == second["id"]
+    Map.put(context, :streamed_message, second["id"])
+  end
+
+  step "when the finished block snapshot arrives, it corrects the text only if it differs without duplicating the message",
+       context do
+    final = "First paragraph.\n\nSecond paragraph.\n\nThird, as Claude settled it."
+
+    claude_says(context, %{
+      "type" => "assistant",
+      "message" => %{"id" => "m-stream", "content" => [%{"type" => "text", "text" => final}]}
+    })
+
+    claude_says(context, %{"type" => "result", "subtype" => "success"})
+    state = World.await_runs(context, @thread, ["completed"])
+
+    assert [%{"id" => id, "text" => ^final, "streaming" => false}] = assistant_messages(state)
+    assert id == context.streamed_message
+
+    assert [%{"text" => ^final}] =
+             state
+             |> StreamState.list("turn-item")
+             |> Enum.filter(&(&1["type"] == "assistant_message"))
+
+    context
+  end
+
+  defp stream_event(context, event),
+    do: claude_says(context, %{"type" => "stream_event", "event" => event})
+
+  defp text_delta(text),
+    do: %{
+      "type" => "content_block_delta",
+      "index" => 0,
+      "delta" => %{"type" => "text_delta", "text" => text}
+    }
+
+  # The one assistant message of the turn once it is still streaming with text `fun` likes.
+  defp await_streaming(context, fun) do
+    World.await_value(context, @thread, fn state ->
+      case assistant_messages(state) do
+        [%{"streaming" => true, "text" => text} = message] -> fun.(text) && message
+        _ -> nil
+      end
+    end)
+  end
+
+  defp assistant_messages(state),
+    do: state |> StreamState.list("message") |> Enum.filter(&(&1["role"] == "assistant"))
+
+  # Claude keeps transcripts (`FAKE_SESSIONS`) in a config directory of the test's own.
+  step "a Claude thread is running on an existing Claude session", context do
+    context = World.fake_providers(context)
+    World.put_os_env("CLAUDE_CONFIG_DIR", Mc.tmp_dir(context.mc, "claude-clear"))
+    World.put_os_env("FAKE_SESSIONS", "1")
+    context = World.launch_on(context, @thread, "claudeAgent", "before the clear")
+    World.await_runs(context, @thread, ["completed"])
+    Map.put(context, :cleared_session, native_session(context))
+  end
+
+  step "the user runs native {string} and Claude initializes a new session id",
+       %{args: [command]} = context do
+    context = World.post_message(context, @thread, command)
+    World.await_runs(context, @thread, ["completed", "completed"])
+    context
+  end
+
+  step "the thread records the new session id", context do
+    session = native_session(context)
+    assert is_binary(session) and session != context.cleared_session
+    # It is the session Claude now writes its transcript under.
+    assert [_] =
+             Path.wildcard(
+               Path.join([
+                 System.get_env("CLAUDE_CONFIG_DIR"),
+                 "projects",
+                 "*",
+                 session <> ".jsonl"
+               ])
+             )
+
+    Map.put(context, :new_session, session)
+  end
+
+  # The process goes between the turns, so the next one starts Claude anew on the
+  # session the thread recorded.
+  step "reopening or continuing the thread later resumes the post-clear session instead of the cleared one",
+       context do
+    context = World.post_message(context, @thread, "after the clear")
+    World.await_runs(context, @thread, ["completed", "completed", "completed"])
+    :ok = HalC2.Orchestration.release_session(World.thread_id(context, @thread))
+    context = World.post_message(context, @thread, "where are we")
+    World.await_runs(context, @thread, ["completed", "completed", "completed", "completed"])
+
+    assert flag_value(last_argv(context), "--resume") == context.new_session
+    reply = List.last(World.replies(context, @thread))
+    assert reply =~ "after the clear"
+    refute reply =~ "before the clear"
+
+    refute Enum.any?(
+             StreamState.list(World.stream(context, @thread), "provider-session"),
+             &(to_string(&1["lastError"]) =~ "No conversation found")
+           )
+
+    context
+  end
+
+  # On a model with a window larger than either size, so the marker is the size's.
+  step "Auto-compact after is blank and CLAUDE_CODE_AUTO_COMPACT_WINDOW is {int}",
+       %{args: [size]} = context do
+    context
+    |> World.fake_providers(claude_version: "999.0.0")
+    |> instance_env(%{"CLAUDE_CODE_AUTO_COMPACT_WINDOW" => to_string(size)})
+    |> Map.put(:model, "claude-opus-5-5")
+  end
+
+  step "the user checks Claude's context meter", context do
+    context
+    |> World.launch_on(@thread, "claudeAgent", "report your usage", %{
+      "modelSelection" => %{"instanceId" => "claudeAgent", "model" => context.model}
+    })
+    |> tap(&World.await_runs(&1, @thread, ["completed"]))
+  end
+
+  step "the compaction marker uses the {int} token window", %{args: [size]} = context do
+    assert %{"maxTokens" => 1_000_000, "autoCompactThreshold" => at} = context_usage(context)
+    assert at == size - 33_000
+    context
+  end
+
+  step "CLAUDE_CODE_AUTO_COMPACT_WINDOW is {int}", %{args: [size]} = context do
+    context
+    |> World.fake_providers(claude_version: "999.0.0")
+    |> instance_env(%{"CLAUDE_CODE_AUTO_COMPACT_WINDOW" => to_string(size)})
+    |> Map.put(:model, "claude-opus-5-5")
+  end
+
+  step "the user sets Auto-compact after to {int} and starts Claude", %{args: [size]} = context do
+    context
+    |> World.put_settings(%{
+      "providers" => %{"claudeAgent" => %{"autoCompactWindow" => to_string(size)}}
+    })
+    |> World.launch_on(@thread, "claudeAgent", "report your usage", %{
+      "modelSelection" => %{"instanceId" => "claudeAgent", "model" => context.model}
+    })
+    |> tap(&World.await_runs(&1, @thread, ["completed"]))
+  end
+
+  # Claude ranks the variable above its autoCompactWindow setting, so the size goes as
+  # both, in the settings Claude starts with.
+  step "Claude and the context meter both use {int} tokens", %{args: [size]} = context do
+    assert [settings] =
+             for(["--settings", json] <- pairs(last_argv(context)), do: JSON.decode!(json))
+
+    assert settings["autoCompactWindow"] == size
+    assert settings["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == to_string(size)
+    assert %{"autoCompactThreshold" => at} = context_usage(context)
+    assert at == size - 33_000
+    context
+  end
+
+  # The fake's "in the background" turn ends with its subagent (task task-agent-1) and a
+  # command still running; the MC then lets the session go.
+  step "the MC releases a Claude session with background subagents still running", context do
+    context =
+      context
+      |> World.fake_providers()
+      |> World.launch_on(@thread, "claudeAgent", "survey in the background")
+
+    World.await_runs(context, @thread, ["completed"])
+
+    World.await_value(context, @thread, fn state ->
+      match?([%{"status" => "running"}], StreamState.list(state, "subagent"))
+    end)
+
+    :ok = HalC2.Orchestration.release_session(World.thread_id(context, @thread))
+    context
+  end
+
+  step "the thread shows those subagents as interrupted", context do
+    state =
+      World.await_state(context, @thread, fn state ->
+        match?([%{"status" => "interrupted"}], StreamState.list(state, "subagent"))
+      end)
+
+    [subagent] = StreamState.list(state, "subagent")
+    assert %{"status" => "interrupted"} = subagent_item(state, subagent)
+    assert World.row(context, @thread)["pendingBackgroundTasks"] == []
+    context
+  end
+
+  # The background subagent of a finished turn still runs while the next turn ("wait",
+  # held open by the fake) runs on the same process; Force stop kills its runtime.
+  step "the user force stops a Claude turn while an earlier turn's background subagents still run",
+       context do
+    context = background_subagent(context)
+    context = World.post_message(context, @thread, "wait for me")
+    %{"id" => run_id} = World.await_running(context, @thread)
+
+    World.await_provider_log(
+      context,
+      "claude",
+      &(get_in(&1, ["in", "message", "content"]) == "wait for me")
+    )
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.force-stop",
+        "threadId" => World.thread_id(context, @thread),
+        "runId" => run_id
+      })
+
+    World.await_runs(context, @thread, ["completed", "interrupted"])
+    context
+  end
+
+  # A Claude run as root refuses Full access before it says anything (`FAKE_CLAUDE_AS_ROOT`).
+  @root_refusal "--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons"
+
+  step "Claude exits before starting a turn because it refuses to bypass permissions as root",
+       context do
+    context = World.fake_providers(context)
+    World.put_env("FAKE_CLAUDE_AS_ROOT", "1")
+
+    World.launch_on(context, @thread, "claudeAgent", "hello", %{
+      "runtimeMode" => "full-access"
+    })
+  end
+
+  step "the user sees Claude's explanation of the refusal", context do
+    World.await_runs(context, @thread, ["failed"])
+    assert turn_failure(context) =~ @root_refusal
+    context
   end
 
   # The status the command running `command` settles on.

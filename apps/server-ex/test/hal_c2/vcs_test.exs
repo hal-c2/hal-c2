@@ -119,11 +119,51 @@ defmodule HalC2.VcsTest do
   end
 
   # A new worktree started from origin bases on the default branch, wherever the checkout is.
+  test "a project in a subfolder counts lines by the paths status lists, whatever diff.relative says",
+       %{repo: repo} do
+    sub = Path.join(repo, "sub")
+    File.mkdir_p!(sub)
+    File.write!(Path.join(sub, "b.txt"), "one\n")
+    git!(repo, ~w(add sub/b.txt))
+    commit!(repo, "sub")
+    git!(repo, ~w(config diff.relative true))
+    File.write!(Path.join(sub, "b.txt"), "one\ntwo\nthree\n")
+
+    assert %{"workingTree" => %{"files" => files, "insertions" => 2, "rootPath" => root}} =
+             Vcs.local_status(sub)
+
+    assert Enum.map(files, &{&1["path"], &1["insertions"]}) == [{"sub/b.txt", 2}]
+    assert File.exists?(Path.join(root, "sub/b.txt"))
+  end
+
   test "local status names the default branch from another branch", %{repo: repo} do
     git!(repo, ~w(switch -q -c feature/tax))
 
     assert %{"refName" => "feature/tax", "isDefaultRef" => false, "defaultRefName" => "main"} =
              Vcs.local_status(repo)
+  end
+
+  # Upstream #14942: every status read of a plain folder on a machine without git says
+  # it is no repository, rather than failing to start git or crashing on the answer.
+  test "without git, a plain folder reads as no repository on every status read" do
+    plain =
+      Path.join(System.tmp_dir!(), "hal-c2-no-git-#{System.unique_integer([:positive])}")
+
+    File.mkdir_p!(plain)
+    on_exit(fn -> File.rm_rf!(plain) end)
+
+    previous = Application.get_env(:hal_c2, :git_command)
+    Application.put_env(:hal_c2, :git_command, "/nonexistent/hal-c2-git")
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:hal_c2, :git_command, previous),
+        else: Application.delete_env(:hal_c2, :git_command)
+    end)
+
+    assert %{"isRepo" => false} = Vcs.local_status(plain)
+    assert {:ok, %{"isRepo" => false}} = Vcs.read_status(plain)
+    assert {:ok, %{"isRepo" => false}} = Vcs.refresh_status(%{"cwd" => plain})
   end
 
   test "a locked index leaves the checkout a repository, and the watcher's first snapshot too",
@@ -163,7 +203,7 @@ defmodule HalC2.VcsTest do
     git!(repo, ~w(add c.txt))
     commit!(repo, "local")
     :ok = HalC2.Vcs.Watch.refresh(repo)
-    assert %{remote: %{"aheadCount" => 1}} = :sys.get_state(pid)
+    assert %{remote: %{"aheadCount" => 1}} = HalC2.Test.VcsWatch.settle(pid)
 
     stale = %{"aheadCount" => 0, "pr" => %{"number" => 42}}
     GenServer.cast(pid, {:pr_found, "main", stale, HalC2.Vcs.Watch.stamp()})
@@ -210,7 +250,7 @@ defmodule HalC2.VcsTest do
     :ok = HalC2.Vcs.Watch.refresh(repo)
 
     assert %{local: %{"refName" => "feature/tax"}, remote: %{"hasUpstream" => false} = newer} =
-             :sys.get_state(pid)
+             HalC2.Test.VcsWatch.settle(pid)
 
     # The watcher sent what the switch changed before it answered.
     assert_received {:hal_c2_vcs, ^repo, %{"_tag" => "localUpdated"}}
@@ -219,6 +259,81 @@ defmodule HalC2.VcsTest do
 
     assert %{local: %{"refName" => "feature/tax"}, remote: ^newer} = :sys.get_state(pid)
     refute_received {:hal_c2_vcs, ^repo, _}
+  end
+
+  # Upstream #36072: the timed fetch runs off the watcher, so a branch switched while the
+  # remote is slow shows at once, and the fetch reads the checkout once it is through.
+  test "a branch switched during a slow background fetch shows at once", %{repo: repo} do
+    test = self()
+    hold_fetch_wait()
+
+    start_supervised!(
+      {HalC2.Vcs.Fetches,
+       run: fn _cwd, _remote ->
+         send(test, {:fetching, self()})
+         receive(do: (:go -> :ok))
+       end}
+    )
+
+    HalC2.Vcs.Watch.subscribe(repo, self())
+    [{pid, _}] = Registry.lookup(HalC2.Vcs.Registry, repo)
+    send(pid, :fetch)
+    assert_receive {:fetching, fetch}, 30_000
+
+    git!(repo, ~w(switch -q -c feature/tax))
+    :ok = HalC2.Vcs.Watch.switched(repo)
+
+    assert_received {:hal_c2_vcs, ^repo,
+                     %{"_tag" => "localUpdated", "local" => %{"refName" => "feature/tax"}}}
+
+    send(fetch, :go)
+
+    assert %{local: %{"refName" => "feature/tax"}, remote: %{"hasUpstream" => false}} =
+             HalC2.Test.VcsWatch.settle(pid)
+  end
+
+  # A fetch stamps its read once fetched; one that lands after a newer refresh leaves out
+  # what it read before it: here the pull request of the branch switched away from.
+  test "a background fetch that lands after a newer refresh does not show what it read before",
+       %{repo: repo} do
+    test = self()
+    HalC2.Vcs.Watch.subscribe(repo, self())
+    [{pid, _}] = Registry.lookup(HalC2.Vcs.Registry, repo)
+    git!(repo, ~w(remote set-url origin https://github.com/acme/app.git))
+    start_supervised!({HalC2.Vcs.Fetches, run: fn _cwd, _remote -> :ok end})
+
+    open = %{
+      "number" => 12,
+      "state" => "open",
+      "headRef" => "main",
+      "crossRepository" => false,
+      "url" => "https://github.com/acme/app/pull/12"
+    }
+
+    start_supervised!(
+      {HalC2.PullRequests.Branches,
+       fetch: fn _cwd, _branch -> {:ok, nil} end,
+       fetch_open: fn _cwd, _host, _repo ->
+         send(test, {:asking, self()})
+         receive(do: (:go -> {:ok, %{pulls: [open], complete: true}}))
+       end}
+    )
+
+    send(pid, :fetch)
+    assert_receive {:asking, host}, 30_000
+
+    git!(repo, ~w(switch -q -c feature/tax))
+    :ok = HalC2.Vcs.Watch.switched(repo)
+
+    assert_received {:hal_c2_vcs, ^repo,
+                     %{"_tag" => "localUpdated", "local" => %{"refName" => "feature/tax"}}}
+
+    send(host, :go)
+
+    assert %{local: %{"refName" => "feature/tax"}, remote: %{"pr" => nil} = remote} =
+             HalC2.Test.VcsWatch.settle(pid)
+
+    assert remote["hasUpstream"] == false
   end
 
   # hal-c2#2861: the newest read shows a branch the watcher has not read yet, with that
@@ -240,7 +355,7 @@ defmodule HalC2.VcsTest do
     :ok = HalC2.Vcs.Watch.refresh(repo)
 
     assert %{local: %{"refName" => "feature/tax"}, remote: %{"pr" => %{"number" => 7}}} =
-             :sys.get_state(pid)
+             HalC2.Test.VcsWatch.settle(pid)
   end
 
   test "a watcher upgraded from unstamped reads keeps running and keeps its pull request",
@@ -282,6 +397,77 @@ defmodule HalC2.VcsTest do
 
     assert {:ok, %{"aheadCount" => 1, "behindCount" => 1, "refName" => "main"}} =
              Vcs.refresh_status(%{"cwd" => repo})
+  end
+
+  # The branch, its upstream and its repository are read for the fetch before git status,
+  # within its time limit: a git that hangs there never holds the refresh past it.
+  describe "a refresh with a git that hangs" do
+    setup %{tmp_dir: dir} do
+      on_exit(fn ->
+        Application.delete_env(:hal_c2, :git_command)
+        Application.delete_env(:hal_c2, :vcs_status_limits)
+      end)
+
+      Application.put_env(:hal_c2, :vcs_status_limits, timeout: 200)
+      %{git: Path.join(dir, "git-hangs")}
+    end
+
+    @tag timeout: 20_000
+    test "is told git timed out", %{repo: repo, git: git} do
+      stand_in(git, "*) exec sleep 120;;")
+
+      assert {:error, %{"_tag" => "GitCommandError", "detail" => detail}} =
+               Vcs.refresh_status(%{"cwd" => repo})
+
+      assert detail =~ "timed out"
+    end
+
+    @tag timeout: 20_000
+    test "reading the branch skips the fetch and reads status", %{repo: repo, git: git} do
+      stand_in(git, "*\"symbolic-ref -q HEAD\"*) exec sleep 120;;")
+      assert {:ok, %{"refName" => "main"}} = Vcs.refresh_status(%{"cwd" => repo})
+      assert fetches(git) == []
+    end
+
+    @tag timeout: 20_000
+    test "reading the upstream skips the fetch and reads status", %{repo: repo, git: git} do
+      # Only the first read hangs: the status read reads the upstream again for the
+      # branch's base, unbounded as before #3234.
+      stand_in(
+        git,
+        "*\"config --get branch.main.remote\"*) mkdir \"$0.once\" 2>/dev/null && exec sleep 120;;"
+      )
+
+      assert {:ok, %{"refName" => "main"}} = Vcs.refresh_status(%{"cwd" => repo})
+      assert fetches(git) == []
+    end
+
+    @tag timeout: 20_000
+    test "finding the repository skips the fetch and reads status", %{repo: repo, git: git} do
+      stand_in(git, "*\"rev-parse --path-format=absolute --git-common-dir\"*) exec sleep 120;;")
+      assert {:ok, %{"refName" => "main"}} = Vcs.refresh_status(%{"cwd" => repo})
+      assert fetches(git) == []
+    end
+  end
+
+  # A git that hangs on the reads `hang` matches and logs every fetch it is asked for.
+  defp stand_in(git, hang) do
+    File.write!(git, """
+    #!/bin/sh
+    case " $* " in *" fetch "*) echo "$*" >> "$0.fetches";; esac
+    case "$*" in #{hang} esac
+    exec git "$@"
+    """)
+
+    File.chmod!(git, 0o755)
+    Application.put_env(:hal_c2, :git_command, git)
+  end
+
+  defp fetches(git) do
+    case File.read(git <> ".fetches") do
+      {:ok, log} -> String.split(log, "\n", trim: true)
+      {:error, :enoent} -> []
+    end
   end
 
   test "refs: current first, remote mirrors hidden, remote-only branches trackable", %{
@@ -504,7 +690,8 @@ defmodule HalC2.VcsTest do
 
     # Nothing changed, so nothing is sent.
     :ok = HalC2.Vcs.Watch.refresh(repo)
-    refute_receive {:hal_c2_vcs, _, _}, 200
+    HalC2.Test.VcsWatch.settle_cwd(repo)
+    refute_received {:hal_c2_vcs, _, _}
   end
 
   test "a new branch started from a remote ref has no upstream", %{repo: repo} do
@@ -642,7 +829,7 @@ defmodule HalC2.VcsTest do
     git!(repo, ~w(remote set-url origin https://github.com/alice/app.git))
 
     test = self()
-    sync = spawn(fn -> sync_dummy(test) end)
+    sync = HalC2.Pump.spawn(__MODULE__.SyncDummy, test)
     Process.register(sync, HalC2.PullRequests.Sync)
     on_exit(fn -> if Process.alive?(sync), do: Process.exit(sync, :kill) end)
 
@@ -684,7 +871,7 @@ defmodule HalC2.VcsTest do
     git!(repo, ~w(remote set-url origin https://github.com/acme/app.git))
 
     test = self()
-    sync = spawn(fn -> sync_dummy(test) end)
+    sync = HalC2.Pump.spawn(__MODULE__.SyncDummy, test)
     Process.register(sync, HalC2.PullRequests.Sync)
     on_exit(fn -> if Process.alive?(sync), do: Process.exit(sync, :kill) end)
 
@@ -827,15 +1014,20 @@ defmodule HalC2.VcsTest do
     end
   end
 
-  defp sync_dummy(test) do
-    receive do
-      {:"$gen_cast", message} -> send(test, {:sync_cast, message})
-    end
+  # As if `branch` were pushed to origin.
+  # A fetch waits on the remote for as long as it takes, not the status's few seconds.
+  defp hold_fetch_wait do
+    prior = Application.fetch_env(:hal_c2, :vcs_status_fetch_wait)
+    Application.put_env(:hal_c2, :vcs_status_fetch_wait, :infinity)
 
-    sync_dummy(test)
+    on_exit(fn ->
+      case prior do
+        {:ok, wait} -> Application.put_env(:hal_c2, :vcs_status_fetch_wait, wait)
+        :error -> Application.delete_env(:hal_c2, :vcs_status_fetch_wait)
+      end
+    end)
   end
 
-  # As if `branch` were pushed to origin.
   defp publish!(repo, branch),
     do: git!(repo, ["update-ref", "refs/remotes/origin/#{branch}", "HEAD"])
 
@@ -853,5 +1045,17 @@ defmodule HalC2.VcsTest do
   defp git!(dir, args) do
     {out, 0} = System.cmd("git", args, cd: dir, stderr_to_stdout: true)
     out
+  end
+end
+
+defmodule HalC2.VcsTest.SyncDummy do
+  @moduledoc false
+  # Stands in for `HalC2.PullRequests.Sync`: each cast it is sent goes to the test.
+
+  def step(test, :start), do: {:receive, %{"$gen_cast": true}, :infinity, test}
+
+  def step(test, {:message, {:"$gen_cast", message}}) do
+    send(test, {:sync_cast, message})
+    step(test, :start)
   end
 end

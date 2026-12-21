@@ -811,6 +811,24 @@ defmodule HalC2.UpgradeTest do
     refute_receive :recheck_session, 200
   end
 
+  # A one-shot migration (new code installed, or the socket closing) gives the whole
+  # current state, not one a later frame must finish.
+  test "a v12 socket migrated once has every key of the current version" do
+    state = %{
+      v: 12,
+      session: nil,
+      scopes: :all,
+      subs: %{},
+      by_stream: %{},
+      by_terminal: %{},
+      buffers: %{},
+      flush_scheduled: false
+    }
+
+    assert {:ok, migrated} = HalC2.Web.Socket.handle_info(:hal_c2_code_installed, state)
+    assert %{v: 13, unreached: %{}, services: %{}, watching: %{}} = migrated
+  end
+
   test "a v6 socket's terminal subscription migrates to per-subscription state" do
     # The exact v6 shape: a terminal is held as a single subscription id, while
     # a watched config is already a list of ids. This socket followed the
@@ -961,7 +979,8 @@ defmodule HalC2.UpgradeTest do
         services: %{},
         terminal_windows: %{},
         following: %{},
-        trace: nil
+        trace: nil,
+        watching: %{}
       })
 
     assert {:ok, got} = HalC2.Web.Socket.handle_info({:hal_c2_stream, "th", :resync}, state)

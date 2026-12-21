@@ -236,7 +236,7 @@ Feature: Provider setup, updates and sign-in
 
   # Upstream #22941: a Chocolatey Claude was compared with npm and offered Update now, which
   # installed a second, native copy and left the Chocolatey one behind.
-  @backlog @mc @plugin-claude @priority-low
+  @mc @plugin-claude @priority-low
   Scenario Outline: A Chocolatey Claude on Windows is compared against Chocolatey and updated by hand
     Given Claude was installed with Chocolatey on Windows
     And Chocolatey <offers>
@@ -247,6 +247,7 @@ Feature: Provider setup, updates and sign-in
     Examples:
       | offers                                    | outcome                                                            |
       | a newer Claude than the installed one     | the user can copy "choco upgrade claude-code"                      |
+      | a newer four-part release of the installed version | the user can copy "choco upgrade claude-code"             |
       | the installed version, though npm has a newer one | Claude shows no update                                     |
       | no answer to the version lookup           | Claude's latest version is unknown and npm is not asked             |
 
@@ -476,7 +477,7 @@ Feature: Provider setup, updates and sign-in
 
   Scenario: An update that runs too long is stopped
     Given Codex is behind the latest version
-    And its update command does not finish within five minutes
+    And its update command does not finish within 30 minutes
     When the user updates Codex
     Then the update fails as timed out
 
@@ -729,7 +730,7 @@ Feature: Provider setup, updates and sign-in
     Then the client refuses the address without executing it
 
   # Upstream #36917: recognize Windows Volta provider installs.
-  @backlog @shared @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
   Scenario: Windows provider updates recognize Volta command scripts
     Given Volta installed a provider on Windows with a generated command script and matching package
     When a new version is available

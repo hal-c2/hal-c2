@@ -484,6 +484,136 @@ defmodule HalC2.Steps.SourceControl.ReviewDiffs do
     context
   end
 
+  # --- untracked files that are slow, too many or outside a sparse checkout -------
+
+  # Not 90,000 files: the listing's cap is lowered to fit a handful.
+  step ~r/^"(?<project>[^"]+)" has changes to tracked files and about [\d,]+ untracked files not ignored$/,
+       context do
+    World.put_app_env(:review_untracked_listing_max, 64)
+    World.commit!(context.cwd, %{"src/cart.ts" => "one\ntwo\n"}, "Add the cart")
+    write(context, "src/cart.ts", "one\n2\n")
+    for i <- 1..20, do: write(context, "node_modules/pkg-#{i}/index.js", "x\n")
+    context
+  end
+
+  step "the user opens the diff of the working tree", context do
+    review(context)
+  end
+
+  step "the tracked changes are shown and the diff says it is incomplete", context do
+    source = source(context, "working-tree")
+    assert source["diff"] =~ "+2"
+    refute source["diff"] =~ "node_modules"
+    assert source["truncated"] == true
+    # Statistics without the untracked files would not cover every change.
+    refute Map.has_key?(source, "files")
+    context
+  end
+
+  step "{string} is a sparse checkout that leaves out the folder {string}",
+       %{args: [_project, folder]} = context do
+    World.commit!(
+      context.cwd,
+      %{"src/cart.ts" => "one\ntwo\n", "#{folder}/guide.md" => "guide\n"},
+      "Add the cart and its guide"
+    )
+
+    git(context, ~w(sparse-checkout set --cone src))
+    refute File.exists?(Path.join(context.cwd, "#{folder}/guide.md"))
+    # The user's own staged change, which the review must leave staged.
+    write(context, "src/staged.ts", "staged\n")
+    git(context, ~w(add src/staged.ts))
+    context
+  end
+
+  step "the agent changed {string} and created the untracked {string}",
+       %{args: [changed, created]} = context do
+    write(context, changed, "one\n2\nthree\n")
+    write(context, created, "a\nb\n")
+    context
+  end
+
+  step "the change to {string} and the new {string} are shown",
+       %{args: [changed, created]} = context do
+    files = stats(context, "working-tree")
+    assert %{"additions" => 2, "deletions" => 1} = files[changed]
+    assert %{"additions" => 2, "deletions" => 0} = files[created]
+    assert source(context, "working-tree")["diff"] =~ "+++ b/#{created}"
+    context
+  end
+
+  step "the sparse checkout and the user's own staged changes are left as they were",
+       context do
+    assert git(context, ~w(sparse-checkout list)) == "src"
+    assert git(context, ~w(diff --cached --name-only)) == "src/staged.ts"
+    assert git(context, ~w(status --porcelain --untracked-files=all)) =~ "?? docs/new.md"
+    refute File.exists?(Path.join(context.cwd, "docs/guide.md"))
+    context
+  end
+
+  # The untracked folder's .gitignore is a pipe: listing untracked files waits on it
+  # until a step writes to it, while tracked diffs never read it.
+  step "finding the untracked files of {string} takes a long time", context do
+    World.commit!(context.cwd, %{"src/cart.ts" => "one\ntwo\n"}, "Add the cart")
+    write(context, "src/cart.ts", "one\n2\n")
+    write(context, "docs/new.md", "a\nb\n")
+    pipe = Path.join(context.cwd, "docs/.gitignore")
+    {_, 0} = System.cmd("mkfifo", [pipe])
+    gate = Path.join(git(context, ~w(rev-parse --absolute-git-dir)), "slow-listing")
+    File.ln!(pipe, gate)
+    Map.put(context, :listing_gate, gate)
+  end
+
+  step "the user opens Changes", context do
+    {reply, context} =
+      World.call(context, "review.getDiffPreview", %{"cwd" => context.cwd, "trackedOnly" => true})
+
+    # The complete read follows at once; its answer waits for the untracked files.
+    id = System.unique_integer([:positive])
+    payload = %{"cwd" => context.cwd}
+
+    client =
+      HalC2.Test.Mc.rpc(
+        World.client(context),
+        context.mc.environment,
+        id,
+        "review.getDiffPreview",
+        payload
+      )
+
+    context |> World.put_client(client) |> Map.merge(%{reply: reply, complete_id: id})
+  end
+
+  step "the tracked changed files are listed with their totals", context do
+    source = source(context, "working-tree")
+    assert source["truncated"] == false
+
+    assert [%{"path" => "src/cart.ts", "additions" => 1, "deletions" => 1}] =
+             source["files"]
+
+    context
+  end
+
+  step "the untracked files join the same list once they are found", context do
+    # Later reads find a plain .gitignore; the waiting one is let through the pipe.
+    ignore = Path.join(context.cwd, "docs/.gitignore")
+    File.write!(ignore <> ".new", ".gitignore\n")
+    File.rename!(ignore <> ".new", ignore)
+    # Opened for reading too, so it never waits for a reader that is not there.
+    {:ok, gate} = File.open(context.listing_gate, [:read, :write])
+    IO.binwrite(gate, ".gitignore\n")
+    File.close(gate)
+
+    {frame, client} =
+      HalC2.Test.Mc.await(World.client(context), HalC2.Test.Mc.reply?(context.complete_id))
+
+    context = World.put_client(context, client) |> Map.put(:reply, {:ok, frame["result"]})
+    files = stats(context, "working-tree")
+    assert Map.keys(files) == ["docs/new.md", "src/cart.ts"]
+    assert %{"additions" => 2} = files["docs/new.md"]
+    context
+  end
+
   # A repository with one commit, in `place`.
   defp folder(context, "inside the MC's worktrees folder") do
     root =

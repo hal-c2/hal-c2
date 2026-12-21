@@ -29,7 +29,10 @@ defmodule HalC2.Subprocess do
   With `:durable` (a thread id), the program runs detached instead and outlives the MC
   (`HalC2.Subprocess.Durable`); `adopt/3` connects a later MC to it. What crosses
   the helper program in between is the same lines, plus the byte offset they reach
-  as `{:subprocess_offset, reader, offset}` after each batch.
+  as `{:subprocess_offset, reader, offset}` after each batch. A write never fails at
+  once: one that found the program's stdin closed ends the helper, and the owner gets
+  `{:subprocess_write_failed, reader, :epipe}` where it would have had the end of the
+  output; later writes fail as an owned program's do.
 
   With `:sandbox`, the program runs in an OpenShell sandbox over an exec stream
   (`HalC2.Subprocess.Sandboxed`), with the same messages.
@@ -71,6 +74,8 @@ defmodule HalC2.Subprocess do
   # How much of the end of stderr `:stderr_tail` keeps, and how many lines it hands over.
   @tail_bytes 4_096
   @tail_lines 8
+  # How often a durable program's status file is read while its reader cannot report it.
+  @status_poll_ms 10
 
   @type command :: [String.t()] | (String.t() | nil -> [String.t()])
 
@@ -604,8 +609,9 @@ defmodule HalC2.Subprocess do
 
   @doc """
   An owned program's exit status if it exits within `timeout`, else `:running`. For a
-  program the MC keeps across its own stop, the status it reported once it ended, else
-  `:unknown`: its output is a file, whose end says the program has ended.
+  program the MC keeps across its own stop, the status it reported once it ended; one
+  still running has closed its stdout or failed a write, and is waited on as an owned
+  one is; else `:unknown`: its output is a file, whose end says the program has ended.
   """
   @spec exited(t, timeout) :: {:ok, non_neg_integer} | :running | :unknown
   def exited(%__MODULE__{durable: nil, proc: %Proc{exit_ref: ref}}, timeout) do
@@ -618,14 +624,48 @@ defmodule HalC2.Subprocess do
 
   def exited(%__MODULE__{proc: %Sandboxed{} = proc}, timeout), do: Sandboxed.exited(proc, timeout)
 
-  def exited(%__MODULE__{durable: %{dir: dir}}, _timeout) do
-    case Durable.status(dir) do
-      nil -> :unknown
-      status -> {:ok, status}
-    end
+  # The reader reports the status of a program that closed its stdout, but one that
+  # ended at a failed write (`{:subprocess_write_failed, ...}`) has gone and never will:
+  # the shim's status file is read once per poll until it comes, the shim is gone, or
+  # `timeout`. The polls are counted up front, so the wait stays bounded.
+  def exited(%__MODULE__{durable: %{dir: dir}, reader: reader}, timeout) do
+    deadline = System.monotonic_time(:millisecond) + timeout
+
+    Enum.reduce_while(0..div(timeout, @status_poll_ms), :running, fn _poll, _ ->
+      case durable_exited(dir, reader, deadline) do
+        :poll -> {:cont, :running}
+        result -> {:halt, result}
+      end
+    end)
   end
 
   def exited(_sub, _timeout), do: :unknown
+
+  # One poll: the status, or `:poll` when it may still come before `deadline`.
+  defp durable_exited(dir, reader, deadline) do
+    cond do
+      status = Durable.status(dir) ->
+        {:ok, status}
+
+      Durable.running?(dir) ->
+        left = max(deadline - System.monotonic_time(:millisecond), 0)
+
+        receive do
+          {:subprocess_exited, ^reader, status} when is_integer(status) -> {:ok, status}
+          {:subprocess_exited, ^reader, nil} -> :unknown
+        after
+          min(left, @status_poll_ms) ->
+            if left > @status_poll_ms, do: :poll, else: :running
+        end
+
+      # The shim writes its status before it ends, maybe since it was first read.
+      status = Durable.status(dir) ->
+        {:ok, status}
+
+      true ->
+        :unknown
+    end
+  end
 
   @doc "Closes stdin and waits for the program to exit, escalating to signals after `timeout`."
   @spec stop(t, timeout) :: {:ok, non_neg_integer} | term
@@ -663,9 +703,15 @@ defmodule HalC2.Subprocess do
     if status == :none, do: stop(%{sub | scope: nil}, 2_000), else: status
   end
 
-  def stop(%__MODULE__{proc: proc}, timeout) do
-    Proc.close_stdin(proc)
-    Proc.await_exit(proc, timeout)
+  def stop(%__MODULE__{proc: proc} = sub, timeout) do
+    group = group(sub)
+
+    try do
+      Proc.close_stdin(proc)
+      Proc.await_exit(proc, timeout)
+    after
+      end_group(group)
+    end
   catch
     # With no pipe left open, Exile's process ends as soon as the program does, so it
     # may be gone before it is asked. It mailed the program's exit status first, which
@@ -682,6 +728,60 @@ defmodule HalC2.Subprocess do
           end
       end
   end
+
+  # Every port program leads its own session and process group (`erl_child_setup`
+  # calls `setsid`), and the helpers it starts share that group unless they leave it.
+  # The group's id is the program's pid, taken while the program is surely unreaped.
+  defp group(sub) do
+    os_pid(sub)
+  catch
+    :exit, _ -> nil
+  end
+
+  # What a program left in its group once it is gone, such as a helper that ignores
+  # SIGTERM, gets SIGTERM, and SIGKILL a second later (upstream #12513), as a scoped
+  # program's scope ends (`Scopes.stop/1`). A group already empty costs one check.
+  @helper_grace_ms 1_000
+  defp end_group(group) do
+    signal_group(group, :sigterm)
+
+    unless group_gone?(group, System.monotonic_time(:millisecond) + @helper_grace_ms) do
+      signal_group(group, :sigkill)
+      group_gone?(group, System.monotonic_time(:millisecond) + @helper_grace_ms)
+    end
+  end
+
+  @doc false
+  # Signals each process of the group `group` leads (`nil`: none). Exile's NIFs pass the
+  # pid straight to kill(2), where a negative one names a group.
+  def signal_group(nil, _signal), do: :ok
+
+  def signal_group(group, signal) do
+    if group_alive?(group), do: Exile.Process.Nif.nif_kill(-group, signal), else: :ok
+  end
+
+  @doc false
+  # Whether the group is empty by `until` (monotonic ms). Its members are not the MC's
+  # children, so nothing reports their exit: this looks every few milliseconds. A member
+  # killed with SIGKILL is gone once its new parent (init or a subreaper) has reaped it.
+  @look_ms 5
+  def group_gone?(nil, _until), do: true
+
+  def group_gone?(group, until) do
+    cond do
+      not group_alive?(group) ->
+        true
+
+      System.monotonic_time(:millisecond) >= until ->
+        false
+
+      true ->
+        Process.sleep(@look_ms)
+        group_gone?(group, until)
+    end
+  end
+
+  defp group_alive?(group), do: Exile.Process.Nif.nif_is_os_pid_alive(-group)
 
   # A scoped program runs without the port's fds 3 and 4 (`without_port_fds/1`), so
   # Exile mails its exit status when it exits, whatever a helper left holding.
@@ -751,6 +851,7 @@ defmodule HalC2.Subprocess do
   def step(reader, :start), do: {:receive, @owned, :infinity, reader}
   def step(reader, {:message, :owned}), do: read(reader)
   def step(%{ended: true} = reader, {:message, :ack}), do: eof(reader)
+  def step(%{closed: :told} = reader, {:message, :ack}), do: closed(reader)
   def step(reader, {:message, :ack}), do: read(reader)
 
   def step(%{kind: :stdout} = reader, {:called, {:ok, data}}) do
@@ -765,23 +866,46 @@ defmodule HalC2.Subprocess do
     end
   end
 
+  # A program that closed its stdout and runs on: its output has ended, and the reader
+  # stays only for its exit, which it reports as `{:subprocess_exited, reader, status}`.
+  def step(%{kind: :durable, closed: true} = reader, {:called, {:ok, data}}) do
+    {lines, rest} = split_lines(reader.partial, IO.iodata_to_binary(data))
+
+    case lines |> Enum.map(&Durable.mark/1) |> Enum.find(&match?({:exit, _}, &1)) do
+      {:exit, status} ->
+        send(reader.owner, {:subprocess_exited, self(), status})
+        if reader.dir, do: Durable.stop_scope(reader.dir, :no_block)
+        {:done, :ok}
+
+      nil ->
+        read(%{reader | partial: rest})
+    end
+  end
+
   # Ends at the shim's report rather than at end of file: the output is a file, which
-  # has no end while the helper follows it.
+  # has no end while the helper follows it. The output ends earlier where it says the
+  # program closed its stdout; the offset then stays where it was, so a later MC reads
+  # that line again.
   def step(%{kind: :durable, partial: partial, offset: offset} = reader, {:called, {:ok, data}}) do
     data = IO.iodata_to_binary(data)
     {lines, rest} = split_lines(partial, data)
     offset = offset + line_bytes(partial) + byte_size(data) - line_bytes(rest)
-    {lines, ended} = Enum.split_while(lines, &(not Durable.exit_line?(&1)))
-    reader = %{reader | partial: rest, offset: offset, ended: ended != []}
+    {lines, marked} = Enum.split_while(lines, &(Durable.mark(&1) == nil))
+    ended = Enum.any?(marked, &match?({:exit, _}, Durable.mark(&1)))
+    closed = if marked != [] and not ended, do: :told, else: false
+    reader = Map.merge(reader, %{partial: rest, offset: offset, ended: ended, closed: closed})
 
     cond do
       lines != [] ->
         send(reader.owner, {:subprocess_lines, self(), lines})
-        send(reader.owner, {:subprocess_offset, self(), offset})
+        if closed == false, do: send(reader.owner, {:subprocess_offset, self(), offset})
         {:receive, @acked, :infinity, reader}
 
       reader.ended ->
         eof(reader)
+
+      closed ->
+        closed(reader)
 
       true ->
         read(reader)
@@ -820,12 +944,30 @@ defmodule HalC2.Subprocess do
     eof(reader)
   end
 
+  def step(%{kind: :durable, closed: true}, {:called, _eof_or_error}), do: {:done, :ok}
+
+  # The helper ends on its own when a write found the program's stdin closed: that write
+  # failed, as one to a pipe would have.
+  def step(%{kind: :durable, dir: dir} = reader, {:called, _eof_or_error}) when is_binary(dir) do
+    if Durable.deaf?(dir) do
+      send(reader.owner, {:subprocess_write_failed, self(), :epipe})
+      {:done, :ok}
+    else
+      eof(reader)
+    end
+  end
+
   def step(%{kind: :durable} = reader, {:called, _eof_or_error}), do: eof(reader)
 
   defp read(%{kind: :stderr, proc: proc} = reader),
     do: {:call, {Proc, :read_stderr, [proc, @read_size]}, reader}
 
   defp read(%{proc: proc} = reader), do: {:call, {Proc, :read, [proc, @read_size]}, reader}
+
+  defp closed(reader) do
+    send(reader.owner, {:subprocess_eof, self()})
+    read(%{reader | closed: true})
+  end
 
   # The program has ended: so does what it left in its scope.
   defp eof(%{kind: :durable, ended: true, dir: dir} = reader) when is_binary(dir) do
@@ -856,6 +998,7 @@ defmodule HalC2.Subprocess do
       partial: "",
       offset: offset,
       ended: false,
+      closed: false,
       dir: dir
     }
 

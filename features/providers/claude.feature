@@ -736,14 +736,16 @@ Feature: Claude
     And "Carry on" is sent once compaction finishes
 
   # Upstream #25818: switched off, the chip reads "Keep" with the same token count.
-  @backlog @shared @priority-low
+  # Blocked on "Sending to a long idle Claude thread compacts it first" (#1378).
+  @backlog @blocked @shared @priority-low
   Scenario: Switching the compact chip to the full history keeps it for one send
     Given the composer offers "Compact 140k" on a long idle Claude thread
     When the user switches it to "Keep 140k" and sends "Carry on"
     Then "Carry on" is sent with the full history and nothing is compacted
     And the choice is cleared once that turn starts
 
-  @backlog @shared
+  # Blocked on "Sending to a long idle Claude thread compacts it first" (#1378).
+  @backlog @blocked @shared
   Scenario: A send that fails keeps the compact choice
     Given the user switched the compact chip to "Keep 140k" on a long idle Claude thread
     When the send fails
@@ -752,7 +754,8 @@ Feature: Claude
   # Upstream #34482: on mobile, tapping "Keep full history" hid the idle-compaction notice so the
   # user could not toggle back to compacting before sending.
   # Upstream #36872: The phone lets the user toggle between compacting and keeping full history.
-  @backlog @mobile @priority-high
+  # Blocked on "Sending to a long idle Claude thread compacts it first" (#1378).
+  @backlog @blocked @mobile @priority-high
   Scenario: Switching to full history on mobile keeps the toggle to compact first
     Given a long idle Claude thread on mobile offers to compact before sending
     When the user switches the notice to keep full history
@@ -762,7 +765,9 @@ Feature: Claude
 
   # Upstream #25986: switching a cold idle Claude thread to another provider still triggered Claude
   # compaction before handing off.
-  @backlog @shared @priority-high
+  # Blocked on "Sending to a long idle Claude thread compacts it first" (#1378): the MC has no
+  # compaction before a send and no compact chip yet, so there is nothing to switch away from.
+  @backlog @blocked @shared @priority-high
   Scenario: Switching a cold idle Claude thread to another provider sends without compacting first
     Given a long idle Claude thread that would compact before its next Claude send
     When the user switches the thread's model to Codex
@@ -782,7 +787,8 @@ Feature: Claude
       | 140,000 tokens | 10 minutes |
 
   # Upstream #24008: an instructed /compact ran a bare compaction before its own.
-  @backlog @shared
+  # Blocked on "Sending to a long idle Claude thread compacts it first" (#1378).
+  @backlog @blocked @shared
   Scenario Outline: Only an ordinary message compacts first on a long idle Claude thread
     Given the composer offers "Compact 140k" on a long idle Claude thread
     When the user sends <message>
@@ -795,7 +801,8 @@ Feature: Claude
 
   # Upstream #24334: a compaction HAL-C2 starts showed a /compact bubble, a working row and a
   # divider, and the one before the cache expires sent a Done notification on every idle thread.
-  @backlog @shared
+  # Blocked on "Sending to a long idle Claude thread compacts it first" (#1378).
+  @backlog @blocked @shared
   Scenario: Compacting before a message on an idle Claude thread reads as one status
     Given the composer offers "Compact 140k" on a long idle Claude thread
     When the user sends "Carry on"
@@ -805,7 +812,8 @@ Feature: Claude
 
   # Upstream #25122: the MC's own compaction still turned threads Working everywhere their state
   # is listed, and moved them to the top when it ended.
-  @backlog @mc @shared
+  # Blocked on compacting idle Claude threads before their prompt cache expires (#1378).
+  @backlog @blocked @mc @shared
   Scenario: A compaction before the cache expires stays quiet
     Given idle Claude threads are compacted before their prompt cache expires
     When the MC compacts the idle thread "t1"
@@ -814,7 +822,8 @@ Feature: Claude
     And the timeline of "t1" shows "Context automatically compacted before cache expiry" with the token counts
 
   # Upstream #25122
-  @backlog @mc @shared
+  # Blocked on compacting idle Claude threads before their prompt cache expires (#1378).
+  @backlog @blocked @mc @shared
   Scenario: A compaction the MC started that fails still surfaces
     Given idle Claude threads are compacted before their prompt cache expires
     When the MC's compaction of the idle thread "t1" fails
@@ -822,7 +831,8 @@ Feature: Claude
 
   # Upstream #25122: the hidden "/compact" restarted the auto-settle clock and counted as the
   # thread's latest message.
-  @backlog @mc
+  # Blocked on compacting idle Claude threads before their prompt cache expires (#1378).
+  @backlog @blocked @mc
   Scenario: A compaction the MC started does not count as the thread's latest activity
     Given idle Claude threads are compacted before their prompt cache expires
     And the user's last message in "t1" was "Ship it"
@@ -831,7 +841,8 @@ Feature: Claude
     And "t1" settles on its own as if the compaction had not run
 
   # Upstream #25286: Mark unread rewound to the compaction's run, which came after the user's turn.
-  @backlog @mc @shared
+  # Blocked on compacting idle Claude threads before their prompt cache expires (#1378).
+  @backlog @blocked @mc @shared
   Scenario: A thread the MC compacted can still be marked unread
     Given idle Claude threads are compacted before their prompt cache expires
     And the user has read "t1"
@@ -1687,16 +1698,17 @@ Feature: Claude
     Then the subagent stays running until Claude reports it finished
 
   # Upstream #19464: a background subagent stayed running after Claude's process exited without
-  # reporting it; the exit now settles it.
+  # reporting it; the exit now settles it. hal-c2#3319: one the exit cut off reads as interrupted,
+  # as after a release, not as failed.
   Scenario Outline: A Claude background subagent is settled when Claude's process ends
     Given Claude launched a subagent in the background and the launching turn completed
     When Claude's process <ends> without reporting the subagent finished
     Then the subagent is <status>
 
     Examples:
-      | ends                   | status    |
-      | exits unexpectedly     | failed    |
-      | is stopped by the user | cancelled |
+      | ends                   | status      |
+      | exits unexpectedly     | interrupted |
+      | is stopped by the user | cancelled   |
 
   # Upstream #28356: a Stop that closed a Claude process still running a background subagent,
   # followed by a new turn before the old process exited, left the subagent running for good.
@@ -3073,7 +3085,7 @@ Feature: Claude
     And it is shown as done once Claude ends a turn without a pending wakeup
   # Upstream #23807: Stop during a foreground command could drop a steer that still looked
   # delivered, and the next turn never saw it.
-  @backlog @mc @plugin-claude @priority-high
+  @mc @plugin-claude @priority-high
   Scenario: Stopping Claude says which steers it may not have received
     Given Claude is running a foreground command
     And the user steers with "use the staging database"
@@ -3232,7 +3244,7 @@ Feature: Claude
 
   # Upstream #35037: Claude root stream_event text deltas were dropped, so replies appeared only as
   # per-block snapshots and paragraph streaming stopped working.
-  @backlog @mc @plugin-claude @priority-high
+  @mc @plugin-claude @priority-high
   Scenario: Claude root replies stream incrementally as text deltas arrive
     When Claude streams a root assistant reply as text deltas
     Then the running assistant message updates incrementally so paragraph streaming works
@@ -3240,7 +3252,7 @@ Feature: Claude
 
   # Upstream #35054: after a native /clear started a new Claude session, the thread kept its old
   # native id and reopened into the pre-clear session or failed with "No conversation found".
-  @backlog @mc @plugin-claude @priority-high
+  @mc @plugin-claude @priority-high
   Scenario: A Claude thread resumes the new session started by native /clear
     Given a Claude thread is running on an existing Claude session
     When the user runs native "/clear" and Claude initializes a new session id
@@ -3248,7 +3260,7 @@ Feature: Claude
     And reopening or continuing the thread later resumes the post-clear session instead of the cleared one
 
   # Upstream #33806: Claude context meter honours CLAUDE_CODE_AUTO_COMPACT_WINDOW.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Claude's context meter follows its environment window
     Given Auto-compact after is blank and CLAUDE_CODE_AUTO_COMPACT_WINDOW is 150000
     When the user checks Claude's context meter
@@ -3261,18 +3273,19 @@ Feature: Claude
     Then the user sees how long it has been running
 
   # Upstream #35737: Claude's auto-compact setting now wins over CLAUDE_CODE_AUTO_COMPACT_WINDOW.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: An explicit Claude compaction window overrides the environment
     Given CLAUDE_CODE_AUTO_COMPACT_WINDOW is 150000
     When the user sets Auto-compact after to 180000 and starts Claude
     Then Claude and the context meter both use 180000 tokens
 
   # Upstream #23831: show self-resumed Claude subagents as running.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: A Claude subagent can resume while its parent is idle
     Given a background subagent reported completion while waiting
     When Claude resumes it under its original task while the parent is idle
     Then the same subagent shows as running in the thread and lineage with live progress
+    And it settles as that same subagent when it completes again
 
   # Upstream #36526: resume stopped provider threads natively.
   @backlog @shared @priority-high
@@ -3281,9 +3294,15 @@ Feature: Claude
     Then Claude continues from the last valid history entry without interruption markers or another user message
 
   # Upstream #36569: background subagents stop running when their Claude session is released.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Releasing a Claude session ends its background subagents
     When the MC releases a Claude session with background subagents still running
+    Then the thread shows those subagents as interrupted
+
+  # hal-c2#3319: Force stop killed the runtime before it could end the background subagents it ran,
+  # so they never read as interrupted.
+  Scenario: Force stopping a Claude turn ends its background subagents
+    When the user force stops a Claude turn while an earlier turn's background subagents still run
     Then the thread shows those subagents as interrupted
 
   # Upstream #35333: subagent hover cards show reasoning effort again.
@@ -3294,14 +3313,14 @@ Feature: Claude
     Then its reported effort appears alongside its model
 
   # Upstream #36642: recover Claude cooldown reset times from proxy errors.
-  @backlog @shared @priority-high
+  @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A nested proxy error cannot set the pool's cooldown
     Given a proxy reports that all credentials are cooling down with a reset only inside the last credential error
     When Claude reports that limit
     Then the pool's reset time remains unknown
 
   # Upstream #36642: recover Claude cooldown reset times from proxy errors.
-  @backlog @shared @priority-high
+  @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A proxy cooldown uses the outer reset
     When Claude reports that all credentials are cooling down for 5 minutes with a nested last error resetting in an hour
     Then the pool's cooldown ends in 5 minutes
@@ -3321,7 +3340,10 @@ Feature: Claude
     Then Claude receives that choice
 
   # Upstream #36384: Claude can show a full draft before asking a question.
-  @backlog @shared @priority-high
+  # The MC shows the draft as Claude's own assistant message, which the clients already
+  # render as Markdown in the timeline above the question card; their runners have no
+  # steps for it yet.
+  @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Claude can show a full draft before asking a question
     Given Claude has a Markdown draft the user needs to review during a turn
     When Claude sends it with send_to_user before asking a question
@@ -3370,13 +3392,14 @@ Feature: Claude
     Then Claude lists that session under the new thread title
 
   # Upstream #34621: show Claude's root refusal when it exits before the turn starts.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Claude reports its refusal to bypass permissions as root
     When Claude exits before starting a turn because it refuses to bypass permissions as root
     Then the user sees Claude's explanation of the refusal
 
   # Upstream #34498: switching the Claude model no longer blocks a later provider switch.
-  @backlog @shared @priority-high
+  # The MC decides: a client sends the next message as it sends any other.
+  @priority-high
   Scenario: Changing the Claude model leaves an idle thread free to switch provider
     Given Claude confirmed a model change and has no background work
     When the user sends the next message to another provider

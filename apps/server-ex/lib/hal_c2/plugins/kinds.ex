@@ -455,17 +455,20 @@ defmodule HalC2.Plugins.UsageSource do
       the MC's own agents route through, whose turns their transcripts already
       count); clients then show it beside the totals rather than in them. Defaults
       to `true`.
-    * `records`: `%{"at", "model", "requests", "inputTokens", "cachedInputTokens",
-      "cacheCreationTokens", "outputTokens", "reasoningTokens", "costUsd"}`, one per
-      request or already summed (an hour of one model, say: `at` is then the
-      hour's start). `at` (ISO 8601) and `model` are required, every count defaults
-      to 0 and `requests` to 1; `inputTokens` excludes the cached ones and
-      `reasoningTokens` is part of `outputTokens`. A `costUsd` is used as the
-      provider's reported cost, otherwise the MC prices the tokens.
+    * `records`: `%{"at", "model", "account", "requests", "inputTokens",
+      "cachedInputTokens", "cacheCreationTokens", "outputTokens", "reasoningTokens",
+      "costUsd"}`, one per request or already summed (an hour of one account and
+      model, say: `at` is then the hour's start). `at` (ISO 8601) and `model` are
+      required, every count defaults to 0 and `requests` to 1; `inputTokens`
+      excludes the cached ones and `reasoningTokens` is part of `outputTokens`. A
+      `costUsd` is used as the provider's reported cost, otherwise the MC prices the
+      tokens. `account` is optional: the name of the account that used it (an
+      email, say), shown as it is.
     * `error`: why the source is incomplete, shown beside it.
 
   The MC buckets the records into `server.getUsageSummary` under the plugin's id as
-  the provider. It is called in the usage scan's process on every read, so it
+  the provider, and sums each `account` over the asked window into the source's
+  `accounts`, so the summary carries one row an account however many hours it holds. It is called in the usage scan's process on every read, so it
   answers promptly from what the plugin already holds and keeps no state.
   """
   use HalC2.Plugins.Kind

@@ -4,8 +4,9 @@ defmodule HalC2Plugins.CliProxyApi do
   keeps standalone provider instances pointed at it or attaches ephemeral routes to
   local providers, and drains what its page shows into topics.
 
-  The plugin is a supervisor of three processes: an Agent holding the settings saved
-  last, `Proxy` (the Port) and this server, which a crash restarts with those settings.
+  The plugin is a supervisor of four processes: an Agent holding the settings saved
+  last, an Agent holding the proxy as a usage limit source (`own_source/1`), `Proxy`
+  (the Port) and this server, which a crash restarts with those settings.
   This server reads the proxy's management API on one timer (`@drain_ms`): the usage
   queue (summed by `Usage` and sanitized into `Requests`), in-flight requests, OAuth
   providers, routing strategy, new log lines, accounts, a waiting sign-in and,
@@ -19,8 +20,8 @@ defmodule HalC2Plugins.CliProxyApi do
   client key agents use (`0600`), the config it starts the proxy with, the port it
   picked, the accounts (`auths/`), the downloaded release, the usage, which it
   reports to HAL-C2's usage page as a usage source (`usage_sources/1`), its ledger of
-  instances, and its hubs (`hubs.json` and their keys), whose pooled accounts it
-  reports to Limits as a usage limit source (`UsageLimits`).
+  instances, and its hubs (`hubs.json` and their keys). The proxy's own accounts and
+  the hubs' pooled ones it reports to Limits as usage limit sources (`UsageLimits`).
 
   Each MC on a machine runs a proxy of its own, so the port is the MC's: without one
   in the settings, the plugin picks a free one on 127.0.0.1 once and keeps it in
@@ -72,12 +73,14 @@ defmodule HalC2Plugins.CliProxyApi do
   @config_sections ~w(routing requests observability oauth upstream)
 
   @settings Module.concat(__MODULE__, Settings)
+  @own Module.concat(__MODULE__, OwnSource)
 
   @impl HalC2.Plugins.Kind
   def start_link(settings) do
     Supervisor.start_link(
       [
         %{id: @settings, start: {Agent, :start_link, [fn -> settings end, [name: @settings]]}},
+        %{id: @own, start: {Agent, :start_link, [fn -> nil end, [name: @own]]}},
         Proxy,
         %{id: __MODULE__, start: {GenServer, :start_link, [__MODULE__, nil, [name: __MODULE__]]}}
       ],
@@ -157,24 +160,27 @@ defmodule HalC2Plugins.CliProxyApi do
     do:
       GenServer.call(__MODULE__, {:call, method, if(is_map(input), do: input, else: %{})}, 30_000)
 
-  # The hubs' pooled accounts, read from the plugin's own ledger each time:
-  # the aggregator calls this in its process, not through this server, and
-  # may ask before this server first ran, so legacy hubs are adopted here too.
+  # The proxy's accounts and the hubs' pooled ones, read each time: the
+  # aggregator calls this in its process, not through this server (which may be
+  # busy draining), and may ask before this server first ran, so legacy hubs are
+  # adopted here too.
   @impl HalC2.Plugins.UsageLimitSource.Own
   def usage_limit_sources(settings) do
     dir = Host.data_dir(@id)
     Hubs.migrate_legacy(dir, settings)
-    {:ok, UsageLimits.sources(dir)}
+    {:ok, UsageLimits.sources(dir, own())}
   end
 
   # What the proxy's accounts used, for HAL-C2's usage page, read from the plugin's
-  # own file in the scan's process. Kept out of the page's totals: the agents that
-  # route through the proxy already count those turns from their transcripts, and a
-  # request does not say which client sent it.
+  # own files in the scan's process, each account by the name the page gives it
+  # (`usage-labels.json`, written as the accounts are read). Kept out of the page's
+  # totals: the agents that route through the proxy already count those turns from
+  # their transcripts, and a request does not say which client sent it.
   @impl HalC2.Plugins.UsageSource.Own
   def usage_sources(_settings) do
     dir = Host.data_dir(@id)
     usage = Usage.load(read_json(dir, "usage.json", []))
+    labels = Usage.load_labels(read_json(dir, "usage-labels.json", %{}))
 
     {:ok,
      [
@@ -182,7 +188,7 @@ defmodule HalC2Plugins.CliProxyApi do
          "id" => dir,
          "label" => "CLIProxyAPI",
          "countsInTotals" => false,
-         "records" => Usage.records(usage)
+         "records" => Usage.records(usage, labels)
        }
      ]}
   end
@@ -191,7 +197,13 @@ defmodule HalC2Plugins.CliProxyApi do
   def consume_reset_credit(source_id, account_id, credit_id, settings) do
     dir = Host.data_dir(@id)
     Hubs.migrate_legacy(dir, settings)
-    UsageLimits.consume_source(dir, source_id, account_id, credit_id)
+    UsageLimits.consume_source(dir, source_id, account_id, credit_id, own())
+  end
+
+  defp own do
+    Agent.get(@own, & &1)
+  catch
+    :exit, _ -> nil
   end
 
   @impl GenServer
@@ -213,6 +225,8 @@ defmodule HalC2Plugins.CliProxyApi do
       auto_port: auto_port(dir),
       repicked: false,
       usage: Usage.load(read_json(dir, "usage.json", [])),
+      # The accounts' names in usage (`Usage.labels/3`), kept for accounts since removed.
+      usage_labels: Usage.load_labels(read_json(dir, "usage-labels.json", %{})),
       # Why the proxy gives no usage, when it refuses its usage queue.
       usage_note: nil,
       spec: nil,
@@ -250,6 +264,8 @@ defmodule HalC2Plugins.CliProxyApi do
       cursor: nil,
       published: %{},
       published_proxy: nil,
+      # What `@own` holds for Limits; unknown after a crash, so the first publish sets it.
+      own_source: :unset,
       timer: nil,
       # The drain the timer is for: one cancelled after it fired is dropped.
       drain: nil
@@ -1050,7 +1066,13 @@ defmodule HalC2Plugins.CliProxyApi do
   defp accounts(state, conn) do
     case Api.get(conn, "/credentials") do
       {:ok, %{"files" => files}, _} when is_list(files) ->
-        %{state | accounts: for(%{} = file <- files, do: account(file))}
+        accounts = for(%{} = file <- files, do: account(file))
+        labels = Usage.labels(accounts, state.usage_labels, state.usage)
+
+        if labels != state.usage_labels,
+          do: replace(Path.join(state.dir, "usage-labels.json"), JSON.encode!(labels))
+
+        %{state | accounts: accounts, usage_labels: labels}
 
       {:ok, _, _} ->
         state
@@ -1698,7 +1720,7 @@ defmodule HalC2Plugins.CliProxyApi do
   # --- topics ---
 
   defp publish(state) do
-    state = publish_proxy(state)
+    state = state |> publish_proxy() |> publish_own_source()
 
     views = %{
       "status" => status(state),
@@ -1739,6 +1761,35 @@ defmodule HalC2Plugins.CliProxyApi do
         {:ok, _} -> %{state | published_proxy: desired}
         {:error, _} -> state
       end
+    end
+  end
+
+  # Limits reads the proxy from `@own`, in its own process; it is told to read
+  # again when the proxy comes up, goes down or moves.
+  defp publish_own_source(state) do
+    own = own_source(state)
+
+    if own == state.own_source do
+      state
+    else
+      Agent.update(@own, fn _ -> own end)
+      Host.usage_limit_sources_changed(@id)
+      %{state | own_source: own}
+    end
+  end
+
+  # The proxy as a usage limit source: its address and management key while it
+  # answers, the reason while it has failed, nothing while it is on its way.
+  defp own_source(state) do
+    case phase(state) do
+      {phase, _} when phase in ["running", "connected"] ->
+        %{"url" => base(state), "key" => conn(state).key}
+
+      {phase, message} when phase in ["blocked", "failed", "unreachable", "restarting"] ->
+        %{"url" => base(state), "error" => message || "CLIProxyAPI is not running."}
+
+      _ ->
+        nil
     end
   end
 
@@ -1798,10 +1849,8 @@ defmodule HalC2Plugins.CliProxyApi do
     end
   end
 
-  defp usage_rows(state) do
-    labels = Map.new(state.accounts, &{&1["id"], &1["email"] || &1["name"]})
-    Usage.rows(state.usage, Date.utc_today(), @usage_days, labels)
-  end
+  defp usage_rows(state),
+    do: Usage.rows(state.usage, Date.utc_today(), @usage_days, state.usage_labels)
 
   defp status(state) do
     {phase, message} = phase(state)

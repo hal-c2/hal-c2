@@ -11,6 +11,8 @@
 #   apps/server-ex/lib/hal_c2/subprocess/durable.ex, https://github.com/hal-c2/hal-c2/issues/2111
 #     (a revocation the program's files refused is kept in the MC's own data)
 #   https://github.com/pingdotgg/t3code/pull/34833
+#   https://github.com/hal-c2/hal-c2/issues/3374, apps/server-ex/lib/hal_c2/orchestration.ex
+#     (a Stop's 15 s to be marked unanswered, watched again after a restart; upstream #27252, #34840)
 #
 # A program started without durability, as every scenario of
 # recovery-and-idle-sessions.feature's is, still dies at the next boot.
@@ -75,6 +77,22 @@ Feature: Reattaching to provider programs after a restart
         | pi          |
         | muse        |
         | acpRegistry |
+
+    # hal-c2#3374: a Stop's 15 seconds to be marked unanswered were kept only in memory, so a
+    # Stop still unanswered when the MC stopped never offered Force stop. OpenCode 2 has no
+    # deadline of its own for a Stop (upstream #34840), so its turn had no way out.
+    Scenario Outline: A Stop left unanswered through a restart still offers Force stop
+      Given thread "t1" has a running turn on "opencode" that does not answer Stop
+      And the user stopped "t1"
+      When the MC dies
+      And the MC restarts with the Stop's 15 seconds run out <when>
+      Then 15 seconds after the Stop, "t1" says "Agent not responding to Stop" and offers "Force stop"
+      And the run of "t1" is still running
+
+      Examples:
+        | when                 |
+        | while it was down    |
+        | after it is back     |
 
     Scenario Outline: Background work goes on through a restart
       Given thread "t1" left a command running in the background on "<provider>"

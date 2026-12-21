@@ -112,9 +112,6 @@ import { chunk, styled, type StyledText } from "./styledText.ts";
 // publishes them as `composer`, `newThread` and `select`. Ported from
 // ChatView's composer handlers; statuses read exactly as they did there.
 
-export const IMAGE_ONLY_PROMPT =
-  "[User attached one or more images without additional text. Respond using the conversation context and the attached image(s).]";
-
 /** Below this composer width the footer keeps only the model and the primary action. */
 const COMPACT_SURFACE_WIDTH = 64;
 /** ChatComposer's attachment chip width (plus one cell between chips). */
@@ -2337,11 +2334,12 @@ export function createComposer(options: ComposerOptions): Composer {
     const project = newProject();
     const { text, images } = draftFor(NEW_TARGET);
     const typed = text.trim();
-    const message = typed.length > 0 ? typed : images.length > 0 ? IMAGE_ONLY_PROMPT : "";
+    const message = typed;
     const modelSelection = newModel();
     const invalid = validateNewThread({
       hasProject: !!project,
       message,
+      hasAttachments: images.length > 0,
       hasModelSelection: !!modelSelection,
       workspaceMode: draft.workspaceMode,
       branch: draft.branch,
@@ -2451,7 +2449,7 @@ export function createComposer(options: ComposerOptions): Composer {
     // the record itself (the terminal output, the diff lines and the note) rides on the message.
     const references = contexts.map((record) => formatComposerContextReference(record)).join(" ");
     const body = [typed, references].filter((part) => part.length > 0).join("\n\n");
-    const text = body.length > 0 ? body : IMAGE_ONLY_PROMPT;
+    const text = body;
     // "/usage-limits" is answered here, from what the MC knows: no turn runs for it.
     const provider = activeProvider();
     if (

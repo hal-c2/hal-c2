@@ -179,7 +179,22 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   end
 
   step "that folder is not a candidate", context do
-    assert Enum.map(context.scan["candidates"], & &1["path"]) == [dir(context, "~/code/app")]
+    candidates = context.scan["candidates"]
+    paths = Enum.map(candidates, & &1["path"])
+    refute context.folder in paths
+    main = dir(context, "~/code/main")
+
+    if File.dir?(main) do
+      # A linked worktree's history is its main checkout's, offered there. No session
+      # ran in the main checkout's own folder, so it shows with links followed.
+      {real, 0} = System.cmd("realpath", [main])
+      real = String.trim(real)
+      assert Enum.sort(paths) == Enum.sort([dir(context, "~/code/app"), real])
+      assert [%{"threadCount" => 1}] = Enum.filter(candidates, &(&1["path"] == real))
+    else
+      assert paths == [dir(context, "~/code/app")]
+    end
+
     context
   end
 
@@ -289,7 +304,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   end
 
   step "the import reports {int} imported and {int} skipped", %{args: [n, m]} = context do
-    assert context.import == %{"importedCount" => n, "skippedCount" => m}
+    assert counts(context.import) == %{"importedCount" => n, "skippedCount" => m}
     context
   end
 
@@ -302,7 +317,13 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   end
 
   step "the user sends a follow-up in that thread", context do
-    step_follow_up(context)
+    if context[:cursor_world] do
+      # A Cursor thread on the AcpFixtures world takes its follow-up the same way.
+      HalC2.Test.AcpFixtures.follow_up(context, context.thread, "hello again")
+      context
+    else
+      step_follow_up(context)
+    end
   end
 
   defp step_follow_up(context) do
@@ -366,7 +387,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   end
 
   step "no thread is created for it", context do
-    assert context.import == %{"importedCount" => 0, "skippedCount" => 0}
+    assert counts(context.import) == %{"importedCount" => 0, "skippedCount" => 0}
     assert imported(context, "demo") == []
     context
   end
@@ -418,7 +439,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
 
   step "the newest {int} are imported and {int} are reported skipped",
        %{args: [n, m]} = context do
-    assert context.import == %{"importedCount" => n, "skippedCount" => m}
+    assert counts(context.import) == %{"importedCount" => n, "skippedCount" => m}
 
     assert imported(context, "demo") |> Enum.map(&elem(&1, 0)) |> Enum.sort() ==
              context.session_ids |> Enum.take(n) |> Enum.map(&"import:codex:#{&1}") |> Enum.sort()
@@ -543,7 +564,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   end
 
   step "it is counted as skipped", context do
-    assert context.import == %{"importedCount" => 0, "skippedCount" => 1}
+    assert counts(context.import) == %{"importedCount" => 0, "skippedCount" => 1}
     assert imported(context, "demo") == []
     context
   end
@@ -605,7 +626,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   end
 
   step "the line is skipped and the rest of the session is imported", context do
-    assert context.import == %{"importedCount" => 1, "skippedCount" => 0}
+    assert counts(context.import) == %{"importedCount" => 1, "skippedCount" => 0}
     assert context |> messages() |> Enum.map(& &1["text"]) == ["Take a screenshot", "Here it is"]
     context
   end
@@ -664,7 +685,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   end
 
   step "{string} is counted as neither imported nor failed", context do
-    assert context.import == %{"importedCount" => 0, "skippedCount" => 0}
+    assert counts(context.import) == %{"importedCount" => 0, "skippedCount" => 0}
     context
   end
 
@@ -706,7 +727,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   end
 
   step "the session is counted as skipped", context do
-    assert context.import == %{"importedCount" => 0, "skippedCount" => 1}
+    assert counts(context.import) == %{"importedCount" => 0, "skippedCount" => 1}
     context
   end
 
@@ -735,7 +756,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   end
 
   step "the session is imported with its other messages", context do
-    assert context.import == %{"importedCount" => 1, "skippedCount" => 0}
+    assert counts(context.import) == %{"importedCount" => 1, "skippedCount" => 0}
 
     assert context |> messages() |> Enum.map(& &1["text"]) == [
              "Before the damage",
@@ -795,6 +816,31 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
     context
   end
 
+  # Upstream #31090: Codex desktop writes the page it had open ahead of the prompt.
+  step "a Codex desktop session begins with an injected page-context record before the user's real prompt",
+       context do
+    page = ~s(<external_codex_apps_open_page>{"page_id":null}</external_codex_apps_open_page>)
+    prompt = page <> "\nFix the import titles"
+    records = [typed(prompt), codex_item("assistant", "Done.")]
+
+    single(context, source: "codex", records: records)
+    |> Map.merge(%{expected_title: "Fix the import titles", prompt: prompt})
+  end
+
+  step "the MC derives a title while importing that session", context do
+    import_sessions(context, "demo")
+  end
+
+  step "it skips the injected page-context preamble and derives the title from the user's actual prompt",
+       context do
+    [{_id, row}] = imported(context, "demo")
+    assert row["title"] == context.expected_title
+    # The message itself keeps the block.
+    assert [%{"text" => text} | _] = messages(context)
+    assert text == context.prompt
+    context
+  end
+
   step "a Codex conversation the user renamed {string}, then {string}, then to a blank name",
        %{args: [first, second]} = context do
     id = "019f3efa-0b5d-7c63-b7fd-d961f1277744"
@@ -848,6 +894,80 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
 
   step "the thread resumes the id the transcript names first", context do
     assert [{"import:codex:forked-session", _}] = imported(context, "demo")
+    context
+  end
+
+  # --- rewound Codex sessions ------------------------------------------------------------
+
+  # A Codex rewind writes a new rollout, named after the session and its own id, whose
+  # first record names the rollout it replaces and how many of its bytes it keeps. Each
+  # rollout's turns past what the next one keeps are the ones the rewind undid. The
+  # budgets are set to exactly what the chain holds.
+  step "a Codex session was rewound four times, leaving five transcripts that each build on the last",
+       context do
+    cwd = mkdir(dir(context, "~/code/app"))
+    session = HalC2.Environment.uuid4()
+    now = System.os_time(:second)
+
+    {_base, paths, offsets} =
+      Enum.reduce(0..4, {nil, [], []}, fn k, {base, paths, offsets} ->
+        own = if k == 0, do: session, else: HalC2.Environment.uuid4()
+        kept = [typed("Prompt #{k}"), codex_item("assistant", "Reply #{k}")]
+        undone = if k < 4, do: [typed("Undone #{k}"), codex_item("assistant", "Gone #{k}")]
+
+        {path, offset} =
+          rollout(context, cwd, {session, own, base}, kept, undone || [], now - 4 + k)
+
+        {%{"thread_id" => own, "end_byte_offset" => offset}, [path | paths], [offset | offsets]}
+      end)
+
+    kept = for k <- 0..4, text <- ["Prompt #{k}", "Reply #{k}"], do: text
+    [newest | _] = paths
+    inherited = offsets |> tl() |> Enum.sum()
+
+    World.put_app_env(
+      :agent_sessions_max_history_bytes,
+      kept |> Enum.map(&byte_size/1) |> Enum.sum()
+    )
+
+    World.put_app_env(:agent_sessions_max_import_total_bytes, File.stat!(newest).size + inherited)
+
+    test = self()
+    for path <- paths, do: on_read(path, fn -> send(test, {:rollout_read, path}) end)
+
+    context |> project("demo", cwd) |> Map.merge(%{kept: kept, rollouts: paths})
+  end
+
+  step "one thread is imported with the messages from before the rewinds, then those after",
+       context do
+    assert [{"import:codex:" <> _, _}] = imported(context, "demo")
+    assert Enum.map(messages(context), & &1["text"]) == context.kept
+    context
+  end
+
+  step "the import stays within its usual history and size budgets", context do
+    assert counts(context.import) == %{"importedCount" => 1, "skippedCount" => 0}
+    # Each rollout was read once: the older ones only as the newest's history.
+    assert Enum.frequencies(rollout_reads()) == Map.new(context.rollouts, &{&1, 1})
+    context
+  end
+
+  step "the five transcripts count as one thread", context do
+    assert [%{"title" => "app", "threadCount" => 1}] = context.scan["candidates"]
+    context
+  end
+
+  step "a rewound Codex session whose earlier transcript is missing", context do
+    cwd = mkdir(dir(context, "~/code/app"))
+    base = %{"thread_id" => HalC2.Environment.uuid4(), "end_byte_offset" => 400}
+    kept = [typed("Pick up here"), codex_item("assistant", "Picked up.")]
+    ids = {HalC2.Environment.uuid4(), HalC2.Environment.uuid4(), base}
+    rollout(context, cwd, ids, kept, [], System.os_time(:second))
+    context |> project("demo", cwd) |> Map.put(:kept, ["Pick up here", "Picked up."])
+  end
+
+  step "the thread holds the newest transcript's messages", context do
+    assert Enum.map(messages(context), & &1["text"]) == context.kept
     context
   end
 
@@ -978,6 +1098,35 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
 
   # --- repository identity -------------------------------------------------------------
 
+  # Upstream #31788: a backslash ending a comment does not continue it onto the header.
+  step "a Git configuration lists another remote before a comment ending in a backslash",
+       context do
+    path = mkdir(dir(context, "~/code/app"))
+    mkdir(Path.join(path, ".git"))
+
+    File.write!(Path.join(path, ".git/config"), """
+    [remote "upstream"]
+    \turl = https://github.com/other/fork.git
+    # the fork we pull from \\
+    [remote "origin"]
+    \turl = https://github.com/acme/repo.git
+    """)
+
+    session(context, path, source: "codex")
+    context
+  end
+
+  step "the import scan reads the origin section immediately after that comment", context do
+    {result, context} = World.call!(context, "agentSessions.scan")
+    Map.put(context, :scan, result)
+  end
+
+  step "it associates the checkout with origin", context do
+    assert [%{"git" => git}] = context.scan["candidates"]
+    assert git["remoteKey"] == HalC2.AgentSessions.remote_key("https://github.com/acme/repo.git")
+    context
+  end
+
   step ~r/^"(?<folder>[^"]+)" has the git config line '(?<line>[^']+)' followed by an "(?<next>[^"]+)" remote$/,
        %{args: [folder, line, next]} = context do
     path = mkdir(dir(context, folder))
@@ -1089,7 +1238,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   end
 
   step "that session is counted as skipped", context do
-    assert context.import == %{"importedCount" => 0, "skippedCount" => 1}
+    assert counts(context.import) == %{"importedCount" => 0, "skippedCount" => 1}
     context
   end
 
@@ -1199,8 +1348,8 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
 
   step "both imports finish with their own results", context do
     assert context.results == [
-             %{"importedCount" => 1, "skippedCount" => 0},
-             %{"importedCount" => 1, "skippedCount" => 0}
+             %{"importedCount" => 1, "createdCount" => 1, "skippedCount" => 0},
+             %{"importedCount" => 1, "createdCount" => 1, "skippedCount" => 0}
            ]
 
     context
@@ -1343,7 +1492,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   end
 
   step "all four conversations are imported", context do
-    assert context.import == %{"importedCount" => 4, "skippedCount" => 0}
+    assert counts(context.import) == %{"importedCount" => 4, "skippedCount" => 0}
     context
   end
 
@@ -1582,7 +1731,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
 
   step "it skips marking the continued transcript as imported rather than recording the new revision without its messages",
        context do
-    assert context.import == %{"importedCount" => 0, "skippedCount" => 1}
+    assert counts(context.import) == %{"importedCount" => 0, "skippedCount" => 1}
     assert texts(context) == ["Fix the login bug", "Fixed it."]
     assert import_record(context) == context.recorded
     refute import_record(context) == transcript_identity(context)
@@ -1605,7 +1754,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   end
 
   step "the changed session is skipped and remains unconfirmed", context do
-    assert context.import == %{"importedCount" => 0, "skippedCount" => 1}
+    assert counts(context.import) == %{"importedCount" => 0, "skippedCount" => 1}
     assert import_record(context) == nil
     assert texts(context) == ["Fix the login bug", "Fixed it."]
     context
@@ -1615,15 +1764,376 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
     import_sessions(context, "demo")
   end
 
+  # Repaired, not new: imported, but not created.
   step "the session is marked imported and each message appears once", context do
-    assert context.import == %{"importedCount" => 1, "skippedCount" => 0}
+    assert context.import == %{"importedCount" => 1, "createdCount" => 0, "skippedCount" => 0}
     assert import_record(context) == transcript_identity(context)
     assert texts(context) == ["Fix the login bug", "Fixed it."]
     assert length(Enum.uniq_by(session_messages(context), & &1["id"])) == 2
     context
   end
 
+  # --- accounts ----------------------------------------------------------------------------
+
+  step "a Claude session is in the home of the account {string}", %{args: [account]} = context do
+    home = mkdir(Path.join(context.agent_home, "#{account}-claude"))
+
+    context =
+      World.update_settings(context, %{
+        "providerInstances" => %{
+          account => %{
+            "driver" => "claudeAgent",
+            "enabled" => true,
+            "config" => %{"homePath" => home}
+          }
+        }
+      })
+
+    path = mkdir(dir(context, "~/code/app"))
+
+    session_id =
+      session(context, path, source: "claude", home: home, mtime: System.os_time(:second) - 60)
+
+    context
+    |> project("demo", path)
+    |> Map.merge(%{session_id: session_id, account_home: home})
+  end
+
+  step "the Claude account {string} is disabled and its home holds sessions",
+       %{args: [account]} = context do
+    home = mkdir(Path.join(context.agent_home, "#{account}-claude"))
+
+    context =
+      World.update_settings(context, %{
+        "providerInstances" => %{
+          account => %{
+            "driver" => "claudeAgent",
+            "enabled" => false,
+            "config" => %{"homePath" => home}
+          }
+        }
+      })
+
+    folder = mkdir(dir(context, "~/code/#{account}-only"))
+    session(context, folder, source: "claude", home: home)
+    Map.put(context, :folder, folder)
+  end
+
+  step "those sessions are not offered", context do
+    refute context.folder in Enum.map(context.scan["candidates"], & &1["path"])
+    context
+  end
+
+  step "the thread belongs to the account {string}", %{args: [account]} = context do
+    assert counts(context.import) == %{"importedCount" => 1, "skippedCount" => 0}
+    [{id, _row}] = imported(context, "demo")
+    # Its import thread is the account's: another account's session of that id is another.
+    assert id == "import:#{account}:#{context.session_id}"
+    thread = HalC2.Streams.read(id, &HalC2.StreamState.get(&1, "thread"))[id]
+
+    assert %{"providerInstanceId" => ^account, "modelSelection" => %{"instanceId" => ^account}} =
+             thread
+
+    provider_thread_id = HalC2.Orchestration.Entities.provider_thread_id(account, id)
+
+    assert %{"providerInstanceId" => ^account, "importedTranscript" => record} =
+             HalC2.Streams.get(id, "provider-thread", provider_thread_id)
+
+    assert is_binary(record)
+    Map.put(context, :account, account)
+  end
+
+  step "a follow-up resumes the session through that account", context do
+    context = World.fake_providers(context)
+    context = follow_up(context, %{"instanceId" => context.account, "model" => "haiku"})
+
+    starts =
+      for %{"argv" => argv, "env" => env} <- World.provider_log(context, "claude"),
+          do: {argv, env["CLAUDE_CONFIG_DIR"]}
+
+    assert [{argv, config_dir}] = starts
+    assert ["--resume", context.session_id] in Enum.chunk_every(argv, 2, 1, :discard)
+    assert config_dir == context.account_home
+    context
+  end
+
+  # --- Codex chats moved out of its scratch folder -----------------------------------------
+
+  step "a Codex chat was started with no project in Codex's scratch folder", context do
+    scratch = mkdir(dir(context, "~/Documents/Codex/2026-09-20/chat"))
+    id = HalC2.Environment.uuid4()
+
+    session(context, scratch,
+      source: "codex",
+      id: id,
+      rollout: id,
+      mtime: System.os_time(:second) - 60
+    )
+
+    Map.put(context, :session_id, id)
+  end
+
+  # Codex keeps the move in its state database only: the chat's project and the
+  # project's roots.
+  step "the user later moved it into the project rooted at {string} in Codex",
+       %{args: [folder]} = context do
+    root = mkdir(dir(context, folder))
+    {:ok, db} = Exqlite.Sqlite3.open(Path.join(context.agent_home, ".codex/state_5.sqlite"))
+
+    :ok =
+      Exqlite.Sqlite3.execute(db, """
+      CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, metadata TEXT, position INTEGER,
+        created_at_ms INTEGER, updated_at_ms INTEGER);
+      CREATE TABLE project_roots (project_id TEXT, position INTEGER, path TEXT);
+      CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, cwd TEXT, project_id TEXT);
+      INSERT INTO projects VALUES ('shop', 'shop', '{}', 0, 0, 0);
+      INSERT INTO project_roots VALUES ('shop', 0, '#{root}');
+      INSERT INTO threads VALUES ('#{context.session_id}', '', '', 'shop');
+      """)
+
+    :ok = Exqlite.Sqlite3.close(db)
+    Map.put(context, :moved_to, root)
+  end
+
+  step "the MC scans for sessions", context do
+    {result, context} = World.call!(context, "agentSessions.scan")
+    Map.put(context, :scan, result)
+  end
+
+  step "the chat is offered for import into the project at {string}",
+       %{args: [folder]} = context do
+    root = dir(context, folder)
+    assert [%{"path" => ^root, "threadCount" => 1}] = context.scan["candidates"]
+
+    context = context |> project("shop", root) |> import_sessions("shop")
+    assert counts(context.import) == %{"importedCount" => 1, "skippedCount" => 0}
+    assert [{id, _row}] = imported(context, "shop")
+    assert id == "import:codex:#{context.session_id}"
+    context
+  end
+
+  # --- the scan's budget ---------------------------------------------------------------------
+
+  # Each header read takes one 8 KiB chunk of its home's budget, which holds one.
+  step "enough transcripts were imported that reading them all again exceeds the scan's budget",
+       context do
+    path = mkdir(dir(context, "~/code/app"))
+    now = System.os_time(:second)
+    for i <- 1..3, do: session(context, path, source: "claude", mtime: now - 60 - i)
+    context = context |> project("demo", path) |> import_sessions("demo")
+    assert counts(context.import) == %{"importedCount" => 3, "skippedCount" => 0}
+    assert length(imported(context, "demo")) == 3
+    World.put_app_env(:agent_sessions_scan_source_bytes, 8 * 1024)
+
+    imported =
+      Path.wildcard(Path.join(context.agent_home, ".claude/projects/*/*.jsonl"))
+
+    Map.put(context, :imported_transcripts, imported)
+  end
+
+  step "an older transcript was never imported", context do
+    path = mkdir(dir(context, "~/code/old"))
+    session(context, path, source: "claude", mtime: System.os_time(:second) - 10 * @day)
+    context
+  end
+
+  step "the MC scans for sessions again", context do
+    test = self()
+    World.put_app_env(:agent_sessions_before_header, &send(test, {:header_read, &1}))
+    {result, context} = World.call!(context, "agentSessions.scan")
+    Map.put(context, :scan, result)
+  end
+
+  step "the transcripts already imported are not read again", context do
+    read =
+      Stream.repeatedly(fn -> receive do: ({:header_read, path} -> path), after: (0 -> nil) end)
+
+    read = read |> Enum.take_while(& &1) |> MapSet.new()
+    assert MapSet.disjoint?(read, MapSet.new(context.imported_transcripts))
+    context
+  end
+
+  step "the older transcript is offered", context do
+    titles = for candidate <- context.scan["candidates"], do: candidate["title"]
+    assert "old" in titles
+    assert "app" in titles
+    context
+  end
+
+  # --- linked worktrees ----------------------------------------------------------------------
+
+  step "the newest native sessions were imported from worktrees of the project", context do
+    main = repository(context, "~/code/app")
+    now = System.os_time(:second)
+
+    trees =
+      for {name, i} <- Enum.with_index(["app-a", "app-b"], 1) do
+        tree = linked_worktree(context, main, name, "feature-#{name}")
+        {session(context, tree, source: "claude", mtime: now - 60 - i), tree}
+      end
+
+    older = for i <- 1..2, do: session(context, main, source: "claude", mtime: now - 3_600 - i)
+    World.put_app_env(:agent_sessions_max_imports, 2)
+
+    context = context |> project("demo", main) |> import_sessions("demo")
+    assert counts(context.import) == %{"importedCount" => 2, "skippedCount" => 2}
+    assert length(imported(context, "demo")) == 2
+    assert worktrees(context) == Map.new(trees, fn {id, tree} -> {id, tree} end)
+    Map.merge(context, %{trees: Map.new(trees), older: older})
+  end
+
+  step "the user imports another batch for the project", context do
+    import_sessions(context, "demo")
+  end
+
+  step "older sessions are reached and the earlier imports keep their worktree directories",
+       context do
+    assert context.import == %{"importedCount" => 4, "createdCount" => 2, "skippedCount" => 0}
+    expected = Map.merge(context.trees, Map.new(context.older, &{&1, nil}))
+    for id <- Map.keys(expected), do: World.await_row("import:claudeAgent:#{id}", & &1)
+    assert length(imported(context, "demo")) == 4
+    assert worktrees(context) == expected
+    context
+  end
+
+  step "the welcome count includes a session from a linked worktree", context do
+    main = repository(context, "~/code/app")
+    tree = linked_worktree(context, main, "app-feature", "feature")
+    session_id = session(context, tree, source: "claude", mtime: System.os_time(:second) - 60)
+    {scan, context} = World.call!(context, "agentSessions.scan")
+    # No session recorded the main checkout's folder, so it shows with links followed.
+    {real, 0} = System.cmd("realpath", [main])
+    real = String.trim(real)
+    assert [%{"title" => "app", "path" => ^real, "threadCount" => 1}] = scan["candidates"]
+    Map.merge(context, %{session_id: session_id, main: main, tree: tree})
+  end
+
+  step "the user imports the repository's sessions and continues that thread", context do
+    context = context |> project("demo", context.main) |> import_sessions("demo")
+    assert counts(context.import) == %{"importedCount" => 1, "skippedCount" => 0}
+
+    context
+    |> World.providers()
+    |> follow_up(%{"instanceId" => "claudeAgent", "model" => "haiku"})
+  end
+
+  step "the agent resumes in the linked worktree where the session ran", context do
+    id = "import:claudeAgent:#{context.session_id}"
+    thread = HalC2.Streams.read(id, &HalC2.StreamState.get(&1, "thread"))[id]
+    assert %{"worktreePath" => tree, "branch" => "feature"} = thread
+    assert tree == context.tree
+
+    assert [argv] = World.claude_starts(context)
+    assert ["--resume", context.session_id] in Enum.chunk_every(argv, 2, 1, :discard)
+
+    cwds =
+      for s <- HalC2.Streams.read(id, &HalC2.StreamState.list(&1, "provider-session")),
+          do: s["cwd"]
+
+    assert cwds != [] and Enum.all?(cwds, &(&1 == context.tree))
+    context
+  end
+
+  # --- counting --------------------------------------------------------------------------------
+
+  step "one session was imported before and another has an existing thread needing repair",
+       context do
+    path = mkdir(dir(context, "~/code/app"))
+    now = System.os_time(:second)
+
+    [_imported, repair] =
+      for i <- 1..2, do: session(context, path, source: "claude", mtime: now - 600 - i)
+
+    context = context |> project("demo", path) |> import_sessions("demo")
+    assert counts(context.import) == %{"importedCount" => 2, "skippedCount" => 0}
+    assert length(imported(context, "demo")) == 2
+    context |> Map.put(:session_id, repair) |> uncertify()
+  end
+
+  step "the user imports both alongside one new session", context do
+    session(context, dir(context, "~/code/app"),
+      source: "claude",
+      mtime: System.os_time(:second) - 60
+    )
+
+    import_sessions(context, "demo")
+  end
+
+  step "the import reports one new thread", context do
+    # All three are the project's threads; only the new one is created.
+    assert context.import == %{"importedCount" => 3, "createdCount" => 1, "skippedCount" => 0}
+    # The repaired thread is certified again.
+    assert import_record(context) == transcript_identity(context)
+    context
+  end
+
+  step "a hundred recent transcripts contain only metadata and an older one contains a conversation",
+       context do
+    path = mkdir(dir(context, "~/code/app"))
+    now = System.os_time(:second)
+    for i <- 1..100, do: session(context, path, source: "codex", messages: 0, mtime: now - 60 - i)
+    session_id = session(context, path, source: "claude", mtime: now - @day)
+    context |> project("demo", path) |> Map.put(:session_id, session_id)
+  end
+
+  step "the user imports the project's sessions", context do
+    import_sessions(context, "demo")
+  end
+
+  step "the conversation imports with no skipped or failed sessions", context do
+    assert counts(context.import) == %{"importedCount" => 1, "skippedCount" => 0}
+    assert [{id, _row}] = imported(context, "demo")
+    assert id == "import:claudeAgent:#{context.session_id}"
+    context
+  end
+
   # --- helpers ---------------------------------------------------------------------------
+
+  # A non-bare repository checked out at `folder`.
+  defp repository(context, folder) do
+    main = mkdir(dir(context, folder))
+    mkdir(Path.join(main, ".git"))
+    File.write!(Path.join(main, ".git/config"), "[core]\n\tbare = false\n")
+    File.write!(Path.join(main, ".git/HEAD"), "ref: refs/heads/main\n")
+    main
+  end
+
+  # A linked worktree `~/code/<name>` of the repository at `main` on `branch`, laid out
+  # as `git worktree add` leaves it.
+  defp linked_worktree(context, main, name, branch) do
+    admin = mkdir(Path.join(main, ".git/worktrees/#{name}"))
+    tree = mkdir(dir(context, "~/code/#{name}"))
+    File.write!(Path.join(tree, ".git"), "gitdir: #{admin}\n")
+    File.write!(Path.join(admin, "commondir"), "../..\n")
+    File.write!(Path.join(admin, "HEAD"), "ref: refs/heads/#{branch}\n")
+    File.write!(Path.join(admin, "gitdir"), Path.join(tree, ".git") <> "\n")
+    tree
+  end
+
+  # The worktree each imported thread of "demo" runs in, by Claude session id.
+  defp worktrees(context) do
+    for {"import:claudeAgent:" <> session_id = id, _row} <- imported(context, "demo"),
+        into: %{},
+        do:
+          {session_id,
+           HalC2.Streams.read(id, &HalC2.StreamState.get(&1, "thread"))[id]["worktreePath"]}
+  end
+
+  # Sends a message to the project's one imported thread on `selection` and waits for
+  # its run.
+  defp follow_up(context, selection) do
+    [{id, _}] = imported(context, "demo")
+    context = put_in(context, [:threads, "imported"], id)
+
+    command =
+      World.message_command(context, "imported", "Now add a test", %{
+        "modelSelection" => selection
+      })
+
+    {{:ok, _}, context} = World.dispatch(context, command)
+    World.await_runs(context, "imported", ["completed"])
+    context
+  end
 
   defp empty_thread(context, title) do
     if Map.has_key?(context[:threads] || %{}, title),
@@ -1670,7 +2180,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
     path = mkdir(dir(context, "~/code/app"))
     session_id = session(context, path, source: "claude", mtime: System.os_time(:second) - 60)
     context = context |> project("demo", path) |> import_sessions("demo")
-    assert context.import == %{"importedCount" => 1, "skippedCount" => 0}
+    assert counts(context.import) == %{"importedCount" => 1, "skippedCount" => 0}
     context = Map.put(context, :session_id, session_id)
     Map.put(context, :recorded, import_record(context))
   end
@@ -1816,6 +2326,9 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
     Map.put(context, :import, result)
   end
 
+  # An import's counts, but for `createdCount`, which only the scenarios about it check.
+  defp counts(import), do: Map.take(import, ["importedCount", "skippedCount"])
+
   # Imported threads of a project, as `{id, row}`, once the import's
   # `importedCount` threads have their sidebar rows.
   defp imported(context, title) do
@@ -1858,7 +2371,9 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
 
   # Writes one transcript ran in `cwd` and returns its session id. Options: `source`
   # ("claude" or "codex"), `mtime` (unix seconds, default now), `records` (replacing
-  # the default prompt and reply), `messages: 0` (no messages), `model`, `id`.
+  # the default prompt and reply), `messages: 0` (no messages), `model`, `id`, `home`
+  # (a Claude home other than the default one) and `rollout` (the id a Codex file is
+  # named after).
   defp session(context, cwd, opts) do
     source = Keyword.fetch!(opts, :source)
     mtime = Keyword.get(opts, :mtime, System.os_time(:second))
@@ -1880,8 +2395,8 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
 
           head = %{"type" => "system", "cwd" => cwd, "sessionId" => id}
 
-          file =
-            Path.join([context.agent_home, ".claude/projects/p#{n}", "#{id || "none"}.jsonl"])
+          home = opts[:home] || Path.join(context.agent_home, ".claude")
+          file = Path.join([home, "projects/p#{n}", "#{id || "none"}.jsonl"])
 
           {file, [head | records]}
 
@@ -1920,8 +2435,13 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
               )
           }
 
-          file =
-            Path.join([context.agent_home, ".codex/sessions/2026/09/20", "rollout-#{n}.jsonl"])
+          # Codex names the file after the time and the thread's id.
+          name =
+            if opts[:rollout],
+              do: "rollout-2026-09-20T10-00-00-#{opts[:rollout]}.jsonl",
+              else: "rollout-#{n}.jsonl"
+
+          file = Path.join([context.agent_home, ".codex/sessions/2026/09/20", name])
 
           # A late folder is named after the history, in the last record.
           {file, if(late, do: [meta | records] ++ [model], else: [meta, model | records])}
@@ -1944,6 +2464,41 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
       "timestamp" => timestamp,
       "message" => %{"role" => role, "content" => text}
     }
+  end
+
+  # A prompt as Codex records what the user typed.
+  defp typed(text),
+    do: %{"type" => "event_msg", "payload" => %{"type" => "user_message", "message" => text}}
+
+  # Writes one rollout of the Codex session `session` with its own id `own`, building on
+  # `base` (a `history_base`, or nil), and returns its path and the bytes up to the end
+  # of its `kept` records, which a rewind replacing it keeps. `undone` follows them.
+  defp rollout(context, cwd, {session, own, base}, kept, undone, mtime) do
+    payload = %{"id" => session, "cwd" => cwd, "source" => "cli"}
+    payload = if base, do: Map.put(payload, "history_base", base), else: payload
+
+    head = [
+      %{"type" => "session_meta", "payload" => payload},
+      %{"type" => "turn_context", "payload" => %{"model" => "gpt-5.4"}}
+    ]
+
+    lines = fn records -> Enum.map(records, &(JSON.encode!(&1) <> "\n")) end
+    name = if own == session, do: session, else: "#{session}_#{own}"
+    folder = Path.join(context.agent_home, ".codex/sessions/2026/09/20")
+    path = Path.join(mkdir(folder), "rollout-2026-09-20T10-00-00-#{name}.jsonl")
+    keep = lines.(head ++ kept)
+    File.write!(path, [keep | lines.(undone)])
+    File.touch!(path, mtime)
+    {path, IO.iodata_length(keep)}
+  end
+
+  # The paths `on_read` reported read, in order, as `{:rollout_read, path}`.
+  defp rollout_reads do
+    receive do
+      {:rollout_read, path} -> [path | rollout_reads()]
+    after
+      0 -> []
+    end
   end
 
   defp codex_item(role, text) do

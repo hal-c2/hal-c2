@@ -612,7 +612,7 @@ defmodule HalC2.ScheduledTasksPropTest do
           {put_in(state.tasks[id].next, next_run(state, task.schedule, state.now)), fired}
 
         # A missed fixed-time slot is no run, but the task shows it failed (#34815).
-        match?({:fixed, _, _}, task.schedule) and state.now - task.next >= @grace ->
+        missed?(state, task) ->
           task = %{task | next: next_run(state, task.schedule, state.now), status: "failed"}
           {put_in(state.tasks[id], task), fired}
 
@@ -634,6 +634,11 @@ defmodule HalC2.ScheduledTasksPropTest do
       end
     end)
   end
+
+  # Whether a due task's fixed-time slot is ten minutes or more behind the clock, so
+  # the tick skips it as missed instead of running it.
+  defp missed?(state, task),
+    do: match?({:fixed, _, _}, task.schedule) and state.now - task.next >= @grace
 
   # A prompt that is sent into a bound thread whose queue is held waits there.
   defp sent(state, id, %{prompt: "ok", thread: thread}) when is_binary(thread) do
@@ -903,13 +908,25 @@ defmodule HalC2.ScheduledTasksPropTest do
   end
 
   # While flows were down no run counted, failed or fired: every task showed its
-  # runs and last outcome as before.
+  # runs and last outcome as before. A tick that saw flows up (`:during`) has also
+  # skipped a fixed-time slot the clock moved well past as missed (no run, but
+  # failed); one that saw them down (`:before`) left every flow's record waiting
+  # (`armed?/1` in `HalC2.ScheduledTasks`), so its missed slot shows once they are back.
   # A Live's stop leaves flows up, so its held runs fire again at once: the tasks and
   # the fires after the command show that no run counted twice or failed.
   defp ok?(_state, {:call, _, :flows_bounce, _}, {:flows_bounce, :live}), do: true
 
-  defp ok?(state, {:call, _, :flows_bounce, _}, {:flows_bounce, held, fired_down}) do
-    expected = for {id, task} <- Enum.sort(state.tasks), do: {id, task.status, task.count}
+  defp ok?(state, {:call, _, :flows_bounce, [moment, delta]}, {:flows_bounce, held, fired_down}) do
+    later = %{state | now: state.now + delta}
+
+    expected =
+      for {id, task} <- Enum.sort(state.tasks) do
+        due? = task.enabled and task.next != nil and task.next <= later.now
+        missed? = moment == :during and due? and later.auto and missed?(later, task)
+        status = if missed?, do: "failed", else: task.status
+        {id, status, task.count}
+      end
+
     held == expected and fired_down == []
   end
 
@@ -1398,18 +1415,21 @@ defmodule HalC2.ScheduledTasksPropTest do
   def flows_bounce(moment, delta) do
     flush()
     sup = Process.get({HalC2.Prop, :services})
-    # The gate goes up before the clock moves, so a tick of the service's own
-    # that lands between them cannot start a run past it.
-    if moment == :during, do: :persistent_term.put(@gate, self())
-    :persistent_term.put(@clock, :persistent_term.get(@clock) + delta)
+    later = :persistent_term.get(@clock) + delta
 
+    # The clock moves only once flows are down (`:before`) or the gate is up
+    # (`:during`), so a tick of the service's own that lands in between can
+    # neither see flows up past a missed slot nor start a run past the gate.
     case moment do
       :before ->
         :ok = Supervisor.terminate_child(sup, HalC2.Flows.Supervisor)
+        :persistent_term.put(@clock, later)
         send(ScheduledTasks, :tick)
         :sys.get_state(ScheduledTasks)
 
       :during ->
+        :persistent_term.put(@gate, self())
+        :persistent_term.put(@clock, later)
         send(ScheduledTasks, :tick)
         # The tick has started every due run once the service answers. One whose
         # last prompt still waits ends without reaching the gate.

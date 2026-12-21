@@ -147,6 +147,21 @@ export type UsageSourceFingerprint = typeof UsageSourceFingerprint.Type;
 export const UsageSourceStatus = Schema.Literals(["ok", "missing", "partial", "failed"]);
 export type UsageSourceStatus = typeof UsageSourceStatus.Type;
 
+/**
+ * What one account a plugin's source names used over the window, such as one
+ * of the accounts a proxy pools. Its tokens count as {@link UsageBucket}'s do:
+ * input (cached, uncached and cache writes) and output.
+ */
+export const UsageSourceAccount = Schema.Struct({
+  /** The account's name as the plugin gives it (its email, say). */
+  account: TrimmedNonEmptyString,
+  requests: NonNegativeInt,
+  totalTokens: NonNegativeInt,
+  /** Estimated at API prices unless the plugin reported what was billed. */
+  costUsd: Schema.Number,
+});
+export type UsageSourceAccount = typeof UsageSourceAccount.Type;
+
 export const UsageSource = Schema.Struct({
   fingerprint: UsageSourceFingerprint,
   status: UsageSourceStatus,
@@ -169,6 +184,12 @@ export const UsageSource = Schema.Struct({
    * totals, never in them. Absent means it counts.
    */
   countsInTotals: Schema.optional(Schema.Boolean),
+  /**
+   * A plugin source's usage per account over the window, the most tokens
+   * first; its buckets hold the same usage per model. Empty or absent when
+   * the source names no accounts.
+   */
+  accounts: Schema.optional(Schema.Array(UsageSourceAccount)),
 });
 export type UsageSource = typeof UsageSource.Type;
 

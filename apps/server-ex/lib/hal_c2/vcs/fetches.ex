@@ -25,20 +25,24 @@ defmodule HalC2.Vcs.Fetches do
   @doc """
   Fetches `remote` for the checkout `cwd`, sharing a fetch already queued or running for
   its repository: `:ok`, `{:error, reason}`, or `:running` when it has not finished
-  within `wait` ms (`:infinity` waits it out). The fetch goes on either way.
+  within `wait` ms (`:infinity` waits it out). The fetch goes on either way. With a
+  `:timeout`, the git that finds the repository runs within it, and one that fails or
+  runs past it is `{:error, reason}` with nothing fetched.
   """
-  def fetch(cwd, remote, wait) do
-    key = key(cwd, remote)
+  def fetch(cwd, remote, wait, opts \\ []) do
+    found = if opts[:timeout], do: key(cwd, remote, opts), else: {:ok, key(cwd, remote)}
 
-    if server = GenServer.whereis(__MODULE__) do
-      try do
-        GenServer.call(server, {:fetch, key, cwd}, wait)
-      catch
-        # A reply that comes after the wait is dropped (the call's alias is gone).
-        :exit, {:timeout, _} -> :running
+    with {:ok, key} <- found do
+      if server = GenServer.whereis(__MODULE__) do
+        try do
+          GenServer.call(server, {:fetch, key, cwd}, wait)
+        catch
+          # A reply that comes after the wait is dropped (the call's alias is gone).
+          :exit, {:timeout, _} -> :running
+        end
+      else
+        run(cwd, remote)
       end
-    else
-      run(cwd, remote)
     end
   end
 
@@ -76,13 +80,15 @@ defmodule HalC2.Vcs.Fetches do
 
   @doc "The key fetches of `remote` for `cwd` share: its repository's common git dir."
   def key(cwd, remote) do
-    repository =
-      case Git.ok(cwd, ~w(rev-parse --path-format=absolute --git-common-dir)) do
-        {:ok, dir} -> String.trim(dir)
-        _ -> Path.expand(cwd)
-      end
+    case key(cwd, remote, []) do
+      {:ok, key} -> key
+      _ -> {Path.expand(cwd), remote}
+    end
+  end
 
-    {repository, remote}
+  defp key(cwd, remote, opts) do
+    with {:ok, dir} <- Git.ok(cwd, ~w(rev-parse --path-format=absolute --git-common-dir), opts),
+         do: {:ok, {String.trim(dir), remote}}
   end
 
   # Background fetches leave `FETCH_HEAD` alone: git writes it without a lock, and one

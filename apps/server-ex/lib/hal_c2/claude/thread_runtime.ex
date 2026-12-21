@@ -36,7 +36,15 @@ defmodule HalC2.Claude.ThreadRuntime do
   alias HalC2.Subprocess.Durable
   alias HalC2.Claude.Session
   alias HalC2.Orchestration
-  alias HalC2.Orchestration.{AppliedModel, Entities, NativeSubagent, UserFacingErrors}
+
+  alias HalC2.Orchestration.{
+    AppliedModel,
+    Entities,
+    NativeSubagent,
+    UnreadSteers,
+    UserFacingErrors
+  }
+
   alias HalC2.StreamState
 
   @state_version 14
@@ -76,6 +84,8 @@ defmodule HalC2.Claude.ThreadRuntime do
   @web_tools ~w(WebSearch WebFetch)
   # Claude's subagent tool; "Task" before Claude Code 2.1.
   @agent_tools ~w(Agent Task)
+  # HAL-C2's `send_to_user`, as Claude names it (`HalC2.Mcp.Tools`).
+  @send_to_user ~w(mcp__hal-c2__send_to_user mcp__hal_c2__send_to_user)
   # What an MCP tool's elicitation card offers (`ask_elicitation/4`).
   @elicitation_decisions ~w(accept acceptForSession decline cancel)
   # The turn item types of `tool_kind/2`'s kinds.
@@ -736,6 +746,12 @@ defmodule HalC2.Claude.ThreadRuntime do
           ),
         else: state
 
+    # Unheard until Claude says it took the steer in (`steer_heard/2`).
+    steer = {uuid, Map.get(message, :text, "")}
+
+    state =
+      update_in(state.turn, &Map.update(&1, :unheard_steers, [steer], fn s -> [steer | s] end))
+
     # The compaction Claude is at gives way to the user's steer, and ends stopped
     # whenever Claude reports it, also after the part the steer cut short. One that
     # waits for the next tool boundary cuts it once Claude takes it in (`command_lifecycle`).
@@ -983,7 +999,8 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   def handle_info({:claude, _session, {:message, message}}, state) do
     message = message |> result_meta(state.turn != nil and state.interrupted) |> arrived()
-    {:noreply, receive_message(message, budget(state, message))}
+    state = state |> budget(message) |> steer_heard(message)
+    {:noreply, receive_message(message, state)}
   end
 
   # The thread will not run the wake (`wake/2`) whose message is `id`: every try of its
@@ -1227,8 +1244,9 @@ defmodule HalC2.Claude.ThreadRuntime do
         state.turn ->
           end_turn(state, "failed", exit_failure(reason))
 
+        # Between turns the exit cut off the background work it ran, as a release does.
         true ->
-          end_work(state, "failed")
+          end_work(state, "interrupted")
       end
 
     # A wake waiting for its run ends there, cut short, and the work it started with it.
@@ -1423,7 +1441,19 @@ defmodule HalC2.Claude.ThreadRuntime do
     :ok
   catch
     _, _ -> :ok
+  after
+    # The CLI goes before the runtime does, helpers and all (`Subprocess.stop/2`): left
+    # to its link, its stop would race the MC's own.
+    stop_session(state)
   end
+
+  defp stop_session(%{session: session}) when is_pid(session) do
+    GenServer.stop(session)
+  catch
+    :exit, _ -> :ok
+  end
+
+  defp stop_session(_state), do: :ok
 
   @impl true
   def code_change(_old, state, _extra),
@@ -2613,6 +2643,19 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp fork_or(_turn, _key, default), do: default
 
   # --- messages ------------------------------------------------------------------
+
+  # Claude confirms a live model change (`retune/2`) with a replayed local-command
+  # frame, "Set model to ...". It belongs to no turn: confirmed after a turn's result,
+  # it is no wake, and an idle thread stays free to switch provider (Upstream #34498).
+  defp receive_message(
+         %{
+           "type" => "user",
+           "isReplay" => true,
+           "message" => %{"content" => "<local-command-stdout>" <> _}
+         },
+         state
+       ),
+       do: state
 
   # What a subagent says and does (a message under its tool call, `parent_tool_use_id`)
   # is its own (`sidechain/3`), never a wake. It keeps its place among a wake's messages
@@ -3939,7 +3982,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       %{
         "usedTokens" => input + count.("output_tokens"),
         "maxTokens" => max,
-        "autoCompactThreshold" => compacts_at(state.turn.launch.settings, max),
+        "autoCompactThreshold" => Provider.compacts_at(state.turn.launch, max),
         "inputTokens" => input,
         "cachedInputTokens" => count.("cache_read_input_tokens"),
         "outputTokens" => count.("output_tokens"),
@@ -4196,6 +4239,10 @@ defmodule HalC2.Claude.ThreadRuntime do
     end
   end
 
+  @reset_after ~r/\(reset after ((?:\d+[hms] ?)+)\)/
+  # The first such message is the proxy's own; its cooldown, when it names one, follows it.
+  @pool_cooldown ~r/All credentials for model [^\s()]+ are cooling down(?: \(reset after ((?:\d+[hms] ?)+)\))?/
+
   # A failed turn's structured failure. A turn stopped by a usage limit reports the
   # latest window's reset, or none when any window's reset is unknown.
   defp failure(result, turn) do
@@ -4266,7 +4313,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       )
 
     with true <- status == 429 or text =~ "rate_limit_error",
-         [_, cooldown] <- Regex.run(~r/\(reset after ((?:\d+[hms] ?)+)\)/, text),
+         cooldown when is_binary(cooldown) <- gateway_cooldown(text),
          seconds when seconds > 0 <- cooldown_seconds(cooldown) do
       reset_at((result["arrivedAt"] || now_s()) + seconds)
     else
@@ -4275,6 +4322,18 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   defp gateway_reset(_result, _status), do: nil
+
+  # A proxy whose credentials are all cooling down (CLIProxyAPI) names its own cooldown
+  # right after saying so, and nests the last credential's error after it: only the
+  # outer cooldown is the pool's, so a reset only inside "(last error: …)" is unknown
+  # (Upstream #36642).
+  defp gateway_cooldown(text) do
+    case Regex.run(@pool_cooldown, text) do
+      nil -> with [_, cooldown] <- Regex.run(@reset_after, text), do: cooldown
+      [_, cooldown] -> cooldown
+      [_] -> nil
+    end
+  end
 
   defp cooldown_seconds(cooldown) do
     ~r/(\d+)([hms])/
@@ -4448,6 +4507,22 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp assistant_block(%{"type" => "tool_use", "name" => name}, _id, _index, state)
        when name in ["AskUserQuestion", "ExitPlanMode"],
        do: state
+
+  # A message Claude sends with `send_to_user` is Claude's own text, shown whole where
+  # Claude sent it: what it writes before a tool call may reach the MC only as a
+  # summary (upstream #36384). A blank one shows nothing. Its tool result finds no item
+  # and adds nothing.
+  defp assistant_block(
+         %{"type" => "tool_use", "name" => name, "input" => %{"message" => text}},
+         id,
+         index,
+         state
+       )
+       when name in @send_to_user and is_binary(text) do
+    if String.trim(text) == "",
+      do: state,
+      else: assistant_block(%{"type" => "text", "text" => text}, id, index, state)
+  end
 
   # A subagent; its task's messages end it (`task_started`, `task_notification`).
   defp assistant_block(
@@ -5213,6 +5288,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp end_turn(state, status, failure, opts \\ []) do
     state = flush(state)
+    state = if status == "interrupted", do: announce_unheard_steers(state), else: state
 
     # Items and prompts still open when the turn ends are closed with it; background
     # work goes on after a completed turn, or one Claude never started (`:keep_background`).
@@ -5263,6 +5339,47 @@ defmodule HalC2.Claude.ThreadRuntime do
     finish(state, status, failure)
     %{state | turn: nil, items: %{}, blocks: %{}, requests: %{}, wake: wake}
   end
+
+  # Claude took a steer in when it says it started it, or a result names it; until then
+  # a stop may drop it (`announce_unheard_steers/1`).
+  defp steer_heard(%{turn: %{unheard_steers: [_ | _] = steers}} = state, message) do
+    case heard(message) do
+      [] -> state
+      uuids -> put_in(state.turn.unheard_steers, Enum.reject(steers, &(elem(&1, 0) in uuids)))
+    end
+  end
+
+  defp steer_heard(state, _message), do: state
+
+  defp heard(%{"type" => "command_lifecycle", "command_uuid" => uuid, "state" => "started"}),
+    do: [uuid]
+
+  defp heard(%{"type" => "result"} = result),
+    do: List.wrap(result["user_message_uuids"]) ++ List.wrap(result["user_message_uuid"])
+
+  defp heard(_message), do: []
+
+  # A turn stopped before Claude took in the steers sent to it (one waiting out a
+  # foreground command, say) may have dropped them, and the next turn would never see
+  # them (Upstream #23807): the thread quotes each and asks for it again.
+  defp announce_unheard_steers(%{turn: %{unheard_steers: [_ | _] = steers} = turn} = state) do
+    texts = for {_uuid, text} <- Enum.reverse(steers), do: text
+
+    titles =
+      {"Claude may not have received your steer", "Claude may not have received your steers"}
+
+    fields =
+      UnreadSteers.notice(texts, titles, "The turn stopped before Claude confirmed it received")
+
+    native = "unheard-steers:#{turn.ids.provider_turn}"
+
+    state
+    |> ensure_item(native, :notice, fields)
+    |> finish_item(native, "completed", & &1)
+    |> put_in([:turn, :unheard_steers], [])
+  end
+
+  defp announce_unheard_steers(state), do: state
 
   defp block_key(message_id, index), do: "#{message_id}:#{index}"
 
@@ -5358,6 +5475,12 @@ defmodule HalC2.Claude.ThreadRuntime do
       task["task_type"] == "local_bash" ->
         %{state | tasks: Map.put(state.tasks, task_id, nil)}
 
+      # A subagent that reported completion and that Claude resumes under its own task,
+      # as it does once work the subagent left running ends, even while this thread is
+      # idle: the same subagent runs again (Upstream #23831).
+      entity = resumable(state, task_id) ->
+        resume_subagent(with_ids(state), tool, task, entity)
+
       true ->
         # A subagent the MC missed launching, resumed by a SendMessage: what it was sent
         # opens its thread.
@@ -5381,6 +5504,28 @@ defmodule HalC2.Claude.ThreadRuntime do
         end)
       ]
     end)
+  end
+
+  # No run to join: nothing is recorded.
+  defp resume_subagent(%{turn: nil, last_ids: nil} = state, _tool, _task, _entity), do: state
+
+  # Claude resumed it with no message of its own, so its thread gets none.
+  defp resume_subagent(state, tool, %{"task_id" => task_id} = task, entity) do
+    state = flush(state)
+    sub = NativeSubagent.resume(work_ids(state), entity, nil)
+
+    work = %{
+      sub: sub,
+      item: nil,
+      background: task["is_backgrounded"] != false,
+      origin_run_id: work_origin_run_id(state)
+    }
+
+    %{
+      state
+      | work: Map.put(state.work, tool, work),
+        tasks: Map.put(state.tasks, task_id, tool)
+    }
   end
 
   # No run to join: nothing is recorded.
@@ -5469,30 +5614,17 @@ defmodule HalC2.Claude.ThreadRuntime do
     |> Map.put(:tools, %{})
   end
 
-  # Where Claude compacts on its own, for the meter: 33,000 tokens before an
-  # `autoCompactWindow` smaller than the model's window (Upstream #22654). Unset, or
-  # at least the window, Claude compacts where it would for the model.
-  @compact_buffer 33_000
-  defp compacts_at(%{"autoCompactWindow" => size}, max)
-       when is_integer(size) and is_integer(max) and size < max,
-       do: size - @compact_buffer
-
-  defp compacts_at(_settings, _max), do: nil
-
-  # The ids work joins: the running turn's, or between turns the latest one's.
-  # The instance's `autoCompactWindow` (the tokens after which Claude compacts by
-  # itself) goes to the CLI with its other settings; unset leaves Claude's default.
+  # The instance's Auto-compact after (`autoCompactWindow`), else the window Claude's
+  # environment sets, goes with the launch (`Provider.auto_compact/3`).
   defp auto_compact(launch, instance) do
-    with window when is_binary(window) <-
-           HalC2.Settings.instance_setting(instance, "autoCompactWindow"),
-         {tokens, ""} when tokens >= 100_000 and tokens <= 1_000_000 <-
-           Integer.parse(String.trim(window)) do
-      %{launch | settings: Map.put(launch.settings, "autoCompactWindow", tokens)}
-    else
-      _ -> launch
-    end
+    Provider.auto_compact(
+      launch,
+      HalC2.Settings.instance_setting(instance, "autoCompactWindow"),
+      Provider.env_value(instance, "CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+    )
   end
 
+  # The ids work joins: the running turn's, or between turns the latest one's.
   defp work_ids(%{turn: %{ids: ids}}), do: ids
   defp work_ids(state), do: state.last_ids
 

@@ -5,7 +5,11 @@ defmodule HalC2.Review do
   plus whole-file contents for expanding a diff (`review.getDiffFileContents`).
 
   Untracked files are shown by adding them intent-to-add to a copy of the index, so
-  the user's own index is never touched. Only directories inside this MC's
+  the user's own index is never touched. Listing them can be slow in a large checkout,
+  so a client may first ask with `trackedOnly` for the tracked changes alone, then
+  again for all of them. A listing that fails or passes its cap leaves them out and
+  marks the working tree incomplete, without file statistics, as those would not
+  cover every change. Only directories inside this MC's
   projects may be reviewed, links resolved. A folder under no version control has
   nothing to review; one under Jujutsu without Git is refused, as it cannot be read.
   """
@@ -77,9 +81,11 @@ defmodule HalC2.Review do
     diff = fn ref, env -> tracked_diff(root, ref, paths, limit, ignore_ws, env) end
 
     dirty =
-      if file && file["sourceKind"] == "branch-range",
-        do: empty_diff(),
-        else: dirty_diff(root, paths, file, diff)
+      cond do
+        file && file["sourceKind"] == "branch-range" -> empty_diff()
+        input["trackedOnly"] == true -> diff.("HEAD", [])
+        true -> dirty_diff(root, paths, file, diff)
+      end
 
     against_base =
       if base && branch && (file == nil or file["sourceKind"] != "working-tree"),
@@ -102,6 +108,7 @@ defmodule HalC2.Review do
     }
   end
 
+  # `files` is nil when the statistics would not cover every change.
   defp source(kind, title, base, head, %{diff: diff, files: files, truncated: truncated}) do
     %{
       "id" => kind,
@@ -110,34 +117,37 @@ defmodule HalC2.Review do
       "baseRef" => base,
       "headRef" => head,
       "diff" => diff,
-      "files" => files,
       "diffHash" =>
-        :crypto.hash(:sha256, JSON.encode_to_iodata!([diff, files]))
+        :crypto.hash(:sha256, JSON.encode_to_iodata!([diff, files || []]))
         |> Base.encode16(case: :lower),
       "truncated" => truncated
     }
+    |> then(&if(files, do: Map.put(&1, "files", files), else: &1))
   end
 
   defp empty_diff, do: %{diff: "", files: [], truncated: false}
 
-  # Untracked files join the diff as intent-to-add entries in a scratch index.
+  # Untracked files join the diff as intent-to-add entries in a scratch index. Without
+  # a complete listing (too many to list, or git failed) only tracked changes show.
   defp dirty_diff(root, paths, file, diff) do
-    untracked =
-      case Git.ok(root, ~w(ls-files --others --exclude-standard -z --) ++ paths,
-             max_bytes: @metadata_max
-           ) do
-        {:ok, out} ->
-          out
-          |> String.split(<<0>>, trim: true)
-          |> Enum.filter(&(file == nil or &1 == file["path"]))
-
-        {:error, _} ->
-          []
-      end
-
-    case untracked do
+    case untracked(root, paths, file) do
       [] -> diff.("HEAD", [])
-      _ -> with_intent_index(root, untracked, &diff.("HEAD", &1))
+      :unlisted -> %{diff.("HEAD", []) | files: nil, truncated: true}
+      untracked -> with_intent_index(root, untracked, &diff.("HEAD", &1))
+    end
+  end
+
+  defp untracked(root, paths, file) do
+    max = Application.get_env(:hal_c2, :review_untracked_listing_max, @metadata_max)
+
+    case Git.run(root, ~w(ls-files --others --exclude-standard -z --) ++ paths, max_bytes: max) do
+      {:ok, %{status: 0, truncated: false, out: out}} ->
+        out
+        |> String.split(<<0>>, trim: true)
+        |> Enum.filter(&(file == nil or &1 == file["path"]))
+
+      _ ->
+        :unlisted
     end
   end
 
@@ -177,10 +187,12 @@ defmodule HalC2.Review do
 
           Git.ok(root, config ++ ~w(update-index --no-split-index), env: env)
 
+          # Outside a sparse checkout's folders git refuses to add a path to the index,
+          # and the scratch index takes untracked files from anywhere (upstream #29880).
           Git.ok(
             root,
             config ++
-              ~w(--literal-pathspecs add --intent-to-add --pathspec-from-file=- --pathspec-file-nul),
+              ~w(-c core.sparseCheckout=false --literal-pathspecs add --intent-to-add --pathspec-from-file=- --pathspec-file-nul),
             env: env,
             input: Enum.map_join(to_add, &(&1 <> <<0>>))
           )

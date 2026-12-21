@@ -210,7 +210,10 @@ Feature: OpenCode
     Then the title has failed with "OpenCode did not finish generating in time."
 
   # Upstream #23591: a reconnect mid-reply replaced the text already streamed with what came after.
-  @backlog @priority-high
+  # The MC talks to OpenCode over ACP on stdio, which has no event stream to reconnect: its text
+  # chunks only extend the reply. This waits on whether the MC gains upstream's HTTP/SSE
+  # transport for OpenCode (#1299).
+  @backlog @priority-high @blocked
   Scenario: An OpenCode reply keeps its streamed text across an event stream reconnect
     Given OpenCode has streamed one paragraph and part of a second
     When OpenCode's event stream drops and the MC reconnects
@@ -275,7 +278,11 @@ Feature: OpenCode
     Then OpenCode threads run on that server
 
   # Upstream #25230: health checks and session requests left out the configured password.
-  @backlog @priority-high
+  # The MC already checks an external server with its password ("An OpenCode server that
+  # rejects the MC's password is not retried"), but threads only run on the MC's own OpenCode.
+  # This waits on "OpenCode can use an external server", which waits on the transport
+  # decision in #1299.
+  @backlog @priority-high @blocked
   Scenario: A password-protected OpenCode server is checked and used with its password
     Given the OpenCode instance points at a server that requires the password the user set
     When the user starts an OpenCode thread
@@ -1530,8 +1537,9 @@ Feature: OpenCode
     And threads in another project without that configuration do not list it
 
   # Upstream #34840: when OpenCode 2 never answers a Stop within the deadline, the stop fails so
-  # the client offers Force stop, and a late finish still marks the turn interrupted.
-  @backlog @shared @priority-high
+  # the client offers Force stop, and a late finish still marks the turn interrupted. The
+  # clients show it from the same unanswered-stop state as any agent's (mc/orchestration/runs.feature).
+  @mc @shared @plugin-opencode @priority-high @backlog-desktop @backlog-mobile
   Scenario: An unanswered Stop on OpenCode 2 offers Force stop and honours a late finish
     Given an OpenCode 2 turn is running
     When the user chooses Stop and OpenCode 2 does not answer within the stop timeout
@@ -1558,7 +1566,9 @@ Feature: OpenCode
 
   # Upstream #35084: OpenCode 2 reloads its MCP tool registry after a 100 ms debounce, so a prompt
   # sent right after attaching the per-thread MCP server missed HAL-C2's MCP tools on the first turn.
-  @backlog @mc @plugin-opencode @priority-high
+  # Over ACP the MC hands OpenCode the server in `session/new`, which OpenCode answers only once
+  # it has registered it, and the MC prompts only the session that answer names.
+  @mc @plugin-opencode @priority-high
   Scenario: An OpenCode 2 thread sees HAL-C2's MCP tools on its first turn
     Given a new OpenCode 2 thread attaches its per-thread HAL-C2 MCP server
     When the first prompt is sent immediately afterward
@@ -1604,7 +1614,7 @@ Feature: OpenCode
     Then only requests after the fork add tokens and cost to the original totals
 
   # Upstream #36386: a resumed OpenCode call gets its own completion report.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: A resumed OpenCode call gets its own completion report
     Given the completion report for an earlier call to the same child was lost
     When the resumed child reports its result
@@ -1635,13 +1645,15 @@ Feature: OpenCode
     Then the user is asked to approve the subagent's read in the parent thread
 
   # Upstream #33640: OpenCode keeps its cached models when a cold probe lists none.
-  @backlog @shared @priority-high
+  @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: OpenCode keeps cached models through an empty startup probe
     Given the MC restarts with a saved list of OpenCode models
     When OpenCode is running but reports no models yet
     Then the user can still choose the saved models
 
   # Upstream #36887: show background replies after a turn settles.
+  # Backlog: OpenCode's ACP agent streams the follow-up but never says when it ended (it keeps
+  # the parent session's idle to itself), so the MC has no end for the new run yet (hal-c2#3324).
   @backlog @shared @priority-high
   Scenario: An OpenCode background reply appears after the foreground turn settles
     Given an OpenCode background agent finishes after the foreground run has settled

@@ -691,7 +691,7 @@ Feature: Worktrees and setup scripts
 
   # Upstream #15833: on Windows git can leave junctions behind after removing a worktree, and
   # they blocked making it again.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A worktree removed on Windows can be made again
     Given the MC runs on Windows and "feature/tax" has a worktree
     When the user removes that worktree
@@ -701,14 +701,14 @@ Feature: Worktrees and setup scripts
 
   # Upstream #21099: removing a worktree on Windows followed its junctions and deleted what they
   # pointed to.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Removing a worktree on Windows never deletes what its links point to
     Given the MC runs on Windows and the "feature/tax" worktree holds a junction to a folder outside it
     When the user removes that worktree
     Then the folder the junction pointed to and its files are untouched
 
   # Upstream #21099: the cleanup keeps git's refusals.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: A worktree git refuses to remove on Windows is kept
     Given the MC runs on Windows and the "feature/tax" worktree <state>
     When the user removes that worktree without force

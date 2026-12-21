@@ -202,3 +202,18 @@ pub fn composer(world: &mut World) -> crate::harness::Outcome<Option<crate::bric
     )?;
     Ok(item(world).map(crate::brick::Brick::over))
 }
+
+/// The window the plugin steps look in: the phone's own root, paired with
+/// the scenario's MC and at the phone's size, so a page shows in the
+/// layout the phone has room for.
+pub fn plugin_window(world: &mut World) -> crate::harness::Outcome<Option<crate::brick::Brick>> {
+    use crate::phone::PhoneWorld;
+    if world.state("pairing")["phase"] == "paired" {
+        // Connected already (a Background): the phone opens on its own
+        // environment, with nothing left to pair.
+        world.open()?;
+    } else {
+        phone::pairing::pair_with_environment(world, true)?;
+    }
+    Ok(phone::root(world.engine()).map(crate::brick::Brick::over))
+}

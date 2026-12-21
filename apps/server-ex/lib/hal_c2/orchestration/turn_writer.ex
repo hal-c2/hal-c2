@@ -1194,6 +1194,21 @@ defmodule HalC2.Orchestration.TurnWriter do
 
   defp drop_capture(_cwd, _checkpoint), do: :ok
 
+  @doc """
+  Whether a checkout on `branch` is still the thread's own once its run `run_id` ended:
+  the thread works on `branch`, and no newer turn of it runs. A turn's end looks the
+  pull request up only then (`HalC2.Vcs.Watch.turn_ended/2`).
+  """
+  def own_branch?(thread_id, run_id, branch) do
+    # Active runs are hot, so in memory with the thread.
+    stream = HalC2.Streams.state(thread_id)
+
+    (StreamState.get(stream, "thread")[thread_id] || %{})["branch"] == branch and
+      not Enum.any?(StreamState.get(stream, "run"), fn {id, run} ->
+        id != run_id and run["status"] in @active_runs
+      end)
+  end
+
   defp active?(stream, run_id),
     do: (StreamState.get(stream, "run")[run_id] || %{})["status"] in @active_runs
 
@@ -1433,18 +1448,25 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     # The turn may have changed the checkout; clients watching it see the result.
     if cwd = state.turn.cwd do
-      HalC2.Vcs.Watch.turn_ended(cwd)
+      {thread_id, run_id} = {state.thread_id, ids.run}
+      HalC2.Vcs.Watch.turn_ended(cwd, &own_branch?(thread_id, run_id, &1))
       HalC2.Workspace.invalidate(cwd)
     end
 
     # The thread is idle now: its next queued message can start. Off this process,
     # since starting a turn calls back into the runtime that is finishing this one.
     thread_id = state.thread_id
+    # A turn with no known start (abandoned, with nothing persisted saying when it
+    # began) is left out of the turn metric rather than counted as taking no time.
+    if started_ms = state.turn[:started_ms],
+      do: HalC2.Metrics.turn(Entities.driver(ids), state.turn[:model], status, started_ms)
+
+    started_ms = state.turn[:started_ms] || System.system_time(:millisecond)
 
     HalC2.Traces.finished(
       "provider.turn",
       Map.put(trace_attributes(state), "turn.status", status),
-      Map.get(state.turn, :started_ms, System.system_time(:millisecond)),
+      started_ms,
       if(status == "failed",
         do: %{"_tag" => "Failure", "cause" => failure_cause(failure)},
         else: %{"_tag" => "Success"}
@@ -1891,10 +1913,22 @@ defmodule HalC2.Orchestration.TurnWriter do
         cwd: cwd,
         run_ordinal: run["ordinal"],
         sandbox: sandbox,
-        review_sandbox: review_sandbox
+        review_sandbox: review_sandbox,
+        started_ms: started_ms(attempt["startedAt"] || run["startedAt"]),
+        model: get_in(run, ["modelSelection", "model"])
       }
     }
   end
+
+  # When an abandoned turn began, as its attempt (or run) recorded it.
+  defp started_ms(at) when is_binary(at) do
+    case DateTime.from_iso8601(at) do
+      {:ok, at, _offset} -> DateTime.to_unix(at, :millisecond)
+      {:error, _} -> nil
+    end
+  end
+
+  defp started_ms(_at), do: nil
 
   # The session a run ran in, as its provider thread names it: one made before instances
   # had their own is under the driver's id.

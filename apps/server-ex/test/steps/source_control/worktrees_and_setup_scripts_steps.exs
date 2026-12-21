@@ -1625,6 +1625,82 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     context
   end
 
+  # --- removing worktrees on Windows ---------------------------------------------------------
+
+  # A later Git for Windows (2.54 on) skips a worktree's junctions: the removal succeeds
+  # and leaves them, with the folders that hold them.
+  step ~r/^the MC runs on Windows and "(?<branch>[^"]+)" has a worktree$/,
+       %{args: [branch]} = context do
+    context |> windows_git(:leaves_links) |> add_worktree(branch) |> with_junction()
+  end
+
+  # An earlier Git for Windows follows a worktree's junctions as it removes it.
+  step ~r/^the MC runs on Windows and the "(?<branch>[^"]+)" worktree holds a junction to a folder outside it$/,
+       %{args: [branch]} = context do
+    context |> windows_git(:follows_links) |> add_worktree(branch) |> with_junction()
+  end
+
+  step ~r/^the MC runs on Windows and the "(?<branch>[^"]+)" worktree (?<state>is locked|has uncommitted changes|has a populated submodule)$/,
+       %{args: [branch, state]} = context do
+    context =
+      if state =~ "submodule", do: with_submodules(context, "shop", nested: false), else: context
+
+    context = context |> windows_git(:follows_links) |> add_worktree(branch) |> with_junction()
+    %{path: path, root: root} = context.worktree
+
+    case state do
+      "is locked" -> World.git!(root, ["worktree", "lock", "--reason", "on a USB drive", path])
+      "has uncommitted changes" -> File.write!(Path.join(path, "README.md"), "changed\n")
+      "has a populated submodule" -> World.git!(path, ~w(submodule update --init -q))
+    end
+
+    context
+  end
+
+  step "the user removes that worktree without force", context do
+    remove_worktree(context, false)
+  end
+
+  step "no leftover links or empty folders remain where it was", context do
+    assert {:ok, _} = context.reply
+    assert File.lstat(context.worktree.path) == {:error, :enoent}
+    refute context.worktree.path in World.worktrees(context.worktree.root)
+    context
+  end
+
+  step "a new worktree for {string} can be made in the same place", %{args: [branch]} = context do
+    %{path: path, root: root} = context.worktree
+
+    assert {{:ok, %{"worktree" => %{"path" => ^path}}}, context} =
+             World.call(context, "vcs.createWorktree", %{
+               "cwd" => root,
+               "refName" => branch,
+               "path" => path
+             })
+
+    assert File.regular?(Path.join(path, "README.md"))
+    context
+  end
+
+  step "files found there are kept", context do
+    assert_outside_kept(context)
+  end
+
+  step "the folder the junction pointed to and its files are untouched", context do
+    assert {:ok, _} = context.reply
+    refute File.exists?(context.worktree.path)
+    assert_outside_kept(context)
+  end
+
+  step "the removal is refused and the worktree's files are kept", context do
+    %{path: path, root: root} = context.worktree
+    assert {:error, _message, %{"_tag" => "GitCommandError"}} = context.reply
+    assert File.regular?(Path.join(path, "README.md"))
+    assert {:ok, %{type: :symlink}} = File.lstat(Path.join(path, "node_modules/left-pad"))
+    assert path in World.worktrees(root)
+    assert_outside_kept(context)
+  end
+
   # --- the agent's worktree tools -------------------------------------------------------------
 
   step "the agent works in {string} without a worktree", %{args: [title]} = context do
@@ -2423,6 +2499,56 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     path = Path.join(Mc.tmp_dir(context.mc, "worktree"), String.replace(branch, "/", "-"))
     World.git!(root, ["worktree", "add", "-q", "-b", branch, path, "main"])
     Map.put(context, :worktree, %{path: path, root: root, branch: branch})
+  end
+
+  # The MC on Windows, with Git for Windows as it removes a worktree that holds junctions
+  # (directory links, a symlink here): `:follows_links` (before 2.54) deletes what they
+  # point to, `:leaves_links` (2.54 on) skips them and leaves them in place. Either only
+  # once git has decided to remove it; a refusal deletes nothing.
+  defp windows_git(context, links) do
+    World.put_app_env(:os_type, {:win32, :nt})
+    script = Path.join(Mc.tmp_dir(context.mc, "windows-git"), "git")
+
+    File.write!(script, """
+    #!/bin/sh
+    git=#{sh(System.find_executable("git"))}
+    mode=#{sh(Atom.to_string(links))}
+    case " $* " in *" worktree remove "*) ;; *) exec "$git" "$@" ;; esac
+    for folder; do :; done
+    [ -d "$folder" ] || exec "$git" "$@"
+    links=$(mktemp)
+    find "$folder" -type l -printf '%p\\t%l\\n' > "$links"
+    "$git" "$@" || { status=$?; rm -f "$links"; exit $status; }
+    tab=$(printf '\\t')
+    while IFS="$tab" read -r link target; do
+      case $mode in
+        follows_links) [ -d "$target" ] && find "$target" -mindepth 1 -delete ;;
+        leaves_links) mkdir -p "$(dirname "$link")" && ln -s "$target" "$link" ;;
+      esac
+    done < "$links"
+    rm -f "$links"
+    """)
+
+    File.chmod!(script, 0o755)
+    World.put_app_env(:git_command, script)
+    context
+  end
+
+  # A junction as pnpm makes them, to a folder outside the worktree that holds a file;
+  # `node_modules` is ignored, as a project ignores it.
+  defp with_junction(context) do
+    %{path: path, root: root} = context.worktree
+    outside = Mc.tmp_dir(context.mc, "store")
+    File.write!(Path.join(outside, "index.js"), "module.exports = 1\n")
+    File.mkdir_p!(Path.join(path, "node_modules"))
+    File.ln_s!(outside, Path.join(path, "node_modules/left-pad"))
+    File.write!(Path.join([root, ".git", "info", "exclude"]), "node_modules\n", [:append])
+    Map.put(context, :outside, outside)
+  end
+
+  defp assert_outside_kept(context) do
+    assert File.read!(Path.join(context.outside, "index.js")) == "module.exports = 1\n"
+    context
   end
 
   defp remove_worktree(context, force) do

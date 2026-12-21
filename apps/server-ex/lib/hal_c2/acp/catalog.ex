@@ -27,6 +27,8 @@ defmodule HalC2.Acp.Catalog do
   # search-reuse scenario allows before a search tries again).
   @failed_fetch_backoff_ms 30_000
   @install_timeout 20 * 60 * 1000
+  # The most an archive's listing may be: past it, not every entry can be checked.
+  @listing_limit 1024 * 1024
   @id ~r/^[a-z0-9][a-z0-9._-]{0,127}$/
   @version ~r/^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/
   # Registry agents that twin a provider HAL-C2 carries itself (upstream
@@ -714,12 +716,49 @@ defmodule HalC2.Acp.Catalog do
   # where `evil` is itself a link outside, and a linked folder on the
   # command's path can take it outside just as a linked command can.
   defp resolved_inside?(exe, root) do
-    with {:ok, resolved} <- canonical(Path.absname(exe)),
-         {:ok, canonical_root} <- canonical(Path.absname(root)) do
-      (resolved == canonical_root or String.starts_with?(resolved, canonical_root <> "/")) and
-        File.regular?(resolved)
+    case contained(exe, root) do
+      {:ok, resolved} -> File.regular?(resolved)
+      :error -> false
+    end
+  end
+
+  # Where `path` resolves to, when that is `root` or inside it.
+  defp contained(path, root) do
+    with {:ok, resolved} <- canonical(Path.absname(path)),
+         {:ok, canonical_root} <- canonical(Path.absname(root)),
+         true <-
+           resolved == canonical_root or String.starts_with?(resolved, canonical_root <> "/") do
+      {:ok, resolved}
     else
-      _ -> false
+      _ -> :error
+    end
+  end
+
+  # Every link an archive unpacked resolves inside the folder it was unpacked into,
+  # checked before anything there is made executable: chmod follows links, and the
+  # system tar (a bzip2 archive's) unpacks a link to a file anywhere.
+  defp check_links(dir) do
+    if Enum.all?(links(dir), &match?({:ok, _}, contained(&1, dir))),
+      do: :ok,
+      else: archive_error("ACP Registry archive links outside its installation directory.")
+  end
+
+  # The links under `dir`, without following any.
+  defp links(dir) do
+    case File.ls(dir) do
+      {:ok, names} ->
+        Enum.flat_map(names, fn name ->
+          path = Path.join(dir, name)
+
+          case File.lstat(path) do
+            {:ok, %File.Stat{type: :symlink}} -> [path]
+            {:ok, %File.Stat{type: :directory}} -> links(path)
+            _ -> []
+          end
+        end)
+
+      _ ->
+        []
     end
   end
 
@@ -777,6 +816,7 @@ defmodule HalC2.Acp.Catalog do
            :ok <- verify(archive, target["sha256"]),
            :ok <- check_archive(agent, archive),
            :ok <- extract(archive, tmp, target["cmd"]),
+           :ok <- check_links(tmp),
            exe = Path.join([tmp | relative_segments(target["cmd"])]),
            :ok <- check_command(agent, tmp, exe, target["cmd"]) do
         File.chmod!(exe, 0o755)
@@ -850,25 +890,19 @@ defmodule HalC2.Acp.Catalog do
           end
 
         "agent.zip" ->
-          case :zip.list_dir(to_charlist(archive)) do
-            {:ok, entries} ->
-              for {:zip_file, name, _, _, _, _} <- entries, do: to_string(name)
-
-            _ ->
-              nil
-          end
+          if windows?(), do: tar_list(["-tf", archive]), else: zip_list(archive)
 
         "agent.tar.bz2" ->
-          case System.cmd("tar", ["-tjf", archive], stderr_to_stdout: true) do
-            {out, 0} -> String.split(out, "\n", trim: true)
-            _ -> nil
-          end
+          tar_list(["-tjf", archive])
 
         _ ->
           []
       end
 
     cond do
+      match?({:error, _}, names) ->
+        names
+
       names == nil ->
         archive_error("The archive could not be extracted: it could not be listed.")
 
@@ -879,6 +913,32 @@ defmodule HalC2.Acp.Catalog do
         :ok
     end
   end
+
+  defp zip_list(archive) do
+    case :zip.list_dir(to_charlist(archive)) do
+      {:ok, entries} -> for {:zip_file, name, _, _, _, _} <- entries, do: to_string(name)
+      _ -> nil
+    end
+  end
+
+  # An archive's entries as tar lists them, nil when it cannot, or the error when the
+  # listing runs past what can be checked.
+  defp tar_list(args) do
+    case run([tar() | args], [], @listing_limit) do
+      {:ok, out} -> String.split(out, ["\r\n", "\n"], trim: true)
+      {:error, %{"reason" => "archive_invalid"}} = too_long -> too_long
+      {:error, _} -> nil
+    end
+  end
+
+  # Windows 10 and later ship bsdtar, which reads zip archives, as System32's tar; a
+  # GNU tar earlier on the PATH (Git for Windows ships one) does not read them.
+  defp tar do
+    system = Path.join([System.get_env("SystemRoot", "C:/Windows"), "System32", "tar.exe"])
+    if windows?() and File.exists?(system), do: system, else: "tar"
+  end
+
+  defp windows?, do: match?({:win32, _}, Application.get_env(:hal_c2, :os_type, :os.type()))
 
   defp unsafe_entry?(name) do
     normalized = String.replace(name, "\\", "/")
@@ -989,7 +1049,8 @@ defmodule HalC2.Acp.Catalog do
       else: error("checksum_mismatch", "The downloaded archive does not match its sha256.")
   end
 
-  # erl_tar and zip refuse entries that would land outside `dir`. A bare binary
+  # erl_tar, zip and bsdtar refuse entries that would land outside `dir`, and
+  # check_archive/2 has already refused any listed. A bare binary
   # lands at `cmd`, whose segments relative_segments/1 has already checked
   # (no absolute path, drive letter, `.` or `..`), so it stays inside `dir`.
   # sobelow_skip ["Traversal.FileModule"]
@@ -1000,7 +1061,11 @@ defmodule HalC2.Acp.Catalog do
           :erl_tar.extract(to_charlist(archive), [:compressed, cwd: to_charlist(dir)])
 
         "agent.zip" ->
-          with {:ok, _} <- :zip.extract(to_charlist(archive), cwd: to_charlist(dir)), do: :ok
+          if windows?() do
+            with {:ok, _} <- run([tar(), "-xf", archive, "-C", dir], []), do: :ok
+          else
+            with {:ok, _} <- :zip.extract(to_charlist(archive), cwd: to_charlist(dir)), do: :ok
+          end
 
         "agent.tar.bz2" ->
           case System.cmd("tar", ["-xjf", archive, "-C", dir], stderr_to_stdout: true) do
@@ -1021,6 +1086,9 @@ defmodule HalC2.Acp.Catalog do
       {:error, {_, :unsafe_symlink}} ->
         archive_error("ACP Registry archive command resolves outside its installation directory.")
 
+      {:error, %{"_tag" => _}} = failed ->
+        failed
+
       {:error, reason} ->
         error("archive_invalid", "The archive could not be extracted: #{inspect(reason)}")
     end
@@ -1030,7 +1098,9 @@ defmodule HalC2.Acp.Catalog do
 
   # Unlinked and monitored, so the caller's exit trapping and mailbox are
   # never touched, however the install ends.
-  defp run(cmd, env) do
+  # Output past `limit` bytes stops the command, as an invalid archive: only listings
+  # are limited.
+  defp run(cmd, env, limit \\ nil) do
     me = self()
     ref = make_ref()
 
@@ -1039,10 +1109,19 @@ defmodule HalC2.Acp.Catalog do
         result =
           try do
             Exile.stream(cmd, env: env, stderr: :redirect_to_stdout, ignore_epipe: true)
-            |> Enum.reduce({[], nil}, fn
-              {:exit, status}, {out, _} -> {out, status}
-              data, {out, status} when is_binary(data) -> {[out, data], status}
-              _, acc -> acc
+            |> Enum.reduce_while({[], 0, nil}, fn
+              {:exit, status}, {out, size, _} ->
+                {:cont, {out, size, status}}
+
+              data, {out, size, status} when is_binary(data) ->
+                size = size + byte_size(data)
+
+                if limit && size > limit,
+                  do: {:halt, :too_much},
+                  else: {:cont, {[out, data], size, status}}
+
+              _, acc ->
+                {:cont, acc}
             end)
           rescue
             _ in Exile.Stream.AbnormalExit -> :abnormal
@@ -1075,10 +1154,15 @@ defmodule HalC2.Acp.Catalog do
       end
 
     case result do
-      {:ok, {out, {:status, 0}}} ->
+      {:ok, {out, _size, {:status, 0}}} ->
         {:ok, IO.iodata_to_binary(out)}
 
-      {:ok, {out, {:status, code}}} ->
+      {:ok, :too_much} ->
+        archive_error(
+          "ACP Registry install command '#{Path.basename(hd(cmd), ".exe")}' produced more output than expected."
+        )
+
+      {:ok, {out, _size, {:status, code}}} ->
         text = out |> IO.iodata_to_binary() |> String.trim() |> String.slice(-1000, 1000)
 
         # The spawner itself reports a command it could not exec this way.

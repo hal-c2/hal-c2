@@ -372,4 +372,414 @@ defmodule HalC2.Steps.SourceControl.RefsAndBranches do
 
     context
   end
+
+  # --- a branch checked out in a shared worktree ----------------------------------------
+
+  # Both threads are bound to one worktree; the thread's details watch its status
+  # (`subscribeVcsStatus`), as a client showing either thread does.
+  step "the threads {string} and {string} share a worktree on {string}",
+       %{args: [first, second, branch]} = context do
+    World.git!(World.project(context, "shop").root, ~w(branch union main))
+    context = World.worktree_thread(context, first, "shop", %{"branch" => branch})
+    path = context.worktree.path
+
+    context =
+      World.create_thread(context, second, "shop", %{"branch" => branch, "worktreePath" => path})
+
+    assert %{"local" => %{"refName" => ^branch}} = HalC2.Vcs.Watch.subscribe(path, self())
+    Map.merge(context, %{sharing: [first, second], old_branch: branch})
+  end
+
+  # The fake agent runs the command in its turn's checkout. The status read on the old
+  # branch just before is kept, as a slow report begun then would carry it.
+  step "the agent in {string} runs {string} in that worktree",
+       %{args: [title, command]} = context do
+    path = context.worktree.path
+    read_at = HalC2.Vcs.Watch.stamp()
+    stale = HalC2.Vcs.local_status(path)
+    run = JSON.encode!(%{"command" => command, "output" => "", "run" => true})
+    context = World.run_turn(context, title, "run command #{run}")
+    Map.put(context, :stale_read, {read_at, stale})
+  end
+
+  step "the thread list and the details of both threads show {string}",
+       %{args: [branch]} = context do
+    path = context.worktree.path
+
+    for title <- context.sharing,
+        do: World.await_row(World.thread_id(context, title), &(&1["branch"] == branch))
+
+    assert_receive {:hal_c2_vcs, ^path,
+                    %{"_tag" => "localUpdated", "local" => %{"refName" => ^branch}}},
+                   5_000
+
+    Map.put(context, :new_branch, branch)
+  end
+
+  step "a slower status report of {string} does not bring the old branch back",
+       %{args: [old]} = context do
+    path = context.worktree.path
+    {read_at, stale} = context.stale_read
+    assert stale["refName"] == old
+    HalC2.Vcs.Watch.publish(path, stale, nil, read_at)
+
+    # The watcher has handled the report once it answers, and moved no thread meanwhile.
+    [{watch, _}] = Registry.lookup(HalC2.Vcs.Registry, path)
+    assert :sys.get_state(watch).local["refName"] == context.new_branch
+
+    for title <- context.sharing,
+        do: assert(World.thread(context, title)["branch"] == context.new_branch)
+
+    context
+  end
+
+  # The second thread is bound to the worktree through a symlink to it; the agent in the
+  # first switches again under the worktree's own path.
+  step "a worktree reached through a symlinked path follows the switch too", context do
+    [first, second] = context.sharing
+    link = Path.join(HalC2.Test.Mc.tmp_dir(context.mc, "link"), "worktree")
+    File.ln_s!(context.worktree.path, link)
+
+    {{:ok, _}, context} =
+      World.dispatch(context, %{
+        "type" => "thread.metadata.update",
+        "threadId" => World.thread_id(context, second),
+        "worktreePath" => link
+      })
+
+    World.await_row(World.thread_id(context, second), &(&1["worktreePath"] == link))
+    run = JSON.encode!(%{"command" => "git switch -q -c union-2", "output" => "", "run" => true})
+    context = World.run_turn(context, first, "run command #{run}")
+
+    for title <- context.sharing,
+        do: World.await_row(World.thread_id(context, title), &(&1["branch"] == "union-2"))
+
+    assert World.thread(context, second)["worktreePath"] == link
+    context
+  end
+
+  # --- a slow checkout ------------------------------------------------------------------
+
+  # Git in place of the MC's (`:git_command`) that takes 11 s to start checking out
+  # `branch`; "release" differs from the thread's branch in a file, so a checkout cut off
+  # part way would leave a mixed tree.
+  step "checking out {string} in {string} takes longer than ten seconds",
+       %{args: [branch, _project]} = context do
+    git(context, ["checkout", "-q", "-b", branch])
+    World.commit!(context.cwd, %{"src/release.ts" => "export const release = 1\n"}, "Release")
+    git(context, ["checkout", "-q", "-"])
+    script = Path.join(HalC2.Test.Mc.tmp_dir(context.mc, "slow-checkout"), "git")
+
+    File.write!(script, """
+    #!/bin/sh
+    case " $* " in *" checkout "*#{sh(branch)}*) sleep 11 ;; esac
+    exec #{sh(System.find_executable("git"))} "$@"
+    """)
+
+    File.chmod!(script, 0o755)
+    World.put_app_env(:git_command, script)
+    context
+  end
+
+  step "the checkout finishes and the thread is on {string}", %{args: [branch]} = context do
+    assert {:ok, %{"refName" => ^branch}} = context.reply
+    assert git(context, ~w(branch --show-current)) == branch
+    assert File.read!(Path.join(context.cwd, "src/release.ts")) == "export const release = 1\n"
+    assert git(context, ~w(status --porcelain)) == ""
+    assert World.thread(context, context.thread_title)["branch"] == branch
+    context
+  end
+
+  # --- a remote branch whose name a local branch already has ------------------------------
+
+  # As upstream's test: "upstream/feature" on a second remote, and a local "feature" of
+  # its own with work on it, tracking nothing; then back on the thread's branch with an
+  # edit not yet committed. A thread branch under the name ("feature/tax") is renamed out
+  # of its way first, since git cannot hold both.
+  step "the local branch {string} does not track {string}",
+       %{args: [branch, "upstream/" <> branch]} = context do
+    context = clear_branch_name(context, branch)
+    current = git(context, ~w(branch --show-current))
+    git(context, ["remote", "add", "upstream", context.bare])
+    git(context, ["push", "-q", "upstream", "HEAD:refs/heads/#{branch}"])
+    git(context, ~w(fetch -q upstream))
+    git(context, ["checkout", "-q", "--no-track", "-b", branch])
+    World.commit!(context.cwd, %{"src/local.ts" => "export const local = 1\n"}, "Local work")
+    git(context, ["checkout", "-q", current])
+    File.write!(Path.join(context.cwd, "README.md"), "Uncommitted work\n")
+
+    Map.put(context, :before_switch, %{
+      branch: current,
+      head: git(context, ~w(rev-parse HEAD)),
+      local: git(context, ["rev-parse", branch]),
+      local_branch: branch,
+      upstream: git(context, ["for-each-ref", "--format=%(upstream)", "refs/heads/#{branch}"])
+    })
+  end
+
+  defp clear_branch_name(context, name) do
+    current = git(context, ~w(branch --show-current))
+
+    if String.starts_with?(current, name <> "/") do
+      renamed = String.replace(current, "/", "-")
+      git(context, ["branch", "-m", renamed])
+
+      {{:ok, _}, context} =
+        World.dispatch(context, %{
+          "type" => "thread.metadata.update",
+          "threadId" => World.thread_id(context, context.thread_title),
+          "branch" => renamed
+        })
+
+      context
+    else
+      context
+    end
+  end
+
+  step "the switch is refused with HEAD still attached to the original branch", context do
+    before = context.before_switch
+    assert {:error, _, detail} = context.reply
+    assert detail["detail"] =~ "already exists"
+    assert git(context, ~w(symbolic-ref HEAD)) == "refs/heads/#{before.branch}"
+    assert git(context, ~w(rev-parse HEAD)) == before.head
+    context
+  end
+
+  step "local changes and the existing branch are untouched", context do
+    before = context.before_switch
+    assert File.read!(Path.join(context.cwd, "README.md")) == "Uncommitted work\n"
+    assert git(context, ["rev-parse", before.local_branch]) == before.local
+
+    assert git(context, ["for-each-ref", "--format=%(upstream)", "refs/heads/feature"]) ==
+             before.upstream
+
+    assert World.thread(context, context.thread_title)["branch"] != before.local_branch
+    context
+  end
+
+  # --- a remote branch beside a tag of its name, and a config lock --------------------------
+
+  step "local branch {string} tracks {string} and a tag named {string} also exists",
+       %{args: [branch, "origin/" <> branch, branch]} = context do
+    git(context, ["push", "-q", "origin", "HEAD:refs/heads/#{branch}"])
+    git(context, ~w(fetch -q origin))
+    git(context, ["branch", "-q", "--track", branch, "origin/#{branch}"])
+    git(context, ["tag", branch])
+    context
+  end
+
+  step "the user selects {string}", %{args: [ref]} = context do
+    switch(context, ref)
+  end
+
+  step "the repository checks out local branch {string} rather than detaching HEAD",
+       %{args: [branch]} = context do
+    assert {:ok, %{"refName" => ^branch}} = context.reply
+    assert git(context, ~w(symbolic-ref HEAD)) == "refs/heads/#{branch}"
+    context
+  end
+
+  # "origin/feature" to switch to, with no local "feature"; the thread's branch under the
+  # name ("feature/tax") is renamed out of its way first, since git cannot hold both.
+  step "{string} blocks writing upstream configuration", %{args: [lock]} = context do
+    context = clear_branch_name(context, "feature")
+    git(context, ["push", "-q", "origin", "HEAD:refs/heads/feature"])
+    git(context, ~w(fetch -q origin))
+    lock = Path.join(context.cwd, lock)
+    File.write!(lock, "")
+    ExUnit.Callbacks.on_exit(fn -> File.rm(lock) end)
+
+    Map.merge(context, %{
+      config_lock: lock,
+      before_switch: %{branch: git(context, ~w(branch --show-current))}
+    })
+  end
+
+  step "the switch fails and no untracked local {string} branch is left behind",
+       %{args: [branch]} = context do
+    assert {:error, _, _} = context.reply
+    assert git(context, ["branch", "--list", branch]) == ""
+    assert git(context, ~w(branch --show-current)) == context.before_switch.branch
+    context
+  end
+
+  step "the lock clears and the user selects {string} again", %{args: [ref]} = context do
+    File.rm!(context.config_lock)
+    switch(context, ref)
+  end
+
+  step "local branch {string} is checked out tracking {string}",
+       %{args: [branch, upstream]} = context do
+    assert {:ok, %{"refName" => ^branch}} = context.reply
+    assert git(context, ~w(branch --show-current)) == branch
+    assert git(context, ~w(rev-parse --abbrev-ref --symbolic-full-name @{upstream})) == upstream
+    context
+  end
+
+  # --- a git folder kept outside the checkout --------------------------------------------
+
+  # `git init --separate-git-dir` on a repository moves its git folder there.
+  step "{string} keeps its git folder outside the project folder", context do
+    git_dir = Path.join(HalC2.Test.Mc.tmp_dir(context.mc, "git-dirs"), "shop.git")
+    git(context, ["init", "-q", "--separate-git-dir=#{git_dir}"])
+    assert File.regular?(Path.join(context.cwd, ".git"))
+    Map.put(context, :git_dir, git(context, ~w(rev-parse --path-format=absolute --git-dir)))
+  end
+
+  step "the current branch is shown as checked out in the project folder", context do
+    branch = git(context, ~w(branch --show-current))
+    top = git(context, ~w(rev-parse --show-toplevel))
+
+    assert [%{"name" => ^branch, "worktreePath" => ^top}] =
+             Enum.filter(refs(context), & &1["current"])
+
+    context
+  end
+
+  step "the git folder is not listed as a worktree", context do
+    top = git(context, ~w(rev-parse --show-toplevel))
+    refute Enum.any?(refs(context), &(&1["worktreePath"] == context.git_dir))
+    assert Enum.all?(refs(context), &(&1["worktreePath"] in [nil, top]))
+    context
+  end
+
+  # --- a folder that is no repository ---------------------------------------------------
+
+  step "{string} is a folder that is not a repository", %{args: [title]} = context do
+    root = HalC2.Test.Mc.tmp_dir(context.mc, World.slug(title))
+    World.create_project(context, title, %{"workspaceRoot" => root})
+  end
+
+  step "the folder {string} was removed from disk", %{args: [title]} = context do
+    root = HalC2.Test.Mc.tmp_dir(context.mc, World.slug(title))
+    context = World.create_project(context, title, %{"workspaceRoot" => root})
+    File.rm_rf!(root)
+    context
+  end
+
+  step "a client lists the branches of {string}", %{args: [title]} = context do
+    {reply, context} =
+      World.call(context, "vcs.listRefs", %{"cwd" => World.project(context, title).root})
+
+    Map.put(context, :reply, reply)
+  end
+
+  step "no branches are returned", context do
+    assert {:ok, %{"refs" => [], "totalCount" => 0, "nextCursor" => nil}} = context.reply
+    context
+  end
+
+  step "the result says it is not a repository", context do
+    assert {:ok, %{"isRepo" => false, "hasPrimaryRemote" => false}} = context.reply
+    context
+  end
+
+  # --- the branch published before the full status ----------------------------------------
+
+  # The thread's status is watched; git in place of the MC's (`:git_command`) holds the
+  # first working-tree diff until the scenario lets it go, and says when it got there.
+  step "a detailed Git status diff is taking a long time to finish in a large checkout",
+       context do
+    cwd = context.cwd
+    %{"local" => %{"refName" => old}} = HalC2.Vcs.Watch.subscribe(cwd, self())
+    dir = HalC2.Test.Mc.tmp_dir(context.mc, "slow-diff")
+    {started, gate} = {Path.join(dir, "started"), Path.join(dir, "gate")}
+    {_, 0} = System.cmd("mkfifo", [started, gate])
+    script = Path.join(dir, "git")
+
+    File.write!(script, """
+    #!/bin/sh
+    case " $* " in
+      *" diff HEAD --numstat "*)
+        if mkdir #{sh(Path.join(dir, "held"))} 2>/dev/null; then
+          echo started > #{sh(started)}
+          timeout 60 cat #{sh(gate)} > /dev/null
+        fi ;;
+    esac
+    exec #{sh(System.find_executable("git"))} "$@"
+    """)
+
+    File.chmod!(script, 0o755)
+    World.put_app_env(:git_command, script)
+    # Let go of a diff still held if the scenario fails before it does.
+    ExUnit.Callbacks.on_exit(fn ->
+      unless File.exists?(Path.join(dir, "released")),
+        do: System.cmd("timeout", ["5", "sh", "-c", "echo go > \"$1\"", "sh", gate])
+    end)
+
+    :ok = HalC2.Vcs.Watch.refresh(cwd)
+    assert HalC2.Test.Fifo.read!(started) == "started\n"
+    Map.merge(context, %{diff_gate: gate, old_branch: old})
+  end
+
+  step "the branch changes and a branch refresh runs", context do
+    git(context, ~w(checkout -q -b feature/big))
+    :ok = HalC2.Vcs.Watch.refresh(context.cwd)
+    Map.put(context, :new_branch, "feature/big")
+  end
+
+  step "the MC reads HEAD directly and publishes the updated branch immediately without waiting for the detailed status diff",
+       context do
+    {cwd, branch} = {context.cwd, context.new_branch}
+
+    assert_receive {:hal_c2_vcs, ^cwd,
+                    %{"_tag" => "localUpdated", "local" => %{"refName" => ^branch}}},
+                   5_000
+
+    # The diff is still held: the branch did not wait for it.
+    [{watch, _}] = Registry.lookup(HalC2.Vcs.Registry, cwd)
+    assert %{reading: {_, _, reader}} = :sys.get_state(watch)
+    assert Process.alive?(reader)
+
+    File.touch!(Path.join(Path.dirname(context.diff_gate), "released"))
+    File.write!(context.diff_gate, "go\n")
+    assert %{local: %{"refName" => ^branch}} = HalC2.Test.VcsWatch.settle(watch)
+    refute_shown(cwd, context.old_branch)
+    context
+  end
+
+  # --- the label after a switch -----------------------------------------------------------
+
+  # The thread's details watch the checkout's status (`subscribeVcsStatus`).
+  step "the thread is on branch {string}", %{args: [branch]} = context do
+    git(context, ["checkout", "-q", branch])
+
+    {{:ok, _}, context} =
+      World.dispatch(context, %{
+        "type" => "thread.metadata.update",
+        "threadId" => World.thread_id(context, context.thread_title),
+        "branch" => branch
+      })
+
+    assert %{"local" => %{"refName" => ^branch}} = HalC2.Vcs.Watch.subscribe(context.cwd, self())
+    Map.put(context, :old_branch, branch)
+  end
+
+  step "the user switches to branch {string} in the composer or thread details",
+       %{args: [branch]} = context do
+    git(context, ["branch", branch])
+    context |> switch(branch) |> Map.put(:new_branch, branch)
+  end
+
+  step "the server publishes the new branch before replying and the branch label stays on {string} without flashing back to {string}",
+       %{args: [branch, old]} = context do
+    cwd = context.cwd
+    assert {:ok, %{"refName" => ^branch}} = context.reply
+
+    # Already here when the reply came: the first local status since the switch.
+    assert_received {:hal_c2_vcs, ^cwd, %{"_tag" => "localUpdated", "local" => local}}
+    assert local["refName"] == branch
+
+    assert %{local: %{"refName" => ^branch}} = HalC2.Test.VcsWatch.settle_cwd(cwd)
+    refute_shown(cwd, old)
+    assert World.thread(context, context.thread_title)["branch"] == branch
+    context
+  end
+
+  # No status published since names `branch`.
+  defp refute_shown(cwd, branch) do
+    refute_received {:hal_c2_vcs, ^cwd,
+                     %{"_tag" => "localUpdated", "local" => %{"refName" => ^branch}}}
+  end
 end

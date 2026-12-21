@@ -745,7 +745,11 @@ defmodule HalC2.Orchestration do
       kill_runtimes(thread_id)
       if plugin_runtime, do: kill_process(plugin_runtime)
       HalC2.Subprocess.kill_thread(thread_id, programs)
-      :ok = HalC2.Orchestration.TurnWriter.abandon(thread_id, run_id, "interrupted", nil)
+      # Its runtime went with what it kept running from earlier turns: background
+      # subagents and commands end with the run (`lost`), as a release ends them.
+      :ok =
+        HalC2.Orchestration.TurnWriter.abandon(thread_id, run_id, "interrupted", nil, lost: true)
+
       HalC2.Orchestration.Delegation.stop_wakes(thread_id, run_id, stop: false)
       HalC2.Orchestration.Delegation.child_stopped(thread_id)
       {:ok, %{"sequence" => sequence(thread_id)}}
@@ -819,9 +823,10 @@ defmodule HalC2.Orchestration do
     end
   end
 
-  # A link's host snapshot and native stack, from `HalC2.PullRequests.Sync`. A merged
-  # pull request stays merged, and keeps its merge time once it has one: a read that
-  # answers otherwise started before the merge, or before the host timed it.
+  # A link's host snapshot and native stack, from `HalC2.PullRequests.Sync`, and its
+  # `accessRefused` when the host refused it until its watch ended (absent clears it). A
+  # merged pull request stays merged, and keeps its merge time once it has one: a read
+  # that answers otherwise started before the merge, or before the host timed it.
   def dispatch(%{"type" => "thread.pull-request-link.sync", "threadId" => thread_id} = command) do
     quiet_update(thread_id, fn thread ->
       links = PullRequests.of(thread)
@@ -839,7 +844,10 @@ defmodule HalC2.Orchestration do
         links
         |> Enum.map(fn link ->
           if PullRequests.key(link) == key,
-            do: %{link | "snapshot" => command["snapshot"], "stack" => command["stack"]},
+            do:
+              link
+              |> Map.merge(%{"snapshot" => command["snapshot"], "stack" => command["stack"]})
+              |> with_refusal(command["accessRefused"]),
             else: link
         end)
         |> then(&pull_request_fields(thread, &1))
@@ -1359,7 +1367,8 @@ defmodule HalC2.Orchestration do
                   target,
                   message["id"],
                   message,
-                  "promoted_queued_to_steer",
+                  # A steer sent before its turn started (`steer_prepared/2`) was one.
+                  if(queued["steersRunId"], do: "steer", else: "promoted_queued_to_steer"),
                   at
                 ),
               &is_nil/1
@@ -3608,6 +3617,7 @@ defmodule HalC2.Orchestration do
     case HalC2.Streams.transact(thread_id, :thread, decide) do
       {:ok, turn} ->
         begin_turn(thread_id, turn)
+        steer_prepared(thread_id, run_id)
 
         started(
           thread_id,
@@ -3618,6 +3628,22 @@ defmodule HalC2.Orchestration do
       {:error, _} = error ->
         error
     end
+  end
+
+  # The steers the user sent while run `run_id` prepared its workspace, promoted into
+  # its turn now that it started, in the order sent. One whose turn already ended (or
+  # never started) goes first in the queue instead (`restart_promoted/2`).
+  defp steer_prepared(thread_id, run_id) do
+    for %{"steersRunId" => ^run_id, "id" => id} <- queued_runs(HalC2.Streams.state(thread_id)) do
+      dispatch(%{
+        "type" => "queued-message.promote-to-steer",
+        "threadId" => thread_id,
+        "queuedRunId" => id,
+        "targetRunId" => run_id
+      })
+    end
+
+    :ok
   end
 
   # An agent that cannot start fails its run before `start_turn` returns. A provider
@@ -4815,9 +4841,36 @@ defmodule HalC2.Orchestration do
   # A stop the agent has not acted on within `:stop_unanswered_ms` (15 s) is marked
   # unanswered (`unresponsiveAt`): the clients say "Agent not responding to Stop" and
   # offer Force stop. The run keeps running meanwhile: its agent may still be at work.
-  defp watch_stop(thread_id, run_id) do
-    after_ms = Application.get_env(:hal_c2, :stop_unanswered_ms, 15_000)
+  defp watch_stop(thread_id, run_id, after_ms \\ stop_unanswered_ms()) do
     {:ok, _} = :timer.apply_after(after_ms, __MODULE__, :stop_unanswered, [thread_id, run_id])
+    :ok
+  end
+
+  defp stop_unanswered_ms, do: Application.get_env(:hal_c2, :stop_unanswered_ms, 15_000)
+
+  @doc """
+  Watches again each stop of thread `thread_id` that an earlier MC was watching
+  (`watch_stop/3` keeps its deadline only in memory, hal-c2#3374): a stop of a run
+  still active, not yet marked unanswered, is marked once what is left of its 15 s
+  from the request has passed, at once if it already has. Recovery calls it for each
+  thread whose turn it reattached after a restart.
+  """
+  def rewatch_stops(thread_id) do
+    state = HalC2.Streams.state(thread_id)
+    requests = StreamState.get(state, "turn-item")
+    now = DateTime.utc_now()
+
+    for %{"id" => run_id, "status" => status} <- StreamState.list(state, "run"),
+        status in @active_statuses,
+        %{"startedAt" => at} = request <- [
+          requests["turn-item:run:#{run_id}:signal:interrupt-request"]
+        ],
+        request["unresponsiveAt"] == nil,
+        {:ok, requested, _} <- [DateTime.from_iso8601(at)] do
+      left = stop_unanswered_ms() - DateTime.diff(now, requested, :millisecond)
+      watch_stop(thread_id, run_id, max(left, 0))
+    end
+
     :ok
   end
 
@@ -5468,7 +5521,12 @@ defmodule HalC2.Orchestration do
   # (`Plugins.Host.steer/4`): its steer is a redirect meant to cut the turn short.
   defp steer_input(message) do
     %{
-      text: HalC2.ComposerContext.for_provider(message["text"] || "", message["context"]),
+      text:
+        HalC2.ComposerContext.for_provider(
+          message["text"] || "",
+          message["context"],
+          message["attachments"] || []
+        ),
       attachments: provider_attachments(message["attachments"]),
       priority: if(deferred_steer?(message), do: :next, else: :now),
       # The model the user steers on, which a runtime that can switch the running turn
@@ -6682,6 +6740,10 @@ defmodule HalC2.Orchestration do
 
   defp settled_refusal(_thread), do: nil
 
+  # A link's `accessRefused` as a `thread.pull-request-link.sync` sets it: absent clears it.
+  defp with_refusal(link, nil), do: Map.delete(link, "accessRefused")
+  defp with_refusal(link, at), do: Map.put(link, "accessRefused", at)
+
   # Host state and branch discovery are not activity: they leave `updatedAt` where it is.
   defp quiet_update(thread_id, decide) do
     result =
@@ -7074,6 +7136,15 @@ defmodule HalC2.Orchestration do
               {:error, message} -> {[], {:error, message}}
             end
 
+          # Its turn has not started (upstream #34581): the steer waits in the queue,
+          # and joins the turn once it runs (`steer_prepared/2`).
+          steer and active["status"] == "preparing" and command["steerOnly"] != true and
+              steerable?(active, instance) ->
+            {[{"run", id, %{"s" => run}} | rest], result} =
+              queue_run(state, thread, runs, command, nil)
+
+            {[{"run", id, %{"s" => Map.put(run, "steersRunId", active["id"])}} | rest], result}
+
           (steer or auto_steer) and steerable?(active, instance) ->
             reserve_steer(state, active, command)
 
@@ -7119,9 +7190,33 @@ defmodule HalC2.Orchestration do
 
           {[{"run", id, %{"s" => Map.put(run, "queueHeld", true)}} | rest], result}
         else
-          {changes, result} = new_run(released_state, thread, runs, command)
-          {released ++ changes, result}
+          case behind_ready_queue(released_state, thread, runs, command) do
+            {changes, {:ok, _turn} = result} ->
+              {released ++ changes, result}
+
+            nil ->
+              {changes, result} = new_run(released_state, thread, runs, command)
+              {released ++ changes, result}
+          end
         end
+    end
+  end
+
+  # A send that lands after a run ended but before its queue advanced (`start_next/1`
+  # runs apart from the run's end) waits behind the messages already queued, which
+  # start first (upstream #33857). A queue the send itself released is not ahead of
+  # it (#21473), nor is a queue a continuation or a steer that missed its turn
+  # belongs before. Nil when the send starts now as before.
+  defp behind_ready_queue(state, thread, runs, command) do
+    if Enum.any?(runs, &(&1["status"] == "queued" and &1["queueHeld"] != true)) and
+         command["fromSteer"] != true and command["resumedRunId"] == nil and
+         command["usageLimitContinuationOfRunId"] == nil do
+      {queued, _} = queue_run(state, thread, runs, command, nil)
+
+      case pick_next(applied(state, queued), thread["id"], nil) do
+        {changes, {:ok, %{} = turn}} -> {queued ++ changes, {:ok, turn}}
+        _ -> nil
+      end
     end
   end
 
@@ -7813,7 +7908,8 @@ defmodule HalC2.Orchestration do
     # A bare `/compact` or `/logout`, however it is spaced or cased, reaches the
     # provider as the command it runs.
     provider_text =
-      maintenance(command) || HalC2.ComposerContext.for_provider(text, command["context"])
+      maintenance(command) ||
+        HalC2.ComposerContext.for_provider(text, command["context"], command["attachments"] || [])
 
     attachments = provider_attachments(command["attachments"])
     # A wake sends the provider nothing (see `wake` below), and `/compact` or `/logout`
@@ -8142,6 +8238,12 @@ defmodule HalC2.Orchestration do
       native_thread_id:
         unless(handoff.new_conversation,
           do: get_in(planned_thread || %{}, ["nativeThreadRef", "nativeId"])
+        ),
+      # Where that native thread was started, which an agent whose sessions are kept by
+      # working directory (Cursor) resumes it from after the thread moved into a worktree.
+      session_cwd:
+        unless(handoff.new_conversation,
+          do: get_in(planned_thread || %{}, ["nativeMetadata", "sessionCwd"])
         ),
       # The decide supplied that native thread itself, carried from another
       # instance on a foreign takeover, and stored none on the provider

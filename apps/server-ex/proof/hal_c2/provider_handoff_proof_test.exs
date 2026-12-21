@@ -124,7 +124,9 @@ defmodule HalC2.ProviderHandoffProofTest do
       "HalC2.Orchestration.TurnWriter.answerable_question?/1" => "reads a question's options",
       "HalC2.Orchestration.TurnWriter.provider_turn_ended/3" =>
         "how a provider turn kept running past its run ended; the model's provider turns end with their runs, and unrecorded_turns.maude models the rest",
-      "HalC2.Orchestration.TurnWriter.start_failure/2" => "the message a failed start ends with"
+      "HalC2.Orchestration.TurnWriter.start_failure/2" => "the message a failed start ends with",
+      "HalC2.Orchestration.TurnWriter.own_branch?/3" =>
+        "reads a thread's branch and whether another of its runs is under way, for the turn-end pull request lookup; no handoff state"
     },
     environment: %{
       "deliver" => @provider <> ": it takes a prompt into the conversation it names",

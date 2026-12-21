@@ -502,6 +502,36 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     ctx
   end
 
+  step "the registry agent {string} is installed on the environment as a binary",
+       %{args: [id]} = context do
+    ctx = Acp.serve_registry(context)
+    ctx = ctx |> Acp.publish([Acp.acme_agent(ctx, id: id)]) |> prepare(id)
+    assert {:ok, %{"version" => "2.0.0", "distribution" => "binary"}} = ctx.reply
+    Acp.add_registry_instance(id, id)
+    Map.put(ctx, :installed_agent, id)
+  end
+
+  step "the registry publishes a newer version of {string}", %{args: [id]} = context do
+    Acp.publish(context, [Acp.acme_agent(context, id: id, version: "2.1.0")])
+  end
+
+  step "{string} is still ready to run", %{args: [id]} = context do
+    assert HalC2.Acp.Catalog.readiness(%{"agentId" => id}) == :ok
+    entry = Acp.check(id)
+    assert entry["installed"] == true
+    refute entry["unready"]
+    refute entry["availability"] == "unavailable"
+    context
+  end
+
+  step "its threads still start", context do
+    id = context.installed_agent
+    ctx = Acp.launch(context, "Installed", id, "hello")
+    assert [%{"status" => "completed"}] = Acp.await_runs(ctx.threads["Installed"], 1)
+    assert Acp.assistant_text(ctx.threads["Installed"]) =~ "Hello from #{id}"
+    ctx
+  end
+
   step "the user deletes that instance", context do
     ctx =
       Acp.write_settings(context, fn settings ->
@@ -544,6 +574,46 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     else
       ctx
     end
+  end
+
+  # --- a .cmd shim on Windows -----------------------------------------------------------
+
+  # Windows is the MC's `:os_type`; the registry agent is a `.cmd` shim, which only a
+  # `cmd.exe` runs. The `cmd.exe` on this machine's PATH logs its argv, drops `/c` and
+  # runs the script with the same standard streams, as the real one does.
+  step "HAL-C2 runs on Windows and starts an owned ACP registry agent packaged behind a \".cmd\" shim",
+       context do
+    ctx = acme(context)
+    World.put_app_env(:os_type, {:win32, :nt})
+    bin = Path.join(ctx.mc.home, "windows-bin")
+    log = Path.join(ctx.mc.home, "cmd-exe.log")
+    File.mkdir_p!(bin)
+
+    File.write!(
+      Path.join(bin, "cmd.exe"),
+      "#!/bin/sh\necho \"$*\" >> #{sh(log)}\nshift\nexec \"$@\"\n"
+    )
+
+    File.chmod!(Path.join(bin, "cmd.exe"), 0o755)
+    World.put_os_env("PATH", bin <> ":" <> System.get_env("PATH"))
+    shim = Acp.wrapper(ctx, Path.join(bin, "acme.cmd"), "acme")
+    World.put_app_env(:acp_commands, %{"acme" => [shim]})
+    Map.merge(ctx, %{shim: shim, cmd_log: log})
+  end
+
+  step "the MC spawns that ACP agent process", context do
+    ctx = run_on_acme(context, "hello")
+    [run] = Acp.await_runs(thread(ctx), 1)
+    Map.put(ctx, :run, run)
+  end
+
+  step "the process stays attached to its stdio pipes so ACP requests and responses flow without hanging",
+       context do
+    # `cmd.exe /c <shim>` started it, and the turn round-tripped over its pipes.
+    assert File.read!(context.cmd_log) =~ "/c #{context.shim}"
+    assert context.run["status"] == "completed"
+    assert Acp.assistant_text(thread(context)) =~ "Hello from acme"
+    context
   end
 
   step "the local executable runs with the registry's arguments and environment", context do
@@ -988,6 +1058,90 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     context
   end
 
+  # The thread's first turn ran, and its session was released, so the next turn opens
+  # it again in a new agent process. That agent holds the opening until the pipe it
+  # waits on gets a line; a shell opens the pipe to write, which waits until the agent
+  # opened it to read, and says so. Sending a message waits on the turn's start, so it
+  # goes from a task. The stop is dispatched while the runtime is still opening the
+  # session: it waits in the runtime's mailbox (the stop budget is cut so the dispatch
+  # answers "held" at once), before the turn's prompt is queued.
+  step "a user starts a prompt on an ACP agent and immediately clicks Stop", context do
+    ctx = context |> acme() |> run_on_acme("hello")
+    assert [%{"status" => "completed"}] = Acp.await_runs(thread(ctx), 1)
+    assert HalC2.Orchestration.release_session(thread(ctx)) == :ok
+
+    hold = Path.join(Acp.dir(ctx), "session.hold")
+    {_, 0} = System.cmd("mkfifo", [hold])
+    Acp.control(ctx, "acme", %{"sessionHold" => hold})
+    World.put_app_env(:runtime_stop_budget_ms, 50)
+
+    port =
+      Port.open({:spawn_executable, System.find_executable("sh")}, [
+        :binary,
+        :exit_status,
+        args: ["-c", "exec 3>#{sh(hold)}; echo holding; read line; echo go >&3"]
+      ])
+
+    sending = Task.async(fn -> Acp.follow_up(ctx, ctx.thread, "wait") end)
+    assert_receive {^port, {:data, "holding\n"}}, 30_000
+    assert [_] = Acp.requests(ctx, "acme", "session/prompt")
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "commandId" => "cmd-#{System.unique_integer([:positive])}",
+        "threadId" => thread(ctx)
+      })
+
+    # A message sent once the stop is out waits behind the stopped turn.
+    Acp.follow_up(ctx, ctx.thread, "next")
+    File.rm!(hold)
+    Map.merge(ctx, %{session_hold: port, sending: sending})
+  end
+
+  step "the provider dispatches session\\/cancel", context do
+    port = context.session_hold
+    Port.command(port, "\n")
+    assert_receive {^port, {:exit_status, 0}}, 30_000
+    Task.await(context.sending, 30_000)
+    context
+  end
+
+  step "it waits until the active session\\/prompt request is queued \\(bounded by the cancel timeout) and prevents a subsequent prompt from cutting ahead",
+       context do
+    assert [_, stopped, next] = Acp.await_runs(thread(context), 3)
+    assert stopped["status"] == "interrupted"
+    assert next["status"] == "completed"
+
+    # The stop was recorded before the prompt was queued, so the runtime kept the
+    # prompt back once the session opened (`TurnWriter.started/1`, #1737): the agent
+    # never hears the stopped turn, so no cancel can overtake it, and the next prompt
+    # is the only one after the first turn's.
+    order =
+      for %{"event" => "request", "method" => method} = entry <- Acp.log(context, "acme"),
+          method in ["session/prompt", "session/cancel"],
+          do: {method, prompt_text(entry)}
+
+    assert [{"session/prompt", first}, {"session/prompt", next_text}] = order
+    assert first =~ "hello"
+    assert next_text =~ "next"
+    assert [%{"text" => "Hello from acme"} | _] = Enum.reverse(assistant_items(context))
+    context
+  end
+
+  defp assistant_items(context) do
+    context
+    |> thread()
+    |> Acp.stream()
+    |> HalC2.StreamState.list("turn-item")
+    |> Enum.filter(&(&1["type"] == "assistant_message"))
+  end
+
+  defp prompt_text(%{"params" => %{"prompt" => blocks}}),
+    do: Enum.map_join(blocks, &(&1["text"] || ""))
+
+  defp prompt_text(_entry), do: nil
+
   defp three_turns(ctx) do
     ctx = ctx |> acme() |> run_on_acme("write one.txt", worktree: true)
     Acp.await_runs(thread(ctx), 1)
@@ -1240,6 +1394,179 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
              List.last(Acp.requests(context, "acme", "session/set_config_option"))
 
     context
+  end
+
+  # Settling stops the thread's runtime and its agent; the provider thread keeps the
+  # agent's session id for the next turn to resume.
+  step "settling detached the session but kept the native conversation", context do
+    ctx = context |> acme() |> run_on_acme("hello", model: "acme/fast")
+    assert [%{"status" => "completed"}] = Acp.await_runs(thread(ctx), 1)
+    [%{"params" => %{"sessionId" => session}}] = Acp.requests(ctx, "acme", "session/prompt")
+
+    {{:ok, _}, ctx} = World.dispatch(ctx, %{"type" => "thread.settle", "threadId" => thread(ctx)})
+
+    Acp.await_stream(thread(ctx), fn state ->
+      Enum.all?(HalC2.StreamState.list(state, "provider-session"), &(&1["status"] == "stopped"))
+    end)
+
+    assert Registry.lookup(HalC2.Acp.Registry, thread(ctx)) == []
+    Map.put(ctx, :native_session, session)
+  end
+
+  step "the user chooses another model and sends a message", context do
+    Acp.follow_up(context, context.thread, "which model", %{
+      "modelSelection" => %{"instanceId" => "acme", "model" => "acme/smart"}
+    })
+
+    context
+  end
+
+  step "the next session uses that model for the same conversation", context do
+    assert [_, %{"status" => "completed"}] = Acp.await_runs(thread(context), 2)
+    assert Acp.assistant_text(thread(context)) =~ "model: acme/smart"
+    session = context.native_session
+
+    # A second agent process, which resumed the conversation instead of starting one.
+    assert length(Acp.launches(context, "acme")) == 2
+    assert [_] = Acp.requests(context, "acme", "session/new")
+
+    assert [%{"params" => %{"sessionId" => ^session}} | _] =
+             Acp.requests(context, "acme", "session/resume") ++
+               Acp.requests(context, "acme", "session/load")
+
+    assert %{
+             "params" => %{
+               "sessionId" => ^session,
+               "configId" => "model",
+               "value" => "acme/smart"
+             }
+           } =
+             List.last(Acp.requests(context, "acme", "session/set_config_option"))
+
+    assert %{"params" => %{"sessionId" => ^session}} =
+             List.last(Acp.requests(context, "acme", "session/prompt"))
+
+    context
+  end
+
+  # --- a thread moved into a worktree (upstream #34794) ---------------------------------
+
+  # The agent may lose its sessions on a restart (`loseSessions`), once the scenario
+  # leaves `acme.lost` for its next launch to find.
+  step "an ACP thread started in the project folder and was later moved into a worktree",
+       context do
+    ctx = context |> acme(%{"loseSessions" => true}) |> run_on_acme("hello")
+    assert [%{"status" => "completed"}] = Acp.await_runs(thread(ctx), 1)
+    [%{"params" => %{"sessionId" => session}}] = turn_prompts(ctx)
+    moved = Acp.move_to_worktree(ctx, ctx.thread, "hal-c2/acme-moved")
+    Map.merge(ctx, %{moved: moved, native_session: session})
+  end
+
+  step("the agent keeps its sessions across restarts", context, do: context)
+
+  step "the agent loses its sessions when it restarts", context do
+    File.write!(Path.join(Acp.dir(context), "acme.lost"), "")
+    context
+  end
+
+  # Its next launch, the one in the worktree, offers neither `session/resume` nor
+  # `session/load`.
+  step "the agent can neither resume nor load sessions", context do
+    Acp.control(context, "acme", %{"reopen" => false})
+  end
+
+  step "the user sends a follow-up in the moved thread", context do
+    Acp.follow_up(context, context.thread, "carry on")
+    assert [_, %{"status" => "completed"}] = Acp.await_runs(thread(context), 2)
+    context
+  end
+
+  # The process that took the follow-up's prompt is the last one launched before it.
+  step "the agent is started again in the worktree", context do
+    %{root: root, worktree: worktree} = context.moved
+    entries = Acp.log(context, "acme")
+    prompt = List.last(turn_prompts(context))
+    {before, _} = Enum.split_while(entries, &(&1 != prompt))
+    launches = Enum.filter(before, &(&1["event"] == "launch"))
+
+    assert [first | _] = launches
+    assert real(first["cwd"]) == real(root)
+    assert real(List.last(launches)["cwd"]) == real(worktree)
+    context
+  end
+
+  step "the follow-up resumes the thread's session there", context do
+    %{root: root, worktree: worktree} = context.moved
+    session = context.native_session
+
+    # Resumed in the worktree, naming the folder the session started in.
+    assert [%{"params" => %{"sessionId" => ^session, "cwd" => cwd, "_meta" => meta}}] =
+             Acp.requests(context, "acme", "session/resume")
+
+    assert cwd == worktree
+    assert meta == %{"sessionCwd" => root}
+    assert [_] = Acp.requests(context, "acme", "session/new")
+    assert [_, %{"params" => %{"sessionId" => ^session}}] = turn_prompts(context)
+    assert native_session(context) == session
+    context
+  end
+
+  step "the follow-up runs in a new session that is handed the thread's history", context do
+    %{worktree: worktree} = context.moved
+    session = context.native_session
+
+    # The agent was asked for the thread's session, and could not open it.
+    assert [%{"params" => %{"sessionId" => ^session}}] =
+             Acp.requests(context, "acme", "session/resume")
+
+    handed_thread(context, worktree, session)
+  end
+
+  step "the follow-up starts a new session there that is handed the thread's history",
+       context do
+    %{worktree: worktree} = context.moved
+
+    # Nothing to reopen the thread's session with, so the agent is not asked to.
+    assert [] = Acp.requests(context, "acme", "session/resume")
+    assert [] = Acp.requests(context, "acme", "session/load")
+    handed_thread(context, worktree, context.native_session)
+  end
+
+  # The follow-up ran in a new session in `worktree`, in place of `session`, and its
+  # prompt carried the thread so far.
+  defp handed_thread(context, worktree, session) do
+    assert [_, %{"params" => %{"cwd" => ^worktree}}] =
+             Acp.requests(context, "acme", "session/new")
+
+    assert [_, %{"params" => %{"sessionId" => fresh}} = prompt] = turn_prompts(context)
+    assert fresh != session
+    text = prompt_text(prompt)
+    assert text =~ "<conversation_history>"
+    assert text =~ "hello"
+    assert text =~ "carry on"
+    # The new session is the thread's from now on.
+    assert native_session(context) == fresh
+    context
+  end
+
+  # The thread's own prompts; title generation prompts the agent on a session of its own.
+  defp turn_prompts(ctx) do
+    ctx
+    |> Acp.requests("acme", "session/prompt")
+    |> Enum.reject(&(prompt_text(&1) =~ "Return a JSON object"))
+  end
+
+  defp native_session(ctx) do
+    %{"nativeThreadRef" => %{"nativeId" => id}} =
+      ctx |> thread() |> Acp.stream() |> HalC2.StreamState.list("provider-thread") |> List.first()
+
+    id
+  end
+
+  # The agent reports its folder with symbolic links resolved.
+  defp real(path) do
+    {resolved, 0} = System.cmd("realpath", [path])
+    String.trim(resolved)
   end
 
   step "{string} reports no models", %{args: [_]} = context do
@@ -2273,6 +2600,72 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     context
   end
 
+  # --- Command Code and HAL-C2's tools on Windows ---------------------------------
+
+  # Command Code runs a stdio MCP command through cmd.exe, which splits an unquoted
+  # path at its first space; the release here lives under such a path.
+  step "HAL-C2 is installed under {string} on Windows", %{args: [folder]} = context do
+    World.put_app_env(:os_type, {:win32, :nt})
+    root = Path.join([context.mc.home, folder, "HAL-C2"])
+    File.mkdir_p!(Path.join(root, "bin"))
+    World.put_env("RELEASE_ROOT", root)
+    Map.put(context, :release_root, root)
+  end
+
+  # Command Code, as the registry runs it, advertises MCP over HTTP.
+  step "a Command Code session starts", context do
+    Mc.ensure(HalC2.Mcp)
+
+    config = %{
+      "turns" => FakeAcp.turns(),
+      "capabilities" => %{"mcpCapabilities" => %{"http" => true}}
+    }
+
+    context = FakeAcp.install(context, "command-code", config)
+    World.put_app_env(:acp_commands, %{"command-code" => [context.fakes["command-code"].bin]})
+
+    FakeAcp.settings(fn settings ->
+      put_in(settings, [Access.key("providerInstances", %{}), "command-code"], %{
+        "driver" => "acpRegistry",
+        "enabled" => true,
+        "config" => %{"agentId" => "command-code"}
+      })
+    end)
+
+    context = context |> FakeAcp.thread("Command Code work") |> FakeAcp.send_message("hello")
+    FakeAcp.await_run(context, "completed")
+    context
+  end
+
+  step "the agent can use HAL-C2 tools over HTTP", context do
+    assert [%{"params" => %{"mcpServers" => servers}}] =
+             FakeAcp.received(context, "session/new", "command-code")
+
+    # No server is a command for cmd.exe to split at the install's space.
+    refute Enum.any?(servers, &Map.has_key?(&1, "command"))
+
+    assert [%{"url" => url, "headers" => [%{"name" => "Authorization", "value" => auth}]}] =
+             Enum.filter(servers, &(&1["type"] == "http" and &1["name"] == "hal-c2"))
+
+    assert url =~ ~r{^http://127\.0\.0\.1:\d+/mcp$}
+
+    body =
+      JSON.encode!(%{
+        "jsonrpc" => "2.0",
+        "id" => 1,
+        "method" => "tools/call",
+        "params" => %{"name" => "hal_c2_thread_list", "arguments" => %{}}
+      })
+
+    # The tools find the calling thread through its sidebar row.
+    thread_id = World.thread_id(context, "Command Code work")
+    :ok = HalC2.Shell.subscribe(self())
+    World.await_row(thread_id, & &1)
+    assert {200, %{"result" => %{"structuredContent" => listed}}} = HalC2.Mcp.handle(auth, body)
+    assert listed["currentThreadId"] == thread_id
+    context
+  end
+
   # --- the registry, fetched and read -------------------------------------------
 
   defp fetches(ctx), do: Enum.count(Acp.registry_requests(ctx), &(&1 == "registry.json"))
@@ -2283,7 +2676,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     {:ok, [_]} = HalC2.Acp.Catalog.index(true)
     {_, agents, _} = :persistent_term.get({HalC2.Acp.Catalog, :index})
     at = System.system_time(:millisecond) - age_ms
-    :persistent_term.put({HalC2.Acp.Catalog, :index}, {at, agents, fresh})
+    HalC2.PersistentTerm.put({HalC2.Acp.Catalog, :index}, {at, agents, fresh})
     Map.put(ctx, :fetches_before, fetches(ctx))
   end
 
@@ -2307,9 +2700,9 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     {_, agents, fresh} = :persistent_term.get({HalC2.Acp.Catalog, :index})
     assert fresh == false
     at = System.system_time(:millisecond) - 60_000
-    :persistent_term.put({HalC2.Acp.Catalog, :index}, {at, agents, false})
+    HalC2.PersistentTerm.put({HalC2.Acp.Catalog, :index}, {at, agents, false})
     # The failure itself is a minute old too, past the backoff a search honours.
-    :persistent_term.put({HalC2.Acp.Catalog, :fetch_failed_at}, at)
+    HalC2.PersistentTerm.put({HalC2.Acp.Catalog, :fetch_failed_at}, at)
     Application.put_env(:hal_c2, :acp_registry_url, "#{ctx.acp.base}/registry.json")
     Map.put(ctx, :fetches_before, fetches(ctx))
   end
@@ -2973,6 +3366,54 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
 
   step "the registry publishes {string} as a download ending in {string}",
        %{args: [id, ending]} = context do
+    publish_download(context, id, ending)
+  end
+
+  # A `tar` on the PATH that reads zip archives as Windows' bsdtar does, and logs each
+  # call. The real tar takes anything else.
+  step "the MC runs on Windows and the registry publishes {string} as a zip download",
+       %{args: [id]} = context do
+    World.put_app_env(:os_type, {:win32, :nt})
+    bin = Path.join(context.mc.home, "windows-bin")
+    log = Path.join(context.mc.home, "tar.log")
+    File.mkdir_p!(bin)
+
+    File.write!(Path.join(bin, "tar"), """
+    #!/usr/bin/env python3
+    import json, os, sys, zipfile
+    args = sys.argv[1:]
+    with open(#{inspect(log)}, "a") as f:
+        f.write(json.dumps(args) + "\\n")
+    if args[:1] == ["-tf"] and zipfile.is_zipfile(args[1]):
+        for name in zipfile.ZipFile(args[1]).namelist():
+            print(name)
+    elif args[:1] == ["-xf"] and args[2:3] == ["-C"] and zipfile.is_zipfile(args[1]):
+        zipfile.ZipFile(args[1]).extractall(args[3])
+    else:
+        os.execv(#{inspect(System.find_executable("tar"))}, ["tar"] + args)
+    """)
+
+    File.chmod!(Path.join(bin, "tar"), 0o755)
+    World.put_env("PATH", bin <> ":" <> System.get_env("PATH", ""))
+    context |> publish_download(id, ".zip") |> Map.put(:tar_log, log)
+  end
+
+  step "the archive is listed and unpacked with the system's tar", context do
+    assert {:ok, %{"prepared" => true}} = context.reply
+    assert Path.wildcard(Path.join([tools(context), "**", "bin", "acme"])) != []
+
+    calls =
+      context.tar_log
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.map(&Jason.decode!/1)
+
+    assert [["-tf", listed], ["-xf", unpacked, "-C", _dir]] = calls
+    assert Path.basename(listed) == "agent.zip" and unpacked == listed
+    context
+  end
+
+  defp publish_download(context, id, ending) do
     ctx = Acp.serve_registry(context)
     script = Acp.wrapper(ctx, Path.join([ctx.mc.home, "kind-src", id]), id)
     served = Path.join(ctx.acp.served, "#{id}#{ending}")
@@ -5146,6 +5587,262 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
 
   step "the MC's log holds the reason {string}", %{args: [reason]} = context do
     assert context.log =~ reason
+    context
+  end
+
+  # --- what an approval grants ---------------------------------------------------------
+
+  # Devin's plan exit: both approvals allow_once, bypass listed first (upstream #34474).
+  @devin_plan_options [
+    %{
+      "optionId" => "plan_bypass",
+      "name" => "Yes, implement plan and bypass permissions",
+      "kind" => "allow_once"
+    },
+    %{
+      "optionId" => "plan_accept_edits",
+      "name" => "Yes, implement plan and accept edits",
+      "kind" => "allow_once"
+    },
+    %{"optionId" => "reject_once", "name" => "No, plan needs changes", "kind" => "reject_once"}
+  ]
+
+  # One turn of "acme" asking `spec`'s permission (the fake's "permit"), on the thread
+  # "Acme" in `ctx.mode`: answered with `decision` once it waits on the user, or left to
+  # the access mode when `decision` is nil. Returns the context with the fake's report
+  # of the turn (`:permit`): the answer it got, and that of the request after it.
+  defp permit(ctx, spec, decision) do
+    text = "permit " <> JSON.encode!(spec)
+
+    {ctx, runs} =
+      if Map.has_key?(ctx.threads, "Acme") do
+        runs = length(Acp.runs(thread(ctx))) + 1
+        {Acp.follow_up(ctx, "Acme", text), runs}
+      else
+        {run_on_acme(ctx, text, mode: ctx.mode), 1}
+      end
+
+    if decision do
+      request =
+        Acp.await_stream(thread(ctx), fn state ->
+          Enum.find(
+            HalC2.StreamState.list(state, "runtime-request"),
+            &(&1["status"] == "pending")
+          )
+        end)
+
+      {:ok, _} =
+        HalC2.Orchestration.dispatch(%{
+          "type" => "runtime-request.respond",
+          "commandId" => "cmd-#{System.unique_integer([:positive])}",
+          "threadId" => thread(ctx),
+          "requestId" => request["id"],
+          "decision" => decision
+        })
+    end
+
+    Acp.await_runs(thread(ctx), runs)
+    reports = Regex.scan(~r/permit: (\{.*\})/, Acp.assistant_text(thread(ctx)))
+    [_, report] = List.last(reports)
+    Map.update(ctx, :permits, [JSON.decode!(report)], &(&1 ++ [JSON.decode!(report)]))
+  end
+
+  step "an ACP agent has not been granted execute permission in the current turn", context do
+    context |> acme() |> Map.put(:mode, "approval-required")
+  end
+
+  # Each kind in a turn of its own, the agent asking for a terminal once it is approved.
+  step "the user approves a {string} or {string} permission request from that agent",
+       %{args: kinds} = context do
+    Enum.reduce(kinds, context, fn kind, ctx ->
+      spec = %{
+        "toolCall" => %{"title" => "Change #{kind}", "kind" => kind},
+        "options" => [
+          %{"optionId" => "allow", "name" => "Allow", "kind" => "allow_once"},
+          %{"optionId" => "always", "name" => "Always allow", "kind" => "allow_always"},
+          %{"optionId" => "deny", "name" => "Deny", "kind" => "reject_once"}
+        ],
+        "then" => "terminal/create"
+      }
+
+      permit(ctx, spec, "acceptForSession")
+    end)
+  end
+
+  step "the agent requests to create a terminal", context do
+    assert length(context.permits) == 2
+    assert Enum.all?(context.permits, &is_map_key(&1, "then_answer"))
+    context
+  end
+
+  step "terminal creation is not auto-granted by that approval", context do
+    for report <- context.permits do
+      # The approval itself went through...
+      assert %{"outcome" => %{"outcome" => "selected"}} = report["answer"]
+      # ...and granted no terminal.
+      assert %{"code" => -32601, "message" => "terminal/create is not supported"} =
+               report["then_answer"]
+    end
+
+    [%{"params" => init} | _] = Acp.requests(context, "acme", "initialize")
+    assert init["clientCapabilities"]["terminal"] == false
+    context
+  end
+
+  step "the MC advertised only URL requests to an ACP agent", context do
+    acme(context)
+  end
+
+  step "the agent requests a form response", context do
+    ask_answer(context, "elicitation/create", %{
+      "mode" => "form",
+      "message" => "Your name?",
+      "requestedSchema" => %{
+        "type" => "object",
+        "properties" => %{"name" => %{"type" => "string"}}
+      }
+    })
+  end
+
+  step "the request fails with invalid parameters \\(-32602\\) without asking the user",
+       context do
+    [%{"params" => init} | _] = Acp.requests(context, "acme", "initialize")
+    assert init["clientCapabilities"]["elicitation"] == %{"url" => %{}}
+
+    assert %{"code" => -32602, "message" => message} = context.answer["error"]
+    assert message =~ "'form' was not advertised"
+    assert HalC2.StreamState.list(Acp.stream(thread(context)), "runtime-request") == []
+    assert HalC2.Acp.UrlAuth.action("acme") == nil
+    context
+  end
+
+  step "{string} asks the user for a form while the MC checks it", %{args: [_]} = context do
+    ctx = acme(context, %{"formOnSession" => true})
+    Map.put(ctx, :entry, Acp.check("acme"))
+  end
+
+  step "the check goes through and {string} is told the form is invalid parameters \\(-32602\\)",
+       %{args: [_]} = context do
+    assert context.entry["status"] == "ready"
+    assert_form_refused(context, "probe-form")
+    assert HalC2.Acp.UrlAuth.action("acme") == nil
+    context
+  end
+
+  step "{string} asks the user for a form while the user signs in", %{args: [_]} = context do
+    ctx =
+      acme(context, %{"auth" => "file", "methods" => [@browser], "formOnAuthenticate" => true})
+
+    start_sign_in(ctx, "acme-login")
+  end
+
+  step "the sign-in goes on to the page link and {string} is told the form is invalid parameters \\(-32602\\)",
+       %{args: [_]} = context do
+    {state, ctx} = await_phase(context, "waiting")
+    assert %{"type" => "browser", "url" => "https://acme.test/login"} = state["interaction"]
+    assert_form_refused(ctx, "auth-form")
+    ctx
+  end
+
+  defp assert_form_refused(ctx, id) do
+    assert [%{"error" => %{"code" => -32602, "message" => message}}] =
+             Enum.filter(Acp.log(ctx, "acme"), &(&1["event"] == "response" and &1["id"] == id))
+
+    assert message =~ "'form' was not advertised"
+  end
+
+  step "Devin offers bypass before its accept-edits option", context do
+    context |> acme() |> Map.put(:mode, "approval-required")
+  end
+
+  step "Devin offers bypass before accept-edits in Full access", context do
+    context |> acme() |> Map.put(:mode, "full-access")
+  end
+
+  step "the user approves the plan", context do
+    permit(context, devin_plan(), "accept")
+  end
+
+  step "the MC automatically approves the plan", context do
+    ctx = permit(context, devin_plan(), nil)
+    assert HalC2.StreamState.list(Acp.stream(thread(ctx)), "runtime-request") == []
+    ctx
+  end
+
+  step "Devin receives accept-edits and permission checks remain in force", context do
+    assert [%{"answer" => answer}] = context.permits
+    assert answer == %{"outcome" => %{"outcome" => "selected", "optionId" => "plan_accept_edits"}}
+    context
+  end
+
+  step "it selects accept-edits", context do
+    assert [%{"answer" => answer}] = context.permits
+    assert answer == %{"outcome" => %{"outcome" => "selected", "optionId" => "plan_accept_edits"}}
+    context
+  end
+
+  defp devin_plan,
+    do: %{
+      "toolCall" => %{"title" => "Exit plan mode", "kind" => "switch_mode"},
+      "options" => @devin_plan_options
+    }
+
+  # --- an archive that links outside its folder ------------------------------------------
+
+  # A bzip2 archive, unpacked by the system tar (which keeps a link to anywhere): its
+  # command is a script of its own, and beside it a link to a file outside the install
+  # folder, whose mode and content are noted to compare after.
+  step "an ACP registry archive contains a symlink pointing to a file outside the install root",
+       context do
+    ctx = Acp.serve_registry(context)
+    id = "acme"
+    outside = Path.join([ctx.mc.home, "outside", "secret.txt"])
+    File.mkdir_p!(Path.dirname(outside))
+    File.write!(outside, "do not touch\n")
+    File.chmod!(outside, 0o600)
+
+    src = Path.join(ctx.mc.home, "outlink-src-#{System.unique_integer([:positive])}")
+    Acp.wrapper(ctx, Path.join([src, "bin", id]), id)
+    File.ln_s!(outside, Path.join([src, "bin", "helper"]))
+
+    served = Path.join(ctx.acp.served, "#{id}.tar.bz2")
+    {_, 0} = System.cmd("tar", ["-cjf", served, "-C", src, "."])
+    sha = :crypto.hash(:sha256, File.read!(served)) |> Base.encode16(case: :lower)
+    platform = HalC2.Acp.Catalog.platform()
+
+    dist = %{
+      "binary" => %{
+        platform => %{
+          "archive" => "#{ctx.acp.base}/#{id}.tar.bz2",
+          "cmd" => "./bin/#{id}",
+          "args" => ["--acp"],
+          "sha256" => sha
+        }
+      }
+    }
+
+    base = Acp.acme_agent(ctx, id: id)
+    ctx = Acp.publish(ctx, [%{base | "distribution" => dist}])
+    Map.put(ctx, :outside, {outside, File.stat!(outside).mode, File.read!(outside)})
+  end
+
+  step "the MC installs the archive", context do
+    prepare(context, "acme")
+  end
+
+  step "installation fails as an invalid archive", context do
+    assert %{"reason" => "archive_invalid", "message" => message} =
+             operation_error(context.reply)
+
+    assert message == "ACP Registry archive links outside its installation directory."
+    refute File.exists?(installed(context))
+    context
+  end
+
+  step "the target file outside the install root is left untouched", context do
+    {outside, mode, content} = context.outside
+    assert File.stat!(outside).mode == mode
+    assert File.read!(outside) == content
     context
   end
 end

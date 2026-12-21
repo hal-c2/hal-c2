@@ -202,8 +202,15 @@ defmodule HalC2.ThreadOrganizationPropTest do
     requested = for {t, %{request: true}} <- threads, t in live, do: t
     requested_unlinked = Enum.filter(requested, &(&1 in unlinked))
     requested_linked = Enum.filter(requested, &(&1 in linked))
-    # Idle threads that ran a turn, whose latest run can be left "waiting".
-    ran = for t <- idle, threads[t].status == :live, threads[t].ran, do: t
+    # Idle threads that ran a turn, whose latest run can be left "waiting" for an
+    # archive that goes ahead.
+    ran =
+      for t <- idle,
+          threads[t].status == :live,
+          threads[t].ran,
+          threads[t].task != :working,
+          do: t
+
     # Threads that can delegate a task, and those whose task still works, to archive.
     delegating = for t <- live, threads[t].status == :live, do: t
     working = for t <- delegating, threads[t].task == :working, do: t
@@ -345,8 +352,15 @@ defmodule HalC2.ThreadOrganizationPropTest do
 
   def precondition(%{snoozes: snoozes}, {:call, _, :retry_snooze, args}), do: args in snoozes
 
+  # The archive goes ahead too: `archive_waiting/1` leaves the run "waiting" itself, and
+  # one a refused archive kept would run on for every later command. A working task's
+  # refusal is `archive/1`'s.
   def precondition(%{threads: threads}, {:call, _, :archive_waiting, [tid]}),
-    do: match?(%{status: :live, running: false, ran: true}, threads[tid])
+    do:
+      match?(
+        %{status: :live, running: false, ran: true, task: task} when task != :working,
+        threads[tid]
+      )
 
   def precondition(%{threads: threads}, {:call, _, :delegate, [tid, _]}),
     do: match?(%{status: :live}, threads[tid])

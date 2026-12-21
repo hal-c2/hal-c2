@@ -1,7 +1,7 @@
 defmodule HalC2.LocalServers do
   @moduledoc """
   Web servers listening on this host (`subscribeDiscoveredLocalServers`), for the
-  preview panel's suggestions. While anyone watches, `lsof` lists listening TCP
+  preview panel's suggestions. While anyone watches, `lsof` (`netstat -ano` on Windows) lists listening TCP
   ports every few seconds and each new one is asked for a page; those answering
   with HTML are the list. Watchers get `{:hal_c2_local_servers, mc, list}` when it
   changes.
@@ -270,9 +270,33 @@ defmodule HalC2.LocalServers do
   # `{port, pid, command, ipv6_only}` for every loopback or wildcard TCP listener.
   defp listeners do
     case Application.get_env(:hal_c2, :local_servers_listeners) do
-      nil -> lsof_listeners()
+      nil -> if windows?(), do: netstat_listeners(), else: lsof_listeners()
       stub -> stub
     end
+  end
+
+  # `config :hal_c2, os_type:` stands in for `:os.type()` in tests.
+  defp windows?, do: match?({:win32, _}, Application.get_env(:hal_c2, :os_type, :os.type()))
+
+  # Windows has no `lsof`: `netstat -ano` lists each listening TCP port with its owner's
+  # process id. The program's name is not in it, so a Windows suggestion has none.
+  # Reviewed: `path` is the `netstat.exe` found on PATH and the arguments are constants.
+  # sobelow_skip ["CI.System"]
+  defp netstat_listeners do
+    with path when is_binary(path) <- System.find_executable("netstat.exe"),
+         {out, 0} <- System.cmd(path, ~w(-ano -p TCP), stderr_to_stdout: false) do
+      for line <- String.split(out, ["\r\n", "\n"], trim: true),
+          [_, address, pid] <- [
+            Regex.run(~r/^\s*TCP\s+(\S+)\s+\S+\s+LISTENING\s+(\d+)\s*$/, line)
+          ] do
+        {address, String.to_integer(pid), nil}
+      end
+      |> loopback_or_wildcard()
+    else
+      _ -> []
+    end
+  rescue
+    _ -> []
   end
 
   defp lsof_listeners do
@@ -288,24 +312,34 @@ defmodule HalC2.LocalServers do
         _, acc -> acc
       end)
       |> elem(2)
-      |> Enum.flat_map(fn {address, pid, name} ->
-        case Regex.run(~r/^(\*|127\.0\.0\.1|\[::1\]|\[::\]|localhost):(\d+)$/, address) do
-          [_, _host, port] -> [{String.to_integer(port), pid, name, ipv6?(address)}]
-          _ -> []
-        end
-      end)
-      # This MC's own port is not a suggestion.
-      |> Enum.reject(fn {port, _, _, _} -> port == Application.get_env(:hal_c2, :port, 3780) end)
-      |> Enum.group_by(&elem(&1, 0))
-      # A port bound on both stacks is asked over IPv4.
-      |> Enum.map(fn {port, [{_, pid, name, _} | _] = entries} ->
-        {port, pid, name, Enum.all?(entries, &elem(&1, 3))}
-      end)
+      |> loopback_or_wildcard()
     else
       _ -> []
     end
   rescue
     _ -> []
+  end
+
+  # `{port, pid, command, ipv6_only}` from `{address, pid, command}` entries, the loopback
+  # and wildcard ones only.
+  defp loopback_or_wildcard(entries) do
+    entries
+    |> Enum.flat_map(fn {address, pid, name} ->
+      case Regex.run(
+             ~r/^(\*|0\.0\.0\.0|127\.0\.0\.1|\[::1\]|\[::\]|localhost):(\d+)$/,
+             address
+           ) do
+        [_, _host, port] -> [{String.to_integer(port), pid, name, ipv6?(address)}]
+        _ -> []
+      end
+    end)
+    # This MC's own port is not a suggestion.
+    |> Enum.reject(fn {port, _, _, _} -> port == Application.get_env(:hal_c2, :port, 3780) end)
+    |> Enum.group_by(&elem(&1, 0))
+    # A port bound on both stacks is asked over IPv4.
+    |> Enum.map(fn {port, [{_, pid, name, _} | _] = entries} ->
+      {port, pid, name, Enum.all?(entries, &elem(&1, 3))}
+    end)
   end
 
   defp ipv6?(address), do: String.starts_with?(address, "[")

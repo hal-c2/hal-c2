@@ -1058,8 +1058,14 @@ defmodule HalC2.Attachments do
     end
   end
 
-  # Types a browser would run as a document in this origin when navigated to.
+  # Types a browser would run as a document in this origin when navigated to; any
+  # `+xml` type is one too, since XML can carry XHTML script elements.
   @active_types ~w(text/html application/xhtml+xml image/svg+xml text/xml application/xml)
+
+  # The sandbox for active content shown inline: it renders, styles and all, but no
+  # script runs (an SVG's `<script>` or `onload` included), nothing loads, and it is
+  # never a document of this origin.
+  @inline_sandbox "default-src 'none'; style-src 'unsafe-inline'; sandbox"
 
   # A name for a quoted-string header: no quote, backslash or control byte
   # may break out of it.
@@ -1080,39 +1086,45 @@ defmodule HalC2.Attachments do
   defp plain_type?(mime),
     do: Regex.match?(~r/^[\w!#$&^.+-]+\/[\w!#$&^.+-]+$/, mime |> String.split(";") |> hd())
 
+  @doc """
+  How a file of type `mime` goes out as `disposition` (`"inline"` or
+  `"attachment"`): `{content_type, content_security_policy | nil}`. The bytes are
+  never changed, so a picture still draws. A download is opaque bytes in a sandbox:
+  a type a browser would run as a document, or one that is not a type at all, goes
+  out as octet-stream. Active content shown inline, an SVG among it, keeps its type
+  under a sandbox in which no script runs. Every asset response also carries
+  `x-content-type-options: nosniff`, so no other type is sniffed into its place.
+  """
+  def served_as(mime, disposition) do
+    essence = mime |> String.split(";") |> hd() |> String.trim() |> String.downcase()
+    active? = essence in @active_types or String.ends_with?(essence, "+xml")
+
+    cond do
+      disposition == "attachment" ->
+        {if(active? or not plain_type?(mime), do: "application/octet-stream", else: mime),
+         "default-src 'none'; sandbox"}
+
+      essence == "text/html" ->
+        {"text/html; charset=utf-8", @inline_sandbox}
+
+      active? ->
+        {mime, @inline_sandbox}
+
+      true ->
+        {mime, nil}
+    end
+  end
+
   defp send_file_answer(caller, ref, file, size, path, claims, headers) do
     name = claims["fileName"] || Path.basename(path)
-    mime = claims["mimeType"] || "application/octet-stream"
-    essence = mime |> String.split(";") |> hd() |> String.trim() |> String.downcase()
 
     disposition =
       if claims["disposition"] in ["inline", "attachment"],
         do: claims["disposition"],
         else: "inline"
 
-    # A download is opaque bytes in a sandbox: a type a browser would render as a
-    # document, or one that is not a type at all, goes out as octet-stream. Active
-    # content shown inline gets the same no-script sandbox as GitHub-hosted media:
-    # it renders, but never as a document of this origin.
     {mime, sandbox} =
-      cond do
-        disposition == "attachment" ->
-          {if(
-             essence in @active_types or String.ends_with?(essence, "+xml") or
-               not plain_type?(mime),
-             do: "application/octet-stream",
-             else: mime
-           ), "default-src 'none'; sandbox"}
-
-        essence == "text/html" ->
-          {"text/html; charset=utf-8", "default-src 'none'; style-src 'unsafe-inline'; sandbox"}
-
-        essence in @active_types ->
-          {mime, "default-src 'none'; style-src 'unsafe-inline'; sandbox"}
-
-        true ->
-          {mime, nil}
-      end
+      served_as(claims["mimeType"] || "application/octet-stream", disposition)
 
     base =
       [
@@ -1248,16 +1260,32 @@ defmodule HalC2.Attachments do
   defp resolve(%{"_tag" => "workspace-file", "threadId" => thread_id, "path" => relative} = r),
     do: project_file(r, thread_root(thread_id), relative)
 
-  defp resolve(%{"_tag" => "draft-workspace-file", "cwd" => cwd, "path" => relative} = r),
-    do: project_file(r, cwd, relative)
+  # A draft's home-relative path (`~/` or `~\\`) is a file on the host, as a media file is.
+  defp resolve(%{"_tag" => "draft-workspace-file", "cwd" => cwd, "path" => relative} = r) do
+    case HalC2.Workspace.home_path(relative) do
+      ^relative -> project_file(r, cwd, relative)
+      home -> media_file(r, home, nil)
+    end
+  end
 
   # A media file may be anywhere the MC can read, but only a media type: by
   # what the path resolves to, so a link named like media reads no other file.
-  defp resolve(%{"_tag" => "media-file", "threadId" => thread_id, "path" => path} = resource) do
+  defp resolve(%{"_tag" => "media-file", "threadId" => thread_id, "path" => path} = resource),
+    do: media_file(resource, HalC2.Workspace.home_path(path), thread_root(thread_id))
+
+  defp resolve(%{"_tag" => tag} = resource),
+    do:
+      error(
+        "AssetWorkspaceResolutionError",
+        resource,
+        "#{tag} files are not served by this MC yet."
+      )
+
+  defp media_file(resource, path, root) do
     full =
       if Path.type(path) == :absolute,
         do: path,
-        else: Path.join(thread_root(thread_id) || "/", path)
+        else: Path.join(root || "/", path)
 
     resolved = HalC2.Workspace.real(full)
 
@@ -1275,14 +1303,6 @@ defmodule HalC2.Attachments do
         {:ok, resolved, media_type(resolved), Path.basename(full)}
     end
   end
-
-  defp resolve(%{"_tag" => tag} = resource),
-    do:
-      error(
-        "AssetWorkspaceResolutionError",
-        resource,
-        "#{tag} files are not served by this MC yet."
-      )
 
   # The mime library lacks these audio types, which would otherwise serve as
   # application/octet-stream.
@@ -1406,10 +1426,17 @@ defmodule HalC2.Attachments do
 
   # `path` is `secret/0`'s `<data>/secrets/asset-signing-key`, this MC's own file. The
   # key is written owner-only beside it and linked into place whole, so a reader racing
-  # its creation never sees part of it, and the first of two creators wins.
+  # its creation never sees part of it, and the first of two creators wins. An empty
+  # file is a write that was cut short and is replaced (`HalC2.Secrets.replace_empty/2`).
   # sobelow_skip ["Traversal.FileModule"]
   defp read_or_create_key(path) do
     case File.read(path) do
+      {:ok, ""} ->
+        case HalC2.Secrets.replace_empty(path, :crypto.strong_rand_bytes(32)) do
+          :ok -> read_or_create_key(path)
+          {:error, reason} -> {:error, "The signing key could not be created: #{reason}"}
+        end
+
       {:ok, key} when byte_size(key) == 32 ->
         {:ok, key}
 

@@ -105,7 +105,15 @@ defmodule HalC2.Steps.Providers.CodexRuntime do
     {:ok, _} = Connection.call(conn, "test/deaf", %{})
     # The next thing written to it, as a steer or an answer would be.
     later = Task.async(fn -> Connection.call(conn, "test/hang", %{}, 30_000) end)
-    Map.merge(context, %{open_call: open, later_call: later, killed_conn: conn})
+
+    # The same for an app-server the MC keeps across its restart. Asked rather than
+    # called, so the hang is written before the deaf.
+    durable = durable_codex()
+    :ok = Connection.ask(durable, "test/hang", %{}, :open)
+    {:ok, _} = Connection.call(durable, "test/deaf", %{})
+    :ok = Connection.ask(durable, "test/hang", %{}, :later)
+
+    Map.merge(context, %{open_call: open, later_call: later, killed_conn: conn, durable: durable})
   end
 
   step "the turn fails with the write error instead of waiting", context do
@@ -113,12 +121,20 @@ defmodule HalC2.Steps.Providers.CodexRuntime do
     assert message =~ "stopped taking input"
     state = World.await_runs(context, @thread, ["failed"])
     assert Enum.any?(StreamState.list(state, "provider-session"), &(&1["lastError"] == message))
+    durable = context.durable
+    assert_receive {:json_rpc, ^durable, {:reply, :later, {:error, %{"message" => said}}}}, 5_000
+    assert said == message
     Map.put(context, :write_error, message)
   end
 
   step "later requests to that app-server fail with the same error", context do
     assert {:error, %{"message" => message}} = Task.await(context.open_call, 5_000)
     assert message == context.write_error
+    durable = context.durable
+
+    assert_receive {:json_rpc, ^durable, {:reply, :open, {:error, %{"message" => ^message}}}},
+                   5_000
+
     {pid, _} = World.codex_runtime(context, @thread)
     await_runtime(pid, &(&1.conn == nil))
     context
@@ -127,9 +143,18 @@ defmodule HalC2.Steps.Providers.CodexRuntime do
   # --- an app-server that closes its output ----------------------------------------------
 
   step "Codex closes its output and keeps running", context do
+    durable = durable_codex()
+    :ok = Connection.ask(durable, "test/hang", %{}, :pending)
     {_, runtime} = World.codex_runtime(context, @thread)
     Connection.notify(runtime.conn, "test/mute", nil)
-    Map.put(context, :muted_at, System.monotonic_time(:millisecond))
+    muted_at = System.monotonic_time(:millisecond)
+    Connection.notify(durable, "test/mute", nil)
+
+    Map.merge(context, %{
+      muted_at: muted_at,
+      durable: durable,
+      durable_muted_at: System.monotonic_time(:millisecond)
+    })
   end
 
   # Not waiting the second a program's stop is given, and not its exit code once
@@ -139,6 +164,11 @@ defmodule HalC2.Steps.Providers.CodexRuntime do
              {:error, %{"message" => "Codex App Server input stream ended.", "ended" => true}}
 
     assert System.monotonic_time(:millisecond) - context.muted_at < 500
+
+    durable = context.durable
+    ended = %{"message" => "Codex App Server input stream ended.", "ended" => true}
+    assert_receive {:json_rpc, ^durable, {:reply, :pending, {:error, ^ended}}}, 5_000
+    assert System.monotonic_time(:millisecond) - context.durable_muted_at < 500
     context
   end
 
@@ -156,11 +186,56 @@ defmodule HalC2.Steps.Providers.CodexRuntime do
     open = Task.async(fn -> Connection.call(conn, "test/hang", %{}, 30_000) end)
     Connection.notify(conn, "test/mute-exit", nil)
 
-    assert Task.await(open, 5_000) ==
-             {:error,
-              %{"message" => "Codex App Server process exited with code 3", "ended" => true}}
+    exited = %{
+      "message" => "Codex App Server process exited with code 3",
+      "exitCode" => 3,
+      "ended" => true
+    }
 
+    assert Task.await(open, 5_000) == {:error, exited}
+
+    durable = durable_codex()
+    :ok = Connection.ask(durable, "test/hang", %{}, :exiting)
+    Connection.notify(durable, "test/mute-exit", nil)
+    assert_receive {:json_rpc, ^durable, {:reply, :exiting, {:error, ^exited}}}, 5_000
     context
+  end
+
+  # An app-server as the MC keeps it across its own restart (the default off Windows),
+  # started on its own, since the test MC starts the thread's owned. Only its start is
+  # durable: what the scenario starts after it is as the test MC starts it.
+  defp durable_codex do
+    fake = Path.join(File.cwd!(), "test/support/fake_codex.py")
+    previous = Application.fetch_env(:hal_c2, :durable_programs)
+    Application.put_env(:hal_c2, :durable_programs, true)
+
+    {:ok, conn} =
+      try do
+        GenServer.start(Connection,
+          cmd: ["python3", "-u", fake],
+          handler: self(),
+          program: "Codex App Server",
+          eof_grace: 250,
+          durable: "durable Codex"
+        )
+      after
+        case previous do
+          {:ok, value} -> Application.put_env(:hal_c2, :durable_programs, value)
+          :error -> Application.delete_env(:hal_c2, :durable_programs)
+        end
+      end
+
+    assert %{durable: %{dir: _}} = :sys.get_state(conn).sub
+
+    ExUnit.Callbacks.on_exit(fn ->
+      try do
+        GenServer.stop(conn)
+      catch
+        :exit, _ -> :ok
+      end
+    end)
+
+    conn
   end
 
   # --- a Codex that exits before it starts -----------------------------------------------
@@ -240,7 +315,8 @@ defmodule HalC2.Steps.Providers.CodexRuntime do
 
   # --- stopping a command of a thread Codex unloaded -------------------------------------
 
-  step "Codex left a command running and the thread was settled", context do
+  # Not settled: settling stops the session, ending the command (thread-organization.feature).
+  step "Codex left a command running after its turn", context do
     context =
       context
       |> World.fake_providers()
@@ -250,7 +326,6 @@ defmodule HalC2.Steps.Providers.CodexRuntime do
     id = World.thread_id(context, @thread)
     :ok = HalC2.Shell.subscribe(self())
     World.await_row(id, &(&1["runningBackgroundTasks"] != []))
-    {{:ok, _}, context} = World.dispatch(context, %{"type" => "thread.settle", "threadId" => id})
     Map.put(context, :thread, @thread)
   end
 

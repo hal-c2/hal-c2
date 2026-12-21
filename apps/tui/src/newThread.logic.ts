@@ -165,12 +165,14 @@ export type NewThreadValidationError =
 export function validateNewThread(input: {
   readonly hasProject: boolean;
   readonly message: string;
+  /** Images alone are a message: the MC asks the agent to respond to them. */
+  readonly hasAttachments?: boolean;
   readonly hasModelSelection: boolean;
   readonly workspaceMode: NewThreadWorkspaceMode;
   readonly branch: string | null;
 }): NewThreadValidationError | null {
   if (!input.hasProject) return "missing-project";
-  if (input.message.trim().length === 0) return "missing-message";
+  if (input.message.trim().length === 0 && !input.hasAttachments) return "missing-message";
   if (!input.hasModelSelection) return "missing-model";
   if (input.workspaceMode === "new-worktree" && !input.branch?.trim()) {
     return "missing-base-branch";

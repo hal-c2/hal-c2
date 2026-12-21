@@ -463,7 +463,7 @@ Feature: Importing history from agents already used on this machine
     Then "lib" is a candidate
 
   # Legacy: apps/server/src/project/AgentSessionScanner.ts (collectCandidates: resolveProviderInstanceEnabled)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: A disabled agent account is not scanned
     Given the Claude account "work" is disabled and its home holds sessions
     When a client scans for agent sessions
@@ -577,19 +577,37 @@ Feature: Importing history from agents already used on this machine
 
   # Upstream #30652: a Codex rewind writes a new transcript that builds on the one it replaces; only
   # the newest was read, so the imported thread began at the last rewind.
-  @mc @backlog @plugin-codex
+  @mc @plugin-codex
   Scenario: A rewound Codex session is imported with what came before the rewind
     Given a Codex session was rewound four times, leaving five transcripts that each build on the last
     When it is imported
     Then one thread is imported with the messages from before the rewinds, then those after
     And the import stays within its usual history and size budgets
 
+  # Upstream #30652: the rollouts a rewind leaves import as one thread, so a scan counts them once.
+  @mc @plugin-codex
+  Scenario: A scan counts a rewound Codex session as one thread
+    Given a Codex session was rewound four times, leaving five transcripts that each build on the last
+    When the MC scans for sessions
+    Then the five transcripts count as one thread
+
   # Upstream #30652: a broken chain keeps today's import of the newest transcript.
-  @mc @backlog @plugin-codex @priority-low
+  @mc @plugin-codex @priority-low
   Scenario: A rewound Codex session whose earlier transcript is gone imports the newest alone
     Given a rewound Codex session whose earlier transcript is missing
     When it is imported
     Then the thread holds the newest transcript's messages
+
+  # hal-c2/hal-c2#3291: a rewind after the import writes a newer rollout of the session, which a
+  # re-import passes over, so the thread keeps the history from before that rewind. Taking it
+  # replaces messages the user sees in the thread, which awaits a decision.
+  # Upstream #30652: a Codex rewind writes a new transcript that builds on the one it replaces.
+  @mc @plugin-codex @backlog @priority-low
+  Scenario: A Codex session rewound again after its import brings in its newer history
+    Given a rewound Codex session was imported
+    And the user rewound it again in Codex
+    When a client imports the agent sessions of "demo" again
+    Then the thread holds the newest transcript's history, after what it builds on
 
   # Upstream #16662: Codex subagent, review and other child sessions were imported as threads of
   # their own and used up the budget before their parents.
@@ -601,7 +619,7 @@ Feature: Importing history from agents already used on this machine
     And the subagent sessions are neither imported nor counted
 
   # Legacy: apps/server/src/project/AgentSessionImporter.ts (providerInstanceId from the session's home)
-  @mc @backlog
+  @mc
   Scenario: An imported session stays with the account whose home holds it
     Given a Claude session is in the home of the account "work"
     When it is imported
@@ -638,7 +656,7 @@ Feature: Importing history from agents already used on this machine
 
   # Upstream #32880: a Codex chat started with no project lives in Codex's scratch folder, and
   # moving it into a project in Codex still left it out of the import.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: A Codex chat moved into a project from its scratch folder is imported into that project
     Given a Codex chat was started with no project in Codex's scratch folder
     And the user later moved it into the project rooted at "~/code/shop" in Codex
@@ -646,7 +664,7 @@ Feature: Importing history from agents already used on this machine
     Then the chat is offered for import into the project at "~/code/shop"
   # Upstream #27215: each scan read every transcript again, so once enough were imported, older
   # transcripts fell behind the scan's budget and were never offered.
-  @backlog @mc
+  @mc
   Scenario: Transcripts already imported do not use up the scan's budget
     Given enough transcripts were imported that reading them all again exceeds the scan's budget
     And an older transcript was never imported
@@ -677,35 +695,35 @@ Feature: Importing history from agents already used on this machine
     Then the session is marked imported and each message appears once
 
   # Upstream #36608: repeated imports reach older worktree history.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Repeated imports reach older worktree sessions
     Given the newest native sessions were imported from worktrees of the project
     When the user imports another batch for the project
     Then older sessions are reached and the earlier imports keep their worktree directories
 
   # Upstream #36242: import keeps sessions from linked worktrees in their own checkout.
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Import keeps sessions from linked worktrees in their own checkout
     Given the welcome count includes a session from a linked worktree
     When the user imports the repository's sessions and continues that thread
     Then the agent resumes in the linked worktree where the session ran
 
   # Upstream #37025: count only newly imported agent threads.
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: An import counts only newly created threads
     Given one session was imported before and another has an existing thread needing repair
     When the user imports both alongside one new session
     Then the import reports one new thread
 
   # Upstream #31788: preserve Git remote headers after comments.
-  @backlog @mc
+  @mc
   Scenario: A trailing backslash in a Git comment leaves the next remote intact
     Given a Git configuration lists another remote before a comment ending in a backslash
     When the import scan reads the origin section immediately after that comment
     Then it associates the checkout with origin
 
   # Upstream #32122: session import no longer counts unused sessions as failures.
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Unused sessions take no import slots
     Given a hundred recent transcripts contain only metadata and an older one contains a conversation
     When the user imports the project's sessions
@@ -713,7 +731,7 @@ Feature: Importing history from agents already used on this machine
 
   # Upstream #31090: imported Codex desktop sessions beginning with an injected
   # external_codex_apps_open_page context block used that markup as the thread title.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Imported Codex session titles skip leading injected page-context blocks
     Given a Codex desktop session begins with an injected page-context record before the user's real prompt
     When the MC derives a title while importing that session

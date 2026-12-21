@@ -301,8 +301,11 @@ defmodule HalC2.Orchestration.Recovery do
     end
   end
 
+  # A stop the earlier MC was watching when it went is watched again, for every provider:
+  # its deadline went with that MC (hal-c2#3374).
   defp adopt(thread_id, survivor) do
-    survivor.snapshot.runtime.adopt(thread_id, survivor)
+    with :ok <- survivor.snapshot.runtime.adopt(thread_id, survivor),
+         do: HalC2.Orchestration.rewatch_stops(thread_id)
   catch
     kind, reason -> {kind, reason}
   end
@@ -763,7 +766,10 @@ defmodule HalC2.Orchestration.Recovery do
   # them, the thread waits for the user. Upstream #20306: a continued run that worked
   # longer than five minutes before the next restart breaks the chain, so a thread that
   # works across many updates keeps being continued. A cut-off run worked until its last
-  # activity, however long the MC then stayed down.
+  # activity, however long the MC then stayed down. Upstream #25603: a run a lost process
+  # cut off (`cutOffBy` "restart") counts however long it worked, so a turn that keeps
+  # crashing the MC is not continued forever; a clean shutdown neither counts nor ends
+  # the chain's count. Runs cut off before the mark keep the five-minute window.
   defp looping?(state, run), do: links(state, run, 0) >= @chain_limit
 
   # How many quick continuations in a row led to `run`, newest first.
@@ -771,15 +777,21 @@ defmodule HalC2.Orchestration.Recovery do
 
   defp links(state, run, n) do
     with "message:restart-continuation:" <> source_id <- run["userMessageId"] || "",
-         true <- quick?(run) do
+         step when step != nil <- step(run) do
       case StreamState.fetch(state, "run", source_id) do
-        nil -> n + 1
-        source -> links(state, source, n + 1)
+        nil -> n + step
+        source -> links(state, source, n + step)
       end
     else
       _ -> n
     end
   end
+
+  # What a continued run adds to its chain: 1, 0 for one a clean shutdown cut off, or nil
+  # when it worked long enough to end the chain.
+  defp step(%{"cutOffBy" => "restart"}), do: 1
+  defp step(%{"cutOffBy" => "shutdown"}), do: 0
+  defp step(run), do: if(quick?(run), do: 1)
 
   # A run that ended (or, still settling, is ending now) within five minutes of starting.
   defp quick?(run) do
@@ -1039,110 +1051,154 @@ defmodule HalC2.Orchestration.Recovery do
           into: MapSet.new(),
           do: request["nodeId"]
 
-    for {kind, fun} <- [
-          {"run",
-           fn run ->
-             cond do
-               # Queued messages wait for the user to resume the queue.
-               run["id"] in wakes ->
-                 Map.merge(run, Map.put(cancelled, "queuePosition", nil))
+    patches =
+      for {kind, fun} <- [
+            {"run",
+             fn run ->
+               cond do
+                 # Queued messages wait for the user to resume the queue.
+                 run["id"] in wakes ->
+                   Map.merge(run, Map.put(cancelled, "queuePosition", nil))
 
-               run["status"] == "queued" ->
-                 Map.put(run, "queueHeld", true)
+                 run["status"] == "queued" ->
+                   Map.put(run, "queueHeld", true)
 
-               # A message the user sent that never reached its provider waits first in
-               # the held queue, as not yet sent, for the user to send on (upstream
-               # #30560); what the MC sent goes first and starts again.
-               unsent?(state, run) ->
-                 Map.put(requeue(run), "queueHeld", true)
+                 # A message the user sent that never reached its provider waits first in
+                 # the held queue, as not yet sent, for the user to send on (upstream
+                 # #30560); what the MC sent goes first and starts again.
+                 unsent?(state, run) ->
+                   Map.put(requeue(run), "queueHeld", true)
 
-               unstarted?(state, run) ->
-                 requeue(run)
+                 unstarted?(state, run) ->
+                   requeue(run)
 
-               run["status"] in @active_runs ->
-                 Map.merge(run, worked(state, run, done))
+                 run["status"] in @active_runs ->
+                   run
+                   |> Map.merge(worked(state, run, done))
+                   |> Map.put("cutOffBy", Atom.to_string(trigger))
+
+                 true ->
+                   nil
+               end
+             end},
+            {"run-attempt",
+             fn attempt ->
+               cond do
+                 attempt["status"] not in @active -> nil
+                 attempt["runId"] in wakes -> Map.merge(attempt, cancelled)
+                 true -> Map.merge(attempt, done)
+               end
+             end},
+            {"provider-turn", &if(&1["status"] in @active, do: Map.merge(&1, done))},
+            {"node",
+             fn node ->
+               cond do
+                 node["status"] not in @active or node["id"] in delegated ->
+                   nil
+
+                 # As a question asked without stopping the turn: nothing waits on it.
+                 node["id"] in question_nodes ->
+                   Map.merge(node, %{"status" => "completed", "completedAt" => at})
+
+                 true ->
+                   Map.merge(node, done)
+               end
+             end},
+            {"subagent",
+             &if(&1["origin"] == "provider_native" and &1["status"] in @active,
+               do: Map.merge(&1, Map.put(done, "updatedAt", at))
+             )},
+            {"turn-item",
+             &if(
+               &1["status"] in @active and &1["nodeId"] not in delegated and
+                 &1["requestId"] not in asked,
+               do:
+                 Map.merge(&1, %{
+                   "status" => "interrupted",
+                   "completedAt" => at,
+                   "updatedAt" => at,
+                   "streaming" => false,
+                   "statusDetail" => detail
+                 })
+             )},
+            {"message",
+             &if(&1["streaming"] == true or Map.has_key?(&1, "steer"),
+               do:
+                 &1
+                 |> Map.delete("steer")
+                 |> Map.merge(%{"streaming" => false, "updatedAt" => at})
+             )},
+            # The provider that asked is gone, so nobody can answer an approval now. A
+            # clean shutdown cancelled it; a restart finds it expired. A question goes on
+            # as one answered with a message.
+            {"runtime-request",
+             &cond do
+               question?(&1) ->
+                 Map.put(&1, "responseCapability", %{"type" => "message"})
+
+               &1["status"] == "pending" and &1["id"] not in asked ->
+                 Map.merge(&1, %{
+                   "status" => if(trigger == :shutdown, do: "cancelled", else: "expired"),
+                   "responseCapability" => %{
+                     "type" => "not_resumable",
+                     "reason" => "The server #{ended} before this runtime request was resolved."
+                   },
+                   "resolvedAt" => at
+                 })
 
                true ->
                  nil
-             end
-           end},
-          {"run-attempt",
-           fn attempt ->
-             cond do
-               attempt["status"] not in @active -> nil
-               attempt["runId"] in wakes -> Map.merge(attempt, cancelled)
-               true -> Map.merge(attempt, done)
-             end
-           end},
-          {"provider-turn", &if(&1["status"] in @active, do: Map.merge(&1, done))},
-          {"node",
-           fn node ->
-             cond do
-               node["status"] not in @active or node["id"] in delegated ->
-                 nil
+             end},
+            {"provider-thread",
+             &if(&1["status"] == "active",
+               do: Map.merge(&1, %{"status" => "idle", "updatedAt" => at})
+             )}
+          ],
+          {id, entity} <- entities(state, kind),
+          id not in left and entity["runId"] not in capturing,
+          next = fun.(entity),
+          next != nil,
+          patch = Patch.diff(entity, next),
+          patch != :unchanged,
+          do: {kind, id, patch}
 
-               # As a question asked without stopping the turn: nothing waits on it.
-               node["id"] in question_nodes ->
-                 Map.merge(node, %{"status" => "completed", "completedAt" => at})
+    patches ++ notices(state, patches, at, ended, detail)
+  end
 
-               true ->
-                 Map.merge(node, done)
-             end
-           end},
-          {"subagent",
-           &if(&1["origin"] == "provider_native" and &1["status"] in @active,
-             do: Map.merge(&1, Map.put(done, "updatedAt", at))
-           )},
-          {"turn-item",
-           &if(
-             &1["status"] in @active and &1["nodeId"] not in delegated and
-               &1["requestId"] not in asked,
-             do:
-               Map.merge(&1, %{
-                 "status" => "interrupted",
-                 "completedAt" => at,
-                 "updatedAt" => at,
-                 "streaming" => false,
-                 "statusDetail" => detail
-               })
-           )},
-          {"message",
-           &if(&1["streaming"] == true or Map.has_key?(&1, "steer"),
-             do:
-               &1 |> Map.delete("steer") |> Map.merge(%{"streaming" => false, "updatedAt" => at})
-           )},
-          # The provider that asked is gone, so nobody can answer an approval now. A
-          # clean shutdown cancelled it; a restart finds it expired. A question goes on
-          # as one answered with a message.
-          {"runtime-request",
-           &cond do
-             question?(&1) ->
-               Map.put(&1, "responseCapability", %{"type" => "message"})
+  # Upstream #27192: a run the MC cut off looked like one the user or its provider
+  # stopped. Each says so once, in the thread; a queued run that never started does not.
+  defp notices(state, patches, at, ended, detail) do
+    title = if ended == "shut down", do: "Server shut down", else: "Server restarted"
+    items = StreamState.get(state, "turn-item")
 
-             &1["status"] == "pending" and &1["id"] not in asked ->
-               Map.merge(&1, %{
-                 "status" => if(trigger == :shutdown, do: "cancelled", else: "expired"),
-                 "responseCapability" => %{
-                   "type" => "not_resumable",
-                   "reason" => "The server #{ended} before this runtime request was resolved."
-                 },
-                 "resolvedAt" => at
-               })
+    cut =
+      for {"run", id, patch} <- patches,
+          run = Patch.apply(StreamState.fetch(state, "run", id), patch),
+          run["cutOffBy"] != nil,
+          not Map.has_key?(items, "turn-item:server-stop:#{id}"),
+          do: run
 
-             true ->
-               nil
-           end},
-          {"provider-thread",
-           &if(&1["status"] == "active",
-             do: Map.merge(&1, %{"status" => "idle", "updatedAt" => at})
-           )}
-        ],
-        {id, entity} <- entities(state, kind),
-        id not in left and entity["runId"] not in capturing,
-        next = fun.(entity),
-        next != nil,
-        patch = Patch.diff(entity, next),
-        patch != :unchanged,
-        do: {kind, id, patch}
+    # Numbered only when there is a notice to number: a settle that cut nothing off (a
+    # message left streaming in a run gone to disk) need not read the thread's items.
+    first = if cut == [], do: 0, else: HalC2.Orchestration.next_ordinal(state)
+
+    for {run, n} <- Enum.with_index(cut) do
+      id = "turn-item:server-stop:#{run["id"]}"
+
+      ids = %{
+        thread: run["threadId"],
+        run: run["id"],
+        root_node: run["rootNodeId"],
+        provider_thread: run["providerThreadId"]
+      }
+
+      item =
+        Entities.turn_item(ids, id, "system_notice", first + n, "completed", at, %{
+          "title" => title,
+          "message" => detail
+        })
+
+      HalC2.Orchestration.create("turn-item", id, item)
+    end
   end
 end

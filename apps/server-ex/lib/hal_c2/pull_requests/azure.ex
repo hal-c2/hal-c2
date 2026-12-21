@@ -4,7 +4,8 @@ defmodule HalC2.PullRequests.Azure do
   (`pullRequests.checks`), conversation (`pullRequests.activity`) and diff
   (`pullRequests.diff`), read through `az` in the shapes `HalC2.PullRequests.GitHub`
   answers them: `az repos pr` where the CLI has a command, `az devops invoke` for the
-  REST routes it has none for. Nothing is changed here.
+  REST routes it has none for. Its actions and review requests go through
+  `az repos pr update` and `az repos pr reviewer`.
 
   A read is bound to the organization, project and repository the project names (its
   own remote, or the repository a reference named, `HalC2.PullRequests` relabels a
@@ -65,16 +66,21 @@ defmodule HalC2.PullRequests.Azure do
     end
   end
 
+  @actions ~w(merge ready draft close reopen enable-auto-merge disable-auto-merge)
+
   @doc """
   What Azure DevOps can do here, as `PullRequestCapabilities`: the pull request is read,
-  with its checks, conversation and diff; nothing is changed, and no viewed marks are kept.
+  with its checks, conversation and diff, and its actions run. Azure squashes as a
+  completion option and has no rebase of its own. Review requests name an email address
+  or an identity id: nothing in `az repos` lists who could be named. Comments are
+  changed on Azure itself, and no viewed marks are kept.
   """
   def capabilities,
     do: %{
       "diff" => true,
       "comment" => false,
-      "actions" => [],
-      "mergeMethods" => [],
+      "actions" => @actions,
+      "mergeMethods" => ~w(merge squash),
       "search" => true,
       "reactions" => false,
       "review" => %{
@@ -83,8 +89,73 @@ defmodule HalC2.PullRequests.Azure do
         "resolve" => false,
         "verdicts" => []
       },
-      "reviewers" => %{"request" => false, "listCandidates" => false}
+      "reviewers" => %{"request" => true, "listCandidates" => false},
+      "edit" => %{"changeRequest" => false, "comment" => false}
     }
+
+  @doc """
+  Runs `action` (one of `capabilities/0`'s) on `project`'s pull request `number`,
+  merging or arranging auto-complete by `merge` (`"merge"` or `"squash"`). Azure says
+  nothing of what the user may do, so its own refusal is what the user is shown.
+  """
+  def action(project, number, action, merge) do
+    squash = ["--squash", "#{merge == "squash"}"]
+
+    flags =
+      case action do
+        "merge" -> ["--status", "completed" | squash]
+        "enable-auto-merge" -> ["--auto-complete", "true" | squash]
+        "disable-auto-merge" -> ["--auto-complete", "false"]
+        "ready" -> ["--draft", "false"]
+        "draft" -> ["--draft", "true"]
+        "close" -> ["--status", "abandoned"]
+        "reopen" -> ["--status", "active"]
+      end
+
+    with {:ok, project} <- bind(project),
+         {:ok, _pr} <- pull_request(project, number),
+         {:ok, _} <- az(project, ["repos", "pr", "update", "--id", "#{number}" | flags]),
+         do: :ok
+  end
+
+  @doc """
+  Asks `reviewers` (`%{"id" => ...}`) to review `project`'s pull request `number`, or
+  takes the request back when `requested` is false. A name `az` would read as an option
+  is refused before Azure is asked anything (`AzureDevOpsReviewerNameError`).
+  """
+  def request_reviewers(project, number, reviewers, requested) do
+    ids = for %{"id" => id} <- List.wrap(reviewers), do: if(is_binary(id), do: String.trim(id))
+
+    cond do
+      ids == [] or Enum.any?(ids, &(&1 in [nil, ""] or String.starts_with?(&1, "-"))) ->
+        {:error, {:invalid, "A reviewer is named by an email address or an identity id."}}
+
+      true ->
+        verb = if requested == false, do: "remove", else: "add"
+
+        with {:ok, project} <- bind(project),
+             {:ok, _pr} <- pull_request(project, number),
+             {:ok, _} <-
+               az(project, [
+                 "repos",
+                 "pr",
+                 "reviewer",
+                 verb,
+                 "--id",
+                 "#{number}",
+                 "--reviewers" | ids
+               ]),
+             do: :ok
+    end
+  end
+
+  @doc """
+  `project`'s pull request `number` as `az repos pr show` answers it, once it is known
+  to be in the project's repository.
+  """
+  def show(project, number) do
+    with {:ok, project} <- bind(project), do: pull_request(project, number)
+  end
 
   @doc """
   `project`'s pull request `number` in `PullRequestDetail`'s host fields with its checks:
@@ -124,13 +195,14 @@ defmodule HalC2.PullRequests.Azure do
               do: %{"name" => name, "color" => nil}
             ),
           "checks" => checks,
-          "mergeCapabilities" => %{"merge" => false, "squash" => false, "rebase" => false},
+          # Azure says nothing of what the user may do: all it has is offered.
+          "mergeCapabilities" => %{"merge" => true, "squash" => true, "rebase" => false},
           "viewerPermissions" => %{
-            "actions" => [],
+            "actions" => @actions,
             "comment" => false,
             "resolve" => false,
             "verdicts" => [],
-            "requestReviewers" => false
+            "requestReviewers" => true
           }
         })
         |> put_present("headSha", commit_id(pr["lastMergeSourceCommit"]))

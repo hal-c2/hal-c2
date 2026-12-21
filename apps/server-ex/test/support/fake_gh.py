@@ -13,7 +13,9 @@
 # login) answers a batched GraphQL summary read alias by alias, whichever pull requests
 # it asks for and in whatever order; one it does not know is null. A pull request node
 # with "commentsUnreadable" is answered without its comments, and with the error
-# GitHub gives for a field it could not resolve at that alias's comments.
+# GitHub gives for a field it could not resolve at that alias's comments. One with
+# "accessRefused" is answered null, with the FORBIDDEN error GitHub gives a token or
+# an organization's SAML enforcement that refuses it.
 # A rule with "bodies" (the same {"owner/name#number": pullRequest node}) answers a
 # GraphQL `nodes(ids:)` read of comments and reviews with the "body" of the
 # comment and review nodes whose "id" it asks for, in order; one it does not know is null.
@@ -57,6 +59,10 @@ def summaries(rule, stdin):
         r'(s\d+): repository\(owner: "([^"]+)", name: "([^"]+)"\) \{ pullRequest\(number: (\d+)\)', query
     ):
         pr = rule["summaries"].get(f"{owner}/{name}#{number}")
+        if pr and pr.get("accessRefused"):
+            pr = None
+            errors.append({"type": "FORBIDDEN", "path": [alias, "pullRequest"],
+                           "message": "Resource not accessible by integration"})
         if pr and pr.get("commentsUnreadable"):
             pr = {**pr, "comments": None}
             del pr["commentsUnreadable"]
@@ -141,7 +147,9 @@ if "--in-file" in args:
 # One write per line on an appending descriptor, so calls running at once never interleave
 # their lines: a buffered file splits a long line into several writes.
 log = os.open(os.environ["FAKE_GH_LOG"], os.O_WRONLY | os.O_APPEND | os.O_CREAT)
-os.write(log, (json.dumps({"cmd": cmd, "args": args, "stdin": stdin, "cwd": os.getcwd()}) + "\n").encode())
+os.write(log, (json.dumps({"cmd": cmd, "args": args, "stdin": stdin, "cwd": os.getcwd(),
+                           "gitlabHost": os.environ.get("GITLAB_HOST"),
+                           "ghToken": os.environ.get("GH_TOKEN")}) + "\n").encode())
 os.close(log)
 
 joined = " ".join(args)

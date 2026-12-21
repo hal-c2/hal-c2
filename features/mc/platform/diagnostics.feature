@@ -176,7 +176,7 @@ Feature: MC diagnostics
     And other requests still do
 
   # Legacy: apps/server/src/observability/RpcInstrumentation.ts (observeRpcEffect, observeRpcStream), Attributes.ts (outcomeFromExit)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: Requests are counted by how they ended
     When a client's request <ending>
     Then the MC counts it with the outcome "<outcome>"
@@ -188,9 +188,10 @@ Feature: MC diagnostics
       | fails                                         | failure   |
       | is stopped because the client left            | interrupt |
       | is a subscription that ends with an error     | failure   |
+      | is a subscription that ends in success        | success   |
 
   # Legacy: apps/server/src/observability/Attributes.ts (normalizeModelMetricLabel), Metrics.ts
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: Metrics name a model's family, never the model
     When a turn runs on the model "<model>"
     Then its metrics carry the model label "<label>"
@@ -223,7 +224,7 @@ Feature: MC diagnostics
     And it is never above the host's total memory
 
   # Legacy: apps/server/src/resourceTelemetry/HostResources.ts (Cache with a five second TTL)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Many clients asking for the host's resources cause one reading
     Given three clients ask for the host's resources within five seconds
     Then the host is read once and all three get that reading
@@ -250,7 +251,7 @@ Feature: MC diagnostics
 
   # Legacy: apps/server/src/resourceTelemetry/ResourceTelemetryHistory.ts ("prorates a cumulative delta that crosses the history window boundary",
   #   "uses the preceding sample as a baseline without attributing pre-window deltas", "retains cumulative baselines while a process is absent")
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: CPU time and I/O in a history window count only what happened inside it
     Given a process whose counters were read before and during the window
     When a client asks for resource history over that window
@@ -261,6 +262,7 @@ Feature: MC diagnostics
       | what the process did before the window started is not attributed to the window               |
       | a reading that straddles the window's start is shared out by the time that falls inside      |
       | a process missing from one sample keeps its earlier reading as its baseline for the next     |
+      | a process that started inside the window counts what it did before its first reading         |
 
   # Legacy: apps/server/src/resourceTelemetry/Model.ts (delta, MAX_DELTA_INTERVAL_MS)
   @mc @priority-high
@@ -283,8 +285,7 @@ Feature: MC diagnostics
     Then the new process is counted from zero rather than as a continuation of the old one
 
   # Legacy: apps/server/src/resourceTelemetry/Model.ts (processStarts, processExits per group)
-  # The MC reports 0 for both today (diagnostics.ex).
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: The monitor counts the processes it saw start and exit
     Given the MC saw an agent process start and exit between two samples
     When a client reads the resource telemetry
@@ -292,13 +293,15 @@ Feature: MC diagnostics
     And the total across everything HAL-C2 runs shows them too
 
   # Legacy: apps/server/src/resourceTelemetry/Model.ts (tree ordering by depth then id)
-  @backlog @mc @priority-low
+  # The MC lists only the processes under its own, so no listed process lacks a parent:
+  # the legacy rule for those (after the rooted trees) has nothing to order here.
+  @mc @priority-low
   Scenario: The process list is ordered as a tree
     Given the MC started a provider that started two helpers
     When a client asks for the MC's process diagnostics
     Then each process is listed right after its parent, followed by that process's own children
     And a process's children are ordered by id
-    And a process whose parent is not in the list is placed after the trees that are
+    And the list starts at the MC's own process
 
   @mc @priority-high
   Scenario: The trace file rolls over at 10 MiB and keeps ten older files
@@ -405,7 +408,7 @@ Feature: MC diagnostics
     When a provider sends an event that belongs to no thread
     Then the event is written to the shared provider log
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Provider event logging that cannot start does not stop the MC
     Given provider event logging is on
     And the provider log folder cannot be created
@@ -421,21 +424,21 @@ Feature: MC diagnostics
     Then the turn carries on
     And the MC logs a warning about the write
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Provider event logs hold HAL-C2's own events beside the provider's
     Given provider event logging is on
     When a provider runs a turn
     Then the log holds the events as the provider sent them
     And the events HAL-C2 made of them
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A running tool's growing output is logged once it settles
     Given provider event logging is on
     When a provider reports a tool's output growing while the tool runs
     Then the log keeps the tool's start and its final result
     And not each intermediate snapshot
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Raw frames are not logged when their decoded form is
     Given provider event logging is on
     When a provider's raw frame is decoded
@@ -566,13 +569,13 @@ Feature: MC diagnostics
     And it files a report only after the user explicitly agrees
 
   # Upstream #32905: every status refresh of a repository without a remote counted as a failure.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A repository without a remote adds no failures to diagnostics
     Given a project's repository has no remote
     When its git status refreshes
     Then diagnostics count no failure for it
   # Upstream #34488: a failed stdout log write on a full disk crashed the MC process.
-  @backlog @mc
+  @mc
   Scenario: A full disk does not crash the MC through a failed log write
     Given the filesystem holding the MC's log output becomes completely full
     When the MC writes log lines while handling requests
@@ -616,8 +619,9 @@ Feature: MC diagnostics
     Then the draft stays on the original machine and the user sees the reason
 
   # Upstream #35975: Codex protocol records from a shared app-server were written to _global
-  # instead of the thread's own protocol log file.
-  @backlog @mc @priority-low
+  # instead of the thread's own protocol log file. The MC never shares one: each Codex thread
+  # runs its own app-server, logged under that thread (codex/thread_runtime.ex).
+  @dropped @mc @priority-low
   Scenario: Codex protocol records are written to the log of the thread they belong to
     Given two Codex threads share one Codex app-server process
     When protocol records arrive carrying a thread identifier

@@ -478,12 +478,7 @@ defmodule HalC2.Usage do
       |> Enum.join(" ")
 
     {%{
-       "fingerprint" => %{
-         "hostId" => host,
-         "provider" => provider,
-         "resolvedHomePath" => dir,
-         "volumeId" => source.volume
-       },
+       "fingerprint" => fingerprint(host, provider, dir, source.volume),
        "status" => status,
        "scannedFiles" => scanned,
        "skippedFiles" => skipped,
@@ -493,17 +488,119 @@ defmodule HalC2.Usage do
      }, aggregator}
   end
 
+  # A directory on a Windows PC's own disks, or in one of its WSL distros, is one a
+  # Windows MC and a WSL MC on that PC can both read, under different paths and with
+  # different inodes (upstream #24319). It is fingerprinted by the PC
+  # (`windows_machine/0`) and its Windows path instead, which both work out alike, so
+  # clients count it once. Anything else, or a PC that cannot be named, keeps this
+  # MC's host and the directory's inode.
+  defp fingerprint(host, provider, dir, volume) do
+    os = Application.get_env(:hal_c2, :os_type, :os.type())
+
+    {host, dir, volume} =
+      with path when is_binary(path) <- windows_path(dir, os, HalC2.Wsl.wsl?()),
+           machine when is_binary(machine) <- windows_machine(os) do
+        {"windows:" <> machine, path, ""}
+      else
+        _ -> {host, dir, volume}
+      end
+
+    %{"hostId" => host, "provider" => provider, "resolvedHomePath" => dir, "volumeId" => volume}
+  end
+
+  @doc ~S"""
+  `dir`'s path as Windows names it, or nil when it has none: on Windows (`os`) a drive
+  or network path as Windows writes it, under WSL (`wsl?`) a drive mounted at
+  `/mnt/<letter>` as that drive's, and anything else as `wslpath -w` gives it (a
+  distro's own files are `\\wsl.localhost\<distro>\...`). The drive letter is upper
+  case and `\\wsl$\` is written `\\wsl.localhost\`, so both sides write it alike.
+  """
+  def windows_path(dir, os, wsl?)
+
+  def windows_path(dir, {:win32, _}, _wsl?) do
+    case String.replace(dir, "/", "\\") do
+      <<drive, ":", rest::binary>> when drive in ?a..?z or drive in ?A..?Z ->
+        String.upcase(<<drive>>) <> ":" <> rest
+
+      "\\\\" <> share ->
+        "\\\\" <> Regex.replace(~r/\Awsl\$(?=\\|\z)/i, share, "wsl.localhost")
+
+      # Windows writes every path it expands with a drive or a share; another is a
+      # stand-in host's, which keeps its folders under the real one's (tests).
+      "\\" <> _ = path ->
+        path
+
+      _ ->
+        nil
+    end
+  end
+
+  def windows_path(dir, {:unix, :linux}, true) do
+    case Regex.run(~r{\A/mnt/([a-zA-Z])(/.*)?\z}s, dir) do
+      [_, drive | rest] -> windows_path(drive <> ":" <> Enum.join(rest), {:win32, :nt}, false)
+      nil -> wslpath(dir)
+    end
+  end
+
+  def windows_path(_dir, _os, _wsl?), do: nil
+
+  # `wslpath` is found on the PATH and given a fixed flag and the path as one argument.
+  # sobelow_skip ["CI.System"]
+  defp wslpath(dir) do
+    with exe when is_binary(exe) <- System.find_executable("wslpath"),
+         {out, 0} <- System.cmd(exe, ["-w", dir], stderr_to_stdout: true),
+         out when out != "" <- String.trim(out) do
+      windows_path(out, {:win32, :nt}, false)
+    else
+      _ -> nil
+    end
+  end
+
+  # The PC's own id, the `MachineGuid` Windows keeps in its registry, which a Windows MC
+  # reads with `reg` and a WSL MC with Windows' `reg.exe`. Kept once read; nil while it
+  # cannot be, so a later scan asks again.
+  # sobelow_skip ["CI.System"]
+  defp windows_machine(os) do
+    with nil <- :persistent_term.get({__MODULE__, :windows_machine}, nil),
+         exe when is_binary(exe) <-
+           System.find_executable(if(os == {:unix, :linux}, do: "reg.exe", else: "reg")),
+         {out, 0} <-
+           System.cmd(
+             exe,
+             ["query", "HKLM\\SOFTWARE\\Microsoft\\Cryptography", "/v", "MachineGuid"],
+             stderr_to_stdout: true
+           ),
+         [_, id] <- Regex.run(~r/MachineGuid\s+REG_SZ\s+(\S+)/, out) do
+      id = String.downcase(id)
+      HalC2.PersistentTerm.put({__MODULE__, :windows_machine}, id)
+      id
+    else
+      id when is_binary(id) -> id
+      _ -> nil
+    end
+  end
+
   # A usage-source plugin's source (`HalC2.Plugins.UsageSource`): its records bucket
   # under the plugin's id, and the source is fingerprinted by what the plugin read.
-  defp aggregate_plugin({plugin, source}, aggregator, host) do
-    {aggregator, malformed} =
-      Enum.reduce(source["records"], {aggregator, 0}, fn record, {aggregator, malformed} ->
+  # What each account named in the records used in the window goes along with the
+  # source: one row an account, however many hours and models it used.
+  @doc false
+  def aggregate_plugin({plugin, source}, aggregator, host) do
+    {aggregator, malformed, accounts} =
+      Enum.reduce(source["records"], {aggregator, 0, %{}}, fn record,
+                                                              {aggregator, malformed, accounts} ->
         case plugin_record(record) do
-          {record, count} ->
-            {elem(Aggregator.add(aggregator, plugin, record, count), 1), malformed}
+          {record, count, account} ->
+            case Aggregator.add(aggregator, plugin, record, count) do
+              {true, aggregator} ->
+                {aggregator, malformed, add_account(accounts, account, record, count, aggregator)}
+
+              {false, aggregator} ->
+                {aggregator, malformed, accounts}
+            end
 
           nil ->
-            {aggregator, malformed + 1}
+            {aggregator, malformed + 1, accounts}
         end
       end)
 
@@ -534,8 +631,31 @@ defmodule HalC2.Usage do
        "distinctSessions" => 0,
        "message" => if(message != "", do: message),
        "label" => if(label == "", do: plugin, else: label),
-       "countsInTotals" => source["countsInTotals"] != false
+       "countsInTotals" => source["countsInTotals"] != false,
+       "accounts" =>
+         accounts
+         |> Enum.sort_by(fn {name, {_, tokens, _}} -> {-tokens, name} end)
+         |> Enum.map(fn {name, {requests, tokens, cost}} ->
+           %{
+             "account" => name,
+             "requests" => requests,
+             "totalTokens" => tokens,
+             "costUsd" => cost
+           }
+         end)
      }, aggregator}
+  end
+
+  defp add_account(accounts, nil, _record, _count, _aggregator), do: accounts
+
+  defp add_account(accounts, account, record, count, aggregator) do
+    {uncached, cached, creation, output, _reasoning} = elem(record, 3)
+    tokens = uncached + cached + creation + output
+    cost = Aggregator.cost(aggregator, record)
+
+    Map.update(accounts, account, {count, tokens, cost}, fn {r, t, c} ->
+      {r + count, t + tokens, c + cost}
+    end)
   end
 
   defp plugin_record(%{"at" => at, "model" => model} = record)
@@ -550,8 +670,11 @@ defmodule HalC2.Usage do
       cost = record["costUsd"]
       cost = if is_number(cost) and cost >= 0, do: cost
 
+      account = if is_binary(record["account"]), do: String.trim(record["account"])
+
       {{DateTime.to_unix(time, :millisecond), model, "", totals, cost, nil, nil},
-       if(is_integer(record["requests"]), do: max(record["requests"], 0), else: 1)}
+       if(is_integer(record["requests"]), do: max(record["requests"], 0), else: 1),
+       if(account != "", do: account)}
     else
       _ -> nil
     end

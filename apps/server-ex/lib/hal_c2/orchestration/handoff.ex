@@ -1152,9 +1152,10 @@ defmodule HalC2.Orchestration.Handoff do
 
   # A message the MC sent for the agent (a delegated task's result, a wake) carries a
   # `notification`: it says what happened, and is no one's request. One another
-  # thread's agent sent (`HalC2.Mcp`) is that agent's request, said as such.
+  # thread's agent sent (`HalC2.Mcp`) is that agent's request, said as such. A quote of
+  # an earlier reply reads as the words it quotes and the user's comment, not its link.
   defp message_entry(message) do
-    case String.trim(message["text"] || "") do
+    case replayed_text(message) do
       "" ->
         []
 
@@ -1163,6 +1164,22 @@ defmodule HalC2.Orchestration.Handoff do
     end
     |> Enum.map(fn {run, at, {kind, value}} -> {run, at, kind, value} end)
   end
+
+  # A message of only images was read by its provider as the attached-files prompt
+  # (`HalC2.ComposerContext.for_provider/3`); the next one reads the same.
+  defp replayed_text(%{"role" => "user"} = message) do
+    text = message["text"] || ""
+    prompt = HalC2.ComposerContext.for_provider(text, nil, List.wrap(message["attachments"]))
+
+    # Only that prompt is taken: the rest of the text replays as stored, quotes as their words.
+    if prompt != HalC2.ComposerContext.for_provider(text, nil),
+      do: prompt,
+      else: plain_text(text)
+  end
+
+  defp replayed_text(message), do: plain_text(message["text"] || "")
+
+  defp plain_text(text), do: String.trim(HalC2.ComposerContext.plain_citations(text))
 
   # The other attachments stay behind, but a message folded into a file
   # (`HalC2.Attachments.fold_long_text/3`) is the user's words: its text names the file,
@@ -1818,13 +1835,14 @@ defmodule HalC2.Orchestration.Handoff do
   defp legacy_section(%{"type" => type} = item, left)
        when type in ~w(user_message assistant_message) do
     label = if type == "user_message", do: "User:\n", else: "Assistant:\n"
-    whole = label <> (item["text"] || "")
+    text = HalC2.ComposerContext.plain_citations(item["text"] || "")
+    whole = label <> text
     marked = label <> "... "
 
     if String.length(whole) <= left do
       whole
     else
-      case word_tail(item["text"], left - String.length(marked)) do
+      case word_tail(text, left - String.length(marked)) do
         "" -> nil
         tail -> marked <> tail
       end

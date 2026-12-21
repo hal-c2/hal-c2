@@ -26,7 +26,16 @@ export interface CursorSdk {
   /** `CURSOR_API_KEY`, which replaces the stored sign-in. */
   readonly envApiKey: string | undefined;
   readonly createAgent: (options: AgentOptions) => Promise<CursorAgent>;
-  readonly resumeAgent: (agentId: string, options: AgentOptions) => Promise<CursorAgent>;
+  /**
+   * Resumes an agent from the store of `storeCwd`, the directory it was started in,
+   * when that is not the one it now runs in (`options.local.cwd`): Cursor keeps a
+   * local agent in the store of its working directory.
+   */
+  readonly resumeAgent: (
+    agentId: string,
+    options: AgentOptions,
+    storeCwd?: string,
+  ) => Promise<CursorAgent>;
   readonly listModels: (apiKey: string) => Promise<
     ReadonlyArray<{
       readonly id: string;
@@ -54,7 +63,68 @@ export interface CursorAgent {
   readonly agentId: string;
   readonly send: (message: string | SDKUserMessage, options: SendOptions) => Promise<CursorRun>;
   readonly close: () => void;
+  /** One page of the agent's runs; Cursor's local stores list them oldest first. */
+  readonly listRuns?: (cursor: string | undefined) => Promise<RunPage>;
+  readonly cancelRun?: (runId: string) => Promise<void>;
+  /** How full the agent's context is at its latest checkpoint, when Cursor saved one. */
+  readonly contextUsage?: () => Promise<ContextUsage | undefined>;
 }
+
+export interface ContextUsage {
+  readonly usedTokens: number;
+  readonly maxTokens: number;
+}
+
+/** The tokens one turn of a run used, as Cursor's `turn-ended` reports them. */
+type TurnUsage = NonNullable<Extract<InteractionUpdate, { type: "turn-ended" }>["usage"]>;
+
+/** ACP's prompt `usage`: a run's turns added up (upstream #36323). */
+export const addUsage = (turns: ReadonlyArray<TurnUsage>) => {
+  if (turns.length === 0) return undefined;
+  const sum = (pick: (turn: TurnUsage) => number) =>
+    turns.reduce((total, turn) => total + pick(turn), 0);
+  const inputTokens = sum((t) => t.inputTokens);
+  const outputTokens = sum((t) => t.outputTokens);
+  const cachedReadTokens = sum((t) => t.cacheReadTokens);
+  const cachedWriteTokens = sum((t) => t.cacheWriteTokens);
+  const reasoned = turns.some((t) => t.reasoningTokens !== undefined);
+  return {
+    // Input and output, as Cursor's SDK totals a turn (`toTokenUsage`) and ACP counts
+    // it; the cache counts are reported beside them, not added.
+    totalTokens: inputTokens + outputTokens,
+    inputTokens,
+    outputTokens,
+    cachedReadTokens,
+    cachedWriteTokens,
+    ...(reasoned ? { thoughtTokens: sum((t) => t.reasoningTokens ?? 0) } : {}),
+  };
+};
+
+export interface RunPage {
+  readonly items: ReadonlyArray<{ readonly id: string; readonly status: string }>;
+  readonly nextCursor?: string | undefined;
+}
+
+/**
+ * The agent's newest running run, read across every page of its run list: local
+ * stores list runs oldest first, so the current run sits on the last page
+ * (upstream #24540). A cursor the list already gave ends the walk.
+ */
+export const findActiveRun = async (
+  list: (cursor: string | undefined) => Promise<RunPage>,
+): Promise<{ readonly id: string } | undefined> => {
+  const seen = new Set<string>();
+  let active: { readonly id: string } | undefined;
+  let cursor: string | undefined;
+  do {
+    const page = await list(cursor);
+    active = page.items.findLast((run) => run.status === "running") ?? active;
+    cursor = page.nextCursor;
+    if (cursor !== undefined && seen.has(cursor)) break;
+    if (cursor !== undefined) seen.add(cursor);
+  } while (cursor !== undefined);
+  return active;
+};
 
 export interface CursorRun {
   readonly wait: () => Promise<{
@@ -110,6 +180,16 @@ interface Session {
   run: CursorRun | undefined;
   /** Whether the no-sandbox-on-Windows warning was already shown in this session. */
   warnedNoSandbox: boolean;
+  /**
+   * Whether the next send may cancel a run the store still lists as running: a
+   * resumed agent's first send, whose run an earlier process left behind.
+   */
+  recoverActiveRun: boolean;
+  /**
+   * Whether a Stop came for the prompt in flight, which may have no run to cancel yet:
+   * one still being sent, or one recovering from a run an earlier process left behind.
+   */
+  stopped: boolean;
 }
 
 export function makeCursorAcp(input: {
@@ -321,13 +401,19 @@ export function makeCursorAcp(input: {
     // Everything that can refuse the session runs before an agent exists, so
     // a refused open never orphans one. The account read is the probe's alone.
     const { options, catalogError } = await modelOption(key, model.id, stored);
-    const probe = (params._meta as { readonly probe?: unknown } | undefined)?.probe === true;
+    const meta = params._meta as
+      | { readonly probe?: unknown; readonly sessionCwd?: unknown }
+      | undefined;
+    const probe = meta?.probe === true;
+    // Where the session was started, when its thread has moved since (a worktree).
+    const storeCwd =
+      typeof meta?.sessionCwd === "string" && meta.sessionCwd !== cwd ? meta.sessionCwd : undefined;
     const who = probe ? await account(key, stored) : undefined;
     const servers = mcpServers(params.mcpServers);
     const agent = await guard(
       agentId === undefined
         ? sdk.createAgent(agentOptions(cwd, key, model, servers))
-        : sdk.resumeAgent(agentId, agentOptions(cwd, key, model, servers)),
+        : sdk.resumeAgent(agentId, agentOptions(cwd, key, model, servers), storeCwd),
     );
     sessions.get(agent.agentId)?.agent.close();
     sessions.set(agent.agentId, {
@@ -336,6 +422,8 @@ export function makeCursorAcp(input: {
       mode: "agent",
       run: undefined,
       warnedNoSandbox: false,
+      recoverActiveRun: agentId !== undefined,
+      stopped: false,
     });
     return {
       ...(agentId === undefined ? { sessionId: agent.agentId } : {}),
@@ -409,28 +497,64 @@ export function makeCursorAcp(input: {
       (childSession, update) => notify(childSession, update),
       { suppressText: compacting },
     );
-    const run = await guard(
-      current.agent.send(message, {
-        model: current.model,
-        mode: current.mode,
-        // No servers on a send: the SDK turns a send's into an override that
-        // replaces the user's own. HAL-C2's ride at creation and resume
-        // instead, where they merge with the settings' servers.
-        onDelta: ({ update }) => updates(update),
-      }),
-    );
+    const used: TurnUsage[] = [];
+    const send = () =>
+      guard(
+        current.agent.send(message, {
+          model: current.model,
+          mode: current.mode,
+          // No servers on a send: the SDK turns a send's into an override that
+          // replaces the user's own. HAL-C2's ride at creation and resume
+          // instead, where they merge with the settings' servers.
+          onDelta: ({ update }) => {
+            if (update.type === "turn-ended" && update.usage !== undefined) used.push(update.usage);
+            return updates(update);
+          },
+        }),
+      );
+    const recover = current.recoverActiveRun;
+    current.recoverActiveRun = false;
+    current.stopped = false;
+    const run = await send().catch(async (cause: unknown) => {
+      // A run an earlier process left running blocks the resumed agent's sends
+      // until it is cancelled; it is cancelled once, and the send tried again.
+      const { listRuns, cancelRun } = current.agent;
+      if (!recover || listRuns === undefined || cancelRun === undefined) throw cause;
+      if (!/already has active run/i.test(cause instanceof Error ? cause.message : String(cause)))
+        throw cause;
+      const active = await findActiveRun(listRuns);
+      if (active === undefined) throw cause;
+      await cancelRun(active.id);
+      // A Stop while the old run was found and cancelled is not undone by a resend.
+      return current.stopped ? undefined : send();
+    });
+    if (run === undefined) return { stopReason: "cancelled" };
     current.run = run;
+    // A Stop that came while the run was being sent stops it now that it exists.
+    if (current.stopped) await run.cancel();
     try {
       const result = await run.wait();
       const failure = updates.finish(result);
-      if (result.status === "cancelled") return { stopReason: "cancelled" };
+      if (failure === undefined || result.status === "cancelled") {
+        // The context meter: Cursor keeps the fill on its checkpoint, not its deltas.
+        const fill = await current.agent.contextUsage?.().catch(() => undefined);
+        if (fill !== undefined)
+          notify(sessionId, {
+            sessionUpdate: "usage_update",
+            used: fill.usedTokens,
+            size: fill.maxTokens,
+          });
+      }
+      const usage = addUsage(used);
+      const answer = usage === undefined ? {} : { usage };
+      if (result.status === "cancelled") return { stopReason: "cancelled", ...answer };
       if (failure !== undefined)
         throw new RpcError(
           -32603,
           explainFailure(failure.message, current.model.id, input.mode),
           failure.code ? { code: failure.code } : undefined,
         );
-      return { stopReason: "end_turn" };
+      return { stopReason: "end_turn", ...answer };
     } finally {
       current.run = undefined;
     }
@@ -537,7 +661,10 @@ export function makeCursorAcp(input: {
       return;
     }
     if (message.method === "session/cancel") {
-      await sessions.get(String(message.params?.sessionId))?.run?.cancel();
+      const found = sessions.get(String(message.params?.sessionId));
+      if (found === undefined) return;
+      found.stopped = true;
+      await found.run?.cancel();
       return;
     }
     if (message.id === undefined) return;

@@ -711,12 +711,11 @@ defmodule HalC2.Mcp.Tools.Threads do
     provider =
       Enum.find(HalC2.Settings.providers_for(project_id), &(&1["instanceId"] == instance))
 
-    models = for model <- (provider && provider["models"]) || [], do: model["slug"]
-
-    if models == [] or model in models,
-      do: :ok,
-      else:
-        {:error, "model_unavailable", "Model #{model} is not advertised by provider #{instance}."}
+    HalC2.Orchestration.Delegation.model_advertised(
+      (provider && provider["models"]) || [],
+      instance,
+      model
+    )
   end
 
   defp model_offered(_project_id, _selection), do: :ok
@@ -745,8 +744,6 @@ defmodule HalC2.Mcp.Tools.Threads do
           do: inherited["model"],
           else: get_in(provider || %{}, ["models", Access.at(0), "slug"])
 
-    models = for model <- (provider && provider["models"]) || [], do: model["slug"]
-
     cond do
       instance == :none ->
         {:error, "provider_unavailable",
@@ -770,9 +767,8 @@ defmodule HalC2.Mcp.Tools.Threads do
       model == nil ->
         {:error, "model_unavailable", "Provider #{instance} has no model available."}
 
-      target["model"] != nil and models != [] and target["model"] not in models ->
-        {:error, "model_unavailable",
-         "Model #{target["model"]} is not advertised by provider #{instance}."}
+      refused = unadvertised(provider["models"] || [], instance, target["model"]) ->
+        refused
 
       instance == inherited["instanceId"] and model == inherited["model"] and
           target["options"] == nil ->
@@ -784,6 +780,11 @@ defmodule HalC2.Mcp.Tools.Threads do
       true ->
         {:ok, %{"instanceId" => instance, "model" => model, "options" => target["options"]}}
     end
+  end
+
+  defp unadvertised(models, instance, model) do
+    with :ok <- HalC2.Orchestration.Delegation.model_advertised(models, instance, model),
+         do: nil
   end
 
   # One provider's entry in orchestrator_capabilities, narrowed by the call's arguments.

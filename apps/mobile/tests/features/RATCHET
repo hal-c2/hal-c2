@@ -576,6 +576,112 @@ navigation/keybindings.feature: The thread's own menu offers Force stop only whi
 navigation/layout.feature: Opening the right panel puts the thread details away in a window under 1400 pixels
 navigation/layout.feature: Opening the thread details puts the right panel's tab away in a window under 1400 pixels
 navigation/layout.feature: Shrinking the window under 1400 pixels with both side columns open keeps the thread details
+planning/planner.feature: A group folds and unfolds from the keyboard
+planning/planner.feature: A late answer to an apply stays with the run it applied
+planning/planner.feature: A milestone without a date has no marker
+planning/planner.feature: A proposal of only a status update can be applied
+planning/planner.feature: A proposal shows on the Gantt chart before it is applied
+planning/planner.feature: A reset made while the settings save is kept for the next save
+planning/planner.feature: A run on another MC names that MC's task
+planning/planner.feature: A save whose read-back fails is what the next save starts from
+planning/planner.feature: A screen reader names the planner's settings when the board's date fields are <dates> [acme/3, picked from a list]
+planning/planner.feature: A screen reader names the planner's settings when the board's date fields are <dates> [acme/9, typed in]
+planning/planner.feature: A task names a project the MC no longer offers
+planning/planner.feature: A task that ends before its baseline says how many days early
+planning/planner.feature: A task's thread keeps the task mark once its run is discarded
+planning/planner.feature: A task's thread stops following the plan once it no longer shows the task [the user opens the thread of a run of "Reschedule"]
+planning/planner.feature: A task's thread stops following the plan once it no longer shows the task [the work on "API" is discarded]
+planning/planner.feature: A user links a pull request of a GitHub Enterprise host by its web address
+planning/planner.feature: An action the canvas left without a prompt cannot be picked on the Planner page
+planning/planner.feature: An action's thread shows its run above the conversation
+planning/planner.feature: Changing an action's label again while its save is read back keeps the prompt the canvas changed
+planning/planner.feature: Saving an action's label keeps the prompt the canvas changed since the settings were read
+planning/planner.feature: Starting work is always on one task
+planning/planner.feature: The Gantt chart draws tasks, milestones, dependencies and today
+planning/planner.feature: The address <address> is not a pull request's and cannot be linked [acme/..#12]
+planning/planner.feature: The address <address> is not a pull request's and cannot be linked [ftp://github.example.com/acme/other/pull/12]
+planning/planner.feature: The address <address> is not a pull request's and cannot be linked [https://[1:2]/acme/other/pull/12]
+planning/planner.feature: The address <address> is not a pull request's and cannot be linked [https://git_hub.example.com/acme/other/pull/12]
+planning/planner.feature: The address <address> is not a pull request's and cannot be linked [https://github..example.com/acme/other/pull/12]
+planning/planner.feature: The address <address> is not a pull request's and cannot be linked [https://github.example.com/../other/pull/12]
+planning/planner.feature: The address <address> is not a pull request's and cannot be linked [https://github.example.com/acme/other/issues/12]
+planning/planner.feature: The address <address> is not a pull request's and cannot be linked [https://github.example.com/acme/other/pull/012]
+planning/planner.feature: The address <address> is not a pull request's and cannot be linked [https://github.example.com/acme/other/pull/9007199254740993]
+planning/planner.feature: The address <address> is not a pull request's and cannot be linked [https://github.example.com:99999/acme/other/pull/12]
+planning/planner.feature: The address <address> is not a pull request's and cannot be linked [https://user:token@github.example.com/acme/other/pull/12]
+planning/planner.feature: The board grouped by milestone moves a task to another milestone
+planning/planner.feature: The board grouped by parent moves a subtask to another parent
+planning/planner.feature: The board moves a task between states
+planning/planner.feature: The board not grouped shows every task in one column
+planning/planner.feature: The board shows dropped work
+planning/planner.feature: The chart reaches back to a baseline long before the plan
+planning/planner.feature: The list scrolls sideways to columns wider than it
+planning/planner.feature: The list shows the fields the view picks
+planning/planner.feature: The settings do not save while a count reads what it cannot be
+planning/planner.feature: The settings edit each action's prompt and reset it
+planning/planner.feature: The settings name a model and project the MC no longer offers
+planning/planner.feature: The settings save again only once the last save is read back
+planning/planner.feature: The settings say why the board's date fields could not be read
+planning/planner.feature: The settings take no count the MC refuses
+planning/planner.feature: The settings unmap a date field of the board
+planning/planner.feature: The user edits a task from any view
+planning/planner.feature: The user edits a view and saves it
+planning/planner.feature: The user filters a view without saving it
+planning/planner.feature: The user opens a task from the keyboard on <view> [All tasks]
+planning/planner.feature: The user opens a task from the keyboard on <view> [Board]
+planning/planner.feature: The user opens a task from the keyboard on <view> [Timeline]
+planning/planner.feature: The user picks a view with the keyboard
+planning/planner.feature: The user picks the board and its date fields from lists in the settings
+planning/planner.feature: The user picks the planner's Slack channel in its settings
+planning/planner.feature: What the user changes while the settings save is kept
+plugins/cliproxyapi.feature: The page says when it is connected to a proxy it did not start
+plugins/cliproxyapi.feature: The page says when the proxy refused the management key
+plugins/cliproxyapi.feature: The page says why a proxy gives no usage
+plugins/cliproxyapi.feature: The page says why an instance of the plugin's was not added
+plugins/cliproxyapi.feature: The page shows the proxy, its accounts, usage, keys and log
+plugins/cliproxyapi.feature: The page signs in by asking for the address the browser ended on
+plugins/plugin-contributions.feature: A UI part follows the state its MC part publishes
+plugins/plugin-contributions.feature: A disabled package can be checked to compile without enabling it
+plugins/plugin-contributions.feature: A failed plugin can be restarted from its settings
+plugins/plugin-contributions.feature: A page that could not be fetched is asked for again once its environment is back
+plugins/plugin-contributions.feature: A page whose UI part fails to load shows the error in its tab
+plugins/plugin-contributions.feature: A plugin adds a section to the sidebar
+plugins/plugin-contributions.feature: A plugin card says when this machine cannot start the plugin's sandbox
+plugins/plugin-contributions.feature: A plugin page can be reached from the command palette
+plugins/plugin-contributions.feature: A plugin page is a tab beside the threads
+plugins/plugin-contributions.feature: A plugin page keeps its state while another tab is shown
+plugins/plugin-contributions.feature: A plugin put in the MC's plugins folder is listed once the user looks for it
+plugins/plugin-contributions.feature: A plugin that did not load says why in the plugin list [error, plugin.json is not valid JSON., Failed]
+plugins/plugin-contributions.feature: A plugin that did not load says why in the plugin list [incompatible, It needs a newer MC., Not made for this MC]
+plugins/plugin-contributions.feature: A plugin thread looks like any other thread when the plugin is not running
+plugins/plugin-contributions.feature: A plugin thread shows the plugin's header above the conversation
+plugins/plugin-contributions.feature: A plugin thread shows the plugin's mark in the thread list
+plugins/plugin-contributions.feature: A plugin without its own settings page gets one from its declared settings
+plugins/plugin-contributions.feature: A plugin's own settings page replaces the generated one
+plugins/plugin-contributions.feature: A running plugin is not checked from the plugin list
+plugins/plugin-contributions.feature: A setting whose JSON does not parse cannot be saved
+plugins/plugin-contributions.feature: A thread the plugin keeps out of the list is not in the thread list
+plugins/plugin-contributions.feature: A thread the plugin kept out of the list is listed once the plugin is not running
+plugins/plugin-contributions.feature: A version's tab follows its environment to the version it updates to
+plugins/plugin-contributions.feature: A version's tab stays put when the other version goes away
+plugins/plugin-contributions.feature: An updated plugin's UI parts replace the old ones
+plugins/plugin-contributions.feature: An updated plugin's old UI parts are not kept
+plugins/plugin-contributions.feature: Declining the permissions leaves the plugin disabled
+plugins/plugin-contributions.feature: Disabling the plugin removes its tab and returns to the threads
+plugins/plugin-contributions.feature: Enabling a plugin shows the permissions before it runs
+plugins/plugin-contributions.feature: Opening a thread from a plugin page switches to the threads
+plugins/plugin-contributions.feature: Settings the plugin refuses show its message
+plugins/plugin-contributions.feature: Switching to a plugin tab shows its page and switching back keeps the thread
+plugins/plugin-contributions.feature: The UI part of an MC plugin can call its MC part
+plugins/plugin-contributions.feature: The keyboard moves between the tabs [Reviews, the next tab, Threads]
+plugins/plugin-contributions.feature: The keyboard moves between the tabs [Reviews, the previous tab, Threads]
+plugins/plugin-contributions.feature: The keyboard moves between the tabs [Threads, the next tab, Reviews]
+plugins/plugin-contributions.feature: The plugin list shows what each MC plugin is
+plugins/plugin-contributions.feature: The same plugin in two versions is a tab for each version
+plugins/plugin-contributions.feature: The same plugin on two environments is one tab
+plugins/plugin-contributions.feature: The settings of a plugin that did not load say why
+plugins/plugin-contributions.feature: There are no tabs while no plugin adds a page
+plugins/plugin-contributions.feature: UI parts that watch the same topic share it
 providers/codex.feature: A plan Codex marked finished can still be implemented
 settings/licenses.feature: Each notice names its version, license and where it is used
 settings/licenses.feature: Opening an entry shows its full notice text
@@ -640,6 +746,22 @@ settings/updates.feature: The phone lists only the enabled providers of an envir
 settings/updates.feature: The phone shows a provider update until it ends
 settings/updates.feature: The user copies the update command instead
 settings/updates.feature: Updating every machine confirms desktop hosts first
+source-control/agent-code-review.feature: A push while the reviews page is open is shown before it can be approved
+source-control/agent-code-review.feature: A review thread is marked as a review in the thread list
+source-control/agent-code-review.feature: A review thread shows the pull request and the verdict above the conversation
+source-control/agent-code-review.feature: Publishing from a review thread first shows what will be posted
+source-control/agent-code-review.feature: Resetting the prompt leaves the user's other changes unsaved
+source-control/agent-code-review.feature: The reviews page finds a pull request by its number, title or branch
+source-control/agent-code-review.feature: The reviews page lets the user review here what a machine out of reach had
+source-control/agent-code-review.feature: The reviews page lets the user withdraw an approval of any commit
+source-control/agent-code-review.feature: The reviews page lists reviews by state
+source-control/agent-code-review.feature: The reviews page says until when reviews are paused, and resumes them
+source-control/agent-code-review.feature: The reviews page says why a pull request is not reviewed and lets the user approve it
+source-control/agent-code-review.feature: The reviews page shows a check the machine blocked as a problem of the machine
+source-control/agent-code-review.feature: The reviews page shows which machine reviews a pull request
+source-control/agent-code-review.feature: The reviews page starts a queued review now
+source-control/agent-code-review.feature: The settings offer each source control host
+source-control/agent-code-review.feature: The user starts a review from the reviews page
 source-control/pull-request-review.feature: A finger resting on a link on the phone is not offered a Ctrl-click
 source-control/pull-request-review.feature: A finger resting on a pull request link on the phone brings up no hover card
 source-control/pull-request-review.feature: A link in a pull request's text shows where it goes before it opens

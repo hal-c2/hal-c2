@@ -135,6 +135,8 @@ defmodule HalC2.TurnsProofTest do
         "arms the {:interrupt_deadline, _} fallback once Codex acknowledges a stop; ends no run",
       "HalC2.Orchestration.stop_unanswered/2" =>
         "marks a stop's request unanswered after its grace, for the Force stop offer; changes no run",
+      "HalC2.Orchestration.rewatch_stops/1" =>
+        "arms stop_unanswered/2 again for a reattached run after a restart; changes no run",
       "HalC2.Orchestration.handle/2" =>
         "serves reads and other RPCs; messages arrive by dispatch/1",
       "HalC2.Orchestration.launch_thread/2" =>
@@ -174,6 +176,8 @@ defmodule HalC2.TurnsProofTest do
         "reads whether a thread was deleted, which ended its runs; no runtime starts for one (#612); it changes no run",
       "HalC2.Orchestration.TurnWriter.run_ended?/1" =>
         "reads whether a starting run already ended (its thread was deleted, #612); such a run sends no prompt, as `started` refuses an ended run; it changes no run",
+      "HalC2.Orchestration.TurnWriter.own_branch?/3" =>
+        "reads a thread's branch and whether another of its runs is under way, for the turn-end pull request lookup; it changes no run",
       "HalC2.Orchestration.session_call/2" =>
         "answers a call into a session that stopped mid-call as a lookup that found none would; it changes no run",
       "HalC2.Orchestration.TurnWriter.run_clock/3" =>
@@ -238,6 +242,8 @@ defmodule HalC2.TurnsProofTest do
         "reads the connection an MCP app's requests use; changes nothing",
       "HalC2.Codex.ThreadRuntime handle_call {:mcp_origin_run_id, _, _}" =>
         "reads the run id that issued an MCP tool call for flow attribution; changes no run",
+      "HalC2.Codex.ThreadRuntime handle_call :mcp_resume" =>
+        "opens an unloaded native thread again for an MCP app's request; no run changes",
       # A turn held for a left-over one is between turns for what Codex asks meanwhile.
       "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:request, _, _, _}}" => @items,
       "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:request, _, \"item/tool/requestUserInput\", _}}" =>

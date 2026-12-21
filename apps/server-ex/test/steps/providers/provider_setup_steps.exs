@@ -393,6 +393,109 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     context
   end
 
+  # --- a Chocolatey Claude on Windows --------------------------------------------------
+
+  # Windows is the MC's `:os_type` and a path under `chocolatey/`, where Chocolatey puts
+  # its shims; Claude 2.1.0 runs from there, and a fake npm on the PATH logs every call
+  # and says 9.9.9, so any look at npm shows.
+  step "Claude was installed with Chocolatey on Windows", context do
+    ctx = Acp.ready(context)
+    World.put_app_env(:os_type, {:win32, :nt})
+    World.put_app_env(:provider_compatibility, [])
+    root = Mc.tmp_dir(ctx.mc, "chocolatey")
+    # Under a `claude` folder, as a Chocolatey package can keep it: Claude's own installer
+    # does too, so only the Chocolatey path decides it is not updated in place.
+    shim = Path.join(root, "chocolatey/lib/claude-code/tools/claude/claude")
+    File.mkdir_p!(Path.dirname(shim))
+
+    File.write!(shim, """
+    #!/bin/sh
+    if [ "$1" = "--version" ]; then echo "2.1.0 (Claude Code)"; exit 0; fi
+    exec python3 -u #{sh(Path.expand("../../support/fake_claude.py", __DIR__))} "$@"
+    """)
+
+    File.chmod!(shim, 0o755)
+    World.put_app_env(:claude_command, [shim])
+
+    bin = Path.join(root, "bin")
+    npm_log = Path.join(root, "npm.log")
+    File.mkdir_p!(bin)
+
+    File.write!(
+      Path.join(bin, "npm"),
+      "#!/bin/sh\necho \"$*\" >> #{sh(npm_log)}\necho '\"9.9.9\"'\n"
+    )
+
+    File.chmod!(Path.join(bin, "npm"), 0o755)
+    World.put_os_env("PATH", bin <> ":" <> System.get_env("PATH"))
+    World.reset_provider_caches()
+    Map.merge(ctx, %{choco_bin: bin, npm_log: npm_log})
+  end
+
+  @choco_answers %{
+    "a newer Claude than the installed one" => "newer",
+    "a newer four-part release of the installed version" => "four-part",
+    "the installed version, though npm has a newer one" => "installed",
+    "no answer to the version lookup" => "none"
+  }
+
+  # The `choco` on the PATH answers the search; the read it starts is waited for.
+  step ~r/^Chocolatey (?<offers>a newer Claude than the installed one|a newer four-part release of the installed version|the installed version, though npm has a newer one|no answer to the version lookup)$/,
+       %{args: [offers]} = context do
+    choco = Path.join(context.choco_bin, "choco")
+
+    File.write!(choco, """
+    #!/bin/sh
+    case #{sh(Map.fetch!(@choco_answers, offers))} in
+      newer) echo 'claude-code|2.2.0' ;;
+      four-part) echo 'claude-code|2.1.0.1' ;;
+      installed) echo 'claude-code|2.1.0' ;;
+      *) echo 'Unable to reach the feed' >&2; exit 1 ;;
+    esac
+    """)
+
+    File.chmod!(choco, 0o755)
+    World.put_app_env(:provider_update_checks, true)
+    :ok = HalC2.Settings.watch(self())
+    Acp.provider("claudeAgent")
+    choco_read_ended()
+    context
+  end
+
+  defp choco_read_ended do
+    assert_receive {:hal_c2_providers_changed, _}, 15_000
+
+    if :persistent_term.get({HalC2.ProviderUpdates, :choco, "claude-code", :reading}, false),
+      do: choco_read_ended()
+  end
+
+  step ~r/^the user can copy "(?<command>[^"]+)"$/, %{args: [command]} = context do
+    advisory = context.claude["versionAdvisory"]
+    assert advisory["status"] == "behind_latest"
+    assert advisory["updateCommand"] == command
+    context
+  end
+
+  step "Claude shows no update", context do
+    assert %{"status" => "current", "latestVersion" => "2.1.0"} =
+             context.claude["versionAdvisory"]
+
+    context
+  end
+
+  step "Claude's latest version is unknown and npm is not asked", context do
+    assert %{"status" => "unknown", "latestVersion" => nil} = context.claude["versionAdvisory"]
+    # Other providers may look themselves up; Claude's package is the one that matters.
+    log = with {:ok, text} <- File.read(context.npm_log), do: text, else: (_ -> "")
+    refute log =~ "claude-code"
+    context
+  end
+
+  step "the user is not offered to update Claude now", context do
+    assert context.claude["versionAdvisory"]["canUpdate"] == false
+    context
+  end
+
   # --- sign-in -----------------------------------------------------------------------
 
   step "the user tries to sign in to Codex from HAL-C2", context do
@@ -1082,7 +1185,10 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
 
   # npm on the PATH answers from the registry it is set up with, which has 8.8.8.
   step "npm on the MC's path is configured for a company registry", context do
-    npm_on_path(context, ~s(echo '"8.8.8"'))
+    npm_on_path(
+      context,
+      ~s(echo '{"@openai/codex":{"current":"0.1.0","wanted":"8.8.8","latest":"8.8.8"}}'; exit 1)
+    )
   end
 
   step "npm on the MC's path fails to look the version up", context do
@@ -1171,7 +1277,7 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     prefix = Path.join(context.mc.home, "npm")
 
     assert context.mc.home |> Path.join("npm-view.log") |> File.read!() |> codex_lines() ==
-             ["view --global --prefix #{prefix} --json @openai/codex@latest version"]
+             ["outdated -g --prefix #{prefix} --json @openai/codex"]
 
     assert public_reads(context) == []
     context
@@ -1321,15 +1427,18 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
   end
 
   # It runs until it is killed, and says which process it is.
-  step "its update command does not finish within five minutes", context do
-    World.put_app_env(:provider_update_timeout, 200)
+  step "its update command does not finish within 30 minutes", context do
+    World.put_app_env(:provider_update_minute, 10)
     pid = Path.join(context.mc.home, "npm/update.pid")
     context |> npm_update(~s(echo $$ > #{sh(pid)}\nexec sleep 600)) |> Map.put(:update_pid, pid)
   end
 
   step "the update fails as timed out", context do
-    assert {:error, "Update timed out.", _} = context.reply
-    assert %{"status" => "failed", "message" => "Update timed out."} = codex_update_state()
+    assert {:error, "Update timed out after 30 minutes.", _} = context.reply
+
+    assert %{"status" => "failed", "message" => "Update timed out after 30 minutes."} =
+             codex_update_state()
+
     # The command was stopped: `tail --pid` returns once that process is gone.
     pid = context.update_pid |> File.read!() |> String.trim()
 
@@ -1345,13 +1454,16 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
   end
 
   step "the update fails naming exit code 1", context do
-    assert {:error, "Update command exited with code 1.", _} = context.reply
+    assert {:error, "Update command exited with code 1: npm error code E404", _} = context.reply
     context
   end
 
   # Upstream joins stderr then stdout, a blank line between.
   step "the update's result carries the command's error output", context do
-    assert %{"status" => "failed", "message" => "Update command exited with code 1."} =
+    assert %{
+             "status" => "failed",
+             "message" => "Update command exited with code 1: npm error code E404"
+           } =
              state = codex_update_state()
 
     assert state["output"] =~ ~r/\Anpm error code E404\n\n+fetching @openai\/codex\z/
@@ -1677,6 +1789,45 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
              ]
 
     assert line =~ "'"
+    context
+  end
+
+  # --- Volta on Windows ------------------------------------------------------------------
+
+  # Volta writes a `.cmd` for cmd.exe and a Bash script for Git Bash beside it. The
+  # MC here runs the Bash one, through a `volta` on the PATH that answers for Codex.
+  step "Volta installed a provider on Windows with a generated command script and matching package",
+       context do
+    World.put_app_env(:os_type, {:win32, :nt})
+    context = HalC2.Steps.Settings.Updates.install(context, "Codex", "a global npm install")
+    volta = Path.join(context.mc.home, "Volta")
+    File.mkdir_p!(Path.join(volta, "tools/image/packages/@openai/codex"))
+    File.mkdir_p!(Path.join(volta, "bin"))
+    File.write!(Path.join(volta, "bin/codex.cmd"), "@echo off\r\nvolta run %~n0 %*\r\n")
+    codex = Path.join(volta, "bin/codex")
+    File.write!(codex, ~s|#!/bin/bash\nvolta run "$(basename $0)" "$@"\n|)
+    File.chmod!(codex, 0o755)
+
+    cli = Path.join(context.mc.home, "Program Files/Volta")
+    File.mkdir_p!(cli)
+    File.write!(Path.join(cli, "volta"), "#!/bin/sh\necho 'codex-cli 0.1.0'\n")
+    File.chmod!(Path.join(cli, "volta"), 0o755)
+    World.put_env("PATH", cli <> ":" <> System.get_env("PATH", ""))
+    World.put_app_env(:codex_command, [codex])
+    context
+  end
+
+  step "a new version is available", context do
+    {providers, ctx} = opened_providers(context)
+    codex = Enum.find(providers, &(&1["instanceId"] == "codex"))
+    assert codex["versionAdvisory"]["latestVersion"] == "9.9.9"
+    Map.put(ctx, :codex, codex)
+  end
+
+  step "the user can update the provider in the app", context do
+    assert %{"canUpdate" => true, "updateCommand" => "volta install @openai/codex@latest"} =
+             context.codex["versionAdvisory"]
+
     context
   end
 

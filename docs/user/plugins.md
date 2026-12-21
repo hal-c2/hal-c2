@@ -153,7 +153,9 @@ What a running plugin adds reaches every app connected to that machine:
   **⌘⌥[** on macOS; **Ctrl+PgDn** and **Ctrl+PgUp** in the terminal client, where
   **Esc** also goes back to the threads). A plugin on several machines has one
   tab, or one per version when they run different versions, each named with its
-  machines. The terminal client draws a page written with plain QtQuick types; a
+  machines. On a phone the tabs sit above every screen but Settings; swipe them
+  sideways when they do not fit, and **Back** from a page returns to the threads.
+  The terminal client draws a page written with plain QtQuick types; a
   page that needs the desktop's own components says so in its tab.
 - **Threads it starts** carry its mark in the thread list and its header above
   the conversation (the terminal client shows the mark as the kind's label in brackets). A plugin can keep its threads out of the list and show them
@@ -338,6 +340,11 @@ reset** to redeem one through the hub. Switch a hub off to take its accounts
 out of Limits without forgetting it, or remove it to delete its key from the
 machine; the hub itself is untouched either way. Adding the same address
 again updates that hub's key and label.
+
+The proxy the plugin runs or connects to needs no hub: while the plugin is on,
+its Codex and Claude accounts appear in Limits as **CLIProxyAPI**, and its
+reset credits are redeemed through it. A hub at that same address is not read
+twice. When the proxy is down, **CLIProxyAPI** is listed with the reason.
 
 A hub only supplies usage information. To send agent requests through it,
 use the plugin's **Claude via CLIProxyAPI** and **Codex via CLIProxyAPI**

@@ -164,4 +164,66 @@ defmodule HalC2.Web.SocketStreamDownTest do
     client = WsClient.send_json(client, %{"t" => "sub", "id" => 8, "shape" => shape})
     assert {%{"t" => "snapshot", "id" => 8}, _} = WsClient.recv(client, 1_000)
   end
+
+  # The subscription ends the socket counts from now on, as `{shape, outcome}`, until
+  # `closed/1` ends the socket.
+  defp count_ends do
+    test = self()
+    handler = {__MODULE__, make_ref()}
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:hal_c2, :request, :stop],
+        fn _event, _measurements, meta, _config ->
+          if meta.kind == :subscription, do: send(test, {:ended, meta.method, meta.outcome})
+        end,
+        nil
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+  end
+
+  # Closes the client, waits for its socket to end, and gives every end it counted.
+  defp closed(client, socket) do
+    ref = Process.monitor(socket)
+    Mint.HTTP.close(client.conn)
+    assert_receive {:DOWN, ^ref, :process, ^socket, _}, 5_000
+    ended([])
+  end
+
+  defp ended(acc) do
+    receive do
+      {:ended, shape, outcome} -> ended([{shape, outcome} | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+
+  test "a subscription told to resync is not counted, then or when the client leaves",
+       %{client: client} do
+    [socket] = Map.keys(:sys.get_state(Streams.ensure("th-down")).subscribers)
+    count_ends()
+    stop_stream(:kill)
+    assert {%{"t" => "resync", "id" => 7}, client} = WsClient.recv(client, 1_000)
+
+    assert closed(client, socket) == []
+  end
+
+  test "a subscription whose MC left is counted once, as a failure", %{client: client} do
+    [socket] = Map.keys(:sys.get_state(Streams.ensure("th-down")).subscribers)
+    count_ends()
+    stop_stream(:noconnection)
+    assert {%{"t" => "error", "id" => 7}, client} = WsClient.recv(client, 1_000)
+
+    assert closed(client, socket) == [{"stream", "failure"}]
+  end
+
+  test "a subscription open when the client leaves is counted as interrupted",
+       %{client: client} do
+    [socket] = Map.keys(:sys.get_state(Streams.ensure("th-down")).subscribers)
+    count_ends()
+
+    assert closed(client, socket) == [{"stream", "interrupt"}]
+  end
 end

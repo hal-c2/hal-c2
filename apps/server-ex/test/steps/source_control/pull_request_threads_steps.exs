@@ -100,7 +100,37 @@ defmodule HalC2.Steps.SourceControl.PullRequestThreads do
 
   step ~r/^the user starts a thread on pull request 42 in (?<mode>the local checkout|a new worktree)$/,
        %{args: [mode]} = context do
-    context |> answer_view() |> start(mode_of(mode))
+    if context[:az_pr],
+      do: HalC2.Steps.SourceControl.AzureListStatus.start_thread(context, mode_of(mode)),
+      else: context |> answer_view() |> start(mode_of(mode))
+  end
+
+  step "a pull request's local branch already exists with unpushed commits and is not checked out in any worktree",
+       context do
+    context = answer_view(context)
+    root = context.cwd
+    World.git!(root, ~w(checkout -q -b feature/tax main))
+    mine = World.commit!(root, %{"mine.txt" => "unpushed\n"}, "Unpushed work")
+    World.git!(root, ~w(checkout -q main))
+    Map.put(context, :unpushed, mine)
+  end
+
+  step "the user opens that pull request in a new worktree", context do
+    start(context, "worktree")
+  end
+
+  step "the MC keeps the branch's local commits instead of force-resetting it to the pull request head",
+       context do
+    assert %{"branch" => "feature/tax", "worktreePath" => path} = context.prepared
+    assert World.git!(context.cwd, ~w(rev-parse refs/heads/feature/tax)) == context.unpushed
+    assert World.git!(path, ~w(rev-parse HEAD)) == context.unpushed
+    context
+  end
+
+  step "the thread warns that the checkout is not confirmed on the latest pull request commit",
+       context do
+    assert %{"isOnPullRequestHead" => false} = context.prepared
+    context
   end
 
   step "the project's checkout switches to the pull request's branch", context do

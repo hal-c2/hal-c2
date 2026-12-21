@@ -93,7 +93,6 @@ Feature: Antigravity
 
   # Windows can keep the checked runtime's files locked for a moment after its
   # processes end, so the check must not fail the installation.
-  @backlog
   Scenario: Installing the Antigravity runtime finishes on Windows on ARM
     Given the MC runs on Windows on ARM and the Antigravity runtime is not installed
     When the user installs the Antigravity runtime
@@ -205,7 +204,7 @@ Feature: Antigravity
 
   # The runtime unpacks deep paths. Windows fails them unless long paths are enabled, so its
   # temporary folder must not sit inside the instance's profile.
-  @mc @backlog @plugin-antigravity
+  @mc @plugin-antigravity
   Scenario: Antigravity starts on Windows with long paths disabled
     Given Windows has long paths disabled
     When the user signs in to an Antigravity instance with a Google account
@@ -451,7 +450,7 @@ Feature: Antigravity
 
   # Upstream #26184: only the file's parent was resolved, so a write into missing folders under
   # a link that leads out of the workspace passed the check and landed outside it.
-  @backlog @priority-high
+  @priority-high
   Scenario: Antigravity cannot write outside the workspace through a linked folder
     Given the workspace holds a link "out" to a folder outside it
     When Antigravity writes "out/a/b/file.txt" where "a" and "b" do not exist yet
@@ -1201,7 +1200,6 @@ Feature: Antigravity
     Then Antigravity is told the clients can answer forms
   # Upstream #26374: a stale Windows Crashpad pipe name inherited by the MC failed the install
   # with "Antigravity browser suppression could not be verified."
-  @backlog
   Scenario: Installing Antigravity on Windows ignores a stale crash reporter pipe
     Given the MC runs on Windows with a crash reporter pipe name left over from an installer
     When the user installs the Antigravity runtime

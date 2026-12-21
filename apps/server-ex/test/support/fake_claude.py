@@ -124,6 +124,8 @@ dialogs = []  # the dialog kinds the host said it can show (initialize)
 mcp_servers = {}  # the MCP servers the host handed over stdin (mcp_set_servers)
 both_asking = {}  # a "subagent and parent approve" turn's open asks: request id -> (subagent tool id | None, command)
 compacting = False  # a "compact, then wait" turn is compacting the conversation
+foreground = None  # the Bash call a "run a foreground command" turn is still running
+finish_on_model = False  # a "finish as the model changes" turn waits for a change of model
 
 # Claude gives up the compaction it is at when the user steers or stops the turn, and
 # reports it as failed.
@@ -231,6 +233,11 @@ if sys.argv[1:] == ["auth", "status"]:
     sys.exit(0)
 # The start also traces where it was pointed: its config directory, its account and any router.
 trace({"argv": sys.argv[1:], "pid": os.getpid(), "account": ACCOUNT_EMAIL, "env": {k: v for k, v in os.environ.items() if k.startswith("ANTHROPIC_") or k in ("CLAUDE_CONFIG_DIR", "HOME", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_TOOL_USE_ID", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SHELL", "CLAUDE_CODE_ENABLE_TODO_TOOLS")}})
+# FAKE_CLAUDE_AS_ROOT: the CLI runs as root, and refuses to bypass permissions there on
+# stderr before it says anything, as Claude Code does (Upstream #34621).
+if os.environ.get("FAKE_CLAUDE_AS_ROOT") and ("--dangerously-skip-permissions" in sys.argv or "bypassPermissions" in sys.argv):
+    sys.stderr.write("--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons\n")
+    sys.exit(1)
 # FAKE_CLAUDE_EXIT_AT_START: the CLI gives that reason on stderr and exits before it says
 # anything, as one that cannot load its config does (Upstream #33008).
 if os.environ.get("FAKE_CLAUDE_EXIT_AT_START"):
@@ -384,8 +391,20 @@ for line in sys.stdin:
                 os.remove(fail)
                 send({"type": "control_response", "response": {"subtype": "error", "request_id": msg["request_id"], "error": "Could not apply the settings"}})
                 continue
-            if msg["request"].get("settings", {}).get("model"):
-                running = msg["request"]["settings"]["model"]
+            model = msg["request"].get("settings", {}).get("model")
+            # A "finish as the model changes" turn ends as the change arrives: Claude
+            # finished it before taking the change.
+            if model and finish_on_model:
+                send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}f", "role": "assistant", "content": [{"type": "text", "text": "Finished"}]}})
+                send({"type": "result", "subtype": "success", "is_error": False, "result": "Finished", "session_id": session})
+                finish_on_model = False
+            # Claude Code confirms a change of model with a replayed local-command frame
+            # that belongs to no turn, before it answers (Upstream #34498).
+            if model and model != running:
+                send({"type": "user", "session_id": session, "parent_tool_use_id": None, "isReplay": True, "uuid": str(uuid.uuid4()),
+                      "message": {"role": "user", "content": f"<local-command-stdout>Set model to {model}</local-command-stdout>"}})
+            if model:
+                running = model
         if sub == "initialize":
             dialogs = msg["request"].get("supportedDialogKinds", [])
         # FAKE_CLAUDE_COMMANDS is a JSON list of the slash command names it reports.
@@ -421,6 +440,7 @@ for line in sys.stdin:
         if sub == "interrupt":
             pending_elicit = None
             pending_tool = None
+            foreground = None
             held.clear()
         continue
     if msg.get("type") != "user":
@@ -433,6 +453,11 @@ for line in sys.stdin:
         with open(os.environ["FAKE_CLAUDE_PROMPT_LOG"], "a") as prompt_log:
             content = msg["message"]["content"]
             prompt_log.write(json.dumps(content if isinstance(content, str) else "".join(b.get("text", "") for b in content if isinstance(b, dict))) + "\n")
+    # A steer while a foreground command runs waits for the command to end: Claude queues
+    # it, and a stop before then drops it unread (Upstream #23807).
+    if msg.get("priority") in ("now", "next") and foreground:
+        msg.get("uuid") and send({"type": "command_lifecycle", "session_id": session, "command_uuid": msg["uuid"], "state": "queued"})
+        continue
     if msg.get("priority") == "next" and compacting:
         msg.get("uuid") and send({"type": "command_lifecycle", "session_id": session, "command_uuid": msg["uuid"], "state": "queued"})
         held.append(msg)
@@ -452,6 +477,8 @@ for line in sys.stdin:
         if steer_text.startswith("ask once"):
             ask_once()
             continue
+        # Claude says it took the steer in.
+        msg.get("uuid") and send({"type": "command_lifecycle", "session_id": session, "command_uuid": msg["uuid"], "state": "started"})
         abort_compaction()
         held.clear()
         # A steer saying "fold" is folded into the running turn instead: no result
@@ -526,6 +553,20 @@ for line in sys.stdin:
     if os.path.exists(os.environ.get("FAKE_CLAUDE_REJECT_RESUME_FILE", "")) and text == "Continue where you left off.":
         send({"type": "result", "subtype": "success", "is_error": True, "api_error_status": 429, "result": "Rate limited", "session_id": session})
         continue
+    # "draft then ask" with the draft on the lines after it: as Claude 5.1+ does, the text
+    # it writes before its tool calls arrives only as a summary, so it sends the draft
+    # whole with HAL-C2's send_to_user, then asks about it (Upstream #36384).
+    if text.startswith("draft then ask\n"):
+        draft = text.split("\n", 1)[1]
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}d", "role": "assistant", "content": [
+            {"type": "thinking", "thinking": "Drafted the announcement."},
+            {"type": "tool_use", "id": f"send-{turn}", "name": "mcp__hal-c2__send_to_user", "input": {"message": draft}}]}})
+        send({"type": "user", "session_id": session, "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": f"send-{turn}", "content": [{"type": "text", "text": json.dumps({"message": "Shown to the user. Don't repeat it."})}]}]}})
+        send({"type": "control_request", "request_id": "perm-1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": [
+            {"question": "Should I post the draft above?", "header": "Draft", "multiSelect": False,
+             "options": [{"label": "Post it", "description": ""}, {"label": "Revise it", "description": ""}]}]}}})
+        continue
     # "/compact": Claude summarises the conversation (compact_boundary) and answers with
     # a result that echoes the message's uuid, as Claude Code 2.1.285 does.
     if command == "/compact":
@@ -533,6 +574,19 @@ for line in sys.stdin:
         send({"type": "system", "subtype": "compact_boundary", "session_id": session, "uuid": f"compact-{turn}",
               "compact_metadata": {"trigger": "manual", "pre_tokens": 27445, "post_tokens": 1192}})
         send({"type": "user", "session_id": session, "message": {"role": "user", "content": "<local-command-stdout>Compacted </local-command-stdout>"}})
+        send({"type": "result", "subtype": "success", "is_error": False, "num_turns": 0, "result": "", "session_id": session,
+              **({"user_message_uuids": [msg["uuid"]]} if msg.get("uuid") else {})})
+        lifecycle("completed")
+        continue
+    # "/clear": Claude goes on in a new session, which it announces in a new init, with a
+    # transcript of its own (FAKE_SESSIONS) that holds nothing of the cleared one.
+    if command == "/clear":
+        lifecycle("started")
+        session, earlier = str(uuid.uuid4()), []
+        if SESSIONS:
+            transcript = os.path.join(folder, session + ".jsonl")
+            open(transcript, "w").close()
+        send({"type": "system", "subtype": "init", "session_id": session, "model": running, "permissionMode": mode})
         send({"type": "result", "subtype": "success", "is_error": False, "num_turns": 0, "result": "", "session_id": session,
               **({"user_message_uuids": [msg["uuid"]]} if msg.get("uuid") else {})})
         lifecycle("completed")
@@ -654,10 +708,22 @@ for line in sys.stdin:
         send({"type": "assistant", "session_id": session, "uuid": f"uuid-{turn}", "message": {"id": f"m{turn}r", "role": "assistant", "content": [{"type": "text", "text": "Released"}]}})
         send({"type": "result", "subtype": "success", "is_error": False, "result": "Released", "session_id": session})
         continue
+    # "run a foreground command": Claude starts the prompt and runs `npm run build`
+    # (foreground-N) in the foreground, which runs on until the turn is stopped.
+    if "run a foreground command" in text.split("</conversation_history>")[-1]:
+        lifecycle("started")
+        foreground = f"foreground-{turn}"
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}f", "role": "assistant", "content": [
+            {"type": "tool_use", "id": foreground, "name": "Bash", "input": {"command": "npm run build"}}]}})
+        continue
     # "leave a tool pending": Claude calls Bash (tool-pending-N) and the call runs on, so
     # the turn stays open with a tool call pending.
     # "wait in a long tool call" is one Claude had started, which a steer interrupts
     # (Upstream #34183).
+    # "finish as the model changes": the turn runs on until the host changes the model.
+    if "finish as the model changes" in text:
+        finish_on_model = True
+        continue
     if "leave a tool pending" in text or "wait in a long tool call" in text:
         pending_tool = f"tool-pending-{turn}"
         pending_kind = "interrupted" if "wait in a long tool call" in text else "cancelled"
@@ -850,6 +916,62 @@ for line in sys.stdin:
                   "content": f"Command running in background with ID: task-{tool}", "is_error": False}]}})
         send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}i", "role": "assistant", "content": [{"type": "text", "text": "They are running"}]}})
         send({"type": "result", "subtype": "success", "is_error": False, "result": "They are running", "session_id": session})
+        continue
+    # "start a self-resuming survey": a background subagent (agent-N, task task-agent-N)
+    # whose turn ends while a command of its own runs on. After the turn Claude reports
+    # the subagent completed ("Waiting on the build") and wakes the parent, which answers.
+    # Once the test opens the gate file "subagent-resumes" in FAKE_CLAUDE_GATE, Claude
+    # resumes the subagent under its original task and launch call while the parent is
+    # idle: it starts again, calls Bash (sub-bash-N) and reports progress. Once the gate
+    # "subagent-done" opens, the subagent answers and Claude reports it completed again
+    # and wakes the parent (Upstream #23831).
+    if text == "start a self-resuming survey":
+        agent = f"agent-{turn}"
+        started = {"type": "system", "subtype": "task_started", "session_id": session, "task_id": f"task-{agent}", "tool_use_id": agent,
+                   "description": "Survey the repo", "task_type": "local_agent", "prompt": "List what is in the repo", "is_backgrounded": True}
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}g", "role": "assistant", "content": [{"type": "tool_use", "id": agent, "name": "Agent", "input": {
+            "description": "Survey the repo", "prompt": "List what is in the repo", "subagent_type": "general-purpose", "run_in_background": True}}]}})
+        send(started)
+        send({"type": "user", "session_id": session, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": agent,
+              "content": [{"type": "text", "text": f"Async agent launched successfully.\nagentId: task-{agent}"}]}]}})
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}i", "role": "assistant", "content": [{"type": "text", "text": "The survey is running"}]}})
+        send({"type": "result", "subtype": "success", "is_error": False, "result": "The survey is running", "session_id": session})
+
+        def self_resume(agent=agent, started=started, n=turn):
+            def wake(n, text):
+                send({"type": "system", "subtype": "init", "session_id": session, "model": running, "permissionMode": mode})
+                send({"type": "assistant", "session_id": session, "message": {"id": f"m-wake-{n}", "role": "assistant", "content": [{"type": "text", "text": text}]}})
+                send({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": text,
+                      "origin": {"kind": "task-notification"}, "session_id": session})
+
+            def gate(name):
+                path = os.path.join(os.environ["FAKE_CLAUDE_GATE"], name)
+                for _ in range(3000):  # bounded: 30 s at most
+                    if os.path.exists(path):
+                        return True
+                    time.sleep(0.01)
+                return False
+
+            sub = lambda m: send({**m, "session_id": session, "parent_tool_use_id": agent})
+            send({"type": "system", "subtype": "task_notification", "session_id": session, "task_id": f"task-{agent}", "tool_use_id": agent,
+                  "status": "completed", "summary": "Waiting on the build"})
+            wake(f"{n}a", "Noted")
+            if not gate("subagent-resumes"):
+                return
+            send(started)
+            sub({"type": "assistant", "message": {"id": f"s{n}r", "role": "assistant", "content": [{"type": "tool_use", "id": f"sub-bash-{n}", "name": "Bash",
+                 "input": {"command": "mix test"}}]}})
+            send({"type": "system", "subtype": "task_progress", "session_id": session, "task_id": f"task-{agent}", "tool_use_id": agent,
+                  "description": "Running the tests"})
+            if not gate("subagent-done"):
+                return
+            sub({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"sub-bash-{n}", "content": "12 tests, 0 failures"}]}})
+            sub({"type": "assistant", "message": {"id": f"s{n}d", "role": "assistant", "content": [{"type": "text", "text": "The survey is done"}]}})
+            send({"type": "system", "subtype": "task_notification", "session_id": session, "task_id": f"task-{agent}", "tool_use_id": agent,
+                  "status": "completed", "summary": "The survey is done"})
+            wake(f"{n}b", "The survey finished")
+
+        threading.Thread(target=self_resume, daemon=True).start()
         continue
     # "in the background": a background subagent (agent-N) and command (bash-N); "only
     # the subagent" or "only the command" leaves the other out. "..., and hold the turn"

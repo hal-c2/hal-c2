@@ -174,7 +174,8 @@ defmodule HalC2.Orchestration.NativeSubagent do
   @doc """
   Reopens a subagent the provider resumed with `message` (Claude's SendMessage to a
   subagent it started earlier): the subagent `entity` runs again, and the message is
-  the next thing its child thread says, where the answer to it will follow. Works from
+  the next thing its child thread says, where the answer to it will follow. A subagent
+  the provider resumed by itself has no message (nil), and its thread gets none. Works from
   the thread's record alone, so a runtime that has forgotten the subagent can resume
   it. It keeps the run that started it, and records the run that resumed it
   (`"resumedRunId"`), whose runtime drives it now (`TurnWriter.abandon/5`'s `lost:`).
@@ -250,11 +251,13 @@ defmodule HalC2.Orchestration.NativeSubagent do
        |> Enum.filter(&is_tuple/1), :ok}
     end)
 
-    HalC2.Streams.transact(child, :thread, fn state ->
-      {Enum.map(conversation(state, sub, :user, message || "", at), fn {kind, id, entity} ->
-         Orchestration.create(kind, id, entity)
-       end), :ok}
-    end)
+    if message do
+      HalC2.Streams.transact(child, :thread, fn state ->
+        {Enum.map(conversation(state, sub, :user, message, at), fn {kind, id, entity} ->
+           Orchestration.create(kind, id, entity)
+         end), :ok}
+      end)
+    end
 
     sub
   end

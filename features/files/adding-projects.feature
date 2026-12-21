@@ -862,7 +862,7 @@ Feature: Adding projects
 
     # Upstream #18265: making the clone's parent tried to create the drive root itself and failed;
     # the parent is made only when it is missing.
-    @mc @backlog @priority-low
+    @mc @priority-low
     Scenario: A clone into a new folder at the top of a Windows drive goes ahead
       Given the MC runs on Windows
       When a client starts cloning "https://example.com/acme/shop.git" into "D:\shop"

@@ -26,7 +26,9 @@ With the [CLIProxyAPI plugin](plugins.md#cliproxyapi) on, **Usage** also lists w
 handed out, as its own row marked as not in the total. Agents that go through the proxy are
 already counted from their own session history, and the proxy cannot say which agent sent a
 request, so its tokens and cost never add to the totals, models or chart. Traffic only the proxy
-sees, from a tool HAL-C2 does not read history for, shows in that row alone.
+sees, from a tool HAL-C2 does not read history for, shows in that row alone. Under the row, each
+account the proxy pools is listed by its email or name with its requests and its share, the
+most used first, so you can see which account carried the load.
 
 ## Set custom model prices
 

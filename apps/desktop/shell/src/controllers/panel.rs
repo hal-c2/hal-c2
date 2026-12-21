@@ -190,9 +190,12 @@ pub fn file_link(link: &str) -> Option<(String, i32)> {
             } else {
                 return None;
             }
-        } else if scheme.len() == 1 || position_only(&link[scheme.len() + 1..]) {
-            // A single-letter prefix (`C:\work\cart.ts`) is a Windows drive, and
-            // `cart.ts:12` is a file and its line, not a scheme.
+        } else if (scheme.len() == 1 && link[2..].starts_with(['\\', '/']))
+            || position_only(&link[scheme.len() + 1..])
+        {
+            // A drive letter and a separator (`C:\work\cart.ts`) is a Windows
+            // path, while `d:alert(1)` is a one-letter scheme; `cart.ts:12` is a
+            // file and its line, not a scheme.
             link
         } else {
             return None;
@@ -2705,6 +2708,11 @@ mod tests {
         assert_eq!(file_link("cart.ts:12"), Some(("cart.ts".into(), 12)));
         assert_eq!(file_link("Makefile:3:1"), Some(("Makefile".into(), 3)));
         assert_eq!(file_link("cart.ts:x"), None);
+        assert_eq!(file_link("d:alert(1)"), None);
+        assert_eq!(
+            file_link("C:/work/cart.ts"),
+            Some(("C:/work/cart.ts".into(), 0))
+        );
         assert_eq!(
             file_link(r"C:\work\shop\src\cart.ts"),
             Some((r"C:\work\shop\src\cart.ts".into(), 0))

@@ -3,7 +3,13 @@ import { describe, expect, it } from "bun:test";
 
 import type { AgentOptions } from "@cursor/sdk";
 
-import { makeCursorAcp, makeUpdateTranslator, type CursorSdk } from "./agent.ts";
+import {
+  findActiveRun,
+  makeCursorAcp,
+  makeUpdateTranslator,
+  type CursorSdk,
+  type RunPage,
+} from "./agent.ts";
 
 const credentials: StoredSdkCredentials = {
   version: 1,
@@ -48,13 +54,12 @@ function fakeSdk(updates: ReadonlyArray<InteractionUpdate>) {
       const message = typeof given === "string" ? given : given.text;
       sent.push({ message, options });
       for (const update of updates) await options.onDelta?.({ update });
+      // A run cancelled before anyone waits on it still ends cancelled.
+      const stopped = new Promise<{ status: string }>((resolve) => {
+        cancelled = () => resolve({ status: "cancelled" });
+      });
       return {
-        wait: () =>
-          message.includes("wait")
-            ? new Promise<{ status: string }>((resolve) => {
-                cancelled = () => resolve({ status: "cancelled" });
-              })
-            : Promise.resolve({ status: "finished" }),
+        wait: () => (message.includes("wait") ? stopped : Promise.resolve({ status: "finished" })),
         cancel: async () => cancelled?.(),
       };
     },
@@ -582,5 +587,277 @@ describe("Cursor over ACP", () => {
     await acp.receive({ method: "session/cancel", params: { sessionId: "agent-1" } });
     await running;
     expect(out.find((m) => m.id === 50)).toMatchObject({ result: { stopReason: "cancelled" } });
+  });
+
+  it("stops a run that a Stop came for while it was being sent", async () => {
+    const { sdk: base, sent } = fakeSdk([]);
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const slow = async (options: AgentOptions) => {
+      const agent = await base.createAgent(options);
+      return {
+        ...agent,
+        send: async (message: string | { text: string }, sendOptions: SendOptions) => {
+          await gate;
+          return agent.send(message as string, sendOptions);
+        },
+      };
+    };
+    const sdk = { ...base, createAgent: slow };
+    await sdk.store.save(credentials);
+    const { acp, out, call } = client(sdk);
+    await call("session/new", { cwd: "/work" });
+    const running = acp.receive({
+      id: 50,
+      method: "session/prompt",
+      params: { sessionId: "agent-1", prompt: [{ type: "text", text: "wait here" }] },
+    });
+    await settle();
+    await acp.receive({ method: "session/cancel", params: { sessionId: "agent-1" } });
+    release();
+    await running;
+    expect(sent.map((s) => s.message)).toEqual(["wait here"]);
+    expect(out.find((m) => m.id === 50)).toMatchObject({ result: { stopReason: "cancelled" } });
+  });
+});
+
+/** A run list of `runs` in pages of `size`, with cursors that are page offsets. */
+function pagedRuns(runs: ReadonlyArray<{ id: string; status: string }>, size: number) {
+  const asked: Array<string | undefined> = [];
+  const list = async (cursor: string | undefined): Promise<RunPage> => {
+    asked.push(cursor);
+    const start = cursor === undefined ? 0 : Number(cursor);
+    const next = start + size;
+    return {
+      items: runs.slice(start, next),
+      ...(next < runs.length ? { nextCursor: String(next) } : {}),
+    };
+  };
+  return { list, asked };
+}
+
+describe("finding the run a restart left running", () => {
+  // Every run-list length and page size up to the bounds, with the running run at
+  // every position (or none): the walk reads each page once and finds the newest
+  // running run wherever it sits (upstream #24540).
+  it("finds the current run for any page count and position", async () => {
+    for (const size of [1, 2, 3, 7, 50]) {
+      for (let total = 0; total <= 130; total++) {
+        for (let at = -1; at < total; at++) {
+          const runs = Array.from({ length: total }, (_, i) => ({
+            id: `run-${i}`,
+            status: i === at ? "running" : i % 5 === 0 ? "cancelled" : "finished",
+          }));
+          const { list, asked } = pagedRuns(runs, size);
+          const found = await findActiveRun(list);
+          expect(found?.id).toBe(at < 0 ? undefined : `run-${at}`);
+          expect(asked.length).toBe(Math.max(1, Math.ceil(total / size)));
+        }
+      }
+    }
+  });
+
+  it("takes the newest of several running runs", async () => {
+    const runs = Array.from({ length: 120 }, (_, i) => ({
+      id: `run-${i}`,
+      status: i === 3 || i === 77 ? "running" : "finished",
+    }));
+    expect((await findActiveRun(pagedRuns(runs, 50).list))?.id).toBe("run-77");
+  });
+
+  // A list whose cursor leads back to a page already read, after any number of
+  // pages, ends the walk instead of reading pages forever.
+  it("never loops on a repeated cursor", async () => {
+    for (let pages = 1; pages <= 12; pages++) {
+      for (let back = 0; back < pages; back++) {
+        let calls = 0;
+        const found = await findActiveRun(async (cursor) => {
+          calls++;
+          if (calls > 100) throw new Error("the walk looped");
+          const page = cursor === undefined ? 0 : Number(cursor);
+          const next = page + 1 < pages ? page + 1 : back;
+          return {
+            items: [{ id: `run-${page}`, status: page === pages - 1 ? "running" : "finished" }],
+            nextCursor: String(next),
+          };
+        });
+        expect(found?.id).toBe(`run-${pages - 1}`);
+        expect(calls).toBeLessThanOrEqual(pages + 1);
+      }
+    }
+  });
+});
+
+describe("a resumed Cursor session whose run outlived its process", () => {
+  /**
+   * An agent whose store still lists `orphan` as running among `older` runs; each
+   * cancel of a run first waits for `cancelling`.
+   */
+  function blocked(older: number, cancelling: () => Promise<void> = async () => {}) {
+    const { sdk, sent } = fakeSdk([]);
+    const runs = [
+      ...Array.from({ length: older }, (_, i) => ({ id: `old-${i}`, status: "finished" })),
+      { id: "orphan", status: "running" },
+    ];
+    const cancelled: string[] = [];
+    const make = async () => {
+      const agent = await sdk.createAgent({} as AgentOptions);
+      return {
+        ...agent,
+        send: async (message: string | { text: string }, options: SendOptions) => {
+          if (runs.some((run) => run.status === "running"))
+            throw new Error("Agent agent-1 already has active run orphan");
+          return agent.send(message as string, options);
+        },
+        listRuns: pagedRuns(runs, 50).list,
+        cancelRun: async (runId: string) => {
+          await cancelling();
+          cancelled.push(runId);
+          for (const run of runs) if (run.id === runId) run.status = "cancelled";
+        },
+      };
+    };
+    return { sdk: { ...sdk, createAgent: make, resumeAgent: make }, sent, cancelled };
+  }
+
+  const prompt = { sessionId: "agent-1", prompt: [{ type: "text", text: "hello" }] };
+
+  it("cancels the run on the last page of a long history and sends again", async () => {
+    const { sdk, sent, cancelled } = blocked(60);
+    await sdk.store.save(credentials);
+    const { call } = client(sdk);
+    await call("session/resume", { sessionId: "agent-1", cwd: "/work" });
+    expect((await call("session/prompt", prompt)).result).toEqual({ stopReason: "end_turn" });
+    expect(cancelled).toEqual(["orphan"]);
+    expect(sent.map((s) => s.message)).toEqual(["hello"]);
+  });
+
+  it("does not send again after a Stop that came while the old run was cancelled", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const { sdk, sent, cancelled } = blocked(60, () => gate);
+    await sdk.store.save(credentials);
+    const { acp, out, call } = client(sdk);
+    await call("session/resume", { sessionId: "agent-1", cwd: "/work" });
+    const running = acp.receive({ id: 50, method: "session/prompt", params: prompt });
+    await settle();
+    await acp.receive({ method: "session/cancel", params: { sessionId: "agent-1" } });
+    release();
+    await running;
+    expect(out.find((m) => m.id === 50)).toMatchObject({ result: { stopReason: "cancelled" } });
+    expect(cancelled).toEqual(["orphan"]);
+    expect(sent).toEqual([]);
+  });
+
+  it("leaves a new session's refused send to fail", async () => {
+    const { sdk, cancelled } = blocked(0);
+    await sdk.store.save(credentials);
+    const { call } = client(sdk);
+    await call("session/new", { cwd: "/work" });
+    expect((await call("session/prompt", prompt)).error.message).toMatch(/already has active run/);
+    expect(cancelled).toEqual([]);
+  });
+});
+
+describe("a Cursor session whose thread moved into a worktree", () => {
+  function resumes() {
+    const { sdk } = fakeSdk([]);
+    const resumed: Array<{
+      agentId: string;
+      cwd: string | undefined;
+      storeCwd: string | undefined;
+    }> = [];
+    const resumeAgent: CursorSdk["resumeAgent"] = async (agentId, options, storeCwd) => {
+      resumed.push({ agentId, cwd: options.local?.cwd, storeCwd });
+      return sdk.resumeAgent(agentId, options, storeCwd);
+    };
+    return { sdk: { ...sdk, resumeAgent }, resumed };
+  }
+
+  it("resumes from the store of the folder the session started in", async () => {
+    const { sdk, resumed } = resumes();
+    await sdk.store.save(credentials);
+    const { call } = client(sdk);
+    await call("session/resume", {
+      sessionId: "agent-1",
+      cwd: "/work/.worktrees/fix",
+      _meta: { sessionCwd: "/work" },
+    });
+    expect(resumed).toEqual([
+      { agentId: "agent-1", cwd: "/work/.worktrees/fix", storeCwd: "/work" },
+    ]);
+  });
+
+  it("resumes from its own folder when the session never moved", async () => {
+    const { sdk, resumed } = resumes();
+    await sdk.store.save(credentials);
+    const { call } = client(sdk);
+    await call("session/resume", {
+      sessionId: "agent-1",
+      cwd: "/work",
+      _meta: { sessionCwd: "/work" },
+    });
+    await call("session/resume", { sessionId: "agent-1", cwd: "/work" });
+    expect(resumed.map((r) => r.storeCwd)).toEqual([undefined, undefined]);
+  });
+});
+
+describe("a Cursor run's token usage", () => {
+  const turn = (input: number, output: number, reasoningTokens?: number) =>
+    ({
+      type: "turn-ended",
+      usage: {
+        inputTokens: input,
+        outputTokens: output,
+        cacheReadTokens: 100,
+        cacheWriteTokens: 10,
+        ...(reasoningTokens === undefined ? {} : { reasoningTokens }),
+      },
+    }) as InteractionUpdate;
+
+  function usage(fill: { usedTokens: number; maxTokens: number } | undefined) {
+    const { sdk } = fakeSdk([turn(1_000, 200, 50), turn(2_000, 300)]);
+    const withFill = async (options: AgentOptions) => ({
+      ...(await sdk.createAgent(options)),
+      contextUsage: async () => fill,
+    });
+    return { ...sdk, createAgent: withFill };
+  }
+
+  const prompt = { sessionId: "agent-1", prompt: [{ type: "text", text: "hello" }] };
+
+  it("adds up every turn of the run and reports the context fill before answering", async () => {
+    const sdk = usage({ usedTokens: 8_304, maxTokens: 200_000 });
+    await sdk.store.save(credentials);
+    const { call, out } = client(sdk);
+    await call("session/new", { cwd: "/work" });
+    const answer = await call("session/prompt", prompt);
+    expect(answer.result).toEqual({
+      stopReason: "end_turn",
+      usage: {
+        totalTokens: 3_500,
+        inputTokens: 3_000,
+        outputTokens: 500,
+        cachedReadTokens: 200,
+        cachedWriteTokens: 20,
+        thoughtTokens: 50,
+      },
+    });
+    const meter = out.findIndex((m: any) => m.params?.update?.sessionUpdate === "usage_update");
+    expect((out[meter] as any).params.update).toEqual({
+      sessionUpdate: "usage_update",
+      used: 8_304,
+      size: 200_000,
+    });
+    expect(meter).toBeLessThan(out.indexOf(answer as never));
+  });
+
+  it("reports no fill when Cursor saved none", async () => {
+    const sdk = usage(undefined);
+    await sdk.store.save(credentials);
+    const { call, out } = client(sdk);
+    await call("session/new", { cwd: "/work" });
+    expect((await call("session/prompt", prompt)).result.usage.totalTokens).toBe(3_500);
+    expect(out.some((m: any) => m.params?.update?.sessionUpdate === "usage_update")).toBe(false);
   });
 });

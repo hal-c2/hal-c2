@@ -15,7 +15,7 @@ defmodule HalC2.Orchestration.Delegation do
   require Logger
 
   alias HalC2.{Orchestration, StreamState}
-  alias HalC2.Orchestration.Entities
+  alias HalC2.Orchestration.{AppliedModel, Entities}
   alias HalC2.Projection.PullRequests, as: Links
 
   @active ~w(preparing starting running waiting)
@@ -2837,11 +2837,30 @@ defmodule HalC2.Orchestration.Delegation do
     HalC2.Streams.read(child_id, fn child ->
       answer = answer(child, task)
 
-      preparation_failure(child, run) ||
-        with_last_word(failure_text(child, run, status), answer) || answer ||
-        no_answer_text(status)
+      (preparation_failure(child, run) ||
+         with_last_word(failure_text(child, run, status), answer) || answer ||
+         no_answer_text(status))
+      |> with_model_ran(task["model"], applied_model(child, run))
     end)
   end
+
+  # The model the provider reported running the task's run on (`AppliedModel`).
+  defp applied_model(child, %{"id" => run_id}),
+    do: (StreamState.get(child, "run")[run_id] || %{})["appliedModel"]
+
+  defp applied_model(_child, _run), do: nil
+
+  # A result from another model than the one asked for says so first, so the caller
+  # does not report an Opus review Sonnet did (upstream #27753). A dated name is its
+  # model's (`AppliedModel.same?/2`).
+  defp with_model_ran(result, requested, ran)
+       when is_binary(result) and is_binary(requested) and is_binary(ran) do
+    if AppliedModel.same?(requested, ran),
+      do: result,
+      else: "Requested model #{requested}; the provider reported running #{ran}.\n\n#{result}"
+  end
+
+  defp with_model_ran(result, _requested, _ran), do: result
 
   # A failure leads, and the child's last answer before it follows: a report the child
   # wrote before its run failed still reaches the caller (upstream #34915).
@@ -3097,15 +3116,49 @@ defmodule HalC2.Orchestration.Delegation do
          "Provider #{instance} cannot run a child task: #{Enum.join(problems, " ")}"}
   end
 
-  defp model_advertised(models, instance, requested) when is_binary(requested) do
-    if models == [] or Enum.any?(models, &(&1["slug"] == requested)),
+  @listed_models 8
+
+  @doc """
+  `:ok` when `instance` advertises `requested` among `models`, by its slug or an alias
+  (Claude Code lists `opus` for `claude-opus-5-5`), or lists no models at all. Otherwise
+  the refusal delegate_task and create_threads give, saying what to retry with (upstream
+  #31905): the advertised models with the same last `/` segment, or else up to eight,
+  current ones first, and how to find the rest.
+  """
+  def model_advertised(models, instance, requested) when is_binary(requested) do
+    if models == [] or Enum.any?(models, &(requested in [&1["slug"] | &1["aliases"] || []])),
       do: :ok,
       else:
         {:error, "model_unavailable",
-         "Model #{requested} is not advertised by provider #{instance}."}
+         "Model #{requested} is not advertised by provider #{instance}. " <>
+           retry_with(requested, models)}
   end
 
-  defp model_advertised(_models, _instance, _requested), do: :ok
+  def model_advertised(_models, _instance, _requested), do: :ok
+
+  defp retry_with(model, models) do
+    tail = &(&1 |> String.split("/") |> List.last() |> String.downcase())
+    # Current models first, the order otherwise the provider's.
+    slugs =
+      for %{"slug" => slug} when is_binary(slug) <-
+            Enum.sort_by(models, &(&1["isLegacy"] == true)),
+          do: slug
+
+    case Enum.filter(slugs, &(tail.(&1) == tail.(model))) do
+      [] ->
+        listed = Enum.take(slugs, @listed_models)
+        more = length(slugs) - length(listed)
+
+        "Advertised models: #{Enum.join(listed, ", ")}" <>
+          if(more > 0,
+            do: " and #{more} more; orchestrator_capabilities with a query finds them.",
+            else: "."
+          )
+
+      close ->
+        "Did you mean #{Enum.join(close, " or ")}?"
+    end
+  end
 
   # The requested options against the model's descriptors (upstream
   # `invalidOptionSelections`): duplicates always fail; without descriptors the

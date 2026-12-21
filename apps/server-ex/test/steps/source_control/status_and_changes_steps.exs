@@ -186,7 +186,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     {message, ref} = :sys.get_state(pid).timer
     remaining = Process.cancel_timer(ref)
     send(pid, message)
-    _ = :sys.get_state(pid)
+    _ = HalC2.Test.VcsWatch.settle(pid)
     {message, remaining}
   end
 
@@ -252,6 +252,226 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
 
   step "the MC does not fetch {string} from the remote", %{args: [_title]} = context do
     assert git(context, ~w(rev-parse origin/main)) == context.tracking_before
+    context
+  end
+
+  # --- counts and totals after a turn or a fetch (upstream #31342, #28600, #26125) ----------
+
+  # A clone of the remote that commits and pushes as someone else.
+  defp other_clone(context) do
+    other = Mc.tmp_dir(context.mc, "other-#{System.unique_integer([:positive])}")
+    World.git!(other, ["clone", "-q", context.bare, "."])
+    World.git!(other, ~w(config user.email o@example.com))
+    World.git!(other, ~w(config user.name O))
+    other
+  end
+
+  defp commit_in(dir, count, prefix) do
+    for n <- 1..count//1 do
+      World.git!(dir, ["commit", "-q", "--allow-empty", "-m", "#{prefix} #{n}"])
+    end
+  end
+
+  step "{string} is {int} commits ahead and {int} behind its upstream",
+       %{args: [branch, ahead, behind]} = context do
+    git(context, ["checkout", "-q", "-b", branch])
+    git(context, ~w(push -q -u origin HEAD))
+    other = other_clone(context)
+    World.git!(other, ["checkout", "-q", branch])
+    commit_in(other, behind, "upstream")
+    World.git!(other, ["push", "-q", "origin", branch])
+    git(context, ~w(fetch -q origin))
+    commit_in(context.cwd, ahead, "local")
+    # One more upstream commit this checkout has not fetched: a fetch would show it.
+    commit_in(other, 1, "unfetched")
+    World.git!(other, ["push", "-q", "origin", branch])
+    Map.put(context, :tracking_before, git(context, ~w(rev-parse @{upstream})))
+  end
+
+  step "the background activity profile holds periodic Git work back", context do
+    # No client is in front: periodic work on the checkout's status waits.
+    context = show(context, false)
+    refute HalC2.BackgroundPolicy.run_scope_work?(%{"type" => "vcs-status", "cwd" => context.cwd})
+    context
+  end
+
+  step "a turn merges the upstream into {string} and finishes", %{args: [branch]} = context do
+    assert git(context, ~w(branch --show-current)) == branch
+    git(context, ~w(merge -q --no-edit @{upstream}))
+    World.run_turn(context, context.thread_title, "write notes.md")
+  end
+
+  step "the thread shows {int} commits ahead and {int} behind",
+       %{args: [ahead, behind]} = context do
+    {_event, context} =
+      World.await_vcs(
+        context,
+        &(&1["_tag"] == "remoteUpdated" and &1["remote"]["aheadCount"] == ahead and
+            &1["remote"]["behindCount"] == behind),
+        10_000
+      )
+
+    context
+  end
+
+  step "nothing is fetched from the remote", context do
+    assert git(context, ~w(rev-parse @{upstream})) == context.tracking_before
+    context
+  end
+
+  # feature/tax, cut from main, commits a.ts (one line) then b.ts (two lines) and has an
+  # untracked c.ts (three lines): six lines against origin/main, five once origin/main
+  # also holds a.ts.
+  step "the thread's worktree in {string} shows its Changes totals", %{args: [title]} = context do
+    assert World.project(context, title).root == context.cwd
+    git(context, ~w(checkout -q -b feature/tax))
+    World.commit!(context.cwd, %{"a.ts" => "a\n"}, "Add a")
+    first = git(context, ~w(rev-parse HEAD))
+    World.commit!(context.cwd, %{"b.ts" => "b\nb\n"}, "Add b")
+    git(context, ~w(push -q -u origin HEAD))
+    File.write!(Path.join(context.cwd, "c.ts"), "c\nc\nc\n")
+
+    context = context |> fetch_interval(30) |> show(true)
+    assert totals(context.vcs.local) == {"origin/main", 6, 0}
+    Map.put(context, :first_commit, first)
+  end
+
+  defp totals(%{
+         "branchChanges" => %{"baseRef" => base, "insertions" => ins, "deletions" => del}
+       }),
+       do: {base, ins, del}
+
+  defp totals(local), do: flunk("no Changes totals in #{inspect(local)}")
+
+  # Someone merges the branch's first commit into main on the remote: the merge base moves,
+  # the branch's ahead and behind counts against its own upstream do not.
+  defp base_moves(context) do
+    other = other_clone(context)
+    World.git!(other, ["fetch", "-q", "origin", context.first_commit])
+    World.git!(other, ["push", "-q", "origin", "#{context.first_commit}:refs/heads/main"])
+    context
+  end
+
+  step "an automatic fetch finds the base branch moved, with the same ahead and behind counts",
+       context do
+    remote = context.vcs.remote
+    context = base_moves(context)
+    {message, _} = elapse(context)
+    assert message == :fetch
+    state = :sys.get_state(watcher(context))
+
+    assert {state.remote["aheadCount"], state.remote["behindCount"]} ==
+             {remote["aheadCount"], remote["behindCount"]}
+
+    context
+  end
+
+  step "the user refreshes and the merge base has changed", context do
+    context = context |> base_moves() |> refresh()
+    assert totals(status(context)) == {"origin/main", 5, 0}
+    context
+  end
+
+  # Client A's refresh waits on a fetch held open; client B reads the totals meanwhile,
+  # from the refs before it; the fetch then finishes and A reads.
+  step "another client read the totals while the fetch was running", context do
+    context = base_moves(context)
+    git_dir = Path.join(context.cwd, ".git")
+    started = Path.join(git_dir, "hal-c2-fetch-started")
+    held = Path.join(git_dir, "hal-c2-hold-fetch")
+    for fifo <- [started, held], do: {_, 0} = System.cmd("mkfifo", [fifo])
+
+    script = Path.join(Mc.tmp_dir(context.mc, "git"), "git")
+
+    File.write!(script, """
+    #!/bin/sh
+    for arg; do
+      if [ "$arg" = fetch ] && [ -p #{sh(held)} ]; then
+        echo started > #{sh(started)}
+        read _ < #{sh(held)}
+        rm -f #{sh(held)}
+        break
+      fi
+    done
+    exec #{sh(System.find_executable("git"))} "$@"
+    """)
+
+    File.chmod!(script, 0o755)
+    World.put_app_env(:git_command, script)
+    World.put_app_env(:vcs_status_fetch_wait, :infinity)
+    Mc.ensure(HalC2.Vcs.Fetches)
+
+    cwd = context.cwd
+    a = Task.async(fn -> HalC2.Vcs.refresh_status(%{"cwd" => cwd}) end)
+    # The fetch has started, for A to wait on: its git is at the hold.
+    {_, 0} = System.cmd("timeout", ["10", "sh", "-c", ~S(read _ < "$1"), "sh", started])
+
+    HalC2.Vcs.Watch.refresh(cwd)
+    assert totals(HalC2.Test.VcsWatch.settle(watcher(context)).local) == {"origin/main", 6, 0}
+
+    {_, 0} = System.cmd("sh", ["-c", ~S(echo go > "$1"), "sh", held])
+    assert {:ok, _} = Task.await(a, 10_000)
+    context
+  end
+
+  step "the Changes totals are counted against the new base", context do
+    assert totals(:sys.get_state(watcher(context)).local) == {"origin/main", 5, 0}
+    context
+  end
+
+  # A thread's worktree on its temporary branch, cut from the remote's "next" (a hundred
+  # lines away from main), with three lines edited.
+  step "a new thread's worktree in {string} has three changed lines",
+       %{args: [title]} = context do
+    assert World.project(context, title).root == context.cwd
+    other = other_clone(context)
+    World.git!(other, ~w(checkout -q -b next))
+    big = Enum.map_join(1..100, &"line #{&1}\n")
+    World.commit!(other, %{"big.ts" => big}, "A hundred lines")
+    World.git!(other, ~w(push -q origin next))
+
+    temp = "hal-c2/tmp-#{System.unique_integer([:positive])}"
+    git(context, ~w(fetch -q origin))
+    git(context, ["checkout", "-q", "--no-track", "-b", temp, "origin/next"])
+    git(context, ["config", "branch.#{temp}.gh-merge-base", "origin/next"])
+    File.write!(Path.join(context.cwd, "big.ts"), big <> "one\ntwo\nthree\n")
+    Map.put(context, :temp_branch, temp)
+  end
+
+  # The MC renames the branch when it reads which base the temporary branch was cut from.
+  step "its temporary branch is renamed while its status is being read", context do
+    marker = Path.join(context.cwd, ".git/hal-c2-renamed")
+    script = Path.join(Mc.tmp_dir(context.mc, "git"), "git")
+    git_bin = System.find_executable("git")
+
+    File.write!(script, """
+    #!/bin/sh
+    case "$*" in
+      *#{sh("branch.#{context.temp_branch}.gh-merge-base")}*)
+        if [ ! -e #{sh(marker)} ]; then
+          : > #{sh(marker)}
+          #{sh(git_bin)} -C #{sh(context.cwd)} branch -m #{sh(context.temp_branch)} feature/tax
+        fi ;;
+    esac
+    exec #{sh(git_bin)} "$@"
+    """)
+
+    File.chmod!(script, 0o755)
+    World.put_app_env(:git_command, script)
+    context = refresh(context)
+    assert File.exists?(marker)
+    context
+  end
+
+  step "the Changes totals show the three working tree lines", context do
+    assert totals(status(context)) == {nil, 3, 0}
+    context
+  end
+
+  step "they are never counted against the remote's default branch", context do
+    refute match?({"origin/main", _, _}, totals(status(context)))
+    # Nor the hundred lines that only a guessed base would count.
+    assert elem(totals(status(context)), 1) < 100
     context
   end
 
@@ -727,7 +947,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
   step "the status has no pull request for {string}", %{args: [branch]} = context do
     published(context, branch)
     assert context.vcs.remote["pr"] == nil
-    context
+    works_on(context, branch)
   end
 
   step "someone opened a pull request for it on the host", context do
@@ -741,17 +961,98 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
   # The turn runs to its end; the status the watcher holds once it has told its clients
   # what the turn changed in the pull request.
   step "the thread's turn ends", context do
-    context = World.run_turn(context, context.thread_title, "write notes.md")
-    {_event, context} = World.await_vcs(context, &(&1["_tag"] == "remoteUpdated"))
-    # The fresh lookup runs off the watcher: wait for it to finish (it casts its answer
-    # before it exits), then read what the watcher holds.
-    with %{lookup: {_ref, _again, pid}} <- :sys.get_state(watcher(context)) do
+    context = turn_ends(context)
+    state = :sys.get_state(watcher(context))
+    Map.put(context, :reply, {:ok, Map.merge(state.local, state.remote)})
+  end
+
+  # The thread's turn writes notes.md and ends. The watcher has handled the turn's end
+  # once its clients see that file, and any pull request lookup it started has answered
+  # once that lookup is gone (it casts its answer before it exits).
+  defp turn_ends(context) do
+    context =
+      if context[:newer_turn] do
+        # The watcher hears of the turn's end only once the thread's next turn runs.
+        pid = watcher(context)
+        :ok = :sys.suspend(pid)
+        context = World.run_turn(context, context.thread_title, "write notes.md")
+        context = World.running_turn(context, context.thread_title)
+        :ok = :sys.resume(pid)
+        context
+      else
+        World.run_turn(context, context.thread_title, "write notes.md")
+      end
+
+    {event, context} = World.await_vcs(context, &shows_notes?/1, 10_000)
+
+    with %{lookup: {_ref, _again, pid}} <- HalC2.Test.VcsWatch.settle(watcher(context)) do
       down = Process.monitor(pid)
       assert_receive {:DOWN, ^down, :process, _, _}, 5_000
     end
 
-    state = :sys.get_state(watcher(context))
-    Map.put(context, :reply, {:ok, Map.merge(state.local, state.remote)})
+    Map.put(context, :turn_end_status, event["local"])
+  end
+
+  defp shows_notes?(%{"_tag" => "localUpdated", "local" => local}),
+    do: Enum.any?(local["workingTree"]["files"], &(&1["path"] == "notes.md"))
+
+  defp shows_notes?(_event), do: false
+
+  # The thread works on `branch`, as picking it in the branch menu records.
+  defp works_on(context, branch) do
+    command = %{
+      "type" => "thread.metadata.update",
+      "threadId" => World.thread_id(context, context.thread_title),
+      "branch" => branch
+    }
+
+    updated = World.command(context, command)
+    assert {:ok, _} = updated.reply
+    Map.put(updated, :reply, context[:reply])
+  end
+
+  # Pull request lookups the host was asked, for any branch.
+  defp asked_any(context), do: length(World.cli_calls(context, "--head "))
+
+  step "a thread in {string} works on {string}", %{args: [title, branch]} = context do
+    assert World.project(context, title).root == context.cwd
+    published(context, branch)
+
+    context =
+      context
+      |> World.cli_rules([
+        %{"args" => ["pr list", "--head #{branch}"], "stdout" => [pr(42, branch, "OPEN", false)]}
+      ])
+      |> works_on(branch)
+      |> shared_answers()
+      |> show(true)
+
+    Map.put(context, :asked_before, asked_any(context))
+  end
+
+  step "the checkout is on the default branch", context do
+    git(context, ~w(checkout -q main))
+    context
+  end
+
+  # Pushed, so the host could be asked about it.
+  step "the checkout is on a branch other than the thread's", context do
+    published(context, "feature/other")
+    context
+  end
+
+  step "the checkout has no branch checked out", context do
+    git(context, ~w(checkout -q --detach))
+    context
+  end
+
+  step "a newer turn of the thread is already running", context do
+    Map.put(context, :newer_turn, true)
+  end
+
+  step "the working tree changes are refreshed", context do
+    assert context.turn_end_status["hasWorkingTreeChanges"]
+    context
   end
 
   step "the status carries that pull request without waiting for the slower recheck", context do
@@ -1145,7 +1446,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     context = context |> shared_answers() |> show(true)
     Application.put_env(:hal_c2, :auto_actions, false)
     ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :auto_actions) end)
-    HalC2.Vcs.Watch.turn_ended(context.cwd)
+    HalC2.Vcs.Watch.turn_ended(context.cwd, fn _ -> true end)
     %{lookup: {_ref, _again, _pid}} = :sys.get_state(watcher(context))
     context
   end
@@ -1163,7 +1464,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     %{lookup: {_ref, _again, pid}} = :sys.get_state(watcher(context))
     down = Process.monitor(pid)
     assert_receive {:DOWN, ^down, :process, _, _}, 10_000
-    state = :sys.get_state(watcher(context))
+    state = HalC2.Test.VcsWatch.settle(watcher(context))
     Map.put(context, :reply, {:ok, Map.merge(state.local, state.remote)})
   end
 
@@ -1174,7 +1475,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
   end
 
   step "a later lookup still finds the pull request of {string}", %{args: [_branch]} = context do
-    HalC2.Vcs.Watch.turn_ended(context.cwd)
+    HalC2.Vcs.Watch.turn_ended(context.cwd, fn _ -> true end)
     %{lookup: {_ref, _again, pid}} = :sys.get_state(watcher(context))
     down = Process.monitor(pid)
     assert_receive {:DOWN, ^down, :process, _, _}, 10_000
@@ -1205,7 +1506,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
         }
       ])
 
-    HalC2.Vcs.Watch.turn_ended(context.cwd)
+    HalC2.Vcs.Watch.turn_ended(context.cwd, fn _ -> true end)
     %{lookup: {_ref, _again, pid}} = :sys.get_state(watcher(context))
     # Opening the gate to write waits until the check is reading it: it is under way.
     # Raw, so the wait holds this process alone and not the file server every other
@@ -1294,8 +1595,8 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
 
   step "the status is refreshed and nothing about the checkout changed", context do
     HalC2.Vcs.Watch.refresh(context.cwd)
-    # The watcher has handled the refresh once it answers.
-    _ = :sys.get_state(watcher(context))
+    # The watcher has handled the refresh once its read has ended.
+    _ = HalC2.Test.VcsWatch.settle(watcher(context))
     context
   end
 
@@ -1359,20 +1660,17 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
       ])
 
     # No client is in front: nothing wants the checkout's status.
-    context = context |> shared_answers() |> show(false)
-    Map.put(context, :asked_before, asked(context, "feature/tax"))
+    context = context |> works_on("feature/tax") |> shared_answers() |> show(false)
+    Map.put(context, :asked_before, asked_any(context))
   end
 
   step "a thread's turn ends in {string}", %{args: [title]} = context do
     assert World.project(context, title).root == context.cwd
-    context = World.run_turn(context, context.thread_title, "write notes.md")
-    # The watcher has handled the turn's end once it answers.
-    _ = :sys.get_state(watcher(context))
-    context
+    turn_ends(context)
   end
 
   step "the host is not asked about the pull request", context do
-    assert asked(context, "feature/tax") == context.asked_before
+    assert asked_any(context) == context.asked_before
     context
   end
 
@@ -1393,7 +1691,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
   end
 
   step "the user changes {string} while the lookup is still waiting", %{args: [path]} = context do
-    HalC2.Vcs.Watch.turn_ended(context.cwd)
+    HalC2.Vcs.Watch.turn_ended(context.cwd, fn _ -> true end)
     %{lookup: {_ref, _again, pid}} = :sys.get_state(watcher(context))
     File.mkdir_p!(Path.dirname(Path.join(context.cwd, path)))
     File.write!(Path.join(context.cwd, path), "export const cart = 1\n")
@@ -1751,7 +2049,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
         }
       ])
 
-    HalC2.Vcs.Watch.turn_ended(context.cwd)
+    HalC2.Vcs.Watch.turn_ended(context.cwd, fn _ -> true end)
     %{lookup: {_ref, _again, pid}} = :sys.get_state(watcher(context))
     # Opening the gate to write waits until the lookup reads it: its counts are read.
     {:ok, gate} = File.open(gate, [:write, :raw])
@@ -1853,6 +2151,61 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     assert %{"number" => 42, "url" => "https://github.com/acme/shop/pull/42"} =
              status(context)["pr"]
 
+    context
+  end
+
+  # --- the MC's own environment ----------------------------------------------------------
+
+  step "the MC's own environment has GIT_DIR or GIT_WORK_TREE pointing at another repository",
+       context do
+    decoy = Mc.tmp_dir(context.mc, "decoy")
+    World.git!(decoy, ["init", "-q", "-b", "decoy-branch"])
+    World.commit!(decoy, %{"decoy.txt" => "1\n"}, "Decoy")
+
+    previous = for name <- ~w(GIT_DIR GIT_WORK_TREE), do: {name, System.get_env(name)}
+    System.put_env("GIT_DIR", Path.join(decoy, ".git"))
+    System.put_env("GIT_WORK_TREE", decoy)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      for {name, value} <- previous,
+          do: if(value, do: System.put_env(name, value), else: System.delete_env(name))
+    end)
+
+    Map.put(context, :decoy, decoy)
+  end
+
+  step "the MC runs git commands for a project checkout", context do
+    {reply, context} = World.call(context, "vcs.refreshStatus", %{"cwd" => context.cwd})
+    Map.put(context, :reply, reply)
+  end
+
+  step "inherited Git repository override variables are cleared so commands operate on the project's own repository",
+       context do
+    # Not `git/2`: the test's own git sees the decoy variables too.
+    assert {:ok, %{out: branch}} = HalC2.Git.run(context.cwd, ~w(branch --show-current))
+    branch = String.trim(branch)
+    refute branch == "decoy-branch"
+    assert status(context)["refName"] == branch
+
+    assert {:ok, %{status: 0, out: out}} =
+             HalC2.Git.run(context.cwd, ~w(rev-parse --show-toplevel))
+
+    assert String.trim(out) == Path.expand(context.cwd) or
+             Path.basename(String.trim(out)) == Path.basename(context.cwd)
+
+    context
+  end
+
+  step "command-specific Git environment variables passed explicitly still apply", context do
+    git_dir = Path.join(context.decoy, ".git")
+
+    assert {:ok, %{status: 0, out: out}} =
+             HalC2.Git.run(context.cwd, ~w(rev-parse --absolute-git-dir),
+               env: [{"GIT_DIR", git_dir}]
+             )
+
+    # Git prints the resolved path (the tmp folder sits behind a link).
+    assert Path.basename(Path.dirname(String.trim(out))) == Path.basename(context.decoy)
     context
   end
 

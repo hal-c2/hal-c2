@@ -149,8 +149,12 @@ defmodule HalC2.Acp.Auth do
             refused(instance, "The ACP agent could not complete sign-in.", reason)
         end
 
-      {:json_rpc, ^conn, {:request, id, "elicitation/create", params}} ->
+      {:json_rpc, ^conn, {:request, id, "elicitation/create", %{"mode" => "url"} = params}} ->
         Connection.respond(conn, id, {:ok, elicit(params, server, flow_id)})
+        await_authenticate(conn, task, server, flow_id, instance)
+
+      {:json_rpc, ^conn, {:request, id, "elicitation/create", params}} ->
+        Connection.respond(conn, id, HalC2.Acp.UrlAuth.unadvertised(params))
         await_authenticate(conn, task, server, flow_id, instance)
 
       {:json_rpc, ^conn, {:request, id, method, _params}} ->

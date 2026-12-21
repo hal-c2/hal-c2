@@ -419,9 +419,6 @@ Feature: Codex
 
   # Upstream #27924: when a write to the app-server failed while its output stayed open, pending
   # and later requests waited forever and the session was never retired.
-  # Only an app-server the MC owns directly is fixed. A durable one (the default off Windows) still
-  # waits: a write to its input FIFO never fails (hal-c2#1379).
-  @backlog @priority-high
   Scenario: Codex requests fail at once when the app-server stops taking input
     Given a Codex turn is running
     When the Codex app-server stops accepting input but keeps its output open
@@ -1560,9 +1557,6 @@ Feature: Codex
     Then the provider status and the failed turn both end with "Error: Missing optional dependency @openai/codex-darwin-arm64"
 
   # Upstream #24600: requests hung when Codex closed its output but kept running.
-  # Only a Codex the MC owns directly is fixed. A durable one (the default off Windows) writes its
-  # output to a file, whose end the MC sees only once Codex exits (hal-c2#1379).
-  @backlog @priority-high
   Scenario: A request to Codex fails soon after Codex closes its output while still running
     Given the MC is waiting on Codex for an answer
     When Codex closes its output and keeps running
@@ -1742,9 +1736,11 @@ Feature: Codex
     When the user forks the thread
     Then the MC unarchives that session and the fork starts with the thread's conversation
 
+  # Upstream's thread was settled first; here settling ends the command with the session
+  # (thread-organization.feature), so Codex unloads a thread still showing it running.
   @mc @plugin-codex
-  Scenario: Stop ends a Codex command after its thread was settled
-    Given Codex left a command running and the thread was settled
+  Scenario: Stop ends a Codex command after Codex unloaded its thread
+    Given Codex left a command running after its turn
     And Codex has since unloaded the thread
     When the user presses Stop
     Then the command counts as already stopped
@@ -1806,7 +1802,7 @@ Feature: Codex
     And Codex does not try to create a second goal
 
   # Upstream #33268: a background command's result waited for the goal's run to end, once for 49 hours.
-  @backlog @priority-high
+  @priority-high
   Scenario: A background command's result reaches a Codex goal while it runs
     Given a Codex thread is working toward a goal
     When a background command the agent started finishes
@@ -1836,9 +1832,19 @@ Feature: Codex
     When nothing more comes from Codex for ten minutes
     Then the turn fails as out of usage
     And a task waiting on the thread is told it failed
+
+  # Upstream #32188: a proxied limit's reset reaches the thread when Codex retries until its
+  # deadline, too, with only the failure's words to say when.
+  @priority-high
+  Scenario: A Codex turn that goes silent after a proxied 429 keeps the reset in its message
+    Given the proxy omits the reset from its limits but Codex reports a local retry time
+    And Codex said it is reconnecting after a 429 that told it when to try again
+    When nothing more comes from Codex for ten minutes
+    Then the turn's usage limit resets at the reported time in Codex's time zone
+
   # Upstream #25911: after Codex compacted a turn on its own, the thread's context was injected
   # again into the running turn, which compacted again and kept looping.
-  @backlog @mc @plugin-codex @priority-high
+  @mc @plugin-codex @priority-high
   Scenario: A Codex turn that compacts itself finishes
     Given a Codex turn reaches its context limit and Codex compacts the conversation
     When the turn carries on after compacting
@@ -1898,6 +1904,8 @@ Feature: Codex
 
   # Upstream #34533: stray or mismatched requests to the local ChatGPT OAuth callback listener
   # aborted the sign-in instead of keeping the listener open for the real redirect.
+  # Codex's app-server owns that listener (`account/login/start`); the MC only checks a pasted
+  # callback (`HalC2.Codex.ChatGpt.validate_callback/2`) before forwarding it.
   @backlog @priority-high
   Scenario: Stray requests to the ChatGPT sign-in callback do not abort sign-in
     Given the user started signing in to Codex with ChatGPT
@@ -1940,12 +1948,17 @@ Feature: Codex
 
   # Upstream #34871: a Codex turn refused by an org-managed requirements policy showed a generic
   # "retry" error instead of naming the rejected setting and advising a different access mode.
-  @backlog @mc @shared @plugin-codex @priority-high
-  Scenario: A Codex turn refused by a managed access policy explains why instead of saying retry
+  @mc @shared @plugin-codex @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  Scenario Outline: A Codex turn refused by a managed access policy explains why instead of saying retry
     Given a managed Codex policy forbids the thread's approval policy or sandbox mode
-    When Codex refuses to start a turn with a constraint error for that setting
+    When Codex refuses to <step> with a constraint error for that setting
     Then the turn fails naming the managed policy, the rejected setting and value, and advising another access mode
     And the error hides the requirement file path and the allowed-values list
+
+    Examples:
+      | step             |
+      | start a turn     |
+      | open the session |
 
   # Upstream #34910: standalone Codex installs had no native latest-version lookup and fell back
   # to npm, leaving an updated install reading behind_latest when npm was ahead.
@@ -2064,7 +2077,7 @@ Feature: Codex
       | is stopped by the user | interrupted |
 
   # Upstream #32188: proxied Codex usage limits keep their reset time.
-  @backlog @shared @plugin-cliproxyapi @priority-high
+  @shared @plugin-cliproxyapi @priority-high @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A proxied Codex limit can use the reset time in the failure
     Given the proxy omits the reset from its limits but Codex reports a local retry time
     When the thread reaches that limit
@@ -2230,7 +2243,7 @@ Feature: Codex
         | 900    | 420, and the app scrolls inside it |
 
     # Upstream #29498: Fix #29433: Restore Codex MCP apps after thread unload.
-    @backlog @shared @priority-high
+    @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
     Scenario: A Codex app interaction resumes an unloaded thread
       Given Codex has unloaded the native thread hosting an MCP app
       When the user interacts with the app

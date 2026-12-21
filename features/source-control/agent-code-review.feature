@@ -579,20 +579,20 @@ Feature: Agent code review
       When the pull request #12 is opened on "acme/api"
       Then #12 is held back by the review limit, saying "octocat's pull requests had 1 reviews in the last day, this machine's share of what the settings allow while laptop is out of reach"
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-tui
     Scenario: The reviews page says why a pull request is not reviewed and lets the user approve it
       Given #13 by "stranger", who is not a member or collaborator, is listed
       When the user opens the review of #13 on the "Reviews" page
       Then it says "stranger" is not a member or collaborator
       And the user can approve #13 at the commit shown, and withdraw the approval
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-tui
     Scenario: The reviews page lets the user withdraw an approval of any commit
       Given #13 by "stranger", who is not a member or collaborator, is listed with an approval of an earlier commit
       When the user opens the review of #13 on the "Reviews" page
       Then the user can withdraw the approval of #13
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-tui
     Scenario: A push while the reviews page is open is shown before it can be approved
       Given #13 by "stranger", who is not a member or collaborator, is listed
       And the user opens the review of #13 on the "Reviews" page
@@ -741,7 +741,7 @@ Feature: Agent code review
       When the user resets the review prompt
       Then the next review uses the plugin's default prompt
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-tui
     Scenario: Resetting the prompt leaves the user's other changes unsaved
       Given the user opens the settings of "code-review"
       And the user changed the review prompt and turned off REVIEW.md
@@ -1726,7 +1726,7 @@ Feature: Agent code review
       Then the reviews list shows #12 waiting without its summary or comments
       And opening the review of #12 reads its verdict, summary and comments
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-tui
     Scenario: The reviews page lists reviews by state
       Given reviews of #12 running, #13 waiting to be published and #14 failed
       When the user switches to the "Reviews" tab
@@ -1753,8 +1753,7 @@ Feature: Agent code review
       Then nothing opens
 
     # #1815: a finger has no hover, so on a phone a link tapped in a review's text shows its
-    # address, its host set apart, before it opens, as in a pull request's text. The phone
-    # has no plugin pages to show the "Reviews" page on yet: #2002.
+    # address, its host set apart, before it opens, as in a pull request's text.
     @mobile @backlog @priority-high
     Scenario: A link tapped in a review's text on the phone shows where it goes before it opens
       Given the review of #13 is waiting with a summary that links "the guide" to "https://example.com/guide"
@@ -1762,13 +1761,13 @@ Feature: Agent code review
       Then "https://example.com/guide" is shown
       And nothing opens
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-tui
     Scenario: The reviews page shows a check the machine blocked as a problem of the machine
       Given the review of #13 is waiting with a check its machine blocked
       When the user opens the review of #13 on the "Reviews" page
       Then the blocked check is shown as something to fix on the MC's machine, apart from the verdict
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-tui
     Scenario: A review thread shows the pull request and the verdict above the conversation
       Given the review of #13 finished with the verdict "approved"
       When the user opens the review's thread
@@ -1782,7 +1781,7 @@ Feature: Agent code review
       Then its thread stays on this machine
       And the thread cannot be moved to another machine
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-tui
     Scenario: Publishing from a review thread first shows what will be posted
       Given the review of #13 finished with the verdict "approved"
       When the user opens the review's thread
@@ -1793,19 +1792,19 @@ Feature: Agent code review
       When the user confirms what will be posted
       Then the review is published as it was shown
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-tui
     Scenario: A review thread is marked as a review in the thread list
       Given "code-review" shows reviews as "threads"
       When #12 is reviewed
       Then its thread is listed with the review mark and the state of the review
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-tui
     Scenario: The user starts a review from the reviews page
       Given "code-review" watches "acme/api" selectively
       When the user starts a review of #12 from the "Reviews" tab
       Then the review of #12 is listed as running
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-tui
     Scenario: The reviews page says until when reviews are paused, and resumes them
       Given reviews are paused until the usage limit resets at "2026-11-22T19:00:00Z", with #12 queued
       When the user switches to the "Reviews" tab
@@ -1813,14 +1812,14 @@ Feature: Agent code review
       When the user resumes the reviews from the page
       Then the MC is asked to resume them, and the page no longer says they are paused
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-tui
     Scenario: The reviews page starts a queued review now
       Given the review of #13 is queued
       When the user opens the review of #13 on the "Reviews" page
       And the user asks to review it now
       Then the MC is asked to review #13 now, and it is listed as running
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-tui
     Scenario: The reviews page finds a pull request by its number, title or branch
       Given reviews of #12 running, #13 waiting to be published and #14 failed
       When the user switches to the "Reviews" tab
@@ -1833,7 +1832,7 @@ Feature: Agent code review
 
   Rule: The host is the user's choice
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-tui
     Scenario: The settings offer each source control host
       When the user opens the settings of "code-review"
       Then GitHub, GitLab, Forgejo, Bitbucket and Azure DevOps are offered as hosts
@@ -2116,14 +2115,14 @@ Feature: Agent code review
       And the user publishes the review of #12
       Then it is published without posting it again, as the pull request already has the review of this commit
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-tui
     Scenario: The reviews page shows which machine reviews a pull request
       Given the review of #12 is running on the user's machine "laptop"
       When the user opens the review of #12 on the "Reviews" page
       Then the review says "Reviewing on laptop"
       And it cannot be reviewed again on this machine
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-tui
     Scenario: The reviews page lets the user review here what a machine out of reach had
       Given the review of #12 is running on the user's machine "laptop", which is out of reach
       When the user opens the review of #12 on the "Reviews" page

@@ -14,7 +14,8 @@ defmodule HalC2.ClaudeWakePropTest do
   those, the command holds the thread working. Or the user stops the thread, rewinds
   it, or its CLI exits while the notice is held: the command still ends as Claude
   reported it, and the next user turn starts a new process. Or a wake ends on a
-  gateway's cooldown ("(reset after 4m 6s)", a wrapped 503 or a direct 429) while the
+  gateway's cooldown ("(reset after 4m 6s)", a wrapped 503, a direct 429, or a proxy's
+  credentials all cooling down, with or without a cooldown of the pool's) while the
   user's turn holds the thread, and its run replays it some time later (#1849). Or a
   wake fails on a gateway's limit with the conversation's window all but full, and the
   next user turn starts a new conversation, which stops Claude's session; a wake that
@@ -32,13 +33,17 @@ defmodule HalC2.ClaudeWakePropTest do
   adopts Claude's program (it runs durable) with the wake (#3108). Or the delivery had
   landed, its run queued behind the user's turn, when the MC stopped: the next one
   adopts the program in that turn, the wake's run still queued, and delivers the wake
-  again, which the thread already has.
+  again, which the thread already has. Or the user picks another model during their
+  turn and Claude finishes the turn as it takes the change, confirming it after the
+  turn's result (Upstream #34498), or confirms it while a wake waits for its run, in
+  the wake or after its result.
 
   The promise: every run ends once Claude has said all it will, with no run left
   running or queued (but the ones the user cancelled), no subagent or command left
   running, and the runtime holding no turn, no wake and no notice; each user message reaches Claude once, and a wake's run
   sends Claude nothing. A wake's gateway cooldown resets that long after its result
-  arrived, however long its run waited. A user turn after a full window starts a new
+  arrived, however long its run waited; a reset only inside a proxy's nested last
+  error leaves the reset unknown. A user turn after a full window starts a new
   conversation. A wake answers the runs whose commands it was told of (`originRunId`,
   and `originRunIds` for several); the work it starts is the first one's, even once the
   thread refused it; and what a refused wake ends leaves no origin behind for a later
@@ -61,6 +66,7 @@ defmodule HalC2.ClaudeWakePropTest do
   # The runtime's clock (`:claude_clock`) starts here; a gateway wake moves it on.
   @epoch DateTime.to_unix(~U[2026-09-24 13:00:00Z])
   @cooldown_s 4 * 60 + 6
+  @pool_429 "API Error: Request rejected (429) · All credentials for model claude-opus-5-5 are cooling down"
 
   setup_all do
     HalC2.Prop.trap_real_clis(claude_command: ["python3", "-u", @fake_claude])
@@ -194,7 +200,9 @@ defmodule HalC2.ClaudeWakePropTest do
       {1,
        {:call, __MODULE__, :awaited_command,
         [n, oneof([:answered, :unanswered, :user_first, :stopped, :rolled_back, :exited])]}},
-      {1, {:call, __MODULE__, :gateway_wake, [n, oneof([503, 429]), integer(0, 7200)]}},
+      {1,
+       {:call, __MODULE__, :gateway_wake,
+        [n, oneof([503, 429, :pool, :nested]), integer(0, 7200)]}},
       {1, {:call, __MODULE__, :fill_window, []}},
       {1,
        {:call, __MODULE__, :refused_wake,
@@ -215,14 +223,18 @@ defmodule HalC2.ClaudeWakePropTest do
       {2,
        {:call, __MODULE__, :awaited_command,
         [n, oneof([:answered, :unanswered, :user_first, :stopped, :rolled_back, :exited])]}},
-      {1, {:call, __MODULE__, :gateway_wake, [n, oneof([503, 429]), integer(0, 7200)]}},
+      {1,
+       {:call, __MODULE__, :gateway_wake,
+        [n, oneof([503, 429, :pool, :nested]), integer(0, 7200)]}},
       {4, {:call, __MODULE__, :fill_window, []}},
       {2,
        {:call, __MODULE__, :refused_wake,
         [n, oneof([:user_turn, :none]), oneof([:one, :one_awaited, :two_awaited])]}},
       {2, {:call, __MODULE__, :refused_in_turn, [n]}},
       {2, {:call, __MODULE__, :cancelled, [n]}},
-      {2, {:call, __MODULE__, :restarted, [n, oneof([:held, :landed])]}}
+      {2, {:call, __MODULE__, :restarted, [n, oneof([:held, :landed])]}},
+      {2, {:call, __MODULE__, :model_change, [n]}},
+      {2, {:call, __MODULE__, :wake_model_change, [oneof([:before_result, :after_result])]}}
     ])
   end
 
@@ -242,6 +254,15 @@ defmodule HalC2.ClaudeWakePropTest do
     do: %{state | runs: state.runs + 1, prompts: state.prompts + 1, n: state.n + 1, live: true}
 
   defp counted(state, _result, {:call, _, :wake, [_how]}), do: %{state | runs: state.runs + 1}
+
+  # The user's run only: Claude's confirmation of the new model opens no wake.
+  defp counted(state, _result, {:call, _, :model_change, [_n]}),
+    do: %{state | runs: state.runs + 1, prompts: state.prompts + 1, n: state.n + 1}
+
+  # The wake's run only: the confirmation landing in it opens no other.
+  defp counted(state, _result, {:call, _, :wake_model_change, [_where]}),
+    do: %{state | runs: state.runs + 1}
+
   # The wake's run, behind the user's when its delivery had landed.
   defp counted(state, _result, {:call, _, :restarted, [_n, :held]}),
     do: %{state | runs: state.runs + 1}
@@ -308,6 +329,12 @@ defmodule HalC2.ClaudeWakePropTest do
 
   def postcondition(_state, {:call, _, :awaited_command, _}, %{held: false}), do: false
 
+  # A confirmation a buffering wake gets leaves it as open as it was, and its one run
+  # shows what Claude said in the wake and nothing of the confirmation.
+  def postcondition(_state, {:call, _, :wake_model_change, [where]}, %{open: open, said: said})
+      when open != (where == :before_result) or said != {1, ["The build passed"], []},
+      do: false
+
   # A wait on the thread started once the command held it ends with the run that ended
   # the hold, not the one that launched the command (upstream #34696).
   def postcondition(_state, {:call, _, :awaited_command, _}, %{waited: {run, latest}})
@@ -373,6 +400,75 @@ defmodule HalC2.ClaudeWakePropTest do
 
     claude_says(%{"type" => "result", "subtype" => "success", "is_error" => false})
     settled(runs + 1)
+  end
+
+  # The user picks the other Opus during their turn, and Claude finishes the turn as it
+  # takes the change: its confirmation ("Set model to", a replayed local-command frame)
+  # comes after the turn's result, between turns (Upstream #34498).
+  def model_change(n) do
+    runs = run_count()
+    send_message(n, "finish as the model changes")
+    await(fn -> match?([_], running()) end)
+    pid = runtime_pid()
+    on_4_5? = String.starts_with?(:sys.get_state(pid).launch[:model] || "", "claude-opus-4-5")
+    model = if on_4_5?, do: "4-6", else: "4-5"
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.model-selection.set",
+        "commandId" => "model-#{n}",
+        "threadId" => @tid,
+        "modelSelection" => %{"instanceId" => "claudeAgent", "model" => "claude-opus-" <> model}
+      })
+
+    # The first look waits out the change (`apply_flag_settings` is a call), by which
+    # time the result and the confirmation are in; the second finds them handled.
+    :sys.get_state(pid)
+    :sys.get_state(pid)
+    settled(runs + 1)
+  end
+
+  # Claude confirms a model change while a wake waits for its run (its delivery held):
+  # in the wake, before its result, or after it, before the run starts. The wake keeps
+  # what it was (`open`), and its run, the only one, ends with the wake's own output
+  # (`said`).
+  def wake_model_change(where) do
+    runs = run_count()
+    before = run_ids()
+    pid = runtime_pid()
+    HalC2.Prop.put_env(:wake_hook, {__MODULE__, :hold_wake, [self()]})
+    claude_says(assistant("m-wake-model-#{runs}", "The build passed"))
+    task = held_wake()
+    result = %{"type" => "result", "subtype" => "success", "is_error" => false}
+    if where == :after_result, do: claude_says(result)
+
+    claude_says(%{
+      "type" => "user",
+      "isReplay" => true,
+      "parent_tool_use_id" => nil,
+      "message" => %{
+        "role" => "user",
+        "content" => "<local-command-stdout>Set model to claude-opus-4-5</local-command-stdout>"
+      }
+    })
+
+    open = :sys.get_state(pid).wake.open
+    if where == :before_result, do: claude_says(result)
+    _ = :sys.get_state(pid)
+    send(task, :go)
+    HalC2.Prop.put_env(:wake_hook, nil)
+    seen = settled(runs + 1)
+    new = run_ids() -- before
+    messages = StreamState.list(current(), "message")
+
+    Map.merge(seen, %{
+      open: open,
+      said: {
+        length(new),
+        for(%{"role" => "assistant", "runId" => run} = m <- messages, run in new, do: m["text"]),
+        for(m <- messages, (m["text"] || "") =~ "Set model to", do: m["id"])
+      }
+    })
   end
 
   # Claude opens a wake while the runtime is held, and the user's message is sent
@@ -461,14 +557,27 @@ defmodule HalC2.ClaudeWakePropTest do
     :ok = :sys.suspend(pid)
 
     text =
-      if status == 503,
-        do:
+      case status do
+        503 ->
           "API Error: 503 " <>
             Jason.encode!(%{
               "type" => "error",
               "error" => %{"type" => "rate_limit_error", "message" => "(reset after 4m 6s)"}
-            }),
-        else: "API Error: 429 (reset after 4m 6s)"
+            })
+
+        429 ->
+          "API Error: 429 (reset after 4m 6s)"
+
+        # A proxy whose credentials all cool down: its own cooldown, then the last
+        # credential's error, whose reset is not the pool's (Upstream #36642).
+        :pool ->
+          @pool_429 <>
+            " (reset after 4m 6s) (last error: All credentials for model upstream are " <>
+            "cooling down (reset after 1h))"
+
+        :nested ->
+          @pool_429 <> " (last error: rate_limit_error (reset after 1h))"
+      end
 
     claude_says(assistant("m-gateway-#{runs}", text))
 
@@ -476,7 +585,7 @@ defmodule HalC2.ClaudeWakePropTest do
       "type" => "result",
       "subtype" => "success",
       "is_error" => true,
-      "api_error_status" => status,
+      "api_error_status" => if(status == 503, do: 503, else: 429),
       "terminal_reason" => "completed",
       "result" => text
     })
@@ -492,7 +601,10 @@ defmodule HalC2.ClaudeWakePropTest do
 
     settled(runs + 2)
     |> Map.put(:reset, last_reset())
-    |> Map.put(:arrived_reset, HalC2.Projection.JS.iso((arrived + @cooldown_s) * 1000))
+    |> Map.put(
+      :arrived_reset,
+      if(status != :nested, do: HalC2.Projection.JS.iso((arrived + @cooldown_s) * 1000))
+    )
   end
 
   # A wake that ends on a gateway's limit between turns, its result reporting the

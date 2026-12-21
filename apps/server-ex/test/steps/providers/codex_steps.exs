@@ -85,7 +85,7 @@ defmodule HalC2.Steps.Providers.Codex do
   step "Codex was installed with npm and is outdated", context do
     context = World.fake_providers(context, codex_layout: :npm)
 
-    :persistent_term.put(
+    HalC2.PersistentTerm.put(
       {HalC2.ProviderUpdates, "codex"},
       {"9.9.9", System.monotonic_time(:millisecond)}
     )
@@ -4047,8 +4047,9 @@ Red"} <- StreamState.get(state, "message")[message],
 
   # --- usage-limit resets learned late ----------------------------------------------------------------------
 
-  # A turn that stops on the weekly limit, with the snapshot the scenario gives it.
-  defp usage_stop(context, snapshot) do
+  # A turn that stops on the weekly limit, with the snapshot the scenario gives it and
+  # Codex's own words about it.
+  defp usage_stop(context, snapshot, message \\ "You've hit your usage limit.") do
     context = start_waiting(context)
     {_, runtime} = World.codex_runtime(context, @thread)
 
@@ -4056,7 +4057,7 @@ Red"} <- StreamState.get(state, "message")[message],
 
     codex_error(
       context,
-      %{"message" => "You've hit your usage limit.", "codexErrorInfo" => "usageLimitExceeded"},
+      %{"message" => message, "codexErrorInfo" => "usageLimitExceeded"},
       false
     )
 
@@ -4064,7 +4065,7 @@ Red"} <- StreamState.get(state, "message")[message],
       "turn" => %{
         "id" => runtime.turn.native_turn_id,
         "status" => "failed",
-        "error" => %{"message" => "You've hit your usage limit."}
+        "error" => %{"message" => message}
       }
     })
 
@@ -4083,6 +4084,58 @@ Red"} <- StreamState.get(state, "message")[message],
     World.await_value(context, @thread, fn state ->
       Enum.find(StreamState.list(state, "turn-item"), &(&1["type"] == "error" and &1["failure"]))
     end)["failure"]
+  end
+
+  # --- a proxied limit's reset in Codex's words -------------------------------------------------
+
+  # CLIProxyAPI strips the snapshot's resets; Codex still writes the proxy's reset into its
+  # failure, in its own local time. Codex runs in Dhaka (UTC+6, no daylight saving), so
+  # its 3:37 PM is 09:37 UTC, whatever the MC's own zone.
+  step "the proxy omits the reset from its limits but Codex reports a local retry time",
+       context do
+    context = World.fake_providers(context)
+
+    World.merge_settings(%{
+      "providerInstances" => %{
+        "codex" => %{
+          "driver" => "codex",
+          "enabled" => true,
+          "environment" => [%{"name" => "TZ", "value" => ":Asia/Dhaka"}]
+        }
+      }
+    })
+
+    Map.put(
+      context,
+      :codex_limit_text,
+      "You’ve hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to " <>
+        "purchase more credits or try again at Nov 11th, 2033 3:37 PM."
+    )
+  end
+
+  step "the thread reaches that limit", context do
+    usage_stop(context, weekly_snapshot(nil), context.codex_limit_text)
+  end
+
+  # Codex prints no seconds, so the first minute past its time.
+  step "the user can resume at the reported time interpreted in Codex's time zone", context do
+    shell =
+      World.await_value(context, @thread, fn state ->
+        shell = HalC2.Projection.Shell.thread_shell(state)
+        if shell["usageLimitResetAt"] != nil, do: shell
+      end)
+
+    assert shell["usageLimitResetAt"] == "2033-11-11T09:38:00.000Z"
+    assert shell["lastErrorClass"] == "usage_limit"
+
+    assert %{"limitRecovery" => %{"resetAt" => "2033-11-11T09:38:00.000Z"}} =
+             HalC2.Orchestration.LimitRecovery.command(
+               shell,
+               true,
+               System.system_time(:millisecond)
+             )
+
+    context
   end
 
   step "a Codex turn stopped on a usage limit before Codex said when the limit resets", context do
@@ -4590,6 +4643,139 @@ Red"} <- StreamState.get(state, "message")[message],
   step "the compaction no longer reads as running", context do
     item = await_item(context, &(&1["type"] == "compaction" and &1["status"] != "running"))
     Map.put(context, :compaction_status, item["status"])
+  end
+
+  # --- a turn that compacts itself (upstream #25911) -------------------------------------------
+
+  # Codex compacts inside a turn it holds open, as it does on reaching the context
+  # limit, in a thread whose turns carry HAL-C2's context.
+  step "a Codex turn reaches its context limit and Codex compacts the conversation", context do
+    context = World.fake_providers(context)
+    Mc.ensure(HalC2.Mcp)
+    context = start_waiting(context)
+    {_, runtime} = World.codex_runtime(context, @thread)
+    assert is_map(runtime.context), "the turn carried no HAL-C2 context to restore"
+
+    item = %{"type" => "contextCompaction", "id" => "compaction-self"}
+    notify_item(context, "started", item)
+    notify_item(context, "completed", item)
+    # Handled whole, a restore it awaited included, once the item reads completed.
+    await_item(context, &(&1["type"] == "compaction" and &1["status"] == "completed"))
+    context
+  end
+
+  step "the turn carries on after compacting", context do
+    # What reached Codex while the turn ran.
+    context = Map.put(context, :inside_turn, injected(context))
+
+    message = %{"type" => "agentMessage", "id" => "msg-after-compaction"}
+    notify_item(context, "started", Map.put(message, "text", ""))
+    notify_item(context, "completed", Map.put(message, "text", "Done after compacting"))
+
+    World.complete_codex_turn(context, @thread)
+    World.await_runs(context, @thread, ["completed"])
+    context
+  end
+
+  step "the turn finishes once", context do
+    World.await_runs(context, @thread, ["completed"])
+    items = StreamState.list(World.stream(context, @thread), "turn-item")
+    assert [%{"status" => "completed"}] = Enum.filter(items, &(&1["type"] == "compaction"))
+    context
+  end
+
+  step "the thread's context is restored after the turn ends, not inside it", context do
+    assert context.inside_turn == [], "the context went into the running turn"
+
+    restored =
+      World.await_provider_log(
+        context,
+        "codex",
+        &(get_in(&1, ["in", "method"]) == "thread/inject_items")
+      )["in"]["params"]
+
+    assert [_] = injected(context)
+    {_, runtime} = World.codex_runtime(context, @thread)
+
+    texts =
+      for %{"content" => [%{"type" => "input_text", "text" => text}], "role" => "developer"} <-
+            restored["items"],
+          do: text
+
+    expected =
+      for {key, %{"kind" => kind, "value" => value}} <- Enum.sort(runtime.context),
+          kind != "untrusted",
+          do: "<#{key}>#{value}</#{key}>"
+
+    assert texts == expected
+
+    assert texts != []
+    context
+  end
+
+  defp injected(context) do
+    for %{"in" => %{"method" => "thread/inject_items"} = sent} <-
+          World.provider_log(context, "codex"),
+        do: sent
+  end
+
+  # --- a turn a managed policy refuses (upstream #34871) -----------------------------------------
+
+  step "a managed Codex policy forbids the thread's approval policy or sandbox mode", context do
+    World.fake_providers(context)
+  end
+
+  # Codex checks the policy where the thread's settings reach it: opening the thread's
+  # session (`thread/start`), or starting its turn (`turn/start`).
+  step ~r/^Codex refuses to (?<where>start a turn|open the session) with a constraint error for that setting$/,
+       %{args: [where]} = context do
+    variable =
+      %{
+        "start a turn" => "FAKE_CODEX_REFUSE_START",
+        "open the session" => "FAKE_CODEX_REFUSE_OPEN"
+      }[
+        where
+      ]
+
+    refusal = Path.join(context.mc.home, "codex-refuse")
+    World.put_env(variable, refusal)
+
+    File.write!(
+      refusal,
+      "invalid thread settings override: invalid value for `sandbox_mode`: `DangerFullAccess` " <>
+        "is not in the allowed set [ReadOnly, WorkspaceWrite] (set by /etc/codex/requirements.toml)"
+    )
+
+    context = World.launch_on(context, @thread, "codex", "hello")
+    World.await_runs(context, @thread, ["failed"])
+    context
+  end
+
+  step "the turn fails naming the managed policy, the rejected setting and value, and advising another access mode",
+       context do
+    error = World.latest_run(context, @thread)["failure"]
+    assert error =~ "managed requirements policy"
+    assert error =~ "`sandbox_mode` `DangerFullAccess`"
+    assert error =~ "Switch the thread to an access mode the policy allows."
+    refute error =~ ~r/retry/i
+    Map.put(context, :refusal, error)
+  end
+
+  step "the error hides the requirement file path and the allowed-values list", context do
+    for error <- [context.refusal, start_refusal(context)] do
+      refute error =~ "requirements.toml"
+      refute error =~ "ReadOnly"
+      refute error =~ "allowed set"
+    end
+
+    context
+  end
+
+  # The provider session's own copy of the failure, which outlives the run.
+  defp start_refusal(context) do
+    state = World.stream(context, @thread)
+    assert [%{"lastError" => error}] = StreamState.list(state, "provider-session")
+    error
   end
 
   # --- a search that never finishes ---------------------------------------------------------

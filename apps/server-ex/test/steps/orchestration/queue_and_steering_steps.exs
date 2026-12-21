@@ -1985,6 +1985,203 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
     })
   end
 
+  # --- steers around a turn's start and end ----------------------------------------------
+
+  # The run waits for its worktree (`prepared-run.*`); the setup's end releases it
+  # (`HalC2.Orchestration.release_prepared/2`, as `HalC2.WorktreeSetup` calls it).
+  step "thread {string} is still setting up its worktree for its first turn",
+       %{args: [thread]} = context do
+    thread_id = World.thread_id(context, thread)
+
+    context
+    |> World.providers()
+    |> Map.put(:thread, thread)
+    |> World.numbered_run(thread, 1, "preparing", %{
+      "userMessageId" => "msg-first",
+      "startedAt" => nil,
+      "workspacePreparation" => %{"type" => "worktree"}
+    })
+    |> World.put_entity(thread, "message", "msg-first", %{
+      "s" => %{
+        "id" => "msg-first",
+        "threadId" => thread_id,
+        "runId" => "run-1",
+        "role" => "user",
+        "text" => "wait for it",
+        "attachments" => [],
+        "streaming" => false
+      }
+    })
+    |> Map.put(:running, "run-1")
+  end
+
+  step "the user steers {string} with {string}", %{args: [thread, text]} = context do
+    context =
+      context
+      |> Map.put(:thread, thread)
+      |> World.dispatch_message(thread, text, %{"deliveryIntent" => "steer"})
+
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    context |> Map.delete(:reply) |> Map.put(:sent, text)
+  end
+
+  step "{string} is delivered to the turn as soon as it starts", %{args: [text]} = context do
+    id = context.running
+    assert run(context, id)["status"] == "preparing"
+
+    command = %{
+      "type" => "prepared-run.release",
+      "threadId" => World.thread_id(context, context.thread),
+      "runId" => id
+    }
+
+    {reply, context} = World.dispatch(context, command)
+    assert {:ok, _} = reply, "prepared-run.release failed: #{inspect(reply)}"
+
+    # The release returns once the turn started and took the steer.
+    assert message(context, text)["runId"] == id
+    assert %{"runId" => ^id} = user_item(context, text, "steer")
+    assert Enum.any?(await_codex_requests(context, "turn/steer"), &steered?(&1, text))
+    context
+  end
+
+  step "it does not wait for the turn to end", context do
+    assert run(context, context.running)["status"] == "running"
+    assert queued(context) == []
+    context
+  end
+
+  # The replacement's start waits (`hold_start/2`) while the user stops it: no provider
+  # turn began for it. It keeps its turn running once sent ("wait").
+  step "the user restarted a turn with replacement text and an image and stopped it before acceptance",
+       context do
+    context = World.running_turn(context, "t1")
+    hold_start(World.thread_id(context, "t1"))
+    replacement = "wait, use the new layout"
+    attachments = [upload("layout.png")]
+
+    context =
+      World.dispatch_message(context, "t1", replacement, %{
+        "deliveryIntent" => "restart",
+        "attachments" => attachments
+      })
+
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    try_ = await_try()
+    id = message(context, replacement)["runId"]
+    context = interrupt(context, "t1", id)
+    send(try_, :go)
+    World.put_app_env(:effects_hook, nil)
+
+    state = World.await_state(context, "t1", &(&1.entities["run"][id]["status"] == "interrupted"))
+    refute Enum.any?(StreamState.list(state, "provider-turn"), &(&1["runId"] == id))
+    Map.merge(context, %{stopped: id, sent: replacement, starts: start_inputs(context)})
+  end
+
+  step "the user resumes the turn", context do
+    context =
+      World.dispatch_message(context, "t1", "", %{"manualContinuationOfRunId" => context.stopped})
+
+    assert {:ok, _} = context.reply, "Resume failed: #{inspect(context.reply)}"
+    Map.delete(context, :reply)
+  end
+
+  step "the provider receives the replacement text and image as the current request",
+       context do
+    [resumed] =
+      for message <- World.entities(context, "t1", "message"),
+          message["resumedRunId"] == context.stopped,
+          do: message
+
+    World.await_state(
+      context,
+      "t1",
+      &(&1.entities["run"][resumed["runId"]]["status"] == "running")
+    )
+
+    assert [input] = start_inputs(context) -- context.starts
+    assert [%{"type" => "text", "text" => text}, %{"type" => "image"}] = input
+    assert text =~ context.sent
+    Map.put(context, :resumed, resumed["runId"])
+  end
+
+  # The resumed request was taken: a Resume of its run once stopped has nothing unsent.
+  step "later resumes do not resend accepted input", context do
+    context = interrupt(context, "t1", context.resumed)
+    World.await_runs(context, "t1", ["interrupted", "interrupted", "interrupted"])
+    starts = start_inputs(context)
+
+    context =
+      World.dispatch_message(context, "t1", "", %{"manualContinuationOfRunId" => context.resumed})
+
+    assert {:error, message, _} = context.reply
+    assert message =~ "cannot resume without a new message"
+    assert start_inputs(context) == starts
+    context
+  end
+
+  # Runs, not records: a send a run's end races, before its queue advances. The run
+  # ended without its runtime, so nothing asked for the queue's next message yet.
+  step "a run just ended and an earlier queued message is ready", context do
+    context =
+      context
+      |> World.providers()
+      |> Map.put(:thread, "t1")
+      |> World.numbered_run("t1", 1, "running")
+      |> World.queue_message("t1", "wait, earlier")
+
+    World.put_entity(context, "t1", "run", "run-1", %{
+      "s" => %{"status" => "completed", "completedAt" => World.iso_from_now(0)}
+    })
+  end
+
+  step "the user sends another message before the queue advances", context do
+    context = World.dispatch_message(context, "t1", "wait, newer")
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    Map.delete(context, :reply)
+  end
+
+  step "the earlier message runs first and the new message waits its turn", context do
+    earlier = run_for(context, "wait, earlier")["id"]
+    newer = run_for(context, "wait, newer")["id"]
+    World.await_state(context, "t1", &(&1.entities["run"][earlier]["status"] == "running"))
+    assert %{"status" => "queued", "queuePosition" => 1} = run(context, newer)
+
+    context |> Map.put(:running, earlier) |> step_complete()
+    assert_started_in_order(context, [earlier, newer])
+  end
+
+  # The fake Codex ends a "finishing" turn as a steer for it arrives, and refuses it.
+  step "the provider finished the turn before accepting a steer", context do
+    provider_turn(context, "t1", "codex", "finishing the work")
+  end
+
+  step "the steer starts the next run", context do
+    context =
+      World.dispatch_message(context, "t1", "also run the tests", %{"deliveryIntent" => "steer"})
+
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    World.await_runs(context, "t1", ["completed", "completed"])
+    context |> Map.delete(:reply) |> Map.put(:sent, "also run the tests")
+  end
+
+  step "its message appears once in that run before the answer or start error", context do
+    %{"runId" => run_id, "id" => message_id} = message(context, context.sent)
+    refute run_id == context.running
+    items = World.entities(context, "t1", "turn-item")
+
+    assert [%{"runId" => ^run_id} = item] =
+             Enum.filter(items, &(&1["type"] == "user_message" and &1["messageId"] == message_id))
+
+    later = for other <- items, other["runId"] == run_id, other["id"] != item["id"], do: other
+    assert later != [], "the run for #{inspect(context.sent)} shows nothing after its message"
+    assert Enum.all?(later, &(&1["ordinal"] > item["ordinal"]))
+
+    earlier = for other <- items, other["runId"] == context.running, do: other["ordinal"]
+    assert Enum.all?(earlier, &(&1 < item["ordinal"]))
+    context
+  end
+
   # --- helpers -----------------------------------------------------------------------
 
   defp selection(provider), do: %{"instanceId" => provider, "model" => @models[provider]}
@@ -2298,5 +2495,55 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
 
     :ok = HalC2.Attachments.store(token, "png!")
     %{"type" => "image", "id" => id, "name" => name, "mimeType" => "image/png", "sizeBytes" => 4}
+  end
+
+  defp steered?(params, text), do: Enum.any?(params["input"], &(&1["text"] =~ text))
+
+  # The input of each turn the fake Codex was asked to start, oldest first.
+  defp start_inputs(context),
+    do: for(params <- World.codex_requests(context, "turn/start"), do: params["input"])
+
+  defp interrupt(context, thread, run_id) do
+    World.command(context, %{
+      "type" => "run.interrupt",
+      "threadId" => World.thread_id(context, thread),
+      "runId" => run_id
+    })
+    |> tap(&assert({:ok, _} = &1.reply, "run.interrupt failed: #{inspect(&1.reply)}"))
+    |> Map.delete(:reply)
+  end
+
+  # The next try at starting a turn of `thread_id` waits for the test: it says it is
+  # there (`await_try/0`) and goes on when told `:go`.
+  defp hold_start(thread_id) do
+    test = self()
+    tries = :counters.new(1, [])
+    World.put_app_env(:effects_hook, {__MODULE__, :held_start, [test, thread_id, tries]})
+  end
+
+  def held_start(test, id, tries, :execute, %{"type" => "provider-turn.start", "threadId" => id}) do
+    :counters.add(tries, 1, 1)
+
+    if :counters.get(tries, 1) == 1 do
+      send(test, {:start_try, self()})
+
+      receive do
+        :go -> :ok
+      after
+        10_000 -> raise "the test never let the start go on"
+      end
+    end
+
+    :ok
+  end
+
+  def held_start(_test, _id, _tries, _stage, _record), do: :ok
+
+  defp await_try do
+    receive do
+      {:start_try, pid} -> pid
+    after
+      10_000 -> flunk("the turn's start was never tried")
+    end
   end
 end

@@ -13,7 +13,7 @@
 # "answer" and replies with its contents, or with no message when it is empty; a steer
 # with "hold ..." writes "steer.held" and waits for the gate file "steer" before it answers.
 # FAKE_CODEX_HOLD_REVERT holds thread/revert (see its handler).
-import glob, json, os, re, signal, string, sys, threading, time, uuid
+import glob, json, os, re, signal, string, subprocess, sys, threading, time, uuid
 sys.dont_write_bytecode = True  # its own modules leave no __pycache__ in the tree
 import fake_codex_goals as goals  # thread/goal/*: Codex's own goal
 import fake_codex_chatgpt  # the ChatGPT sign-in, while FAKE_CODEX_CHATGPT is set
@@ -26,6 +26,25 @@ import fake_codex_models  # the model catalog Codex refreshes, and its config/re
 WILL_NOT_EXIT = os.path.exists("will-not-exit")
 if WILL_NOT_EXIT:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+
+# A "helper-ignores-stop" file in the working directory has the process start a helper
+# in its process group that ignores SIGTERM, noting its pid in "helper.pid" once it does, and each
+# SIGTERM it ignores, as nanoseconds since the epoch, in "helper.term".
+if os.path.exists("helper-ignores-stop"):
+    HELPER = (
+        "import os, signal, time\n"
+        "def ignored(_sig, _frame):\n"
+        "    with open('helper.term', 'a') as f: f.write(f'{time.time_ns()}\\n')\n"
+        "signal.signal(signal.SIGTERM, ignored)\n"
+        "with open('helper.pid.tmp', 'w') as f: f.write(str(os.getpid()))\n"
+        "os.rename('helper.pid.tmp', 'helper.pid')\n"
+        "while True: time.sleep(60)\n"
+    )
+    subprocess.Popen([sys.executable, "-c", HELPER], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # Ready before the MC hears from this process: the helper ignores SIGTERM by then.
+    while not os.path.exists("helper.pid"):
+        time.sleep(0.01)
 
 # With FAKE_CODEX_TRACE set, every message read is appended to it as a JSON line.
 # FAKE_CODEX_MODELS is the JSON `data` model/list answers with.
@@ -69,12 +88,26 @@ send_lock = threading.Lock()
 # The turns turn/interrupt stopped, which an "answer from gate" turn no longer answers.
 interrupted_turns = set()
 
+def refusal(name):
+    """The text of the file the variable `name` names, or None while it is unset or absent."""
+    path = os.environ.get(name)
+    if not path or not os.path.isfile(path):
+        return None
+    with open(path) as f:
+        return f.read()
+
+
 def send(msg):
     with send_lock:
         write(fake_codex_images.outgoing(msg))
     goals.sent(msg)
 
-goals.setup(send)
+# A goal's turn the fake plays in fake_codex_goals.py is the running one a steer reaches.
+def goal_wait(ctx):
+    global waiting_ctx
+    waiting_ctx = ctx
+
+goals.setup(send, goal_wait)
 
 def write(msg):
     # FAKE_CODEX_FRAMING plays the wire's shapes: "split" writes a message in two
@@ -262,6 +295,12 @@ for line in sys.stdin:
         continue
     if method == "test/exit":
         sys.exit(1)
+    # "test/turn" makes the turn it names the running one a steer reaches, for a test
+    # that plays Codex's turns itself.
+    if method == "test/turn":
+        waiting_ctx = {"threadId": params["threadId"], "turnId": params["turnId"]}
+        send({"id": mid, "result": {}})
+        continue
     if method == "test/garbage":
         sys.stdout.write("this is not a protocol message\n")
         sys.stdout.flush()
@@ -379,12 +418,18 @@ for line in sys.stdin:
         if flag and os.path.exists(flag):
             os.remove(flag)
         send({"id": mid, "result": {"thread": {"id": params.get("threadId") or thread_id}}})
+    elif method in ("thread/start", "thread/resume") and refusal("FAKE_CODEX_REFUSE_OPEN") is not None:
+        # While the file FAKE_CODEX_REFUSE_OPEN names exists, opening a thread is refused with its text.
+        send({"id": mid, "error": {"code": -32600, "message": refusal("FAKE_CODEX_REFUSE_OPEN")}})
     elif method in ("thread/start", "thread/resume"):
         # FAKE_CODEX_HOLD_OPEN names a file: while it exists, opening a thread is not
         # answered, as an app-server slow to open one.
         hold = os.environ.get("FAKE_CODEX_HOLD_OPEN")
         while hold and os.path.exists(hold):
             time.sleep(0.02)
+        # Resuming a thread Codex unloaded ("thread-unloaded") loads it again.
+        if method == "thread/resume" and os.path.exists("thread-unloaded"):
+            os.remove("thread-unloaded")
         # FAKE_CODEX_SESSION_LOG collects each thread/start and thread/resume's params.
         if os.environ.get("FAKE_CODEX_SESSION_LOG"):
             with open(os.environ["FAKE_CODEX_SESSION_LOG"], "a") as f:
@@ -443,6 +488,11 @@ for line in sys.stdin:
         if "refuse to start" in text:
             send({"id": mid, "error": {"code": -32600, "message": "turn refused"}})
             continue
+        # While the file FAKE_CODEX_REFUSE_START names exists, turn/start is refused with its text.
+        refused = refusal("FAKE_CODEX_REFUSE_START")
+        if refused is not None:
+            send({"id": mid, "error": {"code": -32600, "message": refused}})
+            continue
         # With FAKE_CODEX_HOLD_TURN_START set, the turn is not started (and its
         # result not sent) until the test creates the gate file "turn-start".
         if os.environ.get("FAKE_CODEX_HOLD_TURN_START"):
@@ -486,7 +536,7 @@ for line in sys.stdin:
             rollout_append({"type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": usage}}})
             say(ctx, "say spent")
             continue
-        if fake_codex_images.turn(ctx, text, send) or fake_codex_mcp_apps.play(text, ctx, turn_id, send):
+        if goals.turn(ctx) or fake_codex_images.turn(ctx, text, send) or fake_codex_mcp_apps.play(text, ctx, turn_id, send):
             continue
         if any(cue in text for cue in ("stream paragraphs", "stream titles", "stream a title last", "stream a reply")):
             stream_reply(ctx, text)
@@ -561,10 +611,14 @@ for line in sys.stdin:
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
             continue
         # 'run command {"command": ..., "output": ...}' reports that command and what it
-        # printed (a commandExecution item) before the usual answer.
+        # printed (a commandExecution item) before the usual answer; with "run": true it
+        # runs the command in the turn's checkout first and reports what it printed.
         if text.startswith("run command "):
             run = json.loads(text[len("run command "):])
-            send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": f"cmd-run-{turns}", "command": run["command"], "status": "completed", "aggregatedOutput": run["output"], "exitCode": 0}}})
+            if run.get("run"):
+                done = subprocess.run(run["command"], shell=True, capture_output=True, text=True)
+                run["output"], run["exit"] = done.stdout + done.stderr, done.returncode
+            send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": f"cmd-run-{turns}", "command": run["command"], "status": "completed", "aggregatedOutput": run["output"], "exitCode": run.get("exit", 0)}}})
         if text.startswith("write "):
             name = text.split()[1]
             os.makedirs(os.path.dirname(name) or ".", exist_ok=True)
@@ -933,6 +987,10 @@ for line in sys.stdin:
     elif method == "thread/backgroundTerminals/list":
         stays = [{"processId": "4275"}] if os.path.exists("terminal-stays") else []
         send({"id": mid, "result": {"data": stays, "nextCursor": None}})
+    elif method == "thread/inject_items" and os.path.exists(os.environ.get("FAKE_CODEX_REJECT_INJECT_FILE", "/nonexistent")):
+        # The file FAKE_CODEX_REJECT_INJECT_FILE names has the next injection refused, once.
+        os.remove(os.environ["FAKE_CODEX_REJECT_INJECT_FILE"])
+        send({"id": mid, "error": {"code": -32600, "message": "thread not loaded"}})
     elif method == "thread/inject_items":
         send({"id": mid, "result": {}})
     elif method == "turn/interrupt" and os.path.exists("interrupt-unanswered"):

@@ -40,6 +40,11 @@ defmodule HalC2.Orchestration.TurnWriterTest do
     # text with more after it, a rule, a hash without a space.
     assert TurnWriter.split_ready("```\n## x\n```\n") == {"```\n## x\n```\n", ""}
     assert TurnWriter.split_ready("Text\n**more**\n\n") == {"Text\n**more**\n\n", ""}
+    # Found by the paragraph streaming property: a bold line that continues a paragraph
+    # is paragraph text, so the bold line under it continues the paragraph too.
+    assert TurnWriter.split_ready("Some text.\n**Risks**\n**Risks**\n\n") ==
+             {"Some text.\n**Risks**\n**Risks**\n\n", ""}
+
     assert TurnWriter.split_ready("**Bold** and more\n\n") == {"**Bold** and more\n\n", ""}
     assert TurnWriter.split_ready("A\n\n****\n\n") == {"A\n\n****\n\n", ""}
     assert TurnWriter.split_ready("#tag\n\n") == {"#tag\n\n", ""}
@@ -536,6 +541,78 @@ defmodule HalC2.Orchestration.TurnWriterTest do
         assert %{"status" => unquote(status), "title" => unquote(title)} = item("i4")
         assert item("i4")["retry"] == retry
       end
+    end
+
+    # An abandoned turn held no start or model of its own, so its metric said it took no
+    # time and named no model: both are what its attempt and run recorded.
+    defp abandoned_turn_metric(run_fields, attempt_fields) do
+      test = self()
+      handler = {__MODULE__, make_ref()}
+
+      :ok =
+        :telemetry.attach(
+          handler,
+          [:hal_c2, :provider, :turn, :stop],
+          fn _event, measurements, meta, _config -> send(test, {:turn, measurements, meta}) end,
+          nil
+        )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      run =
+        Map.merge(
+          %{
+            "id" => "run-1",
+            "threadId" => "t1",
+            "status" => "running",
+            "ordinal" => 1,
+            "providerInstanceId" => "codex",
+            "rootNodeId" => "node-root",
+            "activeAttemptId" => "attempt-1"
+          },
+          run_fields
+        )
+
+      {:ok, _} =
+        HalC2.Streams.commit("t1", :thread, [
+          {"run", "run-1", %{"s" => run}},
+          {"run-attempt", "attempt-1",
+           %{"s" => Map.merge(%{"id" => "attempt-1", "runId" => "run-1"}, attempt_fields)}}
+        ])
+
+      assert :ok = TurnWriter.abandon("t1", "run-1", "failed", "The runtime went")
+
+      receive do
+        {:turn, measurements, meta} -> {measurements, meta}
+      after
+        0 -> nil
+      end
+    end
+
+    defp ago(ms),
+      do: DateTime.utc_now() |> DateTime.add(-ms, :millisecond) |> DateTime.to_iso8601()
+
+    test "an abandoned turn is counted from its attempt's start, with its model's family" do
+      {%{duration: duration}, meta} =
+        abandoned_turn_metric(
+          %{"startedAt" => ago(600_000), "modelSelection" => %{"model" => "gpt-5.4"}},
+          %{"startedAt" => ago(60_000)}
+        )
+
+      elapsed = System.convert_time_unit(duration, :native, :millisecond)
+      assert elapsed >= 60_000 and elapsed < 120_000
+      assert %{provider: "codex", model_family: "gpt", outcome: "failure"} = meta
+    end
+
+    test "an abandoned turn is counted from its run's start when its attempt has none" do
+      {%{duration: duration}, _meta} =
+        abandoned_turn_metric(%{"startedAt" => ago(60_000)}, %{})
+
+      assert System.convert_time_unit(duration, :native, :millisecond) >= 60_000
+    end
+
+    test "an abandoned turn nothing says the start of is left out of the metric" do
+      assert abandoned_turn_metric(%{}, %{}) == nil
     end
   end
 end

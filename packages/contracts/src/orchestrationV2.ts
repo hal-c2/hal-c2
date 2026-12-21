@@ -513,12 +513,19 @@ export const OrchestrationV2Run = Schema.Struct({
   completedAt: Schema.NullOr(Schema.DateTimeUtc),
   /** A run a restart cut off: when it was last seen working, before the MC went down. */
   lastActivityAt: Schema.optional(Schema.DateTimeUtc),
+  /**
+   * What cut the run off: a restart (the MC's process was lost) or a clean shutdown. Only
+   * restarts spend the thread's budget of automatic continuations.
+   */
+  cutOffBy: Schema.optional(Schema.Literals(["restart", "shutdown"])),
   checkpointId: Schema.NullOr(CheckpointId),
   contextHandoffId: Schema.NullOr(ContextHandoffId),
   /** Links server-generated restart continuations to the interrupted run. */
   restartContinuationOfRunId: Schema.optional(RunId),
   /** The run whose message (a steer or restart) interrupted this one to go first. */
   steeredByRunId: Schema.optional(RunId),
+  /** A queued steer's: the run, still preparing, whose turn it joins once that turn starts. */
+  steersRunId: Schema.optional(RunId),
   sourcePlanRef: Schema.optional(
     Schema.Struct({
       threadId: ThreadId,
@@ -718,6 +725,8 @@ export const OrchestrationV2ProviderThreadNativeMetadata = Schema.Struct({
   updatedAt: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   /** Version 2 scopes provider-derived item ids by provider instance. */
   itemIdentityVersion: Schema.optional(Schema.Literal(2)),
+  /** Where the native session was opened, which a session kept by directory resumes from. */
+  sessionCwd: Schema.optional(TrimmedNonEmptyString),
 });
 export type OrchestrationV2ProviderThreadNativeMetadata =
   typeof OrchestrationV2ProviderThreadNativeMetadata.Type;

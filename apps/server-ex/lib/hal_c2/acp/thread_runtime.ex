@@ -39,7 +39,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Acp.Kimi
   alias HalC2.Acp.OpenCode
 
-  @state_version 23
+  @state_version 24
   @registry HalC2.Acp.Registry
 
   # Grok's background task notifications.
@@ -241,6 +241,9 @@ defmodule HalC2.Acp.ThreadRuntime do
        # Whether the agent was launched for a trusted project: its project switches
        # are set at launch (`launch/4`), so a change of trust means a new process.
        trusted: nil,
+       # The folder the agent was launched in: a turn in another folder (the thread
+       # moved into a worktree) relaunches it there and resumes its session.
+       cwd: nil,
        capabilities: %{},
        session_id: nil,
        # Each session's `{base, last}` context counts for a review's budget (`review_spent/2`).
@@ -332,7 +335,10 @@ defmodule HalC2.Acp.ThreadRuntime do
       Registry.update_value(@registry, restored.thread_id, fn _ -> restored.agent end)
       if restored.temp_dir, do: HalC2.Acp.Antigravity.SessionFiles.keep(restored.temp_dir)
 
-      # A stop that was out when the MC went keeps its deadline.
+      # A stop that was out when the MC went keeps its agent's deadline, if it has one
+      # (`arm_cancel_timeout/1`); OpenCode has none, and the MC watches the stop again
+      # for every agent, marking it unanswered once its time is up
+      # (`HalC2.Orchestration.rewatch_stops/1`, hal-c2#3374).
       if restored.interrupted and restored.turn != nil, do: arm_cancel_timeout(restored)
 
       {:reply, :ok,
@@ -787,6 +793,12 @@ defmodule HalC2.Acp.ThreadRuntime do
     {:noreply, state}
   end
 
+  # HAL-C2 advertises only URL elicitations; any other mode is invalid params.
+  def handle_info({:json_rpc, conn, {:request, id, "elicitation/create", params}}, state) do
+    Connection.respond(conn, id, HalC2.Acp.UrlAuth.unadvertised(params))
+    {:noreply, state}
+  end
+
   # Grok's questions for the user.
   def handle_info({:json_rpc, _conn, {:request, id, method, params}}, %{turn: turn} = state)
       when method in @xai_questions and turn != nil do
@@ -1084,9 +1096,12 @@ defmodule HalC2.Acp.ThreadRuntime do
   # that turn's end), gets fifteen seconds and then fails with its process
   # stopped (`:antigravity_cancel_timeout`); Cursor ten, ending interrupted
   # (`:cursor_cancel_timeout`); every other agent ten, ending interrupted
-  # (`:acp_cancel_timeout`, #382).
+  # (`:acp_cancel_timeout`, #382). OpenCode gets none (upstream #34840): its
+  # turn keeps running, so the MC marks the stop unanswered and offers Force
+  # stop (`HalC2.Orchestration.stop_unanswered/2`), and a late answer still
+  # ends it interrupted (`answered/2`).
   defp arm_cancel_timeout(state) do
-    {message, timeout} =
+    deadline =
       cond do
         bounded_cancel?(state) ->
           {:antigravity_cancel_timeout, HalC2.Acp.Antigravity.cancel_timeout()}
@@ -1094,11 +1109,15 @@ defmodule HalC2.Acp.ThreadRuntime do
         HalC2.Acp.driver(state.agent) == "cursor" ->
           {:cursor_cancel_timeout, HalC2.Acp.cursor_cancel_timeout()}
 
+        opencode?(state) ->
+          nil
+
         true ->
           {:acp_cancel_timeout, HalC2.Acp.cancel_timeout()}
       end
 
-    Process.send_after(self(), {message, state.turn.ids.run}, timeout)
+    with {message, timeout} <- deadline,
+         do: Process.send_after(self(), {message, state.turn.ids.run}, timeout)
   end
 
   defp bounded_cancel?(%{turn: %{ids: %{run: run}}} = state),
@@ -1241,12 +1260,56 @@ defmodule HalC2.Acp.ThreadRuntime do
     # A run the agent itself cancelled (not the user's stop) cancels its subagents.
     cancelled = not state.interrupted and match?({:ok, %{"stopReason" => "cancelled"}}, result)
     state = record_turn(%{state | prompt: nil, agent_cancelled: cancelled})
+    state = prompt_usage(state, result)
     state = compacted(state, status)
     state = end_turn(state, status, failure)
     # A turn that did not complete takes its background work, and earlier turns', down.
     state = if status == "completed", do: state, else: stop_work(state, status)
     {:noreply, if(ended?(result), do: dropped(state), else: state)}
   end
+
+  # The tokens a turn used, from ACP's prompt answer, beside the context fill its
+  # `usage_update` left on the provider turn. Only Cursor's sidecar is known to count a
+  # whole run there (upstream #36323); other agents' counts are not guessed at. A turn
+  # with no fill gets none: a run's total is not how full the context is, which is what
+  # `usedTokens` tells `HalC2.Orchestration.Handoff`.
+  defp prompt_usage(%{turn: %{ids: ids}} = state, {:ok, %{"usage" => %{} = usage}}) do
+    if HalC2.Acp.driver(state.agent) == "cursor" do
+      count = fn key -> if is_integer(usage[key]) and usage[key] >= 0, do: usage[key] end
+
+      totals =
+        Map.reject(
+          %{
+            "inputTokens" => count.("inputTokens"),
+            "cachedInputTokens" => count.("cachedReadTokens"),
+            "outputTokens" => count.("outputTokens"),
+            "reasoningOutputTokens" => count.("thoughtTokens")
+          },
+          fn {_, value} -> value == nil end
+        )
+
+      commit(state, fn stream ->
+        [
+          match?(
+            %{"tokenUsage" => %{"usedTokens" => _}},
+            HalC2.StreamState.get(stream, "provider-turn")[ids[:provider_turn]]
+          ) &&
+            Orchestration.upsert(
+              stream,
+              "provider-turn",
+              ids.provider_turn,
+              &Map.update!(&1, "tokenUsage", fn usage -> Map.merge(usage, totals) end)
+            )
+        ]
+      end)
+
+      state
+    else
+      state
+    end
+  end
+
+  defp prompt_usage(state, _result), do: state
 
   # The connection failed the call because the agent ended (`HalC2.JsonRpc.Connection`
   # marks those errors `"ended"`): it is on its way out, and the next message starts
@@ -1394,8 +1457,13 @@ defmodule HalC2.Acp.ThreadRuntime do
   # Background work stops with the agent process either way (released when idle, or
   # stopped with its thread); when the MC itself stops, its next boot ends what is
   # left (`HalC2.Orchestration.Recovery`).
+  #
+  # It leaves the registry first, as a release does: the turn it fails here lets the
+  # thread's queue start the next one while this runtime still stops its agent, and a
+  # lookup must start a new runtime for it, not hand it this one.
   @impl true
   def terminate(reason, %{turn: turn} = state) when turn != nil do
+    Registry.unregister(@registry, state.thread_id)
     Durable.leaving(state, &flush(&1, :timer))
     close_mcp_bridge(state)
 
@@ -1407,9 +1475,12 @@ defmodule HalC2.Acp.ThreadRuntime do
     end
 
     :ok
+  after
+    stop_conn(state)
   end
 
   def terminate(_reason, state) do
+    Registry.unregister(@registry, state.thread_id)
     Durable.leaving(state, &flush(&1, :timer))
     close_mcp_bridge(state)
     # Stopping with the MC, its work goes on in the program, or the next boot ends it.
@@ -1417,7 +1488,14 @@ defmodule HalC2.Acp.ThreadRuntime do
     :ok
   catch
     _, _ -> :ok
+  after
+    stop_conn(state)
   end
+
+  # The agent goes before the runtime does, helpers and all (`Subprocess.stop/2`): left
+  # to its link, its stop would race the MC's own.
+  defp stop_conn(%{conn: conn}) when is_pid(conn), do: Connection.stop(conn)
+  defp stop_conn(_state), do: :ok
 
   @impl true
   def code_change(_old, state, _extra), do: {:ok, migrate(state)}
@@ -1515,6 +1593,11 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp migrate(%{v: 22} = state),
     do: state |> Map.put_new(:review_spent, %{}) |> Map.put(:v, 23) |> migrate()
 
+  # A runtime from before the launch folder was kept knows no folder to compare a
+  # turn's with, so its live session is kept.
+  defp migrate(%{v: 23} = state),
+    do: state |> Map.put_new(:cwd, nil) |> Map.put(:v, 24) |> migrate()
+
   defp agent_id(nil), do: nil
   defp agent_id(instance), do: HalC2.Acp.agent_id(instance)
 
@@ -1538,11 +1621,14 @@ defmodule HalC2.Acp.ThreadRuntime do
   # does an instance pointed at another registry agent: the next turn runs that one.
   # And so does a change of the project's trust, which sets the agent's project
   # switches: a revoked project's configuration is not kept, a trusted one's is loaded.
+  # And so does a turn in another folder than the agent's, as after a move into a
+  # worktree: the agent resumes its session there (upstream #34794).
   defp ensure_session(%{conn: conn, session_id: sid, agent: agent, mode: mode} = state, turn)
        when conn != nil and sid != nil and agent == turn.ids.driver and mode == turn.runtime_mode do
     if HalC2.Mcp.prepared?(state.thread_id, Entities.instance(turn.ids)) and
          agent_id(agent) == state.agent_id and
-         state.trusted == turn_trusted(turn, state.trusted),
+         state.trusted == turn_trusted(turn, state.trusted) and
+         state.cwd in [nil, Map.get(turn, :cwd)],
        do: {:ok, state},
        else: ensure_session(%{state | session_id: nil}, turn)
   end
@@ -1708,6 +1794,7 @@ defmodule HalC2.Acp.ThreadRuntime do
            kimi: Kimi.agent?(instance),
            mode: mode,
            trusted: trusted,
+           cwd: cwd,
            server: server,
            temp_dir:
              if(Antigravity.antigravity?(instance),
@@ -1877,10 +1964,15 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp fork_first(_state, turn), do: {:ok, turn}
 
-  # Continue the recorded session when the agent can; otherwise start a new one.
+  # Continue the recorded session when the agent can; otherwise start a new one, handed
+  # the thread (`fresh_session/2`), as an agent that cannot reopen sessions at all is
+  # after every relaunch: a move, a restart, a new mode or trust (hal-c2#3345).
   defp open_session(state, %{native_thread_id: native} = turn) when is_binary(native) do
     servers = mcp_servers(state, turn)
-    params = %{"sessionId" => native, "cwd" => turn.cwd, "mcpServers" => servers}
+
+    params =
+      started_in(%{"sessionId" => native, "cwd" => turn.cwd, "mcpServers" => servers}, turn)
+
     caps = state.capabilities
 
     cond do
@@ -1901,11 +1993,20 @@ defmodule HalC2.Acp.ThreadRuntime do
         end
 
       true ->
-        new_session(state, turn)
+        fresh_session(state, turn)
     end
   end
 
   defp open_session(state, turn), do: new_session(state, turn)
+
+  # A session started in another directory than the turn's (its thread moved into a
+  # worktree since) names where it was started, for an agent whose sessions are kept by
+  # working directory (Cursor, upstream #34794); the turn still runs in `cwd`.
+  defp started_in(params, %{session_cwd: started, cwd: cwd})
+       when is_binary(started) and started != cwd,
+       do: Map.put(params, "_meta", %{"sessionCwd" => started})
+
+  defp started_in(params, _turn), do: params
 
   # What the agent replays of the session while it loads is history, not this turn. It
   # all comes ahead of the load's reply, so the agent's messages are handled as they come
@@ -2687,20 +2788,25 @@ defmodule HalC2.Acp.ThreadRuntime do
     Connection.call(state.conn, method, params)
   end
 
+  # The session the thread resumes from now on, and the directory it was opened in
+  # (`started_in/2`).
   defp record_session(state, session_id) do
     ids = state.turn.ids
+    cwd = Map.get(state.turn, :cwd)
 
     commit(state, fn stream ->
       [
-        Orchestration.upsert(
-          stream,
-          "provider-thread",
-          ids.provider_thread,
-          &Map.put(&1, "nativeThreadRef", Entities.provider_ref(session_id, ids.driver))
-        )
+        Orchestration.upsert(stream, "provider-thread", ids.provider_thread, fn thread ->
+          thread
+          |> Map.put("nativeThreadRef", Entities.provider_ref(session_id, ids.driver))
+          |> Map.update("nativeMetadata", session_cwd(%{}, cwd), &session_cwd(&1 || %{}, cwd))
+        end)
       ]
     end)
   end
+
+  defp session_cwd(metadata, cwd) when is_binary(cwd), do: Map.put(metadata, "sessionCwd", cwd)
+  defp session_cwd(metadata, _cwd), do: Map.delete(metadata, "sessionCwd")
 
   # OpenCode names a session still untitled at its first prompt with a title model of
   # its own; the session takes the thread's name before any prompt it has changed for.
@@ -3441,7 +3547,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   @doc false
   def child_update(%{"sessionId" => session, "update" => update}, state) do
-    case Enum.find(state.subagents, fn {_id, entry} -> entry.session == session end) do
+    case child_call(state, session) do
       {id, %{sub: sub} = entry} ->
         sub =
           case update do
@@ -3463,6 +3569,21 @@ defmodule HalC2.Acp.ThreadRuntime do
         %{state | orphans: Map.update(state.orphans, session, [update], &(&1 ++ [update]))}
     end
   end
+
+  # A later call naming a child's session (a steer, or a call resuming it) opens a run of
+  # the child's own: what the child says from then on is that call's, so it goes to the
+  # newest call on the session still running, or the newest of all once each has ended.
+  defp child_call(state, session) do
+    calls = for {_id, entry} = call <- state.subagents, entry.session == session, do: call
+
+    case Enum.reject(calls, fn {_id, entry} -> Map.get(entry, :done, false) end) do
+      [] -> newest(calls)
+      running -> newest(running)
+    end
+  end
+
+  defp newest([]), do: nil
+  defp newest(calls), do: Enum.max_by(calls, fn {_id, entry} -> Map.get(entry, :seq, 0) end)
 
   # A subagent's own tool call, in its child thread, in the same item shapes
   # the parent thread's calls take.
@@ -3691,7 +3812,9 @@ defmodule HalC2.Acp.ThreadRuntime do
             # The session it is a child of, which a relaunch must reopen to keep it.
             parent: state.session_id,
             done: false,
-            named: prompt != nil
+            named: prompt != nil,
+            # The order calls were made in, for `child_call/2`.
+            seq: System.unique_integer([:monotonic, :positive])
           }
 
         # OpenCode 2 opens its call before its input has streamed in.
@@ -4033,12 +4156,17 @@ defmodule HalC2.Acp.ThreadRuntime do
   # may be the last thing a delegated task of this thread waited on: checked as a run's
   # end is, retried while a thread it reads is busy (`Delegation.report/5`).
   defp end_task(state, task, status, fun \\ & &1) do
-    # A steer joins the run of the subagent it names, and one report ends them all
-    # with what the subagent said.
+    # A steer joins the run of the subagent it names, and one report ends them all. Each
+    # call ends with what the subagent said in its own run (an earlier call whose report
+    # was lost said its answer before the later one resumed the child, upstream
+    # pingdotgg/t3code#36386); one that heard nothing, with the newest call's answer.
     running =
       for {id, e} <- state.subagents, not e.done, id == task or e.session == task, do: {id, e}
 
-    said = Enum.find_value(running, fn {_, e} -> NativeSubagent.said(e.sub) end)
+    said =
+      running
+      |> Enum.sort_by(fn {_, e} -> Map.get(e, :seq, 0) end, :desc)
+      |> Enum.find_value(fn {_, e} -> NativeSubagent.said(e.sub) end)
 
     ended =
       cond do
@@ -4046,8 +4174,8 @@ defmodule HalC2.Acp.ThreadRuntime do
           end_tool_task(state, task, status, fun)
 
         running != [] ->
-          Enum.reduce(running, state, fn {id, _}, state ->
-            end_subagent(state, id, status, said)
+          Enum.reduce(running, state, fn {id, e}, state ->
+            end_subagent(state, id, status, NativeSubagent.said(e.sub) || said)
           end)
 
         true ->
@@ -4977,8 +5105,13 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp filled_option?(value), do: is_binary(value) and String.trim(value) != ""
 
-  # The agent's option for a `ProviderApprovalDecision`, or a cancellation.
+  # The agent's option for a `ProviderApprovalDecision`, or a cancellation. An option
+  # that bypasses the agent's own permission checks (Devin's plan exit offers
+  # `plan_bypass` beside `plan_accept_edits`, both allow_once and in no promised
+  # order) is never the answer, whether the user approved or the access mode did.
   defp outcome(options, decision) do
+    options = Enum.reject(options, &bypass_option?/1)
+
     wanted =
       case decision do
         "accept" -> ["allow_once", "allow_always"]
@@ -4992,6 +5125,11 @@ defmodule HalC2.Acp.ThreadRuntime do
       nil -> %{"outcome" => "cancelled"}
     end
   end
+
+  defp bypass_option?(%{"optionId" => id}) when is_binary(id),
+    do: id |> String.downcase() |> String.contains?("bypass")
+
+  defp bypass_option?(_option), do: false
 
   defp cancel_requests(state) do
     Enum.reduce(state.requests, %{state | requests: %{}}, fn {request_id, request}, state ->

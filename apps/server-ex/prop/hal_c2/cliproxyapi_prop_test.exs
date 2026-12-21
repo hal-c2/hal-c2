@@ -1,6 +1,7 @@
 Code.require_file("../../../../plugins/cliproxyapi/mc/usage.ex", __DIR__)
 Code.require_file("../../../../plugins/cliproxyapi/mc/proxy.ex", __DIR__)
 Code.require_file("../../../../plugins/cliproxyapi/mc/hubs.ex", __DIR__)
+Code.require_file("../../../../plugins/cliproxyapi/mc/usage_limits.ex", __DIR__)
 Code.require_file("../../../../plugins/cliproxyapi/mc/instances.ex", __DIR__)
 Code.require_file("../../../../plugins/cliproxyapi/mc/requests.ex", __DIR__)
 Code.require_file("../../../../plugins/cliproxyapi/mc/oauth.ex", __DIR__)
@@ -14,8 +15,11 @@ defmodule HalC2.CliProxyApiPropTest do
   × model of the last 30 days, the sums of the records that fall there and nothing
   else; so it never holds more entries than hours × accounts × models, its page rows
   are those sums per day newest day first, what it hands HAL-C2's Usage
-  (`records/1`) is one per hour and model and adds up to every request kept, and what
-  it writes to disk reads back as it was.
+  (`records/2`) is one per hour, account and model, names each account as the labels
+  do and adds up per account to every request it kept, and what it writes to disk
+  reads back as it was. The labels (`labels/3`) name each listed account by its email
+  or name, two of one email apart by provider, and keep a name only while its account
+  is listed or has usage.
 
   The supervisor (`HalC2Plugins.CliProxyApi.Proxy`) as a state machine over the fake
   binary (`test/support/fake_cli_proxy_api.sh`): runs with one config or another, the
@@ -35,13 +39,14 @@ defmodule HalC2.CliProxyApiPropTest do
   management API, the MC's settings and the host answer it, so a model of it would be
   a model of the fake proxy; `features/plugins/cliproxyapi.feature` drives it through
   each of those answers instead. Pure properties below also cover takeover restoration,
-  device sign-in transitions, and the recent-request sanitization boundary.
+  device sign-in transitions, the recent-request sanitization boundary, and the hub
+  ledger with what Limits reads from it beside the plugin's own proxy.
   """
   use ExUnit.Case, async: false
   use PropCheck
   use PropCheck.StateM
 
-  alias HalC2Plugins.CliProxyApi.{Hubs, Instances, OAuth, Proxy, Requests, Usage}
+  alias HalC2Plugins.CliProxyApi.{Hubs, Instances, OAuth, Proxy, Requests, Usage, UsageLimits}
 
   @today ~D[2026-11-19]
   @accounts ["a1", "a2", "k1", "unknown"]
@@ -70,10 +75,21 @@ defmodule HalC2.CliProxyApiPropTest do
       expected = sums(kept)
       today = Enum.reduce(steps, @today, &tick/2)
       rows = Usage.rows(usage, today, Usage.days())
-      records = Usage.records(usage)
+      labels = %{"a1" => "one@example.com", "k1" => "keys"}
+      records = Usage.records(usage, labels)
       days = usage |> Map.keys() |> Enum.uniq_by(fn {hour, a, m} -> {day(hour), a, m} end)
-      hours = usage |> Map.keys() |> Enum.uniq_by(fn {hour, _, m} -> {hour, m} end)
       output = kept |> Enum.map(fn {_, totals} -> totals["outputTokens"] end) |> Enum.sum()
+
+      per_account = fn pairs ->
+        pairs
+        |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+        |> Map.new(fn {account, requests} -> {account, Enum.sum(requests)} end)
+      end
+
+      kept_per_account =
+        per_account.(for {{_, a, _}, t} <- kept, do: {Map.get(labels, a, a), t["requests"]})
+
+      records_per_account = per_account.(for r <- records, do: {r["account"], r["requests"]})
 
       (usage == expected and
          map_size(usage) <= Usage.days() * 24 * length(@accounts) * length(@models) and
@@ -81,7 +97,8 @@ defmodule HalC2.CliProxyApiPropTest do
          length(rows) == length(days) and
          Enum.map(rows, & &1["day"]) == Enum.sort(Enum.map(rows, & &1["day"]), :desc) and
          Enum.sum(Enum.map(rows, & &1["requests"])) == length(kept) and
-         length(records) == length(hours) and
+         length(records) == map_size(usage) and
+         records_per_account == kept_per_account and
          Enum.sum(Enum.map(records, & &1["requests"])) == length(kept) and
          Enum.sum(Enum.map(records, & &1["outputTokens"])) == output and
          Enum.all?(records, &(&1["inputTokens"] >= 0 and &1["costUsd"] == nil)))
@@ -93,6 +110,64 @@ defmodule HalC2.CliProxyApiPropTest do
       |> aggregate(Enum.map(steps, &elem(&1, 0)))
     end
   end
+
+  property "accounts are named by their email, one email's apart by provider",
+    numtests: HalC2.Prop.numtests(300) do
+    forall {lists, usage_ids} <-
+             {list(list(credential())), list(elements(["c1", "c2", "c3", "c4", "k1"]))} do
+      usage = Map.new(usage_ids, &{{"2026-11-19T10", &1, "m1"}, %{}})
+
+      {labels, ok} =
+        Enum.reduce(lists, {%{}, true}, fn accounts, {known, ok} ->
+          labels = Usage.labels(accounts, known, usage)
+          listed = for %{"id" => id} = a <- accounts, name(a) != nil, into: %{}, do: {id, a}
+
+          by_label = labels |> Map.take(Map.keys(listed)) |> Enum.group_by(&elem(&1, 1))
+
+          named =
+            Enum.all?(listed, fn {id, account} ->
+              String.starts_with?(labels[id], name(account))
+            end)
+
+          # Two listed accounts share a name only when nothing tells them apart: one email
+          # and one provider, or one email and no provider.
+          apart =
+            Enum.all?(by_label, fn {_, ids} ->
+              ids
+              |> Enum.uniq_by(fn {id, _} -> {name(listed[id]), listed[id]["provider"]} end)
+              |> length() == 1
+            end)
+
+          live =
+            Enum.all?(Map.keys(labels), fn id ->
+              Map.has_key?(listed, id) or Enum.any?(usage_ids, &(&1 == id))
+            end)
+
+          kept =
+            Enum.all?(known, fn {id, label} ->
+              Map.has_key?(listed, id) or id not in usage_ids or labels[id] == label
+            end)
+
+          stable = Usage.labels(accounts, labels, usage) == labels
+          {labels, ok and named and apart and live and kept and stable}
+        end)
+
+      (ok and Usage.load_labels(JSON.decode!(JSON.encode!(labels))) == labels)
+      |> when_fail(IO.puts("Lists: #{inspect(lists, pretty: true)}"))
+    end
+  end
+
+  # A credential as the proxy lists it: by id, with an email, a name, both or neither.
+  defp credential do
+    let {id, email, name, provider} <-
+          {elements(["c1", "c2", "c3", "c4"]), elements([nil, "", "a@x", "b@x"]),
+           elements([nil, "file.json"]), elements([nil, "claude", "codex"])} do
+      %{"id" => id, "email" => email, "name" => name, "provider" => provider}
+    end
+  end
+
+  defp name(account),
+    do: Enum.find([account["email"], account["name"]], &(is_binary(&1) and &1 != ""))
 
   defp tick({:tick, days}, today), do: Date.add(today, days)
   defp tick(_step, today), do: today
@@ -322,8 +397,17 @@ defmodule HalC2.CliProxyApiPropTest do
 
   @hub_urls ["https://a.example", "https://b.example:8318", "http://127.0.0.1:8317"]
   @hub_keys ["key-1-secret", "key-2-secret"]
+  # Which proxy each address reaches, written out rather than computed.
+  @proxy_of %{
+    "https://a.example" => :a,
+    "https://b.example:8318" => :b,
+    "http://127.0.0.1:8317" => :local,
+    "http://localhost:8317/" => :local,
+    "http://[::1]:8317" => :local,
+    "https://c.example" => :c
+  }
 
-  property "the hub ledger is what was added, keys beside it and never in it",
+  property "the hub ledger is what was added, keys beside it and never in it, and Limits reads each proxy once",
     numtests: HalC2.Prop.numtests(200) do
     forall ops <- list(hub_op()) do
       dir =
@@ -407,7 +491,30 @@ defmodule HalC2.CliProxyApiPropTest do
       end
 
     listed == expected and Hubs.enabled(dir) == enabled and
-      Enum.all?(model, fn {id, _, key} -> Hubs.key(dir, id) == key end) and keys_kept_out
+      Enum.all?(model, fn {id, _, key} -> Hubs.key(dir, id) == key end) and keys_kept_out and
+      Enum.all?(owns(), &(UsageLimits.targets(dir, &1) == expected_targets(enabled, &1)))
+  end
+
+  # The plugin's own proxy as the plugin's server hands it to Limits: on its way,
+  # answering, or failed, at each address.
+  defp owns do
+    [nil] ++
+      for url <- Map.keys(@proxy_of),
+          own <- [%{"url" => url, "key" => "mgmt"}, %{"url" => url, "error" => "down"}],
+          do: own
+  end
+
+  # An answering proxy is read first and stands for the hubs at its address; a failed
+  # one is listed with its error unless a hub at its address stands for it.
+  defp expected_targets(enabled, own) do
+    hubs = Enum.map(enabled, &{:hub, &1})
+    at_own = fn {:hub, hub} -> own && @proxy_of[hub["url"]] == @proxy_of[own["url"]] end
+
+    case own do
+      nil -> hubs
+      %{"key" => _} -> [{:own, own} | Enum.reject(hubs, at_own)]
+      %{"error" => _} -> if Enum.any?(hubs, at_own), do: hubs, else: [{:own, own} | hubs]
+    end
   end
 
   # -- The supervisor ------------------------------------------------------------

@@ -19,7 +19,7 @@
 # against HalC2.Test.FakeCliProxyApi (the management API and the release downloads) and
 # test/support/fake_cli_proxy_api.sh in place of the binary: the real one is never
 # downloaded or run. The page's scenarios run in the desktop's tst_Features against a
-# fake MC part (CliProxyApiSteps.cpp). Phones show no plugin pages yet (@backlog-mobile).
+# fake MC part (CliProxyApiSteps.cpp), and in the phone's, which shows the page as a tab too.
 # The terminal client shows no plugin pages, so there are no @tui scenarios here; how
 # Usage shows the proxy on each client is in providers/usage.feature.
 
@@ -367,7 +367,7 @@ Feature: CLIProxyAPI
       Then the page's call fails saying "not http or https"
       And no sign-in is waiting
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario Outline: Additional redirect OAuth providers finish through the same callback
       Given the CLIProxyAPI plugin runs the fake binary
       When the user signs in to "<provider>" from the page
@@ -381,7 +381,7 @@ Feature: CLIProxyAPI
         | antigravity  |
         | devin        |
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario Outline: Device OAuth providers show a code and finish when the user approves it
       Given the CLIProxyAPI plugin runs the fake binary
       When the user signs in to "<provider>" from the page
@@ -398,7 +398,7 @@ Feature: CLIProxyAPI
         | xai      |
         | meta     |
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario: An OAuth provider contributed by a proxy plugin can start a device sign-in
       Given the CLIProxyAPI plugin runs the fake binary
       And the fake CLIProxyAPI offers a "device" OAuth provider "zai" named "Z.ai"
@@ -407,7 +407,7 @@ Feature: CLIProxyAPI
       When the user signs in to "zai" from the page
       Then the page gives a device sign-in for "zai" with the code "ABCD-1234"
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario: Reauthentication can target one credential
       Given the CLIProxyAPI plugin runs the fake binary
       When the user signs in to "claude" for credential "one.json" at auth index 2
@@ -448,6 +448,7 @@ Feature: CLIProxyAPI
     Scenario: Usage shows the proxy's requests beside the totals
       Given the CLIProxyAPI plugin runs the fake binary
       And no agent has a transcript on this machine
+      And the proxy has the "claude" account "user@example.com"
       And the proxy handed out these requests today:
         | account                      | model           | input | output | failed |
         | claude-user@example.com.json | claude-sonnet-4 | 100   | 20     | false  |
@@ -456,8 +457,30 @@ Feature: CLIProxyAPI
       When the page refreshes
       And the user opens Usage
       Then Usage shows "CLIProxyAPI" beside the totals with 3 requests and 186 tokens
+      And Usage shows what each of the proxy's accounts used, the most tokens first:
+        | account          | requests | tokens |
+        | user@example.com | 2        | 175    |
+        | codex-other.json | 1        | 11     |
       And the proxy's "claude-sonnet-4" requests are in the hour they were handed out
       And Usage marks the proxy as counted by the agents' own transcripts
+
+    # A Claude and a Codex sign-in of one email are two accounts, told apart by provider.
+    @mc
+    Scenario: Two accounts of one email are told apart in Usage
+      Given the CLIProxyAPI plugin runs the fake binary
+      And no agent has a transcript on this machine
+      And the proxy has the "claude" account "user@example.com"
+      And the proxy has the "codex" account "user@example.com"
+      And the proxy handed out these requests today:
+        | account                      | model           | input | output | failed |
+        | claude-user@example.com.json | claude-sonnet-4 | 100   | 20     | false  |
+        | codex-user@example.com.json  | gpt-5           | 10    | 1      | false  |
+      When the page refreshes
+      And the user opens Usage
+      Then Usage shows what each of the proxy's accounts used, the most tokens first:
+        | account                   | requests | tokens |
+        | user@example.com (Claude) | 1        | 120    |
+        | user@example.com (Codex)  | 1        | 11     |
 
   Rule: Upstream API keys are kept on the proxy and shown masked
 
@@ -470,7 +493,7 @@ Feature: CLIProxyAPI
       When the user removes the "claude" key "sk-a…mnop"
       Then the page shows no upstream keys
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario Outline: Every upstream API key family is supported
       Given the CLIProxyAPI plugin runs the fake binary
       When the user adds the "<provider>" API key "sk-test-abcdefghijklmnop" with the base URL "https://api.example.com"
@@ -490,7 +513,7 @@ Feature: CLIProxyAPI
         | interactions         |
         | openai-compatibility |
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario: An OpenAI-compatible key group keeps its name, models and priority
       Given the CLIProxyAPI plugin runs the fake binary
       When the user adds an "openai-compatibility" key "sk-group-abcdefghijklmnop" in group "Team" with priority 7 and model "gpt-5" aliased "latest"
@@ -564,7 +587,7 @@ Feature: CLIProxyAPI
       And Settings → Providers has "plugin_cliproxyapi_codex" named "Codex via CLIProxyAPI"
       And the agent of "plugin_cliproxyapi_codex" uses the proxy as its model provider, with the plugin's client key
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario: An extra standalone provider is added only on request and kept across restarts
       Given the CLIProxyAPI plugin runs the fake binary
       When the user adds standalone provider "opencode"
@@ -636,7 +659,7 @@ Feature: CLIProxyAPI
 
   Rule: Local providers can be taken over without duplicate instances
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario: Local providers route through the proxy and standalone instances return when takeover ends
       Given the local providers are installed:
         | name     | instance      | driver      | agent      |
@@ -660,7 +683,7 @@ Feature: CLIProxyAPI
       And Settings → Providers has "plugin_cliproxyapi_claude" named "Claude via CLIProxyAPI"
       And Settings → Providers has "plugin_cliproxyapi_codex" named "Codex via CLIProxyAPI"
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario: Takeover can be limited to one local provider
       Given the local providers are installed:
         | name   | instance    | driver      | agent |
@@ -673,7 +696,7 @@ Feature: CLIProxyAPI
       And Settings → Providers has "plugin_cliproxyapi_claude" named "Claude via CLIProxyAPI"
       And the local provider "claudeAgent" has no plugin route
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario: A selected provider that is not installed says so
       Given the CLIProxyAPI plugin runs the fake binary
       When the user enables local provider takeover only for "qwen"
@@ -681,7 +704,7 @@ Feature: CLIProxyAPI
 
   Rule: Credential health actions and request observability stay safe to show
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario: An account can be verified, refreshed and have its cooldown reset
       Given the CLIProxyAPI plugin runs the fake binary
       And the proxy has an unhealthy "claude" account "user@example.com" at auth index 4
@@ -692,7 +715,7 @@ Feature: CLIProxyAPI
       Then the account "user@example.com" is healthy again
       And the page shows rich account health without credentials
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario: Recent requests expose useful KPIs but never upstream diagnostics
       Given the CLIProxyAPI plugin runs the fake binary
       And the proxy handed out a failed request with credentials in its diagnostics
@@ -703,7 +726,7 @@ Feature: CLIProxyAPI
 
   Rule: Routing and user config survive a managed proxy restart
 
-    @mc @desktop @mobile @backlog-desktop @backlog-mobile
+    @mc @desktop @mobile @backlog-mobile
     Scenario: Choosing a routing strategy preserves it and the user's other config
       Given the CLIProxyAPI plugin runs the fake binary
       And the fake CLIProxyAPI holds custom user config
@@ -714,7 +737,7 @@ Feature: CLIProxyAPI
 
   Rule: The page shows the proxy and what it holds
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: The page shows the proxy, its accounts, usage, keys and log
       Given the CLIProxyAPI page with the proxy running and the "claude" account "user@example.com"
       Then the page shows the proxy running CLIProxyAPI 8.1.29
@@ -723,29 +746,27 @@ Feature: CLIProxyAPI
       And the page shows the "claude" key "sk-a…mnop"
       And the page shows the log line "POST /v1/messages 200"
 
-    # The MC scenarios above check the state and message the page is given; no page step
-    # shows them yet.
-    @desktop @mobile @backlog
+    @desktop @mobile @backlog-mobile
     Scenario: The page says why the proxy is not running
       Given the CLIProxyAPI page with the proxy "failed" saying "Port 18561 is in use by another program"
       Then the page says the proxy did not start, saying "Port 18561 is in use by another program"
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: The page says when it is connected to a proxy it did not start
       Given the CLIProxyAPI page connected to the proxy at "http://127.0.0.1:18317"
       Then the page says it is connected to the proxy at "http://127.0.0.1:18317"
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: The page says why a proxy gives no usage
       Given the CLIProxyAPI page with the proxy giving no usage, saying "usage statistics are off"
       Then the page says the proxy gives no usage, saying "usage statistics are off"
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: The page says why an instance of the plugin's was not added
       Given the CLIProxyAPI page with "Codex via CLIProxyAPI" not added, saying "a provider instance of the user's"
       Then the page shows "Codex via CLIProxyAPI" as not added, saying "a provider instance of the user's"
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: The page signs in by asking for the address the browser ended on
       Given the CLIProxyAPI page with the proxy running
       When the user signs in to Claude on the page
@@ -753,7 +774,7 @@ Feature: CLIProxyAPI
       When the user pastes "http://localhost:54545/callback?code=abc&state=st-1" on the page
       Then the page asked the MC to finish the sign-in with that address
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: The page says when the proxy refused the management key
       Given the CLIProxyAPI page with the proxy refusing the management key saying "invalid management key"
       Then the page says the proxy refused the management key "invalid management key"

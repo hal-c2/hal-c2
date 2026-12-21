@@ -21,6 +21,15 @@ defmodule HalC2.UsagePropTest do
   of their own window under their own settings; identical ones share one scan, and a
   caller that leaves stops no one else's reply. A history holding a rollout that cannot
   be read on its first read still answers, marked incomplete.
+
+  Plugin accounts: what a plugin's source hands Usage sums per account over the window
+  into one row an account, most tokens first, and those rows add up to every request
+  and token of the window's records that name an account.
+
+  Windows paths: a folder on a Windows drive is named alike by a Windows MC, whatever
+  case and separators it writes the path in, and by a WSL MC reading it through
+  `/mnt/<letter>`, so both fingerprint it alike (upstream #24319); a Linux MC outside
+  WSL names none.
   """
 
   use ExUnit.Case, async: false
@@ -33,6 +42,33 @@ defmodule HalC2.UsagePropTest do
 
   @t0 1_790_000_000_000
   @limit 400
+
+  # --- Windows paths ----------------------------------------------------------------------------
+
+  property "a Windows drive's folder is named alike from Windows and from WSL",
+    numtests: HalC2.Prop.numtests(200) do
+    forall {letter, upper?, separator, segments} <-
+             {range(?a, ?z), boolean(), oneof(["/", "\\"]), list(segment())} do
+      drive = if upper?, do: String.upcase(<<letter>>), else: <<letter>>
+      windows = drive <> ":" <> Enum.map_join(segments, &(separator <> &1))
+      mounted = "/mnt/" <> <<letter>> <> Enum.map_join(segments, &("/" <> &1))
+      named = HalC2.Usage.windows_path(windows, {:win32, :nt}, false)
+
+      (named == HalC2.Usage.windows_path(mounted, {:unix, :linux}, true) and
+         named == String.upcase(<<letter>>) <> ":" <> Enum.map_join(segments, &("\\" <> &1)) and
+         HalC2.Usage.windows_path(mounted, {:unix, :linux}, false) == nil)
+      |> when_fail(
+        IO.puts("Windows: #{inspect(windows)} WSL: #{inspect(mounted)} → #{inspect(named)}")
+      )
+    end
+  end
+
+  defp segment do
+    let chars <-
+          non_empty(list(oneof([range(?a, ?z), range(?A, ?Z), range(?0, ?9), ?., ?-, ?\s]))) do
+      List.to_string(chars)
+    end
+  end
 
   # --- reading ----------------------------------------------------------------------------------
 
@@ -289,6 +325,69 @@ defmodule HalC2.UsagePropTest do
   defp line_bytes(line), do: JSON.encode!(line) <> "\n"
 
   defp iso(ms), do: ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
+
+  # --- plugin accounts --------------------------------------------------------------------------
+
+  property "a plugin's accounts sum what each used in the window, most tokens first",
+    numtests: HalC2.Prop.numtests(200) do
+    forall records <- list(plugin_record()) do
+      acc =
+        Aggregator.new(
+          time_zone: "Etc/UTC",
+          since_day: "2026-11-02",
+          until_day: "2026-11-03",
+          rates: %{}
+        )
+
+      {source, _acc} =
+        HalC2.Usage.aggregate_plugin(
+          {"cliproxyapi", %{"records" => records, "countsInTotals" => false}},
+          acc,
+          "host"
+        )
+
+      named =
+        for r <- records,
+            r["at"] < "2026-11-04",
+            r["at"] >= "2026-11-02",
+            String.trim(r["account"] || "") != "",
+            do: r
+
+      expected =
+        named
+        |> Enum.group_by(&String.trim(&1["account"]))
+        |> Map.new(fn {account, rs} ->
+          {account,
+           {Enum.sum(Enum.map(rs, & &1["requests"])),
+            Enum.sum(Enum.map(rs, &(&1["inputTokens"] + &1["outputTokens"])))}}
+        end)
+
+      rows = source["accounts"]
+      got = Map.new(rows, &{&1["account"], {&1["requests"], &1["totalTokens"]}})
+      order = Enum.map(rows, &{-&1["totalTokens"], &1["account"]})
+
+      (got == expected and order == Enum.sort(order) and length(rows) == map_size(got))
+      |> when_fail(IO.puts("Rows #{inspect(rows)}, expected #{inspect(expected)}"))
+    end
+  end
+
+  # An hour of a plugin's usage: inside the window or a day either side of it, for an
+  # account, an account written with spaces round it, or none.
+  defp plugin_record do
+    let {day, hour, account, model, requests, input, output} <-
+          {elements(["01", "02", "03", "04"]), integer(0, 23),
+           elements([nil, "", " ", "a@x", " a@x ", "b@x"]), elements(["m1", "m2"]), integer(1, 5),
+           integer(0, 1000), integer(0, 1000)} do
+      %{
+        "at" => "2026-11-#{day}T#{String.pad_leading("#{hour}", 2, "0")}:00:00Z",
+        "account" => account,
+        "model" => model,
+        "requests" => requests,
+        "inputTokens" => input,
+        "outputTokens" => output
+      }
+    end
+  end
 
   # --- pricing ----------------------------------------------------------------------------------
 

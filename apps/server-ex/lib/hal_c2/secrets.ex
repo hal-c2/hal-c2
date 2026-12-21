@@ -28,12 +28,19 @@ defmodule HalC2.Secrets do
   The stored secret `name`, created from `generate.()` the first time. A secret that
   exists is never replaced, and every caller, however many race, gets the one stored:
   the value is written whole beside it and linked into place, so no reader sees a
-  part of it. Raises `File.Error` when the secret cannot be stored.
+  part of it. An empty one is a write that was cut short, never a value, so it is
+  replaced (`replace_empty/2`). Raises `File.Error` when the secret cannot be stored.
   """
   # `name` is a caller's fixed key, such as connectors' `"mcp-fingerprint-key"`, never input.
   # sobelow_skip ["Traversal.FileModule"]
   def get_or_create(name, generate) do
     case File.read(path(name)) do
+      {:ok, ""} ->
+        with {:error, reason} <- replace_empty(path(name), generate.()),
+             do: raise(File.Error, reason: reason, action: "write", path: path(name))
+
+        File.read!(path(name))
+
       {:ok, bytes} ->
         bytes
 
@@ -66,6 +73,39 @@ defmodule HalC2.Secrets do
     after
       File.rm(tmp)
     end
+  end
+
+  @doc """
+  Writes `value`, owner-only, over the secret file at `path` if it is still empty (upstream
+  #32053: an empty key failed every start after it). The check and the write hold one
+  lock, so callers racing to replace it all read the one value written.
+  """
+  # `path` is a secret's own file under `<data>/secrets`, named by the MC, never input.
+  # sobelow_skip ["Traversal.FileModule"]
+  def replace_empty(path, value) do
+    :global.trans(
+      {{__MODULE__, path}, self()},
+      fn ->
+        case File.read(path) do
+          {:ok, ""} ->
+            tmp = "#{path}.#{System.unique_integer([:positive])}.tmp"
+
+            with :ok <- File.write(tmp, value, [:exclusive]),
+                 :ok <- File.chmod(tmp, 0o600),
+                 :ok <- File.rename(tmp, path) do
+              :ok
+            else
+              error ->
+                File.rm(tmp)
+                error
+            end
+
+          _ ->
+            :ok
+        end
+      end,
+      [node()]
+    )
   end
 
   @doc "Deletes a secret, whether or not it was there or could be removed."

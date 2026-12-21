@@ -236,10 +236,13 @@ defmodule HalC2.Steps.SourceControl.Shared do
     |> answer_pr()
   end
 
-  @doc "The `pullRequests.*` reference of the scenario's pull request."
+  @doc """
+  The `pullRequests.*` reference of the scenario's pull request, in the project titled
+  `:pr_project` (by default its repository).
+  """
   def pr_ref(context),
     do: %{
-      "projectId" => World.project(context, context.pr_repository).id,
+      "projectId" => World.project(context, context[:pr_project] || context.pr_repository).id,
       "repository" => context.pr_repository,
       "number" => context.pr_number
     }

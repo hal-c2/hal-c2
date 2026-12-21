@@ -168,6 +168,39 @@ defmodule HalC2.SubprocessDurableTest do
     assert {:ok, 3} = Subprocess.stop(sub)
   end
 
+  test "a program that closes its stdout and runs on ends its output, and keeps running" do
+    program = ["sh", "-c", "echo bye; exec >&-; read l; exit 5"]
+    {:ok, sub} = Subprocess.start(program, durable: "t1")
+    assert {["bye"], _} = lines(sub, 1)
+    assert_receive {:subprocess_eof, _}, 2_000
+    assert Subprocess.exited(sub, 0) == :running
+    :ok = Subprocess.write_line(sub, "go")
+    assert {:ok, 5} = Subprocess.exited(sub, 5_000)
+    Subprocess.stop(sub)
+  end
+
+  test "a write to a program that closed its stdin fails, and never waits" do
+    program = ["sh", "-c", "exec <&-; echo deaf; sleep 30"]
+    {:ok, sub} = Subprocess.start(program, durable: "t1")
+    assert {["deaf"], _} = lines(sub, 1)
+    _ = Subprocess.write_line(sub, "anyone?")
+    assert_receive {:subprocess_write_failed, _, :epipe}, 2_000
+    Subprocess.stop(sub)
+  end
+
+  # The helper that took the failed write has gone, and its reader with it, so nothing
+  # reports the status: a Claude whose interpreter was missing ended as a failed write
+  # rather than as one that could not start (hal-c2/hal-c2#2579).
+  test "a program whose write failed still has its status once it ends" do
+    program = ["sh", "-c", "exec <&-; echo deaf; sleep 0.5; exit 3"]
+    {:ok, sub} = Subprocess.start(program, durable: "t1")
+    assert {["deaf"], _} = lines(sub, 1)
+    _ = Subprocess.write_line(sub, "anyone?")
+    assert_receive {:subprocess_write_failed, _, :epipe}, 2_000
+    assert {:ok, 3} = Subprocess.exited(sub, 5_000)
+    Subprocess.stop(sub)
+  end
+
   test "an agent run durably starts at nice 10 above an MC raised to -4" do
     Application.put_env(:hal_c2, :agent_nice_probe, "echo -4")
     on_exit(fn -> Application.delete_env(:hal_c2, :agent_nice_probe) end)

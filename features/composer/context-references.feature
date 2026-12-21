@@ -1261,11 +1261,16 @@ Feature: Referencing files, skills, commands and context
     And copying the message copies each quote once, with its comment
 
   # Upstream #32702: providers were sent raw quote links in place of the quoted text.
-  @backlog @mc @priority-high
-  Scenario: The agent reads the text a message quotes
+  @mc @priority-high
+  Scenario Outline: The agent reads the text a message quotes
     Given the user sends a message quoting a passage of the agent's earlier reply
-    When the message reaches the provider, as a new turn or as a steer
+    When the message reaches the provider as <delivery>
     Then the provider reads the quoted passage and the user's comment, not a link to them
+
+    Examples:
+      | delivery   |
+      | a new turn |
+      | a steer    |
   # Upstream #34479: "@" file search returned no results for paths containing square brackets.
   @backlog @mc @shared
   Scenario: File search after @ matches paths containing square brackets

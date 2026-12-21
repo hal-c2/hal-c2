@@ -41,8 +41,10 @@ Both layouts read the same `route` and the same controllers, and a brick hands w
 its controller when it goes (`Composer` flushes its text), so the window changes layout mid-thread
 without losing its place. What the phone layout turns off of the desktop's window follows the
 layout in use rather than being set once: the first-run wizard, popup menus at the pointer,
-landing on a draft, and the terminal drawer. The wizard has no phone form, so in the phone layout
-a device paired with an MC that has no projects says where projects are added; the home screen's
+landing on a draft, and the terminal drawer. Plugin pages are the desktop's `ShellTabs` and
+`PluginPages` in both: in the phone layout the tabs head every screen but settings, and a page
+covers the screens rather than replacing them, so going back to Threads finds the thread or list
+where it was. The wizard has no phone form, so in the phone layout a device paired with an MC that has no projects says where projects are added; the home screen's
 Add project takes a folder path on the environment's machine (`project.add` with `onEnvironment`,
 which the MC checks) but there is no folder browser or clone form. Two things do not follow the
 layout:

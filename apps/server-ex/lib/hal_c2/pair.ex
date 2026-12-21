@@ -181,6 +181,22 @@ defmodule HalC2.Pair do
   def command_name,
     do: if(HalC2.Upgrade.release_root(), do: "hal-c2-service pair", else: "mix hal_c2.pair")
 
+  @doc """
+  The line that pairs a client with the MC of `home`, ready to paste into a terminal: the
+  release's own program by its path, or the Mix task from this checkout, with the flags
+  that name `home` (`HalC2.Paths.home_args/1`). The flags matter from another checkout
+  or worktree, whose Mix task would otherwise pair with its own home (upstream #31543).
+  """
+  def command_line(home) do
+    program =
+      case HalC2.Upgrade.release_root() do
+        nil -> "cd #{shell_word(File.cwd!())} && mix hal_c2.pair"
+        root -> shell_word(Path.join([root, "bin", "hal-c2-service"])) <> " pair"
+      end
+
+    Enum.join([program | Enum.map(HalC2.Paths.home_args(home), &shell_word/1)], " ")
+  end
+
   # The link is the address with `/pair#token=` after it, so an address with its own query or
   # fragment, without a scheme and host, with a space or a port no socket has, would mint
   # a token into a link nothing opens. Credentials would be printed in the link, and
@@ -388,7 +404,7 @@ defmodule HalC2.Pair do
     # A running MC's record names its bind only when one was set (the default is
     # loopback); this tool's own setting describes no other MC.
     bind = if running, do: running["host"], else: Application.get_env(:hal_c2, :host)
-    ip = bind in ["0.0.0.0", "::"] && HalC2.Web.network_ip(:inet.getifaddrs())
+    ip = bind in ["0.0.0.0", "::"] && HalC2.Web.network_ip(HalC2.Web.interfaces())
 
     if ip,
       do: "http://#{ip}:#{port}",

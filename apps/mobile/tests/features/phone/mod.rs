@@ -19,7 +19,7 @@ mod home;
 pub mod maintenance;
 pub mod notifications;
 mod offline;
-mod pairing;
+pub mod pairing;
 mod project;
 mod pull_requests;
 mod question;

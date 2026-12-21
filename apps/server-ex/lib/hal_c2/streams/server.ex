@@ -345,6 +345,7 @@ defmodule HalC2.Streams.Server do
         demote_at: 2 * StreamState.hot_items(),
         # Heap words the state itself needed at the last release (`timeout/1`).
         gc_floor: 0,
+        # The pending sidebar row write: its timer's ref, or false.
         shell_scheduled: false,
         # pid => %{ref: monitor, view: View.t() | :plain | :watch}
         subscribers: %{},
@@ -495,6 +496,7 @@ defmodule HalC2.Streams.Server do
 
     case appended do
       {:ok, last} ->
+        if stream_kind == :thread, do: HalC2.ProviderLog.made(state.id, changes)
         {:reply, {:ok, last}, state, timeout} = commit_events(state, changes, at, last)
         {:reply, {:ok, last, receipt != nil}, state, timeout}
 
@@ -649,6 +651,13 @@ defmodule HalC2.Streams.Server do
     {:noreply, state, timeout(state)}
   end
 
+  # A timer a flush or an earlier write overtook: the row it was for is written.
+  def handle_info({:shell, ref}, %{shell_scheduled: scheduled} = state) when ref != scheduled,
+    do: {:noreply, state, timeout(state)}
+
+  def handle_info({:shell, _ref}, state), do: handle_info(:shell, state)
+
+  # Writes the row now. A timer set before its ref was sent this.
   def handle_info(:shell, state) do
     with {_kind, _row} = kind_row <- HalC2.Projection.row(state.path, state.id, state.stream) do
       case Store.put_shell(state.id, state.stream.seq, kind_row) do
@@ -1031,12 +1040,14 @@ defmodule HalC2.Streams.Server do
 
   defp pinned(state, _stream, _reader), do: state
 
-  defp schedule_shell(%{shell_scheduled: true} = state), do: state
-
-  defp schedule_shell(state) do
-    Process.send_after(self(), :shell, @shell_debounce)
-    %{state | shell_scheduled: true}
+  # The timer carries a ref, so one a flush overtook writes nothing when it fires.
+  defp schedule_shell(%{shell_scheduled: false} = state) do
+    ref = make_ref()
+    Process.send_after(self(), {:shell, ref}, @shell_debounce)
+    %{state | shell_scheduled: ref}
   end
+
+  defp schedule_shell(state), do: state
 
   # Clients with the same view are sent the same events, trimmed and filtered once.
   # One on another MC is sent them through its relay.

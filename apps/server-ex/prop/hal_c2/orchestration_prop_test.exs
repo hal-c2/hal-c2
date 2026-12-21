@@ -8,7 +8,9 @@ defmodule HalC2.OrchestrationPropTest do
   reconnect does, or send the same steer twice at once, which Codex takes or refuses:
   the repeat hears it is still being sent, and the first hears how it went;
   cancel, edit, reorder and promote queued messages (and have Codex refuse to take a
-  promoted one, also after the thread was archived while Codex was asked); send a
+  promoted one, also one whose thread a client tries to archive while Codex is asked,
+  which is refused as the turn still runs); archive a thread, which is refused while
+  its turn runs or its provider waits on a question; send a
   queued message now on an idle thread, held or not; resume a held queue; interrupt a turn, or the run of a message as a
   client that read it as active does (#403, #474), or as an agent does, which records
   the agent and its reason as who stopped the run; interrupt a run the thread does
@@ -100,7 +102,10 @@ defmodule HalC2.OrchestrationPropTest do
   of it from behind it. A restart, and a message put first, go ahead of the queue but
   behind the MC's own messages at its head. The user stopping a turn holds the
   queue behind it; a message the user sends (not a restart, nor the MC's own) resumes a
-  held queue, and starts ahead of it when nothing runs (upstream #21473). While a turn
+  held queue, and starts ahead of it when nothing runs (upstream #21473), but one sent
+  as a turn ends on its own, before the queue behind it advanced, waits behind the
+  queue it found ready (upstream #33857). A steer sent while the thread's turn waits
+  for its workspace joins that turn once it starts (upstream #34581). While a turn
   is being stopped (its provider slow to answer the stop), a steer or restart into it
   and a promote are refused, and any other message waits in the queue (#16926), the
   MC's own held with the rest (upstream #17885). Once the newest run has completed, the
@@ -274,7 +279,7 @@ defmodule HalC2.OrchestrationPropTest do
     )
   end
 
-  def command(%{threads: threads, next: next, held_up: held_up, lost: lost, off: off}) do
+  def command(%{threads: threads, next: next, held_up: held_up, lost: lost, off: off} = model) do
     tid = oneof(@threads)
     msg = "m#{next}"
 
@@ -437,7 +442,7 @@ defmodule HalC2.OrchestrationPropTest do
         ]
 
     # Archiving while Codex is asked needs Codex to be asked: a running turn that can
-    # take the message.
+    # take the message, which is why the archive is refused.
     steerable = for {t, thread} <- threads, m <- thread.queue, steers?(thread, m), do: {t, m}
 
     on_queued =
@@ -445,7 +450,10 @@ defmodule HalC2.OrchestrationPropTest do
         do: on_queued,
         else: [
           {2,
-           let({t, m} <- oneof(steerable), do: {:call, __MODULE__, :promote, [t, m, :archived]})}
+           let(
+             {t, m} <- oneof(steerable),
+             do: {:call, __MODULE__, :promote, [t, m, :archive_asked]}
+           )}
           | on_queued
         ]
 
@@ -579,8 +587,31 @@ defmodule HalC2.OrchestrationPropTest do
           []
       end
 
+    # A send that lands as a turn ends on its own, before the queue behind it advanced
+    # (upstream #33857), and a steer sent while a turn waits for its workspace (upstream
+    # #34581): each on the thread's own instance, with no question open.
+    racing = for {t, _} <- threads, racing?(model, t), do: t
+    preparing = for {t, _} <- threads, preparing?(model, t), do: t
+
+    on_turn_edges =
+      if(racing == [],
+        do: [],
+        else: [
+          {40,
+           let(
+             t <- oneof(racing),
+             do: {:call, __MODULE__, :send_racing, [t, msg, threads[t].instance]}
+           )}
+        ]
+      ) ++
+        if(preparing == [],
+          do: [],
+          else: [{4, {:call, __MODULE__, :steer_preparing, [oneof(preparing), msg]}}]
+        )
+
     frequency(
       always ++
+        on_turn_edges ++
         on_gone ++
         on_off ++
         after_held_up ++
@@ -685,7 +716,7 @@ defmodule HalC2.OrchestrationPropTest do
   def precondition(%{threads: threads}, {:call, _, :implement_twice, [tid, _, pt, plan]}),
     do: match?(%{status: :live}, threads[tid]) and planned?(threads, pt, plan)
 
-  def precondition(%{threads: threads}, {:call, _, :promote, [tid, msg, :archived]}),
+  def precondition(%{threads: threads}, {:call, _, :promote, [tid, msg, :archive_asked]}),
     do:
       match?(%{status: :live}, threads[tid]) and msg in threads[tid].queue and
         steers?(threads[tid], msg) and
@@ -700,7 +731,31 @@ defmodule HalC2.OrchestrationPropTest do
       when fun in [:switch, :switch_seen],
       do: match?(%{status: :live}, threads[tid])
 
+  def precondition(state, {:call, _, :send_racing, [tid, _msg, instance]}),
+    do: racing?(state, tid) and state.threads[tid].instance == instance
+
+  def precondition(state, {:call, _, :steer_preparing, [tid, _msg]}), do: preparing?(state, tid)
+
   def precondition(_state, _call), do: true
+
+  # A thread a message can be sent to on its own instance, with no question open.
+  defp sendable?(state, tid) do
+    match?(%{status: :live}, state.threads[tid]) and
+      not Enum.any?(Map.values(state.threads[tid].requests), &(&1.status == "pending")) and
+      send_refusal(state, tid, :queue, state.threads[tid].instance) == nil
+  end
+
+  # A running turn that can end on its own with a queue behind it ready to advance.
+  defp racing?(state, tid) do
+    sendable?(state, tid) and running(state.threads[tid]) != nil and
+      Enum.any?(state.threads[tid].runs, &(&1.msg in state.threads[tid].queue and not &1.held))
+  end
+
+  # An idle thread with nothing queued, whose next turn can wait for its workspace.
+  defp preparing?(state, tid) do
+    sendable?(state, tid) and running(state.threads[tid]) == nil and
+      state.threads[tid].queue == []
+  end
 
   defp planned?(threads, pt, plan),
     do: match?(%{status: status, plans: %{^plan => _}} when status != :deleted, threads[pt])
@@ -770,6 +825,33 @@ defmodule HalC2.OrchestrationPropTest do
       nil -> update(state, tid, &sent(&1, msg, mode, instance))
       _ -> state
     end
+  end
+
+  # A send racing the queue's advance after a turn ended on its own is decided as one
+  # sent while the turn still ran: the queue it found ready starts first, and the send
+  # waits behind it (upstream #33857).
+  defp step(state, _result, {:call, _, :send_racing, [tid, msg, instance]}) do
+    refused? = send_refusal(state, tid, :queue, instance) != nil
+    state = %{state | next: state.next + 1}
+
+    update(state, tid, fn thread ->
+      thread = if refused?, do: thread, else: sent(thread, msg, :queue, instance)
+      thread |> end_running(:completed) |> start_next()
+    end)
+  end
+
+  # A steer sent while the thread's turn waits for its workspace waits for that turn to
+  # start, then joins it as a steer of the running turn would (upstream #34581).
+  defp step(state, _result, {:call, _, :steer_preparing, [tid, msg]}) do
+    state = %{state | next: state.next + 1}
+    steer = msg <> "-steer"
+
+    update(state, tid, fn thread ->
+      thread
+      |> sent(msg, :queue, thread.instance)
+      |> sent(steer, :queue, thread.instance)
+      |> promoted(steer, :taken)
+    end)
   end
 
   defp step(state, _result, {:call, _, :send, [tid, msg, mode, instance]}) do
@@ -1219,16 +1301,11 @@ defmodule HalC2.OrchestrationPropTest do
     end
   end
 
-  # Codex is asked to take the message, the thread is archived meanwhile, and then
-  # Codex refuses: the message is not queued again, and the turn runs on.
-  defp step(state, _result, {:call, _, :promote, [tid, msg, :archived]}) do
-    update(state, tid, fn thread ->
-      %{thread | queue: List.delete(thread.queue, msg)}
-      |> set_runs(&if(&1.msg == msg, do: %{&1 | status: :cancelled}, else: &1))
-      |> cancel_queue()
-      |> Map.put(:status, :archived)
-    end)
-  end
+  # Codex is asked to take the message, a client tries to archive the thread meanwhile,
+  # which is refused as its turn still runs, and then Codex refuses the message: it goes
+  # back first in the queue as any refused promote's does.
+  defp step(state, _result, {:call, _, :promote, [tid, msg, :archive_asked]}),
+    do: update(state, tid, &promoted(&1, msg, :refused))
 
   defp step(state, _result, {:call, _, :promote, [tid, msg, how]}) do
     case promote_refusal(state, tid, msg) do
@@ -1349,7 +1426,27 @@ defmodule HalC2.OrchestrationPropTest do
       %{status: :archived} when command == :resume ->
         {:error, "Thread #{tid} is not active."}
 
+      thread when command == :archive ->
+        archive_refusal(thread)
+
       _ ->
+        nil
+    end
+  end
+
+  # Archiving leaves the turn to the user: a thread whose provider waits on a question
+  # or still runs a turn is not archived.
+  defp archive_refusal(%{title: title} = thread) do
+    cond do
+      Enum.any?(Map.values(thread.requests), &(&1.kind == :live and &1.status == "pending")) ->
+        {:error,
+         "#{title} is waiting on an approval or question. " <>
+           "Answer it or stop the thread before archiving."}
+
+      running(thread) ->
+        {:error, "#{title} is still running. Stop it before archiving."}
+
+      true ->
         nil
     end
   end
@@ -1472,8 +1569,8 @@ defmodule HalC2.OrchestrationPropTest do
   defp expected_reply(state, :reorder, [tid, msg, before]),
     do: refusal(state, tid, :queue) || reorder_refusal(state, tid, msg, before) || :ok
 
-  defp expected_reply(_state, :promote, [_tid, _msg, :archived]),
-    do: {:error, :archived_meanwhile}
+  defp expected_reply(state, :promote, [tid, _msg, :archive_asked]),
+    do: {refusal(state, tid, :archive), :ok}
 
   defp expected_reply(state, :promote, [tid, msg, _how]),
     do: promote_refusal(state, tid, msg) || :ok
@@ -1585,9 +1682,6 @@ defmodule HalC2.OrchestrationPropTest do
 
   defp reply_matches?({:error, :ahead_of_result}, {:error, message}),
     do: message == "Queued messages cannot be reordered ahead of automatic completion delivery."
-
-  defp reply_matches?({:error, :archived_meanwhile}, {:error, message}),
-    do: message =~ ~r/not queued again: the thread was archived\.$/
 
   defp reply_matches?({:error, :steer_refused}, {:error, message}),
     do: message =~ "did not take the message into its running turn (turn moved on)"
@@ -2137,6 +2231,157 @@ defmodule HalC2.OrchestrationPropTest do
   def send(tid, msg, mode, instance),
     do: deliver(tid, message(tid, msg, mode, instance), mode, instance)
 
+  # A message queued as the thread's running turn ends on its own, before the queue
+  # behind the turn advanced: the advance (`TurnWriter` starts it off the runtime's
+  # process) is held until the send has been decided.
+  def send_racing(tid, msg, instance) do
+    test = self()
+    {:ok, gate} = Agent.start_link(fn -> {:closed, []} end)
+    # Deep enough to find `start_next/1` under the stream read (`hold_advance/5`).
+    depth = :erlang.system_flag(:backtrace_depth, 64)
+    Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :hold_advance, [tid, test, gate]})
+    ending = active_runs(tid)
+
+    result =
+      try do
+        [{pid, _}] = Registry.lookup(HalC2.Codex.Registry, tid)
+        runtime = :sys.get_state(pid)
+        turn = %{"id" => runtime.turn.native_turn_id, "status" => "completed"}
+        send(pid, {:json_rpc, runtime.conn, {:notification, "turn/completed", %{"turn" => turn}}})
+
+        receive do
+          {:advance_held, ^tid} -> :ok
+        after
+          @wait_ms -> raise("#{tid}'s queue never advanced after its turn completed")
+        end
+
+        Orchestration.dispatch(message(tid, msg, :queue, instance))
+      after
+        Application.delete_env(:hal_c2, :streams_hook)
+        :erlang.system_flag(:backtrace_depth, depth)
+
+        for held <- Agent.get_and_update(gate, fn {_, held} -> {held, {:open, []}} end),
+            do: send(held, :go)
+
+        Agent.stop(gate)
+      end
+
+    reply(result, ending)
+  end
+
+  # A `:streams_hook`: holds the thread's queue advance (`Orchestration.start_next/1`)
+  # at its first read of the thread until `send_racing/3` lets it go.
+  def hold_advance(tid, test, gate, :ensured, tid) do
+    me = self()
+    {:current_stacktrace, stack} = Process.info(me, :current_stacktrace)
+
+    if me != test and Enum.any?(stack, &match?({Orchestration, :start_next, 1, _}, &1)) and
+         Agent.get_and_update(gate, fn
+           {:open, held} -> {false, {:open, held}}
+           {:closed, held} -> {true, {:closed, [me | held]}}
+         end) do
+      send(test, {:advance_held, tid})
+
+      receive do
+        :go -> :ok
+      after
+        @wait_ms -> raise("#{tid}'s held queue advance was never let go")
+      end
+    end
+
+    :ok
+  end
+
+  def hold_advance(_tid, _test, _gate, _stage, _stream), do: :ok
+
+  # A message whose turn waits for its workspace, as a launch into a worktree leaves it,
+  # steered before its workspace is ready; then the workspace is ready.
+  def steer_preparing(tid, msg) do
+    instance = StreamState.get(current(tid), "thread")[tid]["modelSelection"]["instanceId"]
+    run_id = prepared(tid, msg, instance)
+
+    result =
+      Orchestration.dispatch(%{
+        message(tid, msg <> "-steer", :auto, instance)
+        | "deliveryIntent" => "steer",
+          "dispatchMode" => %{"type" => "steer_active"}
+      })
+
+    Orchestration.release_prepared(tid, run_id)
+    reply(result, [run_id])
+  end
+
+  # Commits message `msg`'s run as preparing its workspace, as a launch's deferred start
+  # does; returns the run's id.
+  defp prepared(tid, msg, instance) do
+    alias HalC2.Orchestration.Entities
+
+    {:ok, run_id} =
+      HalC2.Streams.transact(tid, :thread, fn state ->
+        at = Entities.now()
+        run_id = Entities.new_id("run")
+        selection = %{"instanceId" => instance, "model" => "gpt-5.4"}
+        text = "wait #{msg}"
+
+        ids = %{
+          driver: "codex",
+          instance: instance,
+          thread: tid,
+          run: run_id,
+          attempt: nil,
+          root_node: nil,
+          provider_thread: Entities.provider_thread_id(instance, tid),
+          message: msg
+        }
+
+        ordinal = state |> StreamState.list("run") |> Enum.map(&(&1["ordinal"] || 0))
+        ordinal = Enum.max(ordinal, fn -> 0 end) + 1
+
+        run =
+          Entities.run(ids, ordinal, selection, at)
+          |> Map.merge(%{
+            "status" => "preparing",
+            "selectionPicked" => true,
+            "workspacePreparation" => %{"type" => "worktree"}
+          })
+
+        message =
+          Entities.message(ids, msg, "user", text, false, at)
+          |> Map.merge(%{
+            "attachments" => [],
+            "createdBy" => "user",
+            "creationSource" => "web",
+            "modelSelection" => selection
+          })
+
+        item =
+          Entities.turn_item(
+            ids,
+            "turn-item:user:#{msg}",
+            "user_message",
+            Orchestration.next_ordinal(state),
+            "completed",
+            at,
+            %{
+              "createdBy" => "user",
+              "creationSource" => "web",
+              "messageId" => msg,
+              "inputIntent" => "turn_start",
+              "text" => text,
+              "attachments" => []
+            }
+          )
+
+        {[
+           Orchestration.create("run", run_id, run),
+           Orchestration.create("message", msg, message),
+           Orchestration.create("turn-item", item["id"], item)
+         ], {:ok, run_id}}
+      end)
+
+    run_id
+  end
+
   # A queued message whose turn start fails on every try, as a locked store fails its
   # read of the thread: the first turn the thread starts while it is sent (this
   # message's, when nothing runs) raises in each try; any other starts as usual.
@@ -2301,7 +2546,7 @@ defmodule HalC2.OrchestrationPropTest do
   end
 
   # The same steer sent twice at once, as a client retrying while the first is still on
-  # its way: Codex holds the first (`hold-steer`, as a refused-archived promote does)
+  # its way: Codex holds the first (`hold-steer`, as a promote whose archive is refused does)
   # until the repeat has been decided, so the overlap does not depend on the
   # scheduler. `how` has Codex refuse it (`:refused`) once it lets it go. A repeat of a
   # steer Codex holds hears it is still being sent, whatever Codex goes on to answer;
@@ -3397,9 +3642,10 @@ defmodule HalC2.OrchestrationPropTest do
         "beforeRunId" => before && run_of(tid, before)
       })
 
-  # Codex holds the promoted message's `turn/steer` until the thread is archived, then
-  # refuses it.
-  def promote(tid, msg, :archived) do
+  # Codex holds the promoted message's `turn/steer` while a client tries to archive the
+  # thread, then refuses it. The reply is the archive's and the promote's.
+  def promote(tid, msg, :archive_asked) do
+    ending = active_runs(tid)
     asked = steer_requests()
     File.touch!(Process.get(:hold_steer))
     File.touch!(Process.get(:reject_steer))
@@ -3414,24 +3660,27 @@ defmodule HalC2.OrchestrationPropTest do
         })
       end)
 
-    result =
+    {archived, result} =
       case asked(tid, msg, task) do
         {:done, result} ->
           File.rm!(Process.get(:hold_steer))
-          result
+          {:not_asked, result}
 
         asked ->
-          if asked == :asked,
-            do:
-              {:ok, _} = Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => tid})
+          archived =
+            if asked == :asked,
+              do:
+                outcome(Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => tid})),
+              else: asked
 
           File.rm!(Process.get(:hold_steer))
-          Task.await(task, @wait_ms)
+          {archived, Task.await(task, @wait_ms)}
       end
 
     File.rm!(Process.get(:reject_steer))
     Process.put(:refused_steers, Process.get(:refused_steers) ++ (steer_requests() -- asked))
-    reply(result, [])
+    {promoted, projection} = reply(result, if(match?({:ok, _}, result), do: ending, else: []))
+    {{archived, promoted}, projection}
   end
 
   # A refused promote has Codex refuse every `turn/steer` it is sent meanwhile; their
@@ -3984,7 +4233,12 @@ defmodule HalC2.OrchestrationPropTest do
 
   # What Codex is sent for a message: its text with the context it links to (#3089).
   defp for_provider(message),
-    do: HalC2.ComposerContext.for_provider(message["text"], message["context"])
+    do:
+      HalC2.ComposerContext.for_provider(
+        message["text"],
+        message["context"],
+        message["attachments"] || []
+      )
 
   # The texts of every `turn/steer` Codex was sent, in order. Each call reads only
   # the lines the log gained since the last (`:steer_log` holds where it stopped and

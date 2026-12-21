@@ -186,38 +186,15 @@ defmodule HalC2.Command do
     outcome
   end
 
-  # Exile's NIFs pass the pid straight to kill(2), where a negative one names a group.
-  defp signal_group(nil, _signal), do: :ok
+  defp signal_group(group, signal), do: HalC2.Subprocess.signal_group(group, signal)
+  defp gone?(group, until), do: HalC2.Subprocess.group_gone?(group, until)
 
-  defp signal_group(group, signal) do
-    if alive?(group), do: Exile.Process.Nif.nif_kill(-group, signal)
-  end
-
-  # Members of the group are not the MC's children, so nothing reports their exit:
-  # this looks every few milliseconds, until `until`. A member killed with SIGKILL is
-  # gone once its new parent (init or a subreaper) has reaped it.
-  @look_ms 5
-  defp gone?(nil, _until), do: true
-
-  defp gone?(group, until) do
-    cond do
-      not alive?(group) ->
-        true
-
-      System.monotonic_time(:millisecond) >= until ->
-        false
-
-      true ->
-        Process.sleep(@look_ms)
-        gone?(group, until)
-    end
-  end
-
-  defp alive?(group), do: Exile.Process.Nif.nif_is_os_pid_alive(-group)
-
+  # Empty input only closes stdin: Exile raises on an empty write, which kills its
+  # server and with it the run.
   defp write(process, input) do
     with :ok <- Exile.Process.change_pipe_owner(process, :stdin, self()),
-         :ok <- Exile.Process.write(process, input) do
+         :ok <-
+           if(IO.iodata_length(input) == 0, do: :ok, else: Exile.Process.write(process, input)) do
       Exile.Process.close_stdin(process)
     end
   end

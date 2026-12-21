@@ -4,15 +4,25 @@ defmodule HalC2.VcsWatchPropTest do
   git index locked and unlocked by another git, and the watcher told that the checkout
   changed or that a turn ended. After each command the watcher is read back:
 
-  - the status it shows names the branch the checkout was on at the last read git
-    could give, and a read refused for the index lock leaves the last one standing;
+  - the status it shows names the branch the checkout was on at the last read: a refresh
+    reads HEAD first, even while another git holds the index, and runs the rest of the
+    read off the watcher (upstream #36072); a full read refused for the index lock leaves
+    the rest of the last one standing;
+  - a branch switch (`HalC2.Vcs.Watch.switched/1`) returns with the new branch already
+    shown (upstream #28575);
   - the branch its pull request was looked up for follows the checkout, so a pull
     request found for one branch is never held for another;
+  - the threads in the checkout are told to follow its branch once when the watcher starts
+    and once each time the branch it shows changes, never for a branch it already shows
+    and never for one a slow read would have put back (upstream #31599);
   - opening the branch list (`vcs.listRefs` with no search) reads the checkout like a
     refresh, so a branch switched in a terminal shows; searching it reads nothing;
-  - the background fetch timer firing reads the checkout like a refresh, and looks up
-    the pull request of the checkout's branch as the watcher's newest read (the checkout
-    has no host, so it finds none and holds none);
+  - the background fetch timer firing fetches off the watcher (`fetch_begin`, held at the
+    network until `fetch_end`): meanwhile the watcher answers, and a refresh or a switch
+    shows HEAD's branch at once; once fetched it reads the checkout like a refresh, HEAD's
+    branch even while another git holds the index, and looks up the pull request of the
+    checkout's branch as the watcher's newest read (the checkout's remote is no host, so it
+    finds none and holds none); the full reads asked for meanwhile land after it;
   - reads begun at any point (`HalC2.Vcs.Watch.stamp/0`) and answered in any order, as
     `vcs.refreshStatus` publishing what it read or a turn's lookup finding a pull request:
     the local status and counts held are always those of the latest read begun, the
@@ -22,7 +32,12 @@ defmodule HalC2.VcsWatchPropTest do
     left is never held;
   - after every command the pull request held was read on the branch the watcher holds it
     for, so a refresh on that branch keeps it: the newest read showing a new branch moves
-    the watcher to it, with its pull request (hal-c2#2861).
+    the watcher to it, with its pull request (hal-c2#2861);
+  - a turn's end reads the checkout like a refresh, and looks the pull request up afresh
+    only when the checkout is on the ended thread's own branch and that is not the default
+    branch; a thread on another branch, or with a newer turn already running (its own
+    branch then counts as no one's), leaves the pull request held as a refresh does
+    (legacy RunFinalizationService observerLive).
   """
 
   use ExUnit.Case, async: false
@@ -43,7 +58,9 @@ defmodule HalC2.VcsWatchPropTest do
           fn ->
             home = HalC2.Prop.scratch_home("vcs-watch")
             work = Path.join(home, "work")
+            origin = Path.join(home, "origin.git")
             File.mkdir_p!(work)
+            git(home, ["init", "-q", "--bare", "-b", "main", origin])
             git(work, ~w(init -q -b main))
 
             git(
@@ -51,15 +68,39 @@ defmodule HalC2.VcsWatchPropTest do
               ~w(-c user.email=p@example.com -c user.name=P commit -q --allow-empty -m one)
             )
 
+            # Every branch tracks its own on the remote, so each has one to fetch.
+            git(work, ["remote", "add", "origin", origin])
+            for branch <- tl(@branches), do: git(work, ["branch", branch])
+            git(work, ~w(push -q -u origin) ++ @branches)
+            git(work, ~w(remote set-head origin main))
+
+            # The fetch is held at the network until `fetch_end/0` lets it go.
+            HalC2.Prop.put_env(:vcs_status_fetch_wait, :infinity)
+            test = self()
+
+            held = fn _cwd, _remote ->
+              send(test, {:fetching, self()})
+              receive(do: (:go -> :ok))
+            end
+
             HalC2.Prop.start_services([
               {Registry, keys: :unique, name: HalC2.Vcs.Registry},
-              {DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one}
+              {DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one},
+              {HalC2.Vcs.Fetches, run: held}
             ])
 
             Process.put(:cwd, work)
+            Process.delete(:fetch)
+            follows = {__MODULE__, make_ref()}
+            event = [:hal_c2, :vcs, :branch_followed]
+            :telemetry.attach(follows, event, &__MODULE__.followed/4, self())
             HalC2.Vcs.Watch.subscribe(work, self(), nil)
+            :sys.get_state(watcher())
+            started = follows()
             {history, state, result} = run_commands(__MODULE__, cmds)
+            :telemetry.detach(follows)
             HalC2.Prop.stop_services()
+            result = if(started == ["main"], do: result, else: {:started_following, started})
 
             (result == :ok)
             |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
@@ -75,11 +116,12 @@ defmodule HalC2.VcsWatchPropTest do
   # another git holds the index. Reads begun: next, the next one; reads, each begun one's
   # `{branch the watcher held its pull request for, branch the checkout was on}`. Ranks
   # order reads by when they began (read i at 2i + 1, the watcher's own reads between, at
-  # 2 * next): read_rank, the read whose local status and counts are held (read i's counts
-  # are 1000 + i, the watcher's own below 1000); rank, the read whose pull request is
-  # held; pr, that read (nil for none: the checkout has no host to find one); pr_branch,
-  # the branch the watcher holds its pull request for: the one it last read itself, or
-  # the newest published read's.
+  # 2 * next): read_rank, the read whose local status is held; counts_rank, the read
+  # whose counts are held (read i's are 1000 + i, the watcher's own below 1000), behind
+  # read_rank while a refresh's full read waits on a held fetch; rank, the read whose pull
+  # request is held; pr, that read (nil for none: the checkout's remote is no host to find
+  # one); pr_branch, the branch the watcher holds its pull request for: the one it last
+  # read itself, or the newest published read's; fetching, whether a fetch is held.
   def initial_state,
     do: %{
       branch: "main",
@@ -88,24 +130,35 @@ defmodule HalC2.VcsWatchPropTest do
       next: 0,
       reads: %{},
       read_rank: 0,
+      counts_rank: 0,
       rank: 0,
       pr: nil,
-      pr_branch: "main"
+      pr_branch: "main",
+      fetching: false
     }
 
   def command(s) do
     frequency(
       [
         {3, {:call, __MODULE__, :refresh, []}},
-        {2, {:call, __MODULE__, :turn_ended, []}},
+        {2, {:call, __MODULE__, :turn_ended, [oneof([nil | @branches])]}},
         {2, {:call, __MODULE__, :open_branch_list, []}},
         {1, {:call, __MODULE__, :search_branch_list, [oneof(["feat", "main"])]}},
-        {1, {:call, __MODULE__, :fetch_tick, []}},
+        if(s.fetching,
+          do: {3, {:call, __MODULE__, :fetch_end, []}},
+          else: {1, {:call, __MODULE__, :fetch_begin, []}}
+        ),
         {1, {:call, __MODULE__, :lock, []}},
         {1, {:call, __MODULE__, :unlock, []}},
         {if(s.branch == s.pr_branch, do: 2, else: 6), {:call, __MODULE__, :begin_read, [s.next]}}
       ] ++
-        if(s.locked, do: [], else: [{3, {:call, __MODULE__, :checkout, [oneof(@branches)]}}]) ++
+        if(s.locked,
+          do: [],
+          else: [
+            {3, {:call, __MODULE__, :checkout, [oneof(@branches)]}},
+            {2, {:call, __MODULE__, :switched, [oneof(@branches)]}}
+          ]
+        ) ++
         answers(s)
     )
   end
@@ -128,21 +181,42 @@ defmodule HalC2.VcsWatchPropTest do
   end
 
   def precondition(s, {:call, _, :checkout, _}), do: not s.locked
+  def precondition(s, {:call, _, :switched, _}), do: not s.locked
   def precondition(s, {:call, _, :lock, _}), do: not s.locked
   def precondition(s, {:call, _, :unlock, _}), do: s.locked
   def precondition(s, {:call, _, :begin_read, [i]}), do: i == s.next
   def precondition(s, {:call, _, :answer, [i, _]}), do: Map.has_key?(s.reads, i)
+  def precondition(s, {:call, _, :fetch_begin, _}), do: not s.fetching
+  def precondition(s, {:call, _, :fetch_end, _}), do: s.fetching
   def precondition(_s, _call), do: true
 
   def next_state(s, _res, {:call, _, :checkout, [branch]}), do: %{s | branch: branch}
+
+  # A switch is a checkout the watcher is told of as a refresh.
+  def next_state(s, res, {:call, mod, :switched, [branch]}),
+    do: next_state(%{s | branch: branch}, res, {:call, mod, :refresh, []})
+
   def next_state(s, _res, {:call, _, :lock, _}), do: %{s | locked: true}
   def next_state(s, _res, {:call, _, :unlock, _}), do: %{s | locked: false}
   def next_state(s, _res, {:call, _, :search_branch_list, _}), do: s
 
-  # The fetch reads the checkout and the pull request itself, as the watcher's newest read.
-  def next_state(s, _res, {:call, _, :fetch_tick, _}) do
-    s = if(s.locked, do: s, else: %{s | shown: s.branch})
-    %{s | pr_branch: s.branch, read_rank: 2 * s.next, rank: 2 * s.next, pr: nil}
+  def next_state(s, _res, {:call, _, :fetch_begin, _}), do: %{s | fetching: true}
+
+  # Once fetched, the watcher reads HEAD, the rest of the checkout and the pull request
+  # itself, as its newest read; the full reads asked for meanwhile land after it.
+  def next_state(s, _res, {:call, _, :fetch_end, _}) do
+    newest = 2 * s.next
+
+    %{
+      s
+      | shown: s.branch,
+        pr_branch: s.branch,
+        read_rank: newest,
+        counts_rank: newest,
+        rank: newest,
+        pr: nil,
+        fetching: false
+    }
   end
 
   def next_state(s, _res, {:call, _, :begin_read, [i]}),
@@ -166,7 +240,15 @@ defmodule HalC2.VcsWatchPropTest do
             true -> nil
           end
 
-        %{s | shown: branch, read_rank: at, pr_branch: branch, rank: max(at, s.rank), pr: pr}
+        %{
+          s
+          | shown: branch,
+            read_rank: at,
+            counts_rank: at,
+            pr_branch: branch,
+            rank: max(at, s.rank),
+            pr: pr
+        }
 
       at > s.rank and
           ((kind == :publish and branch == s.pr_branch) or
@@ -178,39 +260,68 @@ defmodule HalC2.VcsWatchPropTest do
     end
   end
 
-  # A refresh keeps what is held while the branch stays, and a switched branch holds
-  # nothing read before it; a turn's end then looks it up afresh, newest of all.
-  def next_state(s, _res, {:call, _, read, _})
+  # A refresh shows HEAD's branch, locked index or not. It keeps what is held while the
+  # branch stays, and a switched branch holds nothing read before it; a turn's end on its
+  # thread's own branch, not the default one ("main", the remote's), then looks it up
+  # afresh, newest of all. While a fetch is held the full read waits behind it, and the
+  # counts held stay.
+  def next_state(s, _res, {:call, _, read, args})
       when read in [:refresh, :turn_ended, :open_branch_list] do
-    s = if(s.locked, do: s, else: %{s | shown: s.branch})
-    s = %{s | read_rank: 2 * s.next}
+    s = %{s | shown: s.branch, read_rank: 2 * s.next}
+    s = if(s.fetching, do: s, else: %{s | counts_rank: 2 * s.next})
 
     s =
       if s.branch == s.pr_branch,
         do: s,
         else: %{s | pr_branch: s.branch, rank: 2 * s.next, pr: nil}
 
-    if read == :turn_ended, do: %{s | rank: 2 * s.next, pr: nil}, else: s
+    if read == :turn_ended and args == [s.branch] and s.branch != "main",
+      do: %{s | rank: 2 * s.next, pr: nil},
+      else: s
   end
 
-  def postcondition(s, {:call, _, read, _} = call, {shown, pr_branch, pr, counts} = result)
-      when read in [:refresh, :turn_ended, :open_branch_list, :fetch_tick] do
-    shown == if(s.locked, do: s.shown, else: s.branch) and pr_branch == s.branch and
+  # The branch shown changing, and only that, tells the checkout's threads to follow it.
+  def postcondition(s, call, result) do
+    shown = next_state(s, nil, call).shown
+    follows() == if(shown == s.shown, do: [], else: [shown]) and holds?(s, call, result)
+  end
+
+  defp holds?(s, {:call, _, :switched, [branch]} = call, {early, result}),
+    do: early == branch and holds?(%{s | branch: branch}, put_elem(call, 2, :refresh), result)
+
+  defp holds?(s, {:call, _, read, _} = call, {shown, pr_branch, pr, counts} = result)
+       when read in [:refresh, :turn_ended, :open_branch_list, :fetch_end] do
+    shown == s.branch and pr_branch == s.branch and
       number(pr) == next_state(s, nil, call).pr and counts?(next_state(s, nil, call), counts) and
       pr_belongs?(result)
   end
 
-  def postcondition(s, {:call, _, :search_branch_list, _}, {shown, _, pr, counts} = result),
-    do: shown == s.shown and number(pr) == s.pr and counts?(s, counts) and pr_belongs?(result)
+  # The watcher answers while its fetch is held, and shows what it did.
+  defp holds?(s, {:call, _, read, _}, {shown, _, pr, counts} = result)
+       when read in [:search_branch_list, :fetch_begin],
+       do: shown == s.shown and number(pr) == s.pr and counts?(s, counts) and pr_belongs?(result)
 
-  def postcondition(s, {:call, _, :answer, _} = call, {shown, pr_branch, pr, counts} = result) do
+  defp holds?(s, {:call, _, :answer, _} = call, {shown, pr_branch, pr, counts} = result) do
     s = next_state(s, nil, call)
 
     shown == s.shown and pr_branch == s.pr_branch and number(pr) == s.pr and counts?(s, counts) and
       pr_belongs?(result)
   end
 
-  def postcondition(_s, _call, _result), do: true
+  defp holds?(_s, _call, _result), do: true
+
+  # The watcher's follows, reported as it makes them: each command waits on the watcher, so
+  # a follow it made is already in the mailbox.
+  def followed(_event, _measurements, %{branch: branch}, test),
+    do: send(test, {:followed, branch})
+
+  defp follows do
+    receive do
+      {:followed, branch} -> [branch | follows()]
+    after
+      0 -> []
+    end
+  end
 
   # The pull request held was read on the branch the watcher holds it for.
   defp pr_belongs?({_shown, pr_branch, pr, _counts}),
@@ -219,23 +330,53 @@ defmodule HalC2.VcsWatchPropTest do
   defp number({number, _branch}), do: number
   defp number(nil), do: nil
 
-  # The counts held are the read's whose local status is held.
-  defp counts?(s, counts) when rem(s.read_rank, 2) == 1, do: counts == 1000 + div(s.read_rank, 2)
+  # The counts held are the read's whose counts are held.
+  defp counts?(s, counts) when rem(s.counts_rank, 2) == 1,
+    do: counts == 1000 + div(s.counts_rank, 2)
+
   defp counts?(_s, counts), do: is_integer(counts) and counts < 1000
 
   def checkout(branch), do: git(Process.get(:cwd), ["checkout", "-q", "-B", branch])
   def lock, do: File.write!(Path.join(Process.get(:cwd), ".git/index.lock"), "")
   def unlock, do: File.rm!(Path.join(Process.get(:cwd), ".git/index.lock"))
   def refresh, do: read(&HalC2.Vcs.Watch.refresh/1)
-  def turn_ended, do: read(&HalC2.Vcs.Watch.turn_ended/1)
+
+  # A branch switched as `vcs.switchRef` does: what the watcher shows when `switched/1`
+  # returns, before its full read lands, and once it has.
+  def switched(branch) do
+    checkout(branch)
+    :ok = HalC2.Vcs.Watch.switched(Process.get(:cwd))
+    early = :sys.get_state(watcher()).local["refName"]
+    {early, read(fn _cwd -> :ok end)}
+  end
+
+  # The turn of a thread on `thread_branch` ends (nil: on no branch, or a newer turn of it
+  # already running).
+  def turn_ended(thread_branch),
+    do: read(&HalC2.Vcs.Watch.turn_ended(&1, fn branch -> branch == thread_branch end))
+
   def open_branch_list, do: read(&list_refs(%{"cwd" => &1}))
   def search_branch_list(query), do: read(&list_refs(%{"cwd" => &1, "query" => query}))
 
-  # The fetch timer fires; the watcher has handled it once it answers.
-  def fetch_tick do
-    pid = watcher()
-    send(pid, :fetch)
-    shown(:sys.get_state(pid))
+  # The fetch timer fires, and the fetch it starts is held at the network; what the
+  # watcher shows meanwhile.
+  def fetch_begin do
+    send(watcher(), :fetch)
+
+    receive do
+      {:fetching, fetch} -> Process.put(:fetch, fetch)
+    after
+      30_000 -> raise "the fetch timer started no fetch"
+    end
+
+    shown(:sys.get_state(watcher()))
+  end
+
+  # The held fetch lets go; what the watcher shows once it, and the reads asked for
+  # meanwhile, have landed.
+  def fetch_end do
+    send(Process.delete(:fetch), :go)
+    shown(HalC2.Test.VcsWatch.settle(watcher()))
   end
 
   # A read begins: its stamp, the branch the watcher holds a pull request for, and the
@@ -270,12 +411,18 @@ defmodule HalC2.VcsWatchPropTest do
   end
 
   # What the watcher shows once it has handled the news: a call behind the cast sees it,
-  # and a turn's lookup has answered.
+  # its full read has landed (or waits behind a held fetch), and a turn's lookup has
+  # answered.
   defp read(tell) do
     tell.(Process.get(:cwd))
     pid = watcher()
 
-    case :sys.get_state(pid) do
+    state =
+      if Process.get(:fetch),
+        do: :sys.get_state(pid),
+        else: HalC2.Test.VcsWatch.settle(pid)
+
+    case state do
       %{lookup: {_ref, _again?, lookup}} ->
         down = Process.monitor(lookup)
 

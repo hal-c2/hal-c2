@@ -20,6 +20,7 @@ defmodule HalC2.GitHub do
 
   @timeout 30_000
   @asked {__MODULE__, :asked}
+  @pinned {__MODULE__, :pinned}
 
   # `gh api` flags that take a value, so the endpoint is told from them.
   @api_value_flags ~w(--hostname -X --method --input -q --jq -f --raw-field -F --field -H --header -t --template --cache -p --preview)
@@ -36,14 +37,120 @@ defmodule HalC2.GitHub do
   when GitHub answers 304 to the ETag sent, which costs no quota.
   """
   def gh(cwd, args, opts \\ []) do
-    case System.find_executable(Application.get_env(:hal_c2, :gh_command, "gh")) do
-      nil ->
-        {:error, {:missing, "gh is not installed."}}
+    pin = pin()
 
-      path ->
+    cond do
+      pin && not targets?(args, elem(pin, 0)) ->
+        {:error, {:failed, "The GitHub command does not target the verified credential's host."}}
+
+      path = System.find_executable(Application.get_env(:hal_c2, :gh_command, "gh")) ->
         bucket = if asked?(), do: nil, else: bucket(args)
         host = bucket && (opts[:host] || named_host(args) || remote_host(cwd) || "github.com")
         gated(path, cwd, args, opts, host, bucket)
+
+      true ->
+        {:error, {:missing, "gh is not installed."}}
+    end
+  end
+
+  @doc """
+  Runs `fun` with `token`, the credential an account was verified by on `host`, pinned:
+  its `gh` calls, and those of tasks it starts, run with that token alone, whatever gh
+  or the MC's environment would pick, and a call that does not name `host` by every
+  host it names (`--hostname`, `--repo host/owner/name`, an address) is refused before
+  gh starts, so the token never reaches another host. A nil token pins nothing.
+  """
+  def pinned(_host, nil, fun), do: fun.()
+
+  def pinned(host, token, fun) when is_binary(token) do
+    previous = Process.put(@pinned, {String.downcase(host), token})
+
+    try do
+      fun.()
+    after
+      if previous, do: Process.put(@pinned, previous), else: Process.delete(@pinned)
+    end
+  end
+
+  @doc "The token gh holds for `host` (`gh auth token`), or nil when it has none."
+  def token(cwd, host) do
+    case gh(cwd, ["auth", "token", "--hostname", host]) do
+      {:ok, out} -> if String.trim(out) != "", do: String.trim(out)
+      _ -> nil
+    end
+  end
+
+  defp pin do
+    Enum.find_value([self() | Process.get(:"$callers", [])], fn pid ->
+      case Process.info(pid, :dictionary) do
+        {:dictionary, entries} ->
+          with {@pinned, pin} <- List.keyfind(entries, @pinned, 0), do: pin
+
+        nil ->
+          nil
+      end
+    end)
+  end
+
+  # gh reads its token for a host from these before its own sign-in; GH_DEBUG would
+  # print the request headers.
+  defp pin_env do
+    case pin() do
+      {host, token} ->
+        [{"GH_HOST", host}, {"GH_DEBUG", ""}] ++
+          for name <- ~w(GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN),
+              do: {name, token}
+
+      nil ->
+        []
+    end
+  end
+
+  # Whether every host `args` name is `host`, and they name one.
+  defp targets?(args, host) do
+    hosts = command_hosts(args)
+    hosts != [] and Enum.all?(hosts, &(&1 == host))
+  end
+
+  # The hosts a call names, nil for a repository named without one (`owner/name`).
+  defp command_hosts(args) do
+    positional =
+      with ["repo", "view", repo | _] <- args, do: [address_host(repo)], else: (_ -> [])
+
+    positional ++ flag_hosts(args)
+  end
+
+  defp flag_hosts([]), do: []
+
+  defp flag_hosts(["--hostname", host | rest]), do: [String.downcase(host) | flag_hosts(rest)]
+  defp flag_hosts(["--hostname"]), do: [nil]
+
+  defp flag_hosts([flag, repo | rest]) when flag in ["--repo", "-R"],
+    do: [address_host(repo) | flag_hosts(rest)]
+
+  defp flag_hosts([flag]) when flag in ["--repo", "-R"], do: [nil]
+  defp flag_hosts(["--hostname=" <> host | rest]), do: [String.downcase(host) | flag_hosts(rest)]
+  defp flag_hosts(["--repo=" <> repo | rest]), do: [address_host(repo) | flag_hosts(rest)]
+  defp flag_hosts(["-R" <> repo | rest]), do: [address_host(repo) | flag_hosts(rest)]
+
+  defp flag_hosts([arg | rest]) do
+    if Regex.match?(~r/^https?:\/\//i, arg),
+      do: [address_host(arg) | flag_hosts(rest)],
+      else: flag_hosts(rest)
+  end
+
+  # `host/owner/name` or an address names its host; `owner/name` names none.
+  defp address_host(repo) do
+    if Regex.match?(~r/^https?:\/\//i, repo) do
+      case URI.parse(repo) do
+        %URI{host: host} when is_binary(host) and host != "" -> String.downcase(host)
+        _ -> nil
+      end
+    else
+      case String.split(repo, "/") do
+        [host, _, _] -> String.downcase(host)
+        _ -> nil
+      end
     end
   end
 
@@ -352,14 +459,19 @@ defmodule HalC2.GitHub do
     args =
       if is_binary(opts[:etag]), do: args ++ ["-H", "If-None-Match: " <> opts[:etag]], else: args
 
+    # No chunk for empty input (a pull request with no body): Exile raises on an
+    # empty write.
     exile =
       [
         stderr: :consume,
         ignore_epipe: true,
-        env: HalC2.Subprocess.Env.overlay([{"GH_PROMPT_DISABLED", "1"}])
+        env: HalC2.Subprocess.Env.overlay([{"GH_PROMPT_DISABLED", "1"} | pin_env()])
       ] ++
         if(cwd && File.dir?(cwd), do: [cd: cwd], else: []) ++
-        if(opts[:input], do: [input: [opts[:input]]], else: [])
+        if(opts[:input],
+          do: [input: Enum.reject([opts[:input]], &(IO.iodata_length(&1) == 0))],
+          else: []
+        )
 
     max = opts[:max_bytes] || :infinity
 

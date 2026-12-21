@@ -1474,6 +1474,94 @@ defmodule HalC2.Steps.Providers.Pi do
     context
   end
 
+  # Pi 0.84.4 answers a steer sent while it works and keeps it for the model's next call
+  # (the fake's `queueSteers`); a message HAL-C2 queued waits behind the turn.
+  step "Pi 0.84.4 or newer holds a steer in its own queue", context do
+    turns = [
+      %{
+        "match" => "a steered task",
+        "steps" => [%{"text" => "Working on it."}, %{"waitAbort" => true}]
+      }
+    ]
+
+    config = %{
+      "version" => "0.84.4",
+      "queueSteers" => true,
+      "turns" => turns ++ FakeAcp.pi_turns()
+    }
+
+    context =
+      context
+      |> install(config)
+      |> FakeAcp.thread()
+      |> FakeAcp.send_message("please do a steered task")
+
+    World.await_stream(World.thread_id(context, context.thread), fn state ->
+      Enum.any?(StreamState.list(state, "turn-item"), &(&1["type"] == "assistant_message"))
+    end)
+
+    context = World.queue_message(context, context.thread, "then update the docs")
+    assert {:ok, _} = steer(context, "use the staging database")
+    assert Enum.any?(FakeAcp.log(context), &(&1["queued"] == "use the staging database"))
+    Map.put(context, :steered, "use the staging database")
+  end
+
+  # The runs as the Stop left them are kept: the user's next message resumes the queue.
+  step "Pi's queue is cleared before the turn is aborted", context do
+    stopped =
+      World.await_stream(World.thread_id(context, context.thread), fn state ->
+        if Enum.any?(StreamState.list(state, "run"), &(&1["status"] == "interrupted")),
+          do: StreamState.get(state, "run")
+      end)
+
+    commands = for %{"recv" => %{"type" => type}} <- FakeAcp.log(context), do: type
+    cleared = Enum.find_index(commands, &(&1 == "clear_queue"))
+    assert cleared, "Pi was never asked to clear its queue"
+    assert cleared < Enum.find_index(commands, &(&1 == "abort"))
+    Map.put(context, :stopped_runs, stopped)
+  end
+
+  step "the stopped turn shows a notice listing the message Pi never read", context do
+    quoted = ~s("#{context.steered}")
+
+    notice =
+      World.await_stream(World.thread_id(context, context.thread), fn state ->
+        Enum.find(
+          StreamState.list(state, "turn-item"),
+          &(&1["type"] == "system_notice" and &1["message"] =~ quoted)
+        )
+      end)
+
+    assert notice["status"] == "completed"
+    assert notice["message"] =~ "Send it again if you still need it."
+    context
+  end
+
+  # Pi answers a message it has no turn for with the conversation so far; an aborted
+  # Pi would have run the steer first (the fake logs it as `delivered`).
+  step "the next turn does not send that message", context do
+    before = MapSet.new(StreamState.list(state(context), "run"), & &1["id"])
+    context = FakeAcp.send_message(context, "what is next")
+
+    World.await_stream(World.thread_id(context, context.thread), fn state ->
+      Enum.find(
+        StreamState.list(state, "run"),
+        &(&1["id"] not in before and &1["status"] == "completed")
+      )
+    end)
+
+    refute Enum.any?(FakeAcp.log(context), &(&1["delivered"] == context.steered))
+    assert List.last(replies(context)) == "Reply to what is next after [please do a steered task]"
+    context
+  end
+
+  step "messages HAL-C2 queued for the thread stay queued", context do
+    for id <- context.queued,
+        do: assert(%{"status" => "queued", "queueHeld" => true} = context.stopped_runs[id])
+
+    context
+  end
+
   # The fake received the steer prompt with `text`, so the runtime has it out. The
   # fake writes its log from another OS process; there is no message to wait on.
   defp await_steer_sent(context, text, deadline \\ nil) do
