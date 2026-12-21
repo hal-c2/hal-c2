@@ -710,6 +710,11 @@ export interface TuiQueuedMessage {
   readonly position: number | null;
   /** The queue waits for the user (after a restart, or a usage limit). */
   readonly held: boolean;
+  /**
+   * The running turn is a bare `/compact`, which the MC cannot steer: Send now stops it and
+   * runs this message next (the MC's `Compact.bare/1`; upstream #25837).
+   */
+  readonly compacting?: boolean;
 }
 
 /** How a user's message reached the agent: queued, steered, or queued then promoted. */
@@ -807,6 +812,27 @@ const isActiveRun = (run: OrchestrationV2ThreadProjection["runs"][number]) =>
   run.status === "running" ||
   run.status === "waiting";
 
+/**
+ * Whether `run` compacts the context as a turn of its own: its message is a bare `/compact`,
+ * however spaced or cased, with nothing attached. A compaction the provider starts inside a
+ * turn is not one: a message sent now steers that turn.
+ */
+export function compactsRun(
+  run: { readonly userMessageId: string } | undefined,
+  messages: ReadonlyArray<{
+    readonly id: string;
+    readonly text: string;
+    readonly attachments?: ReadonlyArray<unknown>;
+  }>,
+): boolean {
+  const message = run && messages.find((candidate) => candidate.id === run.userMessageId);
+  return (
+    message !== undefined &&
+    (message.attachments?.length ?? 0) === 0 &&
+    message.text.trim().toLowerCase() === "/compact"
+  );
+}
+
 export function presentTuiThread(projection: OrchestrationV2ThreadProjection): OrchestrationThread {
   const thread = projection.thread;
   const queuedRuns = new Map(
@@ -814,6 +840,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       .filter((run) => run.status === "queued")
       .map((run) => [run.id as string, run] as const),
   );
+  const compacting = compactsRun(projection.runs.find(isActiveRun), projection.messages);
   const intents = new Map<string, TuiMessageIntent>();
   for (const turnItem of projection.turnItems) {
     if (turnItem.type !== "user_message") continue;
@@ -969,6 +996,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
               runId: message.runId,
               position: queuedRuns.get(message.runId)!.queuePosition ?? null,
               held: queuedRuns.get(message.runId)!.queueHeld === true,
+              ...(compacting ? { compacting } : {}),
             } satisfies TuiQueuedMessage,
           }
         : {}),

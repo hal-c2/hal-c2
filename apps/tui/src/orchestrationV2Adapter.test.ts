@@ -14,6 +14,7 @@ import * as DateTime from "effect/DateTime";
 
 import {
   presentTuiShell,
+  compactsRun,
   presentTuiThread,
   type TuiThreadExtras,
 } from "./orchestrationV2Adapter.ts";
@@ -515,5 +516,27 @@ describe("orchestration V2 TUI presentation", () => {
       expect(stopNotice("completed").detail).toBeUndefined();
       expect(stopNotice("interrupted", "Loop").detail).toBe("The agent is repeating itself.");
     });
+  });
+});
+
+describe("compactsRun", () => {
+  const run = { userMessageId: "m" };
+  const compacts = (text: string, attachments: unknown[] = []) =>
+    compactsRun(run, [{ id: "m", text, attachments }]);
+
+  it("is true only for a bare /compact, however spaced or cased", () => {
+    expect(compacts("/compact")).toBe(true);
+    expect(compacts("  /COMPACT \n")).toBe(true);
+  });
+
+  it("is false when instructions or an attachment make it a message the provider reads", () => {
+    expect(compacts("/compact keep the tests")).toBe(false);
+    expect(compacts("/compact", [{ id: "a" }])).toBe(false);
+    expect(compacts("/logout")).toBe(false);
+  });
+
+  it("is false without a run or before its message is read", () => {
+    expect(compactsRun(undefined, [{ id: "m", text: "/compact" }])).toBe(false);
+    expect(compactsRun(run, [])).toBe(false);
   });
 });
