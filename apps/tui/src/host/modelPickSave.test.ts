@@ -24,8 +24,11 @@ const tick = async () => {
 interface HeldSave {
   readonly selection: ModelSelection;
   readonly base: number | undefined;
-  /** Answers as the MC does: refuses a stale base, else moves the thread on one revision. */
-  readonly answer: () => Promise<void>;
+  /**
+   * Answers as the MC does: refuses a stale base, else moves the thread on one revision;
+   * or fails as a dropped link does.
+   */
+  readonly answer: (outcome?: "answered" | "failed") => Promise<void>;
 }
 
 /** A mode change the fake MC has been asked for and not yet answered. */
@@ -75,8 +78,9 @@ function boot() {
     held.push({
       selection,
       base,
-      answer: async () => {
-        if (base !== undefined && base !== mc.selectionRevision) {
+      answer: async (outcome = "answered") => {
+        if (outcome === "failed") reject(new Error("connection lost"));
+        else if (base !== undefined && base !== mc.selectionRevision) {
           const message = "This thread changed elsewhere. Check it and send again.";
           reject(
             Object.assign(new Error(message), {
@@ -208,6 +212,25 @@ describe("saving a model pick on a thread", () => {
     expect(t.status()).toMatchObject({ kind: "warning" });
     expect(t.status().text).toContain("elsewhere");
     expect(t.composer().selectedModel).toBe("gpt-5");
+    t.host.destroy();
+  });
+
+  it("keeps a pick whose save failed for another reason, and the send carries it", async () => {
+    const t = boot();
+    await t.pick("gpt-5-codex");
+    await t.held[0]!.answer("failed");
+    expect(t.status()).toMatchObject({ kind: "error" });
+    expect(t.status().text).toContain("model change failed");
+    expect(t.composer().selectedModel).toBe("gpt-5-codex");
+
+    t.host.dispatch("composer.text.set", { text: "go" });
+    t.host.dispatch("composer.submit");
+    await tick();
+    const sent = t.calls.filter((call) => call.method === "sendReply");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.args[3]).toMatchObject({ model: "gpt-5-codex" });
+    expect(sent[0]!.args[5]).toBe(0);
+    expect(t.status()).toMatchObject({ kind: "success", text: "Reply sent." });
     t.host.destroy();
   });
 

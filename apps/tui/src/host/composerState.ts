@@ -2571,7 +2571,7 @@ export function createComposer(options: ComposerOptions): Composer {
     // An MC that keeps no selection revision takes a message's model into the thread
     // only on a steer or a provider switch, so the pick is made the thread's first, as
     // before: the thread then shows what the turn runs, and the pick is dropped.
-    const threadTakes = detail.selectionRevision === undefined ? pick?.selection : undefined;
+    const noRevisions = detail.selectionRevision === undefined;
     // This client's own changes still on their way (a mode change, a pick save) go first,
     // so the message carries the pick against the revision their replies moved the thread
     // to. One refused meanwhile goes as it was, for the MC to refuse the message too; a
@@ -2582,7 +2582,9 @@ export function createComposer(options: ComposerOptions): Composer {
         .then(() => {
           sent = modelOverrides.get(detail.id) ?? pick;
         })
-        .then(() => (threadTakes ? client.setThreadModel(detail.id, threadTakes) : undefined))
+        .then(() =>
+          noRevisions && sent ? client.setThreadModel(detail.id, sent.selection) : undefined,
+        )
         .then(() =>
           client.sendReply(
             { ...detail, interactionMode: threadInteraction(detail) },
