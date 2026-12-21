@@ -259,6 +259,58 @@ defmodule HalC2.Steps.Providers.Opencode do
     context
   end
 
+  # --- cached models through an empty startup probe ---------------------------------
+
+  step "the MC restarts with a saved list of OpenCode models", context do
+    context = FakeAcp.install(context, "opencode", models(@connected), enabled: true)
+    assert FakeAcp.probe("opencode")["status"] == "ready"
+
+    # What the MC knew of OpenCode in memory goes with it, as a real restart's does.
+    mc = HalC2.Test.Mc.restart(context.mc, fn -> HalC2.Acp.forget("opencode") end)
+    %{context | mc: mc, clients: %{}}
+  end
+
+  step "OpenCode is running but reports no models yet", context do
+    # A cold OpenCode: its model option lists nothing until its providers load.
+    FakeAcp.configure(context, fn config ->
+      update_in(config, ["configOptions"], fn [model] -> [%{model | "options" => []}] end)
+    end)
+
+    Map.put(context, :entry, FakeAcp.probe("opencode"))
+  end
+
+  step "the user can still choose the saved models", context do
+    saved = Enum.map(@connected, &elem(&1, 0))
+    assert Enum.map(context.entry["models"], & &1["slug"]) == saved
+    assert context.entry["status"] == "warning"
+    assert context.entry["message"] =~ "has not listed its models yet"
+
+    {_, context} =
+      FakeAcp.await_providers(context, fn providers ->
+        Enum.map(FakeAcp.find(providers, "opencode")["models"], & &1["slug"]) == saved
+      end)
+
+    # A thread on one of them runs it.
+    context =
+      context
+      |> FakeAcp.thread(@thread, "full-access", %{
+        "modelSelection" => %{"instanceId" => "opencode", "model" => "anthropic/claude-sonnet-4"}
+      })
+      |> FakeAcp.send_message("hello OpenCode")
+
+    FakeAcp.await_run(context, "completed")
+
+    assert Enum.any?(
+             FakeAcp.received(context, "session/set_config_option"),
+             &(&1["params"]["configId"] == "model" and
+                 &1["params"]["value"] == "anthropic/claude-sonnet-4")
+           )
+
+    # The session's empty list did not take them away.
+    assert Enum.map(FakeAcp.entry("opencode")["models"], & &1["slug"]) == saved
+    context
+  end
+
   # --- approvals ---
 
   step ~r/^the thread runs OpenCode in (?<mode>approval required|auto-accept edits|full access)$/,
