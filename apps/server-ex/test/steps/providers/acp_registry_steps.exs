@@ -2389,7 +2389,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     {:ok, [_]} = HalC2.Acp.Catalog.index(true)
     {_, agents, _} = :persistent_term.get({HalC2.Acp.Catalog, :index})
     at = System.system_time(:millisecond) - age_ms
-    :persistent_term.put({HalC2.Acp.Catalog, :index}, {at, agents, fresh})
+    HalC2.PersistentTerm.put({HalC2.Acp.Catalog, :index}, {at, agents, fresh})
     Map.put(ctx, :fetches_before, fetches(ctx))
   end
 
@@ -2413,9 +2413,9 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     {_, agents, fresh} = :persistent_term.get({HalC2.Acp.Catalog, :index})
     assert fresh == false
     at = System.system_time(:millisecond) - 60_000
-    :persistent_term.put({HalC2.Acp.Catalog, :index}, {at, agents, false})
+    HalC2.PersistentTerm.put({HalC2.Acp.Catalog, :index}, {at, agents, false})
     # The failure itself is a minute old too, past the backoff a search honours.
-    :persistent_term.put({HalC2.Acp.Catalog, :fetch_failed_at}, at)
+    HalC2.PersistentTerm.put({HalC2.Acp.Catalog, :fetch_failed_at}, at)
     Application.put_env(:hal_c2, :acp_registry_url, "#{ctx.acp.base}/registry.json")
     Map.put(ctx, :fetches_before, fetches(ctx))
   end
@@ -5300,6 +5300,262 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
 
   step "the MC's log holds the reason {string}", %{args: [reason]} = context do
     assert context.log =~ reason
+    context
+  end
+
+  # --- what an approval grants ---------------------------------------------------------
+
+  # Devin's plan exit: both approvals allow_once, bypass listed first (upstream #34474).
+  @devin_plan_options [
+    %{
+      "optionId" => "plan_bypass",
+      "name" => "Yes, implement plan and bypass permissions",
+      "kind" => "allow_once"
+    },
+    %{
+      "optionId" => "plan_accept_edits",
+      "name" => "Yes, implement plan and accept edits",
+      "kind" => "allow_once"
+    },
+    %{"optionId" => "reject_once", "name" => "No, plan needs changes", "kind" => "reject_once"}
+  ]
+
+  # One turn of "acme" asking `spec`'s permission (the fake's "permit"), on the thread
+  # "Acme" in `ctx.mode`: answered with `decision` once it waits on the user, or left to
+  # the access mode when `decision` is nil. Returns the context with the fake's report
+  # of the turn (`:permit`): the answer it got, and that of the request after it.
+  defp permit(ctx, spec, decision) do
+    text = "permit " <> JSON.encode!(spec)
+
+    {ctx, runs} =
+      if Map.has_key?(ctx.threads, "Acme") do
+        runs = length(Acp.runs(thread(ctx))) + 1
+        {Acp.follow_up(ctx, "Acme", text), runs}
+      else
+        {run_on_acme(ctx, text, mode: ctx.mode), 1}
+      end
+
+    if decision do
+      request =
+        Acp.await_stream(thread(ctx), fn state ->
+          Enum.find(
+            HalC2.StreamState.list(state, "runtime-request"),
+            &(&1["status"] == "pending")
+          )
+        end)
+
+      {:ok, _} =
+        HalC2.Orchestration.dispatch(%{
+          "type" => "runtime-request.respond",
+          "commandId" => "cmd-#{System.unique_integer([:positive])}",
+          "threadId" => thread(ctx),
+          "requestId" => request["id"],
+          "decision" => decision
+        })
+    end
+
+    Acp.await_runs(thread(ctx), runs)
+    reports = Regex.scan(~r/permit: (\{.*\})/, Acp.assistant_text(thread(ctx)))
+    [_, report] = List.last(reports)
+    Map.update(ctx, :permits, [JSON.decode!(report)], &(&1 ++ [JSON.decode!(report)]))
+  end
+
+  step "an ACP agent has not been granted execute permission in the current turn", context do
+    context |> acme() |> Map.put(:mode, "approval-required")
+  end
+
+  # Each kind in a turn of its own, the agent asking for a terminal once it is approved.
+  step "the user approves a {string} or {string} permission request from that agent",
+       %{args: kinds} = context do
+    Enum.reduce(kinds, context, fn kind, ctx ->
+      spec = %{
+        "toolCall" => %{"title" => "Change #{kind}", "kind" => kind},
+        "options" => [
+          %{"optionId" => "allow", "name" => "Allow", "kind" => "allow_once"},
+          %{"optionId" => "always", "name" => "Always allow", "kind" => "allow_always"},
+          %{"optionId" => "deny", "name" => "Deny", "kind" => "reject_once"}
+        ],
+        "then" => "terminal/create"
+      }
+
+      permit(ctx, spec, "acceptForSession")
+    end)
+  end
+
+  step "the agent requests to create a terminal", context do
+    assert length(context.permits) == 2
+    assert Enum.all?(context.permits, &is_map_key(&1, "then_answer"))
+    context
+  end
+
+  step "terminal creation is not auto-granted by that approval", context do
+    for report <- context.permits do
+      # The approval itself went through...
+      assert %{"outcome" => %{"outcome" => "selected"}} = report["answer"]
+      # ...and granted no terminal.
+      assert %{"code" => -32601, "message" => "terminal/create is not supported"} =
+               report["then_answer"]
+    end
+
+    [%{"params" => init} | _] = Acp.requests(context, "acme", "initialize")
+    assert init["clientCapabilities"]["terminal"] == false
+    context
+  end
+
+  step "the MC advertised only URL requests to an ACP agent", context do
+    acme(context)
+  end
+
+  step "the agent requests a form response", context do
+    ask_answer(context, "elicitation/create", %{
+      "mode" => "form",
+      "message" => "Your name?",
+      "requestedSchema" => %{
+        "type" => "object",
+        "properties" => %{"name" => %{"type" => "string"}}
+      }
+    })
+  end
+
+  step "the request fails with invalid parameters \\(-32602\\) without asking the user",
+       context do
+    [%{"params" => init} | _] = Acp.requests(context, "acme", "initialize")
+    assert init["clientCapabilities"]["elicitation"] == %{"url" => %{}}
+
+    assert %{"code" => -32602, "message" => message} = context.answer["error"]
+    assert message =~ "'form' was not advertised"
+    assert HalC2.StreamState.list(Acp.stream(thread(context)), "runtime-request") == []
+    assert HalC2.Acp.UrlAuth.action("acme") == nil
+    context
+  end
+
+  step "{string} asks the user for a form while the MC checks it", %{args: [_]} = context do
+    ctx = acme(context, %{"formOnSession" => true})
+    Map.put(ctx, :entry, Acp.check("acme"))
+  end
+
+  step "the check goes through and {string} is told the form is invalid parameters \\(-32602\\)",
+       %{args: [_]} = context do
+    assert context.entry["status"] == "ready"
+    assert_form_refused(context, "probe-form")
+    assert HalC2.Acp.UrlAuth.action("acme") == nil
+    context
+  end
+
+  step "{string} asks the user for a form while the user signs in", %{args: [_]} = context do
+    ctx =
+      acme(context, %{"auth" => "file", "methods" => [@browser], "formOnAuthenticate" => true})
+
+    start_sign_in(ctx, "acme-login")
+  end
+
+  step "the sign-in goes on to the page link and {string} is told the form is invalid parameters \\(-32602\\)",
+       %{args: [_]} = context do
+    {state, ctx} = await_phase(context, "waiting")
+    assert %{"type" => "browser", "url" => "https://acme.test/login"} = state["interaction"]
+    assert_form_refused(ctx, "auth-form")
+    ctx
+  end
+
+  defp assert_form_refused(ctx, id) do
+    assert [%{"error" => %{"code" => -32602, "message" => message}}] =
+             Enum.filter(Acp.log(ctx, "acme"), &(&1["event"] == "response" and &1["id"] == id))
+
+    assert message =~ "'form' was not advertised"
+  end
+
+  step "Devin offers bypass before its accept-edits option", context do
+    context |> acme() |> Map.put(:mode, "approval-required")
+  end
+
+  step "Devin offers bypass before accept-edits in Full access", context do
+    context |> acme() |> Map.put(:mode, "full-access")
+  end
+
+  step "the user approves the plan", context do
+    permit(context, devin_plan(), "accept")
+  end
+
+  step "the MC automatically approves the plan", context do
+    ctx = permit(context, devin_plan(), nil)
+    assert HalC2.StreamState.list(Acp.stream(thread(ctx)), "runtime-request") == []
+    ctx
+  end
+
+  step "Devin receives accept-edits and permission checks remain in force", context do
+    assert [%{"answer" => answer}] = context.permits
+    assert answer == %{"outcome" => %{"outcome" => "selected", "optionId" => "plan_accept_edits"}}
+    context
+  end
+
+  step "it selects accept-edits", context do
+    assert [%{"answer" => answer}] = context.permits
+    assert answer == %{"outcome" => %{"outcome" => "selected", "optionId" => "plan_accept_edits"}}
+    context
+  end
+
+  defp devin_plan,
+    do: %{
+      "toolCall" => %{"title" => "Exit plan mode", "kind" => "switch_mode"},
+      "options" => @devin_plan_options
+    }
+
+  # --- an archive that links outside its folder ------------------------------------------
+
+  # A bzip2 archive, unpacked by the system tar (which keeps a link to anywhere): its
+  # command is a script of its own, and beside it a link to a file outside the install
+  # folder, whose mode and content are noted to compare after.
+  step "an ACP registry archive contains a symlink pointing to a file outside the install root",
+       context do
+    ctx = Acp.serve_registry(context)
+    id = "acme"
+    outside = Path.join([ctx.mc.home, "outside", "secret.txt"])
+    File.mkdir_p!(Path.dirname(outside))
+    File.write!(outside, "do not touch\n")
+    File.chmod!(outside, 0o600)
+
+    src = Path.join(ctx.mc.home, "outlink-src-#{System.unique_integer([:positive])}")
+    Acp.wrapper(ctx, Path.join([src, "bin", id]), id)
+    File.ln_s!(outside, Path.join([src, "bin", "helper"]))
+
+    served = Path.join(ctx.acp.served, "#{id}.tar.bz2")
+    {_, 0} = System.cmd("tar", ["-cjf", served, "-C", src, "."])
+    sha = :crypto.hash(:sha256, File.read!(served)) |> Base.encode16(case: :lower)
+    platform = HalC2.Acp.Catalog.platform()
+
+    dist = %{
+      "binary" => %{
+        platform => %{
+          "archive" => "#{ctx.acp.base}/#{id}.tar.bz2",
+          "cmd" => "./bin/#{id}",
+          "args" => ["--acp"],
+          "sha256" => sha
+        }
+      }
+    }
+
+    base = Acp.acme_agent(ctx, id: id)
+    ctx = Acp.publish(ctx, [%{base | "distribution" => dist}])
+    Map.put(ctx, :outside, {outside, File.stat!(outside).mode, File.read!(outside)})
+  end
+
+  step "the MC installs the archive", context do
+    prepare(context, "acme")
+  end
+
+  step "installation fails as an invalid archive", context do
+    assert %{"reason" => "archive_invalid", "message" => message} =
+             operation_error(context.reply)
+
+    assert message == "ACP Registry archive links outside its installation directory."
+    refute File.exists?(installed(context))
+    context
+  end
+
+  step "the target file outside the install root is left untouched", context do
+    {outside, mode, content} = context.outside
+    assert File.stat!(outside).mode == mode
+    assert File.read!(outside) == content
     context
   end
 end
