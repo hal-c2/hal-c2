@@ -79,6 +79,9 @@ defmodule HalC2.Pi.ThreadRuntime do
   # anyway (`stop_pi/1`): Pi answers a steer once its input handlers saw it, so a
   # working Pi is well inside it.
   @stop_wait_ms 1_000
+  # How long a Stop waits on Pi's answer to `clear_queue` before it names the steers it
+  # held back on their own (`:stop_unread_due`): Pi answers at once unless it is stuck.
+  @stop_unread_ms 2_000
   # How long a turn may show no Pi activity at all before the runtime asks Pi
   # whether it is working (`turn_watchdog/2`): a prompt an extension command
   # handled without the agent never settles, and a Pi gone silent never does
@@ -1531,7 +1534,7 @@ defmodule HalC2.Pi.ThreadRuntime do
   defp send_stop(state, run) do
     Connection.ask(state.conn, "clear_queue", %{}, {:clear_queue, run})
     Connection.notify(state.conn, "abort", %{})
-    Process.send_after(self(), {:stop_unread_due, run}, @stats_ms)
+    Process.send_after(self(), {:stop_unread_due, run}, @stop_unread_ms)
     %{state | stop_waits: false}
   end
 
