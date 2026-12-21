@@ -1045,7 +1045,7 @@ defmodule HalC2.Orchestration.Handoff do
   without what they captured (a terminal's output, a review comment), for a reader whose
   words are published and which is told the history is the thread's own work.
 
-  The history starts after the latest native `/clear` (`cleared?/3`), as the provider's
+  The history starts after the latest native `/clear` (`cleared?/2`), as the provider's
   own session does after it: a conversation the user cleared is not handed back (#3397).
   With `cleared: true` it reaches back past it, for a reader of the thread's work (the PR
   description writer), which a `/clear` did not undo.
