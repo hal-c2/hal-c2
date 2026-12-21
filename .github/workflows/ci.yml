@@ -195,6 +195,7 @@ jobs:
         uses: ./.github/actions/setup-mc
 
       - name: Check formatting
+        timeout-minutes: 3
         run: mix format --check-formatted
 
       # Formatting of the native helpers that no workspace's `cargo fmt` reaches (mermaid has its own
@@ -206,22 +207,27 @@ jobs:
           done
 
       - name: Compile
+        timeout-minutes: 8
         run: mix compile --warnings-as-errors
 
       # What `mise run features:check` runs for the MC: no MC, no database, seconds.
       - name: No step line matches two step definitions
+        timeout-minutes: 5
         run: mix features.ambiguous
 
       # The step files are scripts `mix compile` never sees: a call to a removed function
       # in one fails only when a scenario runs it. Against its warnings baseline.
       - name: Step files compile without new warnings
+        timeout-minutes: 5
         run: mix features.compile
 
       # Waits in code a hot update changes, against credo/waits_baseline.exs.
       - name: Credo
+        timeout-minutes: 5
         run: mix credo
 
       - name: Compile the property tests
+        timeout-minutes: 8
         run: mix compile
         env:
           MIX_ENV: prop
@@ -229,11 +235,20 @@ jobs:
       # Takes Maude only to read the models; no model checking. The test is a drift check:
       # the code against what each model says it covers, which every change can break.
       - name: The models still cover the code
+        timeout-minutes: 8
         run: mix proof --only "test:test the model covers the code"
         env:
           MIX_ENV: proof
           # maude.install asks the GitHub API for releases; unauthenticated, runners hit its rate limit.
           GITHUB_TOKEN: ${{ github.token }}
+
+      # Mix prints the OS pid that holds the build lock but not what it is. A step that
+      # timed out waiting (#3344) leaves this as the only record of the holder; the
+      # runner kills it as an orphan right after.
+      - name: Who holds the build lock
+        if: failure() || cancelled()
+        working-directory: ${{ github.workspace }}
+        run: pgrep -a -f 'beam|erl_child|mix' || true
 
       # Only main's, which every branch can restore; a pull request's serves that pull
       # request alone, and fills the repository's 10 GB with copies of main's.
