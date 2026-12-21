@@ -33,9 +33,11 @@ defmodule HalC2.Vcs.Watch do
   #31599, #23422). A detached HEAD names no branch and moves none. Each time is a
   receipt, `[:hal_c2, :vcs, :branch_followed]` telemetry with `%{cwd:, branch:}`.
 
-  No git the watcher runs is without a time limit, so a git that hangs (a stuck credential
+  Every git the watcher reads with has a time limit, so a git that hangs (a stuck credential
   helper, an fsmonitor, a network filesystem) holds neither the watcher nor its subscribers
-  (hal-c2#3312). Each read, the first one included, gets git status's limit as a whole
+  (hal-c2#3312). The automatic pull has none yet (hal-c2#3394): it runs off this process,
+  and while it hangs the next full read waits behind it, though the branch still follows
+  HEAD. Each read, the first one included, gets git status's limit as a whole
   (`Vcs.status_timeout/0`), and HEAD, read on this process, a few seconds. A read that runs
   past it is dropped: the status held stands until the next refresh or timed fetch reads
   the checkout again.
