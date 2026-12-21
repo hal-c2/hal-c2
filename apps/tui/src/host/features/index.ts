@@ -10,6 +10,7 @@ import { createConversationFeature } from "./conversation.ts";
 import { createEditorFeature, type EditorOptions } from "./editor.ts";
 import { createIssueTrackerFeature } from "./issueTracker.ts";
 import { createPlannerFeature } from "./planner.ts";
+import { createReviewsFeature } from "./reviews.ts";
 import { createKeysFeature } from "./keys.ts";
 import { createPlansFeature, type PlansOptions } from "./plans.ts";
 import { createReachFeature } from "./reach.ts";
@@ -62,6 +63,7 @@ export function createFeatures(
     createIssueTrackerFeature(kit),
     createTokenEconomizerFeature(kit),
     createPlannerFeature(kit),
+    createReviewsFeature(kit),
     createAppearanceFeature(kit),
     createContextFeature(kit),
     createReachFeature(kit),

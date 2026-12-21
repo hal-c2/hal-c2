@@ -2,6 +2,14 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import type { SectionHost, SectionItem } from "../settingsSections.ts";
+import {
+  CODE_REVIEW,
+  type CodeReviewFacts,
+  NO_FACTS,
+  sandboxWarnings,
+  trustedWarnings,
+  withoutPrompt,
+} from "./codeReviewSettings.ts";
 import { environmentOf, errorText, type Machine, plural } from "./shared.ts";
 
 // The plugins the MCs run (`plugins.list`), as the plugins page's second half: each
@@ -113,9 +121,56 @@ export function mcPlugins(host: SectionHost) {
   // holds (a JSON field's text as typed, so one that does not parse stays editable).
   let draft: Record<string, unknown> = {};
   let refusal: string | null = null;
+  // What the code-review plugin's `settings` call answers beyond its schema.
+  let facts: CodeReviewFacts = NO_FACTS;
+  let factsAsked = 0;
+  let unwatch: (() => void) | null = null;
+  const unwatchFacts = () => {
+    factsAsked += 1;
+    facts = NO_FACTS;
+    unwatch?.();
+    unwatch = null;
+  };
 
   const call = <T>(machine: Machine, method: string, payload: unknown) =>
     host.client.mcCall<T>(method, payload, environmentOf(machine));
+
+  /** Read the code-review plugin's providers, sandbox machines and warnings. */
+  const loadFacts = (target: Group) => {
+    unwatchFacts();
+    const asked = factsAsked;
+    // A look the plugin makes while the page is open can find a login another account holds.
+    unwatch = host.client.subscribePluginTopic(
+      CODE_REVIEW,
+      "reviews",
+      (value) => {
+        if (asked !== factsAsked) return;
+        const warnings = (value as Partial<CodeReviewFacts> | null)?.trustedWarnings;
+        if (!warnings) return;
+        facts = { ...facts, trustedWarnings: warnings };
+        host.refresh();
+      },
+      environmentOf(target.machine),
+    );
+    void host.track(
+      call<Partial<CodeReviewFacts>>(target.machine, "plugins.call", {
+        id: CODE_REVIEW,
+        method: "settings",
+        payload: {},
+      }).then(
+        (result) => {
+          if (asked !== factsAsked) return;
+          facts = {
+            providers: result?.providers ?? [],
+            sandboxMachines: result?.sandboxMachines ?? {},
+            trustedWarnings: result?.trustedWarnings ?? facts.trustedWarnings,
+          };
+          host.refresh();
+        },
+        () => undefined,
+      ),
+    );
+  };
 
   const load = () => {
     const asked = ++generation;
@@ -368,6 +423,7 @@ export function mcPlugins(host: SectionHost) {
       generation += 1;
       opened = null;
       draft = {};
+      unwatchFacts();
     },
     /** A machine came, went or changed: list each one's plugins again. */
     machinesChanged: load,
@@ -377,6 +433,7 @@ export function mcPlugins(host: SectionHost) {
       opened = null;
       draft = {};
       refusal = null;
+      unwatchFacts();
       host.refresh();
       return true;
     },
@@ -404,6 +461,8 @@ export function mcPlugins(host: SectionHost) {
               opened = { machineId: target.machine.id, id: plugin.id };
               draft = {};
               refusal = null;
+              unwatchFacts();
+              if (plugin.id === CODE_REVIEW && plugin.status === "running") loadFacts(target);
               host.refresh();
             },
           });
@@ -531,6 +590,28 @@ export function mcPlugins(host: SectionHost) {
               text: `${field.label} is not valid JSON.`,
               tone: "error",
               indent: 2,
+            });
+          }
+        }
+        if (plugin.id === CODE_REVIEW) {
+          const values = Object.fromEntries(
+            fields.map((field) => [field.key, fieldValue(plugin, field)]),
+          );
+          items.push(...sandboxWarnings(values, facts), ...trustedWarnings(facts));
+          const prompt = fields.find((field) => field.key === "prompt");
+          if (prompt && values.prompt !== null && values.prompt !== undefined) {
+            // Only the prompt goes back to its default; other unsaved edits stay unsaved.
+            row("reset-prompt", "Reset the review prompt", () => {
+              refusal = null;
+              act(
+                target,
+                "plugins.saveSettings",
+                { id: plugin.id, settings: { ...plugin.settings, prompt: null } },
+                () => {
+                  draft = withoutPrompt(draft);
+                  return "Review prompt reset.";
+                },
+              );
             });
           }
         }
