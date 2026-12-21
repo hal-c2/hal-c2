@@ -54,7 +54,36 @@ export interface CursorAgent {
   readonly agentId: string;
   readonly send: (message: string | SDKUserMessage, options: SendOptions) => Promise<CursorRun>;
   readonly close: () => void;
+  /** One page of the agent's runs; Cursor's local stores list them oldest first. */
+  readonly listRuns?: (cursor: string | undefined) => Promise<RunPage>;
+  readonly cancelRun?: (runId: string) => Promise<void>;
 }
+
+export interface RunPage {
+  readonly items: ReadonlyArray<{ readonly id: string; readonly status: string }>;
+  readonly nextCursor?: string | undefined;
+}
+
+/**
+ * The agent's newest running run, read across every page of its run list: local
+ * stores list runs oldest first, so the current run sits on the last page
+ * (upstream #24540). A cursor the list already gave ends the walk.
+ */
+export const findActiveRun = async (
+  list: (cursor: string | undefined) => Promise<RunPage>,
+): Promise<{ readonly id: string } | undefined> => {
+  const seen = new Set<string>();
+  let active: { readonly id: string } | undefined;
+  let cursor: string | undefined;
+  do {
+    const page = await list(cursor);
+    active = page.items.findLast((run) => run.status === "running") ?? active;
+    cursor = page.nextCursor;
+    if (cursor !== undefined && seen.has(cursor)) break;
+    if (cursor !== undefined) seen.add(cursor);
+  } while (cursor !== undefined);
+  return active;
+};
 
 export interface CursorRun {
   readonly wait: () => Promise<{
@@ -110,6 +139,11 @@ interface Session {
   run: CursorRun | undefined;
   /** Whether the no-sandbox-on-Windows warning was already shown in this session. */
   warnedNoSandbox: boolean;
+  /**
+   * Whether the next send may cancel a run the store still lists as running: a
+   * resumed agent's first send, whose run an earlier process left behind.
+   */
+  recoverActiveRun: boolean;
 }
 
 export function makeCursorAcp(input: {
@@ -336,6 +370,7 @@ export function makeCursorAcp(input: {
       mode: "agent",
       run: undefined,
       warnedNoSandbox: false,
+      recoverActiveRun: agentId !== undefined,
     });
     return {
       ...(agentId === undefined ? { sessionId: agent.agentId } : {}),
@@ -409,16 +444,31 @@ export function makeCursorAcp(input: {
       (childSession, update) => notify(childSession, update),
       { suppressText: compacting },
     );
-    const run = await guard(
-      current.agent.send(message, {
-        model: current.model,
-        mode: current.mode,
-        // No servers on a send: the SDK turns a send's into an override that
-        // replaces the user's own. HAL-C2's ride at creation and resume
-        // instead, where they merge with the settings' servers.
-        onDelta: ({ update }) => updates(update),
-      }),
-    );
+    const send = () =>
+      guard(
+        current.agent.send(message, {
+          model: current.model,
+          mode: current.mode,
+          // No servers on a send: the SDK turns a send's into an override that
+          // replaces the user's own. HAL-C2's ride at creation and resume
+          // instead, where they merge with the settings' servers.
+          onDelta: ({ update }) => updates(update),
+        }),
+      );
+    const recover = current.recoverActiveRun;
+    current.recoverActiveRun = false;
+    const run = await send().catch(async (cause: unknown) => {
+      // A run an earlier process left running blocks the resumed agent's sends
+      // until it is cancelled; it is cancelled once, and the send tried again.
+      const { listRuns, cancelRun } = current.agent;
+      if (!recover || listRuns === undefined || cancelRun === undefined) throw cause;
+      if (!/already has active run/i.test(cause instanceof Error ? cause.message : String(cause)))
+        throw cause;
+      const active = await findActiveRun(listRuns);
+      if (active === undefined) throw cause;
+      await cancelRun(active.id);
+      return send();
+    });
     current.run = run;
     try {
       const result = await run.wait();

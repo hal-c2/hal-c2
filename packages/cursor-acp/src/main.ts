@@ -8,15 +8,17 @@ import * as NodeReadline from "node:readline";
 
 import {
   Agent,
+  type AgentOptions,
   AuthenticationError,
   Cursor,
   CursorSdkError,
   FileCredentialStore,
+  type SDKAgent,
 } from "@cursor/sdk";
 
 import { HostProcessPlatform } from "@hal-c2/shared/hostProcess";
 
-import { makeCursorAcp, type RuntimeMode } from "./agent.ts";
+import { type CursorAgent, makeCursorAcp, type RuntimeMode } from "./agent.ts";
 
 // Stdout carries protocol frames only; anything the SDK logs goes to stderr.
 console.log = console.error;
@@ -34,6 +36,20 @@ process.on("unhandledRejection", (cause) => {
 process.stdout.on("error", (cause) => {
   console.error("cursor-acp: stdout closed", cause);
 });
+
+// An SDK agent, with its run list read from the store of its working directory.
+const local = (agent: SDKAgent, options: AgentOptions): CursorAgent => {
+  const cwd = options.local?.cwd;
+  const where = { runtime: "local" as const, ...(cwd === undefined ? {} : { cwd }) };
+  return {
+    agentId: agent.agentId,
+    send: (message, sendOptions) => agent.send(message, sendOptions),
+    close: () => agent.close(),
+    listRuns: (cursor) =>
+      Agent.listRuns(agent.agentId, { ...where, ...(cursor === undefined ? {} : { cursor }) }),
+    cancelRun: (runId) => Agent.cancelRun(runId, where),
+  };
+};
 
 const acp = makeCursorAcp({
   mode,
@@ -53,8 +69,8 @@ const acp = makeCursorAcp({
     version: "1.0.31",
     store: new FileCredentialStore(process.env.HAL_C2_CURSOR_CREDENTIALS || undefined),
     envApiKey: process.env.CURSOR_API_KEY?.trim() || undefined,
-    createAgent: (options) => Agent.create(options),
-    resumeAgent: (agentId, options) => Agent.resume(agentId, options),
+    createAgent: async (options) => local(await Agent.create(options), options),
+    resumeAgent: async (agentId, options) => local(await Agent.resume(agentId, options), options),
     listModels: (apiKey) => Cursor.models.list({ apiKey }),
     me: (apiKey) => Cursor.me({ apiKey }),
     login: (options) => Cursor.auth.login({ ...options, openBrowser: false, apiKeyName: "HAL-C2" }),

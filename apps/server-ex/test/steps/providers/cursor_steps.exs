@@ -2735,4 +2735,45 @@ defmodule HalC2.Steps.Providers.Cursor do
 
     context
   end
+
+  # --- a restart under a long run history (upstream #24540) -----------------------------
+
+  # Cursor's store lists runs oldest first, 50 to a page: the run the MC's restart
+  # cut off is the 61st, on the second page.
+  step "a Cursor thread has more than 50 previous runs", context do
+    ctx = ready_cursor(context)
+    Acp.control(ctx, "cursor-cursor", %{"priorRuns" => 60})
+    ctx = launch_cursor(ctx, "outlive the MC")
+
+    Acp.await_stream(ctx.threads["Cursor"], fn state ->
+      Enum.any?(
+        HalC2.StreamState.list(state, "turn-item"),
+        &(&1["type"] == "command_execution" and &1["status"] == "running")
+      )
+    end)
+
+    ctx
+  end
+
+  step "the MC restarts and reconnects to that thread", context do
+    ctx = %{context | mc: Mc.restart(context.mc), clients: %{}}
+    # The restart took the stream this test listened to with it.
+    :ok = HalC2.Streams.subscribe(ctx.threads["Cursor"], self(), nil)
+    Acp.follow_up(ctx, "Cursor", "hello")
+    ctx
+  end
+
+  step "recovery follows run-list pagination until it finds the current run", context do
+    assert [_, %{"status" => "completed"}] = Acp.await_runs(context.threads["Cursor"], 2)
+    assert Acp.assistant_text(context.threads["Cursor"]) =~ "Hello from Cursor"
+
+    entries = log(context)
+    assert [%{"activeRun" => orphan}] = Enum.filter(entries, &(&1["event"] == "send-refused"))
+
+    assert [nil, "50"] =
+             for(%{"event" => "listRuns", "cursor" => cursor} <- entries, do: cursor)
+
+    assert [%{"runId" => ^orphan}] = Enum.filter(entries, &(&1["event"] == "cancelRun"))
+    context
+  end
 end

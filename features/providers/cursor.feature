@@ -906,7 +906,7 @@ Feature: Cursor
     And if the Cursor runtime declines steering, the message is queued as a normal follow-up
 
   # Upstream #24540: Cursor recovery listed only the first 50 runs, losing threads with longer history.
-  @backlog @priority-high
+  @priority-high
   Scenario: Cursor recovers a restarted thread with more than 50 older runs
     Given a Cursor thread has more than 50 previous runs
     When the MC restarts and reconnects to that thread

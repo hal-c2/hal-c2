@@ -3,7 +3,13 @@ import { describe, expect, it } from "bun:test";
 
 import type { AgentOptions } from "@cursor/sdk";
 
-import { makeCursorAcp, makeUpdateTranslator, type CursorSdk } from "./agent.ts";
+import {
+  findActiveRun,
+  makeCursorAcp,
+  makeUpdateTranslator,
+  type CursorSdk,
+  type RunPage,
+} from "./agent.ts";
 
 const credentials: StoredSdkCredentials = {
   version: 1,
@@ -582,5 +588,122 @@ describe("Cursor over ACP", () => {
     await acp.receive({ method: "session/cancel", params: { sessionId: "agent-1" } });
     await running;
     expect(out.find((m) => m.id === 50)).toMatchObject({ result: { stopReason: "cancelled" } });
+  });
+});
+
+/** A run list of `runs` in pages of `size`, with cursors that are page offsets. */
+function pagedRuns(runs: ReadonlyArray<{ id: string; status: string }>, size: number) {
+  const asked: Array<string | undefined> = [];
+  const list = async (cursor: string | undefined): Promise<RunPage> => {
+    asked.push(cursor);
+    const start = cursor === undefined ? 0 : Number(cursor);
+    const next = start + size;
+    return {
+      items: runs.slice(start, next),
+      ...(next < runs.length ? { nextCursor: String(next) } : {}),
+    };
+  };
+  return { list, asked };
+}
+
+describe("finding the run a restart left running", () => {
+  // Every run-list length and page size up to the bounds, with the running run at
+  // every position (or none): the walk reads each page once and finds the newest
+  // running run wherever it sits (upstream #24540).
+  it("finds the current run for any page count and position", async () => {
+    for (const size of [1, 2, 3, 7, 50]) {
+      for (let total = 0; total <= 130; total++) {
+        for (let at = -1; at < total; at++) {
+          const runs = Array.from({ length: total }, (_, i) => ({
+            id: `run-${i}`,
+            status: i === at ? "running" : i % 5 === 0 ? "cancelled" : "finished",
+          }));
+          const { list, asked } = pagedRuns(runs, size);
+          const found = await findActiveRun(list);
+          expect(found?.id).toBe(at < 0 ? undefined : `run-${at}`);
+          expect(asked.length).toBe(Math.max(1, Math.ceil(total / size)));
+        }
+      }
+    }
+  });
+
+  it("takes the newest of several running runs", async () => {
+    const runs = Array.from({ length: 120 }, (_, i) => ({
+      id: `run-${i}`,
+      status: i === 3 || i === 77 ? "running" : "finished",
+    }));
+    expect((await findActiveRun(pagedRuns(runs, 50).list))?.id).toBe("run-77");
+  });
+
+  // A list whose cursor leads back to a page already read, after any number of
+  // pages, ends the walk instead of reading pages forever.
+  it("never loops on a repeated cursor", async () => {
+    for (let pages = 1; pages <= 12; pages++) {
+      for (let back = 0; back < pages; back++) {
+        let calls = 0;
+        const found = await findActiveRun(async (cursor) => {
+          calls++;
+          if (calls > 100) throw new Error("the walk looped");
+          const page = cursor === undefined ? 0 : Number(cursor);
+          const next = page + 1 < pages ? page + 1 : back;
+          return {
+            items: [{ id: `run-${page}`, status: page === pages - 1 ? "running" : "finished" }],
+            nextCursor: String(next),
+          };
+        });
+        expect(found?.id).toBe(`run-${pages - 1}`);
+        expect(calls).toBeLessThanOrEqual(pages + 1);
+      }
+    }
+  });
+});
+
+describe("a resumed Cursor session whose run outlived its process", () => {
+  /** An agent whose store still lists `orphan` as running among `older` runs. */
+  function blocked(older: number) {
+    const { sdk, sent } = fakeSdk([]);
+    const runs = [
+      ...Array.from({ length: older }, (_, i) => ({ id: `old-${i}`, status: "finished" })),
+      { id: "orphan", status: "running" },
+    ];
+    const cancelled: string[] = [];
+    const make = async () => {
+      const agent = await sdk.createAgent({} as AgentOptions);
+      return {
+        ...agent,
+        send: async (message: string | { text: string }, options: SendOptions) => {
+          if (runs.some((run) => run.status === "running"))
+            throw new Error("Agent agent-1 already has active run orphan");
+          return agent.send(message as string, options);
+        },
+        listRuns: pagedRuns(runs, 50).list,
+        cancelRun: async (runId: string) => {
+          cancelled.push(runId);
+          for (const run of runs) if (run.id === runId) run.status = "cancelled";
+        },
+      };
+    };
+    return { sdk: { ...sdk, createAgent: make, resumeAgent: make }, sent, cancelled };
+  }
+
+  const prompt = { sessionId: "agent-1", prompt: [{ type: "text", text: "hello" }] };
+
+  it("cancels the run on the last page of a long history and sends again", async () => {
+    const { sdk, sent, cancelled } = blocked(60);
+    await sdk.store.save(credentials);
+    const { call } = client(sdk);
+    await call("session/resume", { sessionId: "agent-1", cwd: "/work" });
+    expect((await call("session/prompt", prompt)).result).toEqual({ stopReason: "end_turn" });
+    expect(cancelled).toEqual(["orphan"]);
+    expect(sent.map((s) => s.message)).toEqual(["hello"]);
+  });
+
+  it("leaves a new session's refused send to fail", async () => {
+    const { sdk, cancelled } = blocked(0);
+    await sdk.store.save(credentials);
+    const { call } = client(sdk);
+    await call("session/new", { cwd: "/work" });
+    expect((await call("session/prompt", prompt)).error.message).toMatch(/already has active run/);
+    expect(cancelled).toEqual([]);
   });
 });

@@ -65,11 +65,47 @@ const store = {
   clear: async () => fs.rmSync(credentials, { force: true }),
 };
 
+// The store's run list, kept only when the control gives an agent `priorRuns`
+// (that many finished runs before its first). It outlives this process, as
+// Cursor's local store does: a run left running when the process died stays so.
+const runsFile = path.join(dir, `${name}.runs.json`);
+const runStore = {
+  kept: () => Number.isInteger(control.priorRuns),
+  read: (agentId) => {
+    try {
+      return JSON.parse(fs.readFileSync(runsFile, "utf8"))[agentId] ?? [];
+    } catch {
+      return [];
+    }
+  },
+  write: (agentId, runs) => {
+    let all = {};
+    try {
+      all = JSON.parse(fs.readFileSync(runsFile, "utf8"));
+    } catch {}
+    fs.writeFileSync(runsFile, JSON.stringify({ ...all, [agentId]: runs }));
+  },
+  settle: (agentId, runId, status) =>
+    runStore.write(
+      agentId,
+      runStore.read(agentId).map((run) => (run.id === runId ? { ...run, status } : run)),
+    ),
+};
+const runPage = 50;
+
 let agents = 0;
 // A resumed agent keeps its id, as the SDK's `Agent.resume` does.
 const makeAgent = (options, resumed) => {
   if (refused(options.apiKey)) throw authError();
   const agentId = resumed ?? `cursor-agent-${process.pid}-${++agents}`;
+  if (runStore.kept() && resumed === undefined)
+    runStore.write(
+      agentId,
+      Array.from({ length: control.priorRuns }, (_, i) => ({
+        id: `run-old-${i + 1}`,
+        status: "finished",
+      })),
+    );
   // The SDK loads the project's rules and skills from the agent's working directory
   // when its setting sources name the project — and no CLI settings at all when
   // no sources are supplied.
@@ -123,10 +159,40 @@ const makeAgent = (options, resumed) => {
     agentRetries: options.local?.enableAgentRetries ?? null,
     settingSources: options.local?.settingSources ?? null,
   });
+  // The SDK refuses a send while the store has the agent's run still running.
+  let runs = 0;
+  const startRun = () => {
+    if (!runStore.kept()) return () => {};
+    const listed = runStore.read(agentId);
+    const active = listed.find((run) => run.status === "running");
+    if (active !== undefined) {
+      log({ event: "send-refused", agentId, activeRun: active.id });
+      throw new Error(`Agent ${agentId} already has active run ${active.id}`);
+    }
+    const runId = `run-${process.pid}-${++runs}`;
+    runStore.write(agentId, [...listed, { id: runId, status: "running" }]);
+    return (status) => runStore.settle(agentId, runId, status);
+  };
   return {
     agentId,
     close: () => {},
+    // Pages of the store's runs, oldest first, as Cursor's local stores list them.
+    listRuns: async (cursor) => {
+      log({ event: "listRuns", agentId, cursor: cursor ?? null });
+      const start = cursor === undefined ? 0 : Number(cursor);
+      const listed = runStore.read(agentId);
+      const next = start + runPage;
+      return {
+        items: listed.slice(start, next),
+        ...(next < listed.length ? { nextCursor: String(next) } : {}),
+      };
+    },
+    cancelRun: async (runId) => {
+      log({ event: "cancelRun", agentId, runId });
+      runStore.settle(agentId, runId, "cancelled");
+    },
     send: async (message, sendOptions) => {
+      const settleRun = startRun();
       const images = typeof message === "string" ? [] : (message.images ?? []);
       // What follows reads the message's text; images ride beside it.
       message = typeof message === "string" ? message : (message.text ?? "");
@@ -177,7 +243,7 @@ const makeAgent = (options, resumed) => {
           }),
         ]);
       const keys = /Return a JSON object with keys?: ([A-Za-z, ]+)\./.exec(message);
-      return {
+      const run = {
         cancel: async () => cancel(),
         wait: async () => {
           // Triggers read what the user asked, never HAL-C2's own instructions
@@ -641,6 +707,12 @@ const makeAgent = (options, resumed) => {
             });
             return { status: "cancelled" };
           }
+          if (message.includes("outlive the MC")) {
+            // A run still going when the MC stops: it never ends, so Cursor's
+            // store keeps listing it as running.
+            started("build-1", { type: "shell", args: { command: "npm run build" } });
+            await new Promise(() => {});
+          }
           if (message.includes("ignore the cancel")) {
             // A run that never confirms a cancellation.
             await new Promise(() => {});
@@ -727,6 +799,13 @@ const makeAgent = (options, resumed) => {
           return { status: "finished" };
         },
       };
+      const wait = run.wait;
+      run.wait = async () => {
+        const result = await wait();
+        settleRun(result.status);
+        return result;
+      };
+      return run;
     },
   };
 };
