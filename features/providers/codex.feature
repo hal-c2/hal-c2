@@ -2321,7 +2321,7 @@ Feature: Codex
 
     # Upstream #30712: an MCP app downloading unnamed embedded content from a URL with a query
     # string or fragment suggested the suffix (e.g. "version=2") instead of the basename.
-    @backlog @shared
+    @backlog @desktop @mobile
     Scenario: MCP app downloads derive default filenames before URI query or fragment suffixes
       Given an MCP app triggers a file download for unnamed embedded content at "https://example.invalid/report.csv?version=2"
       When the client suggests a filename for the download
