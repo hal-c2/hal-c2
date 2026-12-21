@@ -422,12 +422,13 @@ export function noticeActionHints(
       ? (item.actions ?? []).flatMap((action) => NOTICE_ACTION_HINTS[action] ?? [])
       : [];
   // ^X w allows the thread's latest refusal, so only that notice names the key.
-  const allow = allowableHostOf(item);
+  // Only a notice that offers it scans for the latest: most notices never do.
+  if (allowableHostOf(item) === null) return stop;
   const latest = projection.turnItems.findLast(
     (candidate): candidate is SystemNotice =>
       candidate.type === "system_notice" && allowableHostOf(candidate) !== null,
   );
-  return allow && latest?.id === item.id ? [...stop, "^X w allows it"] : stop;
+  return latest?.id === item.id ? [...stop, "^X w allows it"] : stop;
 }
 
 function itemPayload(
