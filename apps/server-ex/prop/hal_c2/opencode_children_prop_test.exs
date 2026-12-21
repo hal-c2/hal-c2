@@ -18,11 +18,15 @@ defmodule HalC2.OpencodeChildrenPropTest do
 
   The promise: once a child's run ends, no call attached to it (the start and every steer
   that joined that run) is still running, each ends as the run did, and a steer that
-  failed on its own keeps "failed". A report of a child that is not running ends nothing,
-  nor does a report from outside the thread's children, and a steer of an ended child
-  starts a run of its own that the next report ends. A relaunch that loads the children's
-  session ends no child: each keeps running until its own report ends it. One that starts a
-  new session instead ends every running child as interrupted, since no report would.
+  failed on its own keeps "failed". What a child says belongs to the newest call still
+  running on it, so a call whose own report was lost before a later call resumed the
+  child (upstream pingdotgg/t3code#36386) ends with its own answer, and the later call
+  with the child's new one; a call the child said nothing to ends with the newest answer.
+  A report of a child that is not running ends nothing, nor does a report from outside
+  the thread's children, and a steer of an ended child starts a run of its own that the
+  next report ends. A relaunch that loads the children's session ends no child: each keeps
+  running until its own report ends it. One that starts a new session instead ends every
+  running child as interrupted, since no report would.
   A child's read outside the project reaches the user only when the thread is not in Full
   access: a Full access process starts with OpenCode's own rule allowing it.
 
@@ -111,10 +115,21 @@ defmodule HalC2.OpencodeChildrenPropTest do
 
   # children: each child's run, "running" or how it ended; calls: [{call, child, status}]
   # in the order the turns made them; next: numbers the next call; turns: turns run;
-  # mode: the thread's runtime mode, which a relaunch flips.
-  def initial_state, do: %{children: %{}, calls: [], next: 1, turns: 0, mode: "full-access"}
+  # mode: the thread's runtime mode, which a relaunch flips; said: what each call's child
+  # last said to it; results: each ended call's result; notes: numbers what children say.
+  def initial_state,
+    do: %{
+      children: %{},
+      calls: [],
+      next: 1,
+      turns: 0,
+      mode: "full-access",
+      said: %{},
+      results: %{},
+      notes: 0
+    }
 
-  def command(%{children: children, next: next, mode: mode}) do
+  def command(%{children: children, calls: calls, next: next, mode: mode, notes: notes}) do
     started = Map.keys(children)
     spawn = {3, {:call, __MODULE__, :spawn, ["c#{next}", map_size(children) + 1]}}
     other = if mode == "full-access", do: "approval-required", else: "full-access"
@@ -122,7 +137,10 @@ defmodule HalC2.OpencodeChildrenPropTest do
     if started == [] do
       frequency([spawn])
     else
-      child = oneof(started)
+      # Mostly the child the last call named, so a child's own runs, steers, notes and
+      # reports interleave often enough to matter.
+      {_, last, _} = List.last(calls)
+      child = frequency([{2, last}, {1, oneof(started)}])
 
       frequency([
         spawn,
@@ -131,7 +149,7 @@ defmodule HalC2.OpencodeChildrenPropTest do
         {1,
          {:call, __MODULE__, :stray,
           [child, oneof(~w(completed failed interrupted)), oneof([:grandchild, :elsewhere])]}},
-        {1, {:call, __MODULE__, :says, [child]}},
+        {3, {:call, __MODULE__, :says, [child, "Note #{notes + 1}."]}},
         {1, {:call, __MODULE__, :outside, [child]}},
         {1, {:call, __MODULE__, :relaunch, [other, oneof([:loads, :lost])]}}
       ])
@@ -168,17 +186,35 @@ defmodule HalC2.OpencodeChildrenPropTest do
 
   def next_state(state, _result, {:call, _, :report, [child, status]}) do
     if state.children[child] == "running" do
+      running = for {call, ^child, "running"} <- state.calls, do: call
+      newest = running |> Enum.reverse() |> Enum.find_value(&state.said[&1])
+      results = Map.new(running, &{&1, state.said[&1] || newest})
+
       calls =
         for {call, c, s} <- state.calls,
             do: {call, c, if(c == child and s == "running", do: status, else: s)}
 
-      %{state | children: Map.put(state.children, child, status), calls: calls}
+      %{
+        state
+        | children: Map.put(state.children, child, status),
+          calls: calls,
+          results: Map.merge(state.results, results)
+      }
     else
       state
     end
   end
 
-  def next_state(state, _result, {:call, _, :says, _}), do: state
+  # The newest call on the child still running hears it, else the newest of them all.
+  def next_state(state, _result, {:call, _, :says, [child, text]}) do
+    calls = for {call, ^child, status} <- Enum.reverse(state.calls), do: {call, status}
+
+    {call, _} =
+      Enum.find(calls, fn {_, status} -> status == "running" end) || List.first(calls)
+
+    %{state | said: Map.put(state.said, call, text), notes: state.notes + 1}
+  end
+
   def next_state(state, _result, {:call, _, :outside, _}), do: %{state | turns: state.turns + 1}
   def next_state(state, _result, {:call, _, :stray, _}), do: state
 
@@ -209,9 +245,15 @@ defmodule HalC2.OpencodeChildrenPropTest do
   def postcondition(state, {:call, _, :outside, _} = call, {asked, seen}),
     do: asked == (state.mode != "full-access") and postcondition(state, call, seen)
 
+  # Each call a report ended shows the result the model gave it.
   def postcondition(state, call, seen) do
     model = next_state(state, nil, call)
-    seen == %{turns: List.duplicate("completed", model.turns), calls: statuses(model.calls)}
+
+    match?(%{results: %{}}, seen) and
+      Map.delete(seen, :results) == %{
+        turns: List.duplicate("completed", model.turns),
+        calls: statuses(model.calls)
+      } and Map.take(seen.results, Map.keys(model.results)) == model.results
   end
 
   defp statuses(calls), do: for({call, _, status} <- calls, do: {call, status})
@@ -311,12 +353,12 @@ defmodule HalC2.OpencodeChildrenPropTest do
     {asked, settled(deadline)}
   end
 
-  # Something child `child` says, outside any turn of the thread.
-  def says(child) do
+  # Something child `child` says, outside any turn of the thread: `text`, a message of its own.
+  def says(child, text) do
     update = %{
       "sessionUpdate" => "agent_message_chunk",
       "messageId" => "child-#{child}-#{System.unique_integer([:positive])}",
-      "content" => %{"type" => "text", "text" => "Looked at lib/."}
+      "content" => %{"type" => "text", "text" => text}
     }
 
     opencode_child(child, %{"type" => "update", "update" => update})
@@ -449,6 +491,8 @@ defmodule HalC2.OpencodeChildrenPropTest do
     bin
   end
 
+  defp native_id(sub), do: get_in(sub, ["nativeTaskRef", "nativeId"])
+
   defp call_number("c" <> n), do: String.to_integer(n)
   defp call_number(other), do: {:other, other}
 
@@ -510,20 +554,22 @@ defmodule HalC2.OpencodeChildrenPropTest do
     end
   end
 
-  # The runs' statuses, and each subagent call's, in the order they were made.
+  # The runs' statuses, each subagent call's, in the order they were made, and each call's
+  # result.
   defp projection(state) do
+    subagents =
+      state
+      |> StreamState.list("subagent")
+      |> Enum.sort_by(&call_number(get_in(&1, ["nativeTaskRef", "nativeId"])))
+
     %{
       turns:
         for(
           run <- state |> StreamState.list("run") |> Enum.sort_by(& &1["ordinal"]),
           do: run["status"]
         ),
-      calls:
-        for(
-          sub <- StreamState.list(state, "subagent"),
-          do: {get_in(sub, ["nativeTaskRef", "nativeId"]), sub["status"]}
-        )
-        |> Enum.sort_by(fn {call, _} -> call_number(call) end)
+      calls: for(sub <- subagents, do: {native_id(sub), sub["status"]}),
+      results: Map.new(subagents, &{native_id(&1), &1["result"]})
     }
   end
 end
