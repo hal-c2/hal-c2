@@ -399,6 +399,11 @@ for line in sys.stdin:
     if method in CONTROL.get("fail", []):
         send({"id": mid, "error": {"code": -32603, "message": "acme could not do " + method}})
         continue
+    # "die": writes control's "stderr" to its error output and exits with "exitCode".
+    if method in CONTROL.get("die", []):
+        sys.stderr.write(CONTROL.get("stderr", ""))
+        sys.stderr.flush()
+        os._exit(CONTROL.get("exitCode", 1))
 
     if method is None:
         kind, pid, sid = asked.pop(mid, (None, None, None))

@@ -5,10 +5,13 @@ defmodule HalC2.JsonRpcConnectionPropTest do
   answer; from then on every call fails with the program's exit and what it printed,
   whether it was written before the exit, failed to write, or found the connection
   already stopped (`Connection.gone/2`), and the connection stops with that error as its
-  reason. Never a bare close, never an exit in the owner.
+  reason. Never a bare close, never an exit in the owner. The same for a program the MC
+  keeps (`:durable`), whose dying can also meet a write its helper fails on, with no
+  end of output after it (hal-c2#3367).
   """
 
-  use ExUnit.Case, async: true
+  # Not async: a kept program's run sets the MC's home and turns kept programs on.
+  use ExUnit.Case, async: false
   use PropCheck
   use PropCheck.StateM
 
@@ -20,26 +23,42 @@ defmodule HalC2.JsonRpcConnectionPropTest do
   property "a program's exit reaches every call made after it, however the race falls",
     numtests: HalC2.Prop.numtests(40),
     max_size: 12 do
+    forall cmds <- commands(__MODULE__), do: run(cmds, [])
+  end
+
+  property "a kept program's exit reaches every call made after it, a failed write's too",
+    numtests: HalC2.Prop.numtests(20),
+    max_size: 12 do
     forall cmds <- commands(__MODULE__) do
-      Process.flag(:trap_exit, true)
+      home = HalC2.Prop.scratch_home("conn")
+      HalC2.Prop.put_env(:durable_programs, true)
 
-      {:ok, conn} =
-        Connection.start_link(
-          cmd: ["python3", "-u", @peer],
-          handler: self(),
-          program: "Peer",
-          stderr_tail: true
-        )
-
-      Process.put(:conn, {conn, Process.monitor(conn)})
-      {history, state, result} = run_commands(__MODULE__, cmds)
-      Connection.stop(conn)
-      flush(conn)
-
-      (result == :ok)
-      |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-      |> aggregate(command_names(cmds))
+      try do
+        run(cmds, durable: "prop")
+      after
+        HalC2.Prop.restore_env()
+        File.rm_rf!(home)
+      end
     end
+  end
+
+  defp run(cmds, opts) do
+    Process.flag(:trap_exit, true)
+
+    {:ok, conn} =
+      Connection.start_link(
+        [cmd: ["python3", "-u", @peer], handler: self(), program: "Peer", stderr_tail: true] ++
+          opts
+      )
+
+    Process.put(:conn, {conn, Process.monitor(conn)})
+    {history, state, result} = run_commands(__MODULE__, cmds)
+    Connection.stop(conn)
+    flush(conn)
+
+    (result == :ok)
+    |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+    |> aggregate(command_names(cmds))
   end
 
   defp flush(conn) do
@@ -60,7 +79,7 @@ defmodule HalC2.JsonRpcConnectionPropTest do
     do:
       oneof([
         {:call, __MODULE__, :call, [integer(1, 9)]},
-        {:call, __MODULE__, :program_exit, [integer(1, 3)]}
+        {:call, __MODULE__, :program_exit, [integer(1, 3), boolean()]}
       ])
 
   def command(%{down: false}),
@@ -75,7 +94,9 @@ defmodule HalC2.JsonRpcConnectionPropTest do
 
   def precondition(_state, _call), do: true
 
-  def next_state(state, _result, {:call, _, :program_exit, [code]}), do: %{state | exited: code}
+  def next_state(state, _result, {:call, _, :program_exit, [code, _close_first]}),
+    do: %{state | exited: code}
+
   def next_state(state, _result, {:call, _, :await_down, _}), do: %{state | down: true}
   def next_state(state, _result, _call), do: state
 
@@ -110,9 +131,15 @@ defmodule HalC2.JsonRpcConnectionPropTest do
     end
   end
 
-  def program_exit(code) do
+  # With `close_first` the program closes its stdin, says so and exits a moment later: the
+  # calls after it fail to write, and must still fail with the exit.
+  def program_exit(code, close_first) do
     {conn, _ref} = Process.get(:conn)
-    Connection.notify(conn, "exit", %{"code" => code, "said" => @said})
+    params = %{"code" => code, "said" => @said}
+
+    if close_first,
+      do: Connection.call(conn, "die", params),
+      else: Connection.notify(conn, "exit", params)
   end
 
   # The connection's stop, so the calls after it find it gone.

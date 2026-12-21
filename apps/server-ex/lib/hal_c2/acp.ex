@@ -2285,27 +2285,78 @@ defmodule HalC2.Acp do
   @doc """
   Starts an instance's agent in `cwd` (for `runtime_mode`, see `command/2`),
   initializes it, and calls `fun.(conn, initialize_result)`; the agent stops when
-  `fun` returns.
+  `fun` returns. With `last_words: true` an agent that dies fails its calls with how
+  it ended and the last lines it printed (`"stderr"`, unredacted), as a thread's
+  runtime does, for a failure the user is shown; the caller traps exits meanwhile,
+  as the connection then stops with that failure.
   """
-  def with_agent(id, cwd, fun, runtime_mode \\ nil) do
-    with {:ok, command, env} <- command(id, runtime_mode),
-         {:ok, conn} <-
-           Connection.start_link(cmd: command, handler: self(), cd: cwd, env: env, dialect: :v2) do
-      try do
-        with {:ok, init} <-
-               call_open(
-                 conn,
-                 "initialize",
-                 initialize_params(),
-                 Application.get_env(:hal_c2, :acp_initialize_timeout, 30_000)
-               ),
-             do: fun.(conn, init)
-      after
-        Connection.stop(conn)
+  def with_agent(id, cwd, fun, runtime_mode \\ nil, opts \\ []) do
+    last_words = Keyword.get(opts, :last_words, false)
 
-        if driver(id) == "antigravity",
-          do: HalC2.Acp.Antigravity.SessionFiles.release(HalC2.Acp.Antigravity.runtime_tmp(env))
+    with {:ok, command, env} <- command(id, runtime_mode) do
+      trapping(last_words, fn ->
+        opts = [cmd: command, handler: self(), cd: cwd, env: env, dialect: :v2]
+        opts = if last_words, do: opts ++ [program: program(id), stderr_tail: true], else: opts
+
+        with {:ok, conn} <- Connection.start_link(opts) do
+          try do
+            timeout = Application.get_env(:hal_c2, :acp_initialize_timeout, 30_000)
+
+            with {:ok, init} <- initialize(conn, last_words, timeout), do: fun.(conn, init)
+          after
+            Connection.stop(conn)
+            if last_words, do: flush_exit(conn)
+
+            if driver(id) == "antigravity",
+              do:
+                HalC2.Acp.Antigravity.SessionFiles.release(HalC2.Acp.Antigravity.runtime_tmp(env))
+          end
+        end
+      end)
+    end
+  end
+
+  # What a connection's failures name the agent as: a thread's runtime's names.
+  defp program(id), do: if(driver(id) == @registry, do: "ACP", else: label(id))
+
+  # An agent that dies as it starts stops its connection before the call reaches it.
+  defp initialize(conn, false, timeout),
+    do: call_open(conn, "initialize", initialize_params(), timeout)
+
+  defp initialize(conn, true, timeout) do
+    Connection.call(conn, "initialize", initialize_params(), timeout)
+  catch
+    :exit, reason -> Connection.gone(conn, reason)
+  end
+
+  defp trapping(false, fun), do: fun.()
+
+  defp trapping(true, fun) do
+    trap = Process.flag(:trap_exit, true)
+
+    try do
+      fun.()
+    after
+      Process.flag(:trap_exit, trap)
+
+      # A linked process that failed meanwhile left a message; a caller that did not
+      # trap exits stops on it as it would have.
+      unless trap do
+        receive do
+          {:EXIT, _from, reason} when reason != :normal -> exit(reason)
+        after
+          0 -> :ok
+        end
       end
+    end
+  end
+
+  # The stopped connection's exit, once its link has delivered it.
+  defp flush_exit(conn) do
+    receive do
+      {:EXIT, ^conn, _reason} -> :ok
+    after
+      1_000 -> :ok
     end
   end
 

@@ -313,6 +313,17 @@ for line in sys.stdin:
             send({"id": mid, "result": {}})
         while True:
             time.sleep(1)
+    # "test/die" closes stdin, answers, prints its "said" to stderr and exits with its
+    # "code" a moment later, as an app-server that dies does: the MC's next write fails
+    # before the exit.
+    if method == "test/die":
+        os.close(0)
+        if mid is not None:
+            send({"id": mid, "result": {}})
+        sys.stderr.write(params.get("said", "") + "\n")
+        sys.stderr.flush()
+        time.sleep(0.1)
+        os._exit(params.get("code", 1))
     # "test/mute" closes stdout and runs on; "test/mute-exit" closes it and exits with
     # code 3 a moment later, as a dying app-server does.
     if method in ("test/mute", "test/mute-exit"):

@@ -135,6 +135,7 @@
 #   https://github.com/pingdotgg/t3code/pull/24012
 #   https://github.com/pingdotgg/t3code/pull/30544
 #   https://github.com/pingdotgg/t3code/pull/23584
+#   https://github.com/hal-c2/hal-c2/issues/3362 (an agent that died mid-request said only :closed)
 
 @plugin-acp-registry @mc @priority-low
 Feature: ACP registry agents
@@ -2216,6 +2217,22 @@ Feature: ACP registry agents
       | lists its model providers        | Could not list ACP providers.                    |
       | changes a model provider         | Could not update the ACP provider configuration. |
       | disables a model provider        | Could not update the ACP provider configuration. |
+
+  # hal-c2#3362: an agent that dies during the request says how it ended and its last
+  # lines, as a thread's agent does, its secrets redacted.
+  Scenario Outline: A session or model provider request the agent dies during says why
+    When the user <action> and "acme" dies printing a key
+    Then the user is told "<message>"
+    And the failure says "acme" exited with code 3 and printed "panic: refused key [redacted]"
+
+    Examples:
+      | action                           | message                                          |
+      | lists the agent's sessions       | ACP process exited with code 3                   |
+      | deletes one of its sessions      | Could not delete the ACP session.                |
+      | lists its model providers        | Could not list ACP providers.                    |
+      | changes a model provider         | Could not update the ACP provider configuration. |
+      | disables a model provider        | Could not update the ACP provider configuration. |
+      | signs out from session settings  | ACP process exited with code 3                   |
 
   Scenario: A sign-out from session settings the agent does not answer in a minute times out
     When the user signs out from session settings and "acme" does not answer within 60 seconds

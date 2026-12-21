@@ -3,6 +3,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35886
 #   https://github.com/pingdotgg/t3code/pull/35885
 #   https://github.com/pingdotgg/t3code/pull/26555
+#   https://github.com/hal-c2/hal-c2/issues/3367 (a kept app-server that died at a write lost how it ended)
 #   https://github.com/pingdotgg/t3code/pull/36526
 #   https://github.com/pingdotgg/t3code/pull/36331
 #   https://github.com/pingdotgg/t3code/pull/30019
@@ -425,6 +426,15 @@ Feature: Codex
     Then the turn fails with the write error instead of waiting
     And later requests to that app-server fail with the same error
     And the next Codex turn starts a new app-server
+
+  # hal-c2#3367: an app-server the MC keeps that died at a write said only that it stopped
+  # taking input; how it ended and what it printed were lost.
+  Scenario: A Codex app-server the MC keeps that dies at a write says how it ended
+    Given a Codex app-server the MC keeps is answering a request
+    When it closes its input, prints "config is not trusted" and exits with code 3
+    And the MC writes it another request
+    Then both requests fail saying "Codex App Server process exited with code 3"
+    And the failures carry "config is not trusted"
 
   # Upstream #26188: after the shared app-server was killed (an OOM killer took its whole
   # scope), every later Codex turn failed until the server restarted.
