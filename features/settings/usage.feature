@@ -441,7 +441,7 @@ Feature: Usage and limits
       When the user views cost for the past 7 days
       Then no share of usage left out is given
 
-    @shared @backlog-mobile @backlog-tui
+    @shared @backlog-mobile
     Scenario: Usage that could not be read can be read again
       Given the MC cannot read usage
       When the user views cost for the past 7 days
@@ -450,7 +450,7 @@ Feature: Usage and limits
       And the user refreshes usage
       Then the usage of this environment is shown
 
-    @shared @backlog-mobile @backlog-tui
+    @shared @backlog-mobile
     Scenario: Refreshing usage fetches prices and reads it again
       Given the user views cost for the past 7 days
       When the user refreshes usage
@@ -622,7 +622,7 @@ Feature: Usage and limits
         | with no reset credits left           | No reset credit left.                  |
         | whose credit another device redeemed | That credit was already redeemed.      |
 
-    @shared @backlog-mobile @backlog-tui
+    @shared @backlog-mobile
     Scenario: Limits are pooled per provider with one share per account
       Given two Codex accounts
       When the user views limits
@@ -682,13 +682,13 @@ Feature: Usage and limits
       When the user views limits for all environments
       Then the Claude limit names the Max plan
 
-    @shared @backlog-mobile @backlog-tui
+    @shared @backlog-mobile
     Scenario: Opening limits checks them at most every five minutes
       Given limits were checked two minutes ago
       When the user opens limits
       Then the limits are not checked again
 
-    @shared @backlog-mobile @backlog-tui
+    @shared @backlog-mobile
     Scenario: Refreshing limits checks them even within five minutes
       Given limits were checked two minutes ago
       When the user opens limits
