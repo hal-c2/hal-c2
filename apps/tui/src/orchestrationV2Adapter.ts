@@ -509,6 +509,9 @@ function itemPayload(
         ...(item.feedback ? { feedback: item.feedback } : {}),
         ...(item.options ? { options: item.options } : {}),
         ...(item.appName ? { appName: item.appName } : {}),
+        // Why the provider asked, and in Full access which check still did.
+        ...(item.reason ? { reason: item.reason } : {}),
+        ...(item.fullAccessOverride ? { fullAccessOverride: item.fullAccessOverride } : {}),
         // The provider process that asked is gone: nothing can take the answer.
         ...(request?.responseCapability.type === "not_resumable" ? { notResumable: true } : {}),
       };

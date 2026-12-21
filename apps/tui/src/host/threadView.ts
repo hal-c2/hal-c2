@@ -8,6 +8,7 @@ import type { PropertyMap } from "opentui-qml";
 import {
   approvalKey,
   approvalTitle,
+  fullAccessExplanation,
   derivePendingApprovals,
   PROVIDER_GONE,
   type PendingApproval,
@@ -630,6 +631,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           decision: option.decision,
           text: `⚠ ${option.key} ${option.label}: ${option.warning}`,
         })),
+      // The provider's reason, and in Full access which check still asked.
+      reason: active?.reason ?? "",
+      why: active?.fullAccessOverride ? fullAccessExplanation(active.fullAccessOverride) : "",
       canRespond,
       problem: active?.notResumable ? PROVIDER_GONE : "",
       hint: canRespond

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import type { OrchestrationThreadActivity } from "@hal-c2/contracts";
-import { derivePendingApprovals } from "./approvals.ts";
+import { derivePendingApprovals, fullAccessExplanation } from "./approvals.ts";
 
 /** Minimal activity fixture — only the fields derivePendingApprovals reads. */
 const activity = (
@@ -83,5 +83,27 @@ describe("derivePendingApprovals", () => {
         { ...requested, createdAt: "2026-01-01T00:00:00.000Z" },
       ]),
     ).toEqual([]);
+  });
+});
+
+describe("why a request was asked", () => {
+  it("carries Claude's reason and which check Full access still obeyed", () => {
+    const [open] = derivePendingApprovals([
+      activity(
+        "approval.requested",
+        {
+          requestId: "r1",
+          requestKind: "command",
+          reason: "flagged",
+          fullAccessOverride: "ask_rule",
+        },
+        1,
+      ),
+    ]);
+    expect(open).toMatchObject({ reason: "flagged", fullAccessOverride: "ask_rule" });
+    expect(fullAccessExplanation("ask_rule")).toBe("Full access still asks: your ask rule");
+    expect(fullAccessExplanation("provider_check")).toBe(
+      "Full access still asks: Claude's own safety check",
+    );
   });
 });

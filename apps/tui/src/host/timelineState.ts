@@ -1303,6 +1303,14 @@ function callShown(
       preview: entry.detail ?? null,
     };
   }
+  // A skill call reads by the skill and shows only its arguments, as plain text.
+  if (
+    item?.type === "dynamic_tool" &&
+    item.toolName === "Skill" &&
+    typeof item.input === "string"
+  ) {
+    return { label: workLogLabel(entry), preview: item.input.trim() || null };
+  }
   if (item?.type === "dynamic_tool" && item.input != null) {
     return { label: workLogLabel(entry), preview: JSON.stringify(item.input) };
   }
