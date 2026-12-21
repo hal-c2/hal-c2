@@ -51,7 +51,8 @@
 # {"text": s[, "usage": {...}]}, {"thinking": s}, {"tool": name, "args": {},
 # "output": s} (HAL-C2's extension gate first: see `allowed`), {"select": {"title",
 # "options"}} (waits for the answer, then says it), {"event": {...}} (sent as is),
-# {"mcp": {"name", "arguments"}} (a HAL-C2 MCP tool call), {"waitAbort": true} (until an
+# {"mcp": {"name", "arguments"}} (a HAL-C2 MCP tool call), {"queuedSteers": n} (until n
+# steers wait in Pi's own queue, `queueSteers`, or an abort), {"waitAbort": true} (until an
 # abort, or a steer prompt, which it answers), {"settleOnSteer": true | n} (until an abort,
 # or n steer prompts, which reach Pi only once this run has settled, in the order of their
 # text, and each start a run of its own), {"exit": code}, {"waitFollowUp": true} (until a
@@ -428,6 +429,8 @@ def wait_for(pred):
             log({"queued": msg.get("message"), "steer": True})
             respond(msg)
             steer_queue.append(msg.get("message", ""))
+            if pred({"type": "queued"}):
+                return {"type": "queued"}
             continue
         if pred(msg):
             return msg
@@ -709,6 +712,9 @@ def run_turn(text, wake=None):
             send({"type": "compaction_end", "aborted": False,
                   "result": {"summary": "Compacted mid-turn.", "tokensBefore": 1000,
                              "estimatedTokensAfter": 200}})
+        elif "queuedSteers" in step:
+            while len(steer_queue) < int(step["queuedSteers"]) and not aborted[0]:
+                wait_for(lambda m: m.get("type") in ("abort", "queued"))
         elif "waitFollowUp" in step:
             if not follow_ups and not unanswered and not aborted[0]:
                 wait_for(lambda m: follow_ups or unanswered or aborted[0])

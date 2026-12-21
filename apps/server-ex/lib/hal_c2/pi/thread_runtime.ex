@@ -259,6 +259,9 @@ defmodule HalC2.Pi.ThreadRuntime do
        interrupted: false,
        # A Stop waiting on the steers Pi has not answered yet (`stop_pi/1`).
        stop_waits: false,
+       # The texts a Stop held back from Pi (steers held for a compaction), named in one
+       # notice with what its `clear_queue` takes (`announce_stop_unread/2`).
+       stop_unread: [],
        # Whether Pi has shown any work for this turn yet; until it does, the
        # turn watchdog asks whether it is working at all (`turn_watchdog/2`).
        turn_active: false,
@@ -443,9 +446,11 @@ defmodule HalC2.Pi.ThreadRuntime do
   end
 
   def handle_call(:interrupt, _from, %{turn: turn} = state) when turn != nil do
-    # Steers still waiting on a compaction stay in the stopped turn, unsent.
-    state = state |> announce_unread(held_texts(state)) |> answer_held_steers(:ok)
-    state = stop_pi(%{state | stop_waits: true})
+    # Steers still waiting on a compaction stay in the stopped turn, unsent, and are
+    # named with what the clear takes.
+    held = held_texts(state)
+    state = answer_held_steers(state, :ok)
+    state = stop_pi(%{state | stop_waits: true, stop_unread: state.stop_unread ++ held})
 
     if state.stop_waits,
       do: Process.send_after(self(), {:stop_deadline, turn.ids.run}, stop_wait_ms())
@@ -605,12 +610,22 @@ defmodule HalC2.Pi.ThreadRuntime do
   def handle_info({:json_rpc, conn, {:reply, {:clear_queue, run}, reply}}, %{conn: conn} = state) do
     case {state.turn, reply} do
       {%{ids: %{run: ^run}}, {:ok, %{} = queue}} ->
-        {:noreply, announce_unread(state, cleared(queue))}
+        {:noreply, announce_stop_unread(state, cleared(queue))}
+
+      {%{ids: %{run: ^run}}, _} ->
+        {:noreply, announce_stop_unread(state, [])}
 
       _ ->
         {:noreply, state}
     end
   end
+
+  # A `clear_queue` Pi has not answered in time: what the Stop held back is named
+  # without it.
+  def handle_info({:stop_unread_due, run}, %{turn: %{ids: %{run: run}}} = state),
+    do: {:noreply, announce_stop_unread(state, [])}
+
+  def handle_info({:stop_unread_due, _run}, state), do: {:noreply, state}
 
   # A Stop's wait for the steers out ran out (`stop_pi/1`): it goes out now.
   def handle_info({:stop_deadline, run}, %{turn: %{ids: %{run: run}}, stop_waits: true} = state)
@@ -939,7 +954,7 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   # Every older state shape migrates forward here.
   defp migrate(%{v: @state_version} = state) do
-    state = Map.put_new(state, :stop_waits, false)
+    state = state |> Map.put_new(:stop_waits, false) |> Map.put_new(:stop_unread, [])
 
     if Map.has_key?(state, :last_run_id) do
       state
@@ -1516,8 +1531,14 @@ defmodule HalC2.Pi.ThreadRuntime do
   defp send_stop(state, run) do
     Connection.ask(state.conn, "clear_queue", %{}, {:clear_queue, run})
     Connection.notify(state.conn, "abort", %{})
+    Process.send_after(self(), {:stop_unread_due, run}, @stats_ms)
     %{state | stop_waits: false}
   end
+
+  # One notice for a Stop: what `clear_queue` took (`cleared`), then what the Stop held
+  # back. A turn that ends first names what was held back as it ends (`end_turn/3`).
+  defp announce_stop_unread(state, cleared),
+    do: %{announce_unread(state, cleared ++ state.stop_unread) | stop_unread: []}
 
   # The texts of what a `clear_queue` took out of Pi's queue.
   defp cleared(%{} = queue) do
@@ -1690,6 +1711,7 @@ defmodule HalC2.Pi.ThreadRuntime do
         items: %{},
         interrupted: false,
         stop_waits: false,
+        stop_unread: [],
         turn_active: false,
         failure: nil,
         message: 0,
@@ -2922,7 +2944,13 @@ defmodule HalC2.Pi.ThreadRuntime do
   end
 
   defp end_turn(state, status, failure) do
-    state = state |> flush() |> close_open_items(status) |> cancel_requests()
+    state =
+      state
+      |> announce_stop_unread([])
+      |> flush()
+      |> close_open_items(status)
+      |> cancel_requests()
+
     finish(state, status, failure)
     state = refusals(state)
     state = answer_compact_steer(state, status)

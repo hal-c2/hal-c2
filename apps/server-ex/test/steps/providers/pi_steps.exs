@@ -1484,6 +1484,60 @@ defmodule HalC2.Steps.Providers.Pi do
     Map.put(context, :steered, "use the staging database")
   end
 
+  # Pi keeps the steer in its own queue, then compacts mid-turn (for longer than the
+  # scenario runs), so the runtime holds the next steer back from Pi.
+  step "Pi 0.84.4 or newer holds a steer in its own queue and starts compacting", context do
+    turns = [
+      %{
+        "match" => "a steered task",
+        "steps" => [
+          %{"text" => "Working on it."},
+          %{"queuedSteers" => 1},
+          %{"compactFor" => 30},
+          %{"waitAbort" => true}
+        ]
+      }
+    ]
+
+    context =
+      context
+      |> install(%{"version" => "0.84.4", "queueSteers" => true, "turns" => turns})
+      |> FakeAcp.thread()
+      |> FakeAcp.send_message("please do a steered task")
+
+    thread_id = World.thread_id(context, context.thread)
+
+    World.await_stream(thread_id, fn state ->
+      Enum.any?(StreamState.list(state, "turn-item"), &(&1["type"] == "assistant_message"))
+    end)
+
+    assert {:ok, _} = steer(context, "use the staging database")
+    [{pid, _}] = Registry.lookup(HalC2.Pi.Registry, thread_id)
+    await_runtime(pid, & &1.compacting, "Pi never started compacting")
+    Map.put(context, :steered, ["use the staging database"])
+  end
+
+  step "the user steers the thread with a message that waits for the compaction", context do
+    text = "and update the docs"
+    steering = Task.async(fn -> steer(context, text) end)
+    await_held_steer(World.thread_id(context, context.thread))
+    context |> Map.put(:steering, steering) |> Map.update!(:steered, &(&1 ++ [text]))
+  end
+
+  step "the stopped turn shows one notice listing both messages Pi never read", context do
+    assert {:ok, _} = Task.await(context.steering)
+    FakeAcp.await_run(context, "interrupted")
+
+    notices =
+      for %{"message" => message} <- items(context, "system_notice"),
+          Enum.any?(context.steered, &(message =~ ~s("#{&1}"))),
+          do: message
+
+    assert [notice] = notices
+    for text <- context.steered, do: assert(notice =~ ~s("#{text}"))
+    context
+  end
+
   # The runs as the Stop left them are kept: the user's next message resumes the queue.
   step "a Pi 0.84.4 or newer turn that is still working", context do
     queueing_turn(context)

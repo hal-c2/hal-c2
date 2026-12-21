@@ -914,6 +914,14 @@ Feature: Pi
     And the stopped turn shows a notice listing the message Pi never read
     And the next turn does not send that message
 
+  # #3432 review: a Stop named the steer it held for Pi's compaction in one notice and what it
+  # cleared from Pi's own queue in another.
+  Scenario: Stopping a Pi turn names every message Pi never read in one notice
+    Given Pi 0.84.4 or newer holds a steer in its own queue and starts compacting
+    And the user steers the thread with a message that waits for the compaction
+    When the user stops the turn
+    Then the stopped turn shows one notice listing both messages Pi never read
+
   Scenario: Steering a Pi thread with /compact compacts instead of prompting
     Given a Pi turn is running
     When the user steers the thread with "/compact"
