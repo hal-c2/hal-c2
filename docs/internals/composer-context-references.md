@@ -58,17 +58,23 @@ to parse are ordinary text.
 1. Every reference becomes an in-place marker: `[Image: shot.png; ref=ctx_1]`.
 2. A trailing `<hal_c2_context version="1">` envelope holds one `<context kind id>` entry per unique
    referenced id, in first-reference order. Records that are never referenced are not emitted.
-   A referenced id with no record becomes `<context … unavailable="true"/>`. Mention and skill
-   records produce a marker but no entry. Unknown kinds emit their payload as JSON.
+   A referenced id with no record, or with one missing a field its kind's entry reads (an
+   earlier install's import keeps records by identity alone), becomes
+   `<context … unavailable="true"/>`. A mention's entry is only its path, and a skill's only its
+   name. Unknown kinds emit their payload as JSON.
 3. Captured text is data: any `<` that would open or close `hal_c2_context` or `context` is escaped,
    so a terminal line or PR comment cannot forge a record.
 
 Attachment bytes travel on the existing attachment channel; the envelope only carries metadata.
 Text without references is returned unchanged.
 
-The history handed to another provider is not projected this way: it reads a quote as the words it
-quotes and its comment (`plain_citations/1`), never as the link. Only an image-only message takes
-the attached-files prompt there, as it did at its own turn start.
+The history handed to another provider (`for_history/3`) reads a quote as the words it quotes and
+its comment (`plain_citations/1`), verbatim, and every other reference in the user's own words as the
+marker and envelope entry above, each entry cut to what the history can spare and marked where it was
+cut; never as a link the next provider cannot open. The PR description writer reads the same history
+with the markers alone: its words are published, and what a reference captured is not the thread's
+work. Only an image-only message takes the attached-files prompt there, as it did at its own turn
+start.
 
 [contract]: ../../packages/contracts/src/composerContext.ts
 [shared]: ../../packages/shared/src/composerContextReferences.ts

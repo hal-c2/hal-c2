@@ -27,7 +27,16 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   alias HalC2.Codex.{GeneratedImages, Goals}
   alias HalC2.Orchestration
-  alias HalC2.Orchestration.{AppliedModel, Entities, TurnWatch, Unrecorded, UserFacingErrors}
+
+  alias HalC2.Orchestration.{
+    AppliedModel,
+    Entities,
+    TurnWatch,
+    UnreadSteers,
+    Unrecorded,
+    UserFacingErrors
+  }
+
   alias HalC2.JsonRpc.Connection
   alias HalC2.Subprocess.Durable
 
@@ -419,7 +428,8 @@ defmodule HalC2.Codex.ThreadRuntime do
       with %{overload: %{hold: hold, attempt: attempt}} when hold != nil <- restored,
            do: Process.send_after(self(), {:overload_retry, hold}, overload_delay_ms(attempt))
 
-      {:reply, :ok, Durable.restored(restored, :conn, conn, snapshot)}
+      state = Durable.restored(restored, :conn, conn, snapshot)
+      {:reply, :ok, resend_stop(state)}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -600,20 +610,28 @@ defmodule HalC2.Codex.ThreadRuntime do
       do: {:reply, :ok, %{state | overload: %{overload | steers: overload.steers ++ [message]}}}
 
   # Codex refuses the steer if its turn has moved on, so a late steer fails cleanly.
+  # One it accepts waits until the turn's next step records it as a `userMessage`; a
+  # stop before that drops it (`announce_unread/1`).
   def handle_call(
         {:steer, run_id, message},
         _from,
-        %{turn: %{ids: %{run: run_id}, native_turn_id: turn_id}} = state
+        %{turn: %{ids: %{run: run_id}, native_turn_id: turn_id} = turn} = state
       ) do
+    input = codex_input(message)
+
     params = %{
       "threadId" => state.native_thread_id,
       "expectedTurnId" => turn_id,
-      "input" => codex_input(message)
+      "input" => input
     }
 
     case Connection.call(state.conn, "turn/steer", params, steer_call_timeout()) do
-      {:ok, _} -> {:reply, :ok, state}
-      {:error, reason} -> {:reply, {:error, rpc_message(reason)}, state}
+      {:ok, _} ->
+        unread = Map.get(turn, :unread_steers, []) ++ [{user_message_key(input), message.text}]
+        {:reply, :ok, %{state | turn: Map.put(turn, :unread_steers, unread)}}
+
+      {:error, reason} ->
+        {:reply, {:error, rpc_message(reason)}, state}
     end
   end
 
@@ -1428,11 +1446,30 @@ defmodule HalC2.Codex.ThreadRuntime do
     end
   end
 
+  # A Stop the thread recorded that the save does not hold as sent: the MC went between
+  # the two, before this runtime asked Codex to stop or before it saved that it had.
+  # The interrupt goes out now, or the turn would run on (hal-c2#3375).
+  defp resend_stop(%{turn: %{}, stopped: false} = state) do
+    if stop_requested?(state) do
+      {:reply, _, state} = handle_call(:interrupt, nil, state)
+      state
+    else
+      state
+    end
+  end
+
+  defp resend_stop(state), do: state
+
   # The run is Codex's turn `native_turn` from here.
   defp native_turn_started(state, turn, native_turn) do
     at = Entities.now()
     ids = Map.put(turn.ids, :provider_turn, "provider-turn:codex:#{native_turn}")
-    turn = %{turn | ids: ids} |> Map.put(:native_turn_id, native_turn)
+
+    turn =
+      %{turn | ids: ids}
+      |> Map.put(:native_turn_id, native_turn)
+      |> Map.put(:initial_echo, user_message_key(codex_input(turn)))
+
     # As `started/1` does, with Codex's native turn and thread.
     TurnWatch.claim(state.thread_id, ids.run)
     # Codex can leave the turn's tier out of its rollout; Usage prices it at this. Codex
@@ -1648,6 +1685,46 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   defp user_message_text(_content), do: ""
+
+  # What identifies a user message: its text and its images. A `userMessage` item
+  # carries no id of the steer it records (`turn/steer` answers with the turn's id
+  # only), so the whole input is the key, and an attachment-only steer is not `""`.
+  defp user_message_key(content) when is_list(content) do
+    {user_message_text(content), for(%{"type" => "image", "url" => url} <- content, do: url)}
+  end
+
+  defp user_message_key(_content), do: {"", []}
+
+  # The turn's own prompt is echoed as a `userMessage` too, first: it is consumed once,
+  # never taken for a steer that happens to carry the same input.
+  defp steer_read(%{turn: %{initial_echo: key} = turn} = state, key),
+    do: %{state | turn: Map.delete(turn, :initial_echo)}
+
+  defp steer_read(%{turn: %{unread_steers: [_ | _] = steers}} = state, key),
+    do: %{state | turn: %{state.turn | unread_steers: List.keydelete(steers, key, 0)}}
+
+  defp steer_read(state, _key), do: state
+
+  # A turn stopped before Codex took in the steers it accepted drops them, as does one
+  # stopped while it waited to retry an overloaded turn with them, and the next turn
+  # never sees them (hal-c2#3331): the thread quotes each and asks for it again.
+  defp announce_unread(%{turn: turn} = state) do
+    held = for message <- (state[:overload] || %{})[:steers] || [], do: message.text
+    texts = for({_sent, text} <- Map.get(turn, :unread_steers, []), do: text) ++ held
+
+    if texts == [] do
+      state
+    else
+      titles = {"Codex never read your steer", "Codex never read your steers"}
+      fields = UnreadSteers.notice(texts, titles, "The turn stopped before Codex read")
+      native = "unread-steers:#{turn.ids.run}:#{System.unique_integer([:positive])}"
+
+      state
+      |> ensure_item(native, :notice, fields)
+      |> finish_item(native, "completed", & &1)
+      |> Map.update!(:turn, &Map.put(&1, :unread_steers, []))
+    end
+  end
 
   # Codex's `spawnAgent` tool: each thread it starts is a subagent of this turn.
 
@@ -3204,6 +3281,14 @@ defmodule HalC2.Codex.ThreadRuntime do
     state
   end
 
+  # Codex took a steer in: the turn recorded it.
+  defp notification(
+         "item/completed",
+         %{"threadId" => thread, "item" => %{"type" => "userMessage"} = item},
+         %{native_thread_id: thread} = state
+       ),
+       do: steer_read(state, user_message_key(item["content"]))
+
   # A final reply is the one the turn's generated images join.
   defp notification("item/completed", %{"item" => %{"type" => "agentMessage"} = item}, state),
     do: state |> flush() |> complete_item(item) |> GeneratedImages.answered(item)
@@ -3645,6 +3730,7 @@ defmodule HalC2.Codex.ThreadRuntime do
   # it the event stream) is gone, not because Codex reported the turn's end.
   defp end_turn(state, status, failure, stream \\ :open) do
     state = flush(state)
+    state = if status == "interrupted", do: announce_unread(state), else: state
 
     state =
       Enum.reduce(Map.keys(state.requests), state, &resolve_request(&2, &1, nil, "cancelled"))

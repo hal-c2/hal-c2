@@ -394,6 +394,15 @@ Feature: Muse Code
     When the user stops the turn
     Then Muse Code stops working and the turn is shown as interrupted
 
+  # hal-c2#3340: Muse queues a steer until its turn takes it in, and drops it if the turn
+  # is stopped first, so the user never learned it was lost.
+  Scenario: Stopping Muse Code says which steers it never read
+    Given a Muse Code turn is running that has not taken in its steers
+    And the user steers the Muse Code turn with "use the staging database"
+    When the user stops the turn
+    Then the Muse Code thread shows a notice quoting "use the staging database"
+    And the notice asks the user to send it again if it is needed
+
   Scenario Outline: Stopping a Muse Code turn that will not stop closes its host
     Given a Muse Code turn is running on a Muse that <answers> its interrupt
     When the user stops the turn

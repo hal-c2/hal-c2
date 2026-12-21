@@ -52,28 +52,54 @@ defmodule HalC2.ComposerContext do
       String.trim(replace(text, occurrences, fn _ -> "" end)) == ""
   end
 
+  @doc """
+  A message's text as the history handed to the next agent reads it
+  (`HalC2.Orchestration.Handoff`), as `{words, captured}`: the words with each quote as
+  `plain_citations/1` reads it and each context reference as the marker `for_provider/2`
+  gives it, and the envelope of what the references hold ("" for none). `fit` takes each
+  entry's content (what a terminal excerpt or a PR comment captured) to what the history
+  has room for. References are found in the user's own words only: a quote's text, which
+  may hold a link of its own, is its words verbatim.
+  """
+  def for_history(text, context, fit) do
+    quotes = find_citations(text)
+
+    found =
+      Enum.reject(occurrences(text), fn o ->
+        Enum.any?(quotes, &(o.start < &1.stop and &1.start < o.stop))
+      end)
+
+    records = records(context)
+
+    words =
+      replace(text, Enum.sort_by(quotes ++ found, & &1.start), fn
+        %{citation: citation} -> quoted(citation)
+        o -> marker(records, o)
+      end)
+
+    {words, envelope(found, records, fit)}
+  end
+
   defp with_context(text, context) do
-    occurrences = occurrences(text)
+    case occurrences(text) do
+      [] ->
+        text
 
-    if occurrences == [] do
-      text
-    else
-      records = by_id((context || %{})["records"] || [])
-
-      body =
-        replace(text, occurrences, fn o ->
-          marker(kind(records[o.id], o.kind), o.label, o.id)
-        end)
-
-      entries =
-        occurrences
-        |> Enum.uniq_by(& &1.id)
-        |> Enum.map(&entry(kind(records[&1.id], &1.kind), &1.id, records[&1.id]))
-
-      body <>
-        "\n\n<hal_c2_context version=\"1\">\n" <>
-        Enum.join(entries, "\n") <> "\n</hal_c2_context>"
+      found ->
+        records = records(context)
+        replace(text, found, &marker(records, &1)) <> envelope(found, records, & &1)
     end
+  end
+
+  defp envelope([], _records, _fit), do: ""
+
+  defp envelope(found, records, fit) do
+    entries =
+      found
+      |> Enum.uniq_by(& &1.id)
+      |> Enum.map(&entry(kind(records[&1.id], &1.kind), &1.id, records[&1.id], fit))
+
+    "\n\n<hal_c2_context version=\"1\">\n" <> Enum.join(entries, "\n") <> "\n</hal_c2_context>"
   end
 
   # --- quotes of earlier replies ------------------------------------------------------
@@ -133,11 +159,11 @@ defmodule HalC2.ComposerContext do
         text
 
       found ->
-        replace(text, found, fn %{citation: c} ->
-          c["text"] <> if(c["comment"], do: "\nComment: " <> c["comment"], else: "")
-        end)
+        replace(text, found, &quoted(&1.citation))
     end
   end
+
+  defp quoted(c), do: c["text"] <> if(c["comment"], do: "\nComment: " <> c["comment"], else: "")
 
   # Quoted text is data: escaped, it cannot close the block.
   defp quote_json(id, citation) do
@@ -288,9 +314,10 @@ defmodule HalC2.ComposerContext do
     IO.iodata_to_binary(Enum.reverse([binary_part(text, cursor, byte_size(text) - cursor) | out]))
   end
 
-  # Two records with one id are ambiguous, so neither is used.
-  defp by_id(records) do
+  # A context's records by id. Two records with one id are ambiguous, so neither is used.
+  defp records(%{"records" => records}) when is_list(records) do
     records
+    |> Enum.filter(&is_map/1)
     |> Enum.group_by(& &1["contextId"])
     |> Map.new(fn
       {id, [record]} -> {id, record}
@@ -298,10 +325,16 @@ defmodule HalC2.ComposerContext do
     end)
   end
 
-  defp kind(nil, fallback), do: fallback
-  defp kind(record, fallback), do: record["kind"] || fallback
+  defp records(_context), do: %{}
+
+  defp kind(%{"kind" => kind}, fallback),
+    do: if(is_binary(kind) and Regex.match?(@kind, kind), do: kind, else: fallback)
+
+  defp kind(_record, fallback), do: fallback
 
   # --- the provider's view ------------------------------------------------------------
+
+  defp marker(records, o), do: marker(kind(records[o.id], o.kind), o.label, o.id)
 
   defp marker(kind, label, id) do
     label = label |> String.replace(~r/[\r\n;\]]/, " ") |> String.replace(~r/\s+/u, " ")
@@ -324,20 +357,70 @@ defmodule HalC2.ComposerContext do
     |> String.replace(">", "&gt;")
   end
 
-  defp entry(kind, id, record) do
+  defp entry(kind, id, record, fit) do
     open = ~s(<context kind="#{attribute(kind)}" id="#{attribute(id)}")
 
-    case record do
-      nil ->
+    cond do
+      record == nil or not readable?(record) ->
         open <> ~s( unavailable="true"/>)
 
-      %{"payload" => payload} ->
-        open <> ">\n" <> escape(JSON.encode!(payload)) <> "\n</context>"
+      is_map_key(record, "payload") ->
+        open <> ">\n" <> fit.(escape(JSON.encode!(record["payload"]))) <> "\n</context>"
 
-      record ->
-        open <> ">\n" <> escape(payload(record)) <> "\n</context>"
+      true ->
+        open <> ">\n" <> fit.(escape(payload(record))) <> "\n</context>"
     end
   end
+
+  # Whether a record has the fields its kind's payload reads, of the types it reads them as.
+  # One that does not (an earlier install's import keeps a record by its identity alone,
+  # and nothing checks a client's) cannot be read: it is unavailable, and the rest of the
+  # message still goes out.
+  defp readable?(%{"payload" => _}), do: true
+
+  defp readable?(%{"kind" => kind} = r) when kind in ["image", "file"],
+    do: scalars?(r, ~w(name mimeType sizeBytes attachmentId))
+
+  defp readable?(%{"kind" => "terminal", "lineStart" => from, "lineEnd" => to} = r)
+       when is_integer(from) and is_integer(to) and to >= from,
+       do: scalars?(r, ~w(terminalLabel)) and texts?(r, ~w(text))
+
+  defp readable?(%{"kind" => "terminal"}), do: false
+  defp readable?(%{"kind" => "element"} = r), do: element?(r)
+
+  defp readable?(%{"kind" => "preview-annotation"} = r) do
+    scalars?(r, ~w(pageUrl targetSummary screenshotContextId)) and
+      texts?(r, ~w(comment pageTitle)) and list_of?(r["styleChanges"], &scalar?/1) and
+      list_of?(r["elements"], &element?/1)
+  end
+
+  defp readable?(%{"kind" => "review-comment"} = r) do
+    scalars?(r, ~w(filePath rangeLabel startIndex endIndex sectionTitle fenceLanguage)) and
+      texts?(r, ~w(text diff))
+  end
+
+  defp readable?(%{"kind" => "mention"} = r), do: scalars?(r, ~w(path))
+  defp readable?(%{"kind" => "skill"} = r), do: scalars?(r, ~w(name))
+  defp readable?(%{"kind" => "thread"} = r), do: scalars?(r, ~w(title threadId environmentId))
+  defp readable?(_record), do: true
+
+  defp element?(%{} = e) do
+    source = e["source"]
+
+    scalars?(e, ~w(pageUrl tagName)) and texts?(e, ~w(htmlPreview styles)) and
+      (not is_map(source) or scalars?(source, ~w(fileName lineNumber columnNumber)))
+  end
+
+  defp element?(_element), do: false
+
+  # Fields read into a line: text, a number, a flag or nothing.
+  defp scalars?(r, fields), do: Enum.all?(fields, &scalar?(r[&1]))
+  defp scalar?(v), do: is_binary(v) or is_number(v) or is_boolean(v) or is_nil(v)
+  # Fields read as text, which may be missing.
+  defp texts?(r, fields), do: Enum.all?(fields, &(is_binary(r[&1]) or is_nil(r[&1])))
+  defp list_of?(nil, _ok?), do: true
+  defp list_of?(list, ok?) when is_list(list), do: Enum.all?(list, ok?)
+  defp list_of?(_value, _ok?), do: false
 
   defp payload(%{"kind" => kind} = r) when kind in ["image", "file"] do
     Enum.join(

@@ -12,6 +12,7 @@
 #   https://github.com/pingdotgg/t3code/pull/17715
 #   https://github.com/pingdotgg/t3code/pull/17223
 #   https://github.com/pingdotgg/t3code/pull/2829
+#   https://github.com/hal-c2/hal-c2/issues/3305
 #   packages/contracts/src/orchestrationV2.ts (run.updated, run-attempt.updated, provider-turn.updated,
 #     node.updated, turn-item.updated, message.updated, runtime-request.updated,
 #     provider-thread.updated, provider-session.updated, queue.resume)
@@ -238,6 +239,16 @@ Feature: Recovering from restarts and releasing idle sessions
     When the MC shuts down
     Then the helper is killed a second after it was asked to stop
     And the MC finishes shutting down
+
+  # hal-c2/hal-c2#3305: the stop signalled the program's group by its id after the program
+  # was reaped, when the id could lead another program's group by then. Nothing can make
+  # the kernel hand a pid out again, so the other group is one started after the program.
+  @mc
+  Scenario: Stopping a program never signals a process group another program took
+    Given a program the MC ran has stopped
+    And another program now leads a process group with the id the stopped one's had
+    When the MC ends what the stopped program left in its group
+    Then the other program is still running
 
   # The boot kills what a dead MC's records name before it takes requests
   # (`HalC2.Subprocess.Orphans`); a process no MC recorded is not its to stop.
