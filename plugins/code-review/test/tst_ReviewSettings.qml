@@ -103,6 +103,10 @@ Item {
                 plugin: plugin
             });
             tryVerify(() => loader.status === Loader.Ready && loader.item.loaded);
+            // The window is sized once, when it opens, so it cannot follow the page:
+            // a page taller than it puts Save and Discard out of the clicks' reach.
+            verify(loader.item.implicitHeight <= test.height,
+                   `the page is ${loader.item.implicitHeight}px tall: raise the test's height`);
         }
 
         function type(field, text) {
