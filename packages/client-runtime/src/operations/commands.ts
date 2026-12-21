@@ -132,6 +132,8 @@ export interface UpdateThreadMetadataInput extends ThreadCommandInput {
   readonly limitRecovery?: import("@hal-c2/contracts").OrchestrationV2LimitRecoveryUpdate | null;
   readonly title?: string;
   readonly modelSelection?: ModelSelection;
+  /** The thread's selectionRevision the modelSelection was picked against; sent only with it. */
+  readonly selectionBase?: number;
   readonly branch?: string | null;
   readonly worktreePath?: string | null;
   /** Kick off an async title regeneration for the thread. */
@@ -604,6 +606,9 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
         commandId: result === null ? commandId : CommandId.make(`${commandId}:model-selection`),
         threadId: input.threadId,
         modelSelection: input.modelSelection,
+        ...(type === "thread.model-selection.set" && input.selectionBase !== undefined
+          ? { selectionBase: input.selectionBase }
+          : {}),
       });
     }
     return result ?? { sequence: 0 };

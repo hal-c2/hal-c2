@@ -594,6 +594,48 @@ export function createComposer(options: ComposerOptions): Composer {
     publish();
   };
   /**
+   * The user's model pick on an existing thread: held for the next send, and on an MC
+   * that keeps selection revisions saved at once (`thread.model-selection.set` against
+   * the revision it was picked on), so a turn that starts any other way runs on it.
+   * The save is an own change like a mode change, so its revision is accounted for; a
+   * stale refusal drops the pick as a refused send does. An MC without revisions takes
+   * the pick at send instead.
+   */
+  const pickOnThread = (detail: OrchestrationThread, selection: ModelSelection) => {
+    modelOverrides.set(detail.id, pickHere(detail, selection));
+    const base = detail.selectionRevision;
+    if (base === undefined) return;
+    const change = ownModeSent(detail);
+    void track(
+      client.setThreadModel(detail.id, selection, base).then(
+        (revision) => ownModeAnswered(change, revision),
+        (error) => {
+          ownModeAnswered(change, null);
+          const stale = selectionStaleRefusal(error);
+          // Any other failure keeps the pick: the send still carries it.
+          if (stale && modelOverrides.get(detail.id)?.selection === selection) {
+            modelOverrides.delete(detail.id);
+          }
+          if (stale) {
+            const now = stale.modelSelection ?? selectedDetail()?.modelSelection ?? null;
+            store.setStatus(
+              now
+                ? `This thread moved to ${modelButtonLabel(now)} on ${providerLabel(now)} elsewhere. Pick again.`
+                : "This thread's model changed elsewhere. Pick again.",
+              "warning",
+            );
+          } else {
+            store.setStatus(
+              `model change failed: ${error instanceof Error ? error.message : String(error)}`,
+              "error",
+            );
+          }
+          publish();
+        },
+      ),
+    );
+  };
+  /**
    * A pick gives way once the thread moves past it, its own send being taken
    * included, so a later change made on another client shows (upstream #20886).
    */
@@ -1892,7 +1934,7 @@ export function createComposer(options: ComposerOptions): Composer {
         );
         return;
       }
-      modelOverrides.set(detail.id, pickHere(detail, selection));
+      pickOnThread(detail, selection);
     }
     store.setStatus(`Model → ${option.model} (next turn)`, "success");
     publish();
@@ -1912,7 +1954,7 @@ export function createComposer(options: ComposerOptions): Composer {
     else {
       const detail = selectedDetail();
       if (!detail) return;
-      modelOverrides.set(detail.id, pickHere(detail, next));
+      pickOnThread(detail, next);
     }
     const label =
       modelOptionStates(modelOptions, selection).find((option) => option.id === id)?.label ??

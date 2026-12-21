@@ -315,13 +315,17 @@ step(
   "nothing is sent on the user's behalf and {string} stays in the prompt",
   async (ctx: World, text: string) => {
     await settle(ctx);
-    // The one message went with the pick and its base, and was refused; nothing
-    // else changed the thread for the user.
+    // The pick was saved when made (against revision 0, moving the thread to 1); the
+    // one message then went with it against 1 and was refused, and nothing else
+    // changed the thread for the user.
+    const saved = callsTo(ctx, "setThreadModel");
+    expect(saved).toHaveLength(1);
+    expect(saved[0]!.args[1]).toMatchObject(selectionOf("gpt-5-codex"));
+    expect(saved[0]!.args[2]).toBe(0);
     const sent = callsTo(ctx, "sendReply");
     expect(sent).toHaveLength(1);
     expect(sent[0]!.args[3]).toMatchObject(selectionOf("gpt-5-codex"));
-    expect(sent[0]!.args[5]).toBe(0);
-    expect(callsTo(ctx, "setThreadModel")).toHaveLength(0);
+    expect(sent[0]!.args[5]).toBe(1);
     expect(composer(ctx).text).toBe(text);
   },
 );
@@ -413,12 +417,14 @@ step(
 step(
   "the second thread's MC answers an access change to it without moving the thread",
   async (ctx: World) => {
+    // The pick's own save moved the thread on; the access change must not.
+    const before = ctx.fake!.currentThread("t2")?.selectionRevision;
     ctx.fake!.override("setRuntimeMode", async () => undefined);
     await pressKey(ctx, "Ctrl+O");
     await settle(ctx);
     await chooseInPicker(ctx, "Supervised");
     expect(callsTo(ctx, "setRuntimeMode").map((call) => call.args[0])).toEqual(["t1", "t2"]);
-    expect(ctx.fake!.currentThread("t2")?.selectionRevision).toBe(0);
+    expect(ctx.fake!.currentThread("t2")?.selectionRevision).toBe(before);
   },
 );
 
