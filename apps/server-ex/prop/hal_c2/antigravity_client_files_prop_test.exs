@@ -128,14 +128,21 @@ defmodule HalC2.AntigravityClientFilesPropTest do
 
   # Where the system takes `path`, with folders made as needed: `realpath -m`
   # follows every link and reads each `..` after what came before it. It reads a
-  # link loop as a name not yet made, so a path through one (`realpath -e` says
-  # so) resolves nowhere.
+  # link loop as a name not yet made and keeps that link in its answer, as it keeps
+  # no other, so a path whose answer still holds a link resolves nowhere. That
+  # covers a loop that closes only once a missing folder is made
+  # (`a -> missing/../a`), where `realpath -e` stops at the missing folder instead.
   defp resolved(path) do
     {target, 0} = System.cmd("realpath", ["-m", "--", path])
     target = String.trim_trailing(target, "\n")
+    if through_link?(target), do: nil, else: target
+  end
 
-    {said, _} = System.cmd("realpath", ["-e", "--", target], stderr_to_stdout: true)
-    if said =~ "Too many levels of symbolic links", do: nil, else: target
+  defp through_link?(path) do
+    path
+    |> Path.split()
+    |> Enum.scan(&Path.join(&2, &1))
+    |> Enum.any?(&match?({:ok, %File.Stat{type: :symlink}}, File.lstat(&1)))
   end
 
   defp inside?(path, ws), do: path == ws or String.starts_with?(path, ws <> "/")

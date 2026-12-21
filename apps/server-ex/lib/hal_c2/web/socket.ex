@@ -54,8 +54,10 @@ defmodule HalC2.Web.Socket do
   # `code_change/3` for them: each callback first brings an older state up to date. A key
   # the version before can ignore keeps the number, so going back in place still reads
   # the state: `unreached` and `services` are such keys, and their absence is what is
-  # migrated.
-  @state_version 13
+  # migrated. Version 14 is not such a key: its `scopes` may be an exact grant, which the
+  # version before would read as whole legacy parents, so going back closes the socket
+  # (`from_newer/1`) and the client reconnects with the grant the store keeps.
+  @state_version 14
   defguardp outdated(state)
             when not is_map_key(state, :v) or :erlang.map_get(:v, state) != @state_version or
                    not is_map_key(state, :unreached) or not is_map_key(state, :services) or
@@ -217,7 +219,9 @@ defmodule HalC2.Web.Socket do
 
         if scope == nil,
           do: subscribe(state, id, shape, offset),
-          else: {:push, Protocol.encode(error_frame(id, "#{scope} is required")), state}
+          else:
+            {:push, Protocol.encode(error_frame(id, HalC2.Auth.Scopes.required_error(scope))),
+             state}
 
       {:ok, {:more, id, items}} ->
         {:ok, more(state, id, items)}
@@ -702,13 +706,7 @@ defmodule HalC2.Web.Socket do
     if scope == nil do
       run_rpc(state, id, environment, method, payload)
     else
-      error = %{
-        "_tag" => "EnvironmentScopeRequiredError",
-        "requiredScope" => scope,
-        "message" => "#{scope} is required"
-      }
-
-      reply_traced(id, method, started, {:error, error})
+      reply_traced(id, method, started, {:error, HalC2.Auth.Scopes.required_error(scope)})
       state
     end
   end
@@ -795,7 +793,25 @@ defmodule HalC2.Web.Socket do
        when mc != node() and method in @session_methods,
        do: {:error, @session_elsewhere}
 
-  defp call_mc(state, socket, mc, method, payload, timeout) do
+  # A link's scopes must be ones the caller may hand out. The MC making it checks that
+  # too, but one from before the scope split reads a legacy scope as everything split
+  # from it, so it is checked here first, whichever MC makes the link.
+  defp call_mc(state, socket, mc, "hal-c2.createPairingLink" = method, payload, timeout) do
+    requested =
+      if is_map(payload),
+        do: Map.get(payload, "scopes", HalC2.Auth.standard_scopes()),
+        else: HalC2.Auth.standard_scopes()
+
+    if state.scopes == :all or not is_list(requested) or
+         HalC2.Auth.Scopes.covers?(state.scopes, requested),
+       do: forward(state, socket, mc, method, payload, timeout),
+       else: {:error, "invalid pairing link scopes"}
+  end
+
+  defp call_mc(state, socket, mc, method, payload, timeout),
+    do: forward(state, socket, mc, method, payload, timeout)
+
+  defp forward(state, socket, mc, method, payload, timeout) do
     {module, fun, args} =
       cond do
         method in @mc_scoped_methods ->
@@ -995,53 +1011,12 @@ defmodule HalC2.Web.Socket do
   # in each window, or one made before the last is gone), each with the
   # sequence of the snapshot it was sent.
   defp subscribe(state, id, {:terminal, mc, input}, resume) do
-    key = {input["threadId"], input["terminalId"]}
+    case HalC2.Rpc.terminal_watch(input, state.scopes) do
+      {:ok, input} ->
+        attach_terminal(state, id, mc, input, resume)
 
-    case remote(mc, HalC2.Terminal, :attach, [input, self()]) do
-      {:ok, {:ok, snapshot}} ->
-        frame = %{"type" => "snapshot", "snapshot" => snapshot}
-
-        windows =
-          if match?(%{acks: true}, resume) do
-            {:send, window} = OutputWindow.offer(OutputWindow.new(), frame)
-            Map.put(state.terminal_windows, id, window)
-          else
-            Map.delete(state.terminal_windows, id)
-          end
-
-        state = %{
-          state
-          | terminal_windows: windows,
-            subs: Map.put(state.subs, id, {:terminal, mc, key}),
-            by_terminal:
-              Map.update(
-                state.by_terminal,
-                key,
-                %{id => snapshot["sequence"]},
-                &Map.put(&1, id, snapshot["sequence"])
-              )
-        }
-
-        {:push, Protocol.encode(%{"t" => "terminal", "id" => id, "event" => frame}),
-         watch_terminal(state, mc, key)}
-
-      # A resumed attach to a terminal the user closed: the subscription stays, and is
-      # sent the snapshot of the terminal's next process should it open again.
-      {:ok, {:closed, event}} ->
-        state = %{
-          state
-          | terminal_windows: Map.delete(state.terminal_windows, id),
-            subs: Map.put(state.subs, id, {:terminal, mc, key}),
-            by_terminal: Map.update(state.by_terminal, key, %{id => nil}, &Map.put(&1, id, nil))
-        }
-
-        {:push, Protocol.encode(%{"t" => "terminal", "id" => id, "event" => event}), state}
-
-      {:ok, {:error, %{} = error}} ->
-        {:push, Protocol.encode(error_frame(id, error)), state}
-
-      {_, reason} ->
-        {:push, Protocol.encode(error_frame(id, reason)), state}
+      {:error, scope} ->
+        {:push, Protocol.encode(error_frame(id, HalC2.Auth.Scopes.required_error(scope))), state}
     end
   end
 
@@ -1142,6 +1117,57 @@ defmodule HalC2.Web.Socket do
 
       result ->
         watched_sub(state, id, shape, result)
+    end
+  end
+
+  defp attach_terminal(state, id, mc, input, resume) do
+    key = {input["threadId"], input["terminalId"]}
+
+    case remote(mc, HalC2.Terminal, :attach, [input, self()]) do
+      {:ok, {:ok, snapshot}} ->
+        frame = %{"type" => "snapshot", "snapshot" => snapshot}
+
+        windows =
+          if match?(%{acks: true}, resume) do
+            {:send, window} = OutputWindow.offer(OutputWindow.new(), frame)
+            Map.put(state.terminal_windows, id, window)
+          else
+            Map.delete(state.terminal_windows, id)
+          end
+
+        state = %{
+          state
+          | terminal_windows: windows,
+            subs: Map.put(state.subs, id, {:terminal, mc, key}),
+            by_terminal:
+              Map.update(
+                state.by_terminal,
+                key,
+                %{id => snapshot["sequence"]},
+                &Map.put(&1, id, snapshot["sequence"])
+              )
+        }
+
+        {:push, Protocol.encode(%{"t" => "terminal", "id" => id, "event" => frame}),
+         watch_terminal(state, mc, key)}
+
+      # A resumed attach to a terminal the user closed: the subscription stays, and is
+      # sent the snapshot of the terminal's next process should it open again.
+      {:ok, {:closed, event}} ->
+        state = %{
+          state
+          | terminal_windows: Map.delete(state.terminal_windows, id),
+            subs: Map.put(state.subs, id, {:terminal, mc, key}),
+            by_terminal: Map.update(state.by_terminal, key, %{id => nil}, &Map.put(&1, id, nil))
+        }
+
+        {:push, Protocol.encode(%{"t" => "terminal", "id" => id, "event" => event}), state}
+
+      {:ok, {:error, %{} = error}} ->
+        {:push, Protocol.encode(error_frame(id, error)), state}
+
+      {_, reason} ->
+        {:push, Protocol.encode(error_frame(id, reason)), state}
     end
   end
 
@@ -1851,7 +1877,11 @@ defmodule HalC2.Web.Socket do
 
   # Version 13 with `watching`: watches that answer late are answered from it.
   defp migrate(%{v: 13} = state) when not is_map_key(state, :watching),
-    do: Map.put(state, :watching, %{})
+    do: state |> Map.put(:watching, %{}) |> migrate()
+
+  # Version 14: `scopes` may be an exact grant (`HalC2.Auth.Scopes`); a legacy one is
+  # read as such, so nothing changes.
+  defp migrate(%{v: 13} = state), do: state |> Map.put(:v, 14) |> migrate()
 
   defp migrate(state), do: state
 
@@ -1871,11 +1901,14 @@ defmodule HalC2.Web.Socket do
         HalC2.Auth.session_subject(state.session) == "desktop-bootstrap"
 
   defp allowed?(%{scopes: :all}, _scope), do: true
-  defp allowed?(%{scopes: scopes}, scope), do: scope in scopes
+  # A socket opened before the scope split, its state upgraded in place, holds its grant
+  # as written until its next session check: read it as the grant it is.
+  defp allowed?(%{scopes: scopes}, scope), do: scope in HalC2.Auth.Scopes.effective(scopes)
 
-  # The scope each shape needs.
-  defp shape_scope({:terminal, _, _}), do: "terminal:operate"
-  defp shape_scope({:terminals, _}), do: "terminal:operate"
+  # The scope each shape needs. A terminal's subscription is checked as it attaches, by
+  # what the attach would do (`HalC2.Rpc.terminal_watch/2`).
+  defp shape_scope({:terminal, _, _}), do: []
+  defp shape_scope({:terminals, _}), do: "terminal:read"
   # By environment, as its MC form needs, wherever it is served.
   defp shape_scope({:environment, _, shape}) do
     {:ok, local} = Protocol.at_mc(shape, node())
@@ -1888,16 +1921,19 @@ defmodule HalC2.Web.Socket do
   # thread needs to read threads as well as write.
   defp shape_scope({:git_action, _, %{"action" => action, "threadId" => thread}})
        when action in ["create_pr", "commit_push_pr"] and is_binary(thread),
-       do: ["orchestration:operate", "orchestration:read"]
+       do: ["orchestration:operate", "orchestration:read", "source-control:write"]
 
   # Starting a server upgrade is `server.updateServer` by subscription, so it asks
   # what that RPC asks (#1782), not merely operate.
-  defp shape_scope({:server_update, _, _}), do: ["access:write", "terminal:operate"]
+  defp shape_scope({:server_update, _, _}),
+    do: ["access:write", "terminal:operate", "environment:maintain"]
 
-  defp shape_scope({kind, _, _}) when kind in [:git_action, :preview_automation],
-    do: "orchestration:operate"
+  defp shape_scope({:git_action, _, _}), do: ["orchestration:operate", "source-control:write"]
+  defp shape_scope({:preview_automation, _, _}), do: "preview:operate"
 
   defp shape_scope({:desktop_update_control, _}), do: "orchestration:operate"
+  # An MC's processes and their command lines, as `server.getProcessDiagnostics` shows.
+  defp shape_scope({:resource_telemetry, _}), do: "diagnostics:read"
   defp shape_scope(_shape), do: "orchestration:read"
 
   # The subscriptions watching `mc`'s config under one of `refs`.

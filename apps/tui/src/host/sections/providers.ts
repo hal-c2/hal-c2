@@ -29,6 +29,15 @@ interface WireProvider {
   readonly driver: string;
   readonly displayName?: string;
   readonly enabled?: boolean;
+  /** The runtime's reading of the provider: "warning" keeps a signed-in account signed in. */
+  readonly status?: string;
+  readonly auth?: {
+    readonly status?: string;
+    readonly type?: string;
+    /** The signed-in account, apart from every text shown as is: shown only on request. */
+    readonly email?: string;
+  };
+  readonly message?: string;
   readonly instanceSettings?: ReadonlyArray<WireField>;
 }
 
@@ -87,6 +96,11 @@ type Json = Record<string, unknown>;
 const object = (value: unknown): Json =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Json) : {};
 
+/** The instance with its Codex login source set: HAL-C2's ChatGPT account, or the CLI's own. */
+function setupMode(instance: Json, mode: "managed" | "existing"): Json {
+  return { ...instance, config: { ...object(instance.config), setupMode: mode } };
+}
+
 /** The instance as the MC reads it: its own entry, else a built-in's `providers.<driver>` slot. */
 function instanceOf(settings: Json, id: string, driver: string): Json {
   const own = object(settings.providerInstances)[id];
@@ -128,6 +142,13 @@ const LOCAL: Machine = {
   host: null,
 };
 
+/** What the list says about an instance: on or off, whether it is signed in, and a warning. */
+function stateText(provider: WireProvider): string {
+  if (provider.enabled === false) return "off";
+  const signedIn = provider.auth?.status === "authenticated" ? " · signed in" : "";
+  return `on${signedIn}${provider.status === "warning" ? " · ⚠ warning" : ""}`;
+}
+
 export function providersSection(host: SectionHost): SettingsSection {
   const { client } = host;
   let providers: WireProvider[] = [];
@@ -136,6 +157,180 @@ export function providersSection(host: SectionHost): SettingsSection {
   let error: string | null = null;
   let openId: string | null = null;
   let generation = 0;
+  // The page's own: the account email is hidden until asked for, and a sign-in
+  // started here reports into `signIn` until the page leaves the provider.
+  let revealed = false;
+  let signIn: { readonly message: string; readonly tone: "dim" | "warning" } | null = null;
+  let stopSignIn: (() => void) | null = null;
+  // The running sign-in's id, and whether it takes a pasted address, from its stream.
+  let flow: { readonly id: string; readonly paste: boolean } | null = null;
+  // Counts Connect presses, so only the latest one's stream may report.
+  let attempt = 0;
+  // The sign-in the latest Connect started: its id once the MC names it (its stream or the
+  // start's reply, even after the page left), whether it is over, and the start in flight.
+  let started: { id: string | null; over: boolean; settled: Promise<void> } | null = null;
+  // Counts leaves, so a sign-in whose save lands after the page left does not start.
+  let visit = 0;
+  const leaveProvider = () => {
+    visit += 1;
+    stopSignIn?.();
+    stopSignIn = null;
+    flow = null;
+    started = null;
+    revealed = false;
+    signIn = null;
+  };
+
+  /** What a sign-in's state tells the user: the link to open, else the MC's own words. */
+  const signInText = (state: {
+    readonly phase?: string;
+    readonly message?: string | null;
+    readonly authorizationUrl?: string | null;
+  }) => {
+    const link = state.authorizationUrl ?? null;
+    if (state.phase === "waiting" && link) {
+      return { message: `Open ${link} to sign in with OpenAI.`, tone: "dim" as const };
+    }
+    if (!state.message) return null;
+    return {
+      message: state.message,
+      tone: state.phase === "failed" ? ("warning" as const) : ("dim" as const),
+    };
+  };
+
+  /**
+   * Connects a ChatGPT account to a Codex instance: the instance becomes HAL-C2's to sign
+   * in (`setupMode`), then the sign-in starts. Its state, and what using Codex then counts
+   * against, arrive on the sign-in's own stream.
+   */
+  const connectChatGpt = (provider: WireProvider) => {
+    stopSignIn?.();
+    stopSignIn = null;
+    flow = null;
+    const at = visit;
+    const mine = ++attempt;
+    const current = () => visit === at && attempt === mine;
+    const record = { id: null as string | null, over: false, settled: Promise.resolve() };
+    started = record;
+    record.settled = host.track(
+      changeSettings(client, LOCAL, (current) =>
+        withInstance(
+          current as Json,
+          provider.instanceId,
+          setupMode(instanceOf(current as Json, provider.instanceId, provider.driver), "managed"),
+        ),
+      )
+        .then(() => {
+          if (!current()) return;
+          stopSignIn =
+            client.subscribeProviderAuth?.(provider.instanceId, (state) => {
+              if (!current()) return;
+              record.id = state.flowId ?? record.id;
+              record.over = ["succeeded", "failed", "cancelled"].includes(state.phase ?? "");
+              signIn = signInText(state) ?? signIn;
+              flow =
+                state.flowId &&
+                (state.phase === "waiting" || state.phase === "verifying") &&
+                state.interaction?.type === "browser"
+                  ? { id: state.flowId, paste: state.interaction.acceptsCallback === true }
+                  : null;
+              // Signed in: the page shows the account, not Connect.
+              if (state.phase === "succeeded") load();
+              host.refresh();
+            }) ?? null;
+          return client.mcCall("provider.auth.start", { instanceId: provider.instanceId });
+        })
+        .then(
+          // The sign-in's own stream tells how it goes; the reply only starts it.
+          (reply) => {
+            const named = (reply as { flowId?: string | null } | undefined)?.flowId;
+            if (record.id === null && named) record.id = named;
+            if (current()) load();
+          },
+          (cause) => {
+            // A failure lands on the page it started on, not on one opened since.
+            if (!current()) return;
+            signIn = { message: errorText(cause), tone: "warning" };
+            host.refresh();
+          },
+        ),
+    );
+  };
+
+  /** Completes the running sign-in from the address the browser ended on, when it could not reach the MC. */
+  const pasteCallback = (provider: WireProvider, callbackUrl: string) => {
+    const running = flow;
+    const at = visit;
+    if (running === null || callbackUrl.trim() === "") return;
+    void host.track(
+      client
+        .mcCall("provider.auth.complete", {
+          instanceId: provider.instanceId,
+          flowId: running.id,
+          callbackUrl: callbackUrl.trim(),
+        })
+        .then(
+          () => {},
+          (cause) => {
+            if (visit !== at) return;
+            signIn = { message: errorText(cause), tone: "warning" };
+            host.refresh();
+          },
+        ),
+    );
+  };
+
+  /**
+   * Falls back to the Codex CLI's own login: the page leaves the sign-in and the MC cancels
+   * it first, so it cannot finish into the managed home after the switch. An instance that
+   * signed in meanwhile keeps its account.
+   */
+  const useCodexCliLogin = (provider: WireProvider) => {
+    const running = started;
+    leaveProvider();
+    // A sign-in still starting is waited for, so its id is known; one that cannot be
+    // cancelled keeps the managed mode, and the user is told why.
+    const cancelled: Promise<boolean> =
+      running === null
+        ? Promise.resolve(true)
+        : running.settled.then(() =>
+            running.id === null || running.over
+              ? true
+              : client
+                  .mcCall("provider.auth.cancel", {
+                    instanceId: provider.instanceId,
+                    flowId: running.id,
+                  })
+                  .then(
+                    () => true,
+                    (cause) => {
+                      host.status(
+                        `Could not stop the ChatGPT sign-in: ${errorText(cause)}`,
+                        "error",
+                      );
+                      return false;
+                    },
+                  ),
+          );
+    void host.track(
+      cancelled
+        .then((stopped) => (stopped ? client.getServerConfig() : null))
+        .then((config) => {
+          if (config === null) return;
+          const now = (config.providers as unknown as WireProvider[] | undefined)?.find(
+            (known) => known.instanceId === provider.instanceId,
+          );
+          if (now?.auth?.status === "authenticated") {
+            load();
+            return;
+          }
+          edit(provider, (instance) => setupMode(instance, "existing"));
+        })
+        .catch((cause) => {
+          host.status(`Could not save ${provider.instanceId}: ${errorText(cause)}`, "error");
+        }),
+    );
+  };
 
   const load = () => {
     const asked = ++generation;
@@ -210,6 +405,63 @@ export function providersSection(host: SectionHost): SettingsSection {
     return { kind: "row", id: `field-${field.key}`, label: field.label, value: shown, run };
   };
 
+  /**
+   * Codex's ChatGPT account: the email (hidden until asked for), connecting one through
+   * HAL-C2, and, for a connected account that is signed out, falling back to the Codex
+   * CLI's own login.
+   */
+  const codexAccountRows = (provider: WireProvider, config: Json): SectionItem[] => {
+    const rows: SectionItem[] = [];
+    const auth = provider.auth;
+    const signedIn = auth?.status === "authenticated";
+    if (signedIn && auth?.type === "chatgpt" && auth.email) {
+      const email = auth.email;
+      rows.push({
+        kind: "row",
+        id: "account-email",
+        label: "Account",
+        value: revealed ? email : "hidden · Enter shows it",
+        run: () => {
+          revealed = !revealed;
+          host.refresh();
+        },
+      });
+    }
+    const managed = config.setupMode === "managed";
+    if (!signedIn) {
+      rows.push({
+        kind: "row",
+        id: "connect-chatgpt",
+        label: "Connect ChatGPT",
+        value: "",
+        run: () => connectChatGpt(provider),
+      });
+    }
+    if (managed && !signedIn) {
+      rows.push({
+        kind: "row",
+        id: "use-codex-cli",
+        label: "Use the Codex CLI's login",
+        value: "",
+        run: () => useCodexCliLogin(provider),
+      });
+    }
+    if (flow?.paste && !signedIn) {
+      rows.push({
+        kind: "row",
+        id: "paste-callback",
+        label: "Paste the final address",
+        value: "when its page did not load",
+        run: () =>
+          host.ask({ label: "Final address", placeholder: "http://localhost:…" }, (typed) =>
+            pasteCallback(provider, typed),
+          ),
+      });
+    }
+    if (signIn !== null) rows.push({ kind: "note", text: signIn.message, tone: signIn.tone });
+    return rows;
+  };
+
   return {
     id: "providers",
     commands: () => [
@@ -222,14 +474,17 @@ export function providersSection(host: SectionHost): SettingsSection {
       },
     ],
     open: () => {
+      leaveProvider();
       openId = null;
       load();
     },
     close: () => {
+      leaveProvider();
       generation += 1;
     },
     back: () => {
       if (openId === null) return false;
+      leaveProvider();
       openId = null;
       host.refresh();
       return true;
@@ -246,9 +501,10 @@ export function providersSection(host: SectionHost): SettingsSection {
             kind: "row",
             id: `provider-${entry.instanceId}`,
             label: entry.displayName ?? entry.instanceId,
-            value: entry.enabled === false ? "off" : "on",
-            tone: entry.enabled === false ? "dim" : "text",
+            value: stateText(entry),
+            tone: entry.enabled === false ? "dim" : entry.status === "warning" ? "warning" : "text",
             run: () => {
+              leaveProvider();
               openId = entry.instanceId;
               host.refresh();
               host.select("enabled");
@@ -269,6 +525,10 @@ export function providersSection(host: SectionHost): SettingsSection {
         run: () =>
           edit(provider, (current) => ({ ...current, enabled: provider.enabled === false })),
       });
+      if (provider.status === "warning" && provider.message) {
+        items.push({ kind: "note", text: provider.message, tone: "warning" });
+      }
+      if (provider.driver === "codex") items.push(...codexAccountRows(provider, config));
       if (fields.length === 0) {
         items.push({ kind: "note", text: "This provider declares no settings." });
       }

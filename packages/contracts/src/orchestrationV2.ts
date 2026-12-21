@@ -868,6 +868,12 @@ export const OrchestrationV2ProviderTurn = Schema.Struct({
   nodeId: NodeId,
   runAttemptId: Schema.NullOr(RunAttemptId),
   nativeTurnRef: Schema.NullOr(OrchestrationV2ProviderRef),
+  /**
+   * The provider conversation `nativeTurnRef` is in, when the provider thread can go on in
+   * another (Claude's `/clear`, a fresh Codex session): a rollback to the turn resumes this
+   * one (#3396, #3415).
+   */
+  nativeThreadRef: Schema.optional(OrchestrationV2ProviderRef),
   ordinal: PositiveInt,
   status: Schema.Literals([
     "pending",

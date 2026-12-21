@@ -252,7 +252,7 @@ step("one provider is disabled and another is unavailable", async (ctx: Controls
   });
 });
 
-async function openModelPicker(ctx: World): Promise<void> {
+export async function openModelPicker(ctx: World): Promise<void> {
   if (!ctx.host) await openOnThread(ctx);
   await pressKey(ctx, "Ctrl+Shift+M");
   await settle(ctx);

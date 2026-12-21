@@ -770,7 +770,7 @@ mod CODE-REVIEW-CLAIMS is
   eq counted(X, polls(X, F) C) = polls(X, if F < 5 then s F else F fi) C .
   eq counted(X, C) = C [owise] .
 
-  --- run/2: Checkout.prepare/6 fetches the head there is now.
+  --- run/2: Checkout.prepare/7 fetches the head there is now.
   crl [checkout] : { run(X, fetch) gh(S) C } => { run(X, out(S)) gh(S) C } if not unboxed(X, C) .
   rl [checkout] : run(X, here) gh(S) => run(X, out(S)) gh(S) .
 

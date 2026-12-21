@@ -35,6 +35,7 @@ import {
   type PlanItem,
   type PlanView,
   sameView,
+  slipText,
   SORTINGS,
   STATUSES,
   statusLabel,
@@ -767,6 +768,8 @@ export function plannerSection(host: SectionHost): SettingsSection {
         host.select(`action:${actionsFor(current.actions, "item")[0]?.id ?? ""}`);
       },
     });
+    const slip = slipText(item);
+    if (slip) items.push({ kind: "note", text: slip, tone: "warning" });
     if (item.notes) items.push({ kind: "blank" }, { kind: "note", text: item.notes });
     // The board's columns this task can move to, as a card dragged there.
     const targets =

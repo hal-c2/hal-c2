@@ -25,6 +25,11 @@ defmodule HalC2.Steps.Threads.MovingBetweenMachines do
 
   step "the project {string} on each machine is a checkout of the same repository",
        %{args: [title]} = context do
+    same_repository(context, title)
+  end
+
+  @doc "Gives each machine of the cluster a checkout of one repository, `title`."
+  def same_repository(context, title) do
     [local] = for {label, :local} <- context.machines, do: label
     context = World.create_project(context, title)
     root = World.project(context, title).root

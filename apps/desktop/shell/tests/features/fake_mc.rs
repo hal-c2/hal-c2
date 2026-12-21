@@ -605,6 +605,15 @@ impl FakeMc {
         }
     }
 
+    /// Lifts every hold and takes the held calls newest first: the MC takes
+    /// calls side by side, so one sent later may be taken first.
+    pub fn answer_held_newest_first(&mut self) {
+        self.holds.clear();
+        for answer in std::mem::take(&mut self.held).into_iter().rev() {
+            answer(self);
+        }
+    }
+
     /// Lifts every hold and forgets the held answers: what they answer never
     /// reached the MC.
     pub fn drop_held(&mut self) {

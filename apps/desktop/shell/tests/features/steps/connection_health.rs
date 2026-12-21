@@ -327,7 +327,7 @@ fn open_at(world: &mut World, origin: &str) -> Outcome {
 /// Connects the client again, and waits for the connection it had to go:
 /// the client drops it on its own thread, so until then the old one still
 /// reads as ready. A client the scenario never paired is paired now.
-fn reconnect(world: &mut World) -> Outcome {
+pub fn reconnect(world: &mut World) -> Outcome {
     if world.shell_subscriptions() == 0 {
         let origin = world.mc.origin();
         return open_at(world, &origin);

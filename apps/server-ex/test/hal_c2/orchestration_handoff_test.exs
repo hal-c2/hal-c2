@@ -160,6 +160,61 @@ defmodule HalC2.Orchestration.HandoffTest do
              "## Run 2\n\nUser: hi\n\nAssistant: hello"
   end
 
+  # #3397: a new conversation was handed the history from before a native `/clear`, the
+  # conversation the user had cleared.
+  test "a handoff starts after the latest Claude /clear, not a Codex one or one rolled back" do
+    on = fn rows, instance, status ->
+      Enum.map(rows, fn
+        {"run", run} ->
+          {"run", Map.merge(run, %{"providerInstanceId" => instance, "status" => status})}
+
+        row ->
+          row
+      end)
+    end
+
+    rows =
+      on.(turn(1, "before the clear", "noted"), "claudeAgent", "completed") ++
+        on.(turn(2, " /clear ", ""), "claudeAgent", "completed") ++
+        on.(turn(3, "after the clear", "fresh"), "claudeAgent", "completed") ++
+        on.(turn(4, "/clear", "a Codex reply"), "codex", "completed")
+
+    transcript = Handoff.transcript(state(rows), 5)
+    assert transcript =~ "User: after the clear"
+    assert transcript =~ "User: /clear\n\nAssistant: a Codex reply"
+    refute transcript =~ "before the clear"
+    refute transcript =~ "## Run 2"
+
+    # The PR writer reads the thread's work, which the `/clear` did not undo.
+    assert Handoff.transcript(state(rows), 5, 0, 60_000, cleared: true) =~ "before the clear"
+
+    # A revert past the `/clear` takes it back, and a failed one cleared nothing.
+    for status <- ~w(rolled_back failed) do
+      rows =
+        List.update_at(
+          rows,
+          Enum.find_index(rows, &match?({"run", %{"ordinal" => 2}}, &1)),
+          fn {"run", run} -> {"run", %{run | "status" => status}} end
+        )
+
+      assert Handoff.transcript(state(rows), 5) =~ "before the clear"
+    end
+
+    # A Claude instance of the settings' own clears too: its provider thread says so.
+    work =
+      on.(turn(1, "before the clear", "noted"), "claude-work", "completed") ++
+        (turn(2, "/clear", "")
+         |> on.("claude-work", "completed")
+         |> Enum.map(fn
+           {"run", run} -> {"run", Map.put(run, "providerThreadId", "pt-work")}
+           row -> row
+         end)) ++
+        [{"provider-thread", %{"id" => "pt-work", "driver" => "claudeAgent"}}] ++
+        turn(3, "after the clear", "fresh")
+
+    refute Handoff.transcript(state(work), 4) =~ "before the clear"
+  end
+
   # Found by the Claude goal property: a refused `/goal resume` handed "User: /goal
   # resume" to the thread's next turn, which Claude then got wrapped in that history.
   test "a goal control is not handed over as conversation, a goal's objective is" do
@@ -456,6 +511,186 @@ defmodule HalC2.Orchestration.HandoffTest do
 
     assert Handoff.transcript(state, 2) == "## Run 1\n\nUser: #{read}"
     assert Handoff.legacy_summary([user(quoted)]) == "#{@header}\n\nUser:\n#{read}"
+  end
+
+  # #3378: files, terminal excerpts and PR comments reached the next agent as raw links.
+  test "a message's references are handed over as their markers and what they captured" do
+    long = String.duplicate("e", 5_000)
+
+    context = %{
+      "version" => 1,
+      "records" => [
+        %{
+          "contextId" => "ctx_t",
+          "kind" => "terminal",
+          "terminalLabel" => "Build",
+          "lineStart" => 3,
+          "lineEnd" => 3,
+          "text" => "error: cart total"
+        },
+        %{
+          "contextId" => "ctx_r",
+          "kind" => "review-comment",
+          "filePath" => "cart.ex",
+          "rangeLabel" => "L4",
+          "startIndex" => 4,
+          "endIndex" => 4,
+          "sectionTitle" => "total",
+          "text" => long
+        }
+      ]
+    }
+
+    text =
+      "Why [Build](hal-c2-context://v1/terminal/ctx_t) and [L4](hal-c2-context://v1/review-comment/ctx_r)?"
+
+    message = %{"role" => "user", "text" => text, "context" => context}
+
+    state =
+      state([
+        {"run", %{"id" => "run-1", "ordinal" => 1, "status" => "completed"}},
+        {"message", Map.merge(message, %{"id" => "m1", "runId" => "run-1"})}
+      ])
+
+    transcript = Handoff.transcript(state, 2)
+    legacy = Handoff.legacy_summary([Map.put(message, "type", "user_message")])
+
+    for handed <- [transcript, legacy] do
+      refute handed =~ "hal-c2-context:"
+      assert handed =~ "Why [Terminal: Build; ref=ctx_t] and [Review comment: L4; ref=ctx_r]?"
+
+      assert handed =~
+               ~s(<context kind="terminal" id="ctx_t">\nterminal: Build\n3 | error: cart total\n</context>)
+
+      # The comment's 5,000 characters are cut to a share, and say so.
+      assert [_, comment] = String.split(handed, ~s(<context kind="review-comment" id="ctx_r">\n))
+      assert comment =~ ~r/\[\.\.\. \d+ characters cut here \.\.\.\]/
+      assert String.length(comment) < 2_200
+    end
+  end
+
+  # #3406's review: an earlier install's import keeps a record by its identity alone, and
+  # the payload of one without what its kind reads raised, so the thread could not go on.
+  test "a damaged record is handed over as unavailable, with the rest of the message" do
+    damaged = [
+      {"image", %{"name" => %{}}},
+      {"file", %{"sizeBytes" => [%{}]}},
+      {"terminal", %{"terminalLabel" => "Build"}},
+      {"element", %{"htmlPreview" => %{}}},
+      {"preview-annotation", %{"elements" => ["div"]}},
+      {"review-comment", %{"text" => 3}},
+      {"mention", %{"path" => %{}}},
+      {"skill", %{"name" => [%{}]}},
+      {"thread", %{"title" => %{}}}
+    ]
+
+    good = %{"contextId" => "ctx_m", "kind" => "mention", "path" => "lib/cart.ex"}
+
+    for {kind, fields} <- damaged do
+      record = Map.merge(%{"version" => 1, "contextId" => "ctx_d", "kind" => kind}, fields)
+
+      message = %{
+        "role" => "user",
+        "text" =>
+          "Why [D](hal-c2-context://v1/#{kind}/ctx_d) in [cart](hal-c2-context://v1/mention/ctx_m)?",
+        "context" => %{"version" => 1, "records" => [record, good]}
+      }
+
+      state =
+        state([
+          {"run", %{"id" => "run-1", "ordinal" => 1, "status" => "completed"}},
+          {"message", Map.merge(message, %{"id" => "m1", "runId" => "run-1"})}
+        ])
+
+      for handed <- [
+            Handoff.transcript(state, 2),
+            Handoff.legacy_summary([Map.put(message, "type", "user_message")])
+          ] do
+        assert handed =~ "; ref=ctx_d] in [Mention: cart; ref=ctx_m]?", kind
+        assert handed =~ ~s(<context kind="#{kind}" id="ctx_d" unavailable="true"/>), kind
+        assert handed =~ ~s(<context kind="mention" id="ctx_m">\npath: lib/cart.ex\n</context>)
+      end
+    end
+  end
+
+  # #3406's review: the PR description writer was handed what a message's references
+  # captured, and its words are published.
+  test "the PR writer's transcript has a reference's marker without what it captured" do
+    record = %{
+      "contextId" => "ctx_t",
+      "kind" => "terminal",
+      "terminalLabel" => "Build",
+      "lineStart" => 3,
+      "lineEnd" => 3,
+      "text" => "AWS_SECRET=hunter2"
+    }
+
+    message = %{
+      "role" => "user",
+      "text" => "Fix [Build](hal-c2-context://v1/terminal/ctx_t)",
+      "context" => %{"version" => 1, "records" => [record]}
+    }
+
+    state =
+      state([
+        {"run", %{"id" => "run-1", "ordinal" => 1, "status" => "completed"}},
+        {"message", Map.merge(message, %{"id" => "m1", "runId" => "run-1"})}
+      ])
+
+    assert Handoff.transcript(state, 2) =~ "AWS_SECRET=hunter2"
+
+    bare = Handoff.transcript(state, 2, 0, 60_000, running: true, captured: false)
+    assert bare =~ "User: Fix [Terminal: Build; ref=ctx_t]"
+    refute bare =~ "hunter2"
+    refute bare =~ "<hal_c2_context"
+  end
+
+  test "an imported message too long with its references keeps its words, never only them" do
+    long = String.duplicate("log line\n", 1_000)
+
+    context = %{
+      "version" => 1,
+      "records" =>
+        for n <- 1..20 do
+          %{
+            "contextId" => "ctx_#{n}",
+            "kind" => "terminal",
+            "terminalLabel" => "Build #{n}",
+            "lineStart" => 1,
+            "lineEnd" => 1_000,
+            "text" => long
+          }
+        end
+    }
+
+    links = Enum.map_join(1..20, " ", &"[B#{&1}](hal-c2-context://v1/terminal/ctx_#{&1})")
+
+    message = %{
+      "type" => "user_message",
+      "text" => "Why did these fail? " <> links,
+      "context" => context
+    }
+
+    summary = Handoff.legacy_summary([message])
+    assert String.length(summary) <= 32_000
+    assert summary =~ "User:\nWhy did these fail? [Terminal: B1; ref=ctx_1]"
+    assert summary =~ "[Its references did not fit.]"
+    refute summary =~ "<hal_c2_context"
+  end
+
+  # #3406's review: the words were told from the references by the envelope's opening in
+  # the rendered text, so a message that quoted one was cut there and said its
+  # references did not fit.
+  test "an imported message too long that holds an envelope's opening keeps its words" do
+    pasted = "An earlier handoff:\n\n<hal_c2_context version=\"1\">\n"
+    text = pasted <> String.duplicate("word ", 7_000) <> "the end"
+
+    summary = Handoff.legacy_summary([%{"type" => "user_message", "text" => text}])
+
+    assert String.length(summary) <= 32_000
+    assert String.ends_with?(summary, "word the end")
+    assert summary =~ "User:\n... word"
+    refute summary =~ "did not fit"
   end
 
   test "the user's answers to the agent's questions are handed over with what was asked" do

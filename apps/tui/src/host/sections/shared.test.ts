@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import type { TuiClient } from "../../connection.ts";
-import { createMachineList, type Machine } from "./shared.ts";
+import { createMachineList, type Machine, tickets } from "./shared.ts";
 
 /** A client whose config reads wait until the test answers them, in any order. */
 function slowClient() {
@@ -41,5 +41,19 @@ describe("createMachineList", () => {
     const heard: Machine[][] = [];
     list.follow((machines) => heard.push([...machines]));
     expect(heard.map((machines) => machines.map((machine) => machine.id))).toEqual([["here"]]);
+  });
+});
+
+describe("tickets", () => {
+  it("voids a request once a newer one of its kind starts, or the page closes", () => {
+    const asks = tickets<"read" | "open">();
+    const first = asks.next("read");
+    const open = asks.held("open");
+    expect(first()).toBe(true);
+    const second = asks.next("read");
+    expect([first(), second(), open()]).toEqual([false, true, true]);
+    asks.voidAll();
+    expect([second(), open()]).toEqual([false, false]);
+    expect(asks.held("open")()).toBe(true);
   });
 });

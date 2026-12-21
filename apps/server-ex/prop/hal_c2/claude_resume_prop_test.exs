@@ -24,7 +24,11 @@ defmodule HalC2.ClaudeResumePropTest do
   the next turn to resume (Upstream #34762). A turn whose run ended before Claude
   got it leaves where to resume as it found it, unless a later turn started meanwhile.
   After a `/clear` the thread records the session Claude went on in, and a new process
-  resumes that one whole, never the cleared one (Upstream #35054).
+  resumes that one whole, never the cleared one (Upstream #35054); the `/clear` turn
+  records no message of the cleared one as where a rewind to it resumes, even one it
+  started at after a rewind (#3320). A rewind to a turn from before a `/clear` resumes
+  the session that turn's message is in, which its provider turn records, not the
+  thread's new one (#3396).
   A turn stopped before Claude wrote leaves where to resume as it found it too, unless
   it went on in a new conversation: that one is resumed whole.
   """
@@ -127,11 +131,23 @@ defmodule HalC2.ClaudeResumePropTest do
   #   process resumed at (nil: the whole conversation, or a new one); turns: how many
   #   messages it has taken, which the fake numbers its answers by (uuid-N);
   #   pinned: the message a new process would resume at (@broken: one it cannot);
-  #   heads: the messages turns Claude answered ended at, which a rewind can go back
-  #   to; fresh: whether the provider thread holds no conversation yet (a rewind to
-  #   the thread's start makes it fresh again); n: a counter.
+  #   heads: the turns Claude answered, which a rewind can go back to, each the message
+  #   it ended at, the message it was sent as, and its result, whose `path` names the
+  #   Claude session it was in; pinned_in: that result and path of the head a rewind
+  #   pinned, whose session a new process resumes; fresh: whether the provider thread
+  #   holds no conversation yet (a rewind to the thread's start makes it fresh again);
+  #   n: a counter.
   def initial_state,
-    do: %{session: false, resumed: nil, turns: 0, pinned: nil, heads: [], fresh: true, n: 1}
+    do: %{
+      session: false,
+      resumed: nil,
+      turns: 0,
+      pinned: nil,
+      pinned_in: nil,
+      heads: [],
+      fresh: true,
+      n: 1
+    }
 
   def command(%{n: n} = state) do
     # Mostly when it matters: a turn a new process starts at the message a rewind went
@@ -144,7 +160,12 @@ defmodule HalC2.ClaudeResumePropTest do
         {if(pending, do: 6, else: 2),
          {:call, __MODULE__, :stopped, [n, frequency([{1, :halfway}, {2, :silent}])]}},
         {if(pending, do: 3, else: 1), {:call, __MODULE__, :unstarted, [n]}},
-        {if(state.fresh, do: 1, else: 2), {:call, __MODULE__, :cleared, [n]}},
+        # Mostly when it matters too: a `/clear` the new process starts at the message.
+        {cond do
+           state.fresh -> 1
+           pending -> 4
+           true -> 2
+         end, {:call, __MODULE__, :cleared, [n]}},
         {if(pending, do: 3, else: 1),
          {:call, __MODULE__, :abandoned, [n, frequency([{1, false}, {2, true}])]}},
         # Mostly when it matters: a live process with a message a new one would resume
@@ -189,15 +210,10 @@ defmodule HalC2.ClaudeResumePropTest do
   def precondition(state, {:call, _, :abandoned, [_n, true]}), do: not state.fresh
   def precondition(_state, _call), do: true
 
-  def next_state(state, _result, {:call, _, :answered, [_n]}) do
+  def next_state(state, result, {:call, _, :answered, [n]}) do
     state = message(unbroken(state))
-
-    %{
-      state
-      | pinned: nil,
-        heads: Enum.uniq(["uuid-#{state.turns}" | state.heads]),
-        fresh: false
-    }
+    head = %{head: "uuid-#{state.turns}", msg: "m#{n}", result: result, path: [:session]}
+    %{state | pinned: nil, heads: [head | state.heads], fresh: false}
   end
 
   # A new process fails at startup on @broken, and the turn goes on in a new
@@ -224,28 +240,34 @@ defmodule HalC2.ClaudeResumePropTest do
   def next_state(state, _result, {:call, _, :abandoned, [_n, false]}),
     do: opened(unbroken(state))
 
-  def next_state(state, _result, {:call, _, :abandoned, [_n, true]}) do
+  def next_state(state, result, {:call, _, :abandoned, [n, true]}) do
     state = message(opened(unbroken(state)))
 
-    %{
-      state
-      | pinned: nil,
-        heads: Enum.uniq(["uuid-#{state.turns}" | state.heads]),
-        fresh: false
+    head = %{
+      head: "uuid-#{state.turns}",
+      msg: "m#{n}b",
+      result: result,
+      path: [:next, :session]
     }
+
+    %{state | pinned: nil, heads: [head | state.heads], fresh: false}
   end
 
   # Claude goes on in a new session, which a new process resumes whole: nothing in it to
-  # go back to yet.
+  # go back to yet. The turns before it are still there to go back to, in the session
+  # they were in.
   def next_state(state, _result, {:call, _, :cleared, [_n]}),
-    do: %{message(state) | pinned: nil, heads: []}
+    do: %{message(state) | pinned: nil}
 
   # Back at the thread's start, no earlier turn is left to go back to.
   def next_state(state, _result, {:call, _, :rewind, [nil]}),
-    do: %{state | session: false, pinned: nil, heads: [], fresh: true}
+    do: %{state | session: false, pinned: nil, pinned_in: nil, heads: [], fresh: true}
+
+  def next_state(state, _result, {:call, _, :rewind, [@broken]}),
+    do: %{state | session: false, pinned: @broken, pinned_in: nil}
 
   def next_state(state, _result, {:call, _, :rewind, [head]}),
-    do: %{state | session: false, pinned: head}
+    do: %{state | session: false, pinned: head.head, pinned_in: Map.take(head, [:result, :path])}
 
   def next_state(state, _result, {:call, _, :release, []}), do: %{state | session: false}
 
@@ -261,7 +283,7 @@ defmodule HalC2.ClaudeResumePropTest do
     do: %{state | session: true, resumed: state.pinned, turns: 1, n: state.n + 1}
 
   def postcondition(state, {:call, _, :answered, [_n]}, seen),
-    do: answered?(unbroken(state), seen)
+    do: answered?(unbroken(state), seen) and in_pinned_session?(unbroken(state), seen)
 
   # Where a new process would resume, as the provider thread says, is the model's.
   def postcondition(state, {:call, _, :stopped, _} = call, seen),
@@ -286,12 +308,20 @@ defmodule HalC2.ClaudeResumePropTest do
   def postcondition(_state, {:call, _, :cleared, _}, seen),
     do:
       seen.status == "completed" and is_binary(seen.session) and seen.session != seen.before and
-        seen.head == nil
+        seen.head == nil and seen.turn_head == nil
 
   def postcondition(_state, {:call, _, :rewind, _}, seen), do: seen == :ok
   def postcondition(_state, {:call, _, :release, []}, seen), do: seen == :ok
 
   defp broken?(state), do: not state.session and state.pinned == @broken
+
+  # A new process at the message a rewind went back to resumes the session the message
+  # is in: the one the thread was in when its turn ended.
+  defp in_pinned_session?(%{session: false, pinned: head, pinned_in: %{} = at}, seen)
+       when is_binary(head),
+       do: seen.resume == get_in(at.result, at.path)
+
+  defp in_pinned_session?(_state, _seen), do: true
 
   # A new process resumes the thread's session: it has one, and no process is up.
   defp resumes?(state), do: not state.session and not state.fresh
@@ -322,7 +352,7 @@ defmodule HalC2.ClaudeResumePropTest do
           item["runId"] == run["id"],
           do: item["text"]
 
-    %{status: run["status"], reply: List.last(reply)}
+    %{status: run["status"], reply: List.last(reply), session: native_session(), resume: resume()}
   end
 
   # A turn the user stops, after Claude wrote part of its answer or before it wrote anything.
@@ -364,7 +394,7 @@ defmodule HalC2.ClaudeResumePropTest do
   end
 
   # Native `/clear`: Claude starts a new session, which the thread records, with nothing
-  # in it to resume at.
+  # in it to resume at, for the thread or a rewind to the turn (`turn_head`).
   def cleared(n) do
     before = native_session()
 
@@ -373,7 +403,13 @@ defmodule HalC2.ClaudeResumePropTest do
       |> send_message("/clear")
       |> await_run(&(&1["status"] in ["completed", "failed", "interrupted"]))
 
-    %{status: run["status"], session: native_session(), before: before, head: head()}
+    %{
+      status: run["status"],
+      session: native_session(),
+      before: before,
+      head: head(),
+      turn_head: turn_head(run["ordinal"])
+    }
   end
 
   # A turn whose new process Claude ends at startup, before it answers, for a reason other
@@ -471,9 +507,10 @@ defmodule HalC2.ClaudeResumePropTest do
     end
   end
 
-  # Rewinds to `head` (nil: the thread's start) as the orchestration does.
+  # Rewinds to `head` (nil: the thread's start) as the orchestration does: at the
+  # message its turn ended at, in the session that turn records (`Rollback`).
   def rewind(head) do
-    with {:ok, patch} <- ThreadRuntime.rollback(@tid, %{head: head}) do
+    with {:ok, patch} <- ThreadRuntime.rollback(@tid, rollback_plan(head)) do
       HalC2.Streams.transact(@tid, :thread, fn stream ->
         [id] = Map.keys(stream.entities["provider-thread"])
         # A patch that changes nothing is no change.
@@ -493,6 +530,21 @@ defmodule HalC2.ClaudeResumePropTest do
       end)
     end
   end
+
+  defp rollback_plan(%{head: head, msg: msg}) do
+    state = current()
+    run = Enum.find(StreamState.list(state, "run"), &(&1["userMessageId"] == msg))
+
+    turn =
+      state
+      |> StreamState.list("provider-turn")
+      |> Enum.find(&(&1["ordinal"] == run["ordinal"]))
+
+    ^head = get_in(turn, ["nativeTurnRef", "nativeId"])
+    %{head: head, head_thread: get_in(turn, ["nativeThreadRef", "nativeId"])}
+  end
+
+  defp rollback_plan(head), do: %{head: head}
 
   # The idle sweep lets go of the thread's Claude process.
   def release do
@@ -539,6 +591,25 @@ defmodule HalC2.ClaudeResumePropTest do
     case StreamState.list(current(), "provider-thread") do
       [thread] -> get_in(thread, ["nativeConversationHeadRef", "nativeId"])
       [] -> nil
+    end
+  end
+
+  # The message a rewind to run `ordinal` resumes at: its provider turn's.
+  defp turn_head(ordinal) do
+    current()
+    |> StreamState.list("provider-turn")
+    |> Enum.find_value(&(&1["ordinal"] == ordinal && get_in(&1, ["nativeTurnRef", "nativeId"])))
+  end
+
+  # The session the last Claude process started resumed (`--resume`).
+  defp resume do
+    with {:ok, text} <- File.read(System.fetch_env!("FAKE_CLAUDE_ARGV_LOG")),
+         [_ | _] = starts <- String.split(text, "\n", trim: true),
+         argv = JSON.decode!(List.last(starts)),
+         [_, session] <- Enum.drop_while(argv, &(&1 != "--resume")) |> Enum.take(2) do
+      session
+    else
+      _ -> nil
     end
   end
 

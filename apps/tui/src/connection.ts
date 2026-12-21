@@ -57,6 +57,7 @@ import {
   type VcsSwitchRefResult,
   McSettingsDocument,
   RunId,
+  TurnItemId,
   WS_METHODS,
 } from "@hal-c2/contracts";
 import {
@@ -67,6 +68,10 @@ import {
 } from "@hal-c2/client-runtime/connection";
 import {
   archiveThread as archiveThreadOp,
+  cancelQueuedRun,
+  editQueuedRun,
+  promoteQueuedRun,
+  startQueuedRun,
   createProject as createProjectOp,
   deleteThread as deleteThreadOp,
   forceStopThreadRun,
@@ -74,6 +79,7 @@ import {
   interruptibleThreadRun,
   respondToThreadApproval,
   respondToThreadUserInput,
+  allowSandboxHost,
   resumeThreadQueue,
   resumeThreadRun,
   setThreadAutoSettle as setThreadAutoSettleOp,
@@ -666,7 +672,7 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     context?: OrchestrationMessageContext,
     /** The thread's selectionRevision the pick was made against (refused as selection-stale once moved past). */
     selectionBase?: number,
-  ) => Promise<void>;
+  ) => Promise<number | undefined>;
   /** Register a local workspace as a project and return its generated id. */
   readonly createProject: (workspaceRoot: string) => Promise<ProjectId>;
   readonly createThread: (input: TuiCreateThreadInput) => Promise<ThreadId>;
@@ -685,6 +691,22 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly forceStop: (threadId: ThreadId, runId: string) => Promise<void>;
   /** Starts a held queue again (`queue.resume`). */
   readonly resumeQueue: (threadId: ThreadId) => Promise<void>;
+  /** A refusal notice's Allow: adds its host to the project's allowed hosts (`sandbox-host.allow`). */
+  readonly allowSandboxHost: (threadId: ThreadId, itemId: string) => Promise<void>;
+  /**
+   * Send a queued message now: it joins the running turn, or stops it and runs next (the MC
+   * decides which, `queued-message.promote-to-steer`); with no turn running it starts first
+   * (`queued-run.start`). `activeRunId` is the thread's running turn, if any.
+   */
+  readonly sendQueuedNow: (
+    threadId: ThreadId,
+    runId: string,
+    activeRunId: string | null,
+  ) => Promise<void>;
+  /** Saves a queued message's new text in its place in line (`queued-run.edit`). */
+  readonly editQueued: (threadId: ThreadId, runId: string, text: string) => Promise<void>;
+  /** Drops a queued message (`queued-run.cancel`). */
+  readonly removeQueued: (threadId: ThreadId, runId: string) => Promise<void>;
   /**
    * Resume a stopped run: the MC sends its unsent request again, or rejects with
    * why it cannot (the error's message is for the user).
@@ -710,10 +732,17 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     mode: ProviderInteractionMode,
   ) => Promise<number | undefined>;
   /**
-   * Make a model the thread's own, for an MC that keeps no selectionRevision: it
+   * Make a model the thread's own (`thread.model-selection.set`). With `selectionBase`,
+   * the revision the pick was made against, the MC refuses it as selection-stale once the
+   * thread moved past; without, it is for an MC that keeps no selectionRevision, which
    * takes a message's model into the thread only on a steer or a provider switch.
+   * Resolves to the selectionRevision the change moved the thread to, when the MC names one.
    */
-  readonly setThreadModel: (threadId: ThreadId, modelSelection: ModelSelection) => Promise<void>;
+  readonly setThreadModel: (
+    threadId: ThreadId,
+    modelSelection: ModelSelection,
+    selectionBase?: number,
+  ) => Promise<number | undefined>;
   readonly renameThread: (threadId: ThreadId, title: string) => Promise<void>;
   readonly archiveThread: (threadId: ThreadId) => Promise<void>;
   readonly unarchiveThread: (threadId: ThreadId) => Promise<void>;
@@ -1140,7 +1169,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
       runtime.runPromise(
         Effect.gen(function* () {
           const messageId = MessageIdSchema.make(yield* randomUuid);
-          yield* startThreadTurn(
+          const result = yield* startThreadTurn(
             buildThreadReplyTurn({
               thread,
               messageId,
@@ -1151,6 +1180,10 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
               ...(context ? { context } : {}),
             }),
           );
+          // The revision the message moved the thread's selection to, when it moved it.
+          return "selectionRevision" in result && typeof result.selectionRevision === "number"
+            ? result.selectionRevision
+            : undefined;
         }),
       ),
 
@@ -1253,8 +1286,35 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         forceStopThreadRun({ threadId, runId: RunId.make(runId) }).pipe(Effect.asVoid),
       ),
 
+    allowSandboxHost: (threadId, itemId) =>
+      runtime.runPromise(
+        allowSandboxHost({ threadId, itemId: TurnItemId.make(itemId) }).pipe(Effect.asVoid),
+      ),
+
     resumeQueue: (threadId) =>
       runtime.runPromise(resumeThreadQueue({ threadId }).pipe(Effect.asVoid)),
+
+    sendQueuedNow: (threadId, runId, activeRunId) =>
+      runtime.runPromise(
+        (activeRunId === null
+          ? startQueuedRun({ threadId, runId: RunId.make(runId) })
+          : promoteQueuedRun({
+              threadId,
+              queuedRunId: RunId.make(runId),
+              targetRunId: RunId.make(activeRunId),
+            })
+        ).pipe(Effect.asVoid),
+      ),
+
+    editQueued: (threadId, runId, text) =>
+      runtime.runPromise(
+        editQueuedRun({ threadId, runId: RunId.make(runId), text }).pipe(Effect.asVoid),
+      ),
+
+    removeQueued: (threadId, runId) =>
+      runtime.runPromise(
+        cancelQueuedRun({ threadId, runId: RunId.make(runId) }).pipe(Effect.asVoid),
+      ),
 
     resumeRun: (threadId, runId) =>
       runtime.runPromise(
@@ -1297,8 +1357,18 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         ),
       ),
 
-    setThreadModel: (threadId, modelSelection) =>
-      runtime.runPromise(updateThreadMetadata({ threadId, modelSelection }).pipe(Effect.asVoid)),
+    setThreadModel: (threadId, modelSelection, selectionBase) =>
+      runtime.runPromise(
+        updateThreadMetadata({
+          threadId,
+          modelSelection,
+          ...(selectionBase === undefined ? {} : { selectionBase }),
+        }).pipe(
+          Effect.map((result) =>
+            "selectionRevision" in result ? result.selectionRevision : undefined,
+          ),
+        ),
+      ),
 
     renameThread: (threadId, title) =>
       runtime.runPromise(

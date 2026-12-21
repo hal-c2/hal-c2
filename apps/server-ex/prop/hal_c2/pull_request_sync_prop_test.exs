@@ -1,7 +1,8 @@
 defmodule HalC2.PullRequestSyncPropTest do
   @moduledoc """
-  A state machine over two threads and the two pull requests they may link, against
-  `HalC2.PullRequests.Sync` reading a fake `gh`: links, the host's answer changing
+  A state machine over two threads and the three pull requests they may link, against
+  `HalC2.PullRequests.Sync` reading a fake `gh` (GitHub's 1 and 2) and a fake Bitbucket
+  REST API (Bitbucket's 3): links, the host's answer changing
   (open, merged, merged with no merge time yet, closed a moment ago, closed days ago),
   threads settled and unsettled,
   `request/1`, the 15 minutes between reads passing, and the Sync process restarting.
@@ -24,10 +25,10 @@ defmodule HalC2.PullRequestSyncPropTest do
     a link made later shows what the host answers then;
   - a thread whose stored links gain one that is not an object (hal-c2#2581) keeps
     its other links in the sweep, and no sweep fails over it;
-  - a read fetches the text of the newest comment (the quote a wake carries) only
+  - a read fetches the text of the newest GitHub comment (the quote a wake carries) only
     when no link to the pull request holds that comment yet, in one batch, and a read
     whose comments did not change fetches none;
-  - a read the host refuses (GitHub's FORBIDDEN) changes no link and is asked again at
+  - a read the host refuses (GitHub's FORBIDDEN, Bitbucket's HTTP 403) changes no link and is asked again at
     the next sweep, even of a pull request read lately; after 8 refused in a row its
     links are marked refused, those never read included, and the sweep leaves the pull
     request alone; a request reads it again, and a read the host answers clears the
@@ -45,7 +46,10 @@ defmodule HalC2.PullRequestSyncPropTest do
   @moduletag timeout: :infinity
 
   @threads ~w(t1 t2)
-  @numbers [1, 2]
+  @numbers [1, 2, 3]
+  # GitHub's pull requests; the rest are Bitbucket's.
+  @github [1, 2]
+  @bitbucket_path "/repositories/acme/shop/pullrequests/3"
   @fake_gh Path.expand("../../test/support/fake_gh.py", __DIR__)
   @slow 15 * 60_000
   @refusal_limit 8
@@ -72,12 +76,17 @@ defmodule HalC2.PullRequestSyncPropTest do
                 ])
 
                 project(home)
+                fake_bitbucket()
                 Process.delete({__MODULE__, :said})
                 host(initial_state().host)
                 run_commands(__MODULE__, cmds)
               after
                 HalC2.Prop.stop_services()
                 HalC2.Prop.restore_env()
+
+                for key <- [:http_log, :bitbucket],
+                    agent = Process.delete({__MODULE__, key}),
+                    do: Agent.stop(agent)
               end
 
             (result == :ok)
@@ -128,7 +137,7 @@ defmodule HalC2.PullRequestSyncPropTest do
       {2, {:call, __MODULE__, :sweeps, [@refusal_limit]}},
       {2, {:call, __MODULE__, :request, [oneof(@numbers)]}},
       {3, {:call, __MODULE__, :seen, [oneof(@numbers), oneof(~w(open merged closed))]}},
-      {3, {:call, __MODULE__, :comment, [oneof(@numbers)]}},
+      {3, {:call, __MODULE__, :comment, [oneof(@github)]}},
       {3, {:call, __MODULE__, :minutes_pass, []}},
       {2, {:call, __MODULE__, :restart, []}},
       {2, {:call, __MODULE__, :settle, [oneof(@threads)]}},
@@ -203,10 +212,11 @@ defmodule HalC2.PullRequestSyncPropTest do
     asked == expected and bodies == Enum.sort(news(state, expected))
   end
 
-  # The newest comment of each pull request in `reads` the host answers for, unless a
-  # link to it holds it already.
+  # The newest comment of each GitHub pull request in `reads` the host answers for,
+  # unless a link to it holds it already.
   defp news(state, reads) do
     for n <- reads,
+        n in @github,
         state.host[n] != :refused,
         said = Map.get(state.said, n, 0),
         said > 0,
@@ -322,14 +332,14 @@ defmodule HalC2.PullRequestSyncPropTest do
 
     asked(fn ->
       {:ok, _} =
-        dispatch(thread, %{
-          "type" => "thread.pull-request.link",
-          "host" => "github.com",
-          "repository" => "acme/app",
-          "number" => n,
-          "url" => "https://github.com/acme/app/pull/#{n}",
-          "source" => "manual"
-        })
+        dispatch(
+          thread,
+          Map.merge(ref(n), %{
+            "type" => "thread.pull-request.link",
+            "url" => url(n),
+            "source" => "manual"
+          })
+        )
 
       # The link is read at once; wait for that and for the snapshot to reach the rows.
       settle()
@@ -368,11 +378,7 @@ defmodule HalC2.PullRequestSyncPropTest do
     settle()
 
     asked(fn ->
-      HalC2.PullRequests.Sync.request(%{
-        "host" => "github.com",
-        "repository" => "acme/app",
-        "number" => n
-      })
+      HalC2.PullRequests.Sync.request(ref(n))
 
       flush_sync()
     end)
@@ -382,9 +388,7 @@ defmodule HalC2.PullRequestSyncPropTest do
     settle()
 
     asked(fn ->
-      HalC2.PullRequests.Sync.seen([
-        %{"host" => "github.com", "repository" => "acme/app", "number" => n, "state" => seen}
-      ])
+      HalC2.PullRequests.Sync.seen([Map.put(ref(n), "state", seen)])
 
       flush_sync()
     end)
@@ -443,6 +447,14 @@ defmodule HalC2.PullRequestSyncPropTest do
     end)
   end
 
+  defp ref(n) when n in @github,
+    do: %{"host" => "github.com", "repository" => "acme/app", "number" => n}
+
+  defp ref(n), do: %{"host" => "bitbucket.org", "repository" => "acme/shop", "number" => n}
+
+  defp url(n) when n in @github, do: "https://github.com/acme/app/pull/#{n}"
+  defp url(n), do: "https://bitbucket.org/acme/shop/pull-requests/#{n}"
+
   defp dispatch(thread, command) do
     ensure_thread(thread)
 
@@ -494,11 +506,18 @@ defmodule HalC2.PullRequestSyncPropTest do
     :ok
   end
 
-  # The numbers the fake host was asked about while `fun` ran, in order, one per read,
-  # and the comments whose text it was asked for, in order.
+  # The numbers the fake hosts were asked about while `fun` ran, in order, one per read,
+  # and the comments whose text GitHub was asked for, in order.
   defp asked(fun) do
     before = File.stat!(log()).size
+    served = length(HalC2.Test.FakeHttp.requests(http_log()))
     fun.()
+
+    bitbucket =
+      for %{"path" => @bitbucket_path} <-
+            Enum.drop(HalC2.Test.FakeHttp.requests(http_log()), served),
+          do: 3
+
     lines = binary_part(File.read!(log()), before, File.stat!(log()).size - before)
 
     requests =
@@ -513,6 +532,7 @@ defmodule HalC2.PullRequestSyncPropTest do
        query = request["query"] || ""
        if query =~ "PullRequestSummaries", do: numbers(query), else: []
      end)
+     |> Enum.concat(bitbucket)
      |> Enum.sort(),
      requests
      |> Enum.flat_map(fn request ->
@@ -565,6 +585,72 @@ defmodule HalC2.PullRequestSyncPropTest do
     :sys.get_state(HalC2.Shell)
   end
 
+  # Bitbucket's REST API, answering pull request 3 as `bitbucket/1` last said.
+  defp fake_bitbucket do
+    {:ok, log} = Agent.start(fn -> [] end)
+    {:ok, answer} = Agent.start(fn -> nil end)
+    Process.put({__MODULE__, :http_log}, log)
+    Process.put({__MODULE__, :bitbucket}, answer)
+    bitbucket(:open)
+
+    routes = %{@bitbucket_path => fn _conn -> Agent.get(answer, & &1) end}
+
+    {:ok, server} =
+      Supervisor.start_child(
+        Process.get({HalC2.Prop, :services}),
+        Supervisor.child_spec(
+          {Bandit, plug: {HalC2.Test.FakeHttp, {routes, log}}, port: 0, ip: :loopback},
+          id: :bitbucket
+        )
+      )
+
+    {:ok, {_, port}} = ThousandIsland.listener_info(server)
+    HalC2.Prop.put_system_env("HAL_C2_BITBUCKET_API_BASE_URL", "http://127.0.0.1:#{port}")
+    HalC2.Prop.put_system_env("HAL_C2_BITBUCKET_ACCESS_TOKEN", "token")
+    HalC2.Prop.put_system_env("HAL_C2_BITBUCKET_EMAIL", nil)
+    HalC2.Prop.put_system_env("HAL_C2_BITBUCKET_API_TOKEN", nil)
+  end
+
+  defp http_log, do: Process.get({__MODULE__, :http_log})
+
+  # Bitbucket answers pull request 3 as `answer` says: a 403 for a refusal, as for a
+  # private repository this account may not read.
+  defp bitbucket(:refused),
+    do: answer({403, %{"type" => "error", "error" => %{"message" => "Access denied."}}})
+
+  defp bitbucket(answer) do
+    now = System.system_time(:millisecond)
+
+    closed_on =
+      case answer do
+        ended when ended in [:merged, :closed] -> iso(now - 3_600_000)
+        :old_closed -> iso(now - 2 * 86_400_000)
+        _ -> nil
+      end
+
+    answer(
+      {200,
+       %{
+         "id" => 3,
+         "title" => "PR 3",
+         "state" =>
+           case answer do
+             :open -> "OPEN"
+             merged when merged in [:merged, :merged_untimed] -> "MERGED"
+             _closed -> "DECLINED"
+           end,
+         "draft" => false,
+         "links" => %{"html" => %{"href" => url(3)}},
+         "source" => %{"branch" => %{"name" => "feature/3"}, "commit" => %{"hash" => "abc"}},
+         "destination" => %{"branch" => %{"name" => "main"}},
+         "updated_on" => "2030-01-01T00:00:00Z",
+         "closed_on" => closed_on
+       }}
+    )
+  end
+
+  defp answer(reply), do: Agent.update(Process.get({__MODULE__, :bitbucket}), fn _ -> reply end)
+
   defp rules_path, do: Path.join(Process.get({__MODULE__, :home}), "rules.json")
   defp log_path, do: Path.join(Process.get({__MODULE__, :home}), "calls.jsonl")
   defp log, do: log_path()
@@ -572,13 +658,14 @@ defmodule HalC2.PullRequestSyncPropTest do
   defp host_now, do: Process.get({__MODULE__, :host}) || initial_state().host
   defp said_now, do: Process.get({__MODULE__, :said}) || %{}
 
-  # The host answers each pull request as `answers` says.
+  # The hosts answer each pull request as `answers` says.
   defp host(answers) do
     Process.put({__MODULE__, :host}, answers)
+    if Process.get({__MODULE__, :http_log}), do: bitbucket(answers[3])
     now = System.system_time(:millisecond)
 
     nodes =
-      Map.new(answers, fn {n, answer} ->
+      Map.new(Map.take(answers, @github), fn {n, answer} ->
         {"acme/app##{n}",
          %{
            "number" => n,

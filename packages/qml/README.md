@@ -20,3 +20,10 @@ path at it and the module URIs are the directories under it.
 
 Readers: apps/desktop and apps/mobile compile this tree into their packs. A user's `shell.qml` imports the same
 `HalC2.Bricks` URI wherever the tree lives in a checkout.
+
+## Tests
+
+`mise run qml:test` runs every `tst_*.qml` of the bricks (`HalC2/Bricks/test`) and of the plugins
+(`plugins/*/test`) with Ljós's runner, at the rev the desktop pins; CI runs the same task (the
+"QML tests" job in `desktop.yml`). `mise run qml:test -- --filter Case::function` runs one case.
+Set `LJOS` to use another `ljos` binary.

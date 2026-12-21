@@ -4,7 +4,7 @@ defmodule HalC2.Steps.Platform.AuthAndScopes do
   import ExUnit.Assertions
 
   alias HalC2.Test.Mc
-  alias HalC2.Test.Mc.World
+  alias HalC2.Test.Mc.{Terminal, World}
 
   @standard ~w(orchestration:read orchestration:operate terminal:operate review:write relay:read)
   @admin @standard ++ ~w(access:read access:write relay:write)
@@ -404,7 +404,8 @@ defmodule HalC2.Steps.Platform.AuthAndScopes do
   end
 
   step "a socket opened with that ticket may do anything the MC's own token may", context do
-    assert {:ok, @admin} = HalC2.Auth.ticket_scopes(context.ticket)
+    assert {:ok, scopes} = HalC2.Auth.ticket_scopes(context.ticket)
+    assert scopes == HalC2.Auth.Scopes.effective(@admin)
     client = Mc.connect(context.mc, "wsTicket=#{context.ticket}")
     # The MC's own token may watch the access list, which needs access:read.
     client = Mc.sub(client, 1, %{"type" => "authAccess"})
@@ -946,9 +947,11 @@ defmodule HalC2.Steps.Platform.AuthAndScopes do
   end
 
   step ~r/^only that call fails saying (?<scope>\S+) is required$/, %{args: [scope]} = context do
-    assert {:error, "#{scope} is required",
-            %{"_tag" => "EnvironmentScopeRequiredError", "requiredScope" => scope}} ==
+    assert {:error, message,
+            %{"_tag" => "EnvironmentScopeRequiredError", "requiredScope" => ^scope}} =
              context.refusal
+
+    assert message == "#{scope} is required"
 
     context
   end
@@ -2560,6 +2563,413 @@ defmodule HalC2.Steps.Platform.AuthAndScopes do
     context = %{context | mc: Mc.restart(context.mc), clients: %{}}
     token = context.link |> URI.parse() |> Map.fetch!(:fragment) |> URI.decode_query()
     assert {200, %{"access_token" => _}} = Mc.exchange(context.mc, token["token"])
+    context
+  end
+
+  # --- narrower scopes ------------------------------------------------------------------
+
+  @legacy_scopes @admin
+
+  # A session holding every scope but `scope`, named in the vocabulary that has it, so
+  # the grant is exact (`HalC2.Auth.Scopes`).
+  defp without_scope(context, scope) do
+    access = Mc.pair(HalC2.Auth.Scopes.all() -- [scope], "Narrow")
+    {:ok, session} = HalC2.Auth.session(access)
+    assert "orchestration:operate" in session.permissions
+    refute scope in session.permissions
+
+    context
+    |> World.put_client("device", socket!(context, access))
+    |> Map.merge(%{access: access, scope: scope, refusals: []})
+  end
+
+  step ~r/^a session without the scope "(?<scope>[^"]+)"$/, %{args: [scope]} = context do
+    without_scope(context, scope)
+  end
+
+  step ~r/^a session with the orchestration scopes but without "(?<scope>[^"]+)"$/,
+       %{args: [scope]} = context do
+    context = without_scope(context, scope)
+    {:ok, session} = HalC2.Auth.session(context.access)
+    assert ~w(orchestration:read orchestration:operate) -- session.permissions == []
+    context
+  end
+
+  # The calls behind each action, enough of them to cover what the action names. A call
+  # the scope did not stop would fail on its empty payload, never do the action.
+  @calls_for %{
+    "changes environment settings or keybindings" => [
+      {"hal-c2.writeSettings", %{"settings" => %{}, "version" => 0}},
+      {"hal-c2.upsertKeybinding", %{}},
+      {"server.removeKeybinding", %{}}
+    ],
+    "configures, signs in, installs or updates a provider" => [
+      {"hal-c2.addProviderInstance", %{"driver" => "codex", "label" => "Work"}},
+      {"provider.auth.start", %{}},
+      {"provider.install.start", %{}},
+      {"server.updateProvider", %{}}
+    ],
+    "updates the server or sends it a process signal" => [
+      {"server.reclaimStoreSpace", %{}},
+      {"server.signalProcess", %{}}
+    ],
+    "clones, pushes, switches branch or writes to a pull request" => [
+      {"sourceControl.cloneRepository", %{}},
+      {"sourceControl.publishRepository", %{}},
+      {"vcs.switchRef", %{}},
+      {"pullRequests.comment", %{}}
+    ],
+    "browses, searches or previews workspace files" => [
+      {"filesystem.browse", %{}},
+      {"projects.searchEntries", %{}},
+      {"projects.searchContents", %{}},
+      {"projects.readFile", %{}}
+    ],
+    "edits a file or saves a plan" => [
+      {"projects.writeFile",
+       %{"cwd" => "/nowhere", "relativePath" => "plan.md", "contents" => ""}}
+    ],
+    "controls a browser preview" => [
+      {"preview.open", %{}},
+      {"preview.navigate", %{}},
+      {"preview.close", %{}}
+    ],
+    "reads traces, host processes, resource history or usage" => [
+      {"server.getTraceDiagnostics", %{}},
+      {"server.getProcessDiagnostics", %{}},
+      {"server.getProcessResourceHistory", %{}},
+      {"server.getUsageSummary", %{}}
+    ],
+    "saves a project's scripts" => [
+      {"projects.mutate", %{"type" => "project.update", "projectId" => "p", "scripts" => []}}
+    ],
+    "creates a project with scripts" => [
+      {"projects.mutate", %{"type" => "project.create", "scripts" => [%{"id" => "build"}]}}
+    ],
+    "links to a file on the host" => [
+      {"assets.createUrl", %{"resource" => %{"_tag" => "workspace-file"}}},
+      {"assets.createUrl", %{"resource" => %{"_tag" => "media-file"}}}
+    ],
+    "points a provider at another program" => [
+      {"hal-c2.writeSettings",
+       %{"settings" => %{"providers" => %{"codex" => %{"binaryPath" => "/elsewhere/codex"}}}}}
+    ],
+    "clicks, types, navigates or uploads a file in a preview" => [
+      {"preview.forward", %{}},
+      {"preview.navigate", %{}},
+      {"previewAutomation.respond", %{}}
+    ]
+  }
+
+  # Subscriptions behind an action, refused with a frame naming the scope.
+  @shapes_for %{
+    "observes a terminal's history and output" => [
+      %{"type" => "terminal", "input" => %{"threadId" => "thread-1", "terminalId" => "default"}}
+    ],
+    "clicks, types, navigates or uploads a file in a preview" => [
+      %{"type" => "previewAutomation", "host" => %{"clientId" => "desktop-1"}}
+    ],
+    "watches the MC's processes" => [%{"type" => "resourceTelemetry"}]
+  }
+
+  step ~r/^it (?<action>changes environment settings or keybindings|configures, signs in, installs or updates a provider|updates the server or sends it a process signal|clones, pushes, switches branch or writes to a pull request|browses, searches or previews workspace files|edits a file or saves a plan|controls a browser preview|reads traces, host processes, resource history or usage|observes a terminal's history and output|saves a project's scripts|clicks, types, navigates or uploads a file in a preview|creates a project with scripts|links to a file on the host|points a provider at another program|watches the MC's processes)$/,
+       %{args: [action]} = context do
+    {calls, context} =
+      Enum.map_reduce(Map.get(@calls_for, action, []), context, fn {method, payload}, context ->
+        {reply, context} = World.call(context, method, payload, "device")
+        {{:call, method, reply}, context}
+      end)
+
+    {subs, client} =
+      @shapes_for
+      |> Map.get(action, [])
+      |> Enum.with_index(900)
+      |> Enum.map_reduce(World.client(context, "device"), fn {shape, id}, client ->
+        shape = Map.put(shape, "mc", Atom.to_string(node()))
+        client = Mc.sub(client, id, shape)
+        {frame, client} = Mc.await(client, &(&1["id"] == id and &1["t"] in ["error", "ok"]))
+        {{:sub, shape["type"], frame}, client}
+      end)
+
+    context |> World.put_client("device", client) |> Map.put(:refusals, calls ++ subs)
+  end
+
+  step ~r/^it approves a full-access MCP client$/, context do
+    response =
+      Mc.request(context.mc, :post, "/api/mcp/outside",
+        bearer: context.access,
+        json: %{"folder" => "/nowhere", "access" => "full-access"}
+      )
+
+    Map.put(context, :refusals, [{:http, "/api/mcp/outside", response}])
+  end
+
+  step "the call is refused for the missing scope", context do
+    scope = context.scope
+    legacy = HalC2.Auth.Scopes.legacy(scope)
+    assert context.refusals != []
+
+    for refusal <- context.refusals do
+      case refusal do
+        {:call, method, reply} ->
+          assert {:error, message,
+                  %{
+                    "_tag" => "EnvironmentScopeRequiredError",
+                    "requiredScope" => ^legacy,
+                    "requiredPermission" => ^scope
+                  }} = reply,
+                 method
+
+          assert message == "#{scope} is required"
+
+        {:sub, type, frame} ->
+          assert %{"t" => "error", "reason" => reason} = frame, type
+          assert reason == "#{scope} is required", type
+
+        {:http, path, response} ->
+          assert {403, _,
+                  %{
+                    "_tag" => "EnvironmentScopeRequiredError",
+                    "code" => "insufficient_scope",
+                    "requiredScope" => ^legacy,
+                    "requiredPermission" => ^scope
+                  }} = response,
+                 path
+      end
+    end
+
+    context
+  end
+
+  # An older client knows the scopes of `@legacy_scopes` alone; its link was minted with
+  # the newer ones, leaving one out.
+  step "a client that does not know a newly added scope", context do
+    {:ok, link} =
+      HalC2.Auth.create_pairing_link(%{
+        "scopes" => HalC2.Auth.Scopes.all() -- ["settings:write"],
+        "label" => "Older client"
+      })
+
+    Map.put(context, :token, link["credential"])
+  end
+
+  step "it pairs or reads its permissions", context do
+    assert {200, %{"access_token" => access} = grant} = Mc.exchange(context.mc, context.token)
+
+    assert {200, _, session} =
+             Mc.request(context.mc, :get, "/api/auth/session", bearer: access)
+
+    {clients, context} =
+      context
+      |> World.put_client("device", socket!(context, access))
+      |> World.call("hal-c2.clients", %{}, "device")
+
+    assert {:ok, clients} = clients
+    [listed] = Enum.filter(clients, & &1["current"])
+
+    Map.merge(context, %{access: access, told: [grant, session, listed]})
+  end
+
+  step "scopes it does not know are left out of what it is told", context do
+    [grant, session, listed] = context.told
+    told = [String.split(grant["scope"]), session["scopes"], listed["scopes"]]
+
+    for scopes <- told do
+      assert scopes -- @legacy_scopes == []
+      assert "orchestration:operate" in scopes
+    end
+
+    # Newer clients read the exact grant beside it.
+    for permissions <- [grant["permissions"], session["permissions"], listed["permissions"]] do
+      assert "filesystem:read" in permissions
+      refute "settings:write" in permissions
+    end
+
+    context
+  end
+
+  step "it stays connected, with single features denied rather than the connection",
+       context do
+    # The left-out scope denies its feature, named by the scope the client knows.
+    {reply, context} =
+      World.call(context, "hal-c2.upsertKeybinding", %{}, "device")
+
+    assert {:error, _,
+            %{
+              "requiredScope" => "orchestration:operate",
+              "requiredPermission" => "settings:write"
+            }} =
+             reply
+
+    client = Mc.ws_client().send_json(World.client(context, "device"), %{"t" => "ping"})
+    {_, client} = Mc.await(client, &(&1["t"] == "pong"))
+    context = World.put_client(context, "device", client)
+
+    # A client paired before the split, in the vocabulary it knows, keeps every feature.
+    legacy = Mc.pair(@standard, "Paired before the split")
+    context = World.put_client(context, "legacy", socket!(context, legacy))
+
+    {replies, context} =
+      Enum.map_reduce(
+        ~w(projects.searchEntries server.getUsageSummary hal-c2.upsertKeybinding preview.close),
+        context,
+        fn method, context ->
+          {reply, context} = World.call(context, method, %{}, "legacy")
+          {{method, reply}, context}
+        end
+      )
+
+    for {method, reply} <- replies,
+        do:
+          refute(match?({:error, _, %{"_tag" => "EnvironmentScopeRequiredError"}}, reply), method)
+
+    context
+  end
+
+  # --- watching a terminal ---------------------------------------------------------------
+
+  # Two terminals the MC's own client opened: `live` at its prompt, `ended` whose shell
+  # exited. The watcher is a session granted reading terminals, not operating them.
+  step "a session that may read terminals but not operate them", context do
+    {_, context} =
+      Terminal.open!(context, %{"threadId" => "th-watch", "terminalId" => "ended"})
+
+    ended = context.terminal
+    {_, context} = Terminal.attach!(context, "default", ended)
+    context = Terminal.write(context, "default", "echo gone''-now; exit 0\n", ended)
+    {_, context} = Terminal.await_event(context, "default", &(&1["type"] == "exited"))
+
+    {_, context} = Terminal.open!(context, %{"threadId" => "th-watch", "terminalId" => "live"})
+    live = context.terminal
+    {_, context} = Terminal.attach!(context, "default", live)
+    {_, context} = Terminal.run(context, "default", "echo before-''watch", live)
+
+    access = Mc.pair(~w(orchestration:read terminal:read), "Watcher")
+    {:ok, session} = HalC2.Auth.session(access)
+    assert "terminal:read" in session.permissions
+    refute "terminal:operate" in session.permissions
+
+    context
+    |> World.put_client("watcher", socket!(context, access))
+    |> World.put_client("watcher-ended", socket!(context, access))
+    |> Map.merge(%{live: live, ended: ended, sizes: terminal_sizes([live, ended])})
+  end
+
+  # As clients attach: with the terminal's folder, their size, and asking to restart a
+  # shell that ended, all of which watching leaves out.
+  step "it observes a terminal", context do
+    asks = %{"cols" => 41, "rows" => 7, "restartIfNotRunning" => true}
+    {live, context} = Terminal.attach!(context, "watcher", Map.merge(context.live, asks))
+    {ended, context} = Terminal.attach!(context, "watcher-ended", Map.merge(context.ended, asks))
+    Map.put(context, :watched, %{live: live, ended: ended})
+  end
+
+  step "it sees the history and live output, including a session that has exited", context do
+    assert %{"status" => "running", "history" => history} = context.watched.live
+    assert history =~ "before-watch"
+
+    assert %{"status" => "exited", "exitCode" => 0, "history" => ended} = context.watched.ended
+    assert ended =~ "gone-now"
+
+    context = Terminal.write(context, "default", "echo live-''$((40+2))\n", context.live)
+    {_, _, context} = Terminal.await_output(context, "watcher", "live-42")
+    context
+  end
+
+  step "it cannot send input, resize, clear, restart or close it", context do
+    session = Map.take(context.live, ["threadId", "terminalId"])
+
+    calls = [
+      {"terminal.write", Map.put(session, "data", "echo typed-''by-watcher\n")},
+      {"terminal.resize", Map.merge(session, %{"cols" => 30, "rows" => 5})},
+      {"terminal.clear", session},
+      {"terminal.restart", context.live},
+      {"terminal.close", session},
+      {"terminal.open", Map.put(context.live, "terminalId", "opened-by-watcher")}
+    ]
+
+    context =
+      Enum.reduce(calls, context, fn {method, payload}, context ->
+        {reply, context} = World.call(context, method, payload, "watcher")
+
+        assert {:error, _, %{"requiredPermission" => "terminal:operate"}} = reply, method
+        context
+      end)
+
+    # Listing which terminals there are is watching too.
+    {listed, context} =
+      World.call(context, "terminal.list", %{"threadId" => "th-watch"}, "watcher")
+
+    assert {:ok, %{"terminalIds" => ids}} = listed
+    assert "live" in ids and "ended" in ids
+
+    # Nothing the watcher asked for reached the terminals: what the operator types
+    # next is the first thing after its own output, at the size it chose.
+    context = Terminal.write(context, "default", "echo after-''watch\n", context.live)
+    {output, _, context} = Terminal.await_output(context, "watcher", "after-watch")
+    refute output =~ "typed-by-watcher"
+    assert terminal_sizes([context.live, context.ended]) == context.sizes
+
+    assert %{status: "exited"} = terminal_state(context.ended)
+
+    assert Registry.lookup(HalC2.Terminal.Registry, {"th-watch", "opened-by-watcher"}) == []
+    context
+  end
+
+  defp terminal_state(input) do
+    [{pid, _}] =
+      Registry.lookup(HalC2.Terminal.Registry, {input["threadId"], input["terminalId"]})
+
+    :sys.get_state(pid)
+  end
+
+  defp terminal_sizes(inputs) do
+    for input <- inputs do
+      state = terminal_state(input)
+      {state.cols, state.rows}
+    end
+  end
+
+  # --- DPoP replay records -------------------------------------------------------------
+
+  step "a token exchange includes a valid proof but invalid subject credentials", context do
+    key = dpop_key()
+    proof = dpop_proof(key, "POST", url(context, "/oauth/token"))
+
+    form = %{
+      "grant_type" => "urn:ietf:params:oauth:grant-type:token-exchange",
+      "subject_token" => "not-a-pairing-credential",
+      "subject_token_type" => "urn:hal-c2:params:oauth:token-type:environment-bootstrap"
+    }
+
+    Map.merge(context, %{key: key, proof: proof, form: form})
+  end
+
+  step "the MC refuses the exchange", context do
+    assert {400, _, %{"error" => "invalid_grant"}} =
+             Mc.request(context.mc, :post, "/oauth/token",
+               form: context.form,
+               headers: [{"dpop", context.proof}]
+             )
+
+    context
+  end
+
+  step "it stores no replay marker for that proof", context do
+    assert {:ok, %{thumbprint: thumbprint, jti: jti}} =
+             HalC2.Auth.Dpop.verify_unclaimed(context.proof, "POST", url(context, "/oauth/token"))
+
+    assert :ets.lookup(HalC2.Auth.Dpop.table(), {thumbprint, jti}) == []
+
+    # So the same proof still pairs once it comes with a credential that is valid.
+    form = %{context.form | "subject_token" => HalC2.Auth.create_pairing_token(context.mc.store)}
+
+    assert {200, _, %{"token_type" => "DPoP"}} =
+             Mc.request(context.mc, :post, "/oauth/token",
+               form: form,
+               headers: [{"dpop", context.proof}]
+             )
+
     context
   end
 end

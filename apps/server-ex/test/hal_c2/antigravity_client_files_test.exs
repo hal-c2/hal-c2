@@ -63,6 +63,16 @@ defmodule HalC2.AntigravityClientFilesTest do
     assert File.ls!(ctx.outside) == ["x"]
   end
 
+  # `a` leads through a folder not made yet back to `a`: once the folders a write
+  # makes exist it is a loop, so it resolves nowhere and nothing is made.
+  test "a link that loops back through a missing folder is refused", ctx do
+    File.ln_s!("missing/../a", Path.join(ctx.ws, "a"))
+
+    assert outside?(write(ctx.ws, "a"))
+    assert outside?(write(ctx.ws, "a/f"))
+    assert File.ls!(ctx.ws) == ["a"]
+  end
+
   test "a link inside the workspace to a folder inside it is written through", ctx do
     File.mkdir_p!(Path.join(ctx.ws, "src"))
     File.ln_s!("src", Path.join(ctx.ws, "alias"))

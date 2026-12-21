@@ -93,10 +93,16 @@ export function isSafeLink(url: string): boolean {
  * is its separator there (`C:\R&amp;D\.t3` is `C:\R&D\.t3`).
  */
 export function linkDestination(authored: string): string {
-  const unescaped = WINDOWS_DRIVE_PATH.test(authored)
-    ? authored
-    : authored.replace(/\\([!-/:-@[-`{-~])/g, "$1");
-  return decodeEntities(unescaped);
+  // One pass, so an escaped `&` (`a\&amp;b` is `a&amp;b`) cannot start a reference.
+  const keepBackslashes = WINDOWS_DRIVE_PATH.test(authored);
+  let out = "";
+  let last = 0;
+  for (const match of authored.matchAll(/\\([!-/:-@[-`{-~])/g)) {
+    out += decodeEntities(authored.slice(last, match.index));
+    out += keepBackslashes ? match[0] : match[1]!;
+    last = match.index + match[0].length;
+  }
+  return out + decodeEntities(authored.slice(last));
 }
 
 /**

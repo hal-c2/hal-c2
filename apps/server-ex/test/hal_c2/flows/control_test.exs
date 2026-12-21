@@ -61,13 +61,26 @@ defmodule HalC2.Flows.ControlTest do
     test "an item whose run stops during its git ends with the stop" do
       Application.put_env(:hal_c2, :flow_node_types, [HalC2.Test.FlowNodes.InGit])
       Application.put_env(:hal_c2, :flow_test_hold, self())
-      run = spawn(fn -> ForEach.run(%{"items" => [1]}, %{"type" => "test.inGit"}, ctx()) end)
+      test = self()
+
+      # The run waits to be traced, so every process under it, the item and its git
+      # included, tells this test how it ended, however early that was.
+      run =
+        spawn(fn ->
+          receive do: (:go -> :ok)
+          send(test, {:ran, ForEach.run(%{"items" => [1]}, %{"type" => "test.inGit"}, ctx())})
+        end)
+
+      session = :trace.session_create(__MODULE__, self(), [])
+      on_exit(fn -> :trace.session_destroy(session) end)
+      :trace.process(session, run, true, [:procs, :set_on_spawn])
+      send(run, :go)
       assert_receive {:in_git, "r", item}, @wait
-      ref = Process.monitor(item)
 
       Process.exit(run, :shutdown)
 
-      assert_receive {:DOWN, ^ref, :process, _, :shutdown}, @wait
+      assert_receive {:trace, ^item, :exit, reason}, @wait
+      assert reason == :shutdown, "The item ended with #{inspect(reason)}: #{inspect(ended())}"
     end
 
     test "runs nothing over no items, and one item over a value that is not a list" do
@@ -797,6 +810,17 @@ defmodule HalC2.Flows.ControlTest do
     end
 
     :trace.session_destroy(session)
+  end
+
+  # What the run answered and how each process traced under it ended, as far as this
+  # test has heard.
+  defp ended do
+    receive do
+      {:ran, result} -> [{:ran, result} | ended()]
+      {:trace, pid, :exit, reason} -> [{pid, reason} | ended()]
+    after
+      0 -> []
+    end
   end
 
   # The run once `done?` holds for it, as the flow's stream says.

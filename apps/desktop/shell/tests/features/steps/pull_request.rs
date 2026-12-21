@@ -2392,7 +2392,7 @@ pub fn register(steps: &mut Steps) {
                 500.0,
             )?;
             let brick = shown(world)?;
-            let line = format!("acme/shop · feature/tax → main · {wanted}");
+            let line = format!("acme/shop · feature/tax › main · {wanted}");
             world.wait_for("the tab to draw the layer", move |w| {
                 brick.shows(w, &line).unwrap_or(false)
             })
@@ -2689,7 +2689,7 @@ pub fn register(steps: &mut Steps) {
                 detail["title"] == "Tax line fix"
                     && detail["body"] == "Rounds the tax line."
                     && detail["author"] == "octocat"
-                    && detail["branches"] == "feature/tax → main"
+                    && detail["branches"] == "feature/tax › main"
                     && detail["stateLabel"] == "Open"
                     && detail["behindBy"] == 2
                     && checks.len() == 1

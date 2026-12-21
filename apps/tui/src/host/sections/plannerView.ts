@@ -12,6 +12,8 @@ export interface PlanItem {
   readonly due?: string | null;
   readonly progress?: number | null;
   readonly derivedProgress?: number | null;
+  /** Days its due date moved past its baseline's: negative when it ends before. */
+  readonly slip?: number | null | undefined;
   readonly parent?: string | null;
   /** A milestone's: the tasks it waits for. */
   readonly after?: ReadonlyArray<string>;
@@ -402,4 +404,12 @@ export function moveCall(
     default:
       return update({ status: to });
   }
+}
+
+/** What a task's panel says of its baseline: how many days it ends after or before it. */
+export function slipText(item: PlanItem): string | null {
+  const slip = item.slip;
+  if (typeof slip !== "number" || slip === 0) return null;
+  const days = Math.abs(slip);
+  return `Ends ${days === 1 ? "1 day" : `${days} days`} ${slip > 0 ? "after" : "before"} its baseline`;
 }

@@ -1332,7 +1332,7 @@ fn register_keys(steps: &mut Steps) {
             wait_draws(world, &row, &headline)?;
             wait_draws(world, &row, &c[1])?;
             wait_draws(world, &row, &format!("P{}", c[2]))?;
-            wait_draws(world, &row, &format!("{} → {}", c[4], c[3]))
+            wait_draws(world, &row, &format!("{} › {}", c[4], c[3]))
         },
     );
 }
@@ -1438,7 +1438,7 @@ fn register_providers(steps: &mut Steps) {
             let name = name.unwrap_or_default().to_owned();
             let brick = shell(world)?;
             let row = format!("cliproxyapiInstanceText:{name}");
-            let wanted = format!("{} · in Settings → Providers", c[1]);
+            let wanted = format!("{} · in Settings › Providers", c[1]);
             world.wait_for_with(
                 |w| badge_of(w, brick, &name) == "Added" && text_of(w, brick, &row) == wanted,
                 |w| format!("{row} to say {wanted}, not {}", text_of(w, brick, &row)),

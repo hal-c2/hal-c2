@@ -37,7 +37,11 @@ defmodule HalC2.VcsWatchPropTest do
     only when the checkout is on the ended thread's own branch and that is not the default
     branch; a thread on another branch, or with a newer turn already running (its own
     branch then counts as no one's), leaves the pull request held as a refresh does
-    (legacy RunFinalizationService observerLive).
+    (legacy RunFinalizationService observerLive);
+  - a refresh while git stops answering (a stuck credential helper, an fsmonitor): the
+    watcher still answers a client that opens the checkout meanwhile, with what it held,
+    and once the read has run past its time limit it holds and shows what it did before,
+    pull request and counts included (hal-c2#3312); the next read shows the checkout.
   """
 
   use ExUnit.Case, async: false
@@ -88,6 +92,12 @@ defmodule HalC2.VcsWatchPropTest do
               {DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one},
               {HalC2.Vcs.Fetches, run: held}
             ])
+
+            # Git that never answers, put in place for one `hung_refresh/0`.
+            hanging = Path.join(home, "git-hangs")
+            File.write!(hanging, "#!/bin/sh\nexec sleep 120\n")
+            File.chmod!(hanging, 0o755)
+            Process.put(:hanging_git, hanging)
 
             Process.put(:cwd, work)
             Process.delete(:fetch)
@@ -144,6 +154,7 @@ defmodule HalC2.VcsWatchPropTest do
         {2, {:call, __MODULE__, :turn_ended, [oneof([nil | @branches])]}},
         {2, {:call, __MODULE__, :open_branch_list, []}},
         {1, {:call, __MODULE__, :search_branch_list, [oneof(["feat", "main"])]}},
+        {1, {:call, __MODULE__, :hung_refresh, []}},
         if(s.fetching,
           do: {3, {:call, __MODULE__, :fetch_end, []}},
           else: {1, {:call, __MODULE__, :fetch_begin, []}}
@@ -199,6 +210,10 @@ defmodule HalC2.VcsWatchPropTest do
   def next_state(s, _res, {:call, _, :lock, _}), do: %{s | locked: true}
   def next_state(s, _res, {:call, _, :unlock, _}), do: %{s | locked: false}
   def next_state(s, _res, {:call, _, :search_branch_list, _}), do: s
+
+  # A read past its time limit changes nothing. While a fetch is held, the full read asked
+  # for waits behind it and lands with it, git answering again by then.
+  def next_state(s, _res, {:call, _, :hung_refresh, _}), do: s
 
   def next_state(s, _res, {:call, _, :fetch_begin, _}), do: %{s | fetching: true}
 
@@ -296,6 +311,12 @@ defmodule HalC2.VcsWatchPropTest do
       pr_belongs?(result)
   end
 
+  # The client that opened the checkout meanwhile was shown what the watcher held.
+  defp holds?(s, {:call, _, :hung_refresh, _} = call, {answered, kept?, result}),
+    do:
+      answered == s.shown and kept? and
+        holds?(s, put_elem(call, 2, :search_branch_list), result)
+
   # The watcher answers while its fetch is held, and shows what it did.
   defp holds?(s, {:call, _, read, _}, {shown, _, pr, counts} = result)
        when read in [:search_branch_list, :fetch_begin],
@@ -357,6 +378,30 @@ defmodule HalC2.VcsWatchPropTest do
 
   def open_branch_list, do: read(&list_refs(%{"cwd" => &1}))
   def search_branch_list(query), do: read(&list_refs(%{"cwd" => &1, "query" => query}))
+
+  # The checkout changes as git stops answering, and the watcher is told; a client opens
+  # the checkout while its read waits on git. The branch that client was shown, whether it
+  # and the watcher, once the read has run past its limit (or waits behind a held fetch),
+  # hold the local status from before, and what the watcher shows.
+  def hung_refresh do
+    cwd = Process.get(:cwd)
+    before = :sys.get_state(watcher()).local
+    File.write!(Path.join(cwd, "hung.txt"), "#{System.unique_integer()}\n")
+    HalC2.Prop.put_env(:vcs_status_limits, timeout: 200)
+    HalC2.Prop.put_env(:git_command, Process.get(:hanging_git))
+    :ok = HalC2.Vcs.Watch.refresh(cwd)
+    answered = Task.await(Task.async(fn -> HalC2.Vcs.Watch.subscribe(cwd, self()) end))
+
+    state =
+      if Process.get(:fetch),
+        do: :sys.get_state(watcher()),
+        else: HalC2.Test.VcsWatch.settle(watcher())
+
+    Application.delete_env(:hal_c2, :git_command)
+    Application.delete_env(:hal_c2, :vcs_status_limits)
+    kept? = answered["local"] == before and state.local == before
+    {answered["local"]["refName"], kept?, shown(state)}
+  end
 
   # The fetch timer fires, and the fetch it starts is held at the network; what the
   # watcher shows meanwhile.

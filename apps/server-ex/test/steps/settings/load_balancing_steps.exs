@@ -7,18 +7,30 @@ defmodule HalC2.Steps.Settings.LoadBalancing do
   The machines and their checkouts are the ones
   `HalC2.Steps.Threads.MovingBetweenMachines` builds. A machine's load is stood in
   for (`:host_resources`), since the peers all run on this one.
+
+  Also the MC's part of `features/composer/model-and-mode.feature`'s "Auto balance checks
+  load again at first send": the place asked at the first message, and the threads the
+  client then launches there.
   """
   use Cucumber.StepDefinition
 
   import ExUnit.Assertions
 
+  alias HalC2.Steps.Threads.MovingBetweenMachines
   alias HalC2.Test.Machines
+  alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
   # The agent the new thread runs on.
   @instance "claudeAgent"
   @fake_claude Path.expand("../../support/fake_claude.py", __DIR__)
   @memory 16_000_000_000
+  # A first message sent to two models at once, each a thread of its own from one base.
+  @models [
+    %{"instanceId" => "claudeAgent", "model" => "claude-opus-4-6"},
+    %{"instanceId" => "claudeAgent", "model" => "claude-sonnet-4-6"}
+  ]
+  @base "main"
 
   step "a client asks the MC for its host resources", context do
     {reply, context} = World.call(context, "server.getHostResources")
@@ -108,6 +120,25 @@ defmodule HalC2.Steps.Settings.LoadBalancing do
     Map.merge(context, %{picked: picked, placed: reply})
   end
 
+  step "the user starts a new thread in {string} on {string} with Codex and the chosen provider at once",
+       %{args: [project, machine]} = context do
+    World.put_app_env(:claude_command, ["python3", "-u", @fake_claude])
+
+    picked = %{
+      "environmentId" => environment(context, machine),
+      "projectId" => context.checkouts[machine][project].id
+    }
+
+    {reply, context} =
+      World.call(
+        context,
+        "hal-c2.placeThread",
+        Map.put(picked, "instanceIds", ["codex", @instance])
+      )
+
+    Map.merge(context, %{picked: picked, placed: reply})
+  end
+
   step "the thread starts on {string}", %{args: [machine]} = context do
     assert context.picked["environmentId"] == environment(context, machine)
     assert context.placed == {:ok, context.picked}
@@ -124,6 +155,94 @@ defmodule HalC2.Steps.Settings.LoadBalancing do
               }}
 
     context
+  end
+
+  # --- placing again at the first send -------------------------------------------------
+
+  step "another eligible machine became less busy while the user wrote an automatic draft",
+       context do
+    # The cluster restarts this MC, so the feature's background's socket goes.
+    context =
+      context
+      |> World.disconnect()
+      |> Machines.cluster("laptop", ["server"])
+      |> MovingBetweenMachines.same_repository("api")
+      |> World.update_settings(%{"loadBalancingEnabled" => true})
+      |> load("server", 0.9, 0.2)
+      |> load("laptop", 0.1, 0.9)
+
+    # When the draft was opened, "laptop" had the most room.
+    context = place(context, "api", "laptop")
+    laptop = environment(context, "laptop")
+    assert {:ok, %{"environmentId" => ^laptop}} = context.placed
+
+    context
+    |> load("laptop", 0.9, 0.2)
+    |> load("server", 0.1, 0.9)
+  end
+
+  step "the user sends the first message", context do
+    place(context, "api", "laptop")
+  end
+
+  step "the choice uses fresh load readings and the chosen machine's context", context do
+    assert context.placed ==
+             {:ok,
+              %{
+                "environmentId" => environment(context, "server"),
+                "projectId" => context.checkouts["server"]["api"].id
+              }}
+
+    context
+  end
+
+  # The client launches one thread per model where the MC said, each a worktree from the
+  # base the user chose.
+  step "the selected models and worktree base are preserved", context do
+    {:ok, %{"environmentId" => environment, "projectId" => project}} = context.placed
+
+    Enum.reduce(@models, context, fn selection, context ->
+      id = "th-balanced-#{System.unique_integer([:positive])}"
+
+      input = %{
+        "commandId" => "cmd-#{id}",
+        "threadId" => id,
+        "projectId" => project,
+        "title" => "Balanced",
+        "modelSelection" => selection,
+        "runtimeMode" => "full-access",
+        "interactionMode" => "default",
+        "workspaceStrategy" => %{"type" => "worktree", "baseRef" => @base},
+        "initialMessage" => %{"messageId" => "msg-#{id}", "text" => "Hi", "attachments" => []}
+      }
+
+      {reply, client} =
+        Mc.call(World.client(context), environment, "orchestration.launchThread", input)
+
+      assert {:ok, %{"threadId" => ^id}} = reply
+
+      assert [%{"modelSelection" => ^selection, "projectId" => ^project}] =
+               Machines.on(context, "server", Machines, :entities, [id, "thread"])
+
+      assert %{"baseRef" => @base} =
+               Machines.on(context, "server", HalC2.WorktreeSetup, :subscribe, [id, self()])
+
+      World.put_client(context, client)
+    end)
+  end
+
+  # Asks where a new thread with `@models` starts, from `machine`'s checkout of `project`.
+  defp place(context, project, machine) do
+    World.put_app_env(:claude_command, ["python3", "-u", @fake_claude])
+
+    picked = %{
+      "environmentId" => environment(context, machine),
+      "projectId" => context.checkouts[machine][project].id,
+      "instanceIds" => Enum.map(@models, & &1["instanceId"])
+    }
+
+    {reply, context} = World.call(context, "hal-c2.placeThread", picked)
+    Map.put(context, :placed, reply)
   end
 
   defp environment(context, machine) do

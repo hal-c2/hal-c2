@@ -429,7 +429,11 @@ impl Navigation {
     /// `hal-c2://thread/<environment>/<thread>` opens the thread. The
     /// older `threads/` spelling opens it too: push alerts used to
     /// write it, and copies of those links must still work.
+    /// A link that carries a prompt is a prompt link ([`crate::prompt_links`]).
     pub fn open_link(&mut self, engine: &Engine, url: &str) -> bool {
+        if crate::prompt_links::open(engine, url) {
+            return true;
+        }
         let Some(path) = url
             .strip_prefix("hal-c2://thread/")
             .or_else(|| url.strip_prefix("hal-c2://threads/"))

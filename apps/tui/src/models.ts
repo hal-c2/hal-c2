@@ -216,6 +216,22 @@ export function pickOn(
 }
 
 /**
+ * The revision a pick stands on once this client's answered changes are counted: its
+ * base, moved on across each revision their replies name in turn, so a save sent before
+ * the thread's update arrives is not refused for this client's own changes. A gap is
+ * another client's change, and the base stays before it, for the MC to refuse.
+ */
+export function standingBase(pick: ThreadPick): number | null {
+  if (pick.base === null) return null;
+  const named = new Set(
+    pick.own.flatMap((change) => (typeof change.outcome === "number" ? [change.outcome] : [])),
+  );
+  let base = pick.base;
+  while (named.has(base + 1)) base++;
+  return base;
+}
+
+/**
  * What becomes of a pick once the thread changes. Its base moves only across
  * revisions this client's own replies account for, so it stands past them; any
  * other change drops it, its own send being taken included. While an own change is
@@ -343,7 +359,12 @@ export interface ModelOptionState {
   readonly label: string;
   readonly type: "select" | "boolean";
   readonly value: string | boolean | null;
-  readonly choices: ReadonlyArray<{ readonly id: string; readonly label: string }>;
+  readonly choices: ReadonlyArray<{
+    readonly id: string;
+    readonly label: string;
+    /** The provider's words for the value ("Even faster, more expensive"). */
+    readonly description?: string;
+  }>;
 }
 
 /** Every provider option of the selected model, with the selection's values applied. */
@@ -368,7 +389,11 @@ export function modelOptionStates(
       descriptor.type === "select"
         ? descriptor.options
             .filter((choice) => !(descriptor.promptInjectedValues ?? []).includes(choice.id))
-            .map((choice) => ({ id: choice.id, label: choice.label }))
+            .map((choice) => ({
+              id: choice.id,
+              label: choice.label,
+              ...(choice.description ? { description: choice.description } : {}),
+            }))
         : [],
   }));
 }

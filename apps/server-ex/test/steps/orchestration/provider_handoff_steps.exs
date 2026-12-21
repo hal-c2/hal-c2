@@ -660,6 +660,89 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     Map.put(context, :prompt, List.last(World.claude_prompts(context)))
   end
 
+  step "a message to {string} referenced a file, a terminal excerpt and a pull request comment",
+       %{args: [thread]} = context do
+    records = [
+      %{
+        "contextId" => "ctx_file",
+        "kind" => "file",
+        "attachmentId" => "att_cart",
+        "name" => "cart.ex",
+        "mimeType" => "text/plain",
+        "sizeBytes" => 12
+      },
+      %{
+        "contextId" => "ctx_term",
+        "kind" => "terminal",
+        "terminalLabel" => "Build",
+        "lineStart" => 7,
+        "lineEnd" => 7,
+        "text" => "error: cart total is negative"
+      },
+      %{
+        "contextId" => "ctx_review",
+        "kind" => "review-comment",
+        "filePath" => "lib/cart.ex",
+        "rangeLabel" => "L12",
+        "startIndex" => 12,
+        "endIndex" => 12,
+        "sectionTitle" => "total",
+        "text" => "Discounts can exceed the total"
+      }
+    ]
+
+    text =
+      "Look at [cart.ex](hal-c2-context://v1/file/ctx_file), " <>
+        "[Build](hal-c2-context://v1/terminal/ctx_term) and " <>
+        "[L12](hal-c2-context://v1/review-comment/ctx_review)"
+
+    run(context, thread, text, %{"context" => %{"version" => 1, "records" => records}})
+  end
+
+  # The fake Claude goes on in a new session on a bare "/clear", as Claude Code does.
+  step "Claude answered {string} in {string}, ran native {string} and answered {string}",
+       %{args: [before, thread, command, later]} = context do
+    context = run(context, thread, before)
+    cleared = claude_session(context, thread)
+    context = run(context, thread, command)
+
+    assert %{"status" => "completed", "providerInstanceId" => "claudeAgent"} =
+             World.latest_run(context, thread)
+
+    assert claude_session(context, thread) not in [nil, cleared]
+    run(context, thread, later)
+  end
+
+  step "the handoff reads each reference as the marker its provider read, not as its link",
+       context do
+    transcript = transcript(context.prompt)
+    refute transcript =~ "hal-c2-context:"
+
+    assert transcript =~
+             "User: Look at [File: cart.ex; ref=ctx_file], [Terminal: Build; ref=ctx_term] " <>
+               "and [Review comment: L12; ref=ctx_review]"
+
+    context
+  end
+
+  step "it carries the text of the terminal excerpt and the comment", context do
+    transcript = transcript(context.prompt)
+    assert transcript =~ "7 | error: cart total is negative"
+    assert transcript =~ "  Discounts can exceed the total"
+    context
+  end
+
+  step "the handoff carries {string} and nothing from before the /clear",
+       %{args: [text]} = context do
+    transcript = transcript(context.prompt)
+    assert transcript =~ "User: #{text}"
+
+    for before <- ["repeat one", "repeat two", "before the clear", "/clear"],
+        do: refute(transcript =~ before)
+
+    context
+  end
+
   step "the handoff gives the MC's message as a notice and the other agent's as theirs",
        context do
     transcript = transcript(context.prompt)
@@ -2106,6 +2189,15 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
 
   defp provider_thread(context, thread, run),
     do: World.state(context, thread).entities["provider-thread"][run["providerThreadId"]]
+
+  # The Claude session the thread's `claudeAgent` provider thread is in.
+  defp claude_session(context, thread) do
+    context
+    |> World.entities(thread, "provider-thread")
+    |> Enum.find_value(
+      &(&1["providerInstanceId"] == "claudeAgent" && get_in(&1, ["nativeThreadRef", "nativeId"]))
+    )
+  end
 
   defp switch(context, thread, provider, model) do
     context

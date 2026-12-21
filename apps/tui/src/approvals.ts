@@ -13,6 +13,10 @@ export interface PendingApproval {
   readonly createdAt: string;
   /** The choices the provider offers; the default four when it names none. */
   readonly options: ReadonlyArray<ProviderApprovalOption>;
+  /** The provider's own reason for asking, when it says more than the prompt. */
+  readonly reason?: string;
+  /** Why a Full access thread still asked: the provider's safety check or the user's ask rule. */
+  readonly fullAccessOverride?: "provider_check" | "ask_rule";
   /** The provider process that asked is gone: no answer can reach it. */
   readonly notResumable: boolean;
 }
@@ -50,6 +54,13 @@ export function approvalTitle(requestKind: string): string {
     default:
       return "File change approval";
   }
+}
+
+/** How the panel names the check that made a Full access thread ask. */
+export function fullAccessExplanation(override: "provider_check" | "ask_rule"): string {
+  return override === "provider_check"
+    ? "Full access still asks: Claude's own safety check"
+    : "Full access still asks: your ask rule";
 }
 
 /** The chord that answers with a decision, as the panel shows it. */
@@ -119,6 +130,13 @@ export function derivePendingApprovals(
         createdAt: activity.createdAt,
         ...(detail ? { detail } : {}),
         options: parseOptions(payload?.options),
+        ...(typeof payload?.reason === "string" && payload.reason !== ""
+          ? { reason: payload.reason }
+          : {}),
+        ...(payload?.fullAccessOverride === "provider_check" ||
+        payload?.fullAccessOverride === "ask_rule"
+          ? { fullAccessOverride: payload.fullAccessOverride }
+          : {}),
         notResumable: payload?.notResumable === true,
       });
       continue;

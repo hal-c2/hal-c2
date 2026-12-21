@@ -81,6 +81,7 @@ defmodule HalC2.DurableScopesProofTest do
       # Orphans fallback & helper functions
       "HalC2.Subprocess.Orphans.dir/0" => @fallback,
       "HalC2.Subprocess.Orphans.gone?/1" => @fallback,
+      "HalC2.Subprocess.Orphans.holds_own?/3" => @fallback,
       "HalC2.Subprocess.Orphans.kill_program/1" =>
         "the user's Force stop of a program this MC runs now; no boot reap or survivor",
       "HalC2.Subprocess.Orphans.kill_args/2" => @fallback,
@@ -88,11 +89,14 @@ defmodule HalC2.DurableScopesProofTest do
       "HalC2.Subprocess.Orphans.new_mark/0" => @fallback,
       "HalC2.Subprocess.Orphans.older?/2" => @fallback,
       "HalC2.Subprocess.Orphans.parse_ps/1" => @fallback,
+      "HalC2.Subprocess.Orphans.parse_ps_members/2" => @fallback,
       "HalC2.Subprocess.Orphans.parse_stat/1" => @fallback,
       "HalC2.Subprocess.Orphans.parse_stat/2" => @fallback,
       "HalC2.Subprocess.Orphans.ps_args/1" => @fallback,
+      "HalC2.Subprocess.Orphans.ps_group_members/1" => @fallback,
       "HalC2.Subprocess.Orphans.ps_outcome/1" => @fallback,
       "HalC2.Subprocess.Orphans.ps_process_result/1" => @fallback,
+      "HalC2.Subprocess.Orphans.stamp/0" => @fallback,
       "HalC2.Subprocess.Orphans.started/1" => @fallback,
       "HalC2.Subprocess.Orphans.sweep_group/3" => @fallback,
       "HalC2.Subprocess.Orphans.unreadable_stat/1" => @fallback,

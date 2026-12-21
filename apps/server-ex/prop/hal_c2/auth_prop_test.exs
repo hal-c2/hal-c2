@@ -6,7 +6,9 @@ defmodule HalC2.AuthPropTest do
   revoked, as a bearer or by DPoP proof (each proof accepted once, for the key and
   token it names), and renewing it while valid moves its expiry to now plus its
   lifetime, never earlier; a WebSocket ticket opens one socket for a session that is still
-  there; what expired is rejected, and `prune/0` drops it. Time is a fixed clock the
+  there; a session's grant decides what it does with a terminal (watching one takes
+  `terminal:read`, and the attach keeps its controls only with `terminal:operate`, as
+  every other change does); what expired is rejected, and `prune/0` drops it. Time is a fixed clock the
   commands advance. Restarting `HalC2.Auth` must keep every pairing token and session,
   and forgets tickets and proof records (they live in ETS); a restarted Auth
   refuses every proof it could have accepted before it booted (made up to five
@@ -37,6 +39,25 @@ defmodule HalC2.AuthPropTest do
   @ticket_ttl :timer.minutes(5)
   @standard ~w(orchestration:read orchestration:operate terminal:operate review:write relay:read)
   @admin @standard ++ ~w(access:read access:write relay:write)
+  # The narrower scopes split out of a legacy parent, child => parent. A grant naming
+  # none of them holds every child of its parents; one naming any of them is exact.
+  @split %{
+    "settings:write" => "orchestration:operate",
+    "providers:manage" => "orchestration:operate",
+    "environment:maintain" => "orchestration:operate",
+    "source-control:write" => "orchestration:operate",
+    "filesystem:write" => "orchestration:operate",
+    "preview:operate" => "orchestration:operate",
+    "filesystem:read" => "orchestration:read",
+    "diagnostics:read" => "orchestration:read",
+    "terminal:read" => "terminal:operate"
+  }
+  @known @admin ++ Map.keys(@split)
+  # A grant that watches threads and terminals and changes nothing.
+  @read_only ~w(orchestration:read terminal:read)
+  # The terminal methods, the one that reads (`terminal.list`) and every one that changes one.
+  @terminal_methods ~w(terminal.list terminal.open terminal.write terminal.resize
+                       terminal.clear terminal.restart terminal.close)
   @url "http://www.example.com/api/x"
   @ws_url "http://www.example.com/ws"
 
@@ -69,12 +90,12 @@ defmodule HalC2.AuthPropTest do
 
   property "a pairing link delegates only a valid subset of its creator's scopes",
     numtests: HalC2.Prop.numtests(100) do
-    creator = let(scopes <- resize(5, list(oneof(@admin))), do: Enum.uniq(scopes))
+    creator = let(scopes <- resize(5, list(grant_name())), do: Enum.uniq(scopes))
 
     requested =
       frequency([
         {2, nil},
-        {8, resize(5, list(oneof(@admin ++ ["bogus:scope"])))}
+        {8, resize(5, list(oneof([grant_name(), "bogus:scope"])))}
       ])
 
     forall {creator, requested} <- {creator, requested} do
@@ -83,8 +104,7 @@ defmodule HalC2.AuthPropTest do
       effective = requested || @standard
 
       valid? =
-        effective != [] and effective == Enum.uniq(effective) and
-          Enum.all?(effective, &(&1 in @admin)) and Enum.all?(effective, &(&1 in creator))
+        effective != [] and effective == Enum.uniq(effective) and subset?(effective, creator)
 
       input = if requested == nil, do: %{}, else: %{"scopes" => requested}
 
@@ -93,7 +113,9 @@ defmodule HalC2.AuthPropTest do
           {:ok, %{"credential" => credential}} ->
             [listed] = Auth.pairing_links()
             {:ok, _, _, granted} = Auth.exchange(credential)
-            valid? and listed["scopes"] == effective and granted == effective
+
+            valid? and listed["scopes"] == told(effective) and
+              Enum.sort(listed["permissions"]) == may(effective) and granted == effective
 
           {:error, :invalid_scope} ->
             not valid? and Auth.pairing_links() == []
@@ -104,6 +126,48 @@ defmodule HalC2.AuthPropTest do
 
       HalC2.Prop.stop_services()
       outcome
+    end
+  end
+
+  property "older grants keep what they could do, and delegating never widens a grant",
+    numtests: HalC2.Prop.numtests(300) do
+    grant = let(scopes <- resize(6, list(grant_name())), do: Enum.uniq(scopes))
+
+    forall {a, b, c} <- {grant, grant, grant} do
+      effective = &HalC2.Auth.Scopes.effective/1
+      covers? = &HalC2.Auth.Scopes.covers?/2
+      legacy? = Enum.all?(a, &(&1 in @admin))
+
+      # What a grant may do is the model's, and asking again changes nothing. Older
+      # clients are told only names they decode, and a token's `scope` is never empty:
+      # those names, or the exact ones of a grant naming none. A grant in the legacy
+      # vocabulary holds each child exactly when it holds the parent, so nothing paired
+      # is locked out. A chain of delegations covers no more than its first grant. The
+      # store reads a grant back as written, a legacy one in its own words, and an MC
+      # from before the split (a parent covering its children, other names unknown)
+      # reading what it wrote holds nothing the grant withholds.
+      told = HalC2.Auth.Scopes.told(a)
+      oauth = String.split(HalC2.Auth.Scopes.oauth_scope(a))
+      stored = HalC2.Auth.Scopes.store(a)
+
+      older =
+        for name <- String.split(stored),
+            name in @admin,
+            scope <- [name | for({child, ^name} <- @split, do: child)],
+            do: scope
+
+      Enum.sort(effective.(a)) == may(a) and
+        effective.(effective.(a)) == effective.(a) and
+        told -- @admin == [] and
+        oauth == if(told == [], do: effective.(a), else: told) and
+        (a == [] or oauth != []) and
+        (not legacy? or
+           Enum.all?(@split, fn {child, parent} -> child in effective.(a) == parent in a end)) and
+        covers?.(a, b) == subset?(b, a) and
+        (not (covers?.(a, b) and covers?.(b, c)) or covers?.(a, c)) and
+        effective.(HalC2.Auth.Scopes.load(stored)) == effective.(a) and
+        (not legacy? or stored == Enum.join(a, " ")) and
+        Enum.all?(older, &(&1 in effective.(a)))
     end
   end
 
@@ -179,6 +243,7 @@ defmodule HalC2.AuthPropTest do
             {3, {:call, __MODULE__, :revoke_client, [seen]}},
             {1, {:call, __MODULE__, :revoke_others, [seen]}},
             {2, {:call, __MODULE__, :connect, [seen, report()]}},
+            {4, {:call, __MODULE__, :terminal_access, [seen, terminal_action()]}},
             {4, {:call, __MODULE__, :make_proof, [n, seen, key(), variant(), offset()]}}
           ]
         end ++
@@ -222,19 +287,27 @@ defmodule HalC2.AuthPropTest do
   defp pick([], seen), do: oneof(seen)
   defp pick(live, seen), do: frequency([{4, oneof(live)}, {1, oneof(seen)}])
 
+  # Mostly legacy names, so grants in the older vocabulary stay common.
+  defp grant_name, do: frequency([{3, oneof(@admin)}, {1, oneof(Map.keys(@split))}])
+
+  # What a session does with a terminal: mostly subscribe to one, or call a method.
+  defp terminal_action, do: frequency([{2, :watch}, {1, oneof(@terminal_methods)}])
+
   defp link_scopes do
     oneof([
       nil,
       nil,
-      let(s <- resize(5, list(oneof(@admin ++ ["bogus:scope"]))), do: Enum.uniq(s))
+      @read_only,
+      let(s <- resize(5, list(oneof([grant_name(), "bogus:scope"]))), do: Enum.uniq(s))
     ])
   end
 
   defp requested_scopes do
     frequency([
       {8, nil},
-      {2, let(s <- resize(4, list(oneof(@admin ++ ["bogus:scope"]))), do: Enum.uniq(s))},
-      {2, let(s <- resize(3, list(oneof(@standard))), do: Enum.uniq(s))}
+      {2, let(s <- resize(4, list(oneof([grant_name(), "bogus:scope"]))), do: Enum.uniq(s))},
+      {2, let(s <- resize(3, list(oneof(@standard))), do: Enum.uniq(s))},
+      {1, @read_only}
     ])
   end
 
@@ -306,13 +379,15 @@ defmodule HalC2.AuthPropTest do
   def precondition(state, {:call, _, :disconnect, [h]}), do: Map.get(state.sockets, h, 0) > 0
 
   def precondition(state, {:call, _, name, [h | _]})
-      when name in [:exchange, :revoke_link],
+      when name in [:exchange, :revoke_link, :grant_known],
       do: h in state.links_seen
 
   # Shrinking may drop the exchange that made a session handle.
   def precondition(state, {:call, _, name, [h]})
       when name in [:bearer_request, :renew, :revoke_client, :revoke_others],
       do: h in state.sessions_seen
+
+  def precondition(state, {:call, _, :terminal_access, [h, _]}), do: h in state.sessions_seen
 
   def precondition(state, {:call, _, :issue_ticket, [_, :token, h, _]}),
     do: h in state.sessions_seen
@@ -332,7 +407,7 @@ defmodule HalC2.AuthPropTest do
 
   def next_state(state, _r, {:call, _, :mint_link, [h, scopes, ttl, key]}) do
     link = %{
-      scopes: Enum.filter(scopes || @standard, &(&1 in @admin)),
+      scopes: Enum.filter(scopes || @standard, &(&1 in @known)),
       expires: state.clock + (ttl || @pairing_ttl),
       bound: key
     }
@@ -510,8 +585,21 @@ defmodule HalC2.AuthPropTest do
     max(session.expires, state.clock + if(session.key, do: @dpop_ttl, else: @session_ttl))
   end
 
+  # A request is granted when everything it may do, the grant may too.
   defp subset?(nil, _granted), do: true
-  defp subset?(req, granted), do: Enum.all?(req, &(&1 in granted))
+
+  defp subset?(req, granted),
+    do: Enum.all?(req, &(&1 in @known)) and may(req) -- may(granted) == []
+
+  # Everything a grant may do, sorted (see `@split`).
+  defp may(scopes) do
+    if Enum.any?(scopes, &is_map_key(@split, &1)),
+      do: scopes |> Enum.filter(&(&1 in @known)) |> Enum.uniq() |> Enum.sort(),
+      else: Enum.sort(Enum.uniq(scopes ++ for({c, p} <- @split, p in scopes, do: c)))
+  end
+
+  # The legacy names a grant is reported by, in its order, for clients that know no more.
+  defp told(scopes), do: Enum.filter(scopes, &(&1 in @admin))
 
   defp issued(state, t, sess, expires, use, key) do
     ticket = %{expires: expires, sess: sess, use: use, key: key}
@@ -593,7 +681,9 @@ defmodule HalC2.AuthPropTest do
 
   def postcondition(state, {:call, _, :pairing_links, []}, result) do
     expected =
-      for {h, l} <- state.links, l.expires > state.clock, do: {h, l.scopes, l.expires}
+      for {h, l} <- state.links,
+          l.expires > state.clock,
+          do: {h, told(l.scopes), may(l.scopes), l.expires}
 
     result == Enum.sort(expected)
   end
@@ -631,7 +721,8 @@ defmodule HalC2.AuthPropTest do
     expected =
       for {h, s} <- state.sessions,
           s.expires > state.clock or Map.get(state.sockets, h, 0) > 0 do
-        {h, s.scopes, s.expires, if(s.key, do: "dpop-access-token", else: "bearer-access-token"),
+        {h, told(s.scopes), may(s.scopes), s.expires,
+         if(s.key, do: "dpop-access-token", else: "bearer-access-token"),
          Map.get(state.sockets, h, 0) > 0, Map.get(s, :reported, {nil, nil})}
       end
 
@@ -641,8 +732,9 @@ defmodule HalC2.AuthPropTest do
   def postcondition(state, {:call, _, :list_static, []}, result) do
     expected =
       for {h, s} <- state.sessions, s.expires > state.clock do
-        {h, s.scopes, s.expires, if(s.key, do: "dpop-access-token", else: "bearer-access-token"),
-         false, Map.get(s, :reported, {nil, nil})}
+        {h, told(s.scopes), may(s.scopes), s.expires,
+         if(s.key, do: "dpop-access-token", else: "bearer-access-token"), false,
+         Map.get(s, :reported, {nil, nil})}
       end
 
     result == Enum.sort(expected)
@@ -704,9 +796,9 @@ defmodule HalC2.AuthPropTest do
 
       %{expires: expires, sess: sess} when expires > state.clock ->
         if sess == :local do
-          result == {:ok, Enum.sort(@admin)}
+          result == {:ok, may(@admin)}
         else
-          valid?(state, sess) and result == {:ok, Enum.sort(state.sessions[sess].scopes)}
+          valid?(state, sess) and result == {:ok, may(state.sessions[sess].scopes)}
         end
 
       _ ->
@@ -715,6 +807,29 @@ defmodule HalC2.AuthPropTest do
   end
 
   def postcondition(_state, {:call, _, :make_proof, _}, result), do: result == :ok
+
+  # Watching a terminal takes `terminal:read`, and the attach keeps its controls only with
+  # `terminal:operate` too; listing terminals reads, every other terminal call operates.
+  def postcondition(state, {:call, _, :terminal_access, [h, action]}, result) do
+    may = if valid?(state, h), do: may(state.sessions[h].scopes), else: []
+
+    result ==
+      case action do
+        :watch ->
+          # An exact grant may operate a terminal it may not watch.
+          cond do
+            "terminal:read" not in may -> {:refused, "terminal:read"}
+            "terminal:operate" in may -> :controls
+            true -> :watch
+          end
+
+        "terminal.list" ->
+          if "terminal:read" in may, do: :allowed, else: :refused
+
+        _ ->
+          if "terminal:operate" in may, do: :allowed, else: :refused
+      end
+  end
 
   def postcondition(state, {:call, _, :send_proof, [p, as]}, result) do
     case proof_outcome(state, p, as) do
@@ -779,7 +894,7 @@ defmodule HalC2.AuthPropTest do
     Auth.pairing_links()
     |> Enum.map(fn l ->
       {:link, h} = Reg.get({:id, l["id"]})
-      {h, l["scopes"], ms(l["expiresAt"])}
+      {h, l["scopes"], Enum.sort(l["permissions"]), ms(l["expiresAt"])}
     end)
     |> Enum.sort()
   end
@@ -838,8 +953,8 @@ defmodule HalC2.AuthPropTest do
     |> Enum.map(fn row ->
       {:session, h} = Reg.get({:id, row["sessionId"]})
 
-      {h, row["scopes"], ms(row["expiresAt"]), row["method"], connected? and row["connected"],
-       {row["client"]["surface"], row["client"]["appVersion"]}}
+      {h, row["scopes"], Enum.sort(row["permissions"]), ms(row["expiresAt"]), row["method"],
+       connected? and row["connected"], {row["client"]["surface"], row["client"]["appVersion"]}}
     end)
     |> Enum.sort()
   end
@@ -960,6 +1075,45 @@ defmodule HalC2.AuthPropTest do
 
   def ticket_scopes(t) do
     with {:ok, scopes} <- Auth.ticket_scopes(Reg.get({:ticket, t})), do: {:ok, Enum.sort(scopes)}
+  end
+
+  # A socket on session `h` subscribing to a terminal with every control an attach takes
+  # (`:watch`), or calling a terminal method: what the socket's scope check lets through.
+  def terminal_access(h, action) do
+    {id, _} = Reg.get({:session, h})
+
+    scopes =
+      case Auth.session_scopes(id) do
+        {:ok, scopes} -> scopes
+        :error -> []
+      end
+
+    terminal_access_with(scopes, action)
+  end
+
+  defp terminal_access_with(scopes, :watch) do
+    attach = %{
+      "threadId" => "th",
+      "terminalId" => "default",
+      "cwd" => "/work",
+      "cols" => 80,
+      "rows" => 24,
+      "command" => "ls",
+      "restartIfNotRunning" => true
+    }
+
+    case HalC2.Rpc.terminal_watch(attach, scopes) do
+      {:ok, ^attach} -> :controls
+      {:ok, watch} when watch == %{"threadId" => "th", "terminalId" => "default"} -> :watch
+      {:ok, other} -> {:attached, other}
+      {:error, scope} -> {:refused, scope}
+    end
+  end
+
+  defp terminal_access_with(scopes, method) do
+    if Enum.all?(HalC2.Rpc.required_scopes(method, %{}), &(&1 in scopes)),
+      do: :allowed,
+      else: :refused
   end
 
   def advance(ms), do: Reg.advance(ms)

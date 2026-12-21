@@ -54,20 +54,54 @@ struct PaletteState {
 struct FakeMessages {
     text: BTreeMap<String, String>,
     asked: usize,
+    /// Another member's threads' messages, by its environment.
+    peers: BTreeMap<String, BTreeMap<String, String>>,
+    /// The environments asked, in order.
+    asked_on: Vec<String>,
+}
+
+/// What a thread's messages say, as the MC of `environment` searches them.
+pub fn say_on(mc: &mut FakeMc, environment: &str, thread: &str, said: &str) {
+    if environment == mc.environment_id {
+        let text = &mut mc.part::<FakeMessages>().text;
+        text.insert(thread.to_owned(), said.to_owned());
+        return;
+    }
+    mc.part::<FakeMessages>()
+        .peers
+        .entry(environment.to_owned())
+        .or_default()
+        .insert(thread.to_owned(), said.to_owned());
+}
+
+/// How often `environment` was asked for the threads whose messages match.
+pub fn searched_on(mc: &FakeMc, environment: &str) -> usize {
+    let Some(fake) = mc.peek::<FakeMessages>() else {
+        return 0;
+    };
+    fake.asked_on.iter().filter(|e| *e == environment).count()
 }
 
 fn extension(mc: &mut FakeMc) {
     mc.on_rpc("orchestration.searchThreads", |mc, rpc| {
         mc.part::<FakeMessages>().asked += 1;
+        mc.part::<FakeMessages>()
+            .asked_on
+            .push(rpc.environment.clone());
         let rpc = rpc.clone();
         let answer = move |mc: &mut FakeMc| {
             let query = text(&rpc.payload["query"]).to_lowercase();
             let mut matches = Vec::new();
-            if rpc.environment.is_empty() || rpc.environment == mc.environment_id {
-                for (id, said) in &mc.part::<FakeMessages>().text {
-                    if said.to_lowercase().contains(&query) {
-                        matches.push(json!({"threadId": id, "snippet": said}));
-                    }
+            let own = rpc.environment.is_empty() || rpc.environment == mc.environment_id;
+            let fake = mc.part::<FakeMessages>();
+            let said = if own {
+                Some(&fake.text)
+            } else {
+                fake.peers.get(&rpc.environment)
+            };
+            for (id, said) in said.into_iter().flatten() {
+                if said.to_lowercase().contains(&query) {
+                    matches.push(json!({"threadId": id, "snippet": said}));
                 }
             }
             mc.reply(&rpc, json!({"matches": matches}));

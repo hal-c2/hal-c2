@@ -769,7 +769,7 @@ fn register_markers(steps: &mut Steps) {
                 show(&Value::Array(ends.clone()))
             );
             draws_text(world, "handoffEnd", &c[0])?;
-            draws_text(world, "handoffEnd", &format!("→ {}", c[1]))
+            draws_text(world, "handoffEnd", &format!("› {}", c[1]))
         },
     );
     steps.step(

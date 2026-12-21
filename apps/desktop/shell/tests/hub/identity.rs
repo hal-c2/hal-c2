@@ -572,6 +572,53 @@ fn a_session_check_that_fails_lets_the_mc_decide() {
     hub.mc
         .answer(&hub.engine, SESSION, Err(McError::new("404 Not Found")));
     assert_eq!(written(&hub, json!({}))["environmentIcon"], "desktop");
+    // What comes after is locked, with the MC's reason.
+    assert_eq!(
+        machine(&hub)["lock"],
+        "This environment refused to describe your session: 404 Not Found. \
+         Open settings again to ask it again."
+    );
+}
+
+/// A request the connection lost before anything answered it.
+fn lost() -> McError {
+    McError {
+        message: "connection closed".into(),
+        detail: json!({"_tag": "NoAnswer"}),
+    }
+}
+
+#[test]
+fn a_session_check_nothing_answered_is_asked_again() {
+    let hub = served(&Shop::default());
+    config(&hub, laptop(true), json!({}));
+    hub.dispatch(
+        "environmentIcon.set",
+        json!({"environmentId": "env-1", "kind": "desktop"}),
+    );
+    hub.mc.answer(&hub.engine, SESSION, Err(lost()));
+    // Not a refusal: nothing is locked, and the change still waits.
+    assert_eq!(machine(&hub)["lock"], "");
+    assert!(hub.mc.pending(READ).is_none() && hub.mc.pending(WRITE).is_none());
+    hub.advance(6_000);
+    assert_eq!(calls(&hub, SESSION).len(), 2);
+    session(&hub, Some(&["orchestration:operate"]));
+    assert_eq!(written(&hub, json!({}))["environmentIcon"], "desktop");
+}
+
+#[test]
+fn a_session_check_ends_with_the_connection() {
+    let hub = served(&Shop::default());
+    config(&hub, laptop(true), json!({}));
+    hub.dispatch(
+        "environmentIcon.set",
+        json!({"environmentId": "env-1", "kind": "desktop"}),
+    );
+    assert_eq!(calls(&hub, SESSION).len(), 1);
+    hub.mc.set_ready(&hub.engine, false);
+    // Every wait the read had left runs out: nothing more is asked.
+    hub.advance(150_000);
+    assert_eq!(calls(&hub, SESSION).len(), 1);
 }
 
 // --- Answers in any order ----------------------------------------------------------------

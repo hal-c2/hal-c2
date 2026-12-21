@@ -60,6 +60,7 @@ pub mod git;
 pub mod header;
 pub mod idle;
 pub mod integrations_settings;
+pub mod issue_tracker;
 pub mod keybinding;
 pub mod keymap;
 pub mod launch;
@@ -91,6 +92,7 @@ pub mod plugin_notice;
 pub mod preview;
 pub mod project;
 pub mod project_settings;
+pub mod prompt_links;
 pub mod provider_list;
 pub mod provider_settings;
 pub mod pull_request;
@@ -126,6 +128,7 @@ pub mod settings_text_generation;
 pub mod shortcut;
 pub mod side_streams;
 pub mod sidebar;
+pub mod slow_environments;
 pub mod snap_shot;
 pub mod snap_shot_bus;
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -205,6 +208,7 @@ pub fn register(steps: &mut Steps) {
     clone::register(steps);
     cluster::register(steps);
     code_review::register(steps);
+    issue_tracker::register(steps);
     composer::register(steps);
     composer_attach::register(steps);
     composer_brick::register(steps);
@@ -277,6 +281,7 @@ pub fn register(steps: &mut Steps) {
     sandbox_refusal::register(steps);
     preview::register(steps);
     project::register(steps);
+    prompt_links::register(steps);
     project_settings::register(steps);
     provider_list::register(steps);
     provider_settings::register(steps);
@@ -312,6 +317,7 @@ pub fn register(steps: &mut Steps) {
     shortcut::register(steps);
     side_streams::register(steps);
     sidebar::register(steps);
+    slow_environments::register(steps);
     snap_shot::register(steps);
     #[cfg(all(unix, not(target_os = "macos")))]
     snap_shot_config::register(steps);

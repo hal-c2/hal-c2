@@ -19,6 +19,16 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
 
   @busy ~w(preparing starting running waiting queued)
 
+  # The pull requests a scenario watches on hosts other than GitHub: the host's name,
+  # its address and the pull request's URL.
+  @azure "https://dev.azure.com/acme/shop/_git/shop"
+  @away %{
+    "acme/forge#7" => {"Forgejo", "codeberg.org", "https://codeberg.org/acme/forge/pulls/7"},
+    "acme/shop#5" =>
+      {"Bitbucket", "bitbucket.org", "https://bitbucket.org/acme/shop/pull-requests/5"},
+    "acme/shop/_git/shop#42" => {"Azure DevOps", "dev.azure.com", "#{@azure}/pullrequest/42"}
+  }
+
   # 196 characters, a joined family emoji where a wake's 200-character quote is cut
   # (at 197, before its "..."), then more.
   @long_comment_kept String.duplicate("x", 196) <> "👨‍👩‍👧"
@@ -249,10 +259,32 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
   # A thread watches a pull request's checks once it heard they failed: what it waits
   # for is their passing again.
   step "{string} watches {string}", %{args: [thread, pr]} = context do
-    context
-    |> change(pr, "its checks start failing")
-    |> read()
-    |> woken_once(thread, pr)
+    watch_failing(context, thread, pr)
+  end
+
+  # A watch of `pr` on another host (`@away`), linked to `thread` and read once, which
+  # wakes nothing: Forgejo's on codeberg.org (the "forge" checkout's fake server),
+  # Bitbucket's (its fake API, read with no checkout) or Azure DevOps' (the "shop"
+  # checkout's fake `az`). On GitHub it is the watch above.
+  step ~r/^"(?<thread>[^"]+)" watches "(?<pr>[^"]+)" on (?<host>GitHub|Forgejo|Bitbucket|Azure DevOps)$/,
+       %{args: [thread, pr, host]} = context do
+    if host == "GitHub" do
+      watch_failing(context, thread, pr)
+    else
+      assert {^host, _, _} = @away[pr]
+
+      context
+      |> away(pr)
+      |> Map.update(:away, [pr], &[pr | &1])
+      |> link(thread, pr)
+      |> read()
+      |> tap(fn context ->
+        assert [%{"snapshot" => %{"title" => _}}] =
+                 Enum.filter(links(context, thread), &(name(&1) == pr))
+
+        assert wakes(context, thread) == []
+      end)
+    end
   end
 
   # A read a minute, as the sync sweeps, each refused for want of a connection;
@@ -868,26 +900,7 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
   # base branch's protection requiring `required` (none when nil).
   step ~r/^a thread watches the checks of a Forgejo pull request(?: whose branch requires "(?<pattern>[^"]+)")?$/,
        %{args: args} = context do
-    required = List.first(args)
-    context = World.create_project(context, "forge")
-    root = World.project(context, "forge").root
-
-    {_, 0} =
-      System.cmd("git", ["remote", "add", "origin", "https://codeberg.org/acme/forge.git"],
-        cd: root
-      )
-
-    pr =
-      ExUnit.Callbacks.start_supervised!(
-        {Agent, fn -> %{statuses: [], required: required} end},
-        id: :forgejo_watch
-      )
-
-    context =
-      context
-      |> Map.put(:forge, pr)
-      |> HalC2.Steps.SourceControl.Shared.forgejo_api(forgejo_routes(pr), "codeberg.org")
-      |> World.named_thread("fj", "forge")
+    context = context |> forge(List.first(args)) |> World.named_thread("fj", "forge")
 
     context =
       World.command(context, %{
@@ -1010,26 +1023,60 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
   defp forge_link(context),
     do: Enum.find(links(context, "fj"), &(name(&1) == "acme/forge#7"))
 
+  # A second project, "forge" on codeberg.org, whose fake server (`Shared.forgejo_api/3`)
+  # answers from `context.forge`'s Agent, the base branch's protection requiring
+  # `required` (none when nil).
+  defp forge(context, required) do
+    context = World.create_project(context, "forge")
+    root = World.project(context, "forge").root
+
+    {_, 0} =
+      System.cmd("git", ["remote", "add", "origin", "https://codeberg.org/acme/forge.git"],
+        cd: root
+      )
+
+    pr =
+      ExUnit.Callbacks.start_supervised!(
+        {Agent, fn -> %{statuses: [], required: required, title: "Forge it", hidden: false} end},
+        id: :forgejo_watch
+      )
+
+    context
+    |> Map.put(:forge, pr)
+    |> HalC2.Steps.SourceControl.Shared.forgejo_api(forgejo_routes(pr), "codeberg.org")
+  end
+
+  # A repository the server hides from this account answers 404, its collaborators and
+  # pull requests too, as Forgejo and Gitea answer one that is private.
   defp forgejo_routes(pr) do
     base = "/api/v1/repos/acme/forge"
+    hidden = {404, %{"message" => "The target couldn't be found."}}
+
+    visible = fn answer ->
+      fn _conn -> if Agent.get(pr, & &1.hidden), do: hidden, else: answer end
+    end
 
     %{
       "/api/v1/user" => {200, %{"login" => "octocat"}},
-      "#{base}/collaborators" => {200, [%{"login" => "maint"}]},
-      "#{base}/pulls/7" =>
-        {200,
-         %{
-           "number" => 7,
-           "title" => "Forge it",
-           "html_url" => "https://codeberg.org/acme/forge/pulls/7",
-           "state" => "open",
-           "merged" => false,
-           "mergeable" => true,
-           "head" => %{"ref" => "forge-it", "sha" => "f00d"},
-           "base" => %{"ref" => "main", "repo" => %{"owner" => %{"login" => "acme"}}},
-           "updated_at" => "2030-01-01T10:00:00Z",
-           "user" => %{"login" => "octocat"}
-         }},
+      base => visible.({200, %{"full_name" => "acme/forge", "private" => true}}),
+      "#{base}/collaborators" => visible.({200, [%{"login" => "maint"}]}),
+      "#{base}/pulls/7" => fn conn ->
+        visible.(
+          {200,
+           %{
+             "number" => 7,
+             "title" => Agent.get(pr, & &1.title),
+             "html_url" => "https://codeberg.org/acme/forge/pulls/7",
+             "state" => "open",
+             "merged" => false,
+             "mergeable" => true,
+             "head" => %{"ref" => "forge-it", "sha" => "f00d"},
+             "base" => %{"ref" => "main", "repo" => %{"owner" => %{"login" => "acme"}}},
+             "updated_at" => "2030-01-01T10:00:00Z",
+             "user" => %{"login" => "octocat"}
+           }}
+        ).(conn)
+      end,
       "#{base}/pulls/7/reviews" => {200, []},
       "#{base}/issues/7/comments" => {200, []},
       "#{base}/branch_protections" => fn _conn ->
@@ -1238,10 +1285,7 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     assert is_binary(at)
     told = wakes(context, "t1")
 
-    context =
-      context
-      |> update_in([:prs, pr], &Map.delete(&1, "accessRefused"))
-      |> change(pr, "its checks pass")
+    context = refused(context, pr, false)
 
     for _ <- 1..2, do: :ok = HalC2.PullRequests.Sync.sweep()
     context = check(context)
@@ -1256,7 +1300,8 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
   step "the agent of {string} is told the watch stopped because the host refused access",
        %{args: [thread]} = context do
     [%{"notification" => %{"source" => %{"pullRequests" => [key]}}}] = wakes(context, thread)
-    [pr] = for pr <- Map.keys(context.prs), key_of(pr) == key, do: pr
+    away = List.wrap(context[:away])
+    [pr] = for pr <- Map.keys(context.prs) ++ away, key_of(pr) == key, do: pr
     context = woken_once(context, thread, pr)
 
     assert context.wake["text"] =~
@@ -1431,10 +1476,136 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     context
   end
 
+  # `thread`'s watch of `pr` once it heard the checks failed: what it waits for is their
+  # passing again.
+  defp watch_failing(context, thread, pr) do
+    context
+    |> change(pr, "its checks start failing")
+    |> read()
+    |> woken_once(thread, pr)
+  end
+
+  # Whether the host refuses `pr` from now on (`refused?`). When it answers again it
+  # answers with news, which a watch still running would read.
+  defp refused(context, pr, refused?) do
+    case @away[pr] do
+      nil when refused? ->
+        context |> put_in([:prs, pr, "accessRefused"], true) |> serve()
+
+      nil ->
+        context
+        |> update_in([:prs, pr], &Map.delete(&1, "accessRefused"))
+        |> change(pr, "its checks pass")
+
+      {"Forgejo", _, _} ->
+        Agent.update(context.forge, &%{&1 | hidden: refused?, title: "Retitled"})
+        context
+
+      {"Bitbucket", _, _} ->
+        bitbucket_answers(
+          if(refused?,
+            do: {403, %{"type" => "error", "error" => %{"message" => "Access denied."}}},
+            else: bitbucket_pull("Retitled")
+          )
+        )
+
+        context
+
+      {"Azure DevOps", _, _} ->
+        azure_answers(context, if(refused?, do: :refused, else: "Retitled"))
+    end
+  end
+
+  # The host behind `pr` (`@away`) answering it as open.
+  defp away(context, pr) do
+    case @away[pr] do
+      {"Forgejo", _, _} ->
+        forge(context, nil)
+
+      {"Bitbucket", _, _} ->
+        context = HalC2.Steps.SourceControl.Shared.fake_bitbucket(context)
+        bitbucket_answers(bitbucket_pull("PR 5"))
+        context
+
+      {"Azure DevOps", _, _} ->
+        context = World.create_project(context, "shop")
+        World.git!(World.project(context, "shop").root, ["remote", "add", "origin", @azure])
+        context |> World.fake_cli(["az"]) |> azure_answers("PR 42")
+    end
+  end
+
+  defp bitbucket_answers(answer),
+    do: HalC2.Steps.SourceControl.FakeBitbucket.put_pull_request("acme/shop", 5, answer)
+
+  defp bitbucket_pull(title),
+    do: %{
+      "id" => 5,
+      "title" => title,
+      "state" => "OPEN",
+      "draft" => false,
+      "updated_on" => World.iso_from_now(0),
+      "links" => %{"html" => %{"href" => "https://bitbucket.org/acme/shop/pull-requests/5"}},
+      "source" => %{"branch" => %{"name" => "feature/5"}, "commit" => %{"hash" => "abc123"}},
+      "destination" => %{"branch" => %{"name" => "main"}}
+    }
+
+  # The fake `az`'s answers for pull request 42 of the "shop" checkout: open under
+  # `title` with no policies, or refused as Azure DevOps refuses a repository this
+  # account may not read.
+  defp azure_answers(context, :refused) do
+    put_azure_rules(context, [
+      %{
+        "cmd" => "az",
+        "args" => ["repos pr show", "--id 42"],
+        "exit" => 1,
+        "stderr" =>
+          "ERROR: TF401019: The Git repository with name or identifier shop does not exist or you do not have permissions for the operation you are attempting.\n"
+      }
+    ])
+  end
+
+  defp azure_answers(context, title) do
+    pr = %{
+      "pullRequestId" => 42,
+      "title" => title,
+      "description" => "",
+      "status" => "active",
+      "isDraft" => false,
+      "sourceRefName" => "refs/heads/feature/42",
+      "targetRefName" => "refs/heads/main",
+      "creationDate" => World.iso_from_now(0),
+      "createdBy" => %{"uniqueName" => "monalisa@example.com", "displayName" => "Mona"},
+      "reviewers" => [],
+      "lastMergeSourceCommit" => %{"commitId" => "head-42"},
+      "repository" => %{
+        "id" => "shop-guid",
+        "name" => "shop",
+        "webUrl" => @azure,
+        "project" => %{"id" => "project-guid", "name" => "shop"}
+      },
+      "_links" => %{"web" => %{"href" => "#{@azure}/pullrequest/42"}}
+    }
+
+    put_azure_rules(context, [
+      %{"cmd" => "az", "args" => ["repos pr show", "--id 42"], "stdout" => pr},
+      %{"cmd" => "az", "args" => ["repos pr policy list", "--id 42"], "stdout" => []}
+    ])
+  end
+
+  # Replaces the fake's earlier Azure answers, ahead of every other rule.
+  defp put_azure_rules(context, rules) do
+    existing =
+      context.cli.rules |> File.read!() |> JSON.decode!() |> Enum.reject(& &1["azure-watch"])
+
+    rules = Enum.map(rules, &Map.put(&1, "azure-watch", true))
+    File.write!(context.cli.rules, JSON.encode!(rules ++ existing))
+    context
+  end
+
   # The host refuses `pr` from now on, read after read, until the sync ends its watch
   # (eight in a row, as upstream's): no read before that wakes anything.
   defp refuse(context, pr) do
-    context = context |> put_in([:prs, pr, "accessRefused"], true) |> serve()
+    context = refused(context, pr, true)
 
     for _ <- 1..7 do
       :ok = HalC2.PullRequests.Sync.sweep()
@@ -1526,7 +1697,8 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
 
   defp key_of(pr) do
     {repository, number} = parse(pr)
-    Links.key(%{"host" => "github.com", "repository" => repository, "number" => number})
+    {_, host, _} = Map.get(@away, pr, {"GitHub", "github.com", nil})
+    Links.key(%{"host" => host, "repository" => repository, "number" => number})
   end
 
   defp url(pr) do
@@ -1773,14 +1945,20 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
   defp link(context, thread, pr) do
     {repository, number} = parse(pr)
 
+    {host, url} =
+      case @away[pr] do
+        {_, host, url} -> {host, url}
+        nil -> {"github.com", "https://github.com/#{repository}/pull/#{number}"}
+      end
+
     context =
       World.command(context, %{
         "type" => "thread.pull-request.link",
         "threadId" => World.thread_id(context, thread),
-        "host" => "github.com",
+        "host" => host,
         "repository" => repository,
         "number" => number,
-        "url" => "https://github.com/#{repository}/pull/#{number}",
+        "url" => url,
         "source" => "manual"
       })
 
@@ -1793,7 +1971,8 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
   defp read(context) do
     flush(context)
 
-    for {pr, _} <- context.prs, {repository, number} = parse(pr) do
+    for pr <- Map.keys(context.prs) ++ List.wrap(context[:away]),
+        {repository, number} = parse(pr) do
       HalC2.PullRequests.Sync.request(%{"repository" => repository, "number" => number})
     end
 
@@ -1845,17 +2024,8 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
   end
 
   defp woken_once(context, thread, pr) do
-    {repository, number} = parse(pr)
-
-    key =
-      HalC2.Projection.PullRequests.key(%{
-        "host" => "github.com",
-        "repository" => repository,
-        "number" => number
-      })
-
     assert [wake] = wakes(context, thread)
-    assert key in wake["notification"]["source"]["pullRequests"]
+    assert key_of(pr) in wake["notification"]["source"]["pullRequests"]
     assert wake["createdBy"] == "system"
     context |> Map.update!(:heard, &MapSet.put(&1, wake["id"])) |> Map.put(:wake, wake)
   end

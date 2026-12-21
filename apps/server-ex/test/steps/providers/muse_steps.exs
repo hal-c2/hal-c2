@@ -1430,7 +1430,63 @@ defmodule HalC2.Steps.Providers.Muse do
   # --- interrupt and compaction ---
 
   step "a Muse Code turn is running", context do
-    context = context |> install() |> FakeAcp.thread() |> FakeAcp.send_message("a long task")
+    long_task(context, %{})
+  end
+
+  # Muse accepts each steer and keeps it queued: the turn never takes it in.
+  step "a Muse Code turn is running that has not taken in its steers", context do
+    long_task(context, %{"queueSteers" => true})
+  end
+
+  # The steer reaches the runtime, and Muse accepts it, before the dispatch returns.
+  step "the user steers the Muse Code turn with {string}", %{args: [text]} = context do
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "message.dispatch",
+        "commandId" => "cmd-#{System.unique_integer([:positive])}",
+        "threadId" => World.thread_id(context, context.thread),
+        "messageId" => "msg-#{System.unique_integer([:positive])}",
+        "text" => text,
+        "attachments" => [],
+        "dispatchMode" => %{"type" => "start_immediately"}
+      })
+
+    assert [_] = received(context, "turn/steer")
+    context
+  end
+
+  # Muse ends the turn it waits in failed, as the fake does on SIGUSR1.
+  step "Muse Code ends the turn with an error", context do
+    %{"pid" => pid} = List.last(thread_starts(context))
+    {_, 0} = System.cmd("kill", ["-USR1", "#{pid}"])
+    FakeAcp.await_run(context, "failed")
+    Map.put(context, :ended, "failed")
+  end
+
+  # The notice's first sentence says how the turn ended: stopped, or `context.ended`.
+  step "the Muse Code thread shows a notice quoting {string}", %{args: [text]} = context do
+    ended = Map.get(context, :ended, "interrupted")
+    FakeAcp.await_run(context, ended)
+
+    notice =
+      World.await_stream(World.thread_id(context, context.thread), fn state ->
+        Enum.find(
+          StreamState.list(state, "turn-item"),
+          &(&1["type"] == "system_notice" and &1["message"] =~ ~s("#{text}"))
+        )
+      end)
+
+    assert notice["status"] == "completed"
+    assert notice["title"] == "Muse Code never read your steer"
+    word = if ended == "failed", do: "failed", else: "stopped"
+    assert notice["message"] =~ ~r/^The turn #{word} before Muse Code read /
+    Map.put(context, :notice, notice)
+  end
+
+  defp long_task(context, config) do
+    context =
+      context |> install(config) |> FakeAcp.thread() |> FakeAcp.send_message("a long task")
+
     FakeAcp.await_run(context, "running")
 
     World.await_stream(World.thread_id(context, context.thread), fn state ->

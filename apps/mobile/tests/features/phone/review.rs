@@ -1403,7 +1403,7 @@ pub fn register(steps: &mut Steps) {
             .unwrap_or_default();
         expect!(previous == c[0], "{}", describe(world));
         expect!(
-            shows(world, &format!("{} → {}", c[0], c[1])),
+            shows(world, &format!("{} › {}", c[0], c[1])),
             "the screen says: {}",
             world.texts().join(" | ")
         );

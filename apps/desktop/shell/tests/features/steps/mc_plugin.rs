@@ -30,6 +30,10 @@ const MARKER: &str = "••••••";
 /// How a faked plugin answers `plugins.call`.
 pub type PluginCall = Rc<dyn Fn(&mut FakeMc, &Rpc) -> Outcome>;
 
+/// Why a faked plugin refuses the settings it is sent, as its MC part's
+/// `validate_settings` does, or `None` when it takes them.
+pub type SettingsCheck = Rc<dyn Fn(&Json) -> Option<String>>;
+
 /// A plugin whose MC part a scenario fakes itself and whose package is a real
 /// one: the package's directory, which `plugins.file` reads, what each of its
 /// topics holds, and how it answers `plugins.call`.
@@ -41,6 +45,7 @@ pub struct FakePluginPart {
     /// environment.
     pub topics_on: HashMap<String, HashMap<String, Json>>,
     pub call: Option<PluginCall>,
+    pub check_settings: Option<SettingsCheck>,
 }
 
 /// The plugins each environment's MC runs, the files of their packages, and
@@ -377,7 +382,10 @@ fn extension(mc: &mut FakeMc) {
             }
             "plugins.disable" => changed(mc, &|entry| entry["status"] = json!("disabled")),
             "plugins.saveSettings" => {
-                let refusal = mc.part::<FakeMcPlugins>().refusal.clone();
+                let mut refusal = mc.part::<FakeMcPlugins>().refusal.clone();
+                if let Some(check) = part.as_ref().and_then(|part| part.check_settings.as_ref()) {
+                    refusal = check(&rpc.payload["settings"]).unwrap_or(refusal);
+                }
                 if !refusal.is_empty() {
                     mc.refuse(rpc, &refusal);
                     return Ok(());
@@ -752,7 +760,8 @@ pub fn open_thread(world: &mut World, thread: &str) -> Outcome {
     )
 }
 
-fn open_settings(world: &mut World, id: &str) -> Outcome<ObjectId> {
+/// The user opens the settings page of plugin `id` on the scenario's MC.
+pub fn open_settings(world: &mut World, id: &str) -> Outcome<ObjectId> {
     shell(world)?;
     let to = format!("/settings/plugin/{}/{id}", world.mc.environment_id);
     world.dispatch("settings.navigate", json!({"to": to}))?;

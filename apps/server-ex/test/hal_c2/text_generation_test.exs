@@ -631,10 +631,14 @@ defmodule HalC2.TextGenerationTest do
       })
 
       # The connection's exit and the prompt's error answer race to the
-      # collector; whichever lands first, the answer is the failure.
+      # collector; whichever lands first, the answer is the failure: how the
+      # agent ended and what it printed, its key redacted (#3412).
       for _ <- 1..5 do
         assert {:error, message} = TextGeneration.branch_name(repo, "Add login")
         assert message =~ "request failed"
+        assert message =~ "exited with code 3"
+        assert message =~ "panic: refused key [redacted]"
+        refute message =~ "sk-ant"
       end
     end
   end

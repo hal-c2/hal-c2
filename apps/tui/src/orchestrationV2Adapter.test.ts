@@ -14,7 +14,9 @@ import * as DateTime from "effect/DateTime";
 
 import {
   presentTuiShell,
+  compactsRun,
   presentTuiThread,
+  type TuiQueuedMessage,
   type TuiThreadExtras,
 } from "./orchestrationV2Adapter.ts";
 
@@ -405,6 +407,53 @@ describe("orchestration V2 TUI presentation", () => {
     ]);
   });
 
+  it("offers to skip the compaction on a queued message only while the active run is a bare /compact", () => {
+    const base = projection();
+    const run = (id: string, fields: Record<string, unknown>) => ({
+      id: RunId.make(id),
+      threadId,
+      ordinal: id === "run-active" ? 1 : 2,
+      requestedAt: now,
+      startedAt: fields.status === "queued" ? null : now,
+      completedAt: null,
+      userMessageId: `m-${id}`,
+      queuePosition: null,
+      ...fields,
+    });
+    const message = (id: string, runId: string, text: string) => ({
+      id,
+      threadId,
+      runId: RunId.make(runId),
+      nodeId: null,
+      role: "user",
+      text,
+      attachments: [],
+      streaming: false,
+      createdAt: now,
+      updatedAt: now,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const queuedOf = (activeText: string) =>
+      presentTuiThread({
+        ...base,
+        runs: [
+          run("run-active", { status: "running" }),
+          run("run-q", { status: "queued", queuePosition: 1 }),
+        ],
+        messages: [
+          message("m-run-active", "run-active", activeText),
+          message("m-run-q", "run-q", "a"),
+        ],
+      } as never).messages.find((entry) => (entry.id as string) === "m-run-q") as
+        | { queued?: TuiQueuedMessage }
+        | undefined;
+
+    expect(queuedOf("/compact")?.queued?.compacting).toBe(true);
+    expect(queuedOf("/compact keep the tests")?.queued?.compacting).toBeUndefined();
+    expect(queuedOf("fix the bug")?.queued?.compacting).toBeUndefined();
+  });
+
   it("says the queue is held only while a held run waits in it", () => {
     const base = projection();
     const queued = (queueHeld: boolean) => ({
@@ -515,5 +564,74 @@ describe("orchestration V2 TUI presentation", () => {
       expect(stopNotice("completed").detail).toBeUndefined();
       expect(stopNotice("interrupted", "Loop").detail).toBe("The agent is repeating itself.");
     });
+
+    describe("a refused host's Allow", () => {
+      const refusals = (...notices: Array<{ id: string; host: string; allowed?: true }>) => {
+        const base = projection();
+        const turnItems = notices.map(
+          (notice) =>
+            ({
+              ...base.turnItems[0]!,
+              id: TurnItemId.make(notice.id),
+              type: "system_notice",
+              message: `The agent sandbox refused ${notice.host}`,
+              sandboxHost: notice.host,
+              actions: notice.allowed ? [] : ["allowHost"],
+              ...(notice.allowed ? { allowed: true } : {}),
+            }) as unknown as OrchestrationV2ThreadProjection["turnItems"][number],
+        );
+        const projected = {
+          ...base,
+          runs: [],
+          turnItems,
+          visibleTurnItems: turnItems.map((item, position) => ({
+            position,
+            visibility: "local",
+            sourceThreadId: threadId,
+            sourceItemId: item.id,
+            item,
+          })),
+        } as unknown as OrchestrationV2ThreadProjection;
+        const thread = presentTuiThread(projected);
+        return {
+          allowable: (thread as { allowableHost?: unknown }).allowableHost,
+          details: thread.activities.map((a) => (a.payload as { detail?: string }).detail),
+        };
+      };
+
+      it("offers the latest refusal and names the key on that notice only", () => {
+        const shown = refusals({ id: "a", host: "a.test" }, { id: "b", host: "b.test" });
+        expect(shown.allowable).toEqual({ itemId: "b", host: "b.test" });
+        expect(shown.details).toEqual([undefined, "^X w allows it"]);
+      });
+
+      it("offers nothing once the MC marks the host allowed", () => {
+        const shown = refusals({ id: "a", host: "a.test", allowed: true });
+        expect(shown.allowable).toBeUndefined();
+        expect(shown.details).toEqual([undefined]);
+      });
+    });
+  });
+});
+
+describe("compactsRun", () => {
+  const run = { userMessageId: "m" };
+  const compacts = (text: string, attachments: unknown[] = []) =>
+    compactsRun(run, [{ id: "m", text, attachments }]);
+
+  it("is true only for a bare /compact, however spaced or cased", () => {
+    expect(compacts("/compact")).toBe(true);
+    expect(compacts("  /COMPACT \n")).toBe(true);
+  });
+
+  it("is false when instructions or an attachment make it a message the provider reads", () => {
+    expect(compacts("/compact keep the tests")).toBe(false);
+    expect(compacts("/compact", [{ id: "a" }])).toBe(false);
+    expect(compacts("/logout")).toBe(false);
+  });
+
+  it("is false without a run or before its message is read", () => {
+    expect(compactsRun(undefined, [{ id: "m", text: "/compact" }])).toBe(false);
+    expect(compactsRun(run, [])).toBe(false);
   });
 });

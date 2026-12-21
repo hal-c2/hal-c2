@@ -450,6 +450,70 @@ defmodule HalC2.VcsTest do
     end
   end
 
+  # The watcher's reads get git status's time limit (hal-c2#3312): a git that hangs holds
+  # neither the watcher nor its subscribers, and a read past the limit publishes nothing.
+  describe "a status watcher with a git that hangs" do
+    setup %{tmp_dir: dir} do
+      on_exit(fn ->
+        Application.delete_env(:hal_c2, :git_command)
+        Application.delete_env(:hal_c2, :vcs_status_limits)
+      end)
+
+      %{git: Path.join(dir, "git-hangs")}
+    end
+
+    @tag timeout: 20_000
+    test "keeps answering and keeps the status it held", %{repo: repo, git: git} do
+      assert %{"local" => %{"hasWorkingTreeChanges" => false} = held} =
+               HalC2.Vcs.Watch.subscribe(repo, self())
+
+      File.write!(Path.join(repo, "a.txt"), "changed\n")
+      hang(git)
+      :ok = HalC2.Vcs.Watch.refresh(repo)
+
+      # Another client is answered while the read waits on git, with what was held.
+      other = Task.async(fn -> HalC2.Vcs.Watch.subscribe(repo, self()) end)
+      assert %{"local" => ^held} = Task.await(other)
+
+      # The read's end is the receipt: it ran past the limit and published nothing.
+      assert HalC2.Test.VcsWatch.settle_cwd(repo).local == held
+      refute_received {:hal_c2_vcs, _, _}
+
+      answer()
+      :ok = HalC2.Vcs.Watch.refresh(repo)
+
+      assert_receive {:hal_c2_vcs, ^repo,
+                      %{"_tag" => "localUpdated", "local" => %{"hasWorkingTreeChanges" => true}}},
+                     5_000
+    end
+
+    @tag timeout: 20_000
+    test "a new watcher answers, and reads the checkout again when told", %{repo: repo, git: git} do
+      hang(git)
+
+      assert %{"_tag" => "snapshot", "local" => %{"isRepo" => false}, "remote" => nil} =
+               HalC2.Vcs.Watch.subscribe(repo, self())
+
+      answer()
+      :ok = HalC2.Vcs.Watch.refresh(repo)
+
+      assert_receive {:hal_c2_vcs, ^repo,
+                      %{"_tag" => "localUpdated", "local" => %{"isRepo" => true}}},
+                     5_000
+    end
+
+    defp hang(git) do
+      Application.put_env(:hal_c2, :vcs_status_limits, timeout: 300)
+      stand_in(git, "*) exec sleep 120;;")
+    end
+
+    # Normal reads get the whole default limit again.
+    defp answer do
+      Application.delete_env(:hal_c2, :git_command)
+      Application.delete_env(:hal_c2, :vcs_status_limits)
+    end
+  end
+
   # A git that hangs on the reads `hang` matches and logs every fetch it is asked for.
   defp stand_in(git, hang) do
     File.write!(git, """

@@ -17,6 +17,8 @@ use hal_c2_shell::controllers::palette::{
     self, BrowseOptions, Palette, PaletteObject, SEARCH_DELAY_MS,
 };
 use hal_c2_shell::json::Json;
+use hal_c2_shell::mc::McError;
+use hal_c2_shell::store;
 use ljos::prelude::{Atom, Engine, ModelChange, ObjectId, Value};
 use proptest::prelude::*;
 use serde_json::json;
@@ -140,6 +142,16 @@ fn answer_messages(hub: &Hub, messages: &[(&str, &str)]) {
         hub.mc
             .reply(&hub.engine, index, Ok(json!({"matches": matches})));
     }
+}
+
+/// The laptop's MC goes offline, or comes online.
+fn laptop_online(hub: &Hub, online: bool) {
+    hub.mc.frame(
+        &hub.engine,
+        "shell",
+        "",
+        json!({"t": "shell.mc", "mc": "a", "online": online}),
+    );
 }
 
 pub(crate) fn open_thread(hub: &Hub, thread: &str) {
@@ -447,6 +459,86 @@ fn offline_environments_are_named_as_not_searched() {
         .map(|c| c.0.clone())
         .collect();
     assert_eq!(asked, ["env-1"]);
+}
+
+fn message_asks(hub: &Hub) -> usize {
+    hub.mc
+        .calls
+        .borrow()
+        .iter()
+        .filter(|c| c.1 == MESSAGES)
+        .count()
+}
+
+/// What the only environment found stays shown while it is offline, though
+/// nothing answers to show it.
+#[test]
+fn what_an_offline_environment_found_shows_with_every_environment_offline() {
+    let (hub, _dir) = hub(&[("t1", "Login")]);
+    invoke(&hub, "show", &[]);
+    type_query(&hub, "beta");
+    hub.advance(SEARCH_DELAY_MS);
+    answer_messages(&hub, &[("t1", "beta notes")]);
+    laptop_online(&hub, false);
+    type_query(&hub, "zz");
+    hub.advance(SEARCH_DELAY_MS);
+    assert!(index_of(&hub, "thread", &key("t1")).is_none());
+    type_query(&hub, "beta");
+    hub.advance(SEARCH_DELAY_MS);
+    let row = index_of(&hub, "thread", &key("t1")).expect("what it found before");
+    assert_eq!(
+        role(&hub.engine, object(&hub), row, "description"),
+        "beta notes"
+    );
+    assert_eq!(message_asks(&hub), 1);
+}
+
+/// Going and coming back within one change of the store is a new
+/// connection all the same.
+#[test]
+fn an_environment_that_drops_and_returns_in_one_change_is_asked_again() {
+    let (hub, _dir) = hub(&[("t1", "Login")]);
+    invoke(&hub, "show", &[]);
+    type_query(&hub, "beta");
+    hub.advance(SEARCH_DELAY_MS);
+    answer_messages(&hub, &[]);
+    store::batched(&hub.engine, || {
+        laptop_online(&hub, false);
+        laptop_online(&hub, true);
+    });
+    hub.advance(0);
+    assert_eq!(message_asks(&hub), 2);
+    answer_messages(&hub, &[("t1", "beta notes")]);
+    assert!(index_of(&hub, "thread", &key("t1")).is_some());
+}
+
+/// A search an environment fails is named, ends, and is asked again once
+/// the environment is on another connection.
+#[test]
+fn a_failed_search_is_named_and_asked_again_on_the_next_connection() {
+    let (hub, _dir) = hub(&[("t1", "Login")]);
+    invoke(&hub, "show", &[]);
+    type_query(&hub, "beta");
+    hub.advance(SEARCH_DELAY_MS);
+    answer_messages(&hub, &[]);
+    laptop_online(&hub, false);
+    laptop_online(&hub, true);
+    hub.advance(0);
+    let again = hub.mc.pending(MESSAGES).expect("asked again on connecting");
+    hub.mc
+        .reply(&hub.engine, again, Err(McError::new("The search failed.")));
+    assert_eq!(prop_text(&hub, "status"), "Not searched (failed): Laptop");
+    assert!(!hub.with_controller::<Palette, _>(|c, _| c.searching()));
+    // Nothing new about it: not asked again.
+    hub.advance(0);
+    assert_eq!(message_asks(&hub), 2);
+    laptop_online(&hub, false);
+    laptop_online(&hub, true);
+    hub.advance(0);
+    answer_messages(&hub, &[("t1", "beta notes")]);
+    assert_eq!(message_asks(&hub), 3);
+    assert_eq!(prop_text(&hub, "status"), "");
+    assert!(index_of(&hub, "thread", &key("t1")).is_some());
 }
 
 /// Only the newest message search counts: an answer for a query the user
@@ -800,6 +892,13 @@ enum Op {
     Hold,
     /// The MC answers every search it held, the newest last.
     Answer,
+    /// The MC fails every search it held.
+    Fail,
+    /// The laptop's MC goes offline, comes back, or does both within one
+    /// change of the store.
+    Drop,
+    Back,
+    Bounce,
     Add {
         id: &'static str,
         title: &'static str,
@@ -837,6 +936,10 @@ fn op() -> impl Strategy<Value = Op> {
         2 => (-3i32..4, any::<bool>()).prop_map(|(delta, set)| Op::Move { delta, set }),
         1 => Just(Op::Hold),
         2 => Just(Op::Answer),
+        1 => Just(Op::Fail),
+        1 => Just(Op::Drop),
+        1 => Just(Op::Back),
+        1 => Just(Op::Bounce),
         2 => (command.clone(), title.clone()).prop_map(|(id, title)| Op::Add { id, title }),
         1 => command.clone().prop_map(Op::Remove),
         1 => (command.clone(), title).prop_map(|(id, title)| Op::Retitle { id, title }),
@@ -859,6 +962,15 @@ struct Command {
     enabled: bool,
 }
 
+/// What came of asking the laptop for the thread search on its connection
+/// now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Asked {
+    Out,
+    Answered,
+    Failed,
+}
+
 #[derive(Clone, Debug, Default)]
 struct Model {
     open: bool,
@@ -866,11 +978,15 @@ struct Model {
     commands: BTreeMap<String, Command>,
     threads: BTreeMap<String, String>,
     holding: bool,
-    /// The normalized query the newest message search was sent for, whether
-    /// its answer is in, and the threads it named.
+    /// The normalized query the thread search is for (empty: none), what
+    /// came of asking for it, and the threads its matches name.
     sent: String,
-    answered: bool,
-    matched: BTreeSet<String>,
+    asked: Option<Asked>,
+    shown: BTreeSet<String>,
+    /// What the laptop last found, and for which query: shown for that
+    /// query while it is offline.
+    found: Option<(String, BTreeSet<String>)>,
+    offline: bool,
     searches: usize,
     ran: Vec<String>,
     route: Option<String>,
@@ -897,19 +1013,61 @@ impl Model {
     /// The MC searches every thread it has, a row the palette has not seen
     /// yet too: a hit is kept and shows once its row arrives.
     fn answer(&mut self) {
-        self.answered = true;
-        self.matched = THREADS
+        if self.asked != Some(Asked::Out) {
+            return;
+        }
+        self.asked = Some(Asked::Answered);
+        let matched: BTreeSet<String> = THREADS
             .iter()
             .filter(|t| said(t).contains(self.sent.as_str()))
             .map(|t| (*t).to_owned())
             .collect();
+        self.shown = matched.clone();
+        self.found = Some((self.sent.clone(), matched));
+    }
+
+    /// The search fails: what it showed stays.
+    fn fail(&mut self) {
+        if self.asked == Some(Asked::Out) {
+            self.asked = Some(Asked::Failed);
+        }
+    }
+
+    fn ask(&mut self) {
+        self.searches += 1;
+        self.asked = Some(Asked::Out);
+        if !self.holding {
+            self.answer();
+        }
+    }
+
+    /// The laptop is on a new connection: a search showing asks it again,
+    /// and an answer still on its way for the last one no longer counts.
+    fn connected(&mut self) {
+        self.offline = false;
+        if self.open && !self.sent.is_empty() {
+            self.ask();
+        }
     }
 
     /// The palette's generation moves on: no answer on its way counts.
     fn forget(&mut self) {
         self.sent.clear();
-        self.answered = false;
-        self.matched.clear();
+        self.asked = None;
+        self.shown.clear();
+    }
+
+    /// The line naming the environments a thread search did not reach.
+    fn status(&self) -> &'static str {
+        if !self.open || self.sent.is_empty() {
+            ""
+        } else if self.offline {
+            "Not searched (offline): Laptop"
+        } else if self.asked == Some(Asked::Failed) {
+            "Not searched (failed): Laptop"
+        } else {
+            ""
+        }
     }
 
     fn show(&mut self) {
@@ -934,9 +1092,12 @@ impl Model {
         self.forget();
         if !self.actions_only() && normalized(&self.query).chars().count() >= 2 {
             self.sent = normalized(&self.query);
-            self.searches += 1;
-            if !self.holding {
-                self.answer();
+            if !self.offline {
+                self.ask();
+            } else if let Some((query, matched)) = &self.found
+                && *query == self.sent
+            {
+                self.shown = matched.clone();
             }
         }
     }
@@ -967,7 +1128,8 @@ impl Model {
         if tokens.is_empty() || has_all(&haystack, &tokens) {
             return Some(description);
         }
-        if self.answered && self.sent == normalized(&self.query) && self.matched.contains(id) {
+        if !self.sent.is_empty() && self.sent == normalized(&self.query) && self.shown.contains(id)
+        {
             return Some(said(id).to_owned());
         }
         None
@@ -1219,11 +1381,34 @@ impl World {
             }
             Op::Answer => {
                 self.model.holding = false;
-                if !self.model.sent.is_empty() && !self.model.answered {
-                    self.model.answer();
-                }
+                self.model.answer();
                 self.holding = false;
                 self.answer();
+            }
+            Op::Fail => {
+                self.model.fail();
+                while let Some(index) = self.hub.mc.pending(MESSAGES) {
+                    self.hub
+                        .mc
+                        .reply(engine, index, Err(McError::new("The search failed.")));
+                }
+            }
+            Op::Drop => {
+                self.model.offline = true;
+                laptop_online(&self.hub, false);
+            }
+            Op::Back => {
+                if self.model.offline {
+                    self.model.connected();
+                }
+                laptop_online(&self.hub, true);
+            }
+            Op::Bounce => {
+                self.model.connected();
+                store::batched(engine, || {
+                    laptop_online(&self.hub, false);
+                    laptop_online(&self.hub, true);
+                });
             }
             Op::Add { id, title } => {
                 if self.model.commands.contains_key(id) {
@@ -1262,6 +1447,8 @@ impl World {
                 commands.set_enabled(engine, id, enabled);
             }
             Op::ThreadRow { id, title } => {
+                // A snapshot is a connection's first word.
+                self.model.connected();
                 self.model.threads.insert(id.to_owned(), title.to_owned());
                 self.threads.insert(id, title);
                 let rows: Vec<(&str, &str)> = self.threads.iter().map(|(k, v)| (*k, *v)).collect();
@@ -1325,6 +1512,7 @@ impl World {
         if !model.open {
             return;
         }
+        assert_eq!(prop_text(&self.hub, "status"), model.status(), "the status");
         let highlighted = prop(&self.hub, "highlighted").to_number() as i64;
         if rows.is_empty() {
             assert_eq!(highlighted, 0);

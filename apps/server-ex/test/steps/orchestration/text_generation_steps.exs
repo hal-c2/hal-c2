@@ -2569,6 +2569,55 @@ defmodule HalC2.Steps.Orchestration.TextGeneration do
     |> Map.put(:thread_command, command)
   end
 
+  step "a thread ran {string} and it passed, asked about a terminal excerpt",
+       %{args: [command]} = context do
+    record = %{
+      "version" => 1,
+      "contextId" => "ctx_build",
+      "kind" => "terminal",
+      "label" => "Build",
+      "terminalId" => "term-1",
+      "terminalLabel" => "Build",
+      "lineStart" => 1,
+      "lineEnd" => 1,
+      "text" => "DEPLOY_TOKEN=s3cr3t"
+    }
+
+    context =
+      context
+      |> World.create_thread("Login work")
+      |> World.numbered_run("Login work", 1, "completed")
+      |> World.add_message(
+        "Login work",
+        "user",
+        "Why [Build](hal-c2-context://v1/terminal/ctx_build)?",
+        nil,
+        %{
+          "runId" => "run-1",
+          "context" => %{"version" => 1, "records" => [record]}
+        }
+      )
+      |> World.add_item("Login work", "cmd-1", "command_execution", "run-1", %{
+        "input" => command,
+        "exitCode" => 0,
+        "output" => "0 failures"
+      })
+
+    context
+    |> Map.put(:forge, "https://github.com/acme/shop.git")
+    |> Map.put(:git_extra, %{"threadId" => World.thread_id(context, "Login work")})
+    |> Map.put(:thread_command, command)
+  end
+
+  step "the writer is given the excerpt's marker but not what it captured", context do
+    prompt = pr_prompt(context)
+    assert prompt =~ "User: Why [Terminal: Build; ref=ctx_build]?"
+    assert prompt =~ context.thread_command
+    refute prompt =~ "s3cr3t"
+    refute prompt =~ "<hal_c2_context"
+    context
+  end
+
   step "pull request text is generated for that thread's branch", context do
     pull_request(install(context))
   end

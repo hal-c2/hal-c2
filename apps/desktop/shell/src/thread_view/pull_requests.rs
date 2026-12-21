@@ -591,7 +591,7 @@ pub fn shown(link: &Json, role: &str) -> Value {
             if head.is_empty() || base.is_empty() {
                 label("")
             } else {
-                Value::from(format!("{head} → {base}").as_str())
+                Value::from(format!("{head} › {base}").as_str())
             }
         }
         "sourceLabel" => label(source_label(text(link, "source"))),
@@ -1052,7 +1052,7 @@ impl PullRequests {
                     "number": number,
                     "title": text(entry, "title"),
                     "author": entry.get("author").map_or("", |a| text(a, "login")),
-                    "branches": format!("{} → {}", text(entry, "headBranch"), text(entry, "baseBranch")),
+                    "branches": format!("{} › {}", text(entry, "headBranch"), text(entry, "baseBranch")),
                     "draft": entry.get("isDraft").and_then(Json::as_bool).unwrap_or(false),
                     "url": text(entry, "url"),
                 }))

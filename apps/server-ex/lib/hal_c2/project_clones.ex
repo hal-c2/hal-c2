@@ -17,6 +17,7 @@ defmodule HalC2.ProjectClones do
   use GenServer
 
   alias HalC2.Orchestration.UserFacingErrors
+  alias HalC2.Subprocess
 
   @forget_done_after 30_000
   # The contract's PROJECT_CLONE_DETAIL_MAX_LENGTH and PROJECT_CLONE_ERROR_MAX_LENGTH.
@@ -270,9 +271,9 @@ defmodule HalC2.ProjectClones do
   end
 
   @impl true
-  def handle_info({:clone_git, pid, id, git}, state) do
+  def handle_info({:clone_git, pid, id, git, group}, state) do
     if worker?(state, id, pid),
-      do: {:noreply, put_in(state.runs[id].git, git)},
+      do: {:noreply, put_in(state.runs[id].git, {git, group})},
       else: {:noreply, state}
   end
 
@@ -506,17 +507,16 @@ defmodule HalC2.ProjectClones do
   defp forget(state, id),
     do: %{state | clones: Map.delete(state.clones, id), runs: Map.delete(state.runs, id)}
 
+  @doc false
   # Kills git and what it started. As a port's child git leads a process group of
   # its own (erl_child_setup starts it under setsid), which the helpers it runs (a
   # transport, ssh, a filter) share and which outlives git while one of them runs:
   # killing git alone would leave them holding the pipes git's exit is reported on.
-  # A git that already exited has nothing left to kill.
-  defp kill(git) do
-    with {:ok, os_pid} <- Exile.Process.os_pid(git),
-         {_, status} when status != 0 <-
-           System.cmd("kill", ["-s", "KILL", "--", "-#{os_pid}"], stderr_to_stdout: true) do
-      # Not a group of its own after all: git alone.
-      Exile.Process.kill(git, :sigkill)
+  # `group` is the one git led as it started (`HalC2.Subprocess.program_group/2`), signalled
+  # only while it is still git's; a git still running in no group of its own is killed alone.
+  def kill({git, group}) do
+    if Subprocess.signal_group(Subprocess.confirm_group(group), :sigkill) != :ok do
+      with {:ok, _} <- Exile.Process.os_pid(git), do: Exile.Process.kill(git, :sigkill)
     end
   catch
     :exit, _ -> :ok
@@ -546,17 +546,25 @@ defmodule HalC2.ProjectClones do
   # a credential helper, a transport) can hold stderr open after git is gone.
   defp worker(server, id, url, dest) do
     command = HalC2.Git.env_prefix() ++ ["git", "clone", "--progress", "--", url, dest]
+    # The mark tells git's own processes from others (`HalC2.Subprocess.signal_group/2`).
+    {mark, entry} = Subprocess.Orphans.new_mark()
 
     result =
       case Exile.Process.start_link(command,
              cd: Path.dirname(dest),
-             env: HalC2.Subprocess.Env.overlay(@git_env),
+             env: Subprocess.Env.overlay(@git_env ++ [entry]),
              stderr: :consume
            ) do
         {:ok, git} ->
-          send(server, {:clone_git, self(), id, git})
+          group =
+            case Exile.Process.os_pid(git) do
+              {:ok, os_pid} -> Subprocess.program_group(os_pid, mark)
+              _ -> nil
+            end
+
+          send(server, {:clone_git, self(), id, git, group})
           Exile.Process.close_stdin(git)
-          follow(server, id, git, reader(git), [], nil)
+          follow(server, id, {git, group}, reader(git), [], nil)
 
         {:error, reason} ->
           {:error, "git could not be started: #{inspect(reason)}"}
@@ -598,26 +606,26 @@ defmodule HalC2.ProjectClones do
   # is from a helper it left behind, which is not waited for.
   @after_exit 500
 
-  defp follow(server, id, git, reader, said, status) do
+  defp follow(server, id, {git, _group} = run, reader, said, status) do
     exit_ref = git.exit_ref
 
     receive do
       {:clone_output, ^reader, :stderr, data} ->
-        follow(server, id, git, reader, said(server, id, data, said), status)
+        follow(server, id, run, reader, said(server, id, data, said), status)
 
       {:clone_output, ^reader, :stdout, _data} ->
-        follow(server, id, git, reader, said, status)
+        follow(server, id, run, reader, said, status)
 
       {:clone_eof, ^reader} ->
         outcome(status || receive(do: ({^exit_ref, status} -> status)), said)
 
       {^exit_ref, status} ->
-        follow(server, id, git, reader, said, status)
+        follow(server, id, run, reader, said, status)
 
       # SIGKILL: git's own cleanup on SIGTERM would empty a folder that had files.
       :clone_stop ->
-        kill(git)
-        follow(server, id, git, reader, said, status)
+        kill(run)
+        follow(server, id, run, reader, said, status)
     after
       if(status, do: @after_exit, else: :infinity) -> outcome(status, said)
     end

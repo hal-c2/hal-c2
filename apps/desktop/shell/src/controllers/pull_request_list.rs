@@ -105,6 +105,9 @@ struct Answer {
     status: String,
     message: String,
     result: Json,
+    /// What `result` answers: the `pullRequests.list` input it was asked
+    /// with.
+    input: Json,
 }
 
 pub struct PullRequestList {
@@ -339,8 +342,14 @@ impl PullRequestList {
         for id in self.targets(engine) {
             // The last answer stays on screen until the new one lands.
             let mut answer = self.answers.get(&id).cloned().unwrap_or_default();
+            let input = self.input(&id);
             if self.online(engine, &id) {
                 answer.status = "loading".into();
+            } else if answer.input == input && !answer.result.is_null() {
+                // What it listed before for these filters stays listed; it
+                // is asked again once it connects.
+                answer.status = "offline".into();
+                answer.message.clear();
             } else {
                 answer = Answer {
                     status: "offline".into(),
@@ -360,10 +369,11 @@ impl PullRequestList {
         for id in loading {
             let me = self.me.clone();
             let environment_id = id.clone();
+            let input = self.input(&id);
             self.mc.call(
                 &id,
                 "pullRequests.list",
-                self.input(&id),
+                input.clone(),
                 Box::new(move |engine, result| {
                     me.run(engine, |c, engine| {
                         if generation != c.generation || !c.answers.contains_key(&environment_id) {
@@ -374,11 +384,13 @@ impl PullRequestList {
                                 status: "failed".into(),
                                 message: error.message,
                                 result: Json::Null,
+                                input: Json::Null,
                             },
                             Ok(result) => Answer {
                                 status: "ready".into(),
                                 message: String::new(),
                                 result,
+                                input,
                             },
                         };
                         c.answers.insert(environment_id, answer);
@@ -614,9 +626,13 @@ impl PullRequestList {
                 loading = true;
             }
             if answer.status == "offline" {
-                problems.push(format!(
-                    "{name} cannot be reached; its pull requests are not listed."
-                ));
+                problems.push(if answer.result.is_null() {
+                    format!("{name} cannot be reached; its pull requests are not listed.")
+                } else {
+                    format!(
+                        "{name} cannot be reached; its pull requests are as it last listed them."
+                    )
+                });
             } else if answer.status == "failed" {
                 failures.push(answer.message.clone());
                 problems.push(if several {
