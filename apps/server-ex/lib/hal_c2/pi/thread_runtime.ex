@@ -58,7 +58,7 @@ defmodule HalC2.Pi.ThreadRuntime do
   alias HalC2.JsonRpc.Connection
   alias HalC2.Subprocess.Durable
   alias HalC2.Orchestration
-  alias HalC2.Orchestration.{AppliedModel, Entities}
+  alias HalC2.Orchestration.{AppliedModel, Entities, UnreadSteers}
 
   @state_version 14
   # Extension failures queued between turns: only the newest are kept, so an
@@ -428,13 +428,19 @@ defmodule HalC2.Pi.ThreadRuntime do
   # A turn whose prompt still waits on a compaction has not reached Pi: it
   # ends here, and its prompt is never sent.
   def handle_call(:interrupt, _from, %{turn: turn, prompt_held: held} = state)
-      when turn != nil and held != false,
-      do: {:reply, :ok, end_turn(%{state | interrupted: true}, "interrupted", nil)}
+      when turn != nil and held != false do
+    state = announce_unread(%{state | interrupted: true}, held_texts(state))
+    {:reply, :ok, end_turn(state, "interrupted", nil)}
+  end
 
   def handle_call(:interrupt, _from, %{turn: turn} = state) when turn != nil do
+    # Pi goes on to what waits in its own queue once a run is aborted, so the queue
+    # is cleared first: the stopped turn names what Pi never read instead.
+    unread = clear_queue(state)
     Connection.notify(state.conn, "abort", %{})
     # Steers still waiting on a compaction stay in the stopped turn, unsent.
-    state = answer_held_steers(state, :ok)
+    unread = unread ++ held_texts(state)
+    state = state |> answer_held_steers(:ok) |> announce_unread(unread)
 
     # `abort` does not stop a compaction: a turn that IS the compaction, one
     # Pi is compacting through, or one waiting behind an abandoned compaction
@@ -1437,6 +1443,41 @@ defmodule HalC2.Pi.ThreadRuntime do
   defp answer_held_steers(state, answer) do
     for {from, _steer} <- state.held_steers, do: GenServer.reply(from, answer)
     %{state | held_steers: []}
+  end
+
+  defp held_texts(state), do: for({_from, steer} <- state.held_steers, do: steer.text)
+
+  # Pi's `abort` goes on to the steers and follow-ups still in its queue (upstream
+  # #27514), so a Stop takes them out first (`clear_queue`, Pi 0.84.4): their texts.
+  # An older Pi answers an error and keeps its queue.
+  defp clear_queue(state) do
+    case Connection.call(state.conn, "clear_queue", %{}, @stats_ms) do
+      {:ok, %{} = queue} ->
+        for key <- ["steering", "followUp"],
+            text <- List.wrap(queue[key]),
+            is_binary(text),
+            do: text
+
+      _ ->
+        []
+    end
+  catch
+    :exit, _ -> []
+  end
+
+  # The stopped turn quotes each message Pi never read (one Pi held queued, or one the
+  # runtime held for a compaction), and asks for it again.
+  defp announce_unread(state, []), do: state
+
+  defp announce_unread(state, texts) do
+    titles = {"Pi never read your message", "Pi never read your messages"}
+    fields = UnreadSteers.notice(texts, titles, "The turn stopped before Pi read")
+    native = "#{state.turn.ids.run}:unread:#{System.unique_integer([:positive])}"
+
+    state
+    |> flush()
+    |> ensure_item(native, :notice, fields)
+    |> finish_item(native, "completed", &Map.merge(&1, fields))
   end
 
   # A `/compact` message (a message that only starts with it is an ordinary one),
@@ -2494,7 +2535,7 @@ defmodule HalC2.Pi.ThreadRuntime do
 
       state.interrupted ->
         GenServer.reply(from, :ok)
-        state
+        announce_unread(state, [steer.text])
 
       true ->
         hold_rejected(%{state | held_steers: state.held_steers ++ [{from, steer}]})

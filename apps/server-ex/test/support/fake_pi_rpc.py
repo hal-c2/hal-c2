@@ -34,6 +34,11 @@
 #   rejectWhileCompacting  as Pi 1.4: every prompt, steers included, sent while Pi
 #                    compacts is rejected (logged as `rejected`); a prompt Pi takes up
 #                    is logged as `accepted`, and compaction events as `compaction`
+#   queueSteers      as Pi 0.84.4: a steer sent while a turn waits (or, without it, one
+#                    saying "queue it") is answered and kept in
+#                    Pi's own queue (logged as `queued`); `clear_queue` hands the queue back
+#                    and empties it (logged as `cleared`), and an aborted run goes on to
+#                    what is left in it once it settles (each logged as `delivered`)
 #
 # Turn steps: {"compactFor": n} (a compaction of n seconds, taking aborts and rejecting
 # every prompt as Pi 1.4 does),
@@ -280,6 +285,8 @@ running = [False]
 follow_ups = []
 # followUps queued but not yet answered (`lateFollowUps`).
 unanswered = []
+# Steers Pi took into its own queue (`queueSteers`).
+steer_queue = []
 woken = set()
 BUSY_ERROR = ("Agent is already processing. Specify streamingBehavior ('steer' or "
               "'followUp') to queue the message.")
@@ -365,6 +372,12 @@ def wait_for(pred):
             os._exit(1)
         elif steer(msg) and "hold" in msg.get("message", ""):
             # Pi took the steer in but its next model call has not come: no answer yet.
+            continue
+        elif steer(msg) and (config().get("queueSteers") or "queue it" in msg.get("message", "")):
+            # Pi answers the steer and keeps it for the model's next call.
+            log({"queued": msg.get("message"), "steer": True})
+            respond(msg)
+            steer_queue.append(msg.get("message", ""))
             continue
         if pred(msg):
             return msg
@@ -689,6 +702,12 @@ def run_turn(text, wake=None):
     running[0] = False
     send({"type": "agent_end"})
     send({"type": "agent_settled"})
+    if aborted[0] and steer_queue:
+        # An aborted Pi goes on to what still waits in its queue (upstream #27514).
+        queued = steer_queue.pop(0)
+        log({"delivered": queued, "steer": True})
+        run_turn(queued)
+        return
     # Events Pi sends once a turn has settled (an extension waking or failing
     # between turns), once per process.
     if "compactAfter" in turn:
@@ -800,6 +819,10 @@ def command(msg):
         session.reset(branch[:index])
         session.save()
         respond(msg, {"text": text, "cancelled": False})
+    elif kind == "clear_queue":
+        log({"cleared": list(steer_queue)})
+        respond(msg, {"steering": list(steer_queue), "followUp": []})
+        del steer_queue[:]
     elif kind == "get_last_assistant_text":
         said = [e["message"]["content"] for e in session.branch() if e["message"]["role"] == "assistant"]
         respond(msg, {"text": said[-1] if said else None})

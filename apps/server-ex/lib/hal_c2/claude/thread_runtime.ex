@@ -36,7 +36,15 @@ defmodule HalC2.Claude.ThreadRuntime do
   alias HalC2.Subprocess.Durable
   alias HalC2.Claude.Session
   alias HalC2.Orchestration
-  alias HalC2.Orchestration.{AppliedModel, Entities, NativeSubagent, UserFacingErrors}
+
+  alias HalC2.Orchestration.{
+    AppliedModel,
+    Entities,
+    NativeSubagent,
+    UnreadSteers,
+    UserFacingErrors
+  }
+
   alias HalC2.StreamState
 
   @state_version 14
@@ -5323,34 +5331,23 @@ defmodule HalC2.Claude.ThreadRuntime do
   # foreground command, say) may have dropped them, and the next turn would never see
   # them (Upstream #23807): the thread quotes each and asks for it again.
   defp announce_unheard_steers(%{turn: %{unheard_steers: [_ | _] = steers} = turn} = state) do
-    quoted =
-      steers
-      |> Enum.reverse()
-      |> Enum.map_join(", ", fn {_uuid, text} -> "\"#{steer_quote(text)}\"" end)
+    texts = for {_uuid, text} <- Enum.reverse(steers), do: text
 
-    {title, ask} =
-      if match?([_], steers),
-        do: {"Claude may not have received your steer", "Send it again if you still need it."},
-        else:
-          {"Claude may not have received your steers", "Send them again if you still need them."}
+    titles =
+      {"Claude may not have received your steer", "Claude may not have received your steers"}
 
-    text = "The turn stopped before Claude confirmed it received #{quoted}. #{ask}"
+    fields =
+      UnreadSteers.notice(texts, titles, "The turn stopped before Claude confirmed it received")
+
     native = "unheard-steers:#{turn.ids.provider_turn}"
 
     state
-    |> ensure_item(native, :notice, %{"title" => title, "message" => text})
+    |> ensure_item(native, :notice, fields)
     |> finish_item(native, "completed", & &1)
     |> put_in([:turn, :unheard_steers], [])
   end
 
   defp announce_unheard_steers(state), do: state
-
-  defp steer_quote(text) do
-    case String.trim(text || "") do
-      "" -> "(attachments only)"
-      text -> if String.length(text) > 200, do: String.slice(text, 0, 200) <> "…", else: text
-    end
-  end
 
   defp block_key(message_id, index), do: "#{message_id}:#{index}"
 
