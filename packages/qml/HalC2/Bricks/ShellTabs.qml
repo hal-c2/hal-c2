@@ -73,6 +73,11 @@ Rectangle {
             interactive: contentWidth > width
             boundsBehavior: Flickable.StopAtBounds
             clip: interactive
+            // The chosen tab, revealed again when the strip narrows: a
+            // narrower strip keeps its scroll, which can leave the tab cut off.
+            property Item activeTab: null
+            onWidthChanged: if (activeTab)
+                Qt.callLater(reveal, activeTab)
 
             function reveal(tab) {
                 let to = contentX;
@@ -109,8 +114,10 @@ Rectangle {
                         Keys.onEnterPressed: clicked()
                         onClicked: Shell.dispatch("tabs.select", { key: tab.modelData.key })
                         // The chosen tab comes into view when the strip scrolls.
-                        onActiveChanged: if (active)
-                            scroller.reveal(tab)
+                        onActiveChanged: if (active) {
+                            scroller.activeTab = tab;
+                            scroller.reveal(tab);
+                        }
                         background: Rectangle {
                             color: tab.active ? Theme.palette.color("surfaceRaised", "#1f1f24") : tab.hovered || tab.visualFocus ? Theme.palette.color("surface", "#141416") : "transparent"
                             radius: Theme.radiusSm
