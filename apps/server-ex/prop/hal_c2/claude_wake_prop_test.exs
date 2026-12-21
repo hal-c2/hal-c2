@@ -35,7 +35,8 @@ defmodule HalC2.ClaudeWakePropTest do
   adopts the program in that turn, the wake's run still queued, and delivers the wake
   again, which the thread already has. Or the user picks another model during their
   turn and Claude finishes the turn as it takes the change, confirming it after the
-  turn's result (Upstream #34498).
+  turn's result (Upstream #34498), or confirms it while a wake waits for its run, in
+  the wake or after its result.
 
   The promise: every run ends once Claude has said all it will, with no run left
   running or queued (but the ones the user cancelled), no subagent or command left
@@ -232,7 +233,8 @@ defmodule HalC2.ClaudeWakePropTest do
       {2, {:call, __MODULE__, :refused_in_turn, [n]}},
       {2, {:call, __MODULE__, :cancelled, [n]}},
       {2, {:call, __MODULE__, :restarted, [n, oneof([:held, :landed])]}},
-      {2, {:call, __MODULE__, :model_change, [n]}}
+      {2, {:call, __MODULE__, :model_change, [n]}},
+      {2, {:call, __MODULE__, :wake_model_change, [oneof([:before_result, :after_result])]}}
     ])
   end
 
@@ -256,6 +258,10 @@ defmodule HalC2.ClaudeWakePropTest do
   # The user's run only: Claude's confirmation of the new model opens no wake.
   defp counted(state, _result, {:call, _, :model_change, [_n]}),
     do: %{state | runs: state.runs + 1, prompts: state.prompts + 1, n: state.n + 1}
+
+  # The wake's run only: the confirmation landing in it opens no other.
+  defp counted(state, _result, {:call, _, :wake_model_change, [_where]}),
+    do: %{state | runs: state.runs + 1}
 
   # The wake's run, behind the user's when its delivery had landed.
   defp counted(state, _result, {:call, _, :restarted, [_n, :held]}),
@@ -322,6 +328,12 @@ defmodule HalC2.ClaudeWakePropTest do
   end
 
   def postcondition(_state, {:call, _, :awaited_command, _}, %{held: false}), do: false
+
+  # A confirmation a buffering wake gets leaves it as open as it was, and its one run
+  # shows what Claude said in the wake and nothing of the confirmation.
+  def postcondition(_state, {:call, _, :wake_model_change, [where]}, %{open: open, said: said})
+      when open != (where == :before_result) or said != {1, ["The build passed"], []},
+      do: false
 
   # A wait on the thread started once the command held it ends with the run that ended
   # the hold, not the one that launched the command (upstream #34696).
@@ -414,6 +426,49 @@ defmodule HalC2.ClaudeWakePropTest do
     :sys.get_state(pid)
     :sys.get_state(pid)
     settled(runs + 1)
+  end
+
+  # Claude confirms a model change while a wake waits for its run (its delivery held):
+  # in the wake, before its result, or after it, before the run starts. The wake keeps
+  # what it was (`open`), and its run, the only one, ends with the wake's own output
+  # (`said`).
+  def wake_model_change(where) do
+    runs = run_count()
+    before = run_ids()
+    pid = runtime_pid()
+    HalC2.Prop.put_env(:wake_hook, {__MODULE__, :hold_wake, [self()]})
+    claude_says(assistant("m-wake-model-#{runs}", "The build passed"))
+    task = held_wake()
+    result = %{"type" => "result", "subtype" => "success", "is_error" => false}
+    if where == :after_result, do: claude_says(result)
+
+    claude_says(%{
+      "type" => "user",
+      "isReplay" => true,
+      "parent_tool_use_id" => nil,
+      "message" => %{
+        "role" => "user",
+        "content" => "<local-command-stdout>Set model to claude-opus-4-5</local-command-stdout>"
+      }
+    })
+
+    open = :sys.get_state(pid).wake.open
+    if where == :before_result, do: claude_says(result)
+    _ = :sys.get_state(pid)
+    send(task, :go)
+    HalC2.Prop.put_env(:wake_hook, nil)
+    seen = settled(runs + 1)
+    new = run_ids() -- before
+    messages = StreamState.list(current(), "message")
+
+    Map.merge(seen, %{
+      open: open,
+      said: {
+        length(new),
+        for(%{"role" => "assistant", "runId" => run} = m <- messages, run in new, do: m["text"]),
+        for(m <- messages, (m["text"] || "") =~ "Set model to", do: m["id"])
+      }
+    })
   end
 
   # Claude opens a wake while the runtime is held, and the user's message is sent
