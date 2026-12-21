@@ -759,7 +759,7 @@ Feature: MC authentication and scopes
     Then the session holds exactly those scopes
     And a request the link cannot grant is refused before the link is used up
 
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: Sensitive actions need their own scope
     Given a session without the scope "<scope>"
     When it <action>
@@ -784,14 +784,14 @@ Feature: MC authentication and scopes
     Then it sees the history and live output, including a session that has exited
     And it cannot send input, resize, clear, restart or close it
 
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: An older client keeps its connection across new scopes
     Given a client that does not know a newly added scope
     When it pairs or reads its permissions
     Then scopes it does not know are left out of what it is told
     And it stays connected, with single features denied rather than the connection
 
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: An action needs its own narrower scope, not only orchestration
     Given a session with the orchestration scopes but without "<scope>"
     When it <action>
@@ -812,7 +812,7 @@ Feature: MC authentication and scopes
     And when control passes to the other viewer, the picker is offered to them
 
   # Upstream #36393: rejected token requests leave no DPoP replay records.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Rejected token requests leave no DPoP replay records
     Given a token exchange includes a valid proof but invalid subject credentials
     When the MC refuses the exchange
