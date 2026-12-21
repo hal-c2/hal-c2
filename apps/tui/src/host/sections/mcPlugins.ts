@@ -156,7 +156,7 @@ export function mcPlugins(host: SectionHost) {
       call<Partial<CodeReviewFacts>>(target.machine, "plugins.call", {
         id: CODE_REVIEW,
         method: "settings",
-        payload: {},
+        input: {},
       }).then(
         (result) => {
           if (asked !== factsAsked) return;
