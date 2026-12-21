@@ -253,6 +253,12 @@ defmodule HalC2.Steps.Composer.ModelAndMode do
   # an answer to the agent's question or another agent's message, runs on it. The thread
   # works on a turn the agent keeps going until a row's step ends it, in the Background's
   # project.
+  #
+  # This launches a Codex thread "t1" on the named model: a setup, not an assertion. The
+  # same wording in other files (`providers/models.feature`'s `Then the thread runs on
+  # "Opus 5.5"`, `mc/orchestration/queue-and-steering.feature`'s `Given the thread runs on
+  # "gpt-6"`, both @backlog today) would land here too; hooking those up needs their own
+  # wording or a step that reads their thread, not this one.
 
   step ~r/^the thread runs on "(?<model>[^"]+)"$/, %{args: [model]} = context do
     context =
