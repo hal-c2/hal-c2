@@ -481,6 +481,7 @@ connections/connection-health.feature: A dropped connection is reported once, wi
 connections/connection-health.feature: A dropped connection retries with growing delays
 connections/connection-health.feature: A failed renewal affects only its request
 connections/connection-health.feature: A failed shell subscription is not shown as reconnecting
+connections/connection-health.feature: A host slow to describe the user's session does not make settings read-only
 connections/connection-health.feature: A kept copy the client cannot read is dropped and never blocks live data
 connections/connection-health.feature: A network that comes back is tried at once
 connections/connection-health.feature: A new task offline still offers the models the environment last reported
@@ -492,6 +493,7 @@ connections/connection-health.feature: A refused credential waits for the user
 connections/connection-health.feature: A request the MC has not answered within 15 seconds is shown in the window's status
 connections/connection-health.feature: A saved environment whose record or credential has gone is blocked, not retried [its connection record is gone, Connection profile studio is unavailable.]
 connections/connection-health.feature: A saved environment whose record or credential has gone is blocked, not retried [its credential is gone, Connection credential studio is unavailable.]
+connections/connection-health.feature: A search does not wait on an environment that is retrying
 connections/connection-health.feature: A server on another HAL-C2 version warns only when it is behind [1.3.2, 1.4.0, does not warn]
 connections/connection-health.feature: A server on another HAL-C2 version warns only when it is behind [1.4.0, 1.3.2, warns of a version mismatch]
 connections/connection-health.feature: A server on another HAL-C2 version warns only when it is behind [1.4.0, 1.4.0-nightly.20260901, does not warn]

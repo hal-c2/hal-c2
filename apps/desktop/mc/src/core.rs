@@ -458,7 +458,7 @@ impl Core {
                         },
                         _ => McEvent::Reply {
                             id,
-                            result: Err(CallError::not_connected()),
+                            result: Err(CallError::no_answer("not connected")),
                         },
                     };
                     self.emit(event);

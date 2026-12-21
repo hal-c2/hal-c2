@@ -256,7 +256,8 @@ fn success(answer: &HttpAnswer) -> bool {
 }
 
 // A refusal's error is the body's `message`, `detail` or `_tag`, else the HTTP
-// status; its detail is then the body.
+// status; its detail is then the body. A request nothing answered is
+// `CallError::no_answer`.
 fn posted(answer: HttpAnswer) -> Result<Value, CallError> {
     let body = match serde_json::from_slice::<Value>(&answer.body) {
         Ok(body @ Value::Object(_)) => body,
@@ -264,6 +265,9 @@ fn posted(answer: HttpAnswer) -> Result<Value, CallError> {
     };
     if success(&answer) {
         return Ok(body);
+    }
+    if answer.status.is_none() {
+        return Err(CallError::no_answer(status_error(&answer)));
     }
     let message = ["message", "detail", "_tag"]
         .into_iter()
