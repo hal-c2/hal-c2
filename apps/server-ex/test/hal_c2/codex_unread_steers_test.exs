@@ -51,6 +51,33 @@ defmodule HalC2.CodexUnreadSteersTest do
     refute notice["message"] =~ "read this one"
   end
 
+  # The turn's own prompt is echoed as a `userMessage` too; it never takes in a steer
+  # that happens to carry the same input.
+  test "the turn's own prompt echo does not take in a steer with the same text",
+       %{context: context} do
+    context = steer(context, "wait for me")
+    {pid, runtime} = World.codex_runtime(context, @thread)
+
+    echo = fn ->
+      World.codex_notify(context, @thread, "item/completed", %{
+        "threadId" => runtime.native_thread_id,
+        "turnId" => runtime.turn.native_turn_id,
+        "item" => %{
+          "type" => "userMessage",
+          "id" => "user-echo",
+          "content" => [%{"type" => "text", "text" => "wait for me"}]
+        }
+      })
+
+      :ok = GenServer.call(pid, :settle)
+    end
+
+    echo.()
+    assert [_] = :sys.get_state(pid).turn.unread_steers
+    echo.()
+    assert [] = :sys.get_state(pid).turn.unread_steers
+  end
+
   test "a turn that ends on its own says nothing of its steers", %{context: context} do
     context = steer(context, "use the staging database")
     World.complete_codex_turn(context, @thread)

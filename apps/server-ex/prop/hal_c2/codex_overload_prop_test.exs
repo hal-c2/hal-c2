@@ -196,7 +196,9 @@ defmodule HalC2.CodexOverloadPropTest do
       {1, {:call, __MODULE__, :finish, []}},
       # A Stop with steers Codex has yet to take in is the one that must quote them.
       {if(state.unread == [], do: 1, else: 4), {:call, __MODULE__, :stop, []}},
-      {2, {:call, __MODULE__, :steer, [oneof(["check the docs", "run the tests"])]}}
+      {2, {:call, __MODULE__, :steer, [oneof(["check the docs", "run the tests"])]}},
+      # Codex echoes the turn's own prompt as a userMessage; no steer is taken in by it.
+      {1, {:call, __MODULE__, :echo_prompt, []}}
       | for(text <- Enum.take(state.unread, 1), do: {2, {:call, __MODULE__, :take_in, [text]}})
     ])
   end
@@ -220,7 +222,7 @@ defmodule HalC2.CodexOverloadPropTest do
   def command(%{phase: :gone}), do: {:call, __MODULE__, :new_run, []}
 
   def precondition(state, {:call, _, name, _})
-      when name in [:overload, :say, :finish, :codex_retries],
+      when name in [:overload, :say, :finish, :codex_retries, :echo_prompt],
       do: state.phase == :turn
 
   def precondition(state, {:call, _, name, _})
@@ -495,6 +497,11 @@ defmodule HalC2.CodexOverloadPropTest do
 
     settle_runtime()
     observed()
+  end
+
+  # Codex records the turn's own prompt (the run's first message).
+  def echo_prompt do
+    take_in(@message)
   end
 
   # The running turn takes in the steer: Codex records it, as it does the turn's input.

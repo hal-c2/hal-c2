@@ -626,7 +626,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     case Connection.call(state.conn, "turn/steer", params, steer_call_timeout()) do
       {:ok, _} ->
-        unread = Map.get(turn, :unread_steers, []) ++ [{user_message_text(input), message.text}]
+        unread = Map.get(turn, :unread_steers, []) ++ [{user_message_key(input), message.text}]
         {:reply, :ok, %{state | turn: Map.put(turn, :unread_steers, unread)}}
 
       {:error, reason} ->
@@ -1449,7 +1449,12 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp native_turn_started(state, turn, native_turn) do
     at = Entities.now()
     ids = Map.put(turn.ids, :provider_turn, "provider-turn:codex:#{native_turn}")
-    turn = %{turn | ids: ids} |> Map.put(:native_turn_id, native_turn)
+
+    turn =
+      %{turn | ids: ids}
+      |> Map.put(:native_turn_id, native_turn)
+      |> Map.put(:initial_echo, user_message_key(codex_input(turn)))
+
     # As `started/1` does, with Codex's native turn and thread.
     TurnWatch.claim(state.thread_id, ids.run)
     # Codex can leave the turn's tier out of its rollout; Usage prices it at this. Codex
@@ -1666,10 +1671,24 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   defp user_message_text(_content), do: ""
 
-  defp steer_read(%{turn: %{unread_steers: [_ | _] = steers}} = state, text),
-    do: %{state | turn: %{state.turn | unread_steers: List.keydelete(steers, text, 0)}}
+  # What identifies a user message: its text and its images. A `userMessage` item
+  # carries no id of the steer it records (`turn/steer` answers with the turn's id
+  # only), so the whole input is the key, and an attachment-only steer is not `""`.
+  defp user_message_key(content) when is_list(content) do
+    {user_message_text(content), for(%{"type" => "image", "url" => url} <- content, do: url)}
+  end
 
-  defp steer_read(state, _text), do: state
+  defp user_message_key(_content), do: {"", []}
+
+  # The turn's own prompt is echoed as a `userMessage` too, first: it is consumed once,
+  # never taken for a steer that happens to carry the same input.
+  defp steer_read(%{turn: %{initial_echo: key} = turn} = state, key),
+    do: %{state | turn: Map.delete(turn, :initial_echo)}
+
+  defp steer_read(%{turn: %{unread_steers: [_ | _] = steers}} = state, key),
+    do: %{state | turn: %{state.turn | unread_steers: List.keydelete(steers, key, 0)}}
+
+  defp steer_read(state, _key), do: state
 
   # A turn stopped before Codex took in the steers it accepted drops them, as does one
   # stopped while it waited to retry an overloaded turn with them, and the next turn
@@ -3253,7 +3272,7 @@ defmodule HalC2.Codex.ThreadRuntime do
          %{"threadId" => thread, "item" => %{"type" => "userMessage"} = item},
          %{native_thread_id: thread} = state
        ),
-       do: steer_read(state, user_message_text(item["content"]))
+       do: steer_read(state, user_message_key(item["content"]))
 
   # A final reply is the one the turn's generated images join.
   defp notification("item/completed", %{"item" => %{"type" => "agentMessage"} = item}, state),
