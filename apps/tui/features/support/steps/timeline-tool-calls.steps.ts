@@ -394,11 +394,19 @@ step("the user opens the activity group", async (ctx: TurnWorld) => {
   await toggleGroup(ctx);
 });
 
-step("it reads {string}", async (ctx: TurnWorld & { durationShown?: boolean }, text: string) => {
-  if (ctx.durationShown) return readsDuration(ctx, text);
-  expect(groupLine(ctx)).toBe(text);
-  expect(await snapshot(ctx)).toContain(text);
-});
+step(
+  "it reads {string}",
+  async (
+    ctx: TurnWorld & { durationShown?: boolean; readsOnRow?: (text: string) => void },
+    text: string,
+  ) => {
+    // A scenario about one call's row (codex-turns.steps.ts) reads that row, not the group.
+    if (ctx.readsOnRow) return ctx.readsOnRow(text);
+    if (ctx.durationShown) return readsDuration(ctx, text);
+    expect(groupLine(ctx)).toBe(text);
+    expect(await snapshot(ctx)).toContain(text);
+  },
+);
 
 step("it ends with {string}", (ctx: TurnWorld, text: string) => {
   // Mid-sentence the summary lower-cases what it adds.
@@ -722,7 +730,12 @@ step(
   },
 );
 
-step("the turn completes", (ctx: ToolWorld) => completeWithCheckpoint(ctx));
+step(
+  "the turn completes",
+  (ctx: ToolWorld & { endsOpenCalls?: (ends: string) => Promise<void> }) =>
+    // A scenario that left a call open (codex-turns.steps.ts) settles it with the turn.
+    ctx.endsOpenCalls ? ctx.endsOpenCalls("completes") : completeWithCheckpoint(ctx),
+);
 
 step("the reply lists both files with their added and removed lines", async (ctx: ToolWorld) => {
   const shown = itemsOf(ctx, "message").at(-1)!;

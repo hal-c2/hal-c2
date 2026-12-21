@@ -258,6 +258,19 @@ Feature: Agent code review
       When "code-review" looks at "acme/api" again
       Then #12 is listed as changed since its review
 
+    # #3417: a look on another host still read a followed pull request on its own, and the
+    # switch back dropped the review it moved on, with the commit it reviewed.
+    @mc
+    Scenario: A followed pull request waits while another host is chosen
+      Given "code-review" watches "acme/api" selectively
+      And #12 was reviewed at an older head commit after the user asked for it
+      And the user switches the host of "code-review" to Forgejo
+      When "code-review" looks at "acme/api" again
+      Then #12 is still listed at the head commit it was reviewed at
+      When the user switches the host of "code-review" back to GitHub
+      And "code-review" looks at "acme/api" again
+      Then #12 is listed as changed since its review
+
     @mc
     Scenario Outline: Filters keep some pull requests out of automatic review
       Given "code-review" watches "acme/api" automatically and <filter>
@@ -1832,7 +1845,7 @@ Feature: Agent code review
 
   Rule: The host is the user's choice
 
-    @desktop @mobile @tui @backlog-tui
+    @desktop @mobile @tui
     Scenario: The settings offer each source control host
       When the user opens the settings of "code-review"
       Then GitHub, GitLab, Forgejo, Bitbucket and Azure DevOps are offered as hosts

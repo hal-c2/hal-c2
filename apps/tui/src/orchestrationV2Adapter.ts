@@ -564,6 +564,10 @@ function itemPayload(
         .join(" · ");
       return { title: itemSummary(item), ...(detail ? { detail } : {}), status, data: item };
     }
+    // The MC titles a run's end "Interrupted" and its message says who stopped it, or why
+    // a hook did (turn_writer.ex `stopped_by`). The row leads with the message: it clips its tail.
+    case "run_interrupt_result":
+      return { title: item.message, status, data: item };
     case "error":
       if (item.retry) {
         return {

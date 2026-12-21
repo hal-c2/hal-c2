@@ -1,8 +1,10 @@
 # Fake JSON-RPC peer for tests. Echoes requests; "ask" round-trips a server->client
 # request first; "notify_me" emits a notification before replying; "stderr" writes
 # params["lines"] to stderr before replying; the "exit" notification writes params["said"]
-# to stderr and exits with params["code"].
-import json, sys
+# to stderr and exits with params["code"]; the "die" request does the same, but closes its
+# stdin and answers first, exiting a moment later, as a dying program does: what is
+# written to it meanwhile fails.
+import json, os, sys, time
 
 def send(msg):
     sys.stdout.write(json.dumps(msg) + "\n")
@@ -13,7 +15,11 @@ for line in sys.stdin:
     if "method" not in msg:
         continue
     method, params = msg["method"], msg.get("params")
-    if method == "exit":
+    if method == "die":
+        os.close(0)
+        send({"id": msg["id"], "result": None})
+        time.sleep(0.05)
+    if method in ("exit", "die"):
         sys.stderr.write(params["said"] + "\n")
         sys.stderr.flush()
         sys.exit(params["code"])

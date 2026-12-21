@@ -379,6 +379,9 @@ defmodule HalC2.Codex.ThreadRuntime do
        goal_thread: nil,
        goal_hold: nil,
        goal_stop: false,
+       # Background results that came in while a goal's run waits for its next turn,
+       # `{item, origin_run_id}` oldest first (`goal_wake/3`).
+       goal_wakes: [],
        # A run whose turn Codex ended as overloaded, retried in the same conversation
        # (`hold_for_overload/2`), and the error code Codex last reported for the turn.
        overload: nil,
@@ -1165,9 +1168,12 @@ defmodule HalC2.Codex.ThreadRuntime do
     Durable.leaving(state, &flush(&1, :timer))
 
     # A turn left running goes with the app-server, as do its terminals.
+    # Results a goal's next turn waited for are delivered after the run; with the MC
+    # stopping they stay in the saved state, as the run does.
     unless HalC2.Orchestration.Recovery.stopping?(),
       do:
         state
+        |> release_goal_wakes()
         |> leftover_ended("interrupted")
         |> Map.put(:conn, nil)
         |> end_background("interrupted")
@@ -1222,6 +1228,7 @@ defmodule HalC2.Codex.ThreadRuntime do
      |> Map.put_new(:goal, nil)
      |> Map.put_new(:goal_thread, nil)
      |> Map.put_new(:goal_hold, nil)
+     |> Map.put_new(:goal_wakes, [])
      |> Map.put_new(:goal_stop, false)
      |> Map.put_new(:overload, nil)
      |> Map.put_new(:failure_code, nil)
@@ -3802,6 +3809,8 @@ defmodule HalC2.Codex.ThreadRuntime do
     })
     |> Map.put(:last_turn_status, status)
     |> Map.put(:last_run, run_id)
+    # A goal's run ended before Codex's next turn: what waited for it comes after.
+    |> release_goal_wakes()
     # Windows reported while the turn was ending already name the reset.
     |> learn_reset(Map.get(state, :rate_limits))
   end
@@ -4166,11 +4175,15 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   # Codex's next turn for the goal: the run's next provider turn.
+  # Background results that came in while the run waited for it are steered into it.
   defp adopt_goal_turn(state, native) do
     case next_provider_turn(state, native) do
-      {:ok, state} -> %{state | goal_hold: nil}
+      {:ok, state} ->
+        release_goal_wakes(%{state | goal_hold: nil})
+
       # The run ended meanwhile (its thread was deleted): nothing watches the turn.
-      :ended -> stop_goal_turn(%{state | turn: nil, goal_hold: nil}, native)
+      :ended ->
+        %{state | turn: nil, goal_hold: nil} |> release_goal_wakes() |> stop_goal_turn(native)
     end
   end
 
@@ -4679,8 +4692,28 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     end_item(state, item_id, node_id, command_status(item), &command_result(&1, item))
     # Codex does not hear of it by itself: the thread tells it, after any running turn.
-    wake(state, item, entry[:origin_run_id])
-    %{state | background: background}
+    goal_wake(%{state | background: background}, item, entry[:origin_run_id])
+  end
+
+  # Between a goal's turns there is no turn to steer a result into, and queued it would
+  # wait for the whole goal: it waits for the goal's next turn instead, and is steered
+  # into it as it starts (`adopt_goal_turn/2`). A run that ends first, or a runtime
+  # that stops, delivers it as it would have been, after the run
+  # (`release_goal_wakes/1`).
+  defp goal_wake(%{turn: %{}, goal_hold: hold} = state, item, origin_run_id) when hold != nil,
+    do: %{state | goal_wakes: state.goal_wakes ++ [{item, origin_run_id}]}
+
+  defp goal_wake(state, item, origin_run_id) do
+    wake(state, item, origin_run_id)
+    state
+  end
+
+  # Each held result once, in the order they came in.
+  defp release_goal_wakes(%{goal_wakes: []} = state), do: state
+
+  defp release_goal_wakes(state) do
+    for {item, origin_run_id} <- state.goal_wakes, do: wake(state, item, origin_run_id)
+    %{state | goal_wakes: []}
   end
 
   # A turn telling Codex that a command it left in the background ended

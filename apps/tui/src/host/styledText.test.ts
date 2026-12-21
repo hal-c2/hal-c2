@@ -369,6 +369,10 @@ describe("inlineMarkdown", () => {
     ]);
     expect(linkOf(String.raw`[x](<C:\R&amp;amp;D\a.png>)`)).toEqual([String.raw`C:\R&amp;D\a.png`]);
     expect(linkOf("[x](C:/work/a.ts)")).toEqual(["C:/work/a.ts"]);
+    // An escaped & cannot start a reference (CommonMark: `\&copy;` stays `&copy;`).
+    expect(linkOf(String.raw`[x](a\&amp;b)`)).toEqual(["a&amp;b"]);
+    expect(linkOf(String.raw`[x](/f\&ouml;\&auml;)`)).toEqual(["/f&ouml;&auml;"]);
+    expect(linkOf(String.raw`[x](<C:\R\&amp;D\a.png>)`)).toEqual([String.raw`C:\R\&amp;D\a.png`]);
     // Elsewhere a backslash escapes punctuation, as Markdown reads it.
     expect(linkOf(String.raw`[x](src/a\_b.ts)`)).toEqual(["src/a_b.ts"]);
   });

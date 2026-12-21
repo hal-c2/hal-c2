@@ -3,6 +3,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35886
 #   https://github.com/pingdotgg/t3code/pull/35885
 #   https://github.com/pingdotgg/t3code/pull/26555
+#   https://github.com/hal-c2/hal-c2/issues/3367 (a kept app-server that died at a write lost how it ended)
 #   https://github.com/pingdotgg/t3code/pull/36526
 #   https://github.com/pingdotgg/t3code/pull/36331
 #   https://github.com/pingdotgg/t3code/pull/30019
@@ -434,6 +435,15 @@ Feature: Codex
     Then the turn fails with the write error instead of waiting
     And later requests to that app-server fail with the same error
     And the next Codex turn starts a new app-server
+
+  # hal-c2#3367: an app-server the MC keeps that died at a write said only that it stopped
+  # taking input; how it ended and what it printed were lost.
+  Scenario: A Codex app-server the MC keeps that dies at a write says how it ended
+    Given a Codex app-server the MC keeps is answering a request
+    When it closes its input, prints "config is not trusted" and exits with code 3
+    And the MC writes it another request
+    Then both requests fail saying "Codex App Server process exited with code 3"
+    And the failures carry "config is not trusted"
 
   # Upstream #26188: after the shared app-server was killed (an OOM killer took its whole
   # scope), every later Codex turn failed until the server restarted.
@@ -957,7 +967,7 @@ Feature: Codex
     Then the next message carries HAL-C2's runtime and tool instructions again
 
   # Upstream #17265: unfinished Codex compactions settle when their turn ends; failed and stopped labels win.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A compaction Codex never finished ends with its turn
     Given Codex started compacting the thread and never reported the compaction finished
     When the turn <ends>
@@ -970,7 +980,7 @@ Feature: Codex
       | fails                  | Failed  |
 
   # Upstream #27399: a Codex hook that stopped the turn on purpose left only "Stopped by the provider".
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A turn a Codex hook stopped says why
     Given a Codex hook stops the running turn with the reason "Run /handoff before compacting"
     When Codex ends the turn as interrupted
@@ -1817,6 +1827,16 @@ Feature: Codex
     When a background command the agent started finishes
     Then its result is steered into the running turn
     And outside a goal the same result waits for the run to end
+
+  # #3328: a result that came in between a goal's turns still waited for the whole goal run,
+  # so Codex could work several goal turns without seeing it.
+  @priority-high
+  Scenario: A background command's result between Codex goal turns joins the next turn
+    Given a Codex thread is working toward a goal
+    When a background command the agent started finishes between the goal's turns
+    Then its result waits for the goal's next turn instead of the end of the run
+    And it is steered into that turn as it starts, once
+
   # Upstream 5be6bc99c234b0db92ffb0b3ebd8746fd579112b: Codex image generation became a tool row
   # with its prompt, result, failure or cancellation.
   @backlog
@@ -2014,7 +2034,7 @@ Feature: Codex
     And Reinstall after updating keeps the active newer version instead of downgrading to the pin
 
   # Upstream #35885: accept hook event names newer than the pinned protocol.
-  @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: New Codex hook names preserve stop reasons
     When a Codex hook with an unfamiliar event name stops a run
     Then the user sees the hook's stop reason
@@ -2073,7 +2093,7 @@ Feature: Codex
   # Upstream #32177: settle unfinished web searches when turns end. A completed turn does
   # not show the search succeeded, so it is cancelled; otherwise it shares the turn's
   # failed or interrupted status.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario Outline: An unfinished Codex search settles with its turn
     Given Codex started a web search but never reported its outcome
     When the turn <ends>

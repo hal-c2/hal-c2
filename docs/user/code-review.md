@@ -63,7 +63,8 @@ changed since its review. A push that only rebases the reviewed change keeps its
 published or kept review, marked as carried, and counts toward no review limit;
 turn on **Review rebases** to review those again too. A pull request you asked for a review of is followed
 from then on: new pushes to it are picked up in either mode, and even if you
-later take its repository out of the watched list. Discarding its review stops
+later take its repository out of the watched list. While the plugin is set to
+another host, it waits until you switch back. Discarding its review stops
 following it. A re-review is told the previous review's findings, so it can say
 which of them the new commits address instead of raising them again.
 

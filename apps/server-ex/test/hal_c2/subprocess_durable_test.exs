@@ -998,6 +998,65 @@ defmodule HalC2.SubprocessDurableTest do
     assert said == "config is not trusted"
   end
 
+  # hal-c2#3367: a kept program that dies as it is written to ends its reader with the
+  # helper (`{:subprocess_write_failed, _, :epipe}`), and no end of output follows. Its
+  # calls fail with its exit and what it printed, as an owned program's do.
+  test "a durable program that dies at a write says how it ended" do
+    dies =
+      [
+        "sh",
+        "-c",
+        ~S(read l; exec 0<&-; echo '{"method":"deaf"}'; echo 'config is not trusted' >&2; sleep 0.1; exit 3)
+      ]
+
+    {:ok, conn} =
+      GenServer.start(HalC2.JsonRpc.Connection,
+        cmd: dies,
+        handler: self(),
+        program: "Peer",
+        stderr_tail: true,
+        durable: "thread-dies"
+      )
+
+    ref = Process.monitor(conn)
+    open = Task.async(fn -> HalC2.JsonRpc.Connection.call(conn, "start", %{}) end)
+    assert_receive {:json_rpc, ^conn, {:notification, "deaf", _}}, 5_000
+
+    error = %{
+      "message" => "Peer process exited with code 3",
+      "exitCode" => 3,
+      "stderr" => "config is not trusted",
+      "ended" => true
+    }
+
+    assert HalC2.JsonRpc.Connection.call(conn, "next", %{}) == {:error, error}
+    assert Task.await(open) == {:error, error}
+    assert_receive {:DOWN, ^ref, :process, ^conn, {:shutdown, {:ended, ^error}}}, 5_000
+  end
+
+  # One that closed its stdin and runs on has not ended: its calls fail with the write.
+  test "a durable program that stopped taking input and runs on fails with the write" do
+    deaf = ["sh", "-c", ~S(read l; exec 0<&-; echo '{"method":"deaf"}'; exec sleep 30)]
+
+    {:ok, conn} =
+      GenServer.start(HalC2.JsonRpc.Connection,
+        cmd: deaf,
+        handler: self(),
+        program: "Peer",
+        stderr_tail: true,
+        durable: "thread-deaf"
+      )
+
+    ref = Process.monitor(conn)
+    open = Task.async(fn -> HalC2.JsonRpc.Connection.call(conn, "start", %{}) end)
+    assert_receive {:json_rpc, ^conn, {:notification, "deaf", _}}, 5_000
+
+    error = %{"message" => "Peer stopped taking input (write failed: epipe)", "ended" => true}
+    assert HalC2.JsonRpc.Connection.call(conn, "next", %{}) == {:error, error}
+    assert Task.await(open) == {:error, error}
+    assert_receive {:DOWN, ^ref, :process, ^conn, {:shutdown, {:write_failed, ^error}}}, 5_000
+  end
+
   test "a spawned program does not inherit the MC's own environment values" do
     System.put_env("HAL_C2_TEST_SECRET", "mc-secret")
     System.put_env("RELEASE_TEST_SECRET", "release-secret")
