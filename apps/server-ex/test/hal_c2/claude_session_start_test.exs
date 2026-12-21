@@ -31,6 +31,8 @@ defmodule HalC2.Claude.SessionStartTest do
 
     @impl true
     def handle_call(:exited, _from, state), do: {:reply, :ok, %{state | exited: true}}
+    # A program that is gone has no process group left to end (`Subprocess.stop/2`).
+    def handle_call(:os_pid, _from, state), do: {:reply, :undefined, state}
     def handle_call({:write_stdin, _data}, _from, state), do: {:reply, {:error, :epipe}, state}
 
     def handle_call({:close_pipe, :stdin}, _from, %{exited: true} = state),
