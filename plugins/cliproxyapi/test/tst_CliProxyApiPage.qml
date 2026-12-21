@@ -988,6 +988,32 @@ Item {
                 verify(texts.indexOf(wanted) >= 0, wanted + " in " + JSON.stringify(texts));
         }
 
+        // Every way the MC can phrase an account's quota, as its account line shows it.
+        function test_an_account_quota_is_read_from_its_display_fields_data() {
+            return [
+                { tag: "used of limit", quota: { label: "Team quota", used: 12, limit: 100 }, want: "Team quota · 12 used of 100" },
+                { tag: "used of total", quota: { label: "Team quota", used: 12, total: 250 }, want: "Team quota · 12 used of 250" },
+                { tag: "limit over total", quota: { label: "Team quota", used: 12, limit: 100, total: 250 }, want: "Team quota · 12 used of 100" },
+                { tag: "used alone", quota: { label: "Team quota", used: 12 }, want: "Team quota · 12 used" },
+                { tag: "remaining", quota: { label: "Team quota", remaining: 40 }, want: "Team quota · 40 left" },
+                { tag: "percent", quota: { label: "Team quota", percent: 30 }, want: "Team quota · 30% used" },
+                { tag: "percentage", quota: { label: "Team quota", percentage: 30 }, want: "Team quota · 30% used" },
+                { tag: "empty", quota: {}, want: "" },
+                { tag: "missing", quota: undefined, want: "" }
+            ];
+        }
+
+        function test_an_account_quota_is_read_from_its_display_fields(row) {
+            const name = "quota.json";
+            const account = { id: name, name: name, provider: "claude", status: "active", disabled: false, unavailable: false };
+            if (row.quota !== undefined)
+                account.quota = row.quota;
+            plugin.publish("accounts", { accounts: [account], signIn: null });
+            tryVerify(() => find("cliproxyapiQuota:" + name) !== null);
+            compare(find("cliproxyapiQuota:" + name).text, row.want);
+            compare(find("cliproxyapiQuota:" + name).visible, row.want.length > 0);
+        }
+
         function test_an_openai_compatible_key_shows_its_group_field() {
             plugin.publish("status", test.status({
                 keyProviders: [
