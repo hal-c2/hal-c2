@@ -7,7 +7,7 @@
 //! "resolving", "choose" or "starting"), text (the field's), reference (what
 //! the text names, [`parse_reference`]), error, mode (what is being prepared
 //! while starting), pullRequest: {number, title, headBranch, baseBranch,
-//! branches ("feature/tax → main"), state} | null}.
+//! branches ("feature/tax › main"), state} | null}.
 //!
 //! Actions: `pullRequestThread.open` (also the palette's "Start a thread on
 //! a pull request…"; with {reference, environmentId, projectId}, as the
