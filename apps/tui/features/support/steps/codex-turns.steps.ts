@@ -321,7 +321,9 @@ step("a Codex tool call returns an image as embedded image data", async (ctx: Co
     input: { page: "home" },
     output: [
       { type: "text", text: "Took a screenshot" },
-      { type: "image", id: "att-tool-image", mimeType: "image/png" },
+      // The data rides along here only so "no image data text is shown" can fail: the MC
+      // strips it, and the terminal must not show it even when an item still carries it.
+      { type: "image", id: "att-tool-image", mimeType: "image/png", data: TOOL_IMAGE_DATA },
     ],
   });
   await settleRun(ctx, "completed", 30);

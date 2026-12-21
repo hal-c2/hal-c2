@@ -765,7 +765,8 @@ function intentMarker(intent: TuiMessageIntent | undefined): string | null {
 
 /** `▣ name · 12 KB`: what an image attachment is called everywhere. */
 export function attachmentLabel(attachment: Pick<ImageAttachment, "name" | "sizeBytes">): string {
-  // A tool call's image has no size to tell: the MC lists only its id.
+  // An attachment with no size to tell shows just its name: a tool call's image, whose id is
+  // all the MC lists, and any other that arrives without one (it used to claim 1 KB).
   if (attachment.sizeBytes <= 0) return `${TOOL_ICONS.imageView.glyph} ${attachment.name}`;
   return `${TOOL_ICONS.imageView.glyph} ${attachment.name} · ${attachmentSize(Math.max(1024, attachment.sizeBytes))}`;
 }
