@@ -61,18 +61,15 @@ defmodule HalC2.Acp.Antigravity.ClientFiles do
 
   # A relative path is read against the workspace. Every link along the path is
   # followed and each `..` leaves what the parts before it resolved to, as the
-  # system reads it; past the first part that does not exist yet the rest is
-  # read as written, and resolved once more in case a `..` there leads back
-  # into folders that exist (`new/../link/file`), as making the folders would.
-  # So a link out of the workspace cannot carry a file out of it, however deep
+  # system reads it, including past a `..` that leads from a part not made yet
+  # back into folders that exist (`new/../link/file`), as making the folders
+  # would. So a link out of the workspace cannot carry a file out of it, however deep
   # under the link it sits, and neither can a link to a place not made yet.
   defp resolve(cwd, requested, roots) do
     absolute =
       if Path.type(requested) == :absolute, do: requested, else: Path.join(cwd, requested)
 
-    real =
-      with first when is_binary(first) <- HalC2.Paths.canonical(absolute),
-           do: HalC2.Paths.canonical(first)
+    real = HalC2.Paths.canonical(absolute)
 
     if real && Enum.any?(roots, &inside?(real, &1)),
       do: {:ok, real},
