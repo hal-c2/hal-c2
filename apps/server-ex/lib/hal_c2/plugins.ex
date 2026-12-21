@@ -202,6 +202,15 @@ defmodule HalC2.Plugins do
           {:ok, value} ->
             {:ok, value}
 
+          # A refusal a client can act on names its reason too (`HalC2.Plugins.Kinds`).
+          {:error, %{"reason" => reason, "message" => message}} when is_binary(reason) ->
+            {:error,
+             %{
+               "_tag" => "PluginCallFailed",
+               "message" => "#{id}: #{text(message)}",
+               "reason" => reason
+             }}
+
           {:error, message} ->
             {:error, %{"_tag" => "PluginCallFailed", "message" => "#{id}: #{text(message)}"}}
 

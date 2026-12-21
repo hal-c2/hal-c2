@@ -2180,13 +2180,34 @@ defmodule HalC2.CodeReviewTest do
     :ok = apply(@server, :handle_event, [event, %{}])
     settle()
 
-    {:ok, _} = call("discard", %{"key" => @key})
+    {:ok, _} = discard()
 
     assert [] = active_runs(review["threadId"])
     refute File.exists?(review["checkout"])
 
     assert HalC2.Plugins.tools(review["threadId"])
            |> Enum.all?(&(&1["name"] != "code_review_report"))
+  end
+
+  # #3481: the user was asked about one run; a discard naming it does not drop another.
+  test "a discard naming a run the review no longer has is refused with its reason", _context do
+    review = start_review()
+    event = %{"type" => "turn.finished", "threadId" => review["threadId"], "status" => "failed"}
+    :ok = apply(@server, :handle_event, [event, %{}])
+    settle()
+
+    input = %{"key" => @key, "threadId" => "an-earlier-run"}
+
+    assert {:error, %{"reason" => "replaced", "message" => message}} =
+             call("discard", input)
+
+    assert message =~ "was run again since you were asked"
+    assert %{"status" => "failed", "threadId" => thread_id} = review()
+    assert thread_id == review["threadId"]
+
+    assert {:error, %{"message" => message}} = call("discard", %{"key" => @key})
+    assert message =~ "needs the run you were shown"
+    assert {:ok, _} = discard()
   end
 
   # Its checkout went with the stop, so comments on its lines would land in the summary.
@@ -4031,7 +4052,7 @@ defmodule HalC2.CodeReviewTest do
     assert_receive {:take_held, held}, Wait.ms()
     %{"status" => "running", "threadId" => ask} = review()
     {:ok, _} = call("stop", %{"key" => @key})
-    {:ok, _} = call("discard", %{"key" => @key})
+    {:ok, _} = discard()
     refute is_map_key(:sys.get_state(@server).reviews, @key)
     refute_received {:untaken, _}
     send(held, :release)
@@ -4059,7 +4080,7 @@ defmodule HalC2.CodeReviewTest do
     assert_receive {:take_held, held}, Wait.ms()
     %{"status" => "running", "threadId" => ask} = review()
     {:ok, _} = call("stop", %{"key" => @key})
-    {:ok, _} = call("discard", %{"key" => @key})
+    {:ok, _} = discard()
     refute_received {:untaken, _}
     {:ok, _} = HalC2.Plugins.handle("restart", %{"id" => @id})
 
@@ -4085,7 +4106,7 @@ defmodule HalC2.CodeReviewTest do
     assert_receive {:take_held, held}, Wait.ms()
     %{"status" => "running", "threadId" => ask} = review()
     {:ok, _} = call("stop", %{"key" => @key})
-    {:ok, _} = call("discard", %{"key" => @key})
+    {:ok, _} = discard()
     refute_received {:untaken, _}
     send(held, :release)
     assert_receive {:untake_unanswered, %{"ask" => ^ask}}, Wait.ms()
@@ -4117,7 +4138,7 @@ defmodule HalC2.CodeReviewTest do
     %{"status" => "running", "threadId" => ask} = review()
     runs = Map.keys(:sys.get_state(@server).runs)
     {:ok, _} = call("stop", %{"key" => @key})
-    {:ok, _} = call("discard", %{"key" => @key})
+    {:ok, _} = discard()
     send(@server, :peer_started)
     assert_receive {:untaken, %{"ask" => ^ask}}, Wait.ms()
     settle(runs)
@@ -4537,7 +4558,7 @@ defmodule HalC2.CodeReviewTest do
     :ok = apply(@server, :handle_event, [event, %{}])
     settle()
 
-    {:ok, _} = call("discard", %{"key" => @key})
+    {:ok, _} = discard()
 
     assert {:ok, %{"status" => "cancelled"}} =
              HalC2.Orchestration.Delegation.task_status(thread_id, task_id)
@@ -4910,7 +4931,7 @@ defmodule HalC2.CodeReviewTest do
     Application.delete_env(:hal_c2, :streams_hook)
 
     # ...while the review is discarded, and must not list it after it is gone.
-    {:ok, _} = call("discard", %{"key" => @key})
+    {:ok, _} = discard()
     send(listing, :go)
     settle()
 
@@ -7122,6 +7143,9 @@ defmodule HalC2.CodeReviewTest do
   end
 
   # The review of @key as the Reviews page shows it when the user opens it.
+  # Discards the review, naming the run it has now, as the page shows it.
+  defp discard, do: call("discard", %{"key" => @key, "threadId" => review()["threadId"]})
+
   defp review do
     case call("review", %{"key" => @key}) do
       # `report` and `trust` are the server's, so the call leaves them out; they are

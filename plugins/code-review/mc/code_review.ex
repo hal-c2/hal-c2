@@ -350,20 +350,39 @@ defmodule HalC2Plugins.CodeReview do
   def call("dismiss", %{"key" => key, "commentId" => id} = input, _context),
     do: server({:dismiss, key, id, input["dismissed"] != false})
 
-  def call("discard", %{"key" => key}, _context) do
-    with {:ok, review, lister} <- server({:discard, key}) do
-      retire(review)
+  # `threadId` names the run the user was asked about, as the list showed it (null for
+  # one not started): a review run again since is not discarded, and the refusal says
+  # so with its reason, `replaced`, for the client to offer to look again.
+  def call("discard", %{"key" => key, "threadId" => thread_id}, _context)
+      when is_binary(thread_id) or is_nil(thread_id) do
+    case server({:discard, key, thread_id}) do
+      {:ok, review, lister} ->
+        retire(review)
 
-      # The review is forgotten; its thread goes with it, out of the thread list, once
-      # a listing that still had it is gone.
-      if review["threadId"] do
-        if lister, do: await_down(lister)
-        organize(review["threadId"], %{"settled" => true, "listed" => false})
-      end
+        # The review is forgotten; its thread goes with it, out of the thread list, once
+        # a listing that still had it is gone.
+        if review["threadId"] do
+          if lister, do: await_down(lister)
+          organize(review["threadId"], %{"settled" => true, "listed" => false})
+        end
 
-      {:ok, server(:snapshot)}
+        {:ok, server(:snapshot)}
+
+      {:error, :replaced} ->
+        {:error,
+         %{
+           "reason" => "replaced",
+           "message" =>
+             "The review of #{key} was run again since you were asked; nothing was discarded. Look at it again, then discard."
+         }}
+
+      error ->
+        error
     end
   end
+
+  def call("discard", %{"key" => key}, _context),
+    do: {:error, "Discarding the review of #{key} needs the run you were shown (its threadId)."}
 
   # A running review is called off: its agent is stopped, its checkout and sandbox go.
   def call("stop", %{"key" => key}, _context) do
@@ -1420,10 +1439,17 @@ defmodule HalC2Plugins.CodeReview do
   # published a post in flight; it is discarded once that is over. A listing under
   # way copied its thread: it is called off and goes on without it, and the reply
   # names it for the caller to wait out before unlisting the thread.
-  def handle_call({:discard, key}, _from, state) do
-    case Map.pop(state.reviews, key) do
-      {nil, _} ->
+  # A review whose run is not `thread_id`, the one the user was asked about, is not
+  # theirs to discard: it was run again (or queued again) since.
+  def handle_call({:discard, key, thread_id}, _from, state) do
+    {review, reviews} = Map.pop(state.reviews, key)
+
+    case review && {review, review["threadId"] == thread_id} do
+      nil ->
         {:reply, {:error, "There is no review #{key}."}, state}
+
+      {_, false} ->
+        {:reply, {:error, :replaced}, state}
 
       {%{"status" => "running"}, _} ->
         {:reply, {:error, "The review of #{key} is running."}, state}
@@ -1431,7 +1457,7 @@ defmodule HalC2Plugins.CodeReview do
       {%{"status" => "publishing"}, _} ->
         {:reply, {:error, "The review of #{key} is being published."}, state}
 
-      {review, reviews} ->
+      _ ->
         lister = review["threadId"] && state.lister
         state = forget(state, reviews)
         state = if lister, do: list_threads(state), else: state

@@ -235,6 +235,13 @@ Item {
     }
 
     // Resumes a paused queue on `environment` now.
+    // " · Severity" for a finding that has one, else nothing.
+    function severityText(severity) {
+        if (!severity)
+            return "";
+        return " · " + (({ high: "🔴 High", medium: "🟡 Medium", low: "🔵 Low", blocking: "🔴 High", suggestion: "🟡 Medium", nit: "🔵 Low" })[severity] ?? severity);
+    }
+
     function resume(environment) {
         page.ask("resume", {}, environment);
     }
@@ -922,7 +929,8 @@ Item {
                             visible: findings.review !== null && findings.status !== "running" && findings.status !== "publishing"
                             enabled: page.busy === 0
                             text: qsTr("Discard")
-                            onClicked: page.ask("discard", { key: findings.review.key }, findings.review.environment)
+                            // The run shown, so a review run again since is not discarded.
+                            onClicked: page.ask("discard", { key: findings.review.key, threadId: findings.review.threadId ?? null }, findings.review.environment)
                         }
                     }
 
@@ -1066,7 +1074,7 @@ Item {
                                     Text {
                                         Layout.fillWidth: true
                                         textFormat: Text.PlainText
-                                        text: comment.modelData.path + ":" + comment.modelData.line + (comment.modelData.side === "old" ? " " + qsTr("(removed)") : "") + (comment.modelData.severity ? " · " + (({ high: "🔴 High", medium: "🟡 Medium", low: "🔵 Low", blocking: "🔴 High", suggestion: "🟡 Medium", nit: "🔵 Low" })[comment.modelData.severity] ?? comment.modelData.severity) : "")
+                                        text: comment.modelData.path + ":" + comment.modelData.line + (comment.modelData.side === "old" ? " " + qsTr("(removed)") : "") + page.severityText(comment.modelData.severity)
                                         color: page.muted
                                         elide: Text.ElideMiddle
                                         font.family: Theme.fontMono
@@ -1093,6 +1101,55 @@ Item {
                                     webLinksOnly: true
                                     onLinkActivated: link => Shell.openWebLink(link)
                                 }
+                            }
+                        }
+                    }
+
+                    // Findings on lines the diff does not show, posted in the summary
+                    // rather than on their lines: each at its place, its words beneath.
+                    Text {
+                        visible: (findings.review?.general ?? []).length > 0
+                        textFormat: Text.PlainText
+                        text: qsTr("In the summary")
+                        color: page.muted
+                        font.pixelSize: Theme.type.caption.size
+                        font.weight: Font.Medium
+                        font.capitalization: Font.AllUppercase
+                    }
+
+                    Repeater {
+                        model: findings.review?.general ?? []
+
+                        delegate: ColumnLayout {
+                            id: general
+
+                            required property var modelData
+                            required property int index
+
+                            objectName: "codeReviewGeneral:" + index
+                            Layout.fillWidth: true
+                            spacing: 4
+
+                            Text {
+                                objectName: "codeReviewGeneralPlace"
+                                Layout.fillWidth: true
+                                textFormat: Text.PlainText
+                                text: general.modelData.path + ":" + general.modelData.line + page.severityText(general.modelData.severity)
+                                color: page.muted
+                                elide: Text.ElideMiddle
+                                font.family: Theme.fontMono
+                                font.pixelSize: Theme.type.meta.size
+                            }
+
+                            Markdown {
+                                objectName: "codeReviewGeneralBody"
+                                Layout.fillWidth: true
+                                visible: (general.modelData.body ?? "").length > 0
+                                text: general.modelData.body ?? ""
+                                textColor: page.foreground
+                                fontSize: Theme.type.body.size
+                                webLinksOnly: true
+                                onLinkActivated: link => Shell.openWebLink(link)
                             }
                         }
                     }
