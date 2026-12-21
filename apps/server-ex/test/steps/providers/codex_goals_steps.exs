@@ -306,6 +306,66 @@ defmodule HalC2.Steps.Providers.CodexGoals do
     context
   end
 
+  # The goal's first turn ends with the goal still active; Codex's next turn waits for
+  # its gate, and the command the first turn left running finishes meanwhile.
+  step "a background command the agent started finishes between the goal's turns", context do
+    World.open_gate(context, "goal-first-turn")
+
+    state =
+      World.await_state(context, @thread, fn state ->
+        match?([%{"status" => "completed"}], StreamState.list(state, "provider-turn"))
+      end)
+
+    [%{"nativeTurnRef" => %{"nativeId" => first}}] = StreamState.list(state, "provider-turn")
+    # Behind the runtime's handling of the turn's end: the run waits for Codex's next turn.
+    assert {_pid, %{goal_hold: hold}} = World.codex_runtime(context, @thread)
+    assert hold != nil
+    finish_command(context, @thread, first, "cmd-goal-bg", "npm test -- --watch")
+    # Behind the runtime's handling of the command's end.
+    World.codex_runtime(context, @thread)
+    context
+  end
+
+  # Nothing is queued behind the goal's run, and nothing is steered while no turn runs.
+  step "its result waits for the goal's next turn instead of the end of the run", context do
+    :ok = HalC2.Orchestration.Wake.drain()
+    assert ["running"] = World.stream(context, @thread) |> StreamState.list("run") |> statuses()
+    assert steers(context) == []
+    context
+  end
+
+  step "it is steered into that turn as it starts, once", context do
+    World.open_gate(context, "goal-turn-1")
+
+    steer =
+      World.await_provider_log(
+        context,
+        "codex",
+        &match?(%{"in" => %{"method" => "turn/steer"}}, &1),
+        10_000
+      )
+
+    assert %{"expectedTurnId" => "goal-turn-1", "input" => [%{"text" => text} | _]} =
+             steer["in"]["params"]
+
+    assert text =~ "npm test -- --watch"
+
+    state =
+      World.await_state(context, @thread, fn state ->
+        Enum.any?(assistant_texts(state), &String.starts_with?(&1, "steered: "))
+      end)
+
+    # It joined the goal's run, and nothing else carries it.
+    :ok = HalC2.Orchestration.Wake.drain()
+    assert ["running"] = state |> StreamState.list("run") |> statuses()
+
+    assert ["running"] =
+             World.stream(context, @thread) |> StreamState.list("run") |> statuses()
+
+    assert [_once] = steers(context)
+    context
+  end
+
   # --- helpers ------------------------------------------------------------------------
 
   defp step_working_toward_goal(context) do
