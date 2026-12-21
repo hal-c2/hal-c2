@@ -2216,8 +2216,12 @@ Feature: Codex
 
   Rule: An MCP app a Codex tool returns runs inside the thread
 
+    # The terminal has no web view to host an app, so none of this Rule's scenarios carry @tui
+    # (#3446). Every one is about the app itself; the tool call row is covered by the tool-call
+    # scenarios.
+
     # Upstream #16236: a tool result pointing at a ui:// resource is an MCP app.
-    @shared @backlog-desktop @backlog-mobile @backlog-tui
+    @desktop @mobile @backlog-desktop @backlog-mobile
     Scenario: An MCP app opens inline in the thread
       Given a Codex tool call returned an MCP app
       When the user looks at the tool call
@@ -2225,20 +2229,20 @@ Feature: Codex
       And the user can open it full screen and close it again
 
     # Upstream #25225: Codex marks a write deferred to an app's form as a failed tool result.
-    @shared @backlog-desktop @backlog-mobile @backlog-tui
+    @desktop @mobile @backlog-desktop @backlog-mobile
     Scenario: An MCP app from a tool call marked failed is still shown
       Given a Codex tool call returned an MCP app with a result marked as an error
       When the user looks at the tool call
       Then the app is shown and running in the thread
       And the tool call still shows that it failed
 
-    @shared
+    @desktop @mobile
     Scenario Outline: An MCP app asks before it does anything that is not reading
       Given an MCP app is open in a Codex thread
       When the app <action>
       Then the user is asked to approve it first
 
-      @backlog-desktop @backlog-mobile @backlog-tui
+      @backlog-desktop @backlog-mobile
       Examples:
         | action                                  |
         | calls a tool that is not read only      |
@@ -2250,14 +2254,14 @@ Feature: Codex
         | sends a message to the thread           |
         | downloads a file                        |
 
-    @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @backlog-desktop @backlog-mobile @priority-low
     Scenario: What an MCP app tells the model goes with the next message
       Given an MCP app in a Codex thread gave the model some context
       When the user sends the next message
       Then that context goes with it, cut to 16 KiB
       And a fork of the thread keeps it and a rollback past it drops it
 
-    @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @backlog-desktop @backlog-mobile @priority-low
     Scenario: An MCP app in a thread whose session stopped says so
       Given the Codex session of a thread with an MCP app has stopped
       When the user opens the app
@@ -2271,7 +2275,7 @@ Feature: Codex
       Then the app's stored documents are removed with it
 
     # Upstream #17026: a Confluence result's canvas stayed white under dark text.
-    @shared @mc @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @mc @backlog-desktop @backlog-mobile @priority-low
     Scenario: An MCP app follows the app's light or dark appearance
       Given an MCP app is open in a Codex thread
       When the user switches the app between light and dark
@@ -2279,7 +2283,7 @@ Feature: Codex
       And an MCP app stored in the thread before this works the same
 
     # Upstream #17027: Jira's app threw on reading cookies in its sandbox and vanished.
-    @shared @mc @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @mc @backlog-desktop @backlog-mobile @priority-low
     Scenario: An MCP app that reads cookies in its sandbox still shows
       Given a Codex tool call returned an MCP app that reads its cookies while it starts
       When the user looks at the tool call
@@ -2309,7 +2313,7 @@ Feature: Codex
         | 900    | 420, and the app scrolls inside it |
 
     # Upstream #29498: Fix #29433: Restore Codex MCP apps after thread unload.
-    @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+    @desktop @mobile @backlog-desktop @backlog-mobile @priority-high
     Scenario: A Codex app interaction resumes an unloaded thread
       Given Codex has unloaded the native thread hosting an MCP app
       When the user interacts with the app
@@ -2317,7 +2321,7 @@ Feature: Codex
 
     # Upstream #30712: an MCP app downloading unnamed embedded content from a URL with a query
     # string or fragment suggested the suffix (e.g. "version=2") instead of the basename.
-    @backlog @shared
+    @backlog @desktop @mobile
     Scenario: MCP app downloads derive default filenames before URI query or fragment suffixes
       Given an MCP app triggers a file download for unnamed embedded content at "https://example.invalid/report.csv?version=2"
       When the client suggests a filename for the download
