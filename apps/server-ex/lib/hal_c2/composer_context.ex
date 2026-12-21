@@ -52,7 +52,18 @@ defmodule HalC2.ComposerContext do
       String.trim(replace(text, occurrences, fn _ -> "" end)) == ""
   end
 
-  defp with_context(text, context) do
+  @doc """
+  A message's text as the history handed to the next agent reads it
+  (`HalC2.Orchestration.Handoff`): each quote as `plain_citations/1` reads it, and each
+  context reference as the marker `for_provider/2` gives it, with the referenced
+  content in the same envelope. `fit` takes each entry's content (what a terminal
+  excerpt or a PR comment captured) to what the history has room for.
+  """
+  def for_history(text, context, fit) do
+    text |> plain_citations() |> with_context(context, fit)
+  end
+
+  defp with_context(text, context, fit \\ & &1) do
     occurrences = occurrences(text)
 
     if occurrences == [] do
@@ -68,7 +79,7 @@ defmodule HalC2.ComposerContext do
       entries =
         occurrences
         |> Enum.uniq_by(& &1.id)
-        |> Enum.map(&entry(kind(records[&1.id], &1.kind), &1.id, records[&1.id]))
+        |> Enum.map(&entry(kind(records[&1.id], &1.kind), &1.id, records[&1.id], fit))
 
       body <>
         "\n\n<hal_c2_context version=\"1\">\n" <>
@@ -324,7 +335,7 @@ defmodule HalC2.ComposerContext do
     |> String.replace(">", "&gt;")
   end
 
-  defp entry(kind, id, record) do
+  defp entry(kind, id, record, fit) do
     open = ~s(<context kind="#{attribute(kind)}" id="#{attribute(id)}")
 
     case record do
@@ -332,10 +343,10 @@ defmodule HalC2.ComposerContext do
         open <> ~s( unavailable="true"/>)
 
       %{"payload" => payload} ->
-        open <> ">\n" <> escape(JSON.encode!(payload)) <> "\n</context>"
+        open <> ">\n" <> fit.(escape(JSON.encode!(payload))) <> "\n</context>"
 
       record ->
-        open <> ">\n" <> escape(payload(record)) <> "\n</context>"
+        open <> ">\n" <> fit.(escape(payload(record))) <> "\n</context>"
     end
   end
 

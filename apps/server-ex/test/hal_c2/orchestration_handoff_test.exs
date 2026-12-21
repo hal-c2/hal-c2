@@ -458,6 +458,62 @@ defmodule HalC2.Orchestration.HandoffTest do
     assert Handoff.legacy_summary([user(quoted)]) == "#{@header}\n\nUser:\n#{read}"
   end
 
+  # #3378: files, terminal excerpts and PR comments reached the next agent as raw links.
+  test "a message's references are handed over as their markers and what they captured" do
+    long = String.duplicate("e", 5_000)
+
+    context = %{
+      "version" => 1,
+      "records" => [
+        %{
+          "contextId" => "ctx_t",
+          "kind" => "terminal",
+          "terminalLabel" => "Build",
+          "lineStart" => 3,
+          "lineEnd" => 3,
+          "text" => "error: cart total"
+        },
+        %{
+          "contextId" => "ctx_r",
+          "kind" => "review-comment",
+          "filePath" => "cart.ex",
+          "rangeLabel" => "L4",
+          "startIndex" => 4,
+          "endIndex" => 4,
+          "sectionTitle" => "total",
+          "text" => long
+        }
+      ]
+    }
+
+    text =
+      "Why [Build](hal-c2-context://v1/terminal/ctx_t) and [L4](hal-c2-context://v1/review-comment/ctx_r)?"
+
+    message = %{"role" => "user", "text" => text, "context" => context}
+
+    state =
+      state([
+        {"run", %{"id" => "run-1", "ordinal" => 1, "status" => "completed"}},
+        {"message", Map.merge(message, %{"id" => "m1", "runId" => "run-1"})}
+      ])
+
+    transcript = Handoff.transcript(state, 2)
+    legacy = Handoff.legacy_summary([Map.put(message, "type", "user_message")])
+
+    for handed <- [transcript, legacy] do
+      refute handed =~ "hal-c2-context:"
+      assert handed =~ "Why [Terminal: Build; ref=ctx_t] and [Review comment: L4; ref=ctx_r]?"
+
+      assert handed =~
+               ~s(<context kind="terminal" id="ctx_t">\nterminal: Build\n3 | error: cart total\n</context>)
+
+      # The comment's 5,000 characters are cut to a share, and say so.
+      assert [_, comment] = String.split(handed, ~s(<context kind="review-comment" id="ctx_r">\n))
+      assert comment =~ ~r/\[\.\.\. \d+ characters cut here \.\.\.\]/
+      assert String.length(comment) < 2_200
+    end
+  end
+
   test "the user's answers to the agent's questions are handed over with what was asked" do
     state =
       state(

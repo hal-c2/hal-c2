@@ -38,6 +38,8 @@ defmodule HalC2.Orchestration.Handoff do
   @max_chars 60_000
   # The end of a command's output is where it says how it went.
   @max_output_chars 2_000
+  # As much of what a message's reference captured (a terminal excerpt, a PR comment).
+  @max_reference_chars 2_000
   # Room kept for the note ahead of a condensed history.
   @note_chars 600
   # A share of what the user, or another agent, said under this is too little to go on.
@@ -1171,15 +1173,19 @@ defmodule HalC2.Orchestration.Handoff do
     text = message["text"] || ""
     prompt = HalC2.ComposerContext.for_provider(text, nil, List.wrap(message["attachments"]))
 
-    # Only that prompt is taken: the rest of the text replays as stored, quotes as their words.
+    # Only that prompt is taken: the rest of the text replays as its references read.
     if prompt != HalC2.ComposerContext.for_provider(text, nil),
       do: prompt,
-      else: plain_text(text)
+      else: String.trim(referenced(text, message["context"]))
   end
 
-  defp replayed_text(message), do: plain_text(message["text"] || "")
+  defp replayed_text(message),
+    do: String.trim(HalC2.ComposerContext.plain_citations(message["text"] || ""))
 
-  defp plain_text(text), do: String.trim(HalC2.ComposerContext.plain_citations(text))
+  # A user's message as the next agent reads it: quotes as their words, other references
+  # as the markers their provider read, what each captured cut to a share it can spare.
+  defp referenced(text, context),
+    do: HalC2.ComposerContext.for_history(text, context, &clip(&1, @max_reference_chars))
 
   # The other attachments stay behind, but a message folded into a file
   # (`HalC2.Attachments.fold_long_text/3`) is the user's words: its text names the file,
@@ -1835,7 +1841,12 @@ defmodule HalC2.Orchestration.Handoff do
   defp legacy_section(%{"type" => type} = item, left)
        when type in ~w(user_message assistant_message) do
     label = if type == "user_message", do: "User:\n", else: "Assistant:\n"
-    text = HalC2.ComposerContext.plain_citations(item["text"] || "")
+
+    text =
+      if type == "user_message",
+        do: referenced(item["text"] || "", item["context"]),
+        else: HalC2.ComposerContext.plain_citations(item["text"] || "")
+
     whole = label <> text
     marked = label <> "... "
 

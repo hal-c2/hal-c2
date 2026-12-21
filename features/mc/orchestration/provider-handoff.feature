@@ -11,6 +11,7 @@
 #   https://github.com/pingdotgg/t3code/pull/30401
 #   https://github.com/pingdotgg/t3code/pull/34016
 #   https://github.com/hal-c2/hal-c2/issues/1342
+#   https://github.com/hal-c2/hal-c2/issues/3378
 #   packages/contracts/src/orchestrationV2.ts (thread.model-selection.set, thread.model-selection-updated,
 #     provider.switch, thread.provider-switched, context-handoff.updated, provider-thread.updated,
 #     provider-session.updated)
@@ -289,6 +290,15 @@ Feature: Changing model and provider mid-thread
     Given the user switched "t1" to "claudeAgent"
     When the user sends "Carry on" to "t1"
     Then each item of the handoff is marked as historical, with its role, kind and status and the thread and run it came from
+
+  # #3378: the next agent read a file, a terminal excerpt or a PR comment as a link it could
+  # not open.
+  @mc
+  Scenario: A handoff shows what a message's references hold
+    Given a message to "t1" referenced a file, a terminal excerpt and a pull request comment
+    When the user switches "t1" to "claudeAgent" and sends a message
+    Then the handoff reads each reference as the marker its provider read, not as its link
+    And it carries the text of the terminal excerpt and the comment
 
   # A delegated task's result and another agent's message reach a thread as user messages;
   # handed over as the user's, the next agent took them for the user's requests.
