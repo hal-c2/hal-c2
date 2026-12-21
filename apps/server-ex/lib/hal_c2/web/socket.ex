@@ -1037,6 +1037,7 @@ defmodule HalC2.Web.Socket do
     end
   end
 
+  # Only the desktop app that started this MC, on its bootstrap session.
   defp subscribe(state, id, {:desktop_update_control, mc} = shape, _) do
     if mc == node() and desktop_host?(state) do
       :ok = HalC2.DesktopUpdate.attach(self())
@@ -1170,7 +1171,6 @@ defmodule HalC2.Web.Socket do
     end
   end
 
-  # Only the desktop app that started this MC, on its bootstrap session.
   defp watched_sub(state, id, shape, result) do
     key = elem(watch_spec(shape), 0)
 
