@@ -53,7 +53,7 @@ to parse are ordinary text.
 
 ## Provider projection
 
-[`HalC2.ComposerContext.for_provider/2`](../../apps/server-ex/lib/hal_c2/composer_context.ex) builds what the provider reads at turn start, so the persisted message stays readable:
+[`HalC2.ComposerContext.for_provider/2`](../../apps/server-ex/lib/hal_c2/composer_context.ex) builds what the provider reads at turn start, in a steer and in typed answers, so the persisted message stays readable:
 
 1. Every reference becomes an in-place marker: `[Image: shot.png; ref=ctx_1]`.
 2. A trailing `<hal_c2_context version="1">` envelope holds one `<context kind id>` entry per unique
@@ -65,6 +65,9 @@ to parse are ordinary text.
 
 Attachment bytes travel on the existing attachment channel; the envelope only carries metadata.
 Text without references is returned unchanged.
+
+The history handed to another provider is not projected this way, so it reads a quote as the words it
+quotes and its comment (`plain_citations/1`), never as the link.
 
 [contract]: ../../packages/contracts/src/composerContext.ts
 [shared]: ../../packages/shared/src/composerContextReferences.ts

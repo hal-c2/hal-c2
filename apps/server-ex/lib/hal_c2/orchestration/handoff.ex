@@ -1152,9 +1152,10 @@ defmodule HalC2.Orchestration.Handoff do
 
   # A message the MC sent for the agent (a delegated task's result, a wake) carries a
   # `notification`: it says what happened, and is no one's request. One another
-  # thread's agent sent (`HalC2.Mcp`) is that agent's request, said as such.
+  # thread's agent sent (`HalC2.Mcp`) is that agent's request, said as such. A quote of
+  # an earlier reply reads as the words it quotes and the user's comment, not its link.
   defp message_entry(message) do
-    case String.trim(message["text"] || "") do
+    case String.trim(HalC2.ComposerContext.plain_citations(message["text"] || "")) do
       "" ->
         []
 
@@ -1818,13 +1819,14 @@ defmodule HalC2.Orchestration.Handoff do
   defp legacy_section(%{"type" => type} = item, left)
        when type in ~w(user_message assistant_message) do
     label = if type == "user_message", do: "User:\n", else: "Assistant:\n"
-    whole = label <> (item["text"] || "")
+    text = HalC2.ComposerContext.plain_citations(item["text"] || "")
+    whole = label <> text
     marked = label <> "... "
 
     if String.length(whole) <= left do
       whole
     else
-      case word_tail(item["text"], left - String.length(marked)) do
+      case word_tail(text, left - String.length(marked)) do
         "" -> nil
         tail -> marked <> tail
       end

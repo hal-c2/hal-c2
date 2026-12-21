@@ -401,6 +401,38 @@ defmodule HalC2.Orchestration.HandoffTest do
              )
   end
 
+  # Upstream #32702: a quote reached the next agent as its raw link.
+  test "a quote of an earlier reply is handed over as the words it quotes and the comment" do
+    query =
+      URI.encode_query(
+        text: "Cache keys include the tenant.",
+        start: 12,
+        end: 42,
+        prefix: "",
+        suffix: "",
+        comment: "Too slow?"
+      )
+
+    quoted = "Can we fix this? [Assistant quote](hal-c2-citation://v1/env/thread/msg?#{query})"
+    read = "Can we fix this? Cache keys include the tenant.\nComment: Too slow?"
+
+    state =
+      state([
+        {"run", %{"id" => "run-1", "ordinal" => 1, "status" => "completed"}},
+        {"message",
+         %{
+           "id" => "m1",
+           "runId" => "run-1",
+           "role" => "user",
+           "text" => quoted,
+           "createdAt" => "2026-10-01T10:00:00Z"
+         }}
+      ])
+
+    assert Handoff.transcript(state, 2) == "## Run 1\n\nUser: #{read}"
+    assert Handoff.legacy_summary([user(quoted)]) == "#{@header}\n\nUser:\n#{read}"
+  end
+
   test "the user's answers to the agent's questions are handed over with what was asked" do
     state =
       state(
