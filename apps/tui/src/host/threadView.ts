@@ -850,8 +850,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           setQuestion({ deferred: true });
           // A pick refused or failed while the answer waited still shows.
           const { status: said, statusKind: kind } = store.getState();
-          if (kind === "warning" || kind === "error")
-            store.setStatus(`Answer sent. ${said}`, kind);
+          if (kind === "warning" || kind === "error") store.setStatus(`Answer sent. ${said}`, kind);
           else store.setStatus("Answer sent.", "success");
         },
         (error) => {
