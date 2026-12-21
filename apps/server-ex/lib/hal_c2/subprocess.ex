@@ -624,14 +624,24 @@ defmodule HalC2.Subprocess do
 
   def exited(%__MODULE__{proc: %Sandboxed{} = proc}, timeout), do: Sandboxed.exited(proc, timeout)
 
-  def exited(%__MODULE__{durable: %{dir: dir}, reader: reader}, timeout),
-    do: durable_exited(dir, reader, System.monotonic_time(:millisecond) + timeout)
+  # The reader reports the status of a program that closed its stdout, but one that
+  # ended at a failed write (`{:subprocess_write_failed, ...}`) has gone and never will:
+  # the shim's status file is read once per poll until it comes, the shim is gone, or
+  # `timeout`. The polls are counted up front, so the wait stays bounded.
+  def exited(%__MODULE__{durable: %{dir: dir}, reader: reader}, timeout) do
+    deadline = System.monotonic_time(:millisecond) + timeout
+
+    Enum.reduce_while(0..div(timeout, @status_poll_ms), :running, fn _poll, _ ->
+      case durable_exited(dir, reader, deadline) do
+        :poll -> {:cont, :running}
+        result -> {:halt, result}
+      end
+    end)
+  end
 
   def exited(_sub, _timeout), do: :unknown
 
-  # The reader reports the status of a program that closed its stdout, but one that
-  # ended at a failed write (`{:subprocess_write_failed, ...}`) has gone and never will:
-  # the shim's status file is read again until it comes, the shim is gone, or `deadline`.
+  # One poll: the status, or `:poll` when it may still come before `deadline`.
   defp durable_exited(dir, reader, deadline) do
     cond do
       status = Durable.status(dir) ->
@@ -645,7 +655,7 @@ defmodule HalC2.Subprocess do
           {:subprocess_exited, ^reader, nil} -> :unknown
         after
           min(left, @status_poll_ms) ->
-            if left > @status_poll_ms, do: durable_exited(dir, reader, deadline), else: :running
+            if left > @status_poll_ms, do: :poll, else: :running
         end
 
       # The shim writes its status before it ends, maybe since it was first read.
