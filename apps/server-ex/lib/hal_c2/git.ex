@@ -548,7 +548,8 @@ defmodule HalC2.Git do
       ] ++
         case opts[:input] do
           nil -> []
-          input when is_binary(input) -> [input: [input]]
+          # No chunk for empty input: Exile raises on an empty write.
+          input when is_binary(input) -> [input: Enum.reject([input], &(&1 == ""))]
           input -> [input: input]
         end
 

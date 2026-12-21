@@ -124,6 +124,26 @@ defmodule HalC2.GitHubTest do
     end
   end
 
+  # Exile raises on an empty write, so a pull request opened with no body failed.
+  @tag :tmp_dir
+  test "empty input runs gh with its stdin closed", %{tmp_dir: dir} do
+    gh = Path.join(dir, "gh")
+    File.write!(gh, "#!/bin/sh\ncat\necho created\n")
+    File.chmod!(gh, 0o755)
+    previous = Application.get_env(:hal_c2, :gh_command)
+    Application.put_env(:hal_c2, :gh_command, gh)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:hal_c2, :gh_command, previous),
+        else: Application.delete_env(:hal_c2, :gh_command)
+    end)
+
+    start_supervised!(Limits)
+    args = ~w(pr create --title Title --body-file -)
+    assert {:ok, "created\n"} = GitHub.gh(dir, args, input: "")
+  end
+
   describe "a paused host" do
     @describetag :tmp_dir
 

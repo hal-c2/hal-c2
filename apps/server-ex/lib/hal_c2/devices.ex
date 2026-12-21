@@ -581,9 +581,10 @@ defmodule HalC2.Devices do
         %{code: 127, stdout: "", stderr: "#{command} was not found"}
 
       path ->
+        # No chunk for empty input: Exile raises on an empty write.
         exile_opts =
           [env: host_env(), stderr: :consume, ignore_epipe: true] ++
-            if(input = opts[:input], do: [input: [input]], else: [])
+            if(input = opts[:input], do: [input: Enum.reject([input], &(&1 == ""))], else: [])
 
         task =
           Task.async(fn ->
