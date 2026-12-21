@@ -53,7 +53,7 @@ to parse are ordinary text.
 
 ## Provider projection
 
-[`HalC2.ComposerContext.for_provider/3`](../../apps/server-ex/lib/hal_c2/composer_context.ex) builds what the provider reads at turn start, in a steer, in typed answers and in a handoff's replayed history (where a quote reads as its quoted words and comment), so the persisted message stays readable. A message with attachments and no words of its own (blank, or only links to its images) reaches the provider as the attached-files prompt instead; the stored text stays as typed:
+[`HalC2.ComposerContext.for_provider/3`](../../apps/server-ex/lib/hal_c2/composer_context.ex) builds what the provider reads at turn start, in a steer and in typed answers, so the persisted message stays readable. A message with attachments and no words of its own (blank, or only links to its images) reaches the provider as the attached-files prompt instead; the stored text stays as typed:
 
 1. Every reference becomes an in-place marker: `[Image: shot.png; ref=ctx_1]`.
 2. A trailing `<hal_c2_context version="1">` envelope holds one `<context kind id>` entry per unique
@@ -66,8 +66,9 @@ to parse are ordinary text.
 Attachment bytes travel on the existing attachment channel; the envelope only carries metadata.
 Text without references is returned unchanged.
 
-The history handed to another provider is not projected this way, so it reads a quote as the words it
-quotes and its comment (`plain_citations/1`), never as the link.
+The history handed to another provider is not projected this way: it reads a quote as the words it
+quotes and its comment (`plain_citations/1`), never as the link. Only an image-only message takes
+the attached-files prompt there, as it did at its own turn start.
 
 [contract]: ../../packages/contracts/src/composerContext.ts
 [shared]: ../../packages/shared/src/composerContextReferences.ts
