@@ -28,11 +28,48 @@ interface HeldSave {
   readonly answer: () => Promise<void>;
 }
 
+/** A mode change the fake MC has been asked for and not yet answered. */
+interface HeldMode {
+  /** Moves the thread on one revision and says so, or fails as a dropped link does. */
+  readonly answer: (outcome?: "moved" | "failed") => Promise<void>;
+}
+
 function boot() {
   const fake = fakeClient({ detail: thread(), providers: PROVIDERS as never });
   const held: HeldSave[] = [];
+  const heldModes: HeldMode[] = [];
   /** The thread as the MC holds it, which the client may not have heard yet. */
   let mc = thread();
+  fake.override("setInteractionMode", (_threadId, interactionMode) => {
+    const { promise, resolve, reject } = Promise.withResolvers<number | undefined>();
+    heldModes.push({
+      answer: async (outcome = "moved") => {
+        if (outcome === "failed") reject(new Error("connection lost"));
+        else {
+          mc = withSelection(mc, { interactionMode } as Partial<OrchestrationThread>);
+          resolve(mc.selectionRevision);
+        }
+        await tick();
+      },
+    });
+    return promise;
+  });
+  // The MC refuses a message whose base the thread has moved past.
+  fake.override("sendReply", async (_detail, _text, _images, _selection, _contexts, base) => {
+    if (base !== undefined && base !== mc.selectionRevision) {
+      const message = "This thread changed elsewhere. Check it and send again.";
+      throw Object.assign(new Error(message), {
+        cause: {
+          message,
+          detail: {
+            code: "selection-stale",
+            selectionRevision: mc.selectionRevision,
+            modelSelection: mc.modelSelection,
+          },
+        },
+      });
+    }
+  });
   fake.override("setThreadModel", (_threadId, selection, base) => {
     const { promise, resolve, reject } = Promise.withResolvers<number | undefined>();
     held.push({
@@ -85,6 +122,7 @@ function boot() {
     ...fake,
     host,
     held,
+    heldModes,
     composer,
     status,
     pick,
@@ -170,6 +208,53 @@ describe("saving a model pick on a thread", () => {
     expect(t.status()).toMatchObject({ kind: "warning" });
     expect(t.status().text).toContain("elsewhere");
     expect(t.composer().selectedModel).toBe("gpt-5");
+    t.host.destroy();
+  });
+
+  it("sends a message picked while a mode change is on its way against the revision it made", async () => {
+    const t = boot();
+    t.host.dispatch("composer.interactionMode.set", { mode: "plan" });
+    await tick();
+    await t.pick("gpt-5-codex");
+    t.host.dispatch("composer.text.set", { text: "go" });
+    t.host.dispatch("composer.submit");
+    await tick();
+    expect(t.held).toHaveLength(0);
+    expect(t.calls.filter((call) => call.method === "sendReply")).toHaveLength(0);
+
+    // The mode change moves the thread to 1; the pick is saved on it, moving it to 2.
+    await t.heldModes[0]!.answer();
+    expect(t.held.map((save) => [save.selection.model, save.base])).toEqual([["gpt-5-codex", 1]]);
+    expect(t.calls.filter((call) => call.method === "sendReply")).toHaveLength(0);
+    await t.held[0]!.answer();
+
+    const sent = t.calls.filter((call) => call.method === "sendReply");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.args[3]).toMatchObject({ model: "gpt-5-codex" });
+    expect(sent[0]!.args[5]).toBe(2);
+    expect(t.status()).toMatchObject({ kind: "success", text: "Reply sent." });
+    t.host.destroy();
+  });
+
+  it("still sends a message once a mode change on its way fails", async () => {
+    const t = boot();
+    t.host.dispatch("composer.interactionMode.set", { mode: "plan" });
+    await tick();
+    await t.pick("gpt-5-codex");
+    t.host.dispatch("composer.text.set", { text: "go" });
+    t.host.dispatch("composer.submit");
+    await tick();
+    expect(t.calls.filter((call) => call.method === "sendReply")).toHaveLength(0);
+
+    await t.heldModes[0]!.answer("failed");
+    expect(t.held.map((save) => [save.selection.model, save.base])).toEqual([["gpt-5-codex", 0]]);
+    await t.held[0]!.answer();
+
+    const sent = t.calls.filter((call) => call.method === "sendReply");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.args[3]).toMatchObject({ model: "gpt-5-codex" });
+    expect(sent[0]!.args[5]).toBe(1);
+    expect(t.status()).toMatchObject({ kind: "success", text: "Reply sent." });
     t.host.destroy();
   });
 });
