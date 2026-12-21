@@ -6618,6 +6618,118 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
+  # --- a subagent Claude resumes by itself while the parent is idle (Upstream #23831) ---
+
+  # The fake's "start a self-resuming survey" turn launches a background subagent whose
+  # own turn ends while its command runs on: Claude reports it completed and wakes the
+  # parent, which answers. The gates "subagent-resumes" and "subagent-done" let it go on.
+  step "a background subagent reported completion while waiting", context do
+    context =
+      context
+      |> World.fake_providers()
+      |> World.launch_on(@thread, "claudeAgent", "start a self-resuming survey")
+
+    World.await_runs(context, @thread, ["completed", "completed"], 10_000)
+
+    state =
+      World.await_state(context, @thread, fn state ->
+        match?(
+          [%{"status" => "completed", "result" => "Waiting on the build"}],
+          StreamState.list(state, "subagent")
+        )
+      end)
+
+    [subagent] = StreamState.list(state, "subagent")
+    World.await_row(World.thread_id(context, @thread), &(&1["pendingBackgroundTasks"] == []))
+    Map.put(context, :subagent, subagent)
+  end
+
+  step "Claude resumes it under its original task while the parent is idle", context do
+    assert Enum.all?(World.runs(context, @thread), &(&1["status"] == "completed"))
+    World.open_gate(context, "subagent-resumes")
+
+    # Its progress is the last thing Claude reports, after its Bash call.
+    World.await_value(context, @thread, fn state ->
+      match?([%{"progress" => "Running the tests"}], StreamState.list(state, "subagent"))
+    end)
+
+    context
+  end
+
+  step "the same subagent shows as running in the thread and lineage with live progress",
+       context do
+    state = World.stream(context, @thread)
+    %{"id" => id, "childThreadId" => child_id} = context.subagent
+
+    assert [%{"id" => ^id, "childThreadId" => ^child_id} = subagent] =
+             StreamState.list(state, "subagent")
+
+    assert %{"status" => "running", "completedAt" => nil, "result" => nil} = subagent
+    assert %{"status" => "running"} = subagent_item(state, subagent)
+    assert %{"status" => "running"} = StreamState.get(state, "node")[id]
+
+    # Its parent keeps showing it as background work, as for any subagent still running.
+    World.await_row(
+      World.thread_id(context, @thread),
+      &match?([%{"taskType" => "subagent"}], &1["pendingBackgroundTasks"])
+    )
+
+    assert Enum.all?(World.runs(context, @thread), &(&1["status"] == "completed"))
+
+    # Its own thread, still the parent's subagent, shows the call it is making now.
+    child = World.await_stream(child_id, &(running?(mix_test_call(&1)) && &1))
+
+    assert %{"lineage" => %{"parentThreadId" => parent}} =
+             StreamState.get(child, "thread")[child_id]
+
+    assert parent == World.thread_id(context, @thread)
+    context
+  end
+
+  step "it settles as that same subagent when it completes again", context do
+    World.open_gate(context, "subagent-done")
+    %{"id" => id, "childThreadId" => child_id} = context.subagent
+
+    state =
+      World.await_state(context, @thread, fn state ->
+        match?(
+          [%{"status" => "completed", "result" => "The survey is done"}],
+          StreamState.list(state, "subagent")
+        )
+      end)
+
+    assert [%{"id" => ^id, "childThreadId" => ^child_id} = subagent] =
+             StreamState.list(state, "subagent")
+
+    assert %{"status" => "completed"} = subagent_item(state, subagent)
+    World.await_row(World.thread_id(context, @thread), &(&1["pendingBackgroundTasks"] == []))
+
+    child = HalC2.Streams.Server.state(HalC2.Streams.ensure(child_id))
+    assert %{"status" => "completed", "output" => "12 tests, 0 failures"} = mix_test_call(child)
+
+    assert [{"user_message", "List what is in the repo"} | _] =
+             for(
+               %{"type" => type} = item <-
+                 Enum.sort_by(StreamState.list(child, "turn-item"), & &1["ordinal"]),
+               type in ["user_message", "assistant_message"],
+               do: {type, item["text"]}
+             )
+
+    # The resume sent the subagent no message of its own.
+    assert [_] =
+             Enum.filter(StreamState.list(child, "turn-item"), &(&1["type"] == "user_message"))
+
+    # Claude wakes the parent for its end, as for any background subagent's.
+    World.await_runs(context, @thread, List.duplicate("completed", 3), 10_000)
+    context
+  end
+
+  defp mix_test_call(child),
+    do: Enum.find(StreamState.list(child, "turn-item"), &(&1["input"] == "mix test"))
+
+  defp running?(%{"status" => "running"}), do: true
+  defp running?(_item), do: false
+
   # --- notices wait for Claude's pending tools (Upstream #15892) -------------------------
 
   # The fake's turn calls Bash (tool-pending-1) and the call runs on.
