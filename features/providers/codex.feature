@@ -327,6 +327,16 @@ Feature: Codex
     Then Codex's own thread is rolled back to that point
     And the revert is reported as complete
 
+  # #3415: a fresh session (a scheduled task's, say) moves the thread to a new Codex thread
+  # and keeps the one before it. Reverting to a turn from before it goes back to the Codex
+  # thread that turn ran in, rewound by its own turns, rather than the newest one.
+  Scenario: Reverting to a Codex turn from before a fresh session resumes the Codex thread it ran in
+    Given a Codex thread with two turns kept in Codex's sessions
+    And a message to the thread started a fresh Codex session
+    When the user reverts to the end of the first turn
+    Then Codex resumes the thread the first turn ran in and rewinds it to that point
+    And the next turn continues in it without being handed the conversation
+
   Scenario: Forking a Codex thread forks Codex's thread
     Given a Codex thread with three turns
     When the user forks from the second turn

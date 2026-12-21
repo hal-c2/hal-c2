@@ -150,6 +150,8 @@ defmodule HalC2.Orchestration.Rollback do
           )
 
         resumed = if target > 0, do: Enum.find(turns, &(&1["ordinal"] == target)), else: %{}
+        head_thread = get_in(resumed, ["nativeThreadRef", "nativeId"])
+        native = in_head_thread(provider_thread, head_thread, turns, dropped)
 
         {:ok,
          %{
@@ -158,7 +160,7 @@ defmodule HalC2.Orchestration.Rollback do
            instance: provider_thread["providerInstanceId"],
            driver: provider_thread["driver"],
            provider_thread: provider_thread,
-           native_thread_id: get_in(provider_thread, ["nativeThreadRef", "nativeId"]),
+           native_thread_id: native.thread,
            fork: carried(provider_thread),
            model: get_in(thread, ["modelSelection", "model"]),
            selection_instance: get_in(thread, ["modelSelection", "instanceId"]),
@@ -167,15 +169,18 @@ defmodule HalC2.Orchestration.Rollback do
            target: target,
            target_turn: Enum.any?(turns, &(&1["ordinal"] == target)),
            runs: later,
-           drop: Enum.count(dropped),
+           drop: Enum.count(native.dropped),
            first_dropped:
-             dropped
+             native.dropped
              |> Enum.min_by(& &1["ordinal"], fn -> %{} end)
              |> get_in(["nativeTurnRef", "nativeId"]),
            head: get_in(resumed, ["nativeTurnRef", "nativeId"]),
            # The conversation the head is in, for a provider whose thread can go on in a
            # new one (Claude's `/clear`); nil for a turn that did not record it.
-           head_thread: get_in(resumed, ["nativeThreadRef", "nativeId"]),
+           head_thread: head_thread,
+           # The first run of the Codex native thread the rewind goes back to, when it is
+           # not the provider thread's current one (`in_head_thread/4`); nil otherwise.
+           head_since: native.since,
            checkpoint: checkpoint,
            restore: restore,
            stale:
@@ -186,6 +191,30 @@ defmodule HalC2.Orchestration.Rollback do
                    (&1["appRunOrdinal"] || 0) > target)
              )
          }}
+    end
+  end
+
+  # The native thread a Codex rewind works in, the turns it drops there and, when that
+  # is not the provider thread's current one, the first run held there (`since`). A
+  # Codex thread goes on in a new native thread when a run starts a fresh session or a
+  # handoff starts a new conversation (`HalC2.Orchestration.Handoff`), and the turns
+  # before stay in the one they ran in, which Codex still resumes: a rewind to one of
+  # them resumes that thread and drops only its own later turns (#3415). Claude resumes
+  # its head's session itself (`head_thread`), and a turn that did not record its
+  # thread rewinds the current one.
+  defp in_head_thread(provider_thread, head_thread, turns, dropped) do
+    current = get_in(provider_thread, ["nativeThreadRef", "nativeId"])
+
+    if provider_thread["driver"] == "codex" and head_thread not in [nil, current] do
+      own = Enum.filter(turns, &(get_in(&1, ["nativeThreadRef", "nativeId"]) == head_thread))
+
+      %{
+        thread: head_thread,
+        dropped: Enum.filter(dropped, &(&1 in own)),
+        since: own |> Enum.map(& &1["ordinal"]) |> Enum.min()
+      }
+    else
+      %{thread: current, dropped: dropped, since: nil}
     end
   end
 
@@ -241,8 +270,10 @@ defmodule HalC2.Orchestration.Rollback do
          {:error,
           "Cannot roll back Codex thread #{plan.provider_thread["id"]}: target turn was not found in the provider's turn history."}
 
-  # Nothing to drop from the conversation when every later run is already gone.
-  defp rewind(%{drop: 0}), do: {:ok, %{}}
+  # Nothing to drop from the conversation when every later run is already gone, unless
+  # the rewind goes back to an older Codex native thread, which the provider thread
+  # resumes from now on.
+  defp rewind(%{drop: 0, head_since: nil}), do: {:ok, %{}}
 
   defp rewind(%{driver: "claudeAgent", target: target, head: nil}) when target > 0,
     do: {:error, "Cannot rewind this Claude thread: no message was recorded for that turn."}

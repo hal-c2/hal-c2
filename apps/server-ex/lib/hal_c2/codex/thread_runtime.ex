@@ -641,6 +641,12 @@ defmodule HalC2.Codex.ThreadRuntime do
   def handle_call({:rollback, plan}, _from, state) do
     state = end_background(state, "interrupted")
 
+    # A rewind to a turn of an older native thread resumes that one (`Rollback`, #3415).
+    state =
+      if is_binary(plan.native_thread_id) and state.native_thread_id != plan.native_thread_id,
+        do: %{state | native_thread_id: nil},
+        else: state
+
     # A session carried from another machine is forked from its copy before rewinding.
     turn = %{
       cwd: plan.cwd,
@@ -655,10 +661,9 @@ defmodule HalC2.Codex.ThreadRuntime do
            HalC2.ProjectEnvironment.once(fn ->
              with {:ok, state} <- connect(state, turn), do: ensure_native_thread(state, turn)
            end),
-         state = Map.delete(state, :fresh_start),
-         {:ok, %{"thread" => %{"id" => id}}} <- rewind(state, plan) do
-      {:reply, {:ok, %{"nativeThreadRef" => Entities.provider_ref(id)}},
-       %{state | native_thread_id: id}}
+         {fresh, state} = Map.pop(state, :fresh_start, false),
+         {:ok, %{"thread" => %{"id" => id}}} <- rewind(state, plan, fresh) do
+      {:reply, {:ok, rewound(id, plan)}, %{state | native_thread_id: id}}
     else
       {:error, reason, state} -> {:reply, {:error, rpc_message(reason)}, state}
       {:error, reason} -> {:reply, {:error, rpc_message(reason)}, state}
@@ -1484,7 +1489,7 @@ defmodule HalC2.Codex.ThreadRuntime do
         Orchestration.create(
           "provider-turn",
           ids.provider_turn,
-          Entities.provider_turn(ids, native_turn, turn.run_ordinal, at)
+          provider_turn(state, ids, native_turn, turn.run_ordinal, at)
         ),
         Orchestration.upsert(
           stream,
@@ -1568,6 +1573,40 @@ defmodule HalC2.Codex.ThreadRuntime do
         {:ok, %{state | turn: nil, native_thread_id: native}}
     end
   end
+
+  # The provider turn of Codex's turn `native`, with the native thread it ran in, which
+  # a rewind to it resumes once the thread has gone on in another (`Rollback`, #3415).
+  defp provider_turn(state, ids, native, ordinal, at) do
+    ids
+    |> Entities.provider_turn(native, ordinal, at)
+    |> then(
+      &if(is_binary(state.native_thread_id),
+        do: Map.put(&1, "nativeThreadRef", Entities.provider_ref(state.native_thread_id)),
+        else: &1
+      )
+    )
+  end
+
+  # Where the provider thread stands after a rewind: in an older native thread it went
+  # back to, its runs begin where that thread's did.
+  defp rewound(nil, _plan), do: %{"nativeThreadRef" => nil}
+
+  defp rewound(id, %{head_since: since}) when is_integer(since),
+    do: %{"nativeThreadRef" => Entities.provider_ref(id), "nativeSinceRunOrdinal" => since}
+
+  defp rewound(id, _plan), do: %{"nativeThreadRef" => Entities.provider_ref(id)}
+
+  # An older native thread Codex no longer has gave way to a new, empty one: the
+  # provider thread leaves it, and the next run hands the new conversation the thread
+  # (`HalC2.Orchestration.Handoff`). Back in one that has no turns after the target,
+  # nothing is dropped.
+  defp rewind(_state, %{head_since: since}, true) when is_integer(since),
+    do: {:ok, %{"thread" => %{"id" => nil}}}
+
+  defp rewind(state, %{drop: 0}, _fresh),
+    do: {:ok, %{"thread" => %{"id" => state.native_thread_id}}}
+
+  defp rewind(state, plan, _fresh), do: rewind(state, plan)
 
   # Paginated threads (current Codex) cut history before a turn; legacy threads
   # only take a count of turns to drop.
@@ -4187,7 +4226,7 @@ defmodule HalC2.Codex.ThreadRuntime do
         Orchestration.create(
           "provider-turn",
           ids.provider_turn,
-          Entities.provider_turn(ids, native, turn.run_ordinal, at)
+          provider_turn(state, ids, native, turn.run_ordinal, at)
         ),
         Orchestration.upsert(
           stream,
