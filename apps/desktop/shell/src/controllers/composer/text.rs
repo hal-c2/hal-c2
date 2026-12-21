@@ -725,9 +725,11 @@ mod tests {
         assert_eq!(answers["cache"], json!(["Redis", link("b")]));
         assert_eq!(answers["queue"], "Kafka");
         let records = context["records"].as_array().unwrap();
+        // Records follow the questions' ids: "cache" before "db".
         assert_eq!(records.len(), 2);
         assert_eq!(records[0]["text"], "why");
-        assert_eq!(records[1]["contextId"], "review_b");
+        assert_eq!(records[0]["contextId"], "review_b");
+        assert_eq!(records[1]["contextId"], "review_a");
         assert!(with_comments(&mut answers, &BTreeMap::new()).is_none());
     }
 
