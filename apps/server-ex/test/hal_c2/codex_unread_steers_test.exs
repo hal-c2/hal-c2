@@ -12,6 +12,11 @@ defmodule HalC2.CodexUnreadSteersTest do
   @thread "Steered"
 
   setup %{tmp_dir: dir} do
+    # Held far off: a test lets an overloaded turn's retry go itself.
+    World.put_app_env(:codex_overload_retry_ms, 3_600_000)
+    # While this file exists, Codex refuses to start a turn.
+    World.put_os_env("FAKE_CODEX_REFUSE_START", Path.join(dir, "refuse-start"))
+
     context =
       %{mc: Mc.start(dir), clients: %{}, projects: %{}, threads: %{}}
       |> World.create_project("shop")
@@ -84,6 +89,89 @@ defmodule HalC2.CodexUnreadSteersTest do
     World.await_runs(context, @thread, ["completed"])
 
     assert notices(context) == []
+  end
+
+  # hal-c2#3402: an overloaded turn drops the steers Codex never took in, so the retry
+  # carries them, and a retry that completes has not lost them.
+  test "the retry of an overloaded turn carries the steers Codex never recorded",
+       %{context: context} do
+    context = steer(context, "wait, read this one") |> steer("wait, use the staging database")
+    take_in(context, "wait, read this one")
+    overload(context)
+
+    assert input_of_retry(context) == [
+             %{"type" => "text", "text" => "wait, use the staging database"}
+           ]
+
+    {_, runtime} = World.codex_runtime(context, @thread)
+    assert runtime.turn.unread_steers == []
+    stop(context)
+    assert notices(context) == []
+  end
+
+  test "a retry Codex refuses to start quotes the steers it carried",
+       %{context: context, tmp_dir: dir} do
+    context = steer(context, "wait, use the staging database")
+    overload(context)
+    File.write!(Path.join(dir, "refuse-start"), "")
+    release(context)
+    World.await_runs(context, @thread, ["failed"])
+
+    assert [notice] = notices(context)
+    assert notice["message"] =~ ~s("wait, use the staging database")
+  end
+
+  defp take_in(context, text) do
+    {pid, runtime} = World.codex_runtime(context, @thread)
+
+    World.codex_notify(context, @thread, "item/completed", %{
+      "threadId" => runtime.native_thread_id,
+      "turnId" => runtime.turn.native_turn_id,
+      "item" => %{
+        "type" => "userMessage",
+        "id" => "user-#{System.unique_integer([:positive])}",
+        "content" => [%{"type" => "text", "text" => text}]
+      }
+    })
+
+    :ok = GenServer.call(pid, :settle)
+  end
+
+  # Codex ends the running turn as overloaded; the runtime holds the run to retry it.
+  defp overload(context) do
+    {pid, runtime} = World.codex_runtime(context, @thread)
+
+    World.codex_notify(context, @thread, "turn/completed", %{
+      "threadId" => runtime.native_thread_id,
+      "turn" => %{
+        "id" => runtime.turn.native_turn_id,
+        "status" => "failed",
+        "error" => %{"message" => "at capacity", "codexErrorInfo" => "serverOverloaded"}
+      }
+    })
+
+    :ok = GenServer.call(pid, :settle)
+    assert %{overload: %{hold: hold}} = :sys.get_state(pid)
+    assert hold != nil
+  end
+
+  # The wait before the retry runs out, as its timer would.
+  defp release(context) do
+    {pid, %{overload: %{hold: hold}}} = World.codex_runtime(context, @thread)
+    send(pid, {:overload_retry, hold})
+    :ok = GenServer.call(pid, :settle)
+  end
+
+  defp input_of_retry(context) do
+    release(context)
+
+    starts =
+      for %{"in" => %{"method" => "turn/start", "params" => params}} <-
+            World.provider_log(context, "codex"),
+          do: params["input"]
+
+    assert [_first, retry] = starts
+    retry
   end
 
   defp steer(context, text) do
