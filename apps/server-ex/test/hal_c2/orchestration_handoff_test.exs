@@ -174,6 +174,31 @@ defmodule HalC2.Orchestration.HandoffTest do
              "## Run 2\n\nAssistant: Goal active: ship it\n\n## Run 4\n\nUser: /goal ship it\n\nAssistant: Working on it"
   end
 
+  test "a message of only images is handed over as the prompt its provider read" do
+    image = %{"id" => "a1", "name" => "shot.png", "type" => "image", "mimeType" => "image/png"}
+
+    with_images =
+      Enum.map(turn(1, "", "a button"), fn
+        {"message", %{"role" => "user"} = message} ->
+          {"message", Map.put(message, "attachments", [image])}
+
+        row ->
+          row
+      end)
+
+    assert Handoff.transcript(state(with_images), 2) ==
+             "## Run 1\n\nUser: [User attached one or more files without additional text. Respond using the conversation context and the attached files.]\n\nAssistant: a button"
+
+    # Words of its own are replayed as stored.
+    worded =
+      Enum.map(with_images, fn
+        {"message", %{"role" => "user"} = message} -> {"message", %{message | "text" => "see"}}
+        row -> row
+      end)
+
+    assert Handoff.transcript(state(worded), 2) =~ "User: see\n\nAssistant: a button"
+  end
+
   test "a failed command with no exit code is handed over as failed" do
     command = %{"input" => "mix test", "status" => "failed", "output" => "1 failure\n"}
 
