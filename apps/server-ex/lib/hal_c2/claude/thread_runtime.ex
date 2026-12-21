@@ -5444,6 +5444,12 @@ defmodule HalC2.Claude.ThreadRuntime do
       task["task_type"] == "local_bash" ->
         %{state | tasks: Map.put(state.tasks, task_id, nil)}
 
+      # A subagent that reported completion and that Claude resumes under its own task,
+      # as it does once work the subagent left running ends, even while this thread is
+      # idle: the same subagent runs again (Upstream #23831).
+      entity = resumable(state, task_id) ->
+        resume_subagent(with_ids(state), tool, task, entity)
+
       true ->
         # A subagent the MC missed launching, resumed by a SendMessage: what it was sent
         # opens its thread.
@@ -5467,6 +5473,28 @@ defmodule HalC2.Claude.ThreadRuntime do
         end)
       ]
     end)
+  end
+
+  # No run to join: nothing is recorded.
+  defp resume_subagent(%{turn: nil, last_ids: nil} = state, _tool, _task, _entity), do: state
+
+  # Claude resumed it with no message of its own, so its thread gets none.
+  defp resume_subagent(state, tool, %{"task_id" => task_id} = task, entity) do
+    state = flush(state)
+    sub = NativeSubagent.resume(work_ids(state), entity, nil)
+
+    work = %{
+      sub: sub,
+      item: nil,
+      background: task["is_backgrounded"] != false,
+      origin_run_id: work_origin_run_id(state)
+    }
+
+    %{
+      state
+      | work: Map.put(state.work, tool, work),
+        tasks: Map.put(state.tasks, task_id, tool)
+    }
   end
 
   # No run to join: nothing is recorded.

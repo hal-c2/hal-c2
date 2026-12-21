@@ -886,6 +886,62 @@ for line in sys.stdin:
         send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}i", "role": "assistant", "content": [{"type": "text", "text": "They are running"}]}})
         send({"type": "result", "subtype": "success", "is_error": False, "result": "They are running", "session_id": session})
         continue
+    # "start a self-resuming survey": a background subagent (agent-N, task task-agent-N)
+    # whose turn ends while a command of its own runs on. After the turn Claude reports
+    # the subagent completed ("Waiting on the build") and wakes the parent, which answers.
+    # Once the test opens the gate file "subagent-resumes" in FAKE_CLAUDE_GATE, Claude
+    # resumes the subagent under its original task and launch call while the parent is
+    # idle: it starts again, calls Bash (sub-bash-N) and reports progress. Once the gate
+    # "subagent-done" opens, the subagent answers and Claude reports it completed again
+    # and wakes the parent (Upstream #23831).
+    if text == "start a self-resuming survey":
+        agent = f"agent-{turn}"
+        started = {"type": "system", "subtype": "task_started", "session_id": session, "task_id": f"task-{agent}", "tool_use_id": agent,
+                   "description": "Survey the repo", "task_type": "local_agent", "prompt": "List what is in the repo", "is_backgrounded": True}
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}g", "role": "assistant", "content": [{"type": "tool_use", "id": agent, "name": "Agent", "input": {
+            "description": "Survey the repo", "prompt": "List what is in the repo", "subagent_type": "general-purpose", "run_in_background": True}}]}})
+        send(started)
+        send({"type": "user", "session_id": session, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": agent,
+              "content": [{"type": "text", "text": f"Async agent launched successfully.\nagentId: task-{agent}"}]}]}})
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}i", "role": "assistant", "content": [{"type": "text", "text": "The survey is running"}]}})
+        send({"type": "result", "subtype": "success", "is_error": False, "result": "The survey is running", "session_id": session})
+
+        def self_resume(agent=agent, started=started, n=turn):
+            def wake(n, text):
+                send({"type": "system", "subtype": "init", "session_id": session, "model": running, "permissionMode": mode})
+                send({"type": "assistant", "session_id": session, "message": {"id": f"m-wake-{n}", "role": "assistant", "content": [{"type": "text", "text": text}]}})
+                send({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": text,
+                      "origin": {"kind": "task-notification"}, "session_id": session})
+
+            def gate(name):
+                path = os.path.join(os.environ["FAKE_CLAUDE_GATE"], name)
+                for _ in range(3000):  # bounded: 30 s at most
+                    if os.path.exists(path):
+                        return True
+                    time.sleep(0.01)
+                return False
+
+            sub = lambda m: send({**m, "session_id": session, "parent_tool_use_id": agent})
+            send({"type": "system", "subtype": "task_notification", "session_id": session, "task_id": f"task-{agent}", "tool_use_id": agent,
+                  "status": "completed", "summary": "Waiting on the build"})
+            wake(f"{n}a", "Noted")
+            if not gate("subagent-resumes"):
+                return
+            send(started)
+            sub({"type": "assistant", "message": {"id": f"s{n}r", "role": "assistant", "content": [{"type": "tool_use", "id": f"sub-bash-{n}", "name": "Bash",
+                 "input": {"command": "mix test"}}]}})
+            send({"type": "system", "subtype": "task_progress", "session_id": session, "task_id": f"task-{agent}", "tool_use_id": agent,
+                  "description": "Running the tests"})
+            if not gate("subagent-done"):
+                return
+            sub({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"sub-bash-{n}", "content": "12 tests, 0 failures"}]}})
+            sub({"type": "assistant", "message": {"id": f"s{n}d", "role": "assistant", "content": [{"type": "text", "text": "The survey is done"}]}})
+            send({"type": "system", "subtype": "task_notification", "session_id": session, "task_id": f"task-{agent}", "tool_use_id": agent,
+                  "status": "completed", "summary": "The survey is done"})
+            wake(f"{n}b", "The survey finished")
+
+        threading.Thread(target=self_resume, daemon=True).start()
+        continue
     # "in the background": a background subagent (agent-N) and command (bash-N); "only
     # the subagent" or "only the command" leaves the other out. "..., and hold the turn"
     # holds the turn's answer until the test lets it end (the gate file "turn-released"

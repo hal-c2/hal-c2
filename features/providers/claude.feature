@@ -3280,11 +3280,12 @@ Feature: Claude
     Then Claude and the context meter both use 180000 tokens
 
   # Upstream #23831: show self-resumed Claude subagents as running.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: A Claude subagent can resume while its parent is idle
     Given a background subagent reported completion while waiting
     When Claude resumes it under its original task while the parent is idle
     Then the same subagent shows as running in the thread and lineage with live progress
+    And it settles as that same subagent when it completes again
 
   # Upstream #36526: resume stopped provider threads natively.
   @backlog @shared @priority-high
