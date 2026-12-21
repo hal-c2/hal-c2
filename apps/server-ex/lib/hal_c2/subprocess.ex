@@ -320,10 +320,17 @@ defmodule HalC2.Subprocess do
   end
 
   # `cmd` with the port's control fds 3 and 4 closed before it execs (same pid). Exile
-  # reports the exit only once every holder of those fds is gone, and a detached helper
-  # inherits them; without them the exit arrives when the program ends, and the scope
-  # stop in `exit_status/2` ends the helper.
-  defp without_port_fds(cmd), do: ["sh", "-c", ~S(exec "$@" 3>&- 4>&-), "sh" | cmd]
+  # reports the exit only once every holder of those fds is gone, and a helper started
+  # without close-on-exec inherits them; without them the exit arrives when the program
+  # ends, and what it left is ended by its scope (`exit_status/2`) or, unscoped, by the
+  # group kill in `stop/2` (hal-c2/hal-c2#3301). Unchanged on Windows, which has no `sh`
+  # and no such fds.
+  defp without_port_fds(cmd) do
+    case Application.get_env(:hal_c2, :os_type, :os.type()) do
+      {:win32, _} -> cmd
+      _ -> ["sh", "-c", ~S(exec "$@" 3>&- 4>&-), "sh" | cmd]
+    end
+  end
 
   defp start_owned(cmd, opts) do
     cmd = if is_function(cmd, 1), do: cmd.(nil) |> spawn_command(), else: spawn_command(cmd)
@@ -335,9 +342,9 @@ defmodule HalC2.Subprocess do
     {mark, entry} = HalC2.Subprocess.Orphans.new_mark()
     opts = Keyword.update(opts, :env, [entry], &(Enum.to_list(&1 || []) ++ [entry]))
 
-    cmd = agent_priority(cmd, scope?)
+    cmd = cmd |> agent_priority(scope?) |> without_port_fds()
     scope = if scope? and Scopes.available?(), do: Scopes.new_unit()
-    cmd = if scope, do: Scopes.wrap_argv(without_port_fds(cmd), scope), else: cmd
+    cmd = if scope, do: Scopes.wrap_argv(cmd, scope), else: cmd
 
     with :ok <- trackable(),
          {:ok, proc} <- Proc.start_link(cmd, Keyword.put_new(opts, :stderr, stderr)),
@@ -836,7 +843,7 @@ defmodule HalC2.Subprocess do
 
   defp group_alive?(group), do: Exile.Process.Nif.nif_is_os_pid_alive(-group)
 
-  # A scoped program runs without the port's fds 3 and 4 (`without_port_fds/1`), so
+  # An owned program runs without the port's fds 3 and 4 (`without_port_fds/1`), so
   # Exile mails its exit status when it exits, whatever a helper left holding.
   defp close_and_wait(proc, timeout) do
     Proc.close_stdin(proc)

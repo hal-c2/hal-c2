@@ -77,6 +77,37 @@ defmodule HalC2.SubprocessGroupTest do
     assert Orphans.gone?(helper)
   end
 
+  # hal-c2/hal-c2#3301: a helper started without close-on-exec keeps the port's fds 3
+  # and 4. While it held them, Exile never saw an unscoped program exit, its stop ended
+  # in `:kill_timeout`, and that exit killed an owner that does not trap exits before
+  # the group kill could end the helper.
+  @fd_helper """
+  sh -c 'echo $$; exec sleep 600 </dev/null >/dev/null 2>&1' &
+  while read l; do :; done
+  """
+
+  for scope <- [true, false] do
+    test "an owner that does not trap exits stops a program whose helper keeps the port's fds (scope: #{scope})" do
+      test = self()
+
+      {owner, ref} =
+        spawn_monitor(fn ->
+          {:ok, sub} = Subprocess.start(["sh", "-c", @fd_helper], scope: unquote(scope))
+          reader = sub.reader
+          assert_receive {:subprocess_lines, ^reader, [line]}, 5_000
+          send(test, {:helper, String.to_integer(String.trim(line))})
+          send(test, {:stopped, Subprocess.stop(sub)})
+        end)
+
+      assert_receive {:helper, helper}, 5_000
+      on_exit(fn -> Exile.Process.Nif.nif_kill(helper, :sigkill) end)
+
+      assert_receive {:stopped, {:ok, _}}, 10_000
+      assert_receive {:DOWN, ^ref, :process, ^owner, :normal}, 5_000
+      assert Orphans.gone?(helper)
+    end
+  end
+
   test "a handle is taken for the program a port runs, and a stop sees it still leads" do
     {sub, pid} = start(@holds)
     assert %{id: ^pid, leader: leader, mark: mark, seen: seen} = sub.group
