@@ -67,6 +67,9 @@ import {
 } from "@hal-c2/client-runtime/connection";
 import {
   archiveThread as archiveThreadOp,
+  cancelQueuedRun,
+  promoteQueuedRun,
+  startQueuedRun,
   createProject as createProjectOp,
   deleteThread as deleteThreadOp,
   forceStopThreadRun,
@@ -686,6 +689,18 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   /** Starts a held queue again (`queue.resume`). */
   readonly resumeQueue: (threadId: ThreadId) => Promise<void>;
   /**
+   * Send a queued message now: it joins the running turn, or stops it and runs next (the MC
+   * decides which, `queued-message.promote-to-steer`); with no turn running it starts first
+   * (`queued-run.start`). `activeRunId` is the thread's running turn, if any.
+   */
+  readonly sendQueuedNow: (
+    threadId: ThreadId,
+    runId: string,
+    activeRunId: string | null,
+  ) => Promise<void>;
+  /** Drops a queued message (`queued-run.cancel`). */
+  readonly removeQueued: (threadId: ThreadId, runId: string) => Promise<void>;
+  /**
    * Resume a stopped run: the MC sends its unsent request again, or rejects with
    * why it cannot (the error's message is for the user).
    */
@@ -1255,6 +1270,23 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
 
     resumeQueue: (threadId) =>
       runtime.runPromise(resumeThreadQueue({ threadId }).pipe(Effect.asVoid)),
+
+    sendQueuedNow: (threadId, runId, activeRunId) =>
+      runtime.runPromise(
+        (activeRunId === null
+          ? startQueuedRun({ threadId, runId: RunId.make(runId) })
+          : promoteQueuedRun({
+              threadId,
+              queuedRunId: RunId.make(runId),
+              targetRunId: RunId.make(activeRunId),
+            })
+        ).pipe(Effect.asVoid),
+      ),
+
+    removeQueued: (threadId, runId) =>
+      runtime.runPromise(
+        cancelQueuedRun({ threadId, runId: RunId.make(runId) }).pipe(Effect.asVoid),
+      ),
 
     resumeRun: (threadId, runId) =>
       runtime.runPromise(

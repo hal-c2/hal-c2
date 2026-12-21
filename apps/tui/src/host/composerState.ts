@@ -54,7 +54,11 @@ import {
 } from "../layout.ts";
 import type { TuiClient } from "../connection.ts";
 import { clip } from "../format.ts";
-import { projectLabel, type TuiThreadExtras } from "../orchestrationV2Adapter.ts";
+import {
+  projectLabel,
+  type TuiQueuedMessage,
+  type TuiThreadExtras,
+} from "../orchestrationV2Adapter.ts";
 import {
   interactionModeLabel,
   RUNTIME_MODE_META,
@@ -2633,6 +2637,50 @@ export function createComposer(options: ComposerOptions): Composer {
     );
   };
 
+  // A queued message's row controls and the palette (the oldest queued one without a run).
+  // Send now joins or replaces the running turn, or starts first on a stopped thread. Remove
+  // drops it; Edit takes it back into the prompt, ahead of what is typed there. The MC
+  // answers a refusal in words.
+  const queuedAction = (payload: unknown, kind: "now" | "remove" | "edit") => {
+    const detail = selectedDetail();
+    if (!detail) return;
+    const given = (payload as { runId?: unknown } | null)?.runId;
+    const queuedMessages = detail.messages.flatMap((m) => {
+      const queued = (m as { queued?: TuiQueuedMessage }).queued;
+      return queued ? [{ text: m.text, runId: queued.runId }] : [];
+    });
+    const picked = queuedMessages.find((m) => (given === undefined ? true : m.runId === given));
+    if (!picked) {
+      store.setStatus("Nothing is queued.", "info");
+      return;
+    }
+    const key = target();
+    const active = detail.session?.activeTurnId ?? null;
+    const done = {
+      now: "Sent now.",
+      remove: "Removed from the queue.",
+      edit: "Back in the prompt.",
+    }[kind];
+    void track(
+      (kind === "now"
+        ? client.sendQueuedNow(detail.id, picked.runId, active === null ? null : String(active))
+        : client.removeQueued(detail.id, picked.runId)
+      ).then(
+        () => {
+          if (kind === "edit") {
+            setDraft(key, (draft) => ({
+              ...draft,
+              text: draft.text.length > 0 ? `${picked.text}\n${draft.text}` : picked.text,
+            }));
+          }
+          store.setStatus(done, "success");
+        },
+        (error: unknown) =>
+          store.setStatus(`Failed to change the queue. ${errorText(error)}`, "error"),
+      ),
+    );
+  };
+
   // Resume a stopped run: the MC sends its unsent request again or says why it cannot.
   // The draft is the user's next message and stays as it is.
   const resumeRun = () => {
@@ -3210,6 +3258,15 @@ export function createComposer(options: ComposerOptions): Composer {
         return true;
       case "composer.queue.resume":
         resumeQueue();
+        return true;
+      case "composer.queue.sendNow":
+        queuedAction(payload, "now");
+        return true;
+      case "composer.queue.remove":
+        queuedAction(payload, "remove");
+        return true;
+      case "composer.queue.edit":
+        queuedAction(payload, "edit");
         return true;
       case "composer.forceStop":
         forceStop();

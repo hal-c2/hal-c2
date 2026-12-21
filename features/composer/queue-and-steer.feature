@@ -497,7 +497,7 @@ Feature: Follow-ups while the agent is working
 
   # Upstream #26355: a message sent now from the queue showed both in the turn and still in the
   # queue, and queued messages showed in the timeline before they were sent.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: A queued message sent now is shown once
     Given "a", "b" and "c" are queued while a turn runs
     When the user sends "a" now and then sends "b" now
@@ -556,7 +556,7 @@ Feature: Follow-ups while the agent is working
 
   # Upstream #22790: a stopped thread offers Send now on a held queued message instead of a
   # disabled Steer; a running thread keeps Steer.
-  @shared @backlog-tui @priority-high
+  @shared @priority-high
   Scenario: A queued message on a stopped thread is offered to send now
     Given "a", "b" and "c" are queued and held, and the turn is no longer running
     When the user looks at "b" in the queue

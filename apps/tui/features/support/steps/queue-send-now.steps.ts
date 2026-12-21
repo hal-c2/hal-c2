@@ -1,0 +1,139 @@
+// composer/queue-and-steer.feature: a queued message offers Send now, Edit and Remove.
+// The first scenario stays @backlog-tui: the TUI still numbers the queue ("⏸ queued · 1").
+import { expect } from "bun:test";
+
+import type { OrchestrationThread } from "@hal-c2/contracts";
+
+import { step } from "../../steps.ts";
+import type { TimelineState } from "../../../src/host/timelineState.ts";
+import { message, shownText } from "../threadWorld.ts";
+import type { World } from "../world.ts";
+import { settle } from "../world.ts";
+import { callsTo, updateThread } from "./composer.steps.ts";
+
+const timeline = (ctx: World) => ctx.host!.state.get("timeline") as TimelineState;
+
+/** The queued message's id: the run it waits as. */
+const runOf = (text: string) => `run-${text}`;
+
+async function queue(ctx: World, texts: string[], running: boolean, held: boolean) {
+  await updateThread(
+    ctx,
+    (detail) =>
+      ({
+        ...detail,
+        session: running
+          ? { ...(detail.session as object), status: "running", activeTurnId: "turn-live" }
+          : { ...(detail.session as object), status: "idle" },
+        messages: [
+          ...detail.messages,
+          ...texts.map((text, index) =>
+            message(`queued-${text}`, "user", text, 5 + index, {
+              queued: { runId: runOf(text), position: index + 1, held },
+            } as never),
+          ),
+        ],
+        ...(held ? { queueHeld: true } : {}),
+      }) as unknown as OrchestrationThread,
+  );
+}
+
+/** The controls shown with a queued message: label and what a click dispatches. */
+function controlsOf(ctx: World, text: string) {
+  const items = timeline(ctx).items;
+  const at = items.findIndex((item) =>
+    item.lines.some((entry) => shownText(entry.text) === text && entry.action === null),
+  );
+  expect(at).toBeGreaterThanOrEqual(0);
+  return (items[at]!.lines.flatMap((entry) => entry.parts ?? []) ?? []).filter(
+    (part) => part.action !== "",
+  );
+}
+
+const labels = (ctx: World, text: string) =>
+  controlsOf(ctx, text).map((part) => shownText(part.text));
+
+step("{string} and {string} are queued", async (ctx: World, a: string, b: string) => {
+  await queue(ctx, [a, b], true, false);
+});
+
+step(
+  "{string}, {string} and {string} are queued while a turn runs",
+  async (ctx: World, a: string, b: string, c: string) => {
+    await queue(ctx, [a, b, c], true, false);
+  },
+);
+
+step(
+  "{string}, {string} and {string} are queued and held, and the turn is no longer running",
+  async (ctx: World, a: string, b: string, c: string) => {
+    await queue(ctx, [a, b, c], false, true);
+  },
+);
+
+step("the user looks at {string} in the queue", async (ctx: World, text: string) => {
+  await settle(ctx);
+  expect(labels(ctx, text).length).toBeGreaterThan(0);
+});
+
+step(
+  "the user is offered to send {string} now, to edit it and to remove it",
+  async (ctx: World, text: string) => {
+    expect(labels(ctx, text)).toEqual(["⏩ Send now", "✎ Edit", "✕ Remove"]);
+  },
+);
+
+step("the user is not offered to move {string} in the queue", async (ctx: World, text: string) => {
+  expect(labels(ctx, text).join(" ")).not.toMatch(/\b(move|up|down)\b|↑|↓/i);
+});
+
+step(
+  "the user is offered to send {string} now instead of steering it",
+  async (ctx: World, text: string) => {
+    expect(labels(ctx, text)[0]).toBe("⏩ Send now");
+    expect(labels(ctx, text).join(" ")).not.toMatch(/steer/i);
+  },
+);
+
+/** What the MC does with a send now: the message leaves the queue and is the turn's. */
+async function sendNow(ctx: World, text: string) {
+  const send = controlsOf(ctx, text).find((part) => part.action === "composer.queue.sendNow")!;
+  ctx.host!.dispatch(send.action, send.payload);
+  await settle(ctx);
+  await updateThread(ctx, (detail) => ({
+    ...detail,
+    messages: detail.messages.map((m) => {
+      if (m.text !== text) return m;
+      const { queued: _gone, ...sent } = m as typeof m & { queued?: unknown };
+      return sent as typeof m;
+    }),
+  }));
+}
+
+step(
+  "the user sends {string} now and then sends {string} now",
+  async (ctx: World, a: string, b: string) => {
+    await sendNow(ctx, a);
+    await sendNow(ctx, b);
+  },
+);
+
+step(
+  "{string} and {string} are each shown once in the conversation and no longer in the queue",
+  async (ctx: World, a: string, b: string) => {
+    expect(callsTo(ctx, "sendQueuedNow").map((call) => call.args.slice(1))).toEqual([
+      [runOf(a), "turn-live"],
+      [runOf(b), "turn-live"],
+    ]);
+    const rows = timeline(ctx).items.flatMap((item) => item.lines.map((l) => shownText(l.text)));
+    for (const text of [a, b]) expect(rows.filter((row) => row === text)).toHaveLength(1);
+    expect(rows.filter((row) => row.startsWith("⏸ queued"))).toHaveLength(1);
+  },
+);
+
+step(
+  "{string} is still queued and not shown in the conversation",
+  async (ctx: World, text: string) => {
+    expect(labels(ctx, text)).toContain("⏩ Send now");
+  },
+);

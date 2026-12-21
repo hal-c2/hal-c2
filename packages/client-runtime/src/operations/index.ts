@@ -1,5 +1,8 @@
 export {
   archiveThread,
+  cancelQueuedRun,
+  promoteQueuedRun,
+  startQueuedRun,
   createProject,
   deleteProject,
   deleteThread,
