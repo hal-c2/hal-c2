@@ -1028,7 +1028,7 @@ Feature: Agents drive the preview browser
 
     # Upstream #23589: agents saw a tab the desktop was showing as hidden, and a call without a
     # tab could act on a hidden tab instead.
-    @backlog @mc
+    @mc
     Scenario: The tab the desktop shows counts as visible to agents
       Given the thread has the preview tabs "Shop" and "Docs"
       And the desktop shows "Shop" beside the thread
@@ -1111,7 +1111,7 @@ Feature: Agents drive the preview browser
 
     # Upstream #32846: a wait whose checks stopped answering ran past its timeout, and the tab's
     # later actions timed out behind it.
-    @backlog @mc
+    @mc
     Scenario: Waiting for a page that stops answering ends at the timeout
       Given the page in the agent's tab stops answering
       When the agent waits up to 5 seconds for the text "Saved"
@@ -1127,7 +1127,7 @@ Feature: Agents drive the preview browser
       Then the recording's last frame shows the page after the click
 
     # Upstream #32845: typing after a click by coordinates no longer hangs a preview tab.
-    @backlog @mc @desktop
+    @mc @desktop @backlog-desktop
     Scenario: Typing after a coordinate click respects the time limit
       Given an agent clicked by coordinates and the preview cannot identify the focused field
       When the agent types without a target and the time limit expires
@@ -1173,7 +1173,7 @@ Feature: Agents drive the preview browser
 
     # Upstream #36241: a single timed-out preview command evicted the shared headless server
     # browser, breaking unrelated open preview tabs in other threads.
-    @backlog @mc
+    @mc
     Scenario: A timed-out preview call does not evict the shared server browser
       Given two threads have open tabs on the shared headless server browser
       When a preview command on the first thread's tab times out
@@ -1188,7 +1188,7 @@ Feature: Agents drive the preview browser
       Then the MC recognizes "Work" and opens the tab with its persisted profile storage
 
     # Upstream #29205: an agent trying to close an unclaimed server browser tab was told another agent owned it instead of being told to ask the user.
-    @backlog @mc
+    @mc
     Scenario: Closing an unclaimed browser tab explains that no agent owns it
       Given a server browser tab has no agent owner
       When an agent calls "hal_c2_preview_close" on that tab
