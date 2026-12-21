@@ -244,11 +244,14 @@ jobs:
 
       # Mix prints the OS pid that holds the build lock but not what it is. A step that
       # timed out waiting (#3344) leaves this as the only record of the holder; the
-      # runner kills it as an orphan right after.
+      # runner kills it as an orphan right after. Its start time names the step that
+      # left it, since an orphan's parent is init.
       - name: Who holds the build lock
         if: failure() || cancelled()
         working-directory: ${{ github.workspace }}
-        run: pgrep -a -f 'beam|erl_child|mix' || true
+        run: |
+          pids=$(pgrep -d, -f 'beam|erl_child|mix') || exit 0
+          ps -o pid,ppid,lstart,args -p "$pids" || true
 
       # Only main's, which every branch can restore; a pull request's serves that pull
       # request alone, and fills the repository's 10 GB with copies of main's.
