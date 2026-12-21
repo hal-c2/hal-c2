@@ -400,17 +400,34 @@ const NOTICE_RUN_WORKING = new Set(["preparing", "starting", "running", "waiting
 /** Esc stops the thread's turn (composerState `interrupt`), the same `run.interrupt` the desktop's Stop sends. */
 const NOTICE_ACTION_HINTS: Record<string, string> = { interrupt: "Esc stops this turn" };
 
+type SystemNotice = Extract<OrchestrationV2TurnItem, { type: "system_notice" }>;
+
+/** A refused host the notice still offers to allow (`sandbox-host.allow`), until the MC marks it allowed. */
+const allowableHostOf = (item: SystemNotice) =>
+  item.sandboxHost !== undefined && item.allowed !== true && item.actions?.includes("allowHost")
+    ? { itemId: item.id as string, host: item.sandboxHost }
+    : null;
+
 /**
  * What a notice's actions read as in the timeline: the key for each action it
  * still offers. A notice offers `interrupt` only while its own run works.
  */
 export function noticeActionHints(
   item: Extract<OrchestrationV2TurnItem, { type: "system_notice" }>,
-  projection: Pick<OrchestrationV2ThreadProjection, "runs">,
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems">,
 ): string[] {
   const run = projection.runs.find((candidate) => candidate.id === item.runId);
-  if (!run || !NOTICE_RUN_WORKING.has(run.status)) return [];
-  return (item.actions ?? []).flatMap((action) => NOTICE_ACTION_HINTS[action] ?? []);
+  const stop =
+    run && NOTICE_RUN_WORKING.has(run.status)
+      ? (item.actions ?? []).flatMap((action) => NOTICE_ACTION_HINTS[action] ?? [])
+      : [];
+  // ^X w allows the thread's latest refusal, so only that notice names the key.
+  const allow = allowableHostOf(item);
+  const latest = projection.turnItems.findLast(
+    (candidate): candidate is SystemNotice =>
+      candidate.type === "system_notice" && allowableHostOf(candidate) !== null,
+  );
+  return allow && latest?.id === item.id ? [...stop, "^X w allows it"] : stop;
 }
 
 function itemPayload(
@@ -673,6 +690,8 @@ export interface TuiThreadExtras {
    * (`message.dispatch` with `manualContinuationOfRunId`).
    */
   readonly resumableRunId?: string;
+  /** The latest refused host a sandbox notice still offers to allow (`^X w`). */
+  readonly allowableHost?: { readonly itemId: string; readonly host: string };
   /** The thread's workers (delegated tasks and provider subagents), for the agents panel. */
   readonly subagents?: ReadonlyArray<TuiSubagent>;
 }
@@ -695,6 +714,14 @@ export function runStopOf(
   return request === undefined
     ? null
     : { runId: request.runId!, unresponsive: request.unresponsiveAt !== undefined };
+}
+
+function allowableHostExtras(projection: Pick<OrchestrationV2ThreadProjection, "turnItems">) {
+  const latest = projection.turnItems.findLast(
+    (item): item is SystemNotice => item.type === "system_notice" && allowableHostOf(item) !== null,
+  );
+  const allowable = latest ? allowableHostOf(latest) : null;
+  return allowable ? { allowableHost: allowable } : {};
 }
 
 /** One of a thread's workers, as the agents panel reads it. */
@@ -1064,6 +1091,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     ...(latestRun?.status === "interrupted" && !projection.runs.some(isActiveRun)
       ? { resumableRunId: latestRun.runId as string }
       : {}),
+    ...allowableHostExtras(projection),
     checkpoints: deriveThreadCheckpointSummaries(projection).flatMap((checkpoint) =>
       checkpoint.status === "stale"
         ? []
