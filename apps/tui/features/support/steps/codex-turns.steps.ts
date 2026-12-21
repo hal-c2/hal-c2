@@ -1,0 +1,306 @@
+// providers/codex.feature: how the terminal shows the end of a Codex turn. The MC settles what
+// Codex left open (compactions, searches) with the turn and words a hook's stop as the run's
+// "Interrupted" item (turn_writer.ex); the terminal shows what it projects.
+import { expect } from "bun:test";
+
+import { step } from "../../steps.ts";
+import { settle, shownText, timelineText, updateThread } from "../threadWorld.ts";
+import {
+  addItem,
+  itemsOf,
+  linesOf,
+  lastOf,
+  setItem,
+  settleRun,
+  startRun,
+  turns,
+  type TurnWorld,
+} from "../turnWorld.ts";
+import { project, shell } from "../fakeClient.ts";
+import { clickText } from "../threadUi.ts";
+import { runPaletteCommand } from "./controls.steps.ts";
+import {
+  chooseRow,
+  connected,
+  fixture,
+  pageText,
+  sectionState,
+  type SettingsWorld,
+} from "../settingsWorld.ts";
+import { snapshot } from "../world.ts";
+
+interface CodexTurnWorld extends TurnWorld, SettingsWorld {
+  openItem?: string;
+  /** Read by the shared "it reads" step (timeline-tool-calls.steps.ts). */
+  readsOnRow?: (label: string) => void;
+  endsOpenCalls?: (ends: string) => Promise<void>;
+  planLimit?: { code: string; message: string };
+  codexAccount?: { status: string };
+}
+
+// --- A hook that stops the turn -------------------------------------------------------------
+
+/** The MC's wording of a hook's stop (thread_runtime.ex `hook_stop_reason`). */
+const hookStop = (event: string, reason: string) => `${event} hook: ${reason}`;
+
+async function codexEndsInterrupted(ctx: TurnWorld, message: string) {
+  await turns(ctx);
+  await startRun(ctx, 30);
+  await addItem(ctx, "run_interrupt_result", { title: "Interrupted", message });
+  await settleRun(ctx, "interrupted", 30);
+}
+
+step(
+  "a Codex hook stops the running turn with the reason {string}",
+  async (ctx: CodexTurnWorld, reason: string) => {
+    ctx.stopMessage = hookStop("preCompact", reason);
+  },
+);
+
+step("Codex ends the turn as interrupted", async (ctx: CodexTurnWorld) => {
+  await codexEndsInterrupted(ctx, String(ctx.stopMessage));
+});
+
+step("the turn reads as stopped with {string}", async (ctx: CodexTurnWorld, reason: string) => {
+  await openFold(ctx);
+  expect(timelineText(ctx).join("\n")).toContain(reason);
+  expect(await snapshot(ctx)).toContain(reason);
+});
+
+step("a Codex hook with an unfamiliar event name stops a run", async (ctx: CodexTurnWorld) => {
+  await codexEndsInterrupted(ctx, hookStop("afterToolBatch", "Hold for review"));
+});
+
+step("the user sees the hook's stop reason", async (ctx: CodexTurnWorld) => {
+  await openFold(ctx);
+  expect(timelineText(ctx).join("\n")).toContain("Hold for review");
+});
+
+// --- What Codex never finished ----------------------------------------------------------------
+
+/** What each ending leaves a call that was still open: the status the MC settles it with. */
+const SETTLED: Record<string, { run: string; call: string }> = {
+  completes: { run: "completed", call: "cancelled" },
+  fails: { run: "failed", call: "failed" },
+  "is stopped by the user": { run: "interrupted", call: "interrupted" },
+};
+
+/** The word the row shows for a call settled as `status`. */
+const READS = { cancelled: "Stopped", failed: "Failed", interrupted: "Stopped" } as const;
+
+async function startOpen(ctx: CodexTurnWorld, type: string, fields: Record<string, unknown>) {
+  await turns(ctx);
+  await startRun(ctx, 30);
+  ctx.openItem = await addItem(ctx, type, { status: "running", ...fields });
+  ctx.endsOpenCalls = (ends) => endTurn(ctx, ends);
+  ctx.readsOnRow = (label) => expect(shownText(lastRow(ctx).text)).toContain(label);
+}
+
+async function endTurn(ctx: CodexTurnWorld, ends: string) {
+  const settled = SETTLED[ends]!;
+  await setItem(ctx, ctx.openItem!, { status: settled.call });
+  await settleRun(ctx, settled.run, 30);
+  ctx.settledAs = settled.call;
+  await openFold(ctx);
+}
+
+/** A finished turn folds its work away; open it to read the calls. */
+async function openFold(ctx: TurnWorld) {
+  const fold = shownText(lastOf(ctx, "fold").lines[0]!.text);
+  if (fold.startsWith("▸ ")) await clickText(ctx, fold.slice(2));
+}
+
+const lastRow = (ctx: TurnWorld) => lastOf(ctx, "work").lines.at(-1)!;
+
+step(
+  "Codex started compacting the thread and never reported the compaction finished",
+  (ctx: CodexTurnWorld) => startOpen(ctx, "compaction", { driver: "codex" }),
+);
+
+step(/^the turn (is stopped by the user|fails)$/, (ctx: CodexTurnWorld, ends: string) =>
+  endTurn(ctx, ends),
+);
+
+step("the compaction no longer reads as running", async (ctx: CodexTurnWorld) => {
+  expect(shownText(lastRow(ctx).text)).not.toContain("Running");
+  expect(await snapshot(ctx)).not.toContain("Running");
+});
+
+step("Codex started a web search but never reported its outcome", (ctx: CodexTurnWorld) =>
+  startOpen(ctx, "web_search", { patterns: ["tax rates"] }),
+);
+
+step(
+  /^the search ends (cancelled|failed|interrupted)$/,
+  async (ctx: CodexTurnWorld, status: keyof typeof READS) => {
+    expect(ctx.settledAs).toBe(status);
+    const row = shownText(lastRow(ctx).text);
+    expect(row).not.toContain("Running");
+    expect(row).toContain(READS[status]);
+  },
+);
+
+// --- A ChatGPT plan limit ---------------------------------------------------------------------
+
+/** The code ChatGPT gives each plan's limit, and the MC's words for it (sharing_limit.ex). */
+const PLAN_LIMITS: Record<string, { code: string; message: string }> = {
+  "a personal ChatGPT plan": {
+    code: "subscription_sharing_usage_limit_exceeded",
+    message:
+      "Your ChatGPT usage limit was reached. Check ChatGPT Usage settings for your available allowance.",
+  },
+  "a ChatGPT Business workspace": {
+    code: "subscription_sharing_workplace_individual_usage_limit_exceeded",
+    message:
+      "You reached your workspace's limit for using ChatGPT in other apps. Ask your workspace admin to increase it.",
+  },
+};
+
+step(
+  /^Codex is signed in with (a personal ChatGPT plan|a ChatGPT Business workspace)$/,
+  (ctx: CodexTurnWorld, plan: string) => {
+    ctx.planLimit = PLAN_LIMITS[plan]!;
+  },
+);
+
+step(
+  "a turn stops because the plan's limit for other apps is reached",
+  async (ctx: CodexTurnWorld) => {
+    const { code, message } = ctx.planLimit!;
+    if (!ctx.thread) await updateThread(ctx, () => ({}));
+    ctx.fake!.emitShell(
+      shell(
+        [
+          {
+            id: "t1",
+            projectId: "p1",
+            title: "Thread one",
+            updatedAt: "2026-07-13T00:00:00.000Z",
+            session: { status: "error", lastError: message },
+            latestTurn: null,
+            lastErrorClass: "usage_limit",
+            lastErrorCode: code,
+          },
+        ] as never,
+        [project] as never,
+      ),
+    );
+    await settle();
+  },
+);
+
+step(
+  "the thread shows the ChatGPT limit with {string}",
+  async (ctx: CodexTurnWorld, action: string) => {
+    // The notice wraps at the pane's width; its lines are the timeline's own, unwrapped.
+    const notice = itemsOf(ctx, "notice").flatMap(linesOf).join(" ");
+    expect(notice).toContain(ctx.planLimit!.message);
+    expect(notice).toContain(action);
+    expect(await snapshot(ctx)).toContain(action);
+    await clickText(ctx, action);
+    expect(ctx.clipboard?.at(-1)).toBe(
+      action === "Manage usage"
+        ? "https://chatgpt.com/codex/settings/usage"
+        : "I reached my workspace's limit for using ChatGPT in other apps (Codex). Could you increase it?",
+    );
+  },
+);
+
+// --- One patch, several files -------------------------------------------------------------------
+
+/** What the MC projects for a Codex patch (codex_steps.exs): per-file headers in `diffStr`. */
+function patchDiff(edited: string, added: string, deleted: string, from: string, to: string) {
+  return [
+    `diff --git a/${edited} b/${edited}\n--- a/${edited}\n+++ b/${edited}\n@@ -1 +1 @@\n-a\n+b`,
+    `diff --git a/${added} b/${added}\n--- /dev/null\n+++ b/${added}\n@@ -0,0 +1,2 @@\n+first\n+second`,
+    `diff --git a/${deleted} b/${deleted}\n--- a/${deleted}\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-gone`,
+    `diff --git a/${from} b/${to}\n--- a/${from}\n+++ b/${to}\n@@ -1 +1 @@\n-c\n+d`,
+  ].join("\n");
+}
+
+step(
+  "Codex applies one patch that edits {string}, adds {string}, deletes {string} and renames {string} to {string}",
+  async (
+    ctx: CodexTurnWorld,
+    edited: string,
+    added: string,
+    deleted: string,
+    from: string,
+    to: string,
+  ) => {
+    await turns(ctx);
+    await startRun(ctx, 30);
+    await addItem(ctx, "file_change", {
+      fileName: edited,
+      changes: [
+        { operation: "update", path: edited },
+        { operation: "add", path: added },
+        { operation: "delete", path: deleted },
+        { operation: "update", path: to, oldPath: from },
+      ],
+      diffStr: patchDiff(edited, added, deleted, from, to),
+    });
+    await settleRun(ctx, "completed", 30);
+    await openFold(ctx);
+  },
+);
+
+step(
+  "the change in the timeline lists {string}, {string}, {string} and {string}",
+  async (ctx: CodexTurnWorld, ...paths: string[]) => {
+    const rows = lastOf(ctx, "work").lines.map((row) => shownText(row.text));
+    for (const path of paths) expect(rows.filter((row) => row.includes(path))).toHaveLength(1);
+    expect(await snapshot(ctx)).toContain(paths[3]!);
+  },
+);
+
+step("the rename shows it came from {string}", (ctx: CodexTurnWorld, from: string) => {
+  const rows = lastOf(ctx, "work").lines.map((row) => shownText(row.text));
+  expect(rows.filter((row) => row.includes(`from ${from}`))).toHaveLength(1);
+});
+
+step("the change shows every file's diff", async (ctx: CodexTurnWorld) => {
+  await clickText(ctx, "a.ts");
+  const screen = await snapshot(ctx);
+  for (const path of ["a.ts", "b.ts", "e.ts", "d.ts"]) expect(screen).toContain(path);
+  for (const text of ["1 + b", "2 + second", "1 - gone", "1 - c"]) expect(screen).toContain(text);
+});
+
+// --- A model list that arrives late -------------------------------------------------------------
+
+step("Codex's account check succeeds", (ctx: SettingsWorld) => {
+  ctx.codexAccount = { status: "authenticated" };
+});
+
+step("Codex's model list does not arrive before the check's deadline", (ctx: SettingsWorld) => {
+  // The MC keeps the last list it had and says the check ran late (codex_steps.exs).
+  fixture(ctx).local.providers = [
+    {
+      instanceId: "codex",
+      driver: "codex",
+      displayName: "Codex",
+      enabled: true,
+      status: "warning",
+      message: "Codex's model list did not arrive in time.",
+      auth: ctx.codexAccount,
+      models: [{ slug: "gpt-6-luna", name: "GPT-6 Luna", isCustom: false, capabilities: null }],
+    },
+  ];
+});
+
+step("the user opens the provider list", async (ctx: SettingsWorld) => {
+  await connected(ctx);
+  await runPaletteCommand(ctx, "Providers");
+  expect(sectionState(ctx).id).toBe("providers");
+});
+
+step("Codex is shown as signed in with a warning", (ctx: SettingsWorld) => {
+  expect(pageText(ctx)).toMatch(/Codex\s+on · signed in · ⚠ warning/);
+});
+
+step("the last model list Codex gave is still offered", async (ctx: SettingsWorld) => {
+  await chooseRow(ctx, "Codex");
+  expect(pageText(ctx)).toContain("Codex's model list did not arrive in time.");
+  // The MC keeps the last list; the terminal only shows the warning, so it must not hide the entry.
+  expect(fixture(ctx).local.providers).toMatchObject([{ models: [{ slug: "gpt-6-luna" }] }]);
+});

@@ -8,6 +8,7 @@ import type { PropertyMap } from "opentui-qml";
 import {
   approvalKey,
   approvalTitle,
+  fullAccessExplanation,
   derivePendingApprovals,
   PROVIDER_GONE,
   type PendingApproval,
@@ -46,6 +47,7 @@ import {
   type CellPixels,
   type TimelineState,
   type TimelineView,
+  planLimitRecovery,
 } from "./timelineState.ts";
 
 // The open thread's view state (port of the timeline, approval, question,
@@ -83,6 +85,8 @@ export interface ThreadViewOptions {
   readonly composerWidth?: () => number;
   /** The open question appeared, moved, or was set aside or answered. */
   readonly onQuestionChange?: () => void;
+  /** Resolves once this client's own changes on the thread (a model pick's save) are answered. */
+  readonly ownChangesSettled?: (threadId: string) => Promise<void>;
   /** The diff or image view opened or closed over the conversation pane. */
   readonly paneReplacedChanged?: () => void;
   /** This device's muted threads (default: kept for this run only). */
@@ -277,7 +281,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       message,
       key,
       usageLimit:
-        row.lastErrorClass === "usage_limit" ? { resetAt: row.usageLimitResetAt ?? null } : null,
+        row.lastErrorClass === "usage_limit"
+          ? { resetAt: row.usageLimitResetAt ?? null, code: row.lastErrorCode ?? null }
+          : null,
       dismissed: dismissedErrors.get(detail.id) === key,
     };
   };
@@ -628,6 +634,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           decision: option.decision,
           text: `⚠ ${option.key} ${option.label}: ${option.warning}`,
         })),
+      // The provider's reason, and in Full access which check still asked.
+      reason: active?.reason ?? "",
+      why: active?.fullAccessOverride ? fullAccessExplanation(active.fullAccessOverride) : "",
       canRespond,
       problem: active?.notResumable ? PROVIDER_GONE : "",
       hint: canRespond
@@ -830,11 +839,15 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     answering = requestId;
     question = { ...question, selections };
     store.setStatus("Sending answer…", "busy");
-    client
-      .respondUserInput(
-        detail.id as never,
-        requestId as never,
-        buildUserInputAnswers(pending.questions, selections),
+    const threadId = detail.id;
+    // A model picked just before answering is saved first, so the answer runs on it.
+    void (options.ownChangesSettled?.(threadId) ?? Promise.resolve())
+      .then(() =>
+        client.respondUserInput(
+          threadId as never,
+          requestId as never,
+          buildUserInputAnswers(pending.questions, selections),
+        ),
       )
       .then(
         () => {
@@ -842,7 +855,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           // Keep the answer until the stream resolves the request; set the
           // panel aside so it cannot be sent twice meanwhile.
           setQuestion({ deferred: true });
-          store.setStatus("Answer sent.", "success");
+          // A pick refused or failed while the answer waited still shows.
+          const { status: said, statusKind: kind } = store.getState();
+          if (kind === "warning" || kind === "error") store.setStatus(`Answer sent. ${said}`, kind);
+          else store.setStatus("Answer sent.", "success");
         },
         (error) => {
           if (answering === requestId) answering = null;
@@ -1272,6 +1288,14 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         if (action === "timeline.error.dismiss") dismissedErrors.set(detail.id, error.key);
         else dismissedErrors.delete(detail.id);
         publishTimeline();
+        return true;
+      }
+      case "timeline.error.recover": {
+        const recovery = planLimitRecovery(threadError()?.usageLimit?.code);
+        if (!recovery) return true;
+        // The notice says what was copied, so it is the status line on success.
+        if (options.copyToClipboard?.(recovery.copies)) store.setStatus(recovery.notice, "success");
+        else store.setStatus("Clipboard not supported by this terminal.", "warning");
         return true;
       }
       case "timeline.message.toggle":

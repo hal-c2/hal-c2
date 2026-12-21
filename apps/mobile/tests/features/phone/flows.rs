@@ -818,7 +818,7 @@ pub fn register(steps: &mut Steps) {
             let feeders = |w: &World| -> Vec<String> {
                 texts_under(w, row)
                     .into_iter()
-                    .filter(|t| t.contains('←'))
+                    .filter(|t| t.contains('‹'))
                     .collect()
             };
             world.wait_until(

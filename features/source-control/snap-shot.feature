@@ -120,7 +120,7 @@ Feature: Snap Shot captures another app's window into the draft
     And the capture helper was never installed
     When the user presses the Snap Shot shortcut
     Then no capture helper is installed
-    And the user is told "Finish SnapShot setup in Settings → SnapShots."
+    And the user is told "Finish SnapShot setup in Settings › SnapShots."
 
   # Upstream #28240: capture setup that is not ready, or a helper update that failed, named the
   # setup step only in the trace log.
@@ -129,7 +129,7 @@ Feature: Snap Shot captures another app's window into the draft
     Given the desktop app runs on Linux on <desktop>
     And <setup>
     When the user presses the Snap Shot shortcut
-    Then the user is told "Finish SnapShot setup in Settings → SnapShots."
+    Then the user is told "Finish SnapShot setup in Settings › SnapShots."
 
     Examples:
       | desktop    | setup                                                 |

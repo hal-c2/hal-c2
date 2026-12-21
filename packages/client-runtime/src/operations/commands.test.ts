@@ -814,6 +814,32 @@ describe("V2 environment commands", () => {
     }).pipe(Effect.provide(TEST_CRYPTO_LAYER)),
   );
 
+  it.effect("sends the revision a model pick was made against with it, and only with it", () =>
+    Effect.gen(function* () {
+      const commands: OrchestrationV2Command[] = [];
+      const supervisor = yield* makeSupervisor({ commands, projects: [], projectionRequests: [] });
+      const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" };
+
+      yield* updateThreadMetadata({
+        commandId: CommandId.make("based"),
+        threadId: v2ThreadId,
+        modelSelection,
+        selectionBase: 3,
+      }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+      yield* updateThreadMetadata({
+        commandId: CommandId.make("unbased"),
+        threadId: v2ThreadId,
+        modelSelection,
+      }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+
+      expect(commands).toMatchObject([
+        { type: "thread.model-selection.set", commandId: "based", selectionBase: 3 },
+        { type: "thread.model-selection.set", commandId: "unbased" },
+      ]);
+      expect(commands[1]).not.toHaveProperty("selectionBase");
+    }).pipe(Effect.provide(TEST_CRYPTO_LAYER)),
+  );
+
   it.effect("retains provider-switch shaping for servers without command context support", () =>
     Effect.gen(function* () {
       const commands: OrchestrationV2Command[] = [];

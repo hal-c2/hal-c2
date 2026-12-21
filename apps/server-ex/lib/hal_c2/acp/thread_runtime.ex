@@ -341,18 +341,20 @@ defmodule HalC2.Acp.ThreadRuntime do
       # (`HalC2.Orchestration.rewatch_stops/1`, hal-c2#3374).
       if restored.interrupted and restored.turn != nil, do: arm_cancel_timeout(restored)
 
-      {:reply, :ok,
-       Durable.restored(
-         %{
-           restored
-           | prompts: :gen_server.reqids_new(),
-             mcp_bridge: nil,
-             wire: restored.wire && %{restored.wire | timer: nil}
-         },
-         :conn,
-         conn,
-         snapshot
-       )}
+      state =
+        Durable.restored(
+          %{
+            restored
+            | prompts: :gen_server.reqids_new(),
+              mcp_bridge: nil,
+              wire: restored.wire && %{restored.wire | timer: nil}
+          },
+          :conn,
+          conn,
+          snapshot
+        )
+
+      {:reply, :ok, resend_stop(state)}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -1122,6 +1124,21 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp bounded_cancel?(%{turn: %{ids: %{run: run}}} = state),
     do: Antigravity.antigravity?(state.agent) or match?(%{unrecorded: %{run: ^run}}, state)
+
+  # A Stop the thread recorded that the save does not hold as sent: the MC went between
+  # the two, before this runtime sent the cancel or before it saved that it had. The
+  # cancel goes out now, or the turn would run on (hal-c2#3375).
+  defp resend_stop(%{turn: turn, prompt: prompt, interrupted: false} = state)
+       when turn != nil and prompt != nil do
+    if stop_requested?(state) do
+      {:reply, _, state} = handle_call(:interrupt, nil, state)
+      state
+    else
+      state
+    end
+  end
+
+  defp resend_stop(state), do: state
 
   # A turn the store fails to record fails, and stops (`HalC2.Orchestration.Unrecorded`).
   defoverridable handle_info: 2, handle_call: 3

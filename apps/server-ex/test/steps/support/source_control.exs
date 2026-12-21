@@ -587,6 +587,7 @@ defmodule HalC2.Steps.SourceControl.FakeBitbucket do
                {"#{workspace}/#{slug}", number}
              ] do
           nil -> Plug.Conn.send_resp(conn, 404, "")
+          {status, body} -> json(conn, body, status)
           pull -> json(conn, pull)
         end
 
@@ -596,8 +597,8 @@ defmodule HalC2.Steps.SourceControl.FakeBitbucket do
   end
 
   @doc """
-  Makes `repository`'s pull request `number` answer as `pull` (Bitbucket's own field names)
-  until the scenario ends.
+  Makes `repository`'s pull request `number` answer as `pull` (Bitbucket's own field names),
+  or as an error when `pull` is `{status, body}`, until the scenario ends.
   """
   def put_pull_request(repository, number, pull) do
     previous = Application.get_env(:hal_c2, :fake_bitbucket_pulls)
@@ -616,9 +617,9 @@ defmodule HalC2.Steps.SourceControl.FakeBitbucket do
     :ok
   end
 
-  defp json(conn, body),
+  defp json(conn, body, status \\ 200),
     do:
       conn
       |> Plug.Conn.put_resp_content_type("application/json")
-      |> Plug.Conn.send_resp(200, JSON.encode!(body))
+      |> Plug.Conn.send_resp(status, JSON.encode!(body))
 end

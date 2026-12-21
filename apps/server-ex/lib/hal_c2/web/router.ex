@@ -206,7 +206,8 @@ defmodule HalC2.Web.Router do
         "issued_token_type" => "urn:ietf:params:oauth:token-type:access_token",
         "token_type" => if(proof, do: "DPoP", else: "Bearer"),
         "expires_in" => expires_in,
-        "scope" => Enum.join(scopes, " ")
+        "scope" => HalC2.Auth.Scopes.oauth_scope(scopes),
+        "permissions" => HalC2.Auth.Scopes.effective(scopes)
       })
     else
       {:limited, retry_after} ->
@@ -251,13 +252,14 @@ defmodule HalC2.Web.Router do
 
     case request_session(conn) do
       {:ok, session} ->
-        json(conn, 200, %{
+        %{
           "authenticated" => true,
           "auth" => auth,
-          "scopes" => session.scopes,
           "sessionMethod" => HalC2.Auth.session_method(session.proof_jkt),
           "expiresAt" => iso(session.expires_at)
-        })
+        }
+        |> Map.merge(HalC2.Auth.granted(session.scopes))
+        |> then(&json(conn, 200, &1))
 
       {:error, _reason, _dpop} ->
         json(conn, 200, %{"authenticated" => false, "auth" => auth})
@@ -438,9 +440,22 @@ defmodule HalC2.Web.Router do
   # A thread command of the command line (`HalC2.ThreadCommand`) signs in for its own
   # length: an outside MCP credential for the project holding its folder, revoked
   # through `/api/mcp/outside/revoke` when it ends.
+  # A full-access credential lets its agent change settings and source control, so only
+  # a session that may do both hands one out.
   post "/api/mcp/outside" do
-    with_scope(conn, ["orchestration:operate", "terminal:operate"], fn _session ->
-      with {:ok, request} <- json_body(conn) do
+    request = json_body(conn)
+
+    scopes =
+      case request do
+        {:ok, %{"access" => "full-access"}} ->
+          ~w(orchestration:operate terminal:operate settings:write source-control:write)
+
+        _ ->
+          ~w(orchestration:operate terminal:operate)
+      end
+
+    with_scope(conn, scopes, fn _session ->
+      with {:ok, request} <- request do
         case HalC2.ThreadCommand.outside(request) do
           {:ok, credential} -> {200, credential}
           {:error, message} -> {422, %{"message" => message}}
@@ -719,7 +734,7 @@ defmodule HalC2.Web.Router do
 
     case request_session(conn) do
       {:ok, session} ->
-        missing = Enum.find(scopes, &(&1 not in session.scopes))
+        missing = Enum.find(scopes, &(&1 not in session.permissions))
 
         if missing == nil do
           case fun.(session) do
@@ -745,12 +760,13 @@ defmodule HalC2.Web.Router do
               })
           end
         else
-          json(conn, 403, %{
-            "_tag" => "EnvironmentScopeRequiredError",
-            "code" => "insufficient_scope",
-            "requiredScope" => missing,
-            "traceId" => trace_id()
-          })
+          json(
+            conn,
+            403,
+            missing
+            |> HalC2.Auth.Scopes.required_error()
+            |> Map.merge(%{"code" => "insufficient_scope", "traceId" => trace_id()})
+          )
         end
 
       {:error, reason, dpop} ->
@@ -780,15 +796,13 @@ defmodule HalC2.Web.Router do
     |> then(&if(dpop, do: Map.put(&1, "dpopFailureReason", to_string(dpop)), else: &1))
   end
 
-  @scopes ~w(orchestration:read orchestration:operate terminal:operate review:write access:read access:write relay:read relay:write)
-
   # `scope` on a token exchange: space-separated, each one the MC knows.
   defp requested_scopes(nil), do: {:ok, nil}
 
   defp requested_scopes(scope) do
     requested = String.split(scope)
 
-    if requested != [] and Enum.all?(requested, &(&1 in @scopes)),
+    if requested != [] and Enum.all?(requested, &(&1 in HalC2.Auth.Scopes.all())),
       do: {:ok, Enum.uniq(requested)},
       else: {:error, :invalid_scope}
   end

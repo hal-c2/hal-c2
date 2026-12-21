@@ -83,7 +83,7 @@ fn the_detail_shows_what_the_host_says() {
     let shown = detail_of(&detail());
     assert_eq!(shown["author"], "ada");
     assert_eq!(shown["stateLabel"], "Open");
-    assert_eq!(shown["branches"], "fast → main");
+    assert_eq!(shown["branches"], "fast › main");
     assert_eq!(shown["labels"], json!(["perf"]));
     assert_eq!(shown["reviewers"], json!(["bob"]));
     assert_eq!(shown["behindBy"], 2);

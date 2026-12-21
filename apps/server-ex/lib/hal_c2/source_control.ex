@@ -154,7 +154,8 @@ defmodule HalC2.SourceControl do
   @doc """
   A Bitbucket API GET (`path` under the API base): `{:ok, object}`, or `{:error, {reason,
   detail}}` with `reason` `:rate_limited`, `:timeout` (no whole answer within 30
-  seconds, or `:timeout` ms), `:unauthenticated`, `:not_found` or `:failed`. It waits
+  seconds, or `:timeout` ms), `:unauthenticated` (HTTP 401), `:forbidden` (HTTP 403, a
+  private repository this account may not read), `:not_found` or `:failed`. It waits
   its turn at `HalC2.SourceControl.BitbucketGate`, as a background read unless `user:
   true` (a request the user made), which goes out while Bitbucket's rate limit pauses
   the rest.
@@ -201,8 +202,23 @@ defmodule HalC2.SourceControl do
      {:error, {:rate_limited, "Bitbucket's rate limit was reached; try again shortly."}}}
   end
 
-  defp bitbucket_answer({:ok, status, _headers, _body}, _timeout) when status in [401, 403],
+  defp bitbucket_answer({:ok, 401, _headers, _body}, _timeout),
     do: {:answered, {:error, {:unauthenticated, "Bitbucket refused the credentials."}}}
+
+  # Bitbucket answers 403 for a private repository the account may not read, and 404
+  # only for one that does not exist.
+  defp bitbucket_answer({:ok, 403, _headers, body}, _timeout) do
+    detail =
+      case JSON.decode(body) do
+        {:ok, %{"error" => %{"message" => message}}} when is_binary(message) and message != "" ->
+          "Bitbucket refused this account access: " <> String.slice(String.trim(message), 0, 500)
+
+        _ ->
+          "Bitbucket refused this account access."
+      end
+
+    {:answered, {:error, {:forbidden, detail}}}
+  end
 
   defp bitbucket_answer({:ok, 404, _headers, _body}, _timeout),
     do: {:answered, {:error, {:not_found, "Bitbucket has no such repository or pull request."}}}

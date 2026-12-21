@@ -213,7 +213,9 @@ defmodule HalC2.PullRequests.Azure do
 
   @doc """
   `project`'s pull request `number` as a watch's summary (`HalC2.PullRequests.summaries/1`),
-  or `{:error, reason}` when it could not be read.
+  `{:error, {:forbidden, message}}` when Azure refused this account its repository or
+  project (`refusal?/1`), which ends its watch (`HalC2.PullRequests.Sync`), or
+  `{:error, reason}` when it could not be read otherwise.
   """
   def summary(project, number) do
     case read(project, number) do
@@ -246,6 +248,9 @@ defmodule HalC2.PullRequests.Azure do
         |> then(
           &if(failed == [], do: &1, else: Map.put(&1, "failedChecks", Enum.take(failed, 10)))
         )
+
+      {:error, {:forbidden, _detail}} = refused ->
+        refused
 
       {:error, {reason, _detail}} ->
         {:error, reason}
@@ -1023,10 +1028,27 @@ defmodule HalC2.PullRequests.Azure do
       {:ok, _} ->
         unexpected()
 
+      {:error, {reason, detail}} = error when reason not in @fatal ->
+        if refusal?(detail),
+          do:
+            {:error,
+             {:forbidden, "Azure DevOps refused access to pull request #{number}: #{detail}"}},
+          else: error
+
       error ->
         error
     end
   end
+
+  # What `az` says when this account may not read a pull request's repository or project,
+  # as it gives no HTTP status: TF401019 and VS800075 (a repository or project that "does
+  # not exist or you do not have permissions"), TF401027 (no Git read permission) and
+  # TF50309 (insufficient permissions). Azure DevOps pull requests are never deleted, only
+  # abandoned, so TF401180 ("the requested pull request was not found") is no refusal.
+  defp refusal?(detail) when is_binary(detail),
+    do: detail =~ ~r/\b(TF401019|TF401027|TF50309|VS800075)\b/
+
+  defp refusal?(_detail), do: false
 
   defp same?(left, right) when is_binary(left) and is_binary(right),
     do: String.downcase(left) == String.downcase(right)

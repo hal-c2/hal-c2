@@ -206,7 +206,7 @@ defmodule HalC2.Devices.Proxy do
              else: :error
 
         {_, [_authorization]} ->
-          with {:ok, session} <- HalC2.Auth.request_session(conn), do: {:ok, session.scopes}
+          with {:ok, session} <- HalC2.Auth.request_session(conn), do: {:ok, session.permissions}
 
         _ ->
           :error
@@ -220,12 +220,7 @@ defmodule HalC2.Devices.Proxy do
         if scope in scopes,
           do: :ok,
           else:
-            {403,
-             %{
-               "_tag" => "EnvironmentScopeRequiredError",
-               "code" => "insufficient_scope",
-               "requiredScope" => scope
-             }}
+            {403, Map.put(HalC2.Auth.Scopes.required_error(scope), "code", "insufficient_scope")}
 
       :error ->
         {401,

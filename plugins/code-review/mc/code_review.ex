@@ -2413,7 +2413,8 @@ defmodule HalC2Plugins.CodeReview do
   # Followed pull requests the listing did not cover — their repository is not
   # watched — read one by one, as the user's own ask reads them. The first read
   # that fails ends the look with the problem, rather than failing the same way
-  # for every one of them.
+  # for every one of them. Only those on the plugin's host: one followed before a
+  # switch to another host waits, as it was, until the host is its own again.
   defp look_followed(found, projects, settings, known) do
     covered = MapSet.new(found.entries, & &1["key"])
 
@@ -2427,8 +2428,8 @@ defmodule HalC2Plugins.CodeReview do
       project =
         Enum.find(
           projects,
-          &(&1["id"] == review["projectId"] or
-              (&1["kind"] == settings["host"] and same?(&1["repository"], review["repository"])))
+          &(&1["kind"] == settings["host"] and
+              (&1["id"] == review["projectId"] or same?(&1["repository"], review["repository"])))
         )
 
       case project &&

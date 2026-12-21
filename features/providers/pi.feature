@@ -895,6 +895,33 @@ Feature: Pi
     And the next turn does not send that message
     And messages HAL-C2 queued for the thread stay queued
 
+  # #3341: Pi reads its commands concurrently, so a steer it had read but not yet queued joined
+  # its queue after Stop cleared it, and the aborted turn went on to it.
+  Scenario: Stopping a Pi turn drops a steer Pi had not queued yet
+    Given a Pi 0.84.4 or newer turn that is still working
+    When the user steers the thread with a message Pi is slow to queue and stops the turn
+    Then Pi's queue is cleared before the turn is aborted
+    And the stopped turn shows a notice listing the message Pi never read
+    And the next turn does not send that message
+
+  # #3341: Stop waited up to two seconds on a stuck Pi's answer to clearing its queue before it
+  # aborted the turn, and lost what the queue held when the answer came after that.
+  Scenario: Stopping a Pi turn that stopped answering still drops what waits in Pi's own queue
+    Given Pi 0.84.4 or newer holds a steer in its own queue
+    And Pi stops answering until the turn is aborted
+    When the user stops the turn
+    Then Pi's queue is cleared before the turn is aborted
+    And the stopped turn shows a notice listing the message Pi never read
+    And the next turn does not send that message
+
+  # #3432 review: a Stop named the steer it held for Pi's compaction in one notice and what it
+  # cleared from Pi's own queue in another.
+  Scenario: Stopping a Pi turn names every message Pi never read in one notice
+    Given Pi 0.84.4 or newer holds a steer in its own queue and starts compacting
+    And the user steers the thread with a message that waits for the compaction
+    When the user stops the turn
+    Then the stopped turn shows one notice listing both messages Pi never read
+
   Scenario: Steering a Pi thread with /compact compacts instead of prompting
     Given a Pi turn is running
     When the user steers the thread with "/compact"

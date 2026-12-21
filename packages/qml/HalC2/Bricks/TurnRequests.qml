@@ -44,6 +44,9 @@ Item {
     readonly property bool queueBusy: shown && turn.queueBusy === true
     // Why the queued messages cannot be edited now (an open question), else "".
     readonly property string queueEditBlocked: shown ? turn.queueEditBlocked ?? "" : ""
+    // The running turn is a bare `/compact`, which cannot be steered: Send
+    // now stops it and sends the message next, the context left as it was.
+    readonly property bool compacting: shown && turn.compacting === true
     // The stopped run Resume continues, else "", and whether the MC has yet
     // to answer one.
     readonly property string resumable: shown ? turn.resumable ?? "" : ""
@@ -1182,7 +1185,8 @@ Item {
                                             }
 
                                             // Steers the running turn; on a stopped thread its own turn
-                                            // starts with it, ahead of the rest.
+                                            // starts with it, ahead of the rest. During a compaction
+                                            // it skips the compaction instead (upstream #25837).
                                             ShellButton {
                                                 objectName: "queueSendNow-" + queued.modelData.runId
                                                 visible: queued.actionable
@@ -1190,6 +1194,8 @@ Item {
                                                 subtle: true
                                                 iconName: "arrow-up"
                                                 text: qsTr("Send now")
+                                                toolTip: requests.compacting ? qsTr("Skip compaction and send this message") : ""
+                                                Accessible.description: toolTip
                                                 enabled: !requests.queueBusy
                                                 onClicked: Shell.dispatch("composer.queue.steer", {
                                                     runId: queued.modelData.runId

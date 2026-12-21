@@ -299,8 +299,8 @@ step(
     await queueMessage(ctx, first, 1);
     await queueMessage(ctx, second, 2);
     expect(queuedLines(ctx)).toEqual([
-      ["⏸ queued · 1", first],
-      ["⏸ queued · 2", second],
+      ["⏸ queued", first],
+      ["⏸ queued", second],
     ]);
     // The turn at work is the one that began, not a message waiting behind it.
     expect(ctx.thread!.latestTurn).toMatchObject({ turnId: "run-1", state: "running" });
@@ -342,14 +342,12 @@ step(
   "{string} and {string} stay queued in their original order",
   async (ctx: TurnWorld, first: string, second: string) => {
     expect(queuedLines(ctx)).toEqual([
-      ["⏸ queued · 1 · held", first],
-      ["⏸ queued · 2 · held", second],
+      ["⏸ queued · held", first],
+      ["⏸ queued · held", second],
     ]);
     const screen = await snapshot(ctx);
-    expect(screen).toContain("⏸ queued · 1 · held");
-    expect(screen.indexOf("⏸ queued · 1 · held")).toBeLessThan(
-      screen.indexOf("⏸ queued · 2 · held"),
-    );
+    expect(screen).toContain("⏸ queued · held");
+    expect(screen.indexOf(first)).toBeLessThan(screen.indexOf(second));
     expect(screen).toContain("You've hit your usage limit.");
   },
 );

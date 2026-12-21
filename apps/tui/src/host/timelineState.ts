@@ -15,7 +15,7 @@ import { shouldCollapseUserMessage } from "@hal-c2/shared/chatMessages";
 import { CHAT_CONTENT_MAX_WIDTH } from "../layout.ts";
 import { deriveContextWindow, formatContextWindow } from "../contextWindow.ts";
 import { buildFileTree, collectDirPaths, flattenFileTree } from "../fileTree.ts";
-import { clip } from "../format.ts";
+import { clip, wrapCells } from "../format.ts";
 import { runnableShellCommand } from "../shellRun.ts";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../timestampFormat.ts";
 import { fileGlyph, fileTypeColor, STATUS_ICONS, TOOL_ICONS } from "../icons.ts";
@@ -108,9 +108,34 @@ export const EMPTY_TIMELINE_VIEW: TimelineView = {
 /** Why the latest run failed. A usage limit reads as a warning that names when to retry. */
 export interface TimelineError {
   readonly message: string;
-  readonly usageLimit: { readonly resetAt: string | null } | null;
+  readonly usageLimit: { readonly resetAt: string | null; readonly code?: string | null } | null;
   /** The user dismissed this failure (its run and message); another one shows again. */
   readonly dismissed: boolean;
+}
+
+const PERSONAL_LIMIT = "subscription_sharing_usage_limit_exceeded";
+const WORKSPACE_LIMIT = "subscription_sharing_workplace_individual_usage_limit_exceeded";
+
+/**
+ * How each ChatGPT plan limit recovers (OpenAI's partner guidelines): a personal plan goes to its
+ * usage settings, a Business workspace member asks the admin. A terminal opens nothing, so the
+ * action copies the link or the request.
+ */
+export function planLimitRecovery(code: string | null | undefined) {
+  if (code === PERSONAL_LIMIT)
+    return {
+      action: "Manage usage",
+      copies: "https://chatgpt.com/codex/settings/usage",
+      notice: "Usage settings link copied.",
+    };
+  if (code === WORKSPACE_LIMIT)
+    return {
+      action: "Copy request for admin",
+      copies:
+        "I reached my workspace's limit for using ChatGPT in other apps (Codex). Could you increase it?",
+      notice: "Request copied · Send it to your workspace admin.",
+    };
+  return null;
 }
 
 /** One painted line; a click dispatches `action` with `payload`. */
@@ -255,6 +280,39 @@ const line = (
   payload: unknown = null,
   right: TimelineLine["right"] = null,
 ): TimelineLine => ({ text, action, payload, right, image: null, parts: null });
+
+/** A waiting message's status and its controls: Send now, Edit and Remove (no reordering). The status is a part too, since parts replace the line's text when drawn. */
+const SEND_NOW = "⏩ Send now";
+/** Send now during a compaction stops it first, and says so. */
+const SKIP_COMPACTION = "⏩ Skip compaction and send";
+const sendNowLabel = (queued: TuiQueuedMessage) => (queued.compacting ? SKIP_COMPACTION : SEND_NOW);
+const queuedControlsWidth = (queued: TuiQueuedMessage) =>
+  Bun.stringWidth(`  ${sendNowLabel(queued)} · ✎ Edit · ✕ Remove`);
+
+const queuedLine = (waiting: string, queued: TuiQueuedMessage, palette: Palette): TimelineLine => ({
+  ...line(styled(chunk(waiting, { fg: palette.warning }))),
+  parts: [
+    { text: styled(chunk(waiting, { fg: palette.warning })), action: "", payload: null },
+    { text: styled(chunk("  ")), action: "", payload: null },
+    {
+      text: styled(chunk(sendNowLabel(queued), { fg: palette.warning })),
+      action: "composer.queue.sendNow",
+      payload: { runId: queued.runId },
+    },
+    { text: styled(chunk(" · ", { fg: palette.dim })), action: "", payload: null },
+    {
+      text: styled(chunk("✎ Edit", { fg: palette.dim })),
+      action: "composer.queue.edit",
+      payload: { runId: queued.runId },
+    },
+    { text: styled(chunk(" · ", { fg: palette.dim })), action: "", payload: null },
+    {
+      text: styled(chunk("✕ Remove", { fg: palette.dim })),
+      action: "composer.queue.remove",
+      payload: { runId: queued.runId },
+    },
+  ],
+});
 
 const item = (
   key: string,
@@ -431,6 +489,7 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
   const error = showingLatest ? input.error : null;
   if (error) {
     const reset = error.usageLimit?.resetAt;
+    const recovery = error.usageLimit ? planLimitRecovery(error.usageLimit.code) : null;
     items.push(
       item(
         "error",
@@ -444,16 +503,18 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
               )
             : line(
                 styled(
-                  error.usageLimit
-                    ? chunk(
-                        `⚠ Usage limit reached${
-                          reset
-                            ? ` · retry at ${formatDayAwareTimestamp(reset, ctx.timestampFormat, input.nowMs)}`
-                            : ""
-                        }`,
-                        { fg: palette.warning },
-                      )
-                    : chunk(`✖ ${error.message}`, { fg: palette.error }),
+                  recovery
+                    ? chunk(`⚠ ${error.message}`, { fg: palette.warning })
+                    : error.usageLimit
+                      ? chunk(
+                          `⚠ Usage limit reached${
+                            reset
+                              ? ` · retry at ${formatDayAwareTimestamp(reset, ctx.timestampFormat, input.nowMs)}`
+                              : ""
+                          }`,
+                          { fg: palette.warning },
+                        )
+                      : chunk(`✖ ${error.message}`, { fg: palette.error }),
                 ),
                 null,
                 null,
@@ -463,6 +524,14 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
                   text: styled(chunk("✕ dismiss", { fg: palette.dim })),
                 },
               ),
+          ...(recovery && !error.dismissed
+            ? [
+                line(
+                  styled(chunk(`  ⧉ ${recovery.action}`, { fg: palette.accent })),
+                  "timeline.error.recover",
+                ),
+              ]
+            : []),
         ],
         { marginTop: 1 },
       ),
@@ -853,9 +922,7 @@ function pushFoldable(
       : null;
     // A message waiting for its turn says so, and where it stands in line.
     const queued = (message as { queued?: TuiQueuedMessage }).queued;
-    const waiting = queued
-      ? `⏸ queued${queued.position === null ? "" : ` · ${queued.position}`}${queued.held ? " · held" : ""}`
-      : null;
+    const waiting = queued ? `⏸ queued${queued.held ? " · held" : ""}` : null;
     // A message that has gone out says how it reached the agent.
     const marker = intentMarker((message as { intent?: TuiMessageIntent }).intent);
     const canCollapse = shouldCollapseUserMessage(rawBody);
@@ -869,7 +936,7 @@ function pushFoldable(
         Math.max(
           longest,
           sender ? Bun.stringWidth(sender) : 0,
-          waiting ? Bun.stringWidth(waiting) : 0,
+          waiting ? Bun.stringWidth(waiting) + queuedControlsWidth(queued!) : 0,
           marker && !waiting ? Bun.stringWidth(marker) : 0,
         ) + 4,
       ),
@@ -880,7 +947,7 @@ function pushFoldable(
       attachmentLines(attachment, Math.max(8, innerWidth), ctx),
     );
     const head = [
-      ...(waiting ? [line(styled(chunk(waiting, { fg: palette.warning })))] : []),
+      ...(waiting && queued ? [queuedLine(waiting, queued, palette)] : []),
       ...(marker && !waiting ? [line(styled(chunk(marker, { fg: palette.dim })))] : []),
       ...(sender && senderThreadId
         ? [
@@ -1184,12 +1251,51 @@ function workGroupLines(
   return lines;
 }
 
+/** The files one provider patch touched, with where a renamed one came from. */
+function fileChanges(entry: WorkLogEntry): ReadonlyArray<{ path: string; oldPath?: string }> {
+  const changes = entry.item?.type === "file_change" ? entry.item.changes : undefined;
+  if (!Array.isArray(changes)) return [];
+  return changes.flatMap((change) =>
+    typeof change?.path === "string"
+      ? [
+          {
+            path: change.path,
+            ...(typeof change.oldPath === "string" ? { oldPath: change.oldPath } : {}),
+          },
+        ]
+      : [],
+  );
+}
+
 // A subagent's row opens the thread it works in.
 // A file change's row opens its diff.
 // A command's row opens into its output, below the call and muted.
+// A failed call whose detail does not fit beside its label gives the detail whole, wrapped, below it.
 function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): TimelineLine[] {
+  const wrapped = errorDetailRows(entry, ctx);
+  if (wrapped)
+    return [
+      line(toolRow(entry, ctx, { label: workLogLabel(entry), preview: null })),
+      ...wrapped.map((row) => line(styled(chunk(`    ${row}`, { fg: ctx.palette.error })))),
+    ];
   if (entry.childThreadId)
     return [line(text, "thread.open", { key: threadKey(entry.childThreadId) })];
+  const changes = fileChanges(entry);
+  if (entry.diff && changes.length > 1) {
+    // One patch to several files: a row for each, all opening the patch's diff.
+    return changes.map((change) =>
+      line(
+        toolRow(entry, ctx, {
+          label: workspaceRelative(change.path, ctx.workspaceRoot),
+          preview: change.oldPath
+            ? `from ${workspaceRelative(change.oldPath, ctx.workspaceRoot)}`
+            : null,
+        }),
+        "diff.item",
+        { id: entry.id },
+      ),
+    );
+  }
   if (entry.diff) return [line(text, "diff.item", { id: entry.id })];
   const item = entry.item;
   if (item?.type !== "command_execution" || typeof item.id !== "string") return [line(text)];
@@ -1212,6 +1318,26 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
       line(styled(chunk(`    ${clip(row, Math.max(8, ctx.width - 6))}`, { fg: ctx.palette.dim }))),
     ),
   ];
+}
+
+/** Most rows an error's detail takes; a longer one ends in a line saying the rest is cut. */
+const ERROR_DETAIL_ROWS = 40;
+
+/** The rows of an error's detail when the row's own line would clip it; null when it fits. */
+function errorDetailRows(entry: WorkLogEntry, ctx: RowContext): string[] | null {
+  const detail = entry.detail?.trim();
+  if (entry.tone !== "error" || !detail || entry.command || entry.childThreadId || entry.diff)
+    return null;
+  const fits =
+    !detail.includes("\n") &&
+    Bun.stringWidth(detail) <=
+      Math.max(8, ctx.width - Bun.stringWidth(workLogLabel(entry)) - 8 - toolMark(entry).length);
+  if (fits) return null;
+  // Wrapping stops past the cap: a huge detail is not wrapped whole on every rebuild.
+  const rows = wrapCells(detail, Math.max(8, ctx.width - 6), ERROR_DETAIL_ROWS);
+  return rows.length <= ERROR_DETAIL_ROWS
+    ? rows
+    : [...rows.slice(0, ERROR_DETAIL_ROWS), "… more lines"];
 }
 
 /** The last lines of an output: what an opened command shows. */
@@ -1272,10 +1398,27 @@ function callShown(
       preview: entry.detail ?? null,
     };
   }
+  // A skill call reads by the skill and shows only its arguments, as plain text.
+  if (
+    item?.type === "dynamic_tool" &&
+    item.toolName === "Skill" &&
+    typeof item.input === "string"
+  ) {
+    return { label: workLogLabel(entry), preview: item.input.trim() || null };
+  }
   if (item?.type === "dynamic_tool" && item.input != null) {
     return { label: workLogLabel(entry), preview: JSON.stringify(item.input) };
   }
   return undefined;
+}
+
+/** The status glyph and word after a call's label. */
+function toolMark(entry: WorkLogEntry): string {
+  const status = workLogStatusKind(entry);
+  const word = workLogStatusLabel(entry);
+  // A call that neither succeeded nor failed (declined, stopped) is the neutral dash.
+  const glyph = status !== "neutral" || word !== null ? STATUS_ICONS[status].glyph : null;
+  return [glyph, word].filter((part) => part !== null).join(" ");
 }
 
 /** icon · label · status glyph · muted preview (port of ToolRow). */
@@ -1290,10 +1433,7 @@ function toolRow(
   const { palette, width } = ctx;
   const { label, preview } = shown;
   const status = workLogStatusKind(entry);
-  const word = workLogStatusLabel(entry);
-  // A call that neither succeeded nor failed (declined, stopped) is the neutral dash.
-  const glyph = status !== "neutral" || word !== null ? STATUS_ICONS[status].glyph : null;
-  const mark = [glyph, word].filter((part) => part !== null).join(" ");
+  const mark = toolMark(entry);
   return styled(
     chunk(`${workLogIcon(entry)} `, {
       fg: entry.tone === "error" ? palette.error : palette.accent,

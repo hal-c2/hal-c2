@@ -233,7 +233,24 @@ step("the list scrolls inside the picker", async (ctx: World) => {
 interface SelectionWorld extends ControlsWorld {
   /** A change another client made that the MC holds and this client has not heard. */
   movedElsewhere?: OrchestrationThread;
+  /** Model saves the MC has been asked for and not yet answered, oldest first. */
+  heldSaves?: Array<() => Promise<void>>;
 }
+
+/** The MC's refusal of a pick made against a revision the thread has moved on from. */
+const selectionStale = (now: OrchestrationThread) => {
+  const message = "This thread changed elsewhere. Check it and send again.";
+  return Object.assign(new Error(message), {
+    cause: {
+      message,
+      detail: {
+        code: "selection-stale",
+        selectionRevision: now.selectionRevision,
+        modelSelection: now.modelSelection,
+      },
+    },
+  });
+};
 
 const selectionOf = (name: string) => {
   const { instanceId, model } = MODELS[name]!;
@@ -294,20 +311,82 @@ step(
     ctx.movedElsewhere = moved;
     ctx.fake!.override("sendReply", async (...args) => {
       const base = args[5];
-      if (base !== undefined && base !== moved.selectionRevision) {
-        const message = "This thread changed elsewhere. Check it and send again.";
-        throw Object.assign(new Error(message), {
-          cause: {
-            message,
-            detail: {
-              code: "selection-stale",
-              selectionRevision: moved.selectionRevision,
-              modelSelection: moved.modelSelection,
-            },
-          },
-        });
-      }
+      if (base !== undefined && base !== moved.selectionRevision) throw selectionStale(moved);
     });
+    // A pick saved when it is made is refused the same way.
+    ctx.fake!.override("setThreadModel", async (_threadId, _selection, base) => {
+      if (base !== undefined && base !== moved.selectionRevision) throw selectionStale(moved);
+      return moved.selectionRevision;
+    });
+  },
+);
+
+// A pick is saved when it is made (upstream #31739), against the revision it was made on.
+step("the user picks {string} for its next turn", async (ctx: World, name: string) => {
+  // No check that the composer shows it: a pick the MC refuses is gone once it answers.
+  await pressKey(ctx, "Ctrl+Shift+M");
+  await settle(ctx);
+  await chooseInPicker(ctx, MODELS[name]!.label);
+});
+
+// A slow link (LAN, Tailscale): each save waits for the scenario to answer it, as the MC
+// does, refusing one made against a revision the thread has moved on from.
+step("the thread's MC is slow to answer a model change", (ctx: SelectionWorld) => {
+  ctx.heldSaves = [];
+  ctx.fake!.override("setThreadModel", (threadId, selection, base) => {
+    const { promise, resolve, reject } = Promise.withResolvers<number | undefined>();
+    ctx.held = (ctx.held ?? 0) + 1;
+    ctx.heldSaves!.push(async () => {
+      ctx.held! -= 1;
+      const now = ctx.fake!.currentThread(threadId)!;
+      if (base !== undefined && base !== now.selectionRevision) reject(selectionStale(now));
+      else {
+        const next = withSelection(now, {
+          modelSelection: selection,
+        } as unknown as Partial<OrchestrationThread>);
+        ctx.fake!.emitThread(next);
+        resolve(next.selectionRevision);
+      }
+      await settle(ctx);
+    });
+    return promise;
+  });
+});
+
+step(
+  "the user picks {string} and then low effort before the first is saved",
+  async (ctx: SelectionWorld, name: string) => {
+    await pickModel(ctx, name);
+    await pressKey(ctx, "Ctrl+Shift+E");
+    await chooseInPicker(ctx, "Low");
+    expect(composer(ctx)).toMatchObject({ selectedModel: MODELS[name]!.model, effort: "low" });
+    // The second pick waits for the first's answer rather than racing it.
+    expect(ctx.heldSaves).toHaveLength(1);
+  },
+);
+
+step(
+  "each pick is saved against the revision the one before it made",
+  async (ctx: SelectionWorld) => {
+    await ctx.heldSaves!.shift()!();
+    expect(ctx.heldSaves).toHaveLength(1);
+    await ctx.heldSaves!.shift()!();
+    const saved = callsTo(ctx, "setThreadModel");
+    expect(saved.map((call) => call.args[2])).toEqual([0, 1]);
+    expect(saved[1]!.args[1]).toMatchObject({
+      ...selectionOf("gpt-5-codex"),
+      options: [{ id: "reasoningEffort", value: "low" }],
+    });
+  },
+);
+
+step(
+  "nothing says the thread moved elsewhere, and the composer shows {string} at low effort",
+  async (ctx: World, name: string) => {
+    await settle(ctx);
+    expect(ctx.host!.state.get("status")).not.toMatchObject({ kind: "warning" });
+    expect(composer(ctx)).toMatchObject({ selectedModel: MODELS[name]!.model, effort: "low" });
+    expect(ctx.fake!.currentThread("t1")!.modelSelection).toMatchObject(selectionOf(name));
   },
 );
 
@@ -315,13 +394,17 @@ step(
   "nothing is sent on the user's behalf and {string} stays in the prompt",
   async (ctx: World, text: string) => {
     await settle(ctx);
-    // The one message went with the pick and its base, and was refused; nothing
-    // else changed the thread for the user.
+    // The pick was saved when made (against revision 0, moving the thread to 1); the
+    // one message then went with it against 1 and was refused, and nothing else
+    // changed the thread for the user.
+    const saved = callsTo(ctx, "setThreadModel");
+    expect(saved).toHaveLength(1);
+    expect(saved[0]!.args[1]).toMatchObject(selectionOf("gpt-5-codex"));
+    expect(saved[0]!.args[2]).toBe(0);
     const sent = callsTo(ctx, "sendReply");
     expect(sent).toHaveLength(1);
     expect(sent[0]!.args[3]).toMatchObject(selectionOf("gpt-5-codex"));
-    expect(sent[0]!.args[5]).toBe(0);
-    expect(callsTo(ctx, "setThreadModel")).toHaveLength(0);
+    expect(sent[0]!.args[5]).toBe(1);
     expect(composer(ctx).text).toBe(text);
   },
 );
@@ -413,12 +496,14 @@ step(
 step(
   "the second thread's MC answers an access change to it without moving the thread",
   async (ctx: World) => {
+    // The pick's own save moved the thread on; the access change must not.
+    const before = ctx.fake!.currentThread("t2")?.selectionRevision;
     ctx.fake!.override("setRuntimeMode", async () => undefined);
     await pressKey(ctx, "Ctrl+O");
     await settle(ctx);
     await chooseInPicker(ctx, "Supervised");
     expect(callsTo(ctx, "setRuntimeMode").map((call) => call.args[0])).toEqual(["t1", "t2"]);
-    expect(ctx.fake!.currentThread("t2")?.selectionRevision).toBe(0);
+    expect(ctx.fake!.currentThread("t2")?.selectionRevision).toBe(before);
   },
 );
 

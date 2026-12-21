@@ -152,6 +152,19 @@ Feature: Repository status and working tree changes
     When the agent's turn ends after editing a file
     Then the thread's status shows the new change without the user asking for a refresh
 
+  # hal-c2#3312: the status watcher ran git with no time limit, so one git that hung (a stuck
+  # credential helper, an fsmonitor, a network filesystem) held it, and every client opening
+  # the checkout waited behind it.
+  @mc
+  Scenario: A git that stops answering does not hold up the status
+    Given the user is looking at a thread in "shop"
+    And git stops answering in "shop"
+    When "src/cart.ts" changes in "shop" and its status is read again
+    Then another client opening "shop" is shown its status as it was
+    And the read that did not finish leaves the status shown as it was
+    When git answers again and the status of "shop" is read again
+    Then the thread's status shows the change to "src/cart.ts"
+
   @mc
   Scenario: Status refreshes after a git action finishes
     Given the user is looking at a thread in "shop" with uncommitted changes

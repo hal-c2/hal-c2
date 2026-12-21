@@ -222,7 +222,11 @@ defmodule HalC2.Test.AcpFixtures do
     end
   end
 
-  def launches(ctx, name), do: Enum.filter(log(ctx, name), &(&1["event"] == "launch"))
+  # The launch's `cwd` is spelled as the steps spell paths (the fake logs `pwd -P`).
+  def launches(ctx, name) do
+    for %{"event" => "launch"} = launch <- log(ctx, name),
+        do: Map.update(launch, "cwd", nil, &HalC2.Test.Mc.World.logical/1)
+  end
 
   def requests(ctx, name, method),
     do: Enum.filter(log(ctx, name), &(&1["event"] == "request" and &1["method"] == method))

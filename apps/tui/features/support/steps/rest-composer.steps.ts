@@ -77,8 +77,8 @@ step("the user last used {string} with Codex", async (ctx: World, slug: string) 
     instanceId: "codex",
     model: slug,
   });
-  // The MC still holds the model the thread was created with.
-  expect(ctx.fake!.currentThread("t1")!.modelSelection.model).toBe("gpt-5-codex");
+  // The pick was saved when made, so the thread already runs it.
+  expect(callsTo(ctx, "setThreadModel").at(-1)!.args[1]).toMatchObject({ model: slug });
 });
 
 step("the user starts a new thread on Codex", openDraft);

@@ -73,17 +73,23 @@ export function usageSection(host: SectionHost): SettingsSection {
   let failure: string | null = null;
   let generation = 0;
 
-  const read = () => {
+  /** Reads the window. A refresh asks for the latest model prices first, as the desktop does. */
+  const read = (refresh = false) => {
     const asked = ++generation;
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     const now = host.now();
+    const prices = refresh
+      ? host.client.mcCall("server.refreshUsageRates", {}).catch(() => undefined)
+      : Promise.resolve();
     void host.track(
-      host.client
-        .mcCall<UsageSummary>("server.getUsageSummary", {
-          sinceDay: day(now - (DAYS - 1) * 86_400_000, timeZone),
-          untilDay: day(now, timeZone),
-          timeZone,
-        })
+      prices
+        .then(() =>
+          host.client.mcCall<UsageSummary>("server.getUsageSummary", {
+            sinceDay: day(now - (DAYS - 1) * 86_400_000, timeZone),
+            untilDay: day(now, timeZone),
+            timeZone,
+          }),
+        )
         .then(
           (next) => {
             if (asked !== generation) return;
@@ -122,7 +128,11 @@ export function usageSection(host: SectionHost): SettingsSection {
     page: () => {
       const items: SectionItem[] = [];
       if (failure !== null) {
-        items.push({ kind: "note", tone: "error", text: `Could not read usage: ${failure}` });
+        items.push({
+          kind: "note",
+          tone: "error",
+          text: `This environment could not report usage. ${failure}`,
+        });
       } else if (summary === null) {
         items.push({ kind: "note", text: "Reading usage…" });
       } else {
@@ -175,7 +185,7 @@ export function usageSection(host: SectionHost): SettingsSection {
         }
       }
       items.push({ kind: "blank" });
-      items.push({ kind: "row", id: "refresh", label: "Read usage again", run: read });
+      items.push({ kind: "row", id: "refresh", label: "Read usage again", run: () => read(true) });
       return { title: "usage", items };
     },
   };

@@ -12,6 +12,8 @@
 # in FAKE_CODEX_GATE (see stream_reply); "answer from gate" waits for the gate file
 # "answer" and replies with its contents, or with no message when it is empty; a steer
 # with "hold ..." writes "steer.held" and waits for the gate file "steer" before it answers.
+# A steer the turn takes in is recorded first as a userMessage item, as Codex does; while
+# the gate file "queue-steer" exists, one is accepted and left pending, never taken in.
 # FAKE_CODEX_HOLD_REVERT holds thread/revert (see its handler).
 import glob, json, os, re, signal, string, subprocess, sys, threading, time, uuid
 sys.dont_write_bytecode = True  # its own modules leave no __pycache__ in the tree
@@ -54,6 +56,13 @@ TRACE = os.environ.get("FAKE_CODEX_TRACE")
 # earlier process's answer, and the MC would move that answer into this turn.
 def steer_item_id():
     return f"msg-steer-{uuid.uuid4().hex}"
+
+
+# The turn takes a steer in: Codex records it as a userMessage item.
+def took_in(ctx, steer_input):
+    item = {"type": "userMessage", "id": f"user-steer-{uuid.uuid4().hex}", "content": steer_input}
+    send({"method": "item/started", "params": {**ctx, "item": item}})
+    send({"method": "item/completed", "params": {**ctx, "item": item}})
 
 # Message ids are unique across fake processes too (a fork's own process numbers its turns
 # from 1 again, and the same id would replace the message it inherited).
@@ -313,6 +322,17 @@ for line in sys.stdin:
             send({"id": mid, "result": {}})
         while True:
             time.sleep(1)
+    # "test/die" closes stdin, answers, prints its "said" to stderr and exits with its
+    # "code" a moment later, as an app-server that dies does: the MC's next write fails
+    # before the exit.
+    if method == "test/die":
+        os.close(0)
+        if mid is not None:
+            send({"id": mid, "result": {}})
+        sys.stderr.write(params.get("said", "") + "\n")
+        sys.stderr.flush()
+        time.sleep(0.1)
+        os._exit(params.get("code", 1))
     # "test/mute" closes stdout and runs on; "test/mute-exit" closes it and exits with
     # code 3 a moment later, as a dying app-server does.
     if method in ("test/mute", "test/mute-exit"):
@@ -854,6 +874,7 @@ for line in sys.stdin:
         if closing:
             # The turn took the steer and ended before its answer got back.
             closing = False
+            took_in(ctx, params["input"])
             text = "steered: " + params["input"][0]["text"]
             item_id = steer_item_id()
             send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": item_id, "text": ""}}})
@@ -862,6 +883,9 @@ for line in sys.stdin:
             send({"id": mid, "result": {"turnId": ctx["turnId"]}})
             continue
         send({"id": mid, "result": {"turnId": ctx["turnId"]}})
+        if os.path.exists(os.path.join(os.environ.get("FAKE_CODEX_GATE", "/nonexistent"), "queue-steer")):
+            continue
+        took_in(ctx, params["input"])
         if params["input"][0]["text"].startswith("say "):
             say(ctx, params["input"][0]["text"])
             continue

@@ -29,7 +29,9 @@
 # "progress" as its fallbackText (in status "progressStatus", default inProgress), and completed
 # with "answer" as its result text, "summary" as its result summary and "status" (default
 # completed); no "answer" leaves it running), {"waitInterrupt": true} (until turn/interrupt, or a
-# turn/steer, which it answers with "steered: <text>"), {"fail": error} (the turn ends
+# turn/steer, which it takes in as a userMessage item echoing the steer's commandId and
+# answers with "steered: <text>"; with "queueSteers" a steer stays queued, never taken in,
+# and the wait goes on), {"fail": error} (the turn ends
 # failed with that `error`, e.g. a quota refusal: {"message", "quota": {"limitKind", "resetsAtMs"}}). With "interruptFails" turn/interrupt
 # answers an error, with "interruptHangs" it is never answered, and with "interruptIgnored" it is
 # answered and the turn goes on. Without a match the reply names the conversation so
@@ -265,9 +267,14 @@ def run_turn(sid, turn, text, params):
             notify("session/tokenUsage", {"sessionId": sid, "turnId": turn, "usage": step["usage"]})
         elif "waitInterrupt" in step:
             event = wait(("interrupt", "steer"))
+            while event[0] == "steer" and event[3]:
+                event = wait(("interrupt", "steer"))
             if event[0] == "interrupt":
                 terminal = "cancelled"
                 break
+            took = item(turn, "userMessage", "completed", 1, text=event[1],
+                        commandId=event[2], steered=True)
+            emit_item(sid, "item/completed", took)
             say(sid, turn, "steered: " + event[1])
     # Cleared first: the MC may start the next turn as soon as it sees this one end.
     state["turn"] = None
@@ -358,7 +365,7 @@ def handle(msg):
             return error(-32010, "no such turn")
         text = "".join(p.get("text", "") for p in params["input"] if p["type"] == "text")
         reply({"turnId": state["turn"]})
-        events.put(("steer", text))
+        events.put(("steer", text, params.get("commandId"), bool(config().get("queueSteers"))))
     elif method == "turn/interrupt" and config().get("interruptFails"):
         error(-32603, "internal error")
     elif method == "turn/interrupt" and config().get("interruptHangs"):

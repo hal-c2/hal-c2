@@ -6,6 +6,11 @@ composer/model-and-mode.feature: A new thread says which permissions its first m
 composer/model-and-mode.feature: A started thread always names its permissions
 composer/model-and-mode.feature: The phone's back leaves the permissions menu before the model control
 composer/model-and-mode.feature: Typing after choosing a new thread's permissions writes the prompt
+composer/prompt-links.feature: A prompt link asks before replacing what the user already wrote
+composer/prompt-links.feature: A prompt link cannot change how the thread runs [a new worktree, workspace choice]
+composer/prompt-links.feature: A prompt link cannot change how the thread runs [full access, access mode]
+composer/prompt-links.feature: A prompt link cannot change how the thread runs [the branch "release", branch]
+composer/prompt-links.feature: A prompt link opens a draft and never sends it
 composer/question-answers.feature: A failed answer keeps what the user wrote
 composer/question-answers.feature: A question already being answered cannot be submitted twice
 composer/question-answers.feature: A question can be dismissed without an answer
@@ -26,6 +31,7 @@ composer/queue-and-steer.feature: An edit whose message starts while its thread 
 composer/queue-and-steer.feature: An unchanged edit whose message starts running closes quietly
 composer/queue-and-steer.feature: Deleting a thread ends its queued edit
 composer/queue-and-steer.feature: Leaving the thread keeps the edit
+composer/queue-and-steer.feature: Send now during a compaction offers to skip it
 composer/queue-and-steer.feature: The phone sends a follow-up the other way than its setting
 connections/cluster.feature: Removing a saved environment keeps a cluster member the shell's own MC still lists
 connections/connection-health.feature: A blocked environment is tried again when the app returns to the foreground
@@ -41,6 +47,7 @@ connections/connection-health.feature: A device that lost one of its two network
 connections/connection-health.feature: A dropped connection retries with growing delays
 connections/connection-health.feature: A failed renewal affects only its request
 connections/connection-health.feature: A failed shell subscription is not shown as reconnecting
+connections/connection-health.feature: A host slow to describe the user's session does not make settings read-only
 connections/connection-health.feature: A kept copy the client cannot read is dropped and never blocks live data
 connections/connection-health.feature: A long background suspension replaces the connection
 connections/connection-health.feature: A network that comes back is tried at once
@@ -51,6 +58,7 @@ connections/connection-health.feature: A reconnect within a second and a half is
 connections/connection-health.feature: A refused credential waits for the user
 connections/connection-health.feature: A saved environment whose record or credential has gone is blocked, not retried [its connection record is gone, Connection profile studio is unavailable.]
 connections/connection-health.feature: A saved environment whose record or credential has gone is blocked, not retried [its credential is gone, Connection credential studio is unavailable.]
+connections/connection-health.feature: A search does not wait on an environment that is retrying
 connections/connection-health.feature: A server on another HAL-C2 version warns only when it is behind [1.3.2, 1.4.0, does not warn]
 connections/connection-health.feature: A server on another HAL-C2 version warns only when it is behind [1.4.0, 1.3.2, warns of a version mismatch]
 connections/connection-health.feature: A server on another HAL-C2 version warns only when it is behind [1.4.0, 1.4.0-nightly.20260901, does not warn]

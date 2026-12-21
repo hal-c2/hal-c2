@@ -16,6 +16,7 @@ import {
   reasoningChoicesFor,
   reasoningChoicesForSelection,
   resolveModelSelection,
+  standingBase,
   steppedEffort,
   ultrathinkInWords,
   withModelSelectionOption,
@@ -438,6 +439,25 @@ describe("fallback accounts", () => {
     expect(providerReady(codex([builtIn], { enabled: false }))).toBe(false);
     expect(providerReady(codex([builtIn], { status: "error" }))).toBe(false);
     expect(providerReady(codex([builtIn], { availability: "unavailable" }))).toBe(false);
+  });
+});
+
+describe("standingBase", () => {
+  const picked = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5-codex" };
+  const answered = (outcome: OwnSelectionChange["outcome"]): OwnSelectionChange => ({
+    sentAt: 0,
+    outcome,
+  });
+
+  it("moves across the revisions this client's answered changes name, in turn", () => {
+    const pick: ThreadPick = { selection: picked, base: 0, own: [answered(2), answered(1)] };
+    expect(standingBase(pick)).toBe(2);
+  });
+
+  it("stays before another client's revision, and ignores changes not answered yet", () => {
+    expect(standingBase({ selection: picked, base: 0, own: [answered(2)] })).toBe(0);
+    expect(standingBase({ selection: picked, base: 3, own: [answered("pending")] })).toBe(3);
+    expect(standingBase({ selection: picked, base: null, own: [answered(1)] })).toBeNull();
   });
 });
 

@@ -1,0 +1,149 @@
+import { describe, expect, it } from "bun:test";
+
+import type { OrchestrationThread } from "@hal-c2/contracts";
+
+import { fakeClient, thread } from "../../features/support/fakeClient.ts";
+import { message } from "../../features/support/threadWorld.ts";
+import { createHost } from "./host.ts";
+import { buildPaletteCommands, type PaletteContext } from "./paletteState.ts";
+
+const withQueued = (queued: boolean): OrchestrationThread =>
+  ({
+    ...thread(),
+    messages: [
+      ...thread().messages,
+      message("queued-a", "user", "fix typo", 5, {
+        ...(queued && { queued: { runId: "run-a", position: 1, held: false } }),
+      } as never),
+    ],
+  }) as unknown as OrchestrationThread;
+
+function boot() {
+  const fake = fakeClient({ detail: withQueued(true) });
+  const host = createHost({
+    client: fake.client,
+    size: { columns: 140, rows: 40 },
+    log: () => {},
+    now: () => "2026-07-14T00:00:00.000Z",
+  });
+  fake.connect();
+  const get = (key: string) => host.state.get(key) as any;
+  const type = (text: string) => host.dispatch("composer.text.set", { text });
+  return { fake, host, get, type };
+}
+
+describe("editing a queued message", () => {
+  it("Esc cancels the edit: the message stays queued and the earlier draft comes back", () => {
+    const { fake, host, get, type } = boot();
+    type("unrelated draft");
+    host.dispatch("composer.queue.edit", { runId: "run-a" });
+    expect(get("composer").text).toBe("fix typo");
+    expect(get("composer").noticeLines.join(" ")).toContain("Esc to cancel");
+    type("");
+    // Clearing the prompt keeps the edit open.
+    expect(get("composer").noticeLines.join(" ")).toContain("Esc to cancel");
+    type("fix all typos");
+    host.dispatch("composer.escape");
+    expect(get("composer").text).toBe("unrelated draft");
+    expect(get("composer").noticeLines.join(" ")).not.toContain("Esc to cancel");
+    expect(fake.calls.filter((call) => call.method === "editQueued")).toHaveLength(0);
+    // Esc is a clear again, not a second cancel.
+    host.dispatch("composer.queue.edit", { runId: "run-a" });
+    host.dispatch("composer.queue.cancelEdit");
+    expect(get("composer").text).toBe("unrelated draft");
+  });
+
+  it("ends the edit when its message leaves the queue, and never sends it", async () => {
+    const { fake, host, get, type } = boot();
+    type("unrelated draft");
+    host.dispatch("composer.queue.edit", { runId: "run-a" });
+    fake.emitThread(withQueued(false));
+    expect(get("composer").text).toBe("unrelated draft");
+    expect(get("composer").noticeLines.join(" ")).not.toContain("Esc to cancel");
+    expect(get("status").text).toContain("no longer queued");
+    host.dispatch("composer.submit");
+    await host.idle();
+    const sent = (method: string) => fake.calls.filter((call) => call.method === method);
+    expect(sent("editQueued")).toHaveLength(0);
+    // The restored draft goes out as a reply; the vanished message's text does not.
+    expect(sent("sendReply").map((call) => call.args[1])).toEqual(["unrelated draft"]);
+  });
+
+  it("keeps a changed edit in an empty prompt when its message leaves the queue", () => {
+    const { fake, host, get } = boot();
+    host.dispatch("composer.queue.edit", { runId: "run-a" });
+    host.dispatch("composer.text.set", { text: "fix all typos" });
+    fake.emitThread(withQueued(false));
+    expect(get("composer").text).toBe("fix all typos");
+    expect(get("composer").noticeLines.join(" ")).not.toContain("Esc to cancel");
+  });
+});
+
+describe("a queued message's actions", () => {
+  const calls = (fake: ReturnType<typeof boot>["fake"], method: string) =>
+    fake.calls.filter((call) => call.method === method).map((call) => call.args);
+
+  it("Remove cancels the queued run", async () => {
+    const { fake, host } = boot();
+    host.dispatch("composer.queue.remove", { runId: "run-a" });
+    await host.idle();
+    expect(calls(fake, "removeQueued")).toEqual([["t1", "run-a"]]);
+  });
+
+  it("without a payload (the palette) acts on the first queued run", async () => {
+    const { fake, host } = boot();
+    host.dispatch("composer.queue.remove");
+    await host.idle();
+    expect(calls(fake, "removeQueued")).toEqual([["t1", "run-a"]]);
+  });
+
+  it("Edit loads the text, and sending saves it in place and gives the draft back", async () => {
+    const { fake, host, get, type } = boot();
+    type("unrelated draft");
+    host.dispatch("composer.queue.edit");
+    expect(get("composer").text).toBe("fix typo");
+    type("fix all typos");
+    host.dispatch("composer.submit");
+    await host.idle();
+    expect(calls(fake, "editQueued")).toEqual([["t1", "run-a", "fix all typos"]]);
+    expect(calls(fake, "sendReply")).toEqual([]);
+    expect(get("composer").text).toBe("unrelated draft");
+  });
+
+  it("waits for the MC before a second action on the thread", async () => {
+    const { fake, host } = boot();
+    let answer = () => {};
+    fake.override("sendQueuedNow", () => new Promise<void>((resolve) => (answer = resolve)));
+    host.dispatch("composer.queue.sendNow", { runId: "run-a" });
+    host.dispatch("composer.queue.sendNow", { runId: "run-a" });
+    host.dispatch("composer.queue.remove", { runId: "run-a" });
+    expect(calls(fake, "sendQueuedNow")).toHaveLength(1);
+    expect(calls(fake, "removeQueued")).toHaveLength(0);
+    answer();
+    await host.idle();
+    host.dispatch("composer.queue.remove", { runId: "run-a" });
+    expect(calls(fake, "removeQueued")).toHaveLength(1);
+  });
+
+  it("does not send or remove the message while it is being edited", () => {
+    const { fake, host } = boot();
+    host.dispatch("composer.queue.edit", { runId: "run-a" });
+    host.dispatch("composer.queue.sendNow", { runId: "run-a" });
+    host.dispatch("composer.queue.remove", { runId: "run-a" });
+    expect(calls(fake, "sendQueuedNow")).toHaveLength(0);
+    expect(calls(fake, "removeQueued")).toHaveLength(0);
+  });
+});
+
+describe("the palette during a queued edit", () => {
+  it("offers to cancel it only while one is open", () => {
+    const titles = (editingQueued: boolean) =>
+      buildPaletteCommands({
+        threadId: "t1",
+        editingQueued,
+        hasQueued: true,
+      } as PaletteContext).map((command) => command.title);
+    expect(titles(true)).toContain("Cancel editing the queued message");
+    expect(titles(false)).not.toContain("Cancel editing the queued message");
+  });
+});

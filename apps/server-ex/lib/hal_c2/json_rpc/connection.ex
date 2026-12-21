@@ -287,6 +287,8 @@ defmodule HalC2.JsonRpc.Connection do
   # too, so its exit gets `@grace_ms` to arrive first and be the error, with what it
   # printed (`{:subprocess_eof, _}`); otherwise the open calls fail with the write
   # error and the owner gets it as the exit reason, `{:shutdown, {:write_failed, error}}`.
+  # A program the MC keeps sends no end of output after a failed write (its reader has
+  # gone with the helper), so its exit is waited on at once instead (`broke/1`).
   # Marked `"ended"` like an exit: the program can take nothing more, so its owner drops it.
   defp write_failed(reason, state) do
     error = %{
@@ -297,6 +299,9 @@ defmodule HalC2.JsonRpc.Connection do
     Process.send_after(self(), :write_failed, @grace_ms)
     %{state | broken: error}
   end
+
+  defp durable?(%{sub: %Subprocess{durable: %{}}}), do: true
+  defp durable?(_state), do: false
 
   @impl true
   def handle_info({:subprocess_lines, _reader, lines}, state) do
@@ -330,17 +335,17 @@ defmodule HalC2.JsonRpc.Connection do
     :exit, _ -> {:stop, :normal, state}
   end
 
-  # A program the MC keeps learns of a write it could not take only afterwards.
+  # A program the MC keeps learns of a write it could not take only afterwards, from a
+  # reader that ends with it: its exit is the next message, so this one decides.
   def handle_info({:subprocess_write_failed, _reader, reason}, state) do
     cond do
-      state.broken -> {:noreply, state}
-      state.program -> {:noreply, write_failed(reason, state)}
+      state.broken -> broke(state)
+      state.program -> broke(write_failed(reason, state))
       true -> {:stop, :normal, state}
     end
   end
 
-  def handle_info(:write_failed, %{broken: error} = state),
-    do: {:stop, {:shutdown, {:write_failed, error}}, state}
+  def handle_info(:write_failed, state), do: broke(state)
 
   def handle_info({:EXIT, _pid, reason}, state), do: {:stop, reason, state}
 
@@ -349,6 +354,30 @@ defmodule HalC2.JsonRpc.Connection do
     case Subprocess.exit_status(state.sub, other) do
       {:ok, status} -> {:noreply, %{state | exit_status: status}}
       :error -> {:noreply, state}
+    end
+  end
+
+  # hal-c2#3367: a program the MC keeps that died at the failed write reports its
+  # status, which ends its calls as its end of output would have: with the exit, what
+  # it printed, or the out-of-memory kill. One still running with its stdin closed has
+  # not ended by the time an owned program's end would have come, and fails with the
+  # write error, as an owned one whose end has not come does.
+  defp broke(%{broken: error} = state) do
+    case durable?(state) && Subprocess.exited(state.sub, @grace_ms) do
+      {:ok, status} -> stop_ended(ended(state, status), error)
+      :unknown -> stop_ended(ended(state, nil), error)
+      _owned_or_running -> {:stop, {:shutdown, {:write_failed, error}}, state}
+    end
+  catch
+    :exit, _ -> {:stop, {:shutdown, {:write_failed, error}}, state}
+  end
+
+  # Fails the calls with the program's end, or with the write error where the end
+  # names nothing more.
+  defp stop_ended(state, write_error) do
+    case end_error(state) do
+      ^write_error -> {:stop, {:shutdown, {:write_failed, write_error}}, state}
+      error -> {:stop, {:shutdown, {:ended, error}}, state}
     end
   end
 

@@ -402,6 +402,62 @@ defmodule HalC2.Steps.Providers.Codex do
     context
   end
 
+  # Codex accepts the steer and holds it for its turn's next step, which never comes
+  # before the stop: the fake leaves steers pending while the gate file "queue-steer"
+  # exists. The steer reaches the runtime before the dispatch returns.
+  step "the user steers the Codex turn with {string} before Codex reads it",
+       %{args: [text]} = context do
+    gate = Path.join(context.mc.home, "gate")
+    File.mkdir_p!(gate)
+    File.touch!(Path.join(gate, "queue-steer"))
+
+    World.post_message(context, @thread, text, %{
+      "dispatchMode" => %{"type" => "start_immediately"}
+    })
+
+    steer =
+      World.await_provider_log(context, "codex", &(get_in(&1, ["in", "method"]) == "turn/steer"))
+
+    assert [%{"text" => ^text} | _] = get_in(steer, ["in", "params", "input"])
+    context
+  end
+
+  step "the user stops the Codex turn", context do
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "commandId" => "cmd-#{System.unique_integer([:positive])}",
+        "threadId" => World.thread_id(context, @thread)
+      })
+
+    World.await_runs(context, @thread, ["interrupted"])
+    context
+  end
+
+  step "the Codex thread shows a notice quoting {string}", %{args: [text]} = context do
+    notice =
+      World.await_value(context, @thread, fn state ->
+        Enum.find(
+          StreamState.list(state, "turn-item"),
+          &(&1["type"] == "system_notice" and &1["message"] =~ ~s("#{text}"))
+        )
+      end)
+
+    assert notice["status"] == "completed"
+    assert notice["title"] == "Codex never read your steer"
+    Map.put(context, :notice, notice)
+  end
+
+  step "the Codex thread shows no notice of unread steers", context do
+    notices =
+      for %{"type" => "system_notice", "title" => "Codex never read" <> _} = item <-
+            StreamState.list(World.state(context, @thread), "turn-item"),
+          do: item
+
+    assert notices == []
+    context
+  end
+
   # --- questions asked without waiting ---------------------------------------------------
 
   # Codex's async question: an agent message that carries questions and waits for no
@@ -1275,6 +1331,80 @@ Red"} <- StreamState.get(state, "message")[message],
     assert "on native-thread-1-before-native-turn-2 history False merged False" in World.replies(
              context,
              @thread
+           )
+
+    context
+  end
+
+  # Codex keeps its threads as rollouts in its home, so a thread it moved on from can be
+  # resumed later (#3415). Its turn ids stay unique when its app-server starts again.
+  step "a Codex thread with two turns kept in Codex's sessions", context do
+    context = World.fake_providers(context)
+    World.put_os_env("FAKE_SESSIONS", "1")
+    World.put_os_env("FAKE_CODEX_PROCESS_TURN_IDS", "1")
+    home = HalC2.Test.Mc.tmp_dir(context.mc, "codex-home")
+    World.merge_settings(%{"providers" => %{"codex" => %{"homePath" => home}}})
+    World.run_turns(context, @thread, "codex", ["hello", "hello again"])
+  end
+
+  step "a message to the thread started a fresh Codex session", context do
+    context = World.post_message(context, @thread, "start over", %{"freshSession" => true})
+    World.await_runs(context, @thread, ["completed", "completed", "completed"])
+
+    [first, second, fresh] =
+      context
+      |> World.stream(@thread)
+      |> StreamState.list("provider-turn")
+      |> Enum.sort_by(& &1["ordinal"])
+
+    thread = get_in(first, ["nativeThreadRef", "nativeId"])
+    assert is_binary(thread) and get_in(second, ["nativeThreadRef", "nativeId"]) == thread
+    assert get_in(fresh, ["nativeThreadRef", "nativeId"]) not in [nil, thread]
+
+    Map.merge(context, %{
+      codex_first_thread: thread,
+      codex_second_turn: get_in(second, ["nativeTurnRef", "nativeId"])
+    })
+  end
+
+  step "Codex resumes the thread the first turn ran in and rewinds it to that point", context do
+    assert {:ok, _} = context.reply
+    %{codex_first_thread: first, codex_second_turn: second} = context
+
+    World.await_provider_log(
+      context,
+      "codex",
+      &(get_in(&1, ["in", "method"]) == "thread/revert")
+    )
+
+    methods =
+      for %{"in" => %{"method" => method} = msg} <- World.provider_log(context, "codex"),
+          method in ["thread/start", "thread/resume", "thread/revert"],
+          do: {method, msg["params"]}
+
+    # After the fresh session's thread/start: the first thread, rewound before its second turn.
+    assert [
+             {"thread/resume", %{"threadId" => ^first}},
+             {"thread/revert", %{"threadId" => ^first, "beforeTurnId" => ^second}}
+           ] =
+             methods
+             |> Enum.reverse()
+             |> Enum.take_while(&(elem(&1, 0) != "thread/start"))
+             |> Enum.reverse()
+
+    context
+  end
+
+  step "the next turn continues in it without being handed the conversation", context do
+    context = World.post_message(context, @thread, "where are we")
+    World.await_runs(context, @thread, ["completed", "rolled_back", "rolled_back", "completed"])
+
+    assert Enum.any?(
+             World.replies(context, @thread),
+             &String.starts_with?(
+               &1,
+               "on native-thread-1-before-#{context.codex_second_turn} history False"
+             )
            )
 
     context
