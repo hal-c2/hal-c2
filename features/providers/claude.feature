@@ -3073,7 +3073,7 @@ Feature: Claude
     And it is shown as done once Claude ends a turn without a pending wakeup
   # Upstream #23807: Stop during a foreground command could drop a steer that still looked
   # delivered, and the next turn never saw it.
-  @backlog @mc @plugin-claude @priority-high
+  @mc @plugin-claude @priority-high
   Scenario: Stopping Claude says which steers it may not have received
     Given Claude is running a foreground command
     And the user steers with "use the staging database"

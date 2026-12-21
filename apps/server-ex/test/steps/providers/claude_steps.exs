@@ -4618,12 +4618,56 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
-  defp command_items(context),
-    do:
+  # Upstream #23807. The fake runs `npm run build` in the foreground until the turn is
+  # stopped, and only queues a steer sent meanwhile, never taking it in.
+  step "Claude is running a foreground command", context do
+    context =
       context
-      |> World.stream(@thread)
-      |> StreamState.list("turn-item")
-      |> Enum.filter(&(&1["type"] == "command_execution"))
+      |> World.fake_providers()
+      |> World.launch_on(@thread, "claudeAgent", "run a foreground command")
+
+    World.await_value(context, @thread, fn state ->
+      Enum.any?(command_items(state), &(&1["input"] == "npm run build"))
+    end)
+
+    Map.put(context, :current, @thread)
+  end
+
+  # The steer is with Claude by the time its dispatch returns, ahead of the stop.
+  step "the user stops the turn before Claude confirms it received the steer", context do
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => World.thread_id(context, @thread)
+      })
+
+    World.await_runs(context, @thread, ["interrupted"])
+    context
+  end
+
+  step "the thread shows a notice quoting {string}", %{args: [text]} = context do
+    notice =
+      World.await_value(context, @thread, fn state ->
+        Enum.find(
+          StreamState.list(state, "turn-item"),
+          &(&1["type"] == "system_notice" and &1["message"] =~ ~s("#{text}"))
+        )
+      end)
+
+    assert notice["status"] == "completed"
+    Map.put(context, :notice, notice)
+  end
+
+  step "the notice asks the user to send it again if it is needed", context do
+    assert context.notice["message"] =~ "Send it again if you still need it."
+    context
+  end
+
+  defp command_items(%HalC2.StreamState{} = state),
+    do:
+      state |> StreamState.list("turn-item") |> Enum.filter(&(&1["type"] == "command_execution"))
+
+  defp command_items(context), do: command_items(World.stream(context, @thread))
 
   step "the command is recorded as interrupted, as Codex and Cursor record it", context do
     World.await_runs(context, @thread, ["interrupted"], 10_000)

@@ -16,7 +16,9 @@ defmodule HalC2.ClaudeCompactionPropTest do
   or on one of its own when none was running; a compaction given up reads failed,
   unless a steer or stop cut it short, when it reads stopped (a steer that waits for the
   next tool boundary cuts the compaction running when Claude takes it in); and a report
-  for a compaction that already ended changes nothing.
+  for a compaction that already ended changes nothing. A stop never leaves a steer
+  Claude had not taken in both undelivered and unmentioned (Upstream #23807): the
+  thread's notice quotes each steer the fake still held, and none it took in.
   """
 
   use ExUnit.Case, async: false
@@ -151,14 +153,23 @@ defmodule HalC2.ClaudeCompactionPropTest do
   # markers: each compaction marker's status, oldest first; running: whether the last
   # marker is a compaction still running; ended: whether the turn has ended; held: the
   # `next` steers the fake holds; taken: those Claude took in; cut: whether one taken in
-  # cut the running compaction short.
+  # cut the running compaction short; texts: the held steers' and the taken ones' texts.
   def initial_state,
-    do: %{markers: ["running"], running: true, ended: false, held: 0, taken: 0, cut: false}
+    do: %{
+      markers: ["running"],
+      running: true,
+      ended: false,
+      held: 0,
+      taken: 0,
+      cut: false,
+      texts: %{held: [], taken: []}
+    }
 
   def command(%{ended: true}), do: {:call, __MODULE__, :check, []}
 
   def command(state) do
     boundary = {:call, __MODULE__, :boundary, [state.taken + state.held]}
+    sent = state.taken + state.held
 
     frequency(
       [
@@ -168,13 +179,22 @@ defmodule HalC2.ClaudeCompactionPropTest do
         {2, {:call, __MODULE__, :check, []}},
         {1, {:call, __MODULE__, :steer, []}},
         {1, {:call, __MODULE__, :stop, []}},
-        {2, {:call, __MODULE__, :steer_next, []}}
+        {2, {:call, __MODULE__, :steer_next, [sent + 1]}}
       ] ++ if(state.held > 0, do: [{2, boundary}], else: [])
     )
   end
 
   def precondition(%{held: 0}, {:call, _, :boundary, _}), do: false
   def precondition(%{ended: ended}, {:call, _, name, _}), do: name == :check or not ended
+
+  def next_state(state, _result, {:call, _, :steer_next, [n]}),
+    do: update_in(step(state, :steer_next).texts.held, &(&1 ++ [steer_text(n)]))
+
+  def next_state(state, _result, {:call, _, :boundary, _}),
+    do: %{
+      step(state, :boundary)
+      | texts: %{held: [], taken: state.texts.taken ++ state.texts.held}
+    }
 
   def next_state(state, _result, {:call, _, name, _}), do: step(state, name)
 
@@ -206,8 +226,29 @@ defmodule HalC2.ClaudeCompactionPropTest do
 
   defp set_last(markers, status), do: List.replace_at(markers, -1, status)
 
+  # The stop's notice quotes each steer the fake held, and none it took in.
+  def postcondition(state, {:call, _, :stop, _}, {seen, notices}) do
+    held = Enum.map(state.texts.held, &~s("#{&1}"))
+    taken = Enum.map(state.texts.taken, &~s("#{&1}"))
+
+    quoted? =
+      case {held, notices} do
+        {[], []} ->
+          true
+
+        {[_ | _], [notice]} ->
+          Enum.all?(held, &(notice =~ &1)) and not Enum.any?(taken, &(notice =~ &1))
+
+        _ ->
+          false
+      end
+
+    %{markers: markers} = step(state, :stop)
+    seen == Enum.map(markers, &{&1, @titles[&1]}) and quoted?
+  end
+
   def postcondition(state, {:call, _, name, _}, seen)
-      when name in [:steer, :stop, :check, :steer_next, :boundary] do
+      when name in [:steer, :check, :steer_next, :boundary] do
     %{markers: markers} = step(state, name)
     seen == Enum.map(markers, &{&1, @titles[&1]})
   end
@@ -245,14 +286,22 @@ defmodule HalC2.ClaudeCompactionPropTest do
     await_end()
   end
 
+  # Each notice of steers Claude may not have received, as the stop left them.
   def stop do
     :ok = ThreadRuntime.interrupt(@tid, run_id())
-    await_end()
+    seen = await_end()
+
+    notices =
+      for %{"type" => "system_notice", "title" => "Claude may not have received" <> _} = item <-
+            StreamState.list(current(), "turn-item"),
+          do: item["message"]
+
+    {seen, notices}
   end
 
   # Another agent's steer waits for the next tool boundary, and cuts nothing until then.
-  def steer_next do
-    message = %{text: "Check the build first", attachments: [], priority: :next}
+  def steer_next(n) do
+    message = %{text: steer_text(n), attachments: [], priority: :next}
     :ok = ThreadRuntime.steer(@tid, run_id(), message)
     check()
   end
@@ -311,6 +360,8 @@ defmodule HalC2.ClaudeCompactionPropTest do
   end
 
   defp id, do: "c-#{System.unique_integer([:positive])}"
+
+  defp steer_text(n), do: "Check the build first #{n}"
 
   defp current, do: HalC2.Streams.Server.state(HalC2.Streams.ensure(@tid))
 end

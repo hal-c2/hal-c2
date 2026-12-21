@@ -124,6 +124,7 @@ dialogs = []  # the dialog kinds the host said it can show (initialize)
 mcp_servers = {}  # the MCP servers the host handed over stdin (mcp_set_servers)
 both_asking = {}  # a "subagent and parent approve" turn's open asks: request id -> (subagent tool id | None, command)
 compacting = False  # a "compact, then wait" turn is compacting the conversation
+foreground = None  # the Bash call a "run a foreground command" turn is still running
 
 # Claude gives up the compaction it is at when the user steers or stops the turn, and
 # reports it as failed.
@@ -426,6 +427,7 @@ for line in sys.stdin:
         if sub == "interrupt":
             pending_elicit = None
             pending_tool = None
+            foreground = None
             held.clear()
         continue
     if msg.get("type") != "user":
@@ -438,6 +440,11 @@ for line in sys.stdin:
         with open(os.environ["FAKE_CLAUDE_PROMPT_LOG"], "a") as prompt_log:
             content = msg["message"]["content"]
             prompt_log.write(json.dumps(content if isinstance(content, str) else "".join(b.get("text", "") for b in content if isinstance(b, dict))) + "\n")
+    # A steer while a foreground command runs waits for the command to end: Claude queues
+    # it, and a stop before then drops it unread (Upstream #23807).
+    if msg.get("priority") in ("now", "next") and foreground:
+        msg.get("uuid") and send({"type": "command_lifecycle", "session_id": session, "command_uuid": msg["uuid"], "state": "queued"})
+        continue
     if msg.get("priority") == "next" and compacting:
         msg.get("uuid") and send({"type": "command_lifecycle", "session_id": session, "command_uuid": msg["uuid"], "state": "queued"})
         held.append(msg)
@@ -457,6 +464,8 @@ for line in sys.stdin:
         if steer_text.startswith("ask once"):
             ask_once()
             continue
+        # Claude says it took the steer in.
+        msg.get("uuid") and send({"type": "command_lifecycle", "session_id": session, "command_uuid": msg["uuid"], "state": "started"})
         abort_compaction()
         held.clear()
         # A steer saying "fold" is folded into the running turn instead: no result
@@ -671,6 +680,14 @@ for line in sys.stdin:
             time.sleep(0.01)
         send({"type": "assistant", "session_id": session, "uuid": f"uuid-{turn}", "message": {"id": f"m{turn}r", "role": "assistant", "content": [{"type": "text", "text": "Released"}]}})
         send({"type": "result", "subtype": "success", "is_error": False, "result": "Released", "session_id": session})
+        continue
+    # "run a foreground command": Claude starts the prompt and runs `npm run build`
+    # (foreground-N) in the foreground, which runs on until the turn is stopped.
+    if "run a foreground command" in text.split("</conversation_history>")[-1]:
+        lifecycle("started")
+        foreground = f"foreground-{turn}"
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}f", "role": "assistant", "content": [
+            {"type": "tool_use", "id": foreground, "name": "Bash", "input": {"command": "npm run build"}}]}})
         continue
     # "leave a tool pending": Claude calls Bash (tool-pending-N) and the call runs on, so
     # the turn stays open with a tool call pending.

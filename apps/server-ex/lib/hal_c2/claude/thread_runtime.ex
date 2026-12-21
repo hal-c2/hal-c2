@@ -736,6 +736,12 @@ defmodule HalC2.Claude.ThreadRuntime do
           ),
         else: state
 
+    # Unheard until Claude says it took the steer in (`steer_heard/2`).
+    steer = {uuid, Map.get(message, :text, "")}
+
+    state =
+      update_in(state.turn, &Map.update(&1, :unheard_steers, [steer], fn s -> [steer | s] end))
+
     # The compaction Claude is at gives way to the user's steer, and ends stopped
     # whenever Claude reports it, also after the part the steer cut short. One that
     # waits for the next tool boundary cuts it once Claude takes it in (`command_lifecycle`).
@@ -983,7 +989,8 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   def handle_info({:claude, _session, {:message, message}}, state) do
     message = message |> result_meta(state.turn != nil and state.interrupted) |> arrived()
-    {:noreply, receive_message(message, budget(state, message))}
+    state = state |> budget(message) |> steer_heard(message)
+    {:noreply, receive_message(message, state)}
   end
 
   # The thread will not run the wake (`wake/2`) whose message is `id`: every try of its
@@ -5241,6 +5248,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp end_turn(state, status, failure, opts \\ []) do
     state = flush(state)
+    state = if status == "interrupted", do: announce_unheard_steers(state), else: state
 
     # Items and prompts still open when the turn ends are closed with it; background
     # work goes on after a completed turn, or one Claude never started (`:keep_background`).
@@ -5290,6 +5298,58 @@ defmodule HalC2.Claude.ThreadRuntime do
     if match?(%{refused: true}, wake), do: send(self(), {:wake_refused, wake.message_id})
     finish(state, status, failure)
     %{state | turn: nil, items: %{}, blocks: %{}, requests: %{}, wake: wake}
+  end
+
+  # Claude took a steer in when it says it started it, or a result names it; until then
+  # a stop may drop it (`announce_unheard_steers/1`).
+  defp steer_heard(%{turn: %{unheard_steers: [_ | _] = steers}} = state, message) do
+    case heard(message) do
+      [] -> state
+      uuids -> put_in(state.turn.unheard_steers, Enum.reject(steers, &(elem(&1, 0) in uuids)))
+    end
+  end
+
+  defp steer_heard(state, _message), do: state
+
+  defp heard(%{"type" => "command_lifecycle", "command_uuid" => uuid, "state" => "started"}),
+    do: [uuid]
+
+  defp heard(%{"type" => "result"} = result),
+    do: List.wrap(result["user_message_uuids"]) ++ List.wrap(result["user_message_uuid"])
+
+  defp heard(_message), do: []
+
+  # A turn stopped before Claude took in the steers sent to it (one waiting out a
+  # foreground command, say) may have dropped them, and the next turn would never see
+  # them (Upstream #23807): the thread quotes each and asks for it again.
+  defp announce_unheard_steers(%{turn: %{unheard_steers: [_ | _] = steers} = turn} = state) do
+    quoted =
+      steers
+      |> Enum.reverse()
+      |> Enum.map_join(", ", fn {_uuid, text} -> "\"#{steer_quote(text)}\"" end)
+
+    {title, ask} =
+      if match?([_], steers),
+        do: {"Claude may not have received your steer", "Send it again if you still need it."},
+        else:
+          {"Claude may not have received your steers", "Send them again if you still need them."}
+
+    text = "The turn stopped before Claude confirmed it received #{quoted}. #{ask}"
+    native = "unheard-steers:#{turn.ids.provider_turn}"
+
+    state
+    |> ensure_item(native, :notice, %{"title" => title, "message" => text})
+    |> finish_item(native, "completed", & &1)
+    |> put_in([:turn, :unheard_steers], [])
+  end
+
+  defp announce_unheard_steers(state), do: state
+
+  defp steer_quote(text) do
+    case String.trim(text || "") do
+      "" -> "(attachments only)"
+      text -> if String.length(text) > 200, do: String.slice(text, 0, 200) <> "…", else: text
+    end
   end
 
   defp block_key(message_id, index), do: "#{message_id}:#{index}"
