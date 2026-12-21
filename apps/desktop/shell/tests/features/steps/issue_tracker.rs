@@ -358,7 +358,9 @@ fn refused(settings: &Json) -> Option<String> {
         "summarisePrompt",
         "implementPrompt",
     ] {
-        if text(&settings[prompt]).trim().is_empty() {
+        // The MC trims the stored value itself, so a prompt that is not text is refused too.
+        let value = &settings[prompt];
+        if !value.as_str().is_some_and(|it| !it.trim().is_empty()) {
             return Some(format!("{prompt}: the prompt cannot be empty."));
         }
     }
