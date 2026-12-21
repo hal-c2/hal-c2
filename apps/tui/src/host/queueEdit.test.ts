@@ -63,7 +63,7 @@ describe("editing a queued message", () => {
     expect(get("status").text).toContain("no longer queued");
     host.dispatch("composer.submit");
     expect(fake.calls.filter((call) => call.method === "editQueued")).toHaveLength(0);
-    expect(fake.calls.filter((call) => call.method === "sendTurn")).toHaveLength(0);
+    expect(fake.calls.filter((call) => call.method === "sendReply")).toHaveLength(0);
   });
 
   it("keeps a changed edit in an empty prompt when its message leaves the queue", () => {
@@ -103,7 +103,7 @@ describe("a queued message's actions", () => {
     host.dispatch("composer.submit");
     await host.idle();
     expect(calls(fake, "editQueued")).toEqual([["t1", "run-a", "fix all typos"]]);
-    expect(calls(fake, "sendTurn")).toEqual([]);
+    expect(calls(fake, "sendReply")).toEqual([]);
     expect(get("composer").text).toBe("unrelated draft");
   });
 
