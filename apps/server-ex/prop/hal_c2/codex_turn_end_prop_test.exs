@@ -70,6 +70,13 @@ defmodule HalC2.CodexTurnEndPropTest do
   The calls it leaves of that group stay ambiguous between those runs: a request that
   takes one later is ambiguous too.
 
+  Codex may also compact the conversation inside the turn, on its own. What the
+  compaction dropped of HAL-C2's context goes back once the turn ends, as Codex
+  reported it, never into the turn while it runs: Codex takes that as more of the
+  turn's input and compacts again, which the test plays, up to twice more (upstream
+  #25911). Each compaction settles once, and a turn that ended unreported (its
+  app-server dead, deaf or mute) restores nothing.
+
   The turn runs on the fake app-server in `test/support/fake_codex.py`, which
   leaves a turn saying "wait" open; the test then plays Codex's side itself.
   """
@@ -126,6 +133,15 @@ defmodule HalC2.CodexTurnEndPropTest do
     end
   end
 
+  # The same model, playing only compactions Codex makes inside its turns.
+  property "a turn that compacts itself settles once and gets its context back after",
+    numtests: HalC2.Prop.numtests(25),
+    max_size: 10 do
+    forall cmds <- commands(__MODULE__, Map.put(initial_state(), :focus, :compact)) do
+      run(cmds)
+    end
+  end
+
   # The same model, playing only hooks across turns and the ways a turn ends.
   property "a turn a Codex hook stopped reads as stopped by that hook",
     numtests: HalC2.Prop.numtests(25),
@@ -170,10 +186,13 @@ defmodule HalC2.CodexTurnEndPropTest do
 
     # The codex command is a file of its own, so `upgrade/0` can replace it in place.
     codex = Path.join(home, "codex")
+    # Every request the MC sends the app-server, one JSON line each (`injects/0`).
+    log = Path.join(home, "codex.log")
+    Process.put(:codex_log, log)
 
     File.write!(codex, """
     #!/bin/sh
-    FAKE_CODEX_IGNORE_INTERRUPT_FILE=#{ignore} exec python3 -u #{@fake_codex} "$@"
+    FAKE_CODEX_LOG=#{log} FAKE_CODEX_IGNORE_INTERRUPT_FILE=#{ignore} exec python3 -u #{@fake_codex} "$@"
     """)
 
     File.chmod!(codex, 0o755)
@@ -274,6 +293,8 @@ defmodule HalC2.CodexTurnEndPropTest do
   # the app-server started. searches: each web search's shown status, in start order
   # (nil: no longer compared, after a refused write or an abandoned run). hook: what
   # the last hook that stopped the running turn said stopped it, nil for none.
+  # compactions: each compaction's shown status, in order; compacted: Codex compacted
+  # inside the running turn; injects: how often the context went back to Codex.
   def initial_state,
     do: %{
       phase: :running,
@@ -289,7 +310,10 @@ defmodule HalC2.CodexTurnEndPropTest do
       sub_turns: [],
       calls: [],
       searches: [],
-      hook: nil
+      hook: nil,
+      compactions: [],
+      compacted: false,
+      injects: 0
     }
 
   # Every call has the same arguments, so each request after an ambiguity is of its
@@ -327,6 +351,23 @@ defmodule HalC2.CodexTurnEndPropTest do
       :running ->
         frequency([
           {3, hd(searches(state)) |> elem(1)},
+          {2, {:call, __MODULE__, :end_turn, [:completed]}},
+          {1, {:call, __MODULE__, :end_turn, [oneof([:failed, :interrupted, :stream])]}}
+        ])
+
+      :reported ->
+        {:call, __MODULE__, :next_turn, [length(state.earlier) + 1]}
+
+      _ ->
+        {:call, __MODULE__, :observe, []}
+    end
+  end
+
+  def command(%{focus: :compact} = state) do
+    case state.phase do
+      :running ->
+        frequency([
+          {3, {:call, __MODULE__, :compact, []}},
           {2, {:call, __MODULE__, :end_turn, [:completed]}},
           {1, {:call, __MODULE__, :end_turn, [oneof([:failed, :interrupted, :stream])]}}
         ])
@@ -500,6 +541,7 @@ defmodule HalC2.CodexTurnEndPropTest do
 
   def precondition(state, {:call, _, :fail_write, [_how, _scope]}), do: state.phase == :running
   def precondition(state, {:call, _, :hook, [_event, _stopped]}), do: state.phase == :running
+  def precondition(state, {:call, _, :compact, []}), do: state.phase == :running
   def precondition(state, {:call, _, :fail_end, [_kind, _scope]}), do: state.phase == :running
 
   def precondition(state, {:call, _, :follow_up, [_how]}),
@@ -589,6 +631,17 @@ defmodule HalC2.CodexTurnEndPropTest do
   def next_state(%{phase: :leftover} = state, _result, {:call, _, :end_turn, [kind]}) do
     pt = if kind in [:stream, :deaf, :mute], do: "interrupted", else: Atom.to_string(kind)
     %{state | phase: :ended, pt: pt}
+  end
+
+  def next_state(state, _result, {:call, _, :compact, []}),
+    do: %{state | compactions: state.compactions ++ ["completed"], compacted: true}
+
+  # What a compaction inside the turn dropped goes back once Codex reports the turn's end.
+  def next_state(state, result, {:call, _, :end_turn, [kind]} = call)
+      when state.phase == :running and state.compacted do
+    restored = if kind in [:completed, :failed, :interrupted], do: 1, else: 0
+    next = next_state(%{state | compacted: false}, result, call)
+    %{next | injects: next.injects + restored}
   end
 
   def next_state(state, _result, {:call, _, :end_turn, [kind]}) do
@@ -761,6 +814,7 @@ defmodule HalC2.CodexTurnEndPropTest do
       seen.follows == expected.follows and seen.strays == 0 and
       seen.open_children == 0 and
       (expected.searches == nil or seen.searches == expected.searches) and
+      seen.compactions == expected.compactions and seen.injects == expected.injects and
       (expected.pt == nil or seen.pt == expected.pt) and
       (name != :recover or seen.on_time) and
       (name != :next_turn or seen.restarted == state.upgraded) and
@@ -898,6 +952,26 @@ defmodule HalC2.CodexTurnEndPropTest do
 
     settle_runtime()
     observed()
+  end
+
+  # Codex compacts the conversation inside the running turn. Context put back into the
+  # turn reads to Codex as more of its input, so it compacts again: played while the
+  # context keeps coming back, up to twice more.
+  def compact, do: compact_round(2)
+
+  defp compact_round(more) do
+    before = injects()
+    params = %{"threadId" => Process.get(:native_thread), "turnId" => Process.get(:native_turn)}
+
+    item = %{
+      "type" => "contextCompaction",
+      "id" => "compaction-#{System.unique_integer([:positive])}"
+    }
+
+    notify("item/started", Map.put(params, "item", item))
+    notify("item/completed", Map.put(params, "item", item))
+    settle_runtime()
+    if more > 0 and injects() > before, do: compact_round(more - 1), else: observed()
   end
 
   # Codex reports subagent `n` as `reported` (a state that ends it).
@@ -1204,6 +1278,19 @@ defmodule HalC2.CodexTurnEndPropTest do
 
   def observe, do: observed()
 
+  # How often the MC put the context back into Codex's history.
+  defp injects do
+    case File.read(Process.get(:codex_log)) do
+      {:ok, log} ->
+        log
+        |> String.split("\n", trim: true)
+        |> Enum.count(&(JSON.decode!(&1)["method"] == "thread/inject_items"))
+
+      {:error, :enoent} ->
+        0
+    end
+  end
+
   # --- the real side ---------------------------------------------------------------
 
   defp message_item(status) do
@@ -1302,6 +1389,13 @@ defmodule HalC2.CodexTurnEndPropTest do
           ~w(message runtime-request subagent turn-item),
           &Enum.any?(Map.keys(StreamState.get(state, &1)), fn id -> id =~ "leftover" end)
         ),
+      compactions:
+        state
+        |> StreamState.list("turn-item")
+        |> Enum.filter(&match?(%{"nativeItemRef" => %{"nativeId" => "compaction-" <> _}}, &1))
+        |> Enum.sort_by(& &1["ordinal"])
+        |> Enum.map(& &1["status"]),
+      injects: injects(),
       searches:
         state
         |> StreamState.list("turn-item")
