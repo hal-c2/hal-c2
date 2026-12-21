@@ -9,6 +9,15 @@ defmodule HalC2.SubprocessStopGroupPropTest do
   The stopped program's handle on its group, given the id of a program started after it
   (as a group that took the id once the program was reaped would have, hal-c2/hal-c2#3305),
   signals nothing.
+
+  The MC's other group stops keep the same promise (hal-c2/hal-c2#3399), so a run stops
+  its program as one of them does: git's stop through the run's claim
+  (`HalC2.Git.stop_children/1`), a clone's (`HalC2.ProjectClones.kill/1`), or a login
+  shell's, which kills what the shell left in its group once the shell has exited
+  (`HalC2.LoginShell`). There only the mark, or a start before the shell was last seen,
+  shows a helper is the shell's, so a scrubbed helper that started after is left. Each
+  given the id of a later program signals nothing: git's through a claim with the run's
+  mark that names it.
   """
 
   use ExUnit.Case, async: false
@@ -35,19 +44,30 @@ defmodule HalC2.SubprocessStopGroupPropTest do
 
   property "a stopped program's group is gone, and no other program's is touched",
     numtests: HalC2.Prop.numtests(10) do
-    forall {helpers, pick} <- {resize(3, non_empty(list({boolean(), boolean()}))), nat()} do
+    forall {helpers, pick, how} <-
+             {resize(3, non_empty(list({boolean(), boolean()}))), nat(),
+              oneof([:stop, :git, :clone, :login])} do
       HalC2.Prop.scratch_home("stop-group")
       programs = Enum.map(helpers, &start/1)
       stopped = rem(pick, length(programs))
-      {sub, _, _} = Enum.at(programs, stopped)
+      {sub, pid, helper} = Enum.at(programs, stopped)
+      {_, scrubbed} = Enum.at(helpers, stopped)
       handle = sub.group
 
       # Only a start before the stop last saw the program proves a scrubbed helper is its,
       # so the stop comes ticks after every helper's.
       for {_, _, helper} <- programs, do: past(Orphans.started(helper))
-      Subprocess.stop(sub)
 
-      {[{_, pid, helper}], others} =
+      # A login shell is last seen as it starts: a scrubbed helper that started after is
+      # not provably its, and is left.
+      kept =
+        if how == :login and scrubbed and not Orphans.older?(Orphans.started(helper), handle.seen),
+          do: [helper],
+          else: []
+
+      stop(how, sub, pid, kept)
+
+      {[_], others} =
         programs |> Enum.with_index() |> Enum.split_with(&(elem(&1, 1) == stopped)) |> strip()
 
       left = for p <- [pid, helper], not Orphans.gone?(p), do: p
@@ -55,23 +75,73 @@ defmodule HalC2.SubprocessStopGroupPropTest do
       signalled =
         for {{_, p, _}, i} <- Enum.with_index(programs),
             i > stopped,
-            Subprocess.signal_group(%{handle | id: p}, :sigkill) != :gone,
+            reused(how, sub, p) != :gone,
             do: p
 
       killed = for {_, p, h} <- others, q <- [p, h], Orphans.gone?(q), do: q
 
+      for p <- kept, do: System.cmd("kill", ["-KILL", "#{p}"])
+      # The login stop took the shell's exit already, as `HalC2.LoginShell` takes its port's.
+      if how in [:git, :clone], do: Subprocess.stop(sub)
       for {other, _, _} <- others, do: Subprocess.stop(other)
       HalC2.Prop.restore_env()
 
-      (left == [] and signalled == [] and killed == [])
+      (left == kept and signalled == [] and killed == [])
       |> when_fail(
         IO.puts(
-          "helpers {ignores TERM, scrubbed}: #{inspect(helpers)}, stopped #{stopped}; " <>
-            "left running: #{inspect(left)}, reused groups signalled: #{inspect(signalled)}, " <>
-            "others killed: #{inspect(killed)}"
+          "helpers {ignores TERM, scrubbed}: #{inspect(helpers)}, stopped #{stopped} " <>
+            "by #{how}; left running: #{inspect(left)} (kept #{inspect(kept)}), " <>
+            "reused groups signalled: #{inspect(signalled)}, others killed: #{inspect(killed)}"
         )
       )
     end
+  end
+
+  # Stops `sub` as `how` stops its program, and returns once its group is gone, but for
+  # the helpers `kept`.
+  defp stop(:stop, sub, _pid, _kept), do: Subprocess.stop(sub)
+
+  defp stop(:git, sub, pid, _kept) do
+    key = {:prop, System.unique_integer()}
+    claim(key, sub.group.mark, pid)
+    HalC2.Git.stop_children(key)
+  end
+
+  defp stop(:clone, sub, _pid, _kept) do
+    HalC2.ProjectClones.kill({sub.proc, sub.group})
+    Subprocess.group_gone?(sub.group, System.monotonic_time(:millisecond) + 5_000)
+  end
+
+  defp stop(:login, sub, _pid, kept) do
+    Exile.Process.close_stdin(sub.proc)
+    with :running <- Subprocess.exited(sub, 5_000), do: raise("the shell did not exit")
+    Subprocess.signal_group(Subprocess.confirm_group(sub.group), :sigkill)
+
+    if kept == [],
+      do: Subprocess.group_gone?(sub.group, System.monotonic_time(:millisecond) + 5_000)
+  end
+
+  # What the stopped program's stop does to a group that took the id `p`: `:gone` when it
+  # leaves it alone.
+  defp reused(:git, sub, p) do
+    key = {:prop, System.unique_integer()}
+    claim(key, sub.group.mark, p)
+    HalC2.Git.stop_children(key)
+    if Orphans.gone?(p), do: :ok, else: :gone
+  end
+
+  defp reused(:clone, sub, p) do
+    HalC2.ProjectClones.kill({sub.proc, %{sub.group | id: p}})
+    if Orphans.gone?(p), do: :ok, else: :gone
+  end
+
+  defp reused(_how, sub, p), do: Subprocess.signal_group(%{sub.group | id: p}, :sigkill)
+
+  # A claim on a run of `key` with `mark`, as the program that leads `pid`'s group makes.
+  defp claim(key, mark, pid) do
+    dir = Path.join(HalC2.Paths.state_dir(), "git")
+    File.mkdir_p!(dir)
+    File.write!(Path.join(dir, "#{System.pid()}-#{:erlang.phash2(key)}.#{mark}.#{pid}"), "")
   end
 
   # Starts a program, ticks after the last one, as a program that has a pid next starts

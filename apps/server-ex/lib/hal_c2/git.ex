@@ -139,7 +139,8 @@ defmodule HalC2.Git do
     # Always in a task, also without a timeout: Exile's process is linked to the one
     # streaming, and when it stops abnormally (`:kill_timeout`, git gone but its exit
     # status never delivered) that link would take the caller down with it.
-    run = fn argv ->
+    run = fn argv, mark ->
+      opts = Keyword.update!(opts, :env, &(&1 ++ mark))
       within(opts[:timeout] || :infinity, fn -> stream("git", argv, cwd, opts) end)
     end
 
@@ -168,7 +169,7 @@ defmodule HalC2.Git do
       watching = if(is_integer(before), do: watch_writes(watch, max_write, key, before))
 
       result =
-        case if(key, do: stopping_children(key, argv, run), else: run.(argv)) do
+        case if(key, do: stopping_children(key, argv, run), else: run.(argv, [])) do
           {:ok, result} -> result
           {:exit, reason} -> {:error, "git #{command_name(args)} exited: #{inspect(reason)}"}
           :timeout -> {:error, "git #{command_name(args)} timed out after #{opts[:timeout]} ms"}
@@ -316,6 +317,13 @@ defmodule HalC2.Git do
     end
   end
 
+  # The program claims its run file as it starts, adding its pid and, where marks cannot
+  # be read, its start (spaces as `_`), so the claim is still one rename.
+  @claim ~S"""
+  s=; [ -d /proc/self ] || s=.$(LC_ALL=C TZ=UTC ps -o lstart= -p $$ | tr ' ' _)
+  mv "$0" "$0.$$$s" 2>/dev/null || exit 1; exec "$@"
+  """
+
   # Exile starts a program as the leader of its own session, so its children are in the
   # group its pid names; killing the task signals only the program, and only afterwards.
   # A caller that cannot run its own cleanup (killed, or a link's exit it does not
@@ -329,10 +337,16 @@ defmodule HalC2.Git do
   # instead of becoming git. There is no mark to outlive the run: a stop with no run in
   # progress finds no file and writes none, and the run removes its file, claimed or
   # not, once it ends (the guard's stop does when the caller is gone).
+  #
+  # The file's name ends in the run's mark, which git and what it starts carry in their
+  # environment, so a stop signals the group only while it is the run's (`stop_run/1`).
+  # Where marks cannot be read (no `/proc`: macOS) the program adds its start, as `ps`
+  # tells it, to its claim, so a stop knows its group while it leads it.
   # The run file is `run_file/1`'s, named by this MC under its own `state/git`.
   # sobelow_skip ["Traversal.FileModule"]
   defp stopping_children(key, argv, run) do
-    file = run_file(key)
+    {mark, entry} = HalC2.Subprocess.Orphans.new_mark()
+    file = run_file(key, mark)
     reply = Process.alias([:reply])
     guard = HalC2.Pump.spawn(__MODULE__, %{guard: file, caller: self(), reply: reply, ref: nil})
 
@@ -360,12 +374,7 @@ defmodule HalC2.Git do
 
     result =
       try do
-        run.([
-          "sh",
-          "-c",
-          ~s(mv "$0" "$0.$$" 2>/dev/null || exit 1; exec "$@"),
-          file | argv
-        ])
+        run.(["sh", "-c", @claim, file | argv], [entry])
       catch
         # The caller is stopping (`within/2`): what git started goes first.
         :exit, reason ->
@@ -405,16 +414,40 @@ defmodule HalC2.Git do
   # sobelow_skip ["Traversal.FileModule"]
   defp stop_run(file) do
     with {:error, _} <- File.rm(file) do
+      mark = file |> Path.basename() |> String.split(".") |> List.last()
+
       for path <- claimed(file) do
-        with "." <> pid <- String.replace_prefix(path, file, ""),
-             {group, ""} <- Integer.parse(pid),
-             do: stop_group(group)
+        with "." <> claim <- String.replace_prefix(path, file, ""),
+             %{} = group <- claimed_group(claim, mark),
+             do: stop_group(HalC2.Subprocess.confirm_group(group))
 
         File.rm(path)
       end
     end
 
     :ok
+  end
+
+  @doc false
+  # The process group a run's claim `<pid>[.<start>]` names, as
+  # `HalC2.Subprocess.program_group/2` gives it, for a run with the mark `mark`; nil for
+  # a claim that does not read. It was never seen leading: a member is the run's by its
+  # mark, or the leader by its start.
+  @spec claimed_group(String.t(), String.t()) :: HalC2.Subprocess.group() | nil
+  def claimed_group(claim, mark) do
+    {pid, started} =
+      case String.split(claim, ".", parts: 2) do
+        [pid, started] -> {pid, started |> String.replace("_", " ") |> String.trim()}
+        [pid] -> {pid, ""}
+      end
+
+    case Integer.parse(pid) do
+      {id, ""} when id > 0 ->
+        %{id: id, leader: if(started != "", do: started), mark: mark, seen: nil}
+
+      _ ->
+        nil
+    end
   end
 
   defp ls(dir) do
@@ -424,11 +457,11 @@ defmodule HalC2.Git do
     end
   end
 
-  # `<os pid>-<key hash>.<run>`, and `.<program pid>` once the program claimed it.
+  # `<os pid>-<key hash>.<run's mark>`, and `.<claim>` once the program claimed it.
   defp children_prefix(key),
     do: Path.join([HalC2.Paths.state_dir(), "git", "#{System.pid()}-#{:erlang.phash2(key)}."])
 
-  defp run_file(key), do: children_prefix(key) <> "#{System.unique_integer([:positive])}"
+  defp run_file(key, mark), do: children_prefix(key) <> mark
 
   defp claimed(file) do
     dir = Path.dirname(file)
@@ -436,15 +469,16 @@ defmodule HalC2.Git do
     for entry <- ls(dir), String.starts_with?(entry, name), do: Path.join(dir, entry)
   end
 
-  # SIGKILL cannot be held off, so this waits only for the kernel to take them down.
+  # SIGKILL cannot be held off, so this waits only for the kernel to take them down. A
+  # group that is no longer the run's is left alone (`HalC2.Subprocess.signal_group/2`).
   defp stop_group(group, tries \\ 100) do
-    case System.cmd("kill", ["-s", "KILL", "--", "-#{group}"], stderr_to_stdout: true) do
-      {_, 0} when tries > 0 ->
+    case HalC2.Subprocess.signal_group(group, :sigkill) do
+      :ok when tries > 0 ->
         Process.sleep(50)
         stop_group(group, tries - 1)
 
-      {_, 0} ->
-        Logger.warning("git's process group #{group} outlived SIGKILL")
+      :ok ->
+        Logger.warning("git's process group #{group.id} outlived SIGKILL")
 
       _gone ->
         :ok
