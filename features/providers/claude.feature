@@ -3414,7 +3414,7 @@ Feature: Claude
     Then Claude lists that session under the new thread title
 
   # Upstream #34621: show Claude's root refusal when it exits before the turn starts.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Claude reports its refusal to bypass permissions as root
     When Claude exits before starting a turn because it refuses to bypass permissions as root
     Then the user sees Claude's explanation of the refusal
