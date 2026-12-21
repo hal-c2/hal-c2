@@ -522,6 +522,171 @@ defmodule HalC2.AuthTest do
     assert {:ok, _, _, ["access:write"]} = HalC2.Auth.exchange(narrow_credential)
   end
 
+  # Clients decode a token's `scope` as a non-empty string and `scopes` as names in the
+  # original vocabulary; a grant naming only newer scopes must still read back that way.
+  # After a release downgrade the store is read by an MC from before the split, which
+  # takes a legacy parent for every child split from it and ignores names it does not know.
+  test "an exact grant is stored so an MC from before the split holds no more of it",
+       %{path: path} do
+    grant = ~w(orchestration:read orchestration:operate filesystem:read settings:write)
+    legacy = ~w(orchestration:read orchestration:operate terminal:operate review:write)
+
+    {:ok, %{"credential" => credential}} =
+      HalC2.Auth.create_pairing_link(%{"scopes" => grant, "label" => "Exact"})
+
+    {:ok, access, _, _} = HalC2.Auth.exchange(credential)
+    assert {:ok, %{scopes: ^grant, permissions: permissions}} = HalC2.Auth.session(access)
+    assert Enum.sort(permissions) == Enum.sort(grant)
+
+    {:ok, %{"credential" => whole}} = HalC2.Auth.create_pairing_link(%{"scopes" => legacy})
+    {:ok, whole_access, _, _} = HalC2.Auth.exchange(whole)
+    assert {:ok, %{scopes: ^legacy}} = HalC2.Auth.session(whole_access)
+
+    {:ok, db} = Sqlite3.open(path)
+    {:ok, statement} = Sqlite3.prepare(db, "SELECT scopes FROM auth_sessions ORDER BY rowid")
+    {:ok, rows} = Sqlite3.fetch_all(db, statement)
+    :ok = Sqlite3.release(db, statement)
+    Sqlite3.close(db)
+
+    # The parents withhold children, so the older MC holds neither: it denies them.
+    assert [[exact], [plain]] = rows
+
+    assert String.split(exact) ==
+             ~w(exact:orchestration:read exact:orchestration:operate filesystem:read settings:write)
+
+    assert plain == Enum.join(legacy, " ")
+  end
+
+  test "a client paired with only narrower scopes decodes its token and connects",
+       %{port: port, tmp_dir: dir} do
+    :ok = stop_supervised(HalC2.Auth)
+    :ok = HalC2.Desktop.apply_bootstrap(%{"desktopBootstrapToken" => "desk-token"})
+    on_exit(fn -> Application.delete_env(:hal_c2, :desktop_token) end)
+    start_supervised!(HalC2.Auth)
+    base = "http://127.0.0.1:#{port}"
+    original = HalC2.Auth.standard_scopes() ++ ~w(access:read access:write relay:write)
+
+    exchange = fn token, extra ->
+      form = %{
+        "grant_type" => "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token" => token,
+        "subject_token_type" => "urn:hal-c2:params:oauth:token-type:environment-bootstrap",
+        "requested_token_type" => "urn:ietf:params:oauth:token-type:access_token"
+      }
+
+      post_form(base <> "/oauth/token", Map.merge(form, extra))
+    end
+
+    {200, %{"access_token" => admin}} = exchange.("desk-token", %{})
+
+    {200, %{"credential" => link}} =
+      request(:post, base <> "/api/auth/pairing-token", admin, %{
+        "scopes" => ["filesystem:read"]
+      })
+
+    # One pairs over a link granting only a narrower scope, one asks for only that scope.
+    for {token, extra} <- [
+          {link, %{}},
+          {HalC2.Auth.create_pairing_token(Path.join(dir, "hal-c2.sqlite")),
+           %{"scope" => "filesystem:read"}}
+        ] do
+      assert {200, %{"access_token" => access, "scope" => scope} = token_result} =
+               exchange.(token, extra)
+
+      assert scope == "filesystem:read"
+      assert token_result["permissions"] == ["filesystem:read"]
+
+      assert {200, %{"authenticated" => true, "scopes" => scopes, "permissions" => permissions}} =
+               request(:get, base <> "/api/auth/session", access)
+
+      assert Enum.all?(scopes, &(&1 in original))
+      assert permissions == ["filesystem:read"]
+
+      {200, %{"ticket" => ticket}} = request(:post, base <> "/api/auth/websocket-ticket", access)
+      {:ok, client} = WsClient.connect(port, "/ws?wsTicket=#{ticket}")
+      {%{"t" => "hello"}, client} = WsClient.recv(client, 1_000)
+
+      {reply, client} = call(client, "filesystem.browse", %{"partialPath" => dir <> "/"})
+      assert {:ok, %{}} = reply
+
+      {reply, _} =
+        call(client, "projects.writeFile", %{
+          "cwd" => dir,
+          "relativePath" => "notes.txt",
+          "contents" => "x"
+        })
+
+      assert {:error,
+              %{
+                "_tag" => "EnvironmentScopeRequiredError",
+                "requiredScope" => "orchestration:operate",
+                "requiredPermission" => "filesystem:write"
+              }} = reply
+    end
+  end
+
+  # An MC from before the scope split reads `orchestration:read` as every scope split
+  # from it, so the MC the caller is on refuses a link the caller's grant does not cover
+  # before the call goes anywhere.
+  test "a pairing link for another MC is checked against the caller's grant first",
+       %{port: port} do
+    {client, _} =
+      paired_socket(port, ~w(access:write orchestration:read filesystem:read), "Narrow")
+
+    # A member the shell knows but cannot reach: a call routed there would come back as
+    # that MC being unavailable, not as a refusal.
+    send(HalC2.Shell, {:nodeup, :member@nowhere})
+
+    GenServer.cast(
+      HalC2.Shell,
+      {:peer_environment, :member@nowhere, %{"environmentId" => "env-member"}}
+    )
+
+    :sys.get_state(HalC2.Shell)
+
+    for scopes <- [["orchestration:read"], nil] do
+      payload = if scopes, do: %{"scopes" => scopes}, else: %{}
+      {reply, _} = call(client, "hal-c2.createPairingLink", payload, "env-member")
+      assert reply == {:error, "invalid pairing link scopes"}, inspect(scopes)
+    end
+
+    {reply, _} =
+      call(client, "hal-c2.createPairingLink", %{"scopes" => ["filesystem:read"]}, "env-member")
+
+    assert {:error, "MC unavailable" <> _} = reply
+  end
+
+  # A subscription is refused as a call is, naming both scopes, and a socket upgraded in
+  # place, still holding its grant as written, keeps what that grant held.
+  test "watching an MC's processes needs diagnostics:read" do
+    {:push, _hello, state} = HalC2.Web.Socket.init([])
+    shape = ~s({"type":"resourceTelemetry","mc":"#{node()}"})
+    sub = {~s({"t":"sub","id":1,"shape":#{shape}}), [opcode: :text]}
+
+    answer = fn scopes ->
+      case HalC2.Web.Socket.handle_in(sub, %{state | scopes: scopes}) do
+        {:push, {:text, frame}, _state} -> JSON.decode!(IO.iodata_to_binary(frame))
+        _other -> nil
+      end
+    end
+
+    assert %{
+             "t" => "error",
+             "id" => 1,
+             "reason" => "diagnostics:read is required",
+             "detail" => %{
+               "_tag" => "EnvironmentScopeRequiredError",
+               "requiredScope" => "orchestration:read",
+               "requiredPermission" => "diagnostics:read"
+             }
+           } = answer.(~w(orchestration:read filesystem:read))
+
+    # Past the scope gate, to the service (not running here, so it fails to answer).
+    for scopes <- [["orchestration:read"], ~w(orchestration:read diagnostics:read)] do
+      refute match?(%{"detail" => %{"_tag" => "EnvironmentScopeRequiredError"}}, answer.(scopes))
+    end
+  end
+
   test "socket pairing links cannot delegate scopes their creator does not hold", %{port: port} do
     {narrow, _} = paired_socket(port, ["access:write"], "Narrow")
     admin_scopes = HalC2.Auth.standard_scopes() ++ ~w(access:read access:write relay:write)

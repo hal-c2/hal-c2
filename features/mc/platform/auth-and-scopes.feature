@@ -803,6 +803,10 @@ Feature: MC authentication and scopes
       | preview:operate      | clicks, types, navigates or uploads a file in a preview    |
       | settings:write       | approves a full-access MCP client                          |
       | source-control:write | approves a full-access MCP client                          |
+      | settings:write       | creates a project with scripts                             |
+      | filesystem:read      | links to a file on the host                                |
+      | providers:manage     | points a provider at another program                       |
+      | diagnostics:read     | watches the MC's processes                                 |
 
   @backlog @mc
   Scenario: Only the viewer controlling a preview answers its file picker

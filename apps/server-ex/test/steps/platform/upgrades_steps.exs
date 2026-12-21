@@ -1086,7 +1086,7 @@ defmodule HalC2.Steps.Platform.Upgrades do
     assert JSON.decode!(IO.iodata_to_binary(pong)) == %{"t" => "pong"}
 
     assert %{
-             v: 13,
+             v: 14,
              following: %{},
              scopes: :all,
              monitors: %{},

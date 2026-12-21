@@ -132,16 +132,35 @@ defmodule HalC2.AuthPropTest do
       legacy? = Enum.all?(a, &(&1 in @admin))
 
       # What a grant may do is the model's, and asking again changes nothing. Older
-      # clients are told only names they decode. A grant in the legacy vocabulary holds
-      # each child exactly when it holds the parent, so nothing paired is locked out.
-      # A chain of delegations covers no more than its first grant.
+      # clients are told only names they decode, and a token's `scope` is never empty:
+      # those names, or the exact ones of a grant naming none. A grant in the legacy
+      # vocabulary holds each child exactly when it holds the parent, so nothing paired
+      # is locked out. A chain of delegations covers no more than its first grant. The
+      # store reads a grant back as written, a legacy one in its own words, and an MC
+      # from before the split (a parent covering its children, other names unknown)
+      # reading what it wrote holds nothing the grant withholds.
+      told = HalC2.Auth.Scopes.told(a)
+      oauth = String.split(HalC2.Auth.Scopes.oauth_scope(a))
+      stored = HalC2.Auth.Scopes.store(a)
+
+      older =
+        for name <- String.split(stored),
+            name in @admin,
+            scope <- [name | for({child, ^name} <- @split, do: child)],
+            do: scope
+
       Enum.sort(effective.(a)) == may(a) and
         effective.(effective.(a)) == effective.(a) and
-        HalC2.Auth.Scopes.told(a) -- @admin == [] and
+        told -- @admin == [] and
+        oauth == if(told == [], do: effective.(a), else: told) and
+        (a == [] or oauth != []) and
         (not legacy? or
            Enum.all?(@split, fn {child, parent} -> child in effective.(a) == parent in a end)) and
         covers?.(a, b) == subset?(b, a) and
-        (not (covers?.(a, b) and covers?.(b, c)) or covers?.(a, c))
+        (not (covers?.(a, b) and covers?.(b, c)) or covers?.(a, c)) and
+        effective.(HalC2.Auth.Scopes.load(stored)) == effective.(a) and
+        (not legacy? or stored == Enum.join(a, " ")) and
+        Enum.all?(older, &(&1 in effective.(a)))
     end
   end
 

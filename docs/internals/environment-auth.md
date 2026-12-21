@@ -20,10 +20,21 @@ client fails to decode a scope name it does not know. So nothing is migrated and
 [vocabulary](../../apps/server-ex/lib/hal_c2/auth/scopes.ex) is read at check time: a
 grant naming only original scopes holds every child of its parents, and a grant
 naming any newer scope is exact. On the wire `scopes` keeps the original names and
-`permissions` carries the exact grant; a refusal names the original parent as
+`permissions` carries the exact grant. A token's `scope` string must not be empty
+(clients decode it as a non-empty string, reading no names), so a grant naming no
+original scope gives its exact names there instead. A refusal names the original parent as
 `requiredScope` and the exact one as `requiredPermission`. A narrower grant is
 covered when everything it may do its parent grant may too, so a request in the old
 vocabulary cannot be stored as one that re-expands past its parent.
+
+A release downgrade hands the store, and in place the open sockets, to an MC from
+before the split, which reads a parent as all of its children. So an exact grant is
+[stored](../../apps/server-ex/lib/hal_c2/auth/scopes.ex) with each parent that
+withholds a child written `exact:<parent>`, a name that MC does not know and so
+denies, and the socket's state version moved with it, so going back in place closes
+sockets instead of reading their grants. An MC that routes a call elsewhere checks the
+caller's grant itself first, as the destination may be older; a settings write is
+the exception, compared with the destination's settings there (#3387).
 
 The access read model contains pairing metadata, never recoverable pairing
 secrets. Only the creation response returns the raw credential. Otherwise read

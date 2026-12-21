@@ -404,7 +404,8 @@ defmodule HalC2.Steps.Platform.AuthAndScopes do
   end
 
   step "a socket opened with that ticket may do anything the MC's own token may", context do
-    assert {:ok, @admin} = HalC2.Auth.ticket_scopes(context.ticket)
+    assert {:ok, scopes} = HalC2.Auth.ticket_scopes(context.ticket)
+    assert scopes == HalC2.Auth.Scopes.effective(@admin)
     client = Mc.connect(context.mc, "wsTicket=#{context.ticket}")
     # The MC's own token may watch the access list, which needs access:read.
     client = Mc.sub(client, 1, %{"type" => "authAccess"})
@@ -2642,6 +2643,17 @@ defmodule HalC2.Steps.Platform.AuthAndScopes do
     "saves a project's scripts" => [
       {"projects.mutate", %{"type" => "project.update", "projectId" => "p", "scripts" => []}}
     ],
+    "creates a project with scripts" => [
+      {"projects.mutate", %{"type" => "project.create", "scripts" => [%{"id" => "build"}]}}
+    ],
+    "links to a file on the host" => [
+      {"assets.createUrl", %{"resource" => %{"_tag" => "workspace-file"}}},
+      {"assets.createUrl", %{"resource" => %{"_tag" => "media-file"}}}
+    ],
+    "points a provider at another program" => [
+      {"hal-c2.writeSettings",
+       %{"settings" => %{"providers" => %{"codex" => %{"binaryPath" => "/elsewhere/codex"}}}}}
+    ],
     "clicks, types, navigates or uploads a file in a preview" => [
       {"preview.forward", %{}},
       {"preview.navigate", %{}},
@@ -2656,10 +2668,11 @@ defmodule HalC2.Steps.Platform.AuthAndScopes do
     ],
     "clicks, types, navigates or uploads a file in a preview" => [
       %{"type" => "previewAutomation", "host" => %{"clientId" => "desktop-1"}}
-    ]
+    ],
+    "watches the MC's processes" => [%{"type" => "resourceTelemetry"}]
   }
 
-  step ~r/^it (?<action>changes environment settings or keybindings|configures, signs in, installs or updates a provider|updates the server or sends it a process signal|clones, pushes, switches branch or writes to a pull request|browses, searches or previews workspace files|edits a file or saves a plan|controls a browser preview|reads traces, host processes, resource history or usage|observes a terminal's history and output|saves a project's scripts|clicks, types, navigates or uploads a file in a preview)$/,
+  step ~r/^it (?<action>changes environment settings or keybindings|configures, signs in, installs or updates a provider|updates the server or sends it a process signal|clones, pushes, switches branch or writes to a pull request|browses, searches or previews workspace files|edits a file or saves a plan|controls a browser preview|reads traces, host processes, resource history or usage|observes a terminal's history and output|saves a project's scripts|clicks, types, navigates or uploads a file in a preview|creates a project with scripts|links to a file on the host|points a provider at another program|watches the MC's processes)$/,
        %{args: [action]} = context do
     {calls, context} =
       Enum.map_reduce(Map.get(@calls_for, action, []), context, fn {method, payload}, context ->

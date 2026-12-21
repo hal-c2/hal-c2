@@ -226,8 +226,8 @@ defmodule HalC2.Auth do
               {:ok,
                %{
                  id: id,
-                 scopes: String.split(scopes),
-                 permissions: Scopes.effective(String.split(scopes)),
+                 scopes: Scopes.load(scopes),
+                 permissions: Scopes.effective(Scopes.load(scopes)),
                  expires_at: expires_at,
                  proof_jkt: jkt
                }},
@@ -464,7 +464,7 @@ defmodule HalC2.Auth do
     with_db(HalC2.Store.path(), fn db ->
       case query(db, "SELECT scopes, expires_at FROM auth_sessions WHERE id = ?1", [session_id]) do
         [[scopes, expires_at]] ->
-          if expires_at > now(), do: {:ok, Scopes.effective(String.split(scopes))}, else: :error
+          if expires_at > now(), do: {:ok, Scopes.effective(Scopes.load(scopes))}, else: :error
 
         [] ->
           :error
@@ -1004,7 +1004,7 @@ defmodule HalC2.Auth do
     exec(
       db,
       "INSERT INTO auth_pairing (token_hash, expires_at, id, label, scopes, created_at, proof_jkt, kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-      [hash(token), created + ttl, id, label, Enum.join(scopes, " "), created, proof_jkt, kind]
+      [hash(token), created + ttl, id, label, Scopes.store(scopes), created, proof_jkt, kind]
     )
 
     %{
@@ -1081,7 +1081,7 @@ defmodule HalC2.Auth do
       """,
       [
         hash(access),
-        Enum.join(scopes, " "),
+        Scopes.store(scopes),
         client[:label],
         created,
         created + ttl,
@@ -1188,7 +1188,7 @@ defmodule HalC2.Auth do
         "connected" => MapSet.member?(online, id),
         "current" => false
       }
-      |> Map.merge(granted(String.split(scopes)))
+      |> Map.merge(granted(Scopes.load(scopes)))
     end
   end
 
@@ -1312,7 +1312,7 @@ defmodule HalC2.Auth do
     do: with_db(path, &(query(&1, "SELECT 1 FROM auth_sessions WHERE id = ?1", [id]) != []))
 
   defp scopes(nil), do: @standard_scopes
-  defp scopes(text), do: String.split(text)
+  defp scopes(text), do: Scopes.load(text)
 
   @doc """
   A grant as clients are told it: `scopes` in the legacy vocabulary older clients

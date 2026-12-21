@@ -641,10 +641,13 @@ defmodule HalC2.Rpc do
       when method in ~w(start retry),
       do: ["orchestration:operate", "terminal:operate", "source-control:write"]
 
-  def required_scopes("projects.mutate", %{"type" => "project.create"}),
-    do: ["orchestration:operate", "terminal:operate"]
+  # A project's scripts run on the host when a client starts them, as settings do: a
+  # project made with some, or an update naming them, needs `settings:write`.
+  def required_scopes("projects.mutate", %{"type" => "project.create"} = payload) do
+    ["orchestration:operate", "terminal:operate"] ++
+      if(payload["scripts"] in [nil, []], do: [], else: ["settings:write"])
+  end
 
-  # A project's scripts run on the host when a client starts them, as settings do.
   def required_scopes("projects.mutate", %{"type" => "project.update"} = payload) do
     if(Map.has_key?(payload, "workspaceRoot") or Map.has_key?(payload, "trusted"),
       do: ["orchestration:operate", "terminal:operate"],
@@ -652,16 +655,31 @@ defmodule HalC2.Rpc do
     ) ++ if(Map.has_key?(payload, "scripts"), do: ["settings:write"], else: [])
   end
 
+  # A signed URL to a file on the host reads that file, as `projects.readFile` does.
+  def required_scopes("assets.createUrl", %{"resource" => %{"_tag" => tag}})
+      when tag in ~w(workspace-file draft-workspace-file media-file),
+      do: ["orchestration:read", "filesystem:read"]
+
   # A settings write that changes what the MC executes (a provider binary, its
-  # environment or launch args, a usage-limit source) needs the shell's scope;
-  # one that leaves those fields as they are stays an operate call.
+  # environment or launch args, a usage-limit source) needs the shell's scope, and
+  # one changing what a provider runs also `providers:manage`, as adding one does; one
+  # that leaves those fields as they are stays a settings write.
   def required_scopes("hal-c2.writeSettings", %{"settings" => %{} = settings}) do
     current = current_settings()
+    was = exec_settings(current)
+    will = exec_settings(HalC2.SecretProviders.restore(settings, current))
+    providers = ~w(providers providerInstances)
 
-    if exec_settings(HalC2.SecretProviders.restore(settings, current)) ==
-         exec_settings(current),
-       do: ["settings:write"],
-       else: ["settings:write", "terminal:operate"]
+    cond do
+      will == was ->
+        ["settings:write"]
+
+      Map.take(will, providers) == Map.take(was, providers) ->
+        ["settings:write", "terminal:operate"]
+
+      true ->
+        ["settings:write", "terminal:operate", "providers:manage"]
+    end
   end
 
   # A new instance names a driver to run, as a settings write adding one does.

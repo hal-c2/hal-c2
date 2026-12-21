@@ -41,7 +41,7 @@ defmodule HalC2.Auth.Scopes do
   @spec effective([String.t()]) :: [String.t()]
   def effective(scopes) do
     held =
-      if Enum.any?(scopes, &Map.has_key?(@parents, &1)),
+      if exact?(scopes),
         do: scopes,
         else: scopes ++ for({child, parent} <- @parents, parent in scopes, do: child)
 
@@ -49,11 +49,59 @@ defmodule HalC2.Auth.Scopes do
   end
 
   @doc """
+  A grant as the store keeps it, read back by `load/1`. A legacy grant is written as
+  is. In an exact grant, a legacy parent without some of its children is written
+  `exact:<parent>`: an MC from before the split (after a release downgrade) reads a
+  parent as every child too, and reading a name it does not know it holds nothing, so it
+  denies rather than widen what the grant withholds.
+  """
+  @spec store([String.t()]) :: String.t()
+  def store(scopes) do
+    if exact?(scopes) do
+      Enum.map_join(scopes, " ", fn scope ->
+        if Enum.all?(children(scope), &(&1 in scopes)), do: scope, else: "exact:" <> scope
+      end)
+    else
+      Enum.join(scopes, " ")
+    end
+  end
+
+  @doc "A grant `store/1` wrote, or one written before it, as the scopes it names."
+  @spec load(String.t()) :: [String.t()]
+  def load(text) do
+    scopes = String.split(text)
+    {marked, plain} = Enum.split_with(scopes, &String.starts_with?(&1, "exact:"))
+
+    # A marked parent is held only beside a newer scope, which keeps the grant exact.
+    if marked != [] and exact?(plain),
+      do: Enum.map(scopes, &String.replace_prefix(&1, "exact:", "")),
+      else: plain
+  end
+
+  defp exact?(scopes), do: Enum.any?(scopes, &Map.has_key?(@parents, &1))
+
+  defp children(scope), do: for({child, ^scope} <- @parents, do: child)
+
+  @doc """
   What a client that knows only the legacy vocabulary is told of a grant: its legacy
   names, in the grant's order, so a legacy grant reads back exactly as written.
   """
   @spec told([String.t()]) :: [String.t()]
   def told(scopes), do: scopes |> Enum.filter(&(&1 in @legacy)) |> Enum.uniq()
+
+  @doc """
+  A token exchange's `scope`: `told/1`'s names, or, for a grant naming only newer
+  scopes, its exact ones. The field is never empty: OAuth answers with the scope granted,
+  and every client decodes it as a non-empty string without reading the names.
+  """
+  @spec oauth_scope([String.t()]) :: String.t()
+  def oauth_scope(scopes) do
+    case told(scopes) do
+      [] -> effective(scopes)
+      told -> told
+    end
+    |> Enum.join(" ")
+  end
 
   @doc """
   The legacy scope an older client knows `scope` by: itself, or the one it was split

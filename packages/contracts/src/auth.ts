@@ -117,7 +117,8 @@ export const AuthAdministrativeScopes = [
 // Narrower scopes split out of the ones above (upstream's scope split). A grant naming
 // none of them is in the older vocabulary, where each parent includes its children; a
 // grant naming any of them is exact. `scopes` on the wire stays in the older vocabulary
-// so older clients keep decoding it; `permissions` is the exact grant.
+// so older clients keep decoding it; `permissions` is the exact grant. A token's
+// `scope` is never empty: a grant naming none of the older scopes gives its exact names.
 export const AuthSettingsWriteScope = "settings:write" as const;
 export const AuthProvidersManageScope = "providers:manage" as const;
 export const AuthEnvironmentMaintainScope = "environment:maintain" as const;

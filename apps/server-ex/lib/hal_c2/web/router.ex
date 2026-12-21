@@ -206,7 +206,7 @@ defmodule HalC2.Web.Router do
         "issued_token_type" => "urn:ietf:params:oauth:token-type:access_token",
         "token_type" => if(proof, do: "DPoP", else: "Bearer"),
         "expires_in" => expires_in,
-        "scope" => Enum.join(HalC2.Auth.Scopes.told(scopes), " "),
+        "scope" => HalC2.Auth.Scopes.oauth_scope(scopes),
         "permissions" => HalC2.Auth.Scopes.effective(scopes)
       })
     else
