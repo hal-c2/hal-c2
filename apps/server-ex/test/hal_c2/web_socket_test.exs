@@ -61,6 +61,72 @@ defmodule HalC2.Web.SocketTest do
     end
   end
 
+  # #3383: a grant of `terminal:read` watches terminals, and every call that changes one
+  # still needs `terminal:operate`; a watch asking to open one in a folder only watches.
+  test "a connection that may only read terminals is refused each way of changing one",
+       %{tmp_dir: dir} do
+    start_supervised!({Registry, keys: :unique, name: HalC2.Terminal.Registry})
+
+    start_supervised!(
+      {DynamicSupervisor, name: HalC2.Terminal.Supervisor, strategy: :one_for_one}
+    )
+
+    start_supervised!(HalC2.Terminal.Hub)
+    {:push, _hello, state} = HalC2.Web.Socket.init([])
+    state = Map.put(state, :scopes, ~w(orchestration:read terminal:read))
+    me = Atom.to_string(node())
+    session = %{"threadId" => "th-ro", "terminalId" => "term-1"}
+    input = Map.merge(session, %{"cwd" => dir, "cols" => 40, "rows" => 10})
+
+    for {method, payload} <- [
+          {"terminal.open", input},
+          {"terminal.write", Map.put(session, "data", "x")},
+          {"terminal.resize", input},
+          {"terminal.clear", session},
+          {"terminal.restart", input},
+          {"terminal.close", session}
+        ] do
+      frame = %{"t" => "rpc", "id" => 1, "environment" => "e", "method" => method}
+      frame = {JSON.encode!(Map.put(frame, "payload", payload)), [opcode: :text]}
+      assert {:ok, _state} = HalC2.Web.Socket.handle_in(frame, state)
+
+      assert_receive {:rpc_reply, 1,
+                      {:error,
+                       %{
+                         "_tag" => "EnvironmentScopeRequiredError",
+                         "requiredPermission" => "terminal:operate"
+                       }}},
+                     @frame,
+                     method
+    end
+
+    sub = fn scopes ->
+      frame = %{
+        "t" => "sub",
+        "id" => 2,
+        "shape" => %{"type" => "terminal", "mc" => me, "input" => input}
+      }
+
+      {:push, {:text, reply}, _state} =
+        HalC2.Web.Socket.handle_in(
+          {JSON.encode!(frame), [opcode: :text]},
+          Map.put(state, :scopes, scopes)
+        )
+
+      reply |> IO.iodata_to_binary() |> JSON.decode!()
+    end
+
+    # Its watch of a terminal that is not there opens none.
+    assert %{"t" => "error", "detail" => %{"_tag" => "TerminalSessionLookupError"}} =
+             sub.(state.scopes)
+
+    assert Registry.lookup(HalC2.Terminal.Registry, {"th-ro", "term-1"}) == []
+
+    # Without `terminal:read` there is no watching at all.
+    assert %{"t" => "error", "reason" => "terminal:read is required"} =
+             sub.(~w(orchestration:read settings:write))
+  end
+
   test "recv_until's expiry names the caller's budget, not the remainder", %{port: port} do
     client = connect(port)
 
@@ -1549,6 +1615,10 @@ defmodule HalC2.Web.SocketTest do
   # other services': a restart of the service alone is followed all the same (#2283).
   test "a localServers watch hears from the service again after it restarts alone",
        %{port: port} do
+    # Nothing listening, so a scan does not probe this machine's ports while the test
+    # asks the restarted server for its state.
+    Application.put_env(:hal_c2, :local_servers_listeners, [])
+    on_exit(fn -> Application.delete_env(:hal_c2, :local_servers_listeners) end)
     start_supervised!(HalC2.LocalServers)
     shape = %{"type" => "localServers", "mc" => Atom.to_string(node())}
     client = connect(port) |> WsClient.send_json(%{"t" => "sub", "id" => 1, "shape" => shape})

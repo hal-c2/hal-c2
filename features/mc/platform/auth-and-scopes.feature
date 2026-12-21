@@ -777,7 +777,7 @@ Feature: MC authentication and scopes
       | diagnostics:read       | reads traces, host processes, resource history or usage     |
       | terminal:read          | observes a terminal's history and output                    |
 
-  @backlog @mc
+  @mc
   Scenario: A terminal can be watched without being controlled
     Given a session that may read terminals but not operate them
     When it observes a terminal
