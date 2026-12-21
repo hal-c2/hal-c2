@@ -1011,53 +1011,12 @@ defmodule HalC2.Web.Socket do
   # in each window, or one made before the last is gone), each with the
   # sequence of the snapshot it was sent.
   defp subscribe(state, id, {:terminal, mc, input}, resume) do
-    key = {input["threadId"], input["terminalId"]}
+    case HalC2.Rpc.terminal_watch(input, state.scopes) do
+      {:ok, input} ->
+        attach_terminal(state, id, mc, input, resume)
 
-    case remote(mc, HalC2.Terminal, :attach, [input, self()]) do
-      {:ok, {:ok, snapshot}} ->
-        frame = %{"type" => "snapshot", "snapshot" => snapshot}
-
-        windows =
-          if match?(%{acks: true}, resume) do
-            {:send, window} = OutputWindow.offer(OutputWindow.new(), frame)
-            Map.put(state.terminal_windows, id, window)
-          else
-            Map.delete(state.terminal_windows, id)
-          end
-
-        state = %{
-          state
-          | terminal_windows: windows,
-            subs: Map.put(state.subs, id, {:terminal, mc, key}),
-            by_terminal:
-              Map.update(
-                state.by_terminal,
-                key,
-                %{id => snapshot["sequence"]},
-                &Map.put(&1, id, snapshot["sequence"])
-              )
-        }
-
-        {:push, Protocol.encode(%{"t" => "terminal", "id" => id, "event" => frame}),
-         watch_terminal(state, mc, key)}
-
-      # A resumed attach to a terminal the user closed: the subscription stays, and is
-      # sent the snapshot of the terminal's next process should it open again.
-      {:ok, {:closed, event}} ->
-        state = %{
-          state
-          | terminal_windows: Map.delete(state.terminal_windows, id),
-            subs: Map.put(state.subs, id, {:terminal, mc, key}),
-            by_terminal: Map.update(state.by_terminal, key, %{id => nil}, &Map.put(&1, id, nil))
-        }
-
-        {:push, Protocol.encode(%{"t" => "terminal", "id" => id, "event" => event}), state}
-
-      {:ok, {:error, %{} = error}} ->
-        {:push, Protocol.encode(error_frame(id, error)), state}
-
-      {_, reason} ->
-        {:push, Protocol.encode(error_frame(id, reason)), state}
+      {:error, scope} ->
+        {:push, Protocol.encode(error_frame(id, HalC2.Auth.Scopes.required_error(scope))), state}
     end
   end
 
@@ -1078,7 +1037,6 @@ defmodule HalC2.Web.Socket do
     end
   end
 
-  # Only the desktop app that started this MC, on its bootstrap session.
   defp subscribe(state, id, {:desktop_update_control, mc} = shape, _) do
     if mc == node() and desktop_host?(state) do
       :ok = HalC2.DesktopUpdate.attach(self())
@@ -1161,6 +1119,58 @@ defmodule HalC2.Web.Socket do
     end
   end
 
+  defp attach_terminal(state, id, mc, input, resume) do
+    key = {input["threadId"], input["terminalId"]}
+
+    case remote(mc, HalC2.Terminal, :attach, [input, self()]) do
+      {:ok, {:ok, snapshot}} ->
+        frame = %{"type" => "snapshot", "snapshot" => snapshot}
+
+        windows =
+          if match?(%{acks: true}, resume) do
+            {:send, window} = OutputWindow.offer(OutputWindow.new(), frame)
+            Map.put(state.terminal_windows, id, window)
+          else
+            Map.delete(state.terminal_windows, id)
+          end
+
+        state = %{
+          state
+          | terminal_windows: windows,
+            subs: Map.put(state.subs, id, {:terminal, mc, key}),
+            by_terminal:
+              Map.update(
+                state.by_terminal,
+                key,
+                %{id => snapshot["sequence"]},
+                &Map.put(&1, id, snapshot["sequence"])
+              )
+        }
+
+        {:push, Protocol.encode(%{"t" => "terminal", "id" => id, "event" => frame}),
+         watch_terminal(state, mc, key)}
+
+      # A resumed attach to a terminal the user closed: the subscription stays, and is
+      # sent the snapshot of the terminal's next process should it open again.
+      {:ok, {:closed, event}} ->
+        state = %{
+          state
+          | terminal_windows: Map.delete(state.terminal_windows, id),
+            subs: Map.put(state.subs, id, {:terminal, mc, key}),
+            by_terminal: Map.update(state.by_terminal, key, %{id => nil}, &Map.put(&1, id, nil))
+        }
+
+        {:push, Protocol.encode(%{"t" => "terminal", "id" => id, "event" => event}), state}
+
+      {:ok, {:error, %{} = error}} ->
+        {:push, Protocol.encode(error_frame(id, error)), state}
+
+      {_, reason} ->
+        {:push, Protocol.encode(error_frame(id, reason)), state}
+    end
+  end
+
+  # Only the desktop app that started this MC, on its bootstrap session.
   defp watched_sub(state, id, shape, result) do
     key = elem(watch_spec(shape), 0)
 
@@ -1895,9 +1905,10 @@ defmodule HalC2.Web.Socket do
   # as written until its next session check: read it as the grant it is.
   defp allowed?(%{scopes: scopes}, scope), do: scope in HalC2.Auth.Scopes.effective(scopes)
 
-  # The scope each shape needs. Watching a terminal shows its output, `terminal:read`.
-  defp shape_scope({:terminal, _, _}), do: ["terminal:operate", "terminal:read"]
-  defp shape_scope({:terminals, _}), do: ["terminal:operate", "terminal:read"]
+  # The scope each shape needs. A terminal's subscription is checked as it attaches, by
+  # what the attach would do (`HalC2.Rpc.terminal_watch/2`).
+  defp shape_scope({:terminal, _, _}), do: []
+  defp shape_scope({:terminals, _}), do: "terminal:read"
   # By environment, as its MC form needs, wherever it is served.
   defp shape_scope({:environment, _, shape}) do
     {:ok, local} = Protocol.at_mc(shape, node())

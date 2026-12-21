@@ -4,7 +4,7 @@ defmodule HalC2.Steps.Platform.AuthAndScopes do
   import ExUnit.Assertions
 
   alias HalC2.Test.Mc
-  alias HalC2.Test.Mc.World
+  alias HalC2.Test.Mc.{Terminal, World}
 
   @standard ~w(orchestration:read orchestration:operate terminal:operate review:write relay:read)
   @admin @standard ++ ~w(access:read access:write relay:write)
@@ -2824,6 +2824,110 @@ defmodule HalC2.Steps.Platform.AuthAndScopes do
           refute(match?({:error, _, %{"_tag" => "EnvironmentScopeRequiredError"}}, reply), method)
 
     context
+  end
+
+  # --- watching a terminal ---------------------------------------------------------------
+
+  # Two terminals the MC's own client opened: `live` at its prompt, `ended` whose shell
+  # exited. The watcher is a session granted reading terminals, not operating them.
+  step "a session that may read terminals but not operate them", context do
+    {_, context} =
+      Terminal.open!(context, %{"threadId" => "th-watch", "terminalId" => "ended"})
+
+    ended = context.terminal
+    {_, context} = Terminal.attach!(context, "default", ended)
+    context = Terminal.write(context, "default", "echo gone''-now; exit 0\n", ended)
+    {_, context} = Terminal.await_event(context, "default", &(&1["type"] == "exited"))
+
+    {_, context} = Terminal.open!(context, %{"threadId" => "th-watch", "terminalId" => "live"})
+    live = context.terminal
+    {_, context} = Terminal.attach!(context, "default", live)
+    {_, context} = Terminal.run(context, "default", "echo before-''watch", live)
+
+    access = Mc.pair(~w(orchestration:read terminal:read), "Watcher")
+    {:ok, session} = HalC2.Auth.session(access)
+    assert "terminal:read" in session.permissions
+    refute "terminal:operate" in session.permissions
+
+    context
+    |> World.put_client("watcher", socket!(context, access))
+    |> World.put_client("watcher-ended", socket!(context, access))
+    |> Map.merge(%{live: live, ended: ended, sizes: terminal_sizes([live, ended])})
+  end
+
+  # As clients attach: with the terminal's folder, their size, and asking to restart a
+  # shell that ended, all of which watching leaves out.
+  step "it observes a terminal", context do
+    asks = %{"cols" => 41, "rows" => 7, "restartIfNotRunning" => true}
+    {live, context} = Terminal.attach!(context, "watcher", Map.merge(context.live, asks))
+    {ended, context} = Terminal.attach!(context, "watcher-ended", Map.merge(context.ended, asks))
+    Map.put(context, :watched, %{live: live, ended: ended})
+  end
+
+  step "it sees the history and live output, including a session that has exited", context do
+    assert %{"status" => "running", "history" => history} = context.watched.live
+    assert history =~ "before-watch"
+
+    assert %{"status" => "exited", "exitCode" => 0, "history" => ended} = context.watched.ended
+    assert ended =~ "gone-now"
+
+    context = Terminal.write(context, "default", "echo live-''$((40+2))\n", context.live)
+    {_, _, context} = Terminal.await_output(context, "watcher", "live-42")
+    context
+  end
+
+  step "it cannot send input, resize, clear, restart or close it", context do
+    session = Map.take(context.live, ["threadId", "terminalId"])
+
+    calls = [
+      {"terminal.write", Map.put(session, "data", "echo typed-''by-watcher\n")},
+      {"terminal.resize", Map.merge(session, %{"cols" => 30, "rows" => 5})},
+      {"terminal.clear", session},
+      {"terminal.restart", context.live},
+      {"terminal.close", session},
+      {"terminal.open", Map.put(context.live, "terminalId", "opened-by-watcher")}
+    ]
+
+    context =
+      Enum.reduce(calls, context, fn {method, payload}, context ->
+        {reply, context} = World.call(context, method, payload, "watcher")
+
+        assert {:error, _, %{"requiredPermission" => "terminal:operate"}} = reply, method
+        context
+      end)
+
+    # Listing which terminals there are is watching too.
+    {listed, context} =
+      World.call(context, "terminal.list", %{"threadId" => "th-watch"}, "watcher")
+
+    assert {:ok, %{"terminalIds" => ids}} = listed
+    assert "live" in ids and "ended" in ids
+
+    # Nothing the watcher asked for reached the terminals: what the operator types
+    # next is the first thing after its own output, at the size it chose.
+    context = Terminal.write(context, "default", "echo after-''watch\n", context.live)
+    {output, _, context} = Terminal.await_output(context, "watcher", "after-watch")
+    refute output =~ "typed-by-watcher"
+    assert terminal_sizes([context.live, context.ended]) == context.sizes
+
+    assert %{status: "exited"} = terminal_state(context.ended)
+
+    assert Registry.lookup(HalC2.Terminal.Registry, {"th-watch", "opened-by-watcher"}) == []
+    context
+  end
+
+  defp terminal_state(input) do
+    [{pid, _}] =
+      Registry.lookup(HalC2.Terminal.Registry, {input["threadId"], input["terminalId"]})
+
+    :sys.get_state(pid)
+  end
+
+  defp terminal_sizes(inputs) do
+    for input <- inputs do
+      state = terminal_state(input)
+      {state.cols, state.rows}
+    end
   end
 
   # --- DPoP replay records -------------------------------------------------------------

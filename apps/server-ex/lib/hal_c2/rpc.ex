@@ -740,6 +740,32 @@ defmodule HalC2.Rpc do
     }
   end
 
+  # What a terminal's subscription names to watch it, without changing it.
+  @terminal_watch ~w(threadId terminalId resume)
+
+  @doc """
+  What a session holding `scopes` (`:all` for the MC's own token) attaches with when it
+  subscribes to a terminal with `input`: `{:ok, input}`, or `{:error, scope}` naming the
+  scope it lacks. Watching shows the terminal's history and output, `terminal:read`.
+  The rest of an attach (open the terminal in a `cwd`, run a `command`, restart it, set
+  its size, start a provider's environment) is what `terminal.open` and
+  `terminal.resize` do, so without `terminal:operate` it is left out and the session
+  only watches.
+  """
+  @spec terminal_watch(map, :all | [String.t()]) :: {:ok, map} | {:error, String.t()}
+  def terminal_watch(input, :all), do: {:ok, input}
+
+  def terminal_watch(input, scopes) do
+    # A socket from before the scope split holds its grant as written.
+    may = HalC2.Auth.Scopes.effective(scopes)
+
+    cond do
+      "terminal:read" not in may -> {:error, "terminal:read"}
+      "terminal:operate" in may -> {:ok, input}
+      true -> {:ok, Map.take(input, @terminal_watch)}
+    end
+  end
+
   @doc """
   The session scope a client needs to call `method` with `payload`. A
   `projects.writeFile` by an absolute path overwrites a file anywhere on the host the
@@ -763,6 +789,9 @@ defmodule HalC2.Rpc do
 
   @doc "The session scope a client needs to call `method`, whatever it passes."
   @spec required_scope(String.t()) :: String.t()
+  # Which terminals a thread has, as watching them shows; every other terminal call
+  # changes one (`terminal_watch/2` for a terminal's subscription).
+  def required_scope("terminal.list"), do: "terminal:read"
   def required_scope("terminal." <> _), do: "terminal:operate"
   # Launching a host program (an editor) is shell work, not orchestration.
   def required_scope("shell.openInEditor"), do: "terminal:operate"

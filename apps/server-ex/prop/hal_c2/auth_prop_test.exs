@@ -6,7 +6,9 @@ defmodule HalC2.AuthPropTest do
   revoked, as a bearer or by DPoP proof (each proof accepted once, for the key and
   token it names), and renewing it while valid moves its expiry to now plus its
   lifetime, never earlier; a WebSocket ticket opens one socket for a session that is still
-  there; what expired is rejected, and `prune/0` drops it. Time is a fixed clock the
+  there; a session's grant decides what it does with a terminal (watching one takes
+  `terminal:read`, and the attach keeps its controls only with `terminal:operate`, as
+  every other change does); what expired is rejected, and `prune/0` drops it. Time is a fixed clock the
   commands advance. Restarting `HalC2.Auth` must keep every pairing token and session,
   and forgets tickets and proof records (they live in ETS); a restarted Auth
   refuses every proof it could have accepted before it booted (made up to five
@@ -51,6 +53,11 @@ defmodule HalC2.AuthPropTest do
     "terminal:read" => "terminal:operate"
   }
   @known @admin ++ Map.keys(@split)
+  # A grant that watches threads and terminals and changes nothing.
+  @read_only ~w(orchestration:read terminal:read)
+  # The terminal methods, the one that reads (`terminal.list`) and every one that changes one.
+  @terminal_methods ~w(terminal.list terminal.open terminal.write terminal.resize
+                       terminal.clear terminal.restart terminal.close)
   @url "http://www.example.com/api/x"
   @ws_url "http://www.example.com/ws"
 
@@ -236,6 +243,7 @@ defmodule HalC2.AuthPropTest do
             {3, {:call, __MODULE__, :revoke_client, [seen]}},
             {1, {:call, __MODULE__, :revoke_others, [seen]}},
             {2, {:call, __MODULE__, :connect, [seen, report()]}},
+            {4, {:call, __MODULE__, :terminal_access, [seen, terminal_action()]}},
             {4, {:call, __MODULE__, :make_proof, [n, seen, key(), variant(), offset()]}}
           ]
         end ++
@@ -282,10 +290,14 @@ defmodule HalC2.AuthPropTest do
   # Mostly legacy names, so grants in the older vocabulary stay common.
   defp grant_name, do: frequency([{3, oneof(@admin)}, {1, oneof(Map.keys(@split))}])
 
+  # What a session does with a terminal: mostly subscribe to one, or call a method.
+  defp terminal_action, do: frequency([{2, :watch}, {1, oneof(@terminal_methods)}])
+
   defp link_scopes do
     oneof([
       nil,
       nil,
+      @read_only,
       let(s <- resize(5, list(oneof([grant_name(), "bogus:scope"]))), do: Enum.uniq(s))
     ])
   end
@@ -294,7 +306,8 @@ defmodule HalC2.AuthPropTest do
     frequency([
       {8, nil},
       {2, let(s <- resize(4, list(oneof([grant_name(), "bogus:scope"]))), do: Enum.uniq(s))},
-      {2, let(s <- resize(3, list(oneof(@standard))), do: Enum.uniq(s))}
+      {2, let(s <- resize(3, list(oneof(@standard))), do: Enum.uniq(s))},
+      {1, @read_only}
     ])
   end
 
@@ -366,13 +379,15 @@ defmodule HalC2.AuthPropTest do
   def precondition(state, {:call, _, :disconnect, [h]}), do: Map.get(state.sockets, h, 0) > 0
 
   def precondition(state, {:call, _, name, [h | _]})
-      when name in [:exchange, :revoke_link],
+      when name in [:exchange, :revoke_link, :grant_known],
       do: h in state.links_seen
 
   # Shrinking may drop the exchange that made a session handle.
   def precondition(state, {:call, _, name, [h]})
       when name in [:bearer_request, :renew, :revoke_client, :revoke_others],
       do: h in state.sessions_seen
+
+  def precondition(state, {:call, _, :terminal_access, [h, _]}), do: h in state.sessions_seen
 
   def precondition(state, {:call, _, :issue_ticket, [_, :token, h, _]}),
     do: h in state.sessions_seen
@@ -793,6 +808,29 @@ defmodule HalC2.AuthPropTest do
 
   def postcondition(_state, {:call, _, :make_proof, _}, result), do: result == :ok
 
+  # Watching a terminal takes `terminal:read`, and the attach keeps its controls only with
+  # `terminal:operate` too; listing terminals reads, every other terminal call operates.
+  def postcondition(state, {:call, _, :terminal_access, [h, action]}, result) do
+    may = if valid?(state, h), do: may(state.sessions[h].scopes), else: []
+
+    result ==
+      case action do
+        :watch ->
+          # An exact grant may operate a terminal it may not watch.
+          cond do
+            "terminal:read" not in may -> {:refused, "terminal:read"}
+            "terminal:operate" in may -> :controls
+            true -> :watch
+          end
+
+        "terminal.list" ->
+          if "terminal:read" in may, do: :allowed, else: :refused
+
+        _ ->
+          if "terminal:operate" in may, do: :allowed, else: :refused
+      end
+  end
+
   def postcondition(state, {:call, _, :send_proof, [p, as]}, result) do
     case proof_outcome(state, p, as) do
       :ok -> result == {:ok, as}
@@ -1037,6 +1075,45 @@ defmodule HalC2.AuthPropTest do
 
   def ticket_scopes(t) do
     with {:ok, scopes} <- Auth.ticket_scopes(Reg.get({:ticket, t})), do: {:ok, Enum.sort(scopes)}
+  end
+
+  # A socket on session `h` subscribing to a terminal with every control an attach takes
+  # (`:watch`), or calling a terminal method: what the socket's scope check lets through.
+  def terminal_access(h, action) do
+    {id, _} = Reg.get({:session, h})
+
+    scopes =
+      case Auth.session_scopes(id) do
+        {:ok, scopes} -> scopes
+        :error -> []
+      end
+
+    terminal_access_with(scopes, action)
+  end
+
+  defp terminal_access_with(scopes, :watch) do
+    attach = %{
+      "threadId" => "th",
+      "terminalId" => "default",
+      "cwd" => "/work",
+      "cols" => 80,
+      "rows" => 24,
+      "command" => "ls",
+      "restartIfNotRunning" => true
+    }
+
+    case HalC2.Rpc.terminal_watch(attach, scopes) do
+      {:ok, ^attach} -> :controls
+      {:ok, watch} when watch == %{"threadId" => "th", "terminalId" => "default"} -> :watch
+      {:ok, other} -> {:attached, other}
+      {:error, scope} -> {:refused, scope}
+    end
+  end
+
+  defp terminal_access_with(scopes, method) do
+    if Enum.all?(HalC2.Rpc.required_scopes(method, %{}), &(&1 in scopes)),
+      do: :allowed,
+      else: :refused
   end
 
   def advance(ms), do: Reg.advance(ms)
