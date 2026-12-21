@@ -3395,7 +3395,8 @@ Feature: Claude
     Then the user sees Claude's explanation of the refusal
 
   # Upstream #34498: switching the Claude model no longer blocks a later provider switch.
-  @backlog @shared @priority-high
+  # The MC decides: a client sends the next message as it sends any other.
+  @priority-high
   Scenario: Changing the Claude model leaves an idle thread free to switch provider
     Given Claude confirmed a model change and has no background work
     When the user sends the next message to another provider

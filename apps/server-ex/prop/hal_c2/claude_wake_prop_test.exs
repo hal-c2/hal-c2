@@ -33,7 +33,9 @@ defmodule HalC2.ClaudeWakePropTest do
   adopts Claude's program (it runs durable) with the wake (#3108). Or the delivery had
   landed, its run queued behind the user's turn, when the MC stopped: the next one
   adopts the program in that turn, the wake's run still queued, and delivers the wake
-  again, which the thread already has.
+  again, which the thread already has. Or the user picks another model during their
+  turn and Claude finishes the turn as it takes the change, confirming it after the
+  turn's result (Upstream #34498).
 
   The promise: every run ends once Claude has said all it will, with no run left
   running or queued (but the ones the user cancelled), no subagent or command left
@@ -229,7 +231,8 @@ defmodule HalC2.ClaudeWakePropTest do
         [n, oneof([:user_turn, :none]), oneof([:one, :one_awaited, :two_awaited])]}},
       {2, {:call, __MODULE__, :refused_in_turn, [n]}},
       {2, {:call, __MODULE__, :cancelled, [n]}},
-      {2, {:call, __MODULE__, :restarted, [n, oneof([:held, :landed])]}}
+      {2, {:call, __MODULE__, :restarted, [n, oneof([:held, :landed])]}},
+      {2, {:call, __MODULE__, :model_change, [n]}}
     ])
   end
 
@@ -249,6 +252,11 @@ defmodule HalC2.ClaudeWakePropTest do
     do: %{state | runs: state.runs + 1, prompts: state.prompts + 1, n: state.n + 1, live: true}
 
   defp counted(state, _result, {:call, _, :wake, [_how]}), do: %{state | runs: state.runs + 1}
+
+  # The user's run only: Claude's confirmation of the new model opens no wake.
+  defp counted(state, _result, {:call, _, :model_change, [_n]}),
+    do: %{state | runs: state.runs + 1, prompts: state.prompts + 1, n: state.n + 1}
+
   # The wake's run, behind the user's when its delivery had landed.
   defp counted(state, _result, {:call, _, :restarted, [_n, :held]}),
     do: %{state | runs: state.runs + 1}
@@ -379,6 +387,32 @@ defmodule HalC2.ClaudeWakePropTest do
       do: await(fn -> match?([_ | _], running()) end)
 
     claude_says(%{"type" => "result", "subtype" => "success", "is_error" => false})
+    settled(runs + 1)
+  end
+
+  # The user picks the other Opus during their turn, and Claude finishes the turn as it
+  # takes the change: its confirmation ("Set model to", a replayed local-command frame)
+  # comes after the turn's result, between turns (Upstream #34498).
+  def model_change(n) do
+    runs = run_count()
+    send_message(n, "finish as the model changes")
+    await(fn -> match?([_], running()) end)
+    pid = runtime_pid()
+    on_4_5? = String.starts_with?(:sys.get_state(pid).launch[:model] || "", "claude-opus-4-5")
+    model = if on_4_5?, do: "4-6", else: "4-5"
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.model-selection.set",
+        "commandId" => "model-#{n}",
+        "threadId" => @tid,
+        "modelSelection" => %{"instanceId" => "claudeAgent", "model" => "claude-opus-" <> model}
+      })
+
+    # The first look waits out the change (`apply_flag_settings` is a call), by which
+    # time the result and the confirmation are in; the second finds them handled.
+    :sys.get_state(pid)
+    :sys.get_state(pid)
     settled(runs + 1)
   end
 

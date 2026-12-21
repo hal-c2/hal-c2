@@ -125,6 +125,7 @@ mcp_servers = {}  # the MCP servers the host handed over stdin (mcp_set_servers)
 both_asking = {}  # a "subagent and parent approve" turn's open asks: request id -> (subagent tool id | None, command)
 compacting = False  # a "compact, then wait" turn is compacting the conversation
 foreground = None  # the Bash call a "run a foreground command" turn is still running
+finish_on_model = False  # a "finish as the model changes" turn waits for a change of model
 
 # Claude gives up the compaction it is at when the user steers or stops the turn, and
 # reports it as failed.
@@ -390,8 +391,20 @@ for line in sys.stdin:
                 os.remove(fail)
                 send({"type": "control_response", "response": {"subtype": "error", "request_id": msg["request_id"], "error": "Could not apply the settings"}})
                 continue
-            if msg["request"].get("settings", {}).get("model"):
-                running = msg["request"]["settings"]["model"]
+            model = msg["request"].get("settings", {}).get("model")
+            # A "finish as the model changes" turn ends as the change arrives: Claude
+            # finished it before taking the change.
+            if model and finish_on_model:
+                send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}f", "role": "assistant", "content": [{"type": "text", "text": "Finished"}]}})
+                send({"type": "result", "subtype": "success", "is_error": False, "result": "Finished", "session_id": session})
+                finish_on_model = False
+            # Claude Code confirms a change of model with a replayed local-command frame
+            # that belongs to no turn, before it answers (Upstream #34498).
+            if model and model != running:
+                send({"type": "user", "session_id": session, "parent_tool_use_id": None, "isReplay": True, "uuid": str(uuid.uuid4()),
+                      "message": {"role": "user", "content": f"<local-command-stdout>Set model to {model}</local-command-stdout>"}})
+            if model:
+                running = model
         if sub == "initialize":
             dialogs = msg["request"].get("supportedDialogKinds", [])
         # FAKE_CLAUDE_COMMANDS is a JSON list of the slash command names it reports.
@@ -693,6 +706,10 @@ for line in sys.stdin:
     # the turn stays open with a tool call pending.
     # "wait in a long tool call" is one Claude had started, which a steer interrupts
     # (Upstream #34183).
+    # "finish as the model changes": the turn runs on until the host changes the model.
+    if "finish as the model changes" in text:
+        finish_on_model = True
+        continue
     if "leave a tool pending" in text or "wait in a long tool call" in text:
         pending_tool = f"tool-pending-{turn}"
         pending_kind = "interrupted" if "wait in a long tool call" in text else "cancelled"
