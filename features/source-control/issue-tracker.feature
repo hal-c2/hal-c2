@@ -13,8 +13,9 @@
 #   mise exec -- mix features source-control/issue-tracker.feature
 # (steps in test/steps/source_control/issue_tracker_steps.exs and
 # test/steps/source_control/issue_tracker_flow_steps.exs). The page is covered
-# by the QML tests in plugins/issue-tracker/test against a fake MC part; desktop
-# tst_Features steps are the follow-up that takes the @backlog-desktop tags off.
+# by the QML tests in plugins/issue-tracker/test against a fake MC part, and its
+# desktop scenarios run in apps/desktop/shell/tests/features against a fake of
+# the MC part (steps in apps/desktop/shell/tests/features/steps/issue_tracker.rs).
 
 @plugin-issue-tracker
 Feature: Issue tracker
@@ -33,7 +34,7 @@ Feature: Issue tracker
 
   Rule: The queue lists what GitHub has
 
-    @mc @desktop @backlog-desktop
+    @mc @desktop
     Scenario: The open issues of a followed repository are listed
       Given "acme/api" has the open issues #7 "Add limits" and #9 "Flaky test"
       When the tracker looks at GitHub
@@ -54,7 +55,7 @@ Feature: Issue tracker
       When the tracker looks at GitHub
       Then #7 and #9 are listed with their titles, authors and labels
 
-    @mc @desktop @backlog-desktop
+    @mc @desktop
     Scenario: A repository GitHub cannot be read for says so, and the rest still list
       Given "issue-tracker" also follows "acme/web"
       And "acme/api" has the open issues #7 "Add limits" and #9 "Flaky test"
@@ -63,21 +64,21 @@ Feature: Issue tracker
       Then #7 and #9 are listed with their titles, authors and labels
       And the tracker says "acme/web" could not be read
 
-    @mc @desktop @backlog-desktop
+    @mc @desktop
     Scenario: Looking again is the user's to ask for
       Given "acme/api" has the open issues #7 "Add limits" and #9 "Flaky test"
       And the tracker has looked at GitHub
       When the user asks the plugin to look now
       Then the tracker looks at GitHub again
 
-    @desktop @backlog-desktop
+    @desktop
     Scenario: The queue lists the highest priority first
       Given "acme/api" has the open issues #7 labelled "priority: low", #9 labelled "priority: high" and #3 with no priority
       When the user opens the Issues page
       Then the queue lists #9, then #7, then #3
       And issues of the same priority list newest activity first
 
-    @desktop @backlog-desktop
+    @desktop
     Scenario: The queue can be ordered by activity or by when issues were opened
       Given "acme/api" has the open issues #7 and #9, #9 opened later and #7 updated later
       When the user sorts the queue by "Newest"
@@ -85,7 +86,7 @@ Feature: Issue tracker
       When the user sorts the queue by "Recently updated"
       Then the queue lists #7, then #9
 
-    @desktop @backlog-desktop
+    @desktop
     Scenario: Searching narrows the queue
       Given "acme/api" has the open issues #7 "Add limits" and #9 "Flaky test"
       When the user searches the queue for "flaky"
@@ -93,7 +94,7 @@ Feature: Issue tracker
       When the user searches the queue for "#7"
       Then only #7 is listed
 
-    @mc @desktop @backlog-desktop
+    @mc @desktop
     Scenario: An issue opens with its body and where it stands
       Given "acme/api" has the open issue #7, blocked by #5, in the milestone "Beta"
       When the user opens #7
@@ -101,7 +102,7 @@ Feature: Issue tracker
 
   Rule: Triage agents propose; the user decides what reaches GitHub
 
-    @mc @desktop @backlog-desktop
+    @mc @desktop
     Scenario: The prioritising agent ranks a repository's queue
       Given "acme/api" has the open issues #7 "Add limits" and #9 "Flaky test"
       And the tracker has looked at GitHub
@@ -116,7 +117,7 @@ Feature: Issue tracker
       Then the run is proposed with that order and those priorities
       And GitHub is asked for nothing
 
-    @mc @desktop @backlog-desktop
+    @mc @desktop
     Scenario: Applying a prioritising proposal sets the priority labels
       Given a proposed prioritising run with #9 "high" and #7 "low"
       When the user applies the proposal
@@ -124,14 +125,14 @@ Feature: Issue tracker
       And GitHub is asked to label #7 "priority: low"
       And the triage run is applied
 
-    @mc @desktop @backlog-desktop
+    @mc @desktop
     Scenario: The follow-up agent drafts a question for an issue's reporter
       Given #7 "Add limits" by "dana" says "Limits would be nice."
       When the user asks for a follow-up on #7
       Then a follow-up run is running in a thread of the configured agent
       And its thread is asked with #7, its body and its reporter filled in
 
-    @mc @desktop @backlog-desktop
+    @mc @desktop
     Scenario: Applying a follow-up proposal posts its comment
       Given a proposed follow-up run on #7 with the comment "Which limits, and per what?"
       When the user applies the proposal
@@ -152,7 +153,7 @@ Feature: Issue tracker
       Then the run is done with that summary
       And GitHub is asked for nothing
 
-    @mc @desktop @backlog-desktop
+    @mc @desktop
     Scenario: The summarising agent summarises an issue and names its duplicates
       Given "acme/api" has the open issues #7 "Add limits" and #11 "Rate limiting"
       And the tracker has looked at GitHub
@@ -178,7 +179,7 @@ Feature: Issue tracker
       And the user applies the proposal
       Then the triage run is applied
 
-    @mc @desktop @backlog-desktop
+    @mc @desktop
     Scenario: A proposal the user dismisses reaches nothing
       Given a proposed follow-up run on #7 with the comment "Which limits, and per what?"
       When the user dismisses the proposal
@@ -250,13 +251,13 @@ Feature: Issue tracker
       And the comment was posted exactly once
       And the triage run is applied
 
-    @desktop @backlog-desktop @tui
+    @desktop @tui
     Scenario: The queue shows every triage run and how it stands
       Given triage runs on #7 that are running, failed, and done with nothing to apply
       Then the queue lists each run with how it stands
       And of those only the run with nothing to apply offers anything, to dismiss it
 
-    @desktop @backlog-desktop @tui
+    @desktop @tui
     Scenario: An Apply another caller took over is applied only once the run says so
       Given #7 is listed with a proposed follow-up
       And another caller takes over applying it as the user applies it
@@ -312,14 +313,14 @@ Feature: Issue tracker
 
   Rule: Implementing an issue is work in a thread of its own
 
-    @mc @desktop @backlog-desktop
+    @mc @desktop
     Scenario: Implementing starts the implementing agent on the issue
       Given #7 "Add limits" by "dana" says "Limits would be nice."
       When the user asks to implement #7
       Then a thread in a new worktree of "api" starts on #7
       And it is asked to open a pull request that closes #7
 
-    @mc @desktop @backlog-desktop
+    @mc @desktop
     Scenario: The last implementing thread of an issue shows beside it
       Given an implementing thread on #7 whose turn has finished
       Then #7 shows its implementing thread done
@@ -338,16 +339,22 @@ Feature: Issue tracker
 
   Rule: Settings the plugin refuses stay unsaved
 
-    @mc @desktop @backlog-desktop
+    @mc @desktop
     Scenario Outline: Settings that name nothing to follow or no agent are refused
       When the user saves the settings with <setting>
       Then the save is refused, told "<reason>"
 
-      Examples:
+      Examples: Reached from the page
+        | setting                             | reason                                          |
+        | an empty follow-up prompt           | followUpPrompt: the prompt cannot be empty.     |
+
+      # The page offers only the MC's GitHub repositories, always names an
+      # agent, and looks at most once a minute: these reach the MC by hand.
+      @backlog-desktop
+      Examples: Only the MC is asked
         | setting                             | reason                                          |
         | a repository "acme"                 | repositories: give each as owner/name.         |
         | no agent for prioritising           | prioritising: name the agent that runs it.      |
-        | an empty follow-up prompt           | followUpPrompt: the prompt cannot be empty.     |
         | looking every 0 minutes             | pollMinutes: look at most once a minute.        |
 
   Rule: The terminal reaches every machine's queue and starts agents from it

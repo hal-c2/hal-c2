@@ -60,6 +60,7 @@ pub mod git;
 pub mod header;
 pub mod idle;
 pub mod integrations_settings;
+pub mod issue_tracker;
 pub mod keybinding;
 pub mod keymap;
 pub mod launch;
@@ -205,6 +206,7 @@ pub fn register(steps: &mut Steps) {
     clone::register(steps);
     cluster::register(steps);
     code_review::register(steps);
+    issue_tracker::register(steps);
     composer::register(steps);
     composer_attach::register(steps);
     composer_brick::register(steps);
