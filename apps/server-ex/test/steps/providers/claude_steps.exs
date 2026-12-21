@@ -5890,6 +5890,44 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
+  # --- messages sent mid-turn (send_to_user) ------------------------------------------------
+
+  step "Claude has a Markdown draft the user needs to review during a turn", context do
+    paragraph = String.duplicate("Every client now shows the whole draft, not a summary. ", 40)
+
+    draft =
+      "# Release notes\n\n" <>
+        paragraph <>
+        "\n\n- Threads move between machines\n- Drafts arrive whole\n\n```sh\nmise run mc\n```"
+
+    context |> World.fake_providers() |> Map.put(:draft, draft)
+  end
+
+  step "Claude sends it with send_to_user before asking a question", context do
+    context =
+      World.launch_on(context, @thread, "claudeAgent", "draft then ask\n" <> context.draft)
+
+    Map.put(context, :request, World.await_request(context, @thread))
+  end
+
+  step "the user sees the complete draft above the question", context do
+    stream = World.stream(context, @thread)
+    items = StreamState.list(stream, "turn-item")
+    question = Enum.find(items, & &1["questions"])
+    sent = Enum.filter(items, &(&1["type"] == "assistant_message"))
+
+    # The draft is Claude's own text, whole, and comes before the question; the question
+    # itself stays only the question.
+    assert [%{"text" => text, "messageId" => message_id} = draft] = sent
+    assert text == context.draft
+    assert draft["ordinal"] < question["ordinal"]
+    assert StreamState.fetch(stream, "message", message_id)["text"] == context.draft
+
+    refute Enum.any?(items, &(&1["providerToolName"] == "mcp__hal-c2__send_to_user"))
+    assert [%{"question" => "Should I post the draft above?"}] = question["questions"]
+    context
+  end
+
   step "Claude receives {string} as the answer", %{args: [answer]} = context do
     assert ~s(answered {"What should we add?": "#{answer}"}) in World.replies(context, @thread)
     context
