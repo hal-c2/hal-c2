@@ -51,6 +51,39 @@ defmodule HalC2.ClaudeClearRollbackTest do
     assert get_in(claude_thread(context), ["nativeConversationHeadRef", "nativeId"]) == nil
   end
 
+  # A rewind to a turn from before the `/clear` resumes the session that turn's message is
+  # in, not the thread's new one, which holds no such message (#3396).
+  test "a rewind to a turn before a /clear resumes the cleared session", %{tmp_dir: dir} do
+    context =
+      %{mc: Mc.start(dir), clients: %{}, projects: %{}, threads: %{}}
+      |> World.create_project("shop")
+      |> then(&World.put_client(&1, World.client(&1)))
+      |> World.fake_providers()
+      |> World.launch_on(@thread, "claudeAgent", "first question")
+
+    World.await_latest_run(context, @thread, "completed")
+    cleared = claude_session(context)
+    head = get_in(provider_turn(context, 1), ["nativeTurnRef", "nativeId"])
+    assert is_binary(cleared) and is_binary(head)
+
+    World.post_message(context, @thread, "/clear")
+    World.await_latest_run(context, @thread, "completed")
+    World.post_message(context, @thread, "after the clear")
+
+    World.await_value(context, @thread, fn state ->
+      state
+      |> HalC2.StreamState.list("run")
+      |> Enum.any?(&(&1["ordinal"] == 3 and &1["status"] == "completed"))
+    end)
+
+    assert claude_session(context) not in [nil, cleared]
+
+    context = World.rollback(context, @thread, 1, %{"restoreFiles" => false})
+    assert {:ok, _} = context.reply
+    assert claude_session(context) == cleared
+    assert get_in(claude_thread(context), ["nativeConversationHeadRef", "nativeId"]) == head
+  end
+
   defp provider_turn(context, ordinal) do
     context
     |> World.thread_id(@thread)

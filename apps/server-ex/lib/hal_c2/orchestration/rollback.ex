@@ -149,11 +149,7 @@ defmodule HalC2.Orchestration.Rollback do
                 not (Map.has_key?(&1, "nativeTurnRef") and &1["nativeTurnRef"] == nil))
           )
 
-        head =
-          Enum.find_value(turns, fn turn ->
-            if turn["ordinal"] == target and target > 0,
-              do: get_in(turn, ["nativeTurnRef", "nativeId"])
-          end)
+        resumed = if target > 0, do: Enum.find(turns, &(&1["ordinal"] == target)), else: %{}
 
         {:ok,
          %{
@@ -176,7 +172,10 @@ defmodule HalC2.Orchestration.Rollback do
              dropped
              |> Enum.min_by(& &1["ordinal"], fn -> %{} end)
              |> get_in(["nativeTurnRef", "nativeId"]),
-           head: head,
+           head: get_in(resumed, ["nativeTurnRef", "nativeId"]),
+           # The conversation the head is in, for a provider whose thread can go on in a
+           # new one (Claude's `/clear`); nil for a turn that did not record it.
+           head_thread: get_in(resumed, ["nativeThreadRef", "nativeId"]),
            checkpoint: checkpoint,
            restore: restore,
            stale:

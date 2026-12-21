@@ -107,6 +107,11 @@ if SESSIONS:
         with open(transcript, "w") as f:
             for e in entries:
                 f.write(json.dumps({**e, "sessionId": session}) + "\n")
+# Without FAKE_SESSIONS, every process is in session fake-session-1 until a /clear; with
+# FAKE_CLAUDE_KEEPS_SESSION set, one started with --resume (and no --fork-session) is in the
+# session it resumed, as Claude Code's is.
+elif os.environ.get("FAKE_CLAUDE_KEEPS_SESSION") and "--resume" in sys.argv and "--fork-session" not in sys.argv:
+    session = os.path.basename(sys.argv[sys.argv.index("--resume") + 1]).removesuffix(".jsonl")
 # FAKE_CLAUDE_ARGV_LOG names a file each start appends its arguments to, as one JSON list.
 if os.environ.get("FAKE_CLAUDE_ARGV_LOG"):
     with open(os.environ["FAKE_CLAUDE_ARGV_LOG"], "a") as f:
