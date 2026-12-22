@@ -43,6 +43,7 @@ import {
   findOnScreen,
   fromMenu,
   listedRow,
+  openWorking,
   listedTitles,
   openMenu,
   palette,
@@ -1333,6 +1334,8 @@ step("it is not in the Working section", (ctx: ThreadsWorld) => {
 });
 
 step("the row for {string} reads {string}", async (ctx: World, title: string, label: string) => {
+  // A running or connecting thread is in the Working section, which starts folded.
+  await openWorking(ctx);
   expect(listedRow(ctx, title)?.thread.statusLabel).toBe(label);
   const lines = (await snapshot(ctx)).split("\n");
   expect(
@@ -1797,7 +1800,8 @@ step("the card for {string} has no background", async (ctx: World, title: string
 step(
   /^the first line of the card for "([^"]*)" ends with "([^"]*)" in (\w+)$/,
   async (ctx: World, title: string, text: string, name: string) => {
-    await ui(ctx);
+    // A busy thread is in the Working section, which starts folded.
+    await openWorking(ctx);
     const region = { ...rowRegion(ctx, title), height: 1 };
     const [first] = await regionRows(ctx, region);
     expect(first!.trimEnd().endsWith(text)).toBe(true);
@@ -1920,6 +1924,8 @@ step("a screen reader reaches a thread's status marker", async (ctx: ThreadsWorl
 
 step("it announces Working, Awaiting input or Pending approval", async (ctx: ThreadsWorld) => {
   // A terminal screen reader reads the text on screen, so each word must sit on the row itself.
+  // The working thread is in the Working section, which starts folded.
+  await openWorking(ctx);
   for (const word of Object.keys(STATUS_WORDS)) {
     const [first] = await cardLines(ctx, `Is ${word}`);
     expect(first!.endsWith(word)).toBe(true);

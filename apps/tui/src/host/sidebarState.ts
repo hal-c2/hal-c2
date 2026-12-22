@@ -10,6 +10,7 @@ import type {
 import type { OrchestrationShellSnapshot } from "../connection.ts";
 import { LIST_PANE_WIDTH } from "../layout.ts";
 import {
+  cardSection,
   type Row,
   type Selection,
   selectionEquals,
@@ -134,6 +135,8 @@ export interface TuiSidebarProject extends ShellSidebarProject {
  */
 export interface TuiSidebarState extends ShellSidebarState {
   readonly projects: ReadonlyArray<TuiSidebarProject>;
+  /** The threads the Working section lists (none while it is folded), newest user message first. */
+  readonly working: ReadonlyArray<TuiSidebarThread>;
   readonly rows: ReadonlyArray<TuiSidebarRow>;
   readonly filter: string;
   /** The rows at least partly inside the list viewport. */
@@ -278,7 +281,7 @@ function rowLines(
   const dot = chunk(status.glyph, { fg: ansi(status.color) });
   const mark = markOf(row.thread);
   const markText = mark === null ? "" : `[${mark}] `;
-  if (row.section !== "active") {
+  if (!cardSection(row.section)) {
     const titleBudget = Math.max(1, innerWidth - 4 - time.length - 1 - markText.length);
     return [
       styled(
@@ -329,6 +332,7 @@ export function buildTuiSidebarState(input: TuiSidebarStateInput): TuiSidebarSta
   const draft = input.draft ?? null;
   const selection = input.selection ?? null;
   const byBucket: Record<SidebarSection, TuiSidebarThread[]> = {
+    working: [],
     active: [],
     snoozed: [],
     settled: [],
@@ -450,6 +454,7 @@ export function buildTuiSidebarState(input: TuiSidebarStateInput): TuiSidebarSta
     scopeProjectKey: input.projectScopeId === null ? null : projectKey(input.projectScopeId),
     // Pinned threads stay in the active list, sorted with it, as the TUI always has.
     pinned: [],
+    working: byBucket.working,
     active: byBucket.active,
     snoozed: byBucket.snoozed,
     settled: byBucket.settled,
@@ -497,7 +502,7 @@ export function scrollWindow(
   const visibleRows = rows.filter((row) => row.top < end && row.top + row.lines.length > scrollTop);
   const lines: TuiSidebarLine[] = [];
   for (const row of visibleRows) {
-    const card = row.kind === "thread" && row.thread.section === "active";
+    const card = row.kind === "thread" && cardSection(row.thread.section);
     row.lines.forEach((text, part) => {
       const at = row.top + part;
       if (at < scrollTop || at >= end) return;

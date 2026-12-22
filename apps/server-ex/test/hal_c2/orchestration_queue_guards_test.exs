@@ -347,6 +347,46 @@ defmodule HalC2.OrchestrationQueueGuardsTest do
     assert shell["usageLimitResetAt"] == reset
   end
 
+  # #3609: the sweep decides on its continuation from a read of the thread and dispatches it
+  # after. A cancel that commits in between is the user's last word: the held queue stays
+  # held, and no message goes out for the stop.
+  test "a resume at the reset cancelled after the sweep decided releases nothing",
+       %{thread_id: thread_id} do
+    {:ok, _} = send_message(thread_id, "m1")
+    await_statuses(thread_id, ["running"])
+    {:ok, _} = send_message(thread_id, "m2")
+    await_statuses(thread_id, ["running", "queued"])
+    restart(thread_id)
+
+    {:ok, _} = send_message(thread_id, "m3", "usage limit m3", "start_immediately")
+    await_statuses(thread_id, ["interrupted", "failed", "queued"])
+    {:ok, _} = recover(thread_id)
+    restart(thread_id)
+
+    resume = decided(thread_id)
+    assert %{"type" => "queue.resume"} = resume
+    {:ok, _} = recover(thread_id, false)
+
+    assert {:error, %{"code" => "limit-resume-withdrawn"}} = Orchestration.dispatch(resume)
+    [_, _, held] = runs(current(thread_id))
+    assert %{"status" => "queued", "queueHeld" => true} = held
+  end
+
+  test "a continue at the reset cancelled after the sweep decided sends nothing",
+       %{thread_id: thread_id} do
+    {:ok, _} = send_message(thread_id, "m1", "usage limit m1", "start_immediately")
+    await_statuses(thread_id, ["failed"])
+    {:ok, _} = recover(thread_id)
+
+    continue = decided(thread_id)
+    assert %{"type" => "message.dispatch"} = continue
+    {:ok, _} = recover(thread_id, false)
+
+    assert {:error, %{"code" => "limit-resume-withdrawn"}} = Orchestration.dispatch(continue)
+    assert [%{"status" => "failed"}] = runs(current(thread_id))
+    assert ["m1"] = user_messages(thread_id)
+  end
+
   # Found by the orchestration property: the second stop leaves the recovery as it is, and
   # its unchanged write reached the store as a nil change.
   test "stopping a limited thread twice gives up its resume once", %{thread_id: thread_id} do
@@ -492,8 +532,9 @@ defmodule HalC2.OrchestrationQueueGuardsTest do
     HalC2.Orchestration.Recovery.settle(thread_id)
   end
 
-  # Resume at the reset, as the limit banner asks for the thread's current stop.
-  defp recover(thread_id) do
+  # Resume at the reset (or cancel that, `auto` false), as the limit banner asks for the
+  # thread's current stop.
+  defp recover(thread_id, auto \\ true) do
     shell = HalC2.Projection.Shell.thread_shell(current(thread_id))
 
     Orchestration.dispatch(%{
@@ -502,9 +543,15 @@ defmodule HalC2.OrchestrationQueueGuardsTest do
       "limitRecovery" => %{
         "runId" => shell["latestRunId"],
         "resetAt" => shell["usageLimitResetAt"],
-        "autoResume" => true
+        "autoResume" => auto
       }
     })
+  end
+
+  # What the recovery sweep a week on decides on for the thread, before it dispatches it.
+  defp decided(thread_id) do
+    later = System.system_time(:millisecond) + 7 * 86_400_000
+    HalC2.Orchestration.LimitRecovery.decide(thread_id, later)
   end
 
   # The recovery sweep a week on, past every reset the fake reports.
