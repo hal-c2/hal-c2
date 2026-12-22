@@ -24,7 +24,9 @@ defmodule HalC2.Subprocess.Durable do
       not be written to `revoked`: a program without it gets no credential back.
       A revocation neither took yet, and what a restore holds back while `revoked` cannot
       be read, wait in memory (`start_link/1`). The first is also kept in the MC's own
-      data dir (`durable-revoked`), so no later MC restores it either.
+      data dir (`durable-revoked`), so no later MC restores it either;
+    * `lapsed`, the MCP credentials that lapsed since the last save, which a restore
+      hands back lapsed (`lapsed/2`).
 
   An MC talks to the dir through an ordinary tracked Exile program, the helper
   (`attach_args/2`), so `HalC2.Subprocess` reads and writes it as any other. The MC
@@ -520,7 +522,7 @@ defmodule HalC2.Subprocess.Durable do
   program: what timers it held are gone, so what they guarded runs now.
   """
   def restored(state, field, channel, snapshot) do
-    {mcp, held} = unrevoked(snapshot.mcp, snapshot.dir)
+    {mcp, held} = snapshot.mcp |> still_lapsed(snapshot.dir) |> unrevoked(snapshot.dir)
     HalC2.Mcp.restore(mcp)
     Process.put(@mcp, {snapshot.dir, mcp, generation()})
     hold(snapshot.dir, held)
@@ -561,10 +563,8 @@ defmodule HalC2.Subprocess.Durable do
     if tokens == [] and held == [] do
       :ok
     else
-      prefix = hash(thread_id) <> "-"
-
       results =
-        for dir <- dirs(), String.starts_with?(Path.basename(dir), prefix) do
+        for dir <- thread_dirs(thread_id) do
           hold(dir, [])
           tokens = tokens ++ for({^dir, {token, _caller, _at}} <- held, do: token)
           # Out of the runtime's next save as well, which may keep what the one before it
@@ -594,6 +594,58 @@ defmodule HalC2.Subprocess.Durable do
 
       Enum.find(results, :ok, &match?({:error, _}, &1))
     end
+  end
+
+  @doc """
+  `HalC2.Mcp` let `token` of `thread_id` lapse. An idle program saves nothing, so its last
+  save still holds the credential as a live one: the lapse is kept beside it, and a
+  restore hands it back lapsed instead of with a new idle day. `unlapsed/2` once a run
+  has it answer again.
+  """
+  # Writes only the fixed `lapsed` name in a program dir the MC made.
+  # sobelow_skip ["Traversal.FileModule"]
+  def lapsed(thread_id, token) do
+    for dir <- thread_dirs(thread_id),
+        {:error, reason} <- [File.write(Path.join(dir, "lapsed"), [token, ?\n], [:append])] do
+      Logger.warning(
+        "durable #{dir}: lapse not saved (#{inspect(reason)}), " <>
+          "a crash of the MC would give its MCP credential another idle day"
+      )
+    end
+
+    :ok
+  end
+
+  @doc "The lapsed credential `token` of `thread_id` answers again (`lapsed/2`)."
+  # Rewrites only the fixed `lapsed` name in a program dir the MC made.
+  # sobelow_skip ["Traversal.FileModule"]
+  def unlapsed(thread_id, token) do
+    for dir <- thread_dirs(thread_id),
+        path = Path.join(dir, "lapsed"),
+        {:ok, text} <- [File.read(path)],
+        do: File.write(path, String.replace(text, token <> "\n", ""))
+
+    :ok
+  end
+
+  # Reads only the fixed `lapsed` name in a program dir the MC made.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp still_lapsed(credentials, dir) do
+    case File.read(Path.join(dir, "lapsed")) do
+      {:ok, text} ->
+        lapsed = String.split(text, "\n", trim: true)
+
+        for {token, caller, last_alive} <- credentials,
+            do: {token, caller, if(token in lapsed, do: :lapsed, else: last_alive)}
+
+      {:error, _} ->
+        credentials
+    end
+  end
+
+  defp thread_dirs(thread_id) do
+    prefix = hash(thread_id) <> "-"
+    Enum.filter(dirs(), &String.starts_with?(Path.basename(&1), prefix))
   end
 
   # A revocation a program dir refused, kept where the MC itself keeps its data: the MC

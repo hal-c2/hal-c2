@@ -109,6 +109,7 @@ defmodule HalC2.DurableScopesProofTest do
       "HalC2.Subprocess.Durable.enabled?/0" => @outside,
       "HalC2.Subprocess.Durable.deaf?/1" => @durable_io,
       "HalC2.Subprocess.Durable.flushed/2" => @durable_io,
+      "HalC2.Subprocess.Durable.lapsed/2" => @durable_io,
       "HalC2.Subprocess.Durable.launch/3" => @durable_io,
       "HalC2.Subprocess.Durable.leaving/2" => @durable_io,
       "HalC2.Subprocess.Durable.mark/1" => @durable_io,
@@ -123,6 +124,7 @@ defmodule HalC2.DurableScopesProofTest do
       "HalC2.Subprocess.Durable.scope/1" => @durable_io,
       "HalC2.Subprocess.Durable.start_link/1" => @outside,
       "HalC2.Subprocess.Durable.stderr_tail/2" => @durable_io,
+      "HalC2.Subprocess.Durable.unlapsed/2" => @durable_io,
       "HalC2.Subprocess.Durable.status/1" => @durable_io,
       "HalC2.Subprocess.Durable.stop_all/1" => @outside,
       "HalC2.Subprocess.Durable.survivors_peek/0" => @durable_io

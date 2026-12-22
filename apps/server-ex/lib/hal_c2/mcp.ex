@@ -8,9 +8,10 @@ defmodule HalC2.Mcp do
   streamable HTTP transport, answered with plain JSON). Each thread has its own
   bearer credential (`server/2`), given to that thread's agent, so every tool call
   acts as the thread that made it. A credential lapses after a day without MCP
-  traffic while its thread has no run in progress (`:mcp_liveness_ms`), and is
-  revoked when the thread's provider session stops (`revoke/1`) or its thread
-  is archived.
+  traffic while its thread has no run in progress (`:mcp_liveness_ms`): it is refused
+  until the thread's next run, which the same credential serves, as the provider session
+  still holds it. It is revoked, for good, when the thread's provider session stops
+  (`revoke/1`) or its thread is archived.
 
   The credentials and sessions live in tables that outlive a crash of this server
   (`HalC2.Heir`), so the agents running keep their tools while it starts again, and a
@@ -42,7 +43,8 @@ defmodule HalC2.Mcp do
   and to an access ceiling, the broadest runtime mode it may launch or message threads
   in. It acts as no thread: the tools that act as the calling thread refuse it, and a
   launch takes the project's defaults clamped to the ceiling (`HalC2.Mcp.Tools`). It
-  lapses like a thread's when idle, and `revoke_outside/1` ends it at once.
+  ends when idle as long as a thread's takes to lapse, for no run could bring it back,
+  and `revoke_outside/1` ends it at once.
 
   Tool definitions (`priv/mcp_tools.json`, `priv/mcp_mc_tools.json`) and the instructions
   agents get (`priv/mcp_instructions.md`) are edited in place.
@@ -117,8 +119,9 @@ defmodule HalC2.Mcp do
   end
 
   @doc """
-  Whether the live credential of `thread_id` on `instance` still matches
-  what the user lets its agent reach, so a runtime can keep its session.
+  Whether the credential of `thread_id` on `instance` still matches what the
+  user lets its agent reach, so a runtime can keep its session: one that
+  lapsed while the thread was idle answers again in the run that asks.
   No credential is prepared: a session opened without a server (this
   server was down, or the thread could not be read) has no token a flip
   could strand, and it gains one at its next ordinary relaunch. A session
@@ -610,15 +613,26 @@ defmodule HalC2.Mcp do
   end
 
   # A credential stays alive while its agent calls in or its thread has a run in
-  # progress; an idle one lapses.
+  # progress; an idle one lapses. A thread's is kept as `:lapsed`, not deleted: the live
+  # session carries it still, and runtimes keep that session for the next run (#3152).
+  # The run brings it back only while it carries what the user lets the agent reach now,
+  # as a rotation would have ended it otherwise.
+  defp alive(token, caller, :lapsed) do
+    if running?(caller.thread_id) and current?(caller, wanted(caller.thread_id)) do
+      HalC2.Subprocess.Durable.unlapsed(caller.thread_id, token)
+      used(token)
+    else
+      :expired
+    end
+  end
+
   defp alive(token, caller, last_alive) do
-    now = System.monotonic_time(:millisecond)
+    idle = System.monotonic_time(:millisecond) - last_alive
 
     cond do
-      now - last_alive <= Application.get_env(:hal_c2, :mcp_liveness_ms, @liveness_ms) or
+      idle <= Application.get_env(:hal_c2, :mcp_liveness_ms, @liveness_ms) or
           (caller.thread_id != nil and running?(caller.thread_id)) ->
-        :ets.update_element(@table, token, {3, now})
-        :ok
+        used(token)
 
       caller.thread_id == nil ->
         :ets.delete(@table, token)
@@ -626,10 +640,19 @@ defmodule HalC2.Mcp do
         :expired
 
       true ->
-        forget(caller.thread_id, {token, :_, :_})
+        if :ets.update_element(@table, token, {3, :lapsed}),
+          do: HalC2.Subprocess.Durable.lapsed(caller.thread_id, token)
+
         drop_sessions(%{thread_id: caller.thread_id, instance: caller.instance})
         :expired
     end
+  end
+
+  # Expired once a revocation has deleted the credential since it was looked up.
+  defp used(token) do
+    if :ets.update_element(@table, token, {3, System.monotonic_time(:millisecond)}),
+      do: :ok,
+      else: :expired
   end
 
   defp running?(thread_id) do
@@ -986,8 +1009,8 @@ defmodule HalC2.Mcp do
 
   # Resolves the thread's credential on `instance`: a still-valid one whose
   # capabilities still match what the user lets agents reach is reused (a
-  # thread that left its session and came back keeps it); a mismatch rotates,
-  # revoking the old token as the new one is minted.
+  # thread that left its session and came back keeps it); a mismatch or a lapse
+  # rotates, revoking the old token as the new one is minted.
   # `outside/2`: a new credential for an agent outside any thread.
   @impl true
   def handle_call({:outside, project_id, access}, _from, state) do
@@ -1023,17 +1046,17 @@ defmodule HalC2.Mcp do
   end
 
   # `for_agent/2`, at session preparation: like `:credential`, except a
-  # credential whose capabilities no longer match the settings rotates —
-  # the old token is revoked as its replacement is minted, and the caller
-  # hands the new one to the session it is about to open.
+  # credential that lapsed, or whose capabilities no longer match the settings,
+  # rotates — the old token is revoked as its replacement is minted, and the
+  # caller hands the new one to the session it is about to open.
   # `{capabilities, plugin}` is what `wanted/1` read for the thread, in the caller.
   def handle_call({:prepare, thread_id, instance, capabilities, plugin}, _from, state) do
     wanted = {capabilities, plugin}
 
     token =
       case :ets.match_object(@table, {:_, %{thread_id: thread_id, instance: instance}, :_}) do
-        [{token, caller, _} | _] ->
-          if carries(caller) == wanted do
+        [{token, caller, last_alive} | _] ->
+          if last_alive != :lapsed and carries(caller) == wanted do
             token
           else
             forget(thread_id, {token, :_, :_})
@@ -1061,13 +1084,17 @@ defmodule HalC2.Mcp do
   @doc """
   Honours credentials an earlier MC gave a program this one reattached to, each kept
   to its thread's plugin's tools when the thread is (`kept_to/1`), whatever it carried.
+  The idle day of one still alive starts again, for this VM has another clock; one that
+  had lapsed still waits for its thread's next run.
   """
   def restore(credentials) do
     if :ets.whereis(@table) != :undefined do
       now = System.monotonic_time(:millisecond)
 
-      for {token, caller, _} <- credentials,
-          do: :ets.insert(@table, {token, restored(caller), now})
+      for {token, caller, last_alive} <- credentials do
+        last_alive = if last_alive == :lapsed, do: :lapsed, else: now
+        :ets.insert(@table, {token, restored(caller), last_alive})
+      end
     else
       # The reattached agent's every HAL-C2 tool call will be refused.
       if credentials != [],
