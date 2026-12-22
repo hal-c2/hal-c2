@@ -80,7 +80,6 @@ defmodule HalC2.Orchestration.Recovery do
     # one that ended, and `continue/0` may resume it to report as it should.
     reconciled = Map.new(threads, &{&1, HalC2.Orchestration.Delegation.reconcile(&1)})
     {shut_down, shut_down_threads} = take_shut_down()
-    HalC2.PersistentTerm.put({__MODULE__, :delegating}, Enum.uniq(threads ++ shut_down_threads))
 
     settled =
       for thread_id <- threads,
@@ -92,6 +91,12 @@ defmodule HalC2.Orchestration.Recovery do
     # A thread settled again here (its program survived the stop but not the boot)
     # goes by what this boot found.
     settled = settled ++ Enum.reject(shut_down, &List.keymember?(settled, elem(&1, 0), 0))
+
+    # Each may have cut short a task of its caller, whose own row need not show it: its
+    # program outlived the stop, or the turn that delegated was rolled back.
+    cut = Enum.uniq(threads ++ shut_down_threads)
+    delegating = Enum.uniq(cut ++ Enum.flat_map(cut, &delegator/1))
+    HalC2.PersistentTerm.put({__MODULE__, :delegating}, delegating)
 
     # Their sidebar rows too, or a client connecting right away would see "running".
     for {thread_id, _} <- settled, do: HalC2.Streams.flush_shell(thread_id)

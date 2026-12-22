@@ -241,6 +241,122 @@ defmodule HalC2.Orchestration.DelegationTest do
     end
   end
 
+  # The MC stopped cleanly: `shut_down/0` interrupts the child before the MC goes, so the
+  # boot finds it ended already (review of hal-c2#3718).
+  describe "a task whose child a clean stop interrupted" do
+    # The next boot reads what the stop settled from the MC's own database.
+    setup %{tmp_dir: dir} do
+      home = Application.get_env(:hal_c2, :home)
+      Application.put_env(:hal_c2, :home, dir)
+      on_exit(fn -> Application.put_env(:hal_c2, :home, home) end)
+    end
+
+    defp stop_and_boot do
+      for id <- ["p", "c"], do: :ok = HalC2.Streams.flush_shell(id)
+      :ok = Recovery.shut_down()
+      Recovery.run()
+      Recovery.continue()
+    end
+
+    defp commit_p(entities), do: {:ok, _} = HalC2.Streams.commit("p", :thread, entities)
+
+    test "wakes its caller, whose turn was over and whose row waits on the task" do
+      delegate("running")
+      commit_p([run("pr", 1, "completed", %{"completedAt" => @at})])
+      stop_and_boot()
+
+      assert %{"status" => "interrupted", "completionDelivery" => %{"state" => "delivered"}} =
+               task()
+
+      assert woken?()
+    end
+
+    # The turn that delegated was rolled back, so the row shows nothing of the task.
+    test "wakes its caller, whose row shows no work" do
+      delegate("running")
+
+      commit_p([
+        run("pr", 1, "rolled_back", %{"completedAt" => @at}),
+        {"turn-item", "turn-item:subagent:task", %{"s" => %{"runId" => "pr"}}}
+      ])
+
+      :ok = HalC2.Streams.flush_shell("p")
+      {"thread", row} = HalC2.Shell.row(node(), "p")
+      assert {row["activityRunStatus"], row["runningBackgroundTasks"]} == {nil, []}
+      stop_and_boot()
+
+      assert %{"status" => "interrupted", "completionDelivery" => %{"state" => "delivered"}} =
+               task()
+
+      assert woken?()
+    end
+
+    test "wakes nobody when the child had ended before the stop" do
+      delegate("completed")
+      commit_p([run("pr", 1, "completed", %{"completedAt" => @at})])
+      stop_and_boot()
+
+      assert %{"status" => "completed", "completionDelivery" => %{"state" => "disposed"}} =
+               task()
+
+      refute woken?()
+    end
+
+    # A monitor runs until it is stopped, so the child had ended all the same.
+    test "wakes nobody when all the child had left was a monitor" do
+      delegate("completed")
+      commit_p([run("pr", 1, "completed", %{"completedAt" => @at})])
+
+      monitor = %{
+        "id" => "turn-item:monitor",
+        "runId" => "cr",
+        "ordinal" => 1,
+        "type" => "dynamic_tool",
+        "toolName" => "Monitor",
+        "input" => %{"command" => "tail -f log/dev.log"},
+        "status" => "running"
+      }
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [{"turn-item", monitor["id"], %{"s" => monitor}}])
+
+      stop_and_boot()
+
+      assert %{"status" => "completed", "completionDelivery" => %{"state" => "disposed"}} =
+               task()
+
+      refute woken?()
+    end
+
+    test "waits on a child the boot asks to continue" do
+      continue = {HalC2.Upgrade, :continue_threads}
+      :persistent_term.put(continue, true)
+      on_exit(fn -> :persistent_term.erase(continue) end)
+      start_supervised!(HalC2.Orchestration.Effects)
+      working_provider()
+      delegate("running")
+      commit_p([run("pr", 1, "completed", %{"completedAt" => @at})])
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          {"run", "cr", %{"s" => %{"providerThreadId" => "ct"}}},
+          {"provider-thread", "ct",
+           %{"s" => %{"id" => "ct", "nativeThreadRef" => %{"nativeId" => "native"}}}}
+        ])
+
+      stop_and_boot()
+
+      :ok = HalC2.Orchestration.Effects.drain("c")
+
+      assert [%{"status" => "interrupted"}, %{"id" => id}] =
+               "c" |> HalC2.Streams.state() |> StreamState.list("run")
+
+      assert id != "cr"
+      assert %{"status" => "running"} = task()
+      refute woken?()
+    end
+  end
+
   # Review of hal-c2#2412: the Stop's mark (`stopRequestedAt`) outlived the Stop, so every
   # later boot finished that Stop again.
   describe "the mark of the caller's Stop" do

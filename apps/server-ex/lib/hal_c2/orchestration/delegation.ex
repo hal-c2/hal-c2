@@ -708,7 +708,8 @@ defmodule HalC2.Orchestration.Delegation do
   launching) failed; later a child may be about to launch, so Recovery leaves those
   out. The caller of a task that ended before the stop is not woken; its turn is long
   over. One whose child the restart cut short, with nothing continuing it, is (not
-  `boot?`): it still waits for that child (hal-c2#3649).
+  `boot?`): it still waits for that child (hal-c2#3649). A clean stop interrupts the
+  child before the MC goes, so with `boot?` a child cut short is left for the later call.
   Returns how many it settled.
   """
   def reconcile(parent_id, boot? \\ true) do
@@ -924,9 +925,15 @@ defmodule HalC2.Orchestration.Delegation do
       boot? and not begun?(child, task) -> {"failed", :unsent, nil}
       runs == [] or not begun?(child, task) -> nil
       not quiet?(child) or continuing?(child, continuations) -> nil
-      true -> last_end(child, runs)
+      true -> ended(last_end(child, runs), boot?)
     end
   end
+
+  # At boot, a child the stop cut short did not end: `Recovery.continue/0` may resume it,
+  # and its caller is told once nothing does.
+  defp ended({"interrupted", %{"cutOffBy" => by}, _at}, true) when is_binary(by), do: nil
+  defp ended({"interrupted", %{"status" => "completed"}, _at}, true), do: nil
+  defp ended(last_end, _boot?), do: last_end
 
   # Whether the child began `task`: a follow-up (`follow_up/5`) once its message's run is
   # in; any other task from the child's first run, which its launch starts.
@@ -1106,12 +1113,18 @@ defmodule HalC2.Orchestration.Delegation do
 
   defp held_wake?(_messages, _run), do: false
 
-  defp cut_off?(child, run),
-    do:
-      Enum.any?(
-        StreamState.list(child, "turn-item"),
-        &(&1["runId"] == run["id"] and HalC2.Orchestration.Recovery.cut_off?(&1))
-      )
+  # Whether a restart ended background work the child's finished `run` owed, asked of the
+  # items as it found them: a monitor it ended was not waited on (`owed_work?/1`).
+  defp cut_off?(child, run) do
+    items =
+      for item <- StreamState.list(child, "turn-item"),
+          item["runId"] == run["id"] and HalC2.Orchestration.Recovery.cut_off?(item),
+          do: Map.put(item, "status", "running")
+
+    [latest_run: run, provider_threads: [], turn_items: items]
+    |> HalC2.Projection.BackgroundWork.derive()
+    |> Enum.any?(&owed_work?/1)
+  end
 
   # Runs stored without an ordinal read 0, as in `Shell.latest_run/1`; a bare
   # `max_by` would let `nil` win outright (it sorts above integers).
