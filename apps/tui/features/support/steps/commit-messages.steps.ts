@@ -8,13 +8,16 @@ import { step } from "../../steps.ts";
 import {
   focusPanel,
   gitState,
+  hostMode,
   PR_URL,
+  runFromPanel,
+  serverResult,
   setCheckout,
   settle,
   statusText,
   vcsStatus,
 } from "../gitWorld.ts";
-import type { World } from "../world.ts";
+import { pressKey, typeText, type World } from "../world.ts";
 
 step(
   "the branch {string} is pushed and has the open pull request #{int}",
@@ -73,3 +76,37 @@ step(
     expect(gitState(ctx).log.map((line) => line.text.trim())).toContain(PR_URL);
   },
 );
+
+// --- a merge resolved entirely in favour of the current branch ----------------------------
+
+// The tree is clean, but the MC's status says a merge waits on its commit.
+step("a resolved merge has no changes against HEAD", (ctx: World) => {
+  setCheckout(ctx, vcsStatus({ mergeInProgress: true }));
+  ctx.fake!.setGitOutcome({
+    kind: "succeed",
+    result: serverResult("commit", { subject: "Merge branch 'theirs'" }),
+  });
+});
+
+step("the user commits", async (ctx: World) => {
+  await runFromPanel(ctx, "Commit");
+  expect(hostMode(ctx)).toBe("commit");
+  await typeText(ctx, "Merge branch 'theirs'");
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+});
+
+// The MC records the second parent; the client asks it to commit and shows the commit.
+step("the merge commit records both parents", async (ctx: World) => {
+  const screen = await settle(ctx);
+  expect(ctx.fake!.gitCalls).toEqual([
+    {
+      method: "runGitStackedAction",
+      cwd: expect.any(String),
+      action: "commit",
+      commitMessage: "Merge branch 'theirs'",
+    },
+  ]);
+  expect(statusText(ctx)).toBe("Committed 1a2b3c4");
+  expect(screen).toContain("Committed 1a2b3c4");
+});

@@ -5,6 +5,7 @@ import {
   buildGitMenuItems,
   buildGitPanelActions,
   gitActionNeedsCommitMessage,
+  hasSomethingToCommit,
   resolveGitQuickAction,
   type GitPanelAction,
 } from "../gitActions.logic.ts";
@@ -144,7 +145,9 @@ export function buildTuiGitState(input: {
             `${fileCount} ${fileCount === 1 ? "file" : "files"} · +${status.workingTree.insertions} -${status.workingTree.deletions}`,
             room,
           )
-        : "working tree clean",
+        : status.mergeInProgress
+          ? clip("merge in progress, ready to commit", room)
+          : "working tree clean",
     commitPrompt: input.commitPrompt,
     // The newest lines that fit a short pane; an error is always the last and stays.
     // An error's reason is the part to read, so it is not clipped: the panel wraps it.
@@ -206,7 +209,7 @@ export type GitRunPlan =
  */
 export function planGitRun(action: GitStackedAction, status: VcsStatusResult | null): GitRunPlan {
   if (!gitActionNeedsCommitMessage(action)) return { kind: "run", action };
-  if (status && !status.hasWorkingTreeChanges) {
+  if (status && !hasSomethingToCommit(status)) {
     if (action === "commit_push") return { kind: "run", action: "push" };
     if (action === "commit_push_pr") return { kind: "run", action: "create_pr" };
     return { kind: "nothing", message: "Nothing to commit." };

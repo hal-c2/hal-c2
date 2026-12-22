@@ -522,7 +522,7 @@ Feature: Committing with written or generated messages
     And "b.txt" remains uncommitted
 
   # Upstream #35778: Commit finishes a merge resolved to the current branch's tree.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Commit finishes a merge resolved entirely in favour of the current branch
     Given a resolved merge has no changes against HEAD
     When the user commits

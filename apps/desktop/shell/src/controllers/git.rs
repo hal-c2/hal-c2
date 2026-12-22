@@ -59,6 +59,13 @@ fn flag(status: &Status, key: &str) -> bool {
     status.get(key).and_then(Json::as_bool).unwrap_or(false)
 }
 
+/// Whether a commit has something to record: changes, or a merge waiting
+/// on its commit, which a tree resolved to HEAD's leaves clean (upstream
+/// #35778). hasSomethingToCommit in apps/tui/src/gitActions.logic.ts.
+fn committable(status: &Status) -> bool {
+    flag(status, "hasWorkingTreeChanges") || flag(status, "mergeInProgress")
+}
+
 /// Effect's Option on the wire: {_tag: "Some", value}.
 fn some(option: Option<&Json>) -> String {
     option.map_or_else(String::new, |o| text(o, "value"))
@@ -232,7 +239,7 @@ fn quick_action(status: Option<&Status>, busy: bool) -> Quick {
         return Quick::hint("Commit", "Git status is unavailable.");
     };
     let t = terms(s);
-    let changes = flag(s, "hasWorkingTreeChanges");
+    let changes = committable(s);
     let pr = open_pr(s);
     let ahead = count(s, "aheadCount") > 0;
     let behind = count(s, "behindCount") > 0;
@@ -339,7 +346,7 @@ fn menu_reason(status: Option<&Status>, busy: bool, id: &str) -> String {
     if !has_branch(s) {
         return format!("Checkout a branch before creating a {}.", t.short_label);
     }
-    if flag(s, "hasWorkingTreeChanges") {
+    if committable(s) {
         return format!("Commit changes before creating a {}.", t.short_label);
     }
     format!("No commits are ready for a {}.", t.short_label)
@@ -351,7 +358,7 @@ fn menu_reason(status: Option<&Status>, busy: bool, id: &str) -> String {
 fn menu_items(status: Option<&Status>, busy: bool) -> Vec<Json> {
     let Some(s) = status else { return Vec::new() };
     let t = terms(s);
-    let changes = flag(s, "hasWorkingTreeChanges");
+    let changes = committable(s);
     let pr = open_pr(s);
     let behind = count(s, "behindCount") > 0;
     let remote_ready = flag(s, "hasUpstream") || flag(s, "hasPrimaryRemote");
@@ -818,6 +825,7 @@ impl Git {
                 "branch": if current.is_some() && has_branch(s) { json!(text(&Json::Object(s.clone()), "refName")) } else { Json::Null },
                 "isDefaultRef": flag(s, "isDefaultRef"),
                 "files": files,
+                "mergeInProgress": flag(s, "mergeInProgress"),
                 "pendingDefaultBranch": pending,
                 "publishing": publishing,
                 "progress": progress,
@@ -906,7 +914,7 @@ impl Git {
                 && (action == "commit"
                     || current
                         .as_ref()
-                        .is_some_and(|s| flag(s, "hasWorkingTreeChanges")));
+                        .is_some_and(committable));
             self.pending = Some(Pending {
                 action: action.to_owned(),
                 branch,

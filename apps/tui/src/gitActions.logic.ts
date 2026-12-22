@@ -137,6 +137,14 @@ export function featureBranchUnavailableReason(input: {
   return null;
 }
 
+/**
+ * Whether a commit has something to record: changes in the working tree, or a merge
+ * waiting on its commit, which a tree resolved to HEAD's leaves clean (upstream #35778).
+ */
+export function hasSomethingToCommit(status: VcsStatusResult): boolean {
+  return status.hasWorkingTreeChanges || status.mergeInProgress === true;
+}
+
 /** The single most-relevant action for the current branch state. */
 export function resolveGitQuickAction(
   status: VcsStatusResult | null,
@@ -164,7 +172,7 @@ export function resolveGitQuickAction(
 
   const pr = changeRequestName(status);
   const hasBranch = status.refName !== null;
-  const hasChanges = status.hasWorkingTreeChanges;
+  const hasChanges = hasSomethingToCommit(status);
   const hasOpenPr = status.pr?.state === "open";
   const isAhead = status.aheadCount > 0;
   const hasDefaultBranchDelta = (status.aheadOfDefaultCount ?? status.aheadCount) > 0;
@@ -283,7 +291,7 @@ export function buildGitMenuItems(status: VcsStatusResult | null, isBusy: boolea
 
   const pr = changeRequestName(status);
   const hasBranch = status.refName !== null;
-  const hasChanges = status.hasWorkingTreeChanges;
+  const hasChanges = hasSomethingToCommit(status);
   const hasOpenPr = status.pr?.state === "open";
   const isBehind = status.behindCount > 0;
   const hasDefaultBranchDelta = (status.aheadOfDefaultCount ?? status.aheadCount) > 0;
@@ -333,7 +341,7 @@ function menuItemDisabledHint(
     return "No local commits to push.";
   }
   if (status.behindCount > 0) return `Pull or rebase before creating a ${pr}.`;
-  if (status.hasWorkingTreeChanges) return `Commit changes before creating a ${pr}.`;
+  if (hasSomethingToCommit(status)) return `Commit changes before creating a ${pr}.`;
   return `No commits are ready for a ${pr}.`;
 }
 
