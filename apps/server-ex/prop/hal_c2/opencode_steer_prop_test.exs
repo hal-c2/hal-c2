@@ -360,6 +360,19 @@ defmodule HalC2.OpencodeSteerPropTest do
     end
 
     reply(queued, ending, [], msg)
+    await_prompted()
+    reply(queued, ending, [], msg)
+  end
+
+  # Waits until the running turn's prompt is out. Its run starts just before the runtime
+  # names OpenCode's session and sends the prompt, in the one call that starts the turn,
+  # so once the runtime answers another it has done both. A message sent to an idle
+  # thread is answered after that call; one the queue starts is not.
+  defp await_prompted do
+    case Registry.lookup(HalC2.Acp.Registry, @tid) do
+      [{runtime, _}] -> :sys.get_state(runtime, @wait_ms)
+      [] -> :ok
+    end
   end
 
   # `outcome`: whether the steer's loop, if it runs one of its own, answers, fails, or

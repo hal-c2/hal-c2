@@ -329,7 +329,7 @@ defmodule HalC2.Orchestration.Recovery do
       HalC2.Streams.transact(thread_id, :thread, fn state ->
         changes =
           changes(state, Entities.now(), trigger, capturing) ++
-            unsent(state) ++ note(state, thread_id)
+            unsent(state) ++ note(state, thread_id, "The server")
 
         requeued? =
           Enum.any?(
@@ -392,15 +392,24 @@ defmodule HalC2.Orchestration.Recovery do
     sessions != [] and Enum.all?(sessions, &(&1["status"] == "stopped"))
   end
 
-  # What the agent hears on its next turn about the background work of its finished
-  # turn that the settle ends (`restartNote`, which `HalC2.Orchestration.Handoff` hands
-  # over once). A continuation about it says so itself, and its run takes the note unsaid.
-  defp note(state, thread_id) do
+  @doc """
+  The change that tells the agent, on its next turn, which background work of its
+  finished turn ended with its provider process (`restartNote`, which
+  `HalC2.Orchestration.Handoff` hands over once). Whatever ends that work between boots
+  commits this with it, read from the state before: nothing later finds the work still
+  running. None when the turn left none.
+  """
+  def background_note(state, thread_id), do: note(state, thread_id, "The process you ran in")
+
+  # The same for what `stopped`. A restart's continuation about the work says so itself,
+  # and its run takes the note unsaid.
+  defp note(state, thread_id, stopped) do
     with %{"status" => "completed"} = run <- latest_run(state),
          [_ | _] = work <- ended_work(state, run),
          %{} = thread <- StreamState.get(state, "thread")[thread_id],
          text =
-           "The server stopped after your last turn, which ended the background work " <>
+           stopped <>
+             " stopped after your last turn, which ended the background work " <>
              "it had left running: " <>
              Enum.map_join(work, ", ", &named/1) <>
              ". None of it is running now; start again what you still need.",
@@ -448,7 +457,8 @@ defmodule HalC2.Orchestration.Recovery do
   never ended it, and boot is otherwise the first to. The periodic check
   (`HalC2.Orchestration.IdleSessions`) calls it for a subagent no process drives whose
   task waits on that work (hal-c2#525), which then settles as interrupted
-  (`cut_off?/1`). Returns how many items it ended.
+  (`cut_off?/1`). The thread's next turn hears what ended (`background_note/2`). Returns
+  how many items it ended.
   """
   def end_orphaned_work(thread_id) do
     HalC2.Streams.transact(thread_id, :thread, fn state ->
@@ -478,7 +488,8 @@ defmodule HalC2.Orchestration.Recovery do
           _ -> []
         end
 
-      {changes, length(changes)}
+      note = if changes == [], do: [], else: background_note(state, thread_id)
+      {changes ++ note, length(changes)}
     end)
   end
 

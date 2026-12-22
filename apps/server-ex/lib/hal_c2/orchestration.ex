@@ -2077,7 +2077,7 @@ defmodule HalC2.Orchestration do
          listed? = (row["runningBackgroundTasks"] || row["pendingBackgroundTasks"] || []) != [],
          {[_ | _], _rosters} <-
            HalC2.Streams.transact(thread_id, :thread, fn state ->
-             {session, rosters} = left_work(state, listed?)
+             {session, rosters} = left_work(state, thread_id, listed?)
              {session ++ rosters, {session, rosters}}
            end) do
       HalC2.Orchestration.NativeSubagent.settle_children(thread_id, "interrupted")
@@ -2094,13 +2094,20 @@ defmodule HalC2.Orchestration do
   # source's runtime's work, which no runtime here owns or ends), emptied. Neither
   # while a run is active, its process up and the work its own. A task the thread
   # delegated runs on in its own thread, and a monitor that runs for the life of a
-  # session (`persistent`) is not listed.
-  defp left_work(state, listed?) do
+  # session (`persistent`) is not listed. The agent's next turn hears what its last one
+  # lost (`Recovery.background_note/2`): boot would find nothing left running to name.
+  defp left_work(state, thread_id, listed?) do
     if Enum.any?(StreamState.list(state, "run"), &(&1["status"] in @active_statuses)) do
       {[], []}
     else
       at = Entities.now()
+
       session = if listed?, do: session_work(state, at), else: []
+
+      note =
+        if session == [],
+          do: [],
+          else: HalC2.Orchestration.Recovery.background_note(state, thread_id)
 
       rosters =
         for %{"pendingBackgroundTasks" => [_ | _]} = thread <-
@@ -2113,7 +2120,7 @@ defmodule HalC2.Orchestration do
                 &Map.merge(&1, %{"pendingBackgroundTasks" => [], "updatedAt" => at})
               )
 
-      {Enum.reject(session, &is_nil/1), Enum.reject(rosters, &is_nil/1)}
+      {Enum.reject(session ++ note, &is_nil/1), Enum.reject(rosters, &is_nil/1)}
     end
   end
 
