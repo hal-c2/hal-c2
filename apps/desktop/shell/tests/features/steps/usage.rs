@@ -1133,8 +1133,8 @@ pub fn register(steps: &mut Steps) {
             },
         )
     });
-    // The chart. Drawing it and following the pointer are UsageChart.qml's
-    // (tst_UsagePage.qml); these read what the page is given to draw.
+    // The chart. Drawing it and following the pointer are UsageChart.qml's;
+    // these read what the page is given to draw.
     steps.step(
         "Codex and Claude both have usage in the past (?:7 days|24 hours)",
         |world, _, _| {
@@ -1520,6 +1520,68 @@ pub fn register(steps: &mut Steps) {
             |w| format!("usage to say {}; the page is {}", c[0], show(&usage(w))),
         )
     });
+    // What UsagePage.qml itself shows.
+    steps.step(&format!("the usage page says {Q}"), |world, c, _| {
+        world.wait_for_with(
+            |w| usage(w)["detail"] == json!(c[0]),
+            |w| format!("usage to say {}; the page is {}", c[0], show(&usage(w))),
+        )?;
+        let brick = usage_brick(world)?;
+        expect!(brick.shows(world, &c[0])?, "the page to show {}", c[0]);
+        Ok(())
+    });
+    steps.step("the usage page offers no window", |world, _, _| {
+        let brick = usage_brick(world)?;
+        for days in [1, 7, 30, 90] {
+            expect!(
+                brick
+                    .find_visible(world, &format!("usageWindow_{days}"))?
+                    .is_none(),
+                "no window to pick beside limits; {days} days is offered"
+            );
+        }
+        Ok(())
+    });
+    steps.step(
+        "the usage page offers the past (\\d+) days, chosen",
+        |world, c, _| {
+            let brick = usage_brick(world)?;
+            let window = brick.item(world, &format!("usageWindow_{}", c[0]))?;
+            expect!(
+                brick.flag(world, window, "visible") && brick.flag(world, window, "selected"),
+                "the past {} days to be offered and chosen",
+                c[0]
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        "each model shows what percentage of the total cost it makes up",
+        |world, _, _| {
+            world.wait_for_with(
+                |w| {
+                    at(&usage(w), "summary.models")
+                        .as_array()
+                        .is_some_and(|models| models.len() > 1)
+                },
+                |w| format!("two models; the page is {}", show(&usage(w))),
+            )?;
+            let summary = usage(world)["summary"].clone();
+            let whole = summary["costUsd"].as_f64().unwrap_or(0.0);
+            let brick = usage_brick(world)?;
+            for model in summary["models"].as_array().into_iter().flatten() {
+                let part = model["costUsd"].as_f64().unwrap_or(0.0) / whole;
+                let percent = format!("{:.1}%", part * 100.0);
+                expect!(
+                    part > 0.0 && brick.shows(world, &percent)?,
+                    "{} to show {percent} of the cost; the page is {}",
+                    text(&model["model"]),
+                    show(&usage(world))
+                );
+            }
+            Ok(())
+        },
+    );
     steps.step("the MC cannot read usage", |world, _, _| {
         fake(world).refusal =
             "Usage read failed (scanFailed): Transcripts could not be scanned.".into();

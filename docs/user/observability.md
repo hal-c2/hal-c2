@@ -40,8 +40,9 @@ to the same traces endpoint or an address the node names.
 
 The plugin's **Resource monitor** page shows live CPU and memory for
 everything the MC runs, grouped as server, providers and terminals, each group
-collapsible, with a timeline of the last minutes. It samples while the page is
-open and says where traces go. Settings → Diagnostics keeps its own summary of
+collapsible, with charts of CPU and memory over the window you pick. It samples
+while the page is open, so time it was closed shows as gaps, and it says where
+traces go. Settings → Diagnostics keeps its own summary of
 the same sampling, with the plugin or without it. The terminal client cannot
 show plugin pages yet, so its resource monitor section still reads the MC's
 sampling directly.

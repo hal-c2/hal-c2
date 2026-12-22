@@ -68,6 +68,26 @@ Item {
         }, extra ?? {});
     }
 
+    // Five minutes in five second slots, sampled in the first and the last of
+    // the three slots before 10:00.
+    function historyView() {
+        const bucket = (startedAt, average, peak, rss) => ({
+                    startedAt: startedAt,
+                    avgCpuPercent: average,
+                    maxCpuPercent: peak,
+                    maxRssBytes: rss,
+                    maxProcessCount: 2,
+                    ioReadBytes: 0,
+                    ioWriteBytes: 2048
+                });
+        return {
+            readAt: "2026-12-02T10:00:00.000Z",
+            windowMs: 300000,
+            bucketMs: 5000,
+            buckets: [bucket("2026-12-02T09:59:50.000Z", 20, 35, 3 * 1024 * 1024 * 1024), bucket("2026-12-02T10:00:00.000Z", 40, 80, 1024 * 1024 * 1024)]
+        };
+    }
+
     // The plugin object a page gets, with the MC part faked: `live` and
     // `history` answer the views above, each call is recorded, `refusal`
     // refuses it.
@@ -78,6 +98,9 @@ Item {
         property var calls: []
         property string refusal: ""
         property var live: test.liveView()
+        property var history: ({
+                buckets: []
+            })
 
         function watch(topic, callback, environment) {
             return environment + "/" + topic;
@@ -98,9 +121,7 @@ Item {
             else if (method === "live")
                 callback(live, null);
             else
-                callback({
-                    buckets: []
-                }, null);
+                callback(history, null);
         }
     }
 
@@ -123,6 +144,9 @@ Item {
             plugin.calls = [];
             plugin.refusal = "";
             plugin.live = test.liveView();
+            plugin.history = {
+                buckets: []
+            };
             plugin.environments = ["local"];
             loader.source = "";
             loader.setSource(Qt.resolvedUrl("../ui/ResourceMonitorPage.qml"), {
@@ -157,6 +181,47 @@ Item {
             mouseClick(find("resourceSampleNow"));
             tryVerify(() => find("resourceExport").text.includes("collector.example"));
             verify(!find("resourceExport").text.includes("secret"));
+        }
+
+        function test_an_empty_timeline_says_when_it_fills() {
+            verify(find("resourceNoHistory").visible);
+            verify(find("resourceNoHistory").text.includes("from the first sample"));
+            verify(!find("resourceCpu").visible);
+        }
+
+        function test_the_timeline_shows_cpu_and_memory_over_the_window() {
+            plugin.history = test.historyView();
+            mouseClick(find("resourceSampleNow"));
+            const cpu = find("resourceCpu");
+            tryVerify(() => cpu.visible);
+            verify(!find("resourceNoHistory").visible);
+            compare(cpu.labels.length, 60);
+            compare(cpu.series[0].values.slice(-3), [20, 0, 40]);
+            compare(find("resourceMemory").series[0].values.slice(-3), [3, 0, 1]);
+            verify(cpu.Accessible.name.includes("28.5% now · peak 80.0%"));
+        }
+
+        function test_a_slot_without_a_sample_is_not_read_as_zero() {
+            plugin.history = test.historyView();
+            mouseClick(find("resourceSampleNow"));
+            const cpu = find("resourceCpu");
+            tryVerify(() => cpu.visible);
+            compare(cpu.read(59).rows.map(row => row.value), ["40.0%", "80.0%"]);
+            compare(cpu.read(58).rows.map(row => row.name), ["Not sampled"]);
+        }
+
+        function test_choosing_a_window_asks_for_it() {
+            mouseClick(find("resourceWindow:5m"));
+            compare(plugin.calls[plugin.calls.length - 1].input.window, "5m");
+            verify(find("resourceWindow:5m").checked);
+            verify(!find("resourceWindow:15m").checked);
+        }
+
+        function test_a_group_folds_and_unfolds() {
+            mouseClick(find("resourceFold:provider"));
+            tryVerify(() => find("resourceProcess:20") === null);
+            mouseClick(find("resourceFold:provider"));
+            tryVerify(() => find("resourceProcess:20") !== null);
         }
 
         function test_sampling_now_asks_for_a_fresh_sample() {

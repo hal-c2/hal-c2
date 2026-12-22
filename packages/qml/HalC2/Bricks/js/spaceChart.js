@@ -1,7 +1,8 @@
 .pragma library
 
-// A chart block's arithmetic: where its marks go, in a plot of the given size.
-// Everything here reads the chart as data; nothing in it is ever interpreted.
+// A chart's arithmetic beside its marks, which Ljos.Charts places: whether its
+// numbers match, its axis, its labels and its table. Everything here reads the
+// chart as data; nothing in it is ever interpreted.
 
 // Whether every series has one number, from zero up, for each label. The MC
 // refuses any other chart, but a chart is untrusted data: drawn anyway, a missing
@@ -44,58 +45,10 @@ function compact(value) {
     return String(Math.round(value * 100) / 100);
 }
 
-// Grouped bars from the baseline: one group per label, one thin bar per series
-// with 2px between them. A value above zero always shows.
-function bars(chart, max, width, height) {
-    const count = chart.labels?.length ?? 0;
-    const groups = chart.series?.length ?? 0;
-    if (count === 0 || groups === 0 || max <= 0 || width <= 0)
-        return [];
-    const band = width / count;
-    const gap = 2;
-    const thick = Math.max(1, Math.min(32, (band * 0.7 - gap * (groups - 1)) / groups));
-    const span = thick * groups + gap * (groups - 1);
-    const out = [];
-    for (let s = 0; s < groups; ++s) {
-        for (let i = 0; i < count; ++i) {
-            const value = chart.series[s].values[i];
-            const tall = value > 0 ? Math.max(2, value / max * height) : 0;
-            out.push({
-                series: s,
-                x: band * i + (band - span) / 2 + s * (thick + gap),
-                y: height - tall,
-                width: thick,
-                height: tall
-            });
-        }
-    }
-    return out;
-}
-
-// Where a line chart's label `i` of `count` sits; 6px in, so a marker fits.
+// Where a line chart's label `i` of `count` sits; 6px in, so a marker fits
+// (ChartPlot insets its plot area by the same).
 function pointX(i, count, width) {
     return count < 2 ? width / 2 : 6 + i / (count - 1) * (width - 12);
-}
-
-// One straight path per series, and its points. A line joins only what was
-// counted, so it is never smoothed past a value.
-function lines(chart, max, width, height) {
-    const count = chart.labels?.length ?? 0;
-    if (count === 0 || max <= 0 || width <= 0)
-        return [];
-    const out = [];
-    for (let s = 0; s < (chart.series?.length ?? 0); ++s) {
-        const points = [];
-        let path = "";
-        for (let i = 0; i < count; ++i) {
-            const x = pointX(i, count, width);
-            const y = height - chart.series[s].values[i] / max * height;
-            points.push({ series: s, x: x, y: y });
-            path += (i === 0 ? "M " : " L ") + x + " " + y;
-        }
-        out.push({ series: s, path: path, points: points });
-    }
-    return out;
 }
 
 // The labels under the plot, as many as fit `each` pixels apart, always from
