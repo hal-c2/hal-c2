@@ -27,6 +27,47 @@ struct FakeUploads {
     stored: Vec<Value>,
 }
 
+/// Whether a stopped run ends the requests still waiting on the user, as
+/// the MC cancels them when a run ends (set by the scenarios that watch it).
+#[derive(Default)]
+pub struct StopEndsRequests(pub bool);
+
+/// Cancels the open thread's pending requests once the MC was told to stop.
+fn end_pending_requests(world: &mut World) -> Outcome {
+    world.sync()?;
+    expect!(
+        world
+            .mc
+            .commands
+            .iter()
+            .any(|c| text(&c["type"]) == "run.interrupt"),
+        "the MC was not told to stop: {}",
+        world.describe_commands()
+    );
+    let pending: Vec<String> = {
+        let fake = world.mc.part::<FakeStreams>();
+        let thread = fake.thread.clone();
+        fake.threads
+            .get(&thread)
+            .into_iter()
+            .flatten()
+            .filter(|(key, entity)| {
+                key.starts_with("runtime-request\n") && text(&entity["status"]) == "pending"
+            })
+            .map(|(_, entity)| text(&entity["id"]).to_owned())
+            .collect()
+    };
+    for id in pending {
+        stream::set(
+            world,
+            "runtime-request",
+            &id,
+            json!({"status": "cancelled"}),
+        )?;
+    }
+    world.sync()
+}
+
 fn extension(mc: &mut FakeMc) {
     mc.on_rpc("assets.persistChatAttachments", |mc, rpc| {
         let method = "assets.persistChatAttachments";
@@ -147,7 +188,11 @@ pub fn register(steps: &mut Steps) {
         stream::look(world, &c[0], true)
     });
     steps.step("the user stops the turn", |world, _, _| {
-        world.dispatch("composer.interrupt", json!({}))
+        world.dispatch("composer.interrupt", json!({}))?;
+        if world.mc.part::<StopEndsRequests>().0 {
+            end_pending_requests(world)?;
+        }
+        Ok(())
     });
     steps.step(&format!("the user sends {Q}"), |world, c, _| {
         let edit = edit(world);

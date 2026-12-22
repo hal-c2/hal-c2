@@ -252,6 +252,9 @@ pub struct QueuedEdit {
     pub saved: String,
     pub saved_cursor: i64,
     pub saved_attachments: Vec<Attachment>,
+    /// Review comments that came back to the set-aside draft during the edit
+    /// (an answer whose question ended unanswered), shown once it ends.
+    pub saved_excerpts: Vec<Excerpt>,
     /// Added images the MC has stored for the message, by draft id: a save
     /// the MC refused reuses them rather than storing them again.
     pub stored: HashMap<String, Json>,
@@ -315,6 +318,10 @@ pub struct Data {
     /// Review comments added while a question waits, the same way: they go
     /// with that question's answer.
     pub answer_excerpts: HashMap<String, BTreeMap<String, Vec<Excerpt>>>,
+    /// The answers being written, by request: what each holds besides its
+    /// files and comments. One whose request ends without it returns to its
+    /// thread's draft (`Composer::recover_answers`).
+    pub answers: HashMap<String, Answering>,
     /// What the user typed to tell the agent on an approval's card, by
     /// request, until the MC takes the decline it goes with; not kept
     /// across a restart.
@@ -331,6 +338,47 @@ pub struct Data {
     /// The images last written beside the drafts, so a keystroke does not
     /// rewrite them.
     images: String,
+}
+
+/// An answer to a question request the user has started: the thread that
+/// asked, what they typed for each question, and whether it is on its way.
+#[derive(Clone, Debug, Default)]
+pub struct Answering {
+    pub thread: String,
+    pub typed: BTreeMap<String, String>,
+    pub sending: bool,
+}
+
+/// What an answer held when it was let go of.
+#[derive(Default)]
+pub struct Held {
+    pub thread: String,
+    pub typed: BTreeMap<String, String>,
+    pub files: BTreeMap<String, Vec<Attachment>>,
+    pub excerpts: BTreeMap<String, Vec<Excerpt>>,
+}
+
+impl Data {
+    /// The answer to `request`, asked on `thread`, started when it has none.
+    pub fn answering(&mut self, request: &str, thread: &str) -> &mut Answering {
+        self.answers
+            .entry(request.to_owned())
+            .or_insert_with(|| Answering {
+                thread: thread.to_owned(),
+                ..Answering::default()
+            })
+    }
+
+    /// Lets go of the answer to `request`, with its files and comments.
+    pub fn take_answer(&mut self, request: &str) -> Held {
+        let answering = self.answers.remove(request).unwrap_or_default();
+        Held {
+            thread: answering.thread,
+            typed: answering.typed,
+            files: self.answer_files.remove(request).unwrap_or_default(),
+            excerpts: self.answer_excerpts.remove(request).unwrap_or_default(),
+        }
+    }
 }
 
 #[derive(Default)]
