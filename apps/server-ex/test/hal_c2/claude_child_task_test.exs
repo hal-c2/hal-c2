@@ -221,6 +221,45 @@ defmodule HalC2.ClaudeChildTaskTest do
       assert answers(context) == ["The build is running", "The build passed"]
       World.await_runs(context, "child", ["completed"])
     end
+
+    # The context meter: the second turn reports what it used only in its `result`.
+    test "shows the usage of the notice's turn, not of the one before it", %{context: context} do
+      said = put_in(text("The build is running"), ["message", "usage"], usage(1_000))
+      says(context, [said, Map.put(own_result(context, "Running"), "usage", usage(1_500))])
+      assert used_tokens(context) == 1_000
+
+      answer = Map.put(notice_result("The build passed"), "usage", usage(2_000))
+      says(context, [init(), requesting(), answer, activity("idle")])
+      World.await_runs(context, "child", ["completed"])
+      assert used_tokens(context) == 2_000
+    end
+
+    # A turn that fails before the model answers it used nothing.
+    test "keeps the usage shown when the notice's turn fails at once", %{context: context} do
+      said = put_in(text("The build is running"), ["message", "usage"], usage(1_000))
+      says(context, [said, own_result(context, "Running")])
+      limited = %{"api_error_status" => 429, "usage" => usage(0)}
+      says(context, [init(), requesting(), Map.merge(notice_result(""), limited)])
+      World.await_runs(context, "child", ["failed"])
+      assert used_tokens(context) == 1_000
+    end
+
+    # What a compaction left stands in for no later turn.
+    test "shows the usage of the notice's turn after a compaction", %{context: context} do
+      compacted = %{
+        "type" => "system",
+        "subtype" => "compact_boundary",
+        "compact_metadata" => %{"trigger" => "auto", "pre_tokens" => 9_000, "post_tokens" => 500}
+      }
+
+      says(context, [text("The build is running"), compacted, own_result(context, "Running")])
+      assert used_tokens(context) == 500
+
+      answer = Map.put(notice_result("The build passed"), "usage", usage(2_000))
+      says(context, [init(), requesting(), answer, activity("idle")])
+      World.await_runs(context, "child", ["completed"])
+      assert used_tokens(context) == 2_000
+    end
   end
 
   # The task ends once, with `answer`, and its parent is told once.
@@ -260,6 +299,17 @@ defmodule HalC2.ClaudeChildTaskTest do
           StreamState.list(World.state(context, "child"), "turn-item"),
         into: %{},
         do: {String.replace_prefix(item["input"], "run ", ""), item["status"]}
+  end
+
+  defp usage(input), do: %{"input_tokens" => input, "output_tokens" => 0}
+
+  # What the child's last turn shows the context to hold.
+  defp used_tokens(context) do
+    context
+    |> World.state("child")
+    |> StreamState.list("provider-turn")
+    |> List.last()
+    |> get_in(["tokenUsage", "usedTokens"])
   end
 
   # What the child said, in order.

@@ -3614,7 +3614,16 @@ defmodule HalC2.Claude.ThreadRuntime do
       update_in(state.turn, &Map.put_new(&1, :held, result))
     else
       state = state |> record_usage(result) |> result_answer(result)
-      held = %{held: result, held_items: Map.keys(state.items)}
+
+      # The turn that follows uses the context anew, and may say so only in its result.
+      held = %{
+        held: result,
+        held_items: Map.keys(state.items),
+        last_usage: nil,
+        usage_message: nil,
+        compacted: false
+      }
+
       update_in(state.turn, &Map.merge(&1, held))
     end
   end
@@ -4147,14 +4156,24 @@ defmodule HalC2.Claude.ThreadRuntime do
   # tokens, out of the model's context window (`Provider.launch/3`). The result's
   # own usage totals every request of the turn, so it only stands in when no
   # assistant message reported per-request usage — and never over the usage a
-  # compaction in this turn already wrote.
+  # compaction in this turn already wrote. A turn that ended before the model answered
+  # any request (a limit hit at once) counts nothing, and leaves the context as it was.
   defp record_usage(state, result) do
     usage =
       state.turn[:last_usage] ||
         if state.turn[:compacted], do: nil, else: result["usage"]
 
-    if is_map(usage), do: write_usage(state, usage, reported_window(state, result)), else: state
+    if is_map(usage) and counted?(usage),
+      do: write_usage(state, usage, reported_window(state, result)),
+      else: state
   end
+
+  defp counted?(usage),
+    do:
+      Enum.any?(
+        ~w(input_tokens cache_creation_input_tokens cache_read_input_tokens output_tokens),
+        &((usage[&1] || 0) > 0)
+      )
 
   # A model neither Claude Code listed nor the manifest knows has no window of its
   # own in `launch`; the result's `modelUsage` reports the one Claude compacts
