@@ -1,6 +1,6 @@
 // Small text-formatting helpers shared across the TUI: pure, render-agnostic
 // string utilities.
-import { stripVTControlCharacters } from "node:util";
+import * as NodeUtil from "node:util";
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
@@ -48,10 +48,13 @@ export function clipMiddle(text: string, width: number): string {
  * characters go (the terminal would act on them), line breaks stay.
  */
 export function plainLines(text: string): string {
-  return stripVTControlCharacters(text)
-    .replace(/\r\n?/g, "\n")
-    .replace(/\t/g, " ")
-    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, "");
+  return (
+    NodeUtil.stripVTControlCharacters(text)
+      .replace(/\r\n?/g, "\n")
+      .replace(/\t/g, " ")
+      // oxlint-disable-next-line no-control-regex
+      .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, "")
+  );
 }
 
 /** `text` on one row: each run of line breaks becomes a space. */

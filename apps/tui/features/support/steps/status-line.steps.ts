@@ -212,6 +212,14 @@ step("the picker no longer shows line {int} of the output", async (ctx: World, l
   expect(await outputLines(ctx)).not.toContain(line);
 });
 
+step("the user turns the wheel down over the picker", async (ctx: World) => {
+  await settle(ctx);
+  const { x, y } = (
+    findObject(ctx, "selectOverlay") as unknown as { renderable: { x: number; y: number } }
+  ).renderable;
+  await ctx.app!.mockMouse.scroll(x + 2, y + 2, "down");
+});
+
 step("pulling will fail with coloured output", (ctx: World) => {
   const output = "\x1b[31mremote refused\x1b[0m\x07\x1b]0;title\x07\r\n\x9b2Jtry again";
   ctx.fake!.override("runGitPull", () => Promise.reject(new Error(output)));

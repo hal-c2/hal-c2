@@ -206,6 +206,8 @@ Feature: Errors stay on the terminal client's status line
     And every line of the output was on screen on the way
     When the user presses "PageUp"
     Then the picker no longer shows line 40 of the output
+    When the user turns the wheel down over the picker
+    Then the picker shows line 40 of the output but not line 1
 
   @tui
   Scenario: Escape sequences in an error do not reach the terminal
