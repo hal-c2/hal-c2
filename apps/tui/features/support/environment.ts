@@ -74,6 +74,10 @@ export interface EnvThread {
   autoSettleDisabledAt?: string | null;
   session: { status: string } | null;
   latestUserMessageAt: string | null;
+  /** The last message the user typed, which the MC reports apart from wakes and agents' own. */
+  latestUserAuthoredMessageAt?: string | null;
+  /** Background work the MC says holds the thread Working once its turn ended. */
+  backgroundLiveness?: "working" | "monitoring" | null;
   hasPendingApprovals: boolean;
   hasPendingUserInput: boolean;
   hasActionableProposedPlan: boolean;

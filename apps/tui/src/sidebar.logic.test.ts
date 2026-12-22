@@ -11,6 +11,7 @@ import {
   SIDEBAR_SETTLED_PAGE,
   SIDEBAR_SETTLED_SECTION_ID,
   SIDEBAR_SNOOZED_SECTION_ID,
+  SIDEBAR_WORKING_SECTION_ID,
   selectionEquals,
 } from "./sidebar.logic.ts";
 
@@ -60,6 +61,7 @@ const build = (
     filter?: string;
     project?: string | null;
     showPlugins?: boolean;
+    working?: boolean;
   } = {},
 ) =>
   buildRows(
@@ -71,6 +73,8 @@ const build = (
     input.project ?? null,
     NOW,
     input.showPlugins ?? false,
+    undefined,
+    input.working ?? false,
   );
 
 describe("Sidebar V2 row model", () => {
@@ -269,5 +273,96 @@ describe("selection and row heights", () => {
         expanded: true,
       }),
     ).toBe(1);
+  });
+
+  describe("the Working section", () => {
+    const running = { session: { status: "running" } } as Partial<OrchestrationThreadShell>;
+    const ids = (rows: readonly Row[]) =>
+      rows.map((row) =>
+        row.kind === "thread" ? `${row.section}:${row.id}` : `${row.kind}:${row.id}`,
+      );
+    const opened = new Set([SIDEBAR_WORKING_SECTION_ID]);
+
+    it("lists a running thread there, above the inbox, folded until opened", () => {
+      const threads = [thread("idle", "p1"), thread("busy", "p1", running)];
+      expect(ids(build(shell(threads), { working: true }))).toEqual([
+        `section:${SIDEBAR_WORKING_SECTION_ID}`,
+        "active:idle",
+      ]);
+      expect(ids(build(shell(threads), { working: true, expanded: opened }))).toEqual([
+        `section:${SIDEBAR_WORKING_SECTION_ID}`,
+        "working:busy",
+        "active:idle",
+      ]);
+    });
+
+    it("keeps every thread in the inbox while the section is off", () => {
+      const threads = [thread("idle", "p1"), thread("busy", "p1", running)];
+      expect(ids(build(shell(threads), { working: false }))).toEqual([
+        "active:busy",
+        "active:idle",
+      ]);
+    });
+
+    it("holds a finished thread the MC says waits on background work, and not one that asks for input", () => {
+      const waiting = {
+        session: { status: "ready" },
+        backgroundLiveness: "working",
+      } as Partial<OrchestrationThreadShell>;
+      const threads = [
+        thread("waits", "p1", waiting),
+        thread("asks", "p1", { ...waiting, hasPendingUserInput: true }),
+        thread("done", "p1", { session: { status: "ready" } } as Partial<OrchestrationThreadShell>),
+      ];
+      const sections = Object.fromEntries(
+        build(shell(threads), { working: true, expanded: opened }).flatMap((row) =>
+          row.kind === "thread" ? [[row.id, row.section]] : [],
+        ),
+      );
+      expect(sections).toEqual({ waits: "working", asks: "active", done: "active" });
+    });
+
+    it("orders by the user's last message, not by a wake or a run, newest first", () => {
+      const threads = [
+        thread("old", "p1", {
+          ...running,
+          latestUserAuthoredMessageAt: "2026-07-28T11:00:00.000Z",
+          latestUserMessageAt: "2026-07-28T11:59:00.000Z",
+        }),
+        thread("new", "p1", {
+          ...running,
+          latestUserAuthoredMessageAt: "2026-07-28T11:30:00.000Z",
+          latestUserMessageAt: "2026-07-28T11:30:00.000Z",
+        }),
+        // An MC that does not say which messages the user typed leaves the latest message.
+        thread("legacy", "p1", { ...running, latestUserMessageAt: "2026-07-28T11:45:00.000Z" }),
+      ];
+      expect(ids(build(shell(threads), { working: true, expanded: opened }))).toEqual([
+        `section:${SIDEBAR_WORKING_SECTION_ID}`,
+        "working:legacy",
+        "working:new",
+        "working:old",
+      ]);
+    });
+
+    it("opens for a search and shows a selected thread while folded", () => {
+      const threads = [thread("busy", "p1", running)];
+      expect(ids(build(shell(threads), { working: true, filter: "busy" }))).toEqual([
+        `section:${SIDEBAR_WORKING_SECTION_ID}`,
+        "working:busy",
+      ]);
+      expect(ids(build(shell(threads), { working: true, selected: "busy" }))).toEqual([
+        `section:${SIDEBAR_WORKING_SECTION_ID}`,
+        "working:busy",
+      ]);
+    });
+
+    it("draws a Working thread as a card", () => {
+      const row = build(shell([thread("busy", "p1", running)]), {
+        working: true,
+        expanded: opened,
+      }).find((entry) => entry.kind === "thread")!;
+      expect(rowHeight(row)).toBe(3);
+    });
   });
 });

@@ -13,6 +13,7 @@ import { KeyEvent } from "@opentui/core";
 import type { QmlObject } from "opentui-qml";
 import { testQml, type QmlTestApp } from "opentui-qml/testing";
 
+import { memoryWorkingSection } from "../../src/host/workingSectionSetting.ts";
 import { createHost, type Host, type HostOptions } from "../../src/host/host.ts";
 import { enginePluginPort } from "../../src/host/plugins.ts";
 import { movePromptCursorToEnd } from "../../src/host/promptCursor.ts";
@@ -110,6 +111,9 @@ export async function boot(
   ));
   ctx.cleanups.push(() => NodeFS.rmSync(downloadsDir, { recursive: true, force: true }));
   const host = createHost({
+    // Most scenarios list running threads in the thread list; the Working section's own
+    // scenarios turn it on, as a user does (threads-working.steps.ts).
+    workingSection: memoryWorkingSection(false),
     ...ctx.hostOptions,
     features: { downloadsDir, ...ctx.hostOptions?.features },
     client: fake.client,

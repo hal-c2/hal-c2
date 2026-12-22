@@ -1,0 +1,158 @@
+// The thread list's Working section (threads/sidebar-list.feature): what holds a finished
+// thread there, and the order it keeps.
+import { expect } from "bun:test";
+
+import { step } from "../../steps.ts";
+import { addThread, change, flush, threadNamed, ui, type EnvThread } from "../environment.ts";
+import { chooseCommand, listedRow, palette, sidebar, threadRows } from "../threadUi.ts";
+import { pressKey, snapshot, typeText, type World } from "../world.ts";
+
+const MINUTE_MS = 60_000;
+/** Later than every thread's creation, so a run or a message "now" sorts after it. */
+const BASE_MS = Date.UTC(2026, 7, 1);
+const at = (minutes: number) => new Date(BASE_MS + minutes * MINUTE_MS).toISOString();
+
+/** What the MC reports for a thread whose turn ended, by what it left running. */
+const LEFT_RUNNING: Record<string, Pick<EnvThread, "backgroundLiveness">> = {
+  "a background command the agent waits on": { backgroundLiveness: "working" },
+  "a monitor the agent waits on": { backgroundLiveness: "working" },
+  "a subagent": { backgroundLiveness: "working" },
+  // Work the agent did not mark never reaches the thread: the MC reports nothing.
+  "a background command the agent did not mark": { backgroundLiveness: null },
+  "a monitor the agent did not mark": { backgroundLiveness: null },
+};
+
+const headers = (ctx: World) =>
+  sidebar(ctx).rows.flatMap((row) => (row.kind === "section" ? [row] : []));
+
+/** The Working section as a user reads it: open, so its threads are listed. */
+async function openWorking(ctx: World): Promise<void> {
+  await ui(ctx);
+  const header = headers(ctx).find((row) => row.section === "working");
+  if (header && !header.expanded) {
+    ctx.host!.dispatch("sidebar.section.toggle", { section: "working" });
+    await flush(ctx);
+  }
+}
+
+/** The titles the Working section lists, top to bottom. */
+const workingTitles = (ctx: World) =>
+  threadRows(ctx)
+    .filter((row) => row.thread.section === "working")
+    .map((row) => row.thread.title);
+
+/** What the palette offers for the section: to hide it while it is on, to show it while off. */
+async function workingCommands(ctx: World): Promise<string[]> {
+  await pressKey(ctx, "Ctrl+K");
+  await typeText(ctx, "Working section");
+  const titles = palette(ctx).commands.map((item) => item.title);
+  await pressKey(ctx, "Escape");
+  await flush(ctx);
+  return titles;
+}
+
+async function turnOn(ctx: World): Promise<void> {
+  await ui(ctx);
+  if ((await workingCommands(ctx)).includes("Show the Working section")) {
+    await chooseCommand(ctx, "Show the Working section");
+  }
+  expect(await workingCommands(ctx)).toEqual(["Hide the Working section"]);
+}
+
+step("the Working section is on", turnOn);
+
+step(
+  /^"([^"]*)" ended its turn leaving (.+) running$/,
+  async (ctx: World, title: string, work: string) => {
+    const held = LEFT_RUNNING[work];
+    if (!held) throw new Error(`no such background work: ${work}`);
+    await ui(ctx);
+    change(ctx, () => addThread(ctx, title, { session: { status: "ready" }, ...held }));
+    await flush(ctx);
+  },
+);
+
+step(/^"([^"]*)" stays in the Working section$/, async (ctx: World, title: string) => {
+  await openWorking(ctx);
+  expect(listedRow(ctx, title)?.thread.section).toBe("working");
+  // On screen, under the Working header rather than among the inbox cards.
+  const screen = await snapshot(ctx);
+  expect(screen.indexOf("Working")).toBeGreaterThanOrEqual(0);
+  expect(screen.indexOf("Working")).toBeLessThan(screen.indexOf(title));
+});
+
+step(/^"([^"]*)" moves to the inbox$/, async (ctx: World, title: string) => {
+  await ui(ctx);
+  expect(listedRow(ctx, title)?.thread.section).toBe("active");
+  // Nothing holds a Working section open for it, on screen or in the list.
+  expect(headers(ctx).some((row) => row.section === "working")).toBe(false);
+  expect(await snapshot(ctx)).not.toContain("Working");
+});
+
+// --- Order ---------------------------------------------------------------------
+
+interface OrderWorld extends World {
+  /** Each thread's last message from the user, by title: what the section sorts by. */
+  sent?: Record<string, string>;
+  /** The section as listed before the runs ended and the wakes came. */
+  before?: string[];
+}
+
+const BUSY = { session: { status: "running" }, backgroundLiveness: "working" } as const;
+
+step("several threads are in the Working section", async (ctx: OrderWorld) => {
+  // Created in one order, last written to by the user in another, and the most recent
+  // message of any kind (a wake, an agent's) in a third, so each order tells apart.
+  await turnOn(ctx);
+  const sent = { Alpha: at(30), Beta: at(50), Gamma: at(40) };
+  const latest = { Alpha: at(60), Beta: at(20), Gamma: at(10) };
+  change(ctx, () => {
+    for (const title of ["Alpha", "Beta", "Gamma"] as const) {
+      addThread(ctx, title, {
+        ...BUSY,
+        latestUserAuthoredMessageAt: sent[title],
+        latestUserMessageAt: latest[title],
+      });
+    }
+  });
+  ctx.sent = sent;
+  await openWorking(ctx);
+  ctx.before = workingTitles(ctx);
+  expect(ctx.before).toHaveLength(3);
+});
+
+step(
+  "an agent run ends, or a subagent result or pull request watch wakes a thread",
+  async (ctx: OrderWorld) => {
+    // Each keeps what it waits on, so it stays in the section; none of it is a user message.
+    change(ctx, () => {
+      const beta = threadNamed(ctx, "Beta");
+      beta.session = { status: "ready" };
+      beta.updatedAt = at(90);
+      const gamma = threadNamed(ctx, "Gamma");
+      gamma.latestUserMessageAt = at(95);
+      gamma.updatedAt = at(95);
+      const alpha = threadNamed(ctx, "Alpha");
+      alpha.latestUserMessageAt = at(100);
+      alpha.updatedAt = at(100);
+    });
+    await flush(ctx);
+  },
+);
+
+step(
+  "the section is ordered by the last message the user sent, newest first, and no row moves",
+  async (ctx: OrderWorld) => {
+    const sent = ctx.sent!;
+    const newestFirst = Object.keys(sent).toSorted(
+      (a, b) => Date.parse(sent[b]!) - Date.parse(sent[a]!),
+    );
+    // The same rows, in that order, as listed and as drawn, after the run ended and the wakes came.
+    expect(workingTitles(ctx)).toEqual(newestFirst);
+    expect(workingTitles(ctx)).toEqual(ctx.before!);
+    const screen = await snapshot(ctx);
+    const drawn = newestFirst.map((title) => screen.indexOf(title));
+    expect(drawn.every((index) => index >= 0)).toBe(true);
+    expect(drawn).toEqual(drawn.toSorted((a, b) => a - b));
+  },
+);
