@@ -127,11 +127,20 @@ impl Audit {
             .map_err(|e| e.to_string())?;
         let options = ljos_audit::Options { before, ..options };
         let mut report = ljos_audit::audit(engine, &mut scene, picture.now(), &options);
-        if let Some(dir) = &self.config_dir {
-            for f in &mut report.findings {
-                f.place = f.place.take().map(|p| with_user_files(&p, dir));
-                f.message = with_user_files(&f.message, dir);
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../..")
+            .canonicalize()
+            .unwrap_or_default();
+        let named = |text: &str| {
+            let text = with_plugin_files(text, &checkout);
+            match &self.config_dir {
+                Some(dir) => with_user_files(&text, dir),
+                None => text,
             }
+        };
+        for f in &mut report.findings {
+            f.place = f.place.take().map(|p| named(&p));
+            f.message = named(&f.message);
         }
         // What `--allow` names is said apart, so the report shows what it hides.
         let (allowed, findings): (Vec<_>, Vec<_>) = std::mem::take(&mut report.findings)
@@ -144,11 +153,7 @@ impl Audit {
             println!("{json}");
         } else {
             // Places from the checkout's root.
-            let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../..")
-                .canonicalize()
-                .map(|p| format!("file://{}", p.display()))
-                .unwrap_or_default();
+            let checkout = format!("file://{}", checkout.display());
             print!("{}", report.by_rule(&checkout));
             // How many each line let through; `--json` lists them.
             let mut counts = vec![0; allow.0.len()];
@@ -219,6 +224,32 @@ pub fn run_headless(
 pub fn user_files_failed(engine: &Engine) -> Option<String> {
     crate::runtime::user_shell_failed(engine)
         .map(|e| format!("the config dir's QML did not load: {e}"))
+}
+
+/// `text` with each file of a plugin's running copy (`mc-plugins/ENVIRONMENT/
+/// PLUGIN/VERSION/running/FILE` in the cache) as the checkout's
+/// `plugins/PLUGIN/FILE` it was copied from, where there is one.
+fn with_plugin_files(text: &str, checkout: &Path) -> String {
+    let mut parts = text.split("file://");
+    let mut named = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        named.push_str("file://");
+        let name = part.split(':').next().unwrap_or_default();
+        let source = name.split_once("/mc-plugins/").and_then(|(_, at)| {
+            let mut at = at.splitn(5, '/').skip(1);
+            let (plugin, running, file) = (at.next()?, at.nth(1)?, at.next()?);
+            let source = checkout.join("plugins").join(plugin).join(file);
+            (running == "running" && source.is_file()).then_some(source)
+        });
+        match source {
+            Some(source) => {
+                named.push_str(&source.to_string_lossy());
+                named.push_str(&part[name.len()..]);
+            }
+            None => named.push_str(part),
+        }
+    }
+    named
 }
 
 /// `text` with each `file:///NAME` of a file `dir` holds under its own path.
@@ -295,7 +326,7 @@ impl Allowed {
 
 #[cfg(test)]
 mod tests {
-    use super::{Allowed, with_user_files};
+    use super::{Allowed, with_plugin_files, with_user_files};
 
     const LAYOUT: &str = "file:///ci/packages/qml/HalC2/Bricks/DefaultLayout.qml:144:21";
 
@@ -385,5 +416,35 @@ mod tests {
         // A brick of the pack stays as it is, in a message too.
         let brick = "covered by the item (file:///HalC2/Bricks/Sidebar.qml:9:1)";
         assert_eq!(with_user_files(brick, &glass), brick);
+    }
+    #[test]
+    fn a_finding_in_a_plugin_names_the_checkouts_file() {
+        let checkout = tempfile::tempdir().unwrap();
+        let ui = checkout.path().join("plugins/office/ui");
+        std::fs::create_dir_all(&ui).unwrap();
+        std::fs::write(ui.join("OfficePage.qml"), "").unwrap();
+        let running = "file:///home/cache/mc-plugins/env-audit/office/audit-1f/running/ui";
+        let place = with_plugin_files(&format!("{running}/OfficePage.qml:6427:9"), checkout.path());
+        assert_eq!(
+            place,
+            format!("file://{}/OfficePage.qml:6427:9", ui.display())
+        );
+        let allowed =
+            Allowed::parse("a11y-hidden-exposed plugins/office/ui/OfficePage.qml:6427").unwrap();
+        assert_eq!(
+            allowed.lets_through("a11y-hidden-exposed", Some(&place), ""),
+            Some(0)
+        );
+        // A message's place as well, and a file the checkout lacks as it is.
+        let message = format!("covered by the item ({running}/OfficePage.qml:9:1)");
+        assert_eq!(
+            with_plugin_files(&message, checkout.path()),
+            format!(
+                "covered by the item (file://{}/OfficePage.qml:9:1)",
+                ui.display()
+            )
+        );
+        let other = format!("{running}/Gone.qml:9:1");
+        assert_eq!(with_plugin_files(&other, checkout.path()), other);
     }
 }
