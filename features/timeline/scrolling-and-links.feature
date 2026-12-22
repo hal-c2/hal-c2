@@ -306,6 +306,22 @@ Feature: Moving through a thread and following links
     And the thread's first message is in view
     And End still returns to the end
 
+  # Proved by a TUI step; the desktop and mobile have no step for it yet (hal-c2/hal-c2#213).
+  @shared @backlog-desktop @backlog-mobile
+  Scenario: Home stops asking for earlier turns the MC refuses
+    Given a long thread with earlier turns not loaded yet
+    When the user presses Home and the MC refuses the earlier turns
+    Then the earlier turns were asked for once
+    And the user is told why they could not be loaded
+    And the view has not moved
+
+  # Proved by a TUI step; the desktop and mobile have no step for it yet (hal-c2/hal-c2#213).
+  @shared @backlog-desktop @backlog-mobile
+  Scenario: Another scroll cancels a Home that is still loading
+    Given a long thread with earlier turns not loaded yet
+    When the user presses Home and then End before the earlier turns arrive
+    Then the view stays at the end once the earlier turns arrive
+
   # Proved by tst_Composer.qml (test_pageKeysGoToTheConversation), and by a TUI step; the desktop and mobile have no step for it yet (hal-c2/hal-c2#213).
   @shared @backlog-desktop @backlog-mobile
   Scenario: Page Up and Page Down from the composer scroll the conversation

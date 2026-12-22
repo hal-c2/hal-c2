@@ -202,6 +202,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   let timeline: TimelineState | null = null;
   // Set while Ctrl+Home loads the turns before the ones held, a page at a time, to reach the first message.
   let pendingStart: string | null = null;
+  // What the current Ctrl+Home request is waiting on: whether the page was seen loading, and the
+  // error that was already showing when it was asked (a fresh failure differs or follows loading).
+  let startSawLoading = false;
+  let startAskedError: string | null = null;
   let pendingOlder: { readonly detailId: string; readonly rowCount: number } | null = null;
   let scrollSeq = 0;
 
@@ -446,6 +450,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   /** `by` rows, or `page` view-heights (the timeline knows its height, less two rows so the last rows read stay in view). */
   const requestScroll = (to: "top" | "bottom" | null, by = 0, page = 0) => {
+    // Any scroll the user makes cancels a Ctrl+Home still waiting on pages.
+    pendingStart = null;
     scrollSeq += 1;
     state.set("timelineScroll", { seq: scrollSeq, to, by, page });
   };
@@ -558,6 +564,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     if (timeline.windowStart > 0) {
       setView({ windowEnd: timeline.windowStart });
     } else if (page?.hasMore && !page.loadingOlder) {
+      pendingStart = null;
       pendingOlder = { detailId: detail.id, rowCount: timeline.rowCount };
       client.loadOlderThreadTurns(detail.id as never);
       // The page lands above the row being read; the timeline keeps that row in place.
@@ -581,10 +588,17 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     pendingStart = null;
     if (detail && page?.hasMore) {
       pendingStart = detail.id;
-      if (!page.loadingOlder) client.loadOlderThreadTurns(detail.id as never);
+      if (!page.loadingOlder) askStartPage(detail.id);
+      else startSawLoading = true;
       return;
     }
     scrollToFirstRows();
+  };
+
+  const askStartPage = (id: string) => {
+    startSawLoading = false;
+    startAskedError = page?.error ?? null;
+    client.loadOlderThreadTurns(id as never);
   };
 
   const scrollToFirstRows = () => {
@@ -601,9 +615,15 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     if (pendingStart !== detail?.id) {
       pendingStart = null;
     } else if (page?.loadingOlder) {
-      return;
+      startSawLoading = true;
+    } else if (page?.error && (startSawLoading || page.error !== startAskedError)) {
+      // The request failed and hasMore is still true: asking again would loop on the same failure.
+      pendingStart = null;
+      store.setStatus(`Could not load earlier turns: ${page.error}`, "error");
     } else if (page?.hasMore) {
-      client.loadOlderThreadTurns(detail.id as never);
+      // The last request ended with the cursor moved: ask for the next page. (One asked too early
+      // is answered "busy" by the history controller.)
+      askStartPage(detail.id);
     } else {
       pendingStart = null;
       scrollToFirstRows();

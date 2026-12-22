@@ -161,12 +161,18 @@ import {
 export interface TuiThreadPage {
   readonly hasMore: boolean;
   readonly loadingOlder: boolean;
+  /** Why the last request for earlier turns failed, until the next one starts. */
+  readonly error?: string | null;
   /** Why the thread's MC cannot be reached (it left the cluster); the cluster client says so. */
   readonly unreachable?: string | null;
 }
 
 function historyToPage(history: ThreadHistoryMeta): TuiThreadPage {
-  return { hasMore: history.hasMoreHistory, loadingOlder: history.loading };
+  return {
+    hasMore: history.hasMoreHistory,
+    loadingOlder: history.loading,
+    error: history.error,
+  };
 }
 
 /**
