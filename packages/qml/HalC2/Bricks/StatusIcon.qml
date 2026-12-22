@@ -1,44 +1,50 @@
 import QtQuick
 import HalC2.Shell
 
-// A ShellIcon that moves while something is under way: "spin" turns it (a
-// reconnect), "pulse" breathes it (waiting, slow). The motion is stepped at
-// ten frames a second, not tied to the display's refresh, and stops while the
-// icon is hidden or the app is in the background, so a long outage never
-// keeps the GPU busy. "none" holds it still.
+// A ShellIcon that moves while something is under way, and the only thing in
+// the app that does: "spin" turns it (working), "pulse" breathes it (waiting
+// on something that comes by itself), "none" holds it still. `agentState`
+// takes the icon, colour and motion from AgentState; any of them can still be
+// set. All of them step by ActivityBeat. Nothing moves while the system or
+// the "Reduce motion" setting asks for less motion.
 Item {
     id: status
 
-    property string name: ""
+    // A key of AgentState, for an agent's or a thread's state.
+    property string agentState: ""
+    property string name: AgentState.icon(agentState)
     property real size: Theme.icon.md
-    property color color: Theme.palette.color("text", "#e4e4e7")
-    property string motion: "none"
+    property color color: agentState.length > 0 ? AgentState.color(agentState) : Theme.palette.color("text", "#e4e4e7")
+    property string motion: AgentState.motion(agentState)
 
-    // The step the motion is at; ten a second.
-    property int phase: 0
-    readonly property bool moving: motion !== "none" && visible && Qt.application.state === Qt.ApplicationActive
+    readonly property bool moving: motion !== "none" && name.length > 0 && visible && !Terminals.reduceMotion
+    // Whether ActivityBeat counts this icon.
+    property bool counted: false
+
+    function count(on) {
+        if (on === counted)
+            return;
+        counted = on;
+        ActivityBeat.moving += on ? 1 : -1;
+    }
 
     implicitWidth: size
     implicitHeight: size
     Accessible.ignored: true
-    onMovingChanged: if (!moving)
-        phase = 0
+    onMovingChanged: count(moving)
+    Component.onCompleted: count(moving)
+    Component.onDestruction: count(false)
 
     ShellIcon {
+        objectName: "statusGlyph"
         anchors.centerIn: parent
         name: status.name
         size: status.size
         color: status.color
-        // A twelfth of a turn a step: a full turn every 1.2 s.
-        rotation: status.motion === "spin" ? status.phase % 12 * 30 : 0
-        // One breath every 1.6 s, never fainter than a third.
-        opacity: status.motion === "pulse" ? 0.66 + 0.34 * Math.cos(status.phase % 16 * Math.PI / 8) : 1
-    }
-
-    Timer {
-        interval: 100
-        repeat: true
-        running: status.moving
-        onTriggered: status.phase = (status.phase + 1) % 48
+        // 15 degrees a step: less than half the gap between circle-dashed's
+        // eight dashes, so it never seems to turn backwards.
+        rotation: status.moving && status.motion === "spin" ? ActivityBeat.step * 15 : 0
+        // Never fainter than a third.
+        opacity: status.moving && status.motion === "pulse" ? 0.66 + 0.34 * Math.cos(ActivityBeat.step * Math.PI / 12) : 1
     }
 }

@@ -342,7 +342,7 @@ export const OrchestrationV2LimitRecovery = Schema.Struct({
 });
 export type OrchestrationV2LimitRecovery = typeof OrchestrationV2LimitRecovery.Type;
 
-/** A choice update preserves omitted options for this same run and reset. */
+/** A choice update preserves omitted options for this same run, reset and agent. */
 export const OrchestrationV2LimitRecoveryUpdate = Schema.Struct({
   runId: RunId,
   resetAt: IsoDateTime,

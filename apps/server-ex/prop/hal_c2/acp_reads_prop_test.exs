@@ -9,8 +9,9 @@ defmodule HalC2.AcpReadsPropTest do
   (one still dying), or send what makes the read raise. Whatever order they finish
   in, the instance shows what the most recently asked-for read that nothing
   overtook answered; a listing starts no read while one is under way, and does once
-  the current read raised (#438); an agent that dies leaves its read's failure,
-  never an unchecked instance; a reload returns with its own answer in place
+  the current read raised (#438); an agent that dies leaves its read's failure, which
+  says how it ended (#3412) and never that it is signed out, and never an unchecked
+  instance; a reload returns with its own answer in place
   (#459); and a read that fails leaves the models shown before it.
 
   A live session's writers (`put_models/2`, `put_commands/2`,
@@ -312,8 +313,13 @@ defmodule HalC2.AcpReadsPropTest do
     do: %{state | shown: label(n), failure: nil, signed_out: false}
 
   defp answered(state, n, :refuses), do: %{state | failure: label(n) <> " refused"}
-  defp answered(state, _n, :dies), do: %{state | failure: :closed}
-  defp answered(state, _n, :hangs_up), do: %{state | failure: :closed}
+
+  defp answered(state, _n, :dies),
+    do: %{state | failure: "ACP process exited with code 137"}
+
+  defp answered(state, _n, :hangs_up),
+    do: %{state | failure: "ACP stopped taking input (write failed: epipe)"}
+
   defp answered(state, _n, :signed_out), do: %{state | failure: :signed_out, signed_out: true}
   defp answered(state, _n, :raises), do: %{state | loading: false}
 
@@ -417,11 +423,10 @@ defmodule HalC2.AcpReadsPropTest do
 
   defp term(key), do: :persistent_term.get({HalC2.Acp, @instance, key}, nil)
 
-  # A refusal says the agent's message; a sign-out says the MC's own.
-  defp failure(nil), do: nil
-  defp failure("r" <> _ = message), do: message
-  defp failure(":closed"), do: :closed
-  defp failure(_message), do: :signed_out
+  # A sign-out says the MC's own message; any other failure is read as it is shown, so
+  # one the model does not expect shows up as itself.
+  defp failure("Sign in to use this agent."), do: :signed_out
+  defp failure(message), do: message
 
   def configure(agent) do
     {_, version} = HalC2.Settings.get()
