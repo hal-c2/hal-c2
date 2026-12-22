@@ -1748,6 +1748,10 @@ export function createHost(options: HostOptions): Host {
         repaint();
         return true;
       }
+      // The palette was switched to an environment's theme (`features/appearance.ts`).
+      case "theme.repaint":
+        repaint();
+        return true;
       case "quit":
       case "app.quit":
         options.onQuit?.();

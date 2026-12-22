@@ -503,7 +503,7 @@ Feature: Project and environment identity
         | 40 valid theme files               | at most 32 themes are offered                       |
         | valid theme files totalling 300 KB | only the themes within the first 192 KB are offered |
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: The user applies an environment theme
       Given "laptop" offers the theme "dusk"
       When the user picks the theme "dusk"
