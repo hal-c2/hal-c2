@@ -562,6 +562,43 @@ step("the view follows new output again once it is at the end", async (ctx: KeyW
   expect(atEnd(ctx)).toBe(true);
 });
 
+// Ctrl+Home on a thread whose older turns the MC still holds: they are asked for, and the
+// view lands on the first message once they are here.
+step("a long thread with earlier turns not loaded yet", async (ctx: KeyWorld) => {
+  openLong(ctx);
+  ctx.page = { hasMore: true, loadingOlder: false };
+  await updateThread(ctx, () => ({}));
+  await render(ctx);
+});
+
+step("the user presses Home", async (ctx: KeyWorld) => {
+  await press(ctx, "Ctrl+Home");
+});
+
+step("the earlier turns are loaded", async (ctx: KeyWorld) => {
+  expect(recorded(ctx, "loadOlderThreadTurns")).toEqual([[ctx.thread!.id]]);
+  ctx.page = { hasMore: true, loadingOlder: true };
+  await updateThread(ctx, () => ({}));
+  ctx.page = { hasMore: false, loadingOlder: false };
+  await updateThread(ctx, (detail) => ({
+    messages: [...replies(6, "Older"), ...detail.messages],
+  }));
+  await render(ctx);
+});
+
+step("the thread's first message is in view", async (ctx: KeyWorld) => {
+  await settle();
+  const screen = await snapshot(ctx);
+  expect(offset(ctx)).toBe(0);
+  expect(screen).toContain("Older 0");
+});
+
+step("End still returns to the end", async (ctx: KeyWorld) => {
+  await press(ctx, "Ctrl+End");
+  expect(atEnd(ctx)).toBe(true);
+  expect(offset(ctx)).toBeGreaterThan(0);
+});
+
 step("the user is typing a short message in the composer", async (ctx: KeyWorld) => {
   openLong(ctx);
   ctx.typed = "Please check the tax";

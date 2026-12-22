@@ -297,6 +297,15 @@ Feature: Moving through a thread and following links
     Then the view scrolls a page up, to the start, a page down and to the end
     And the view follows new output again once it is at the end
 
+  # Proved by a TUI step; the desktop and mobile have no step for it yet (hal-c2/hal-c2#213).
+  @shared @backlog-desktop @backlog-mobile
+  Scenario: Home on a partly loaded thread brings the thread's first message into view
+    Given a long thread with earlier turns not loaded yet
+    When the user presses Home
+    Then the earlier turns are loaded
+    And the thread's first message is in view
+    And End still returns to the end
+
   # Proved by tst_Composer.qml (test_pageKeysGoToTheConversation), and by a TUI step; the desktop and mobile have no step for it yet (hal-c2/hal-c2#213).
   @shared @backlog-desktop @backlog-mobile
   Scenario: Page Up and Page Down from the composer scroll the conversation

@@ -200,6 +200,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   let projectHint: string | null = null;
   let view: TimelineView = EMPTY_TIMELINE_VIEW;
   let timeline: TimelineState | null = null;
+  // Set while Ctrl+Home loads the turns before the ones held, a page at a time, to reach the first message.
+  let pendingStart: string | null = null;
   let pendingOlder: { readonly detailId: string; readonly rowCount: number } | null = null;
   let scrollSeq = 0;
 
@@ -568,6 +570,44 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const showEnd = () => {
     if (view.windowEnd !== null) setView({ windowEnd: null });
     requestScroll("bottom");
+  };
+
+  /**
+   * The thread's first message, like the desktop's Home: the turns not loaded yet are asked for
+   * (a page at a time, as "load earlier turns" does) and the view lands on the first rows once
+   * they are all here.
+   */
+  const showStart = () => {
+    pendingStart = null;
+    if (detail && page?.hasMore) {
+      pendingStart = detail.id;
+      if (!page.loadingOlder) client.loadOlderThreadTurns(detail.id as never);
+      return;
+    }
+    scrollToFirstRows();
+  };
+
+  const scrollToFirstRows = () => {
+    if (timeline && timeline.windowStart > 0) {
+      const end = Math.min(timeline.rowCount, TIMELINE_WINDOW_SIZE);
+      setView({ windowEnd: end === timeline.rowCount ? null : end });
+    }
+    requestScroll("top");
+  };
+
+  /** Keeps asking for earlier pages while Ctrl+Home waits, then shows the start. */
+  const settleStart = () => {
+    if (pendingStart === null) return;
+    if (pendingStart !== detail?.id) {
+      pendingStart = null;
+    } else if (page?.loadingOlder) {
+      return;
+    } else if (page?.hasMore) {
+      client.loadOlderThreadTurns(detail.id as never);
+    } else {
+      pendingStart = null;
+      scrollToFirstRows();
+    }
   };
 
   const showNewer = () => {
@@ -1179,6 +1219,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     for (const id of view.openCommands) syncCommand(id);
     publishTimeline();
     settleOlderPage();
+    settleStart();
     publishInteraction();
     if (options.mode() === "revert") publishRevert();
     reconcileMode();
@@ -1275,7 +1316,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         showEnd();
         return true;
       case "timeline.showStart":
-        requestScroll("top");
+        showStart();
         return true;
       case "timeline.scroll": {
         const to = field(payload, "to");
