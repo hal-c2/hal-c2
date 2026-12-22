@@ -179,17 +179,24 @@ defmodule HalC2.Steps.Providers.CodexChatGpt do
 
   # --- a sign-in that ends unfinished (#3562) ---------------------------------------
 
-  # Codex wrote the login and reads the account, which it never answers: the sign-in
-  # stays verifying. Codex reads the hang when it starts, so later probes answer.
+  # Codex wrote the login, of another account than any the user had, and reads the
+  # account, which it never answers: the sign-in stays verifying. Codex reads the hang
+  # and the account when it starts, so later probes answer. The login the instance
+  # had, if any, is kept to compare.
   step "Codex is checking a ChatGPT account the user approved with OpenAI", context do
     context = chatgpt(context)
+    login = Path.join(ChatGpt.home(@instance), "auth.json")
+    had = with {:ok, login} <- File.read(login), do: login, else: (_ -> nil)
     World.put_env("FAKE_CODEX_ACCOUNT_READ_HANG", "1")
+    World.put_env("FAKE_CODEX_EMAIL", "other@example.com")
     context = connect(context)
     System.delete_env("FAKE_CODEX_ACCOUNT_READ_HANG")
-    assert browser(context, %{"code" => "openai-code"}) =~ "Signed in"
+    System.delete_env("FAKE_CODEX_EMAIL")
+    assert browser(context, %{"code" => "other-code"}) =~ "Signed in"
     context = await_auth(context, "verifying")
-    assert File.regular?(Path.join(ChatGpt.home(@instance), "auth.json"))
-    context
+    assert {:ok, written} = File.read(login)
+    assert written != had
+    Map.put(context, :had_login, had)
   end
 
   # The subscription's cancelled frame can come before the reply, which `call!` skips
@@ -220,8 +227,13 @@ defmodule HalC2.Steps.Providers.CodexChatGpt do
     context
   end
 
+  # The login file is the one the user had, owner-only as Codex keeps it, not the
+  # one the sign-in wrote.
   step "Codex is still signed in with the account it had", context do
-    assert File.regular?(Path.join(ChatGpt.home(@instance), "auth.json"))
+    login = Path.join(ChatGpt.home(@instance), "auth.json")
+    assert is_binary(context.had_login)
+    assert File.read!(login) == context.had_login
+    assert File.stat!(login).mode |> Bitwise.band(0o777) == 0o600
     assert %{"email" => @email, "signedIn" => true} = ChatGpt.record(@instance)
     assert_signed_in(context, @email)
     context

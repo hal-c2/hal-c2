@@ -22,9 +22,10 @@ defmodule HalC2.ProviderAuth do
   (the module's `discard/3`, when it has one), whatever step it had reached; a flow
   that finishes after such a change saves nothing either and ends cancelled, not
   succeeded. A flow cancelled any other way, or that expires, keeps nothing it
-  wrote, even once its sign-in finished, and leaves a login the instance already had
-  when it started (noted by the module's `before/1`, whose `login?` says so). The
-  idle state then names the new way's credential owner and methods.
+  wrote either, even once its sign-in finished. Either way the instance keeps the
+  login it had when the flow started: the module's `before/1` notes it, and its
+  `discard/3` puts it back. The idle state then names the new way's credential owner
+  and methods.
 
   A flow belongs to the client that started it (its `owner/2`; `nil` is the MC
   itself, which may act on any flow). Only the owner answers or cancels it, and while it runs no one else starts
@@ -259,6 +260,15 @@ defmodule HalC2.ProviderAuth do
        nil -> nil
      end)}
   end
+
+  # A flow's note of the login the instance had (`before/1`) can hold the login
+  # itself, which a crash report or `:sys.get_status/1` must not print.
+  @impl true
+  def format_status(%{state: %{flow: %{before: %{login: login}}}} = status)
+      when is_binary(login),
+      do: put_in(status, [:state, :flow, :before, :login], :redacted)
+
+  def format_status(status), do: status
 
   # The methods of the way the instance signs in now, as `{:methods, kind, result}`;
   # an instance that does not sign in here has none.
@@ -517,7 +527,7 @@ defmodule HalC2.ProviderAuth do
         # A sign-in that outlived the way it signs in saves nothing and does not
         # succeed, even if it ended before this process heard of the change.
         _ when outlived? ->
-          if drop_login?(flow, reason, true), do: discard(state.instance, flow, reason)
+          if drop_login?(flow, reason), do: discard(state.instance, flow, reason)
           finish(state, "cancelled", text(state, :mode_changed))
 
         :normal ->
@@ -550,14 +560,12 @@ defmodule HalC2.ProviderAuth do
 
   # --- helpers ---------------------------------------------------------------------
 
-  # Whether a flow that is not kept drops a login. One its instance stopped signing
-  # in by (`outlived?`) drops whatever it left. Any other drops only a login it
-  # wrote, so one the instance had when it started stays; with no note of that (an
-  # ACP agent's, or a flow from before a release upgrade), it drops what its worker
-  # ended having written.
-  defp drop_login?(flow, reason, true), do: left_login?(flow, reason)
-  defp drop_login?(%{before: %{login?: had?}}, _reason, false), do: not had?
-  defp drop_login?(flow, reason, false), do: left_login?(flow, reason)
+  # Whether a flow that is not kept drops a login. One with a note of what the
+  # instance had (`before/1`) does, whatever it reached: its `discard/3` puts that
+  # back. With no note (an ACP agent's, or a flow from before a release upgrade), it
+  # drops what its worker ended having written.
+  defp drop_login?(%{before: %{}}, _reason), do: true
+  defp drop_login?(flow, reason), do: left_login?(flow, reason)
 
   # Whether a flow's worker ended having written a login: an account to save, or a
   # ChatGPT sign-in from before a release upgrade, which saved its account itself.
@@ -590,7 +598,7 @@ defmodule HalC2.ProviderAuth do
 
   # The sign-in may have written its login before the switch reached this process
   # (Codex writes it before it reports the sign-in complete), maybe over one the
-  # instance had: it goes either way.
+  # instance had: it goes either way, and the one the instance had comes back.
   defp end_outlived(%{flow: %{kind: kind}} = state, kind), do: state
   defp end_outlived(%{flow: nil} = state, _kind), do: state
 
@@ -705,7 +713,7 @@ defmodule HalC2.ProviderAuth do
   end
 
   # Ends a flow that is not kept. Its worker may already have exited, its EXIT queued
-  # before the unlink: a login it wrote is dropped (`drop_login?/3`), as is any when
+  # before the unlink: a login it wrote is dropped (`drop_login?/2`), as is any when
   # `drop?`.
   defp end_flow(%{flow: flow} = state, phase, message, drop? \\ false) do
     Process.unlink(flow.worker)
@@ -718,7 +726,7 @@ defmodule HalC2.ProviderAuth do
         0 -> nil
       end
 
-    if drop? or drop_login?(flow, reason, false), do: discard(state.instance, flow, reason)
+    if drop? or drop_login?(flow, reason), do: discard(state.instance, flow, reason)
     finish(%{state | flow: nil}, phase, message)
   end
 

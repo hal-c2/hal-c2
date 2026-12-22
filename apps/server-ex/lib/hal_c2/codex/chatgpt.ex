@@ -194,33 +194,63 @@ defmodule HalC2.Codex.ChatGpt do
 
   @doc """
   What a sign-in starting now finds, noted by `HalC2.ProviderAuth` for `discard/3`:
-  whether the instance has a login (`login?`), and the account remembered.
+  the instance's login (the contents of its file, or nil), and the account
+  remembered. The login is a secret: it stays in the sign-in's state, never in a log
+  or a client's view.
   """
   # The path is under the MC's secrets (`home/1`).
   # sobelow_skip ["Traversal.FileModule"]
-  def before(instance),
-    do: %{login?: File.regular?(login_path(instance)), record: record(instance)}
+  def before(instance) do
+    login =
+      case File.read(login_path(instance)) do
+        {:ok, login} -> login
+        {:error, _} -> nil
+      end
+
+    %{login: login, record: record(instance)}
+  end
 
   @doc """
-  Drops the login a sign-in (`login/4`) left in the instance's home, which Codex
-  wrote before the sign-in was cancelled or the instance stopped being managed:
-  nothing of it is kept. The remembered account is put back as the sign-in found
-  it (`before/1`), signed out, its login gone; with no note of that (`before` nil, a
-  sign-in from before a release upgrade, which remembered its account itself), the
+  Drops the login a sign-in (`login/4`) may have left in the instance's home, which
+  Codex wrote before the sign-in was cancelled or the instance stopped being
+  managed: nothing of it is kept. The login and account the sign-in found
+  (`before/1`) are put back as they were, and with no login then, the remembered
+  account is signed out. With no note of that (`before` nil, a sign-in from before
+  a release upgrade, which remembered its account itself), the login goes and the
   remembered account is signed out.
   """
   # The path is under the MC's secrets (`home/1`).
   # sobelow_skip ["Traversal.FileModule"]
   def discard(instance, _result, before) do
-    _ = File.rm(login_path(instance))
-
     case before do
-      %{record: nil} -> HalC2.Secrets.delete(secret(instance))
-      %{record: record} -> put_record(instance, Map.put(record, "signedIn", false))
-      nil -> seen(instance, nil)
+      %{login: login, record: record} when is_binary(login) ->
+        put_login!(instance, login)
+        if record, do: put_record(instance, record), else: HalC2.Secrets.delete(secret(instance))
+
+      %{record: record} ->
+        _ = File.rm(login_path(instance))
+
+        if record,
+          do: put_record(instance, Map.put(record, "signedIn", false)),
+          else: HalC2.Secrets.delete(secret(instance))
+
+      nil ->
+        _ = File.rm(login_path(instance))
+        seen(instance, nil)
     end
 
     :ok
+  end
+
+  # Writes the instance's login whole, owner-only as Codex writes it.
+  # The path is under the MC's secrets (`home/1`).
+  # sobelow_skip ["Traversal.FileModule"]
+  defp put_login!(instance, login) do
+    path = login_path(instance)
+    tmp = path <> ".writing"
+    File.write!(tmp, login)
+    File.chmod!(tmp, 0o600)
+    File.rename!(tmp, path)
   end
 
   defp checked({:ok, pending}), do: {:ok, pending}
@@ -461,11 +491,7 @@ defmodule HalC2.Codex.ChatGpt do
   # sobelow_skip ["Traversal.FileModule"]
   def adopt(instance, login, record) when is_binary(login) and is_map(record) do
     {:ok, _} = make_managed(instance)
-    path = login_path(instance)
-    tmp = path <> ".moving"
-    File.write!(tmp, login)
-    File.chmod!(tmp, 0o600)
-    File.rename!(tmp, path)
+    put_login!(instance, login)
     put_record(instance, Map.put(record, "signedIn", true))
     Limits.remember_account(instance, Usage.account(Map.put(record, "type", "chatgpt")))
     _ = Limits.refresh([instance])

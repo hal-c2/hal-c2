@@ -266,6 +266,34 @@ defmodule HalC2.Codex.ChatGptTest do
       assert %{"email" => "old@example.com", "signedIn" => false} = ChatGpt.record("codex")
     end
 
+    # #3562: a sign-in over a login the instance had leaves that very login, owner-only.
+    test "a switch while a new sign-in verifies puts back the login the instance had",
+         %{port: port} do
+      HalC2.Test.Env.put_system("FAKE_CODEX_ACCOUNT_READ_HANG", "1")
+      File.write!(login_file(), ~s({"fake_account":{"email":"old@example.com"}}))
+      File.chmod!(login_file(), 0o600)
+      had = File.read!(login_file())
+      remember_old_account()
+      {:ok, _} = HalC2.ProviderAuth.subscribe("codex", self())
+      {:ok, %{"flowId" => flow}} = HalC2.ProviderAuth.start(%{"instanceId" => "codex"})
+      %{"interaction" => %{"url" => url}} = await_phase(flow, "waiting")
+      sign_in(url, port)
+      await_phase(flow, "verifying")
+      assert File.read!(login_file()) != had
+
+      # The login the flow notes is never in the process's printed status.
+      [{server, _}] = Registry.lookup(HalC2.ProviderAuth.Registry, "codex")
+      assert :sys.get_state(server).flow.before.login == had
+      refute inspect(:sys.get_status(server), limit: :infinity) =~ "fake_account"
+
+      set_mode(%{"setupMode" => "existing"})
+
+      await_phase(flow, "cancelled")
+      assert File.read!(login_file()) == had
+      assert Bitwise.band(File.stat!(login_file()).mode, 0o777) == 0o600
+      assert %{"email" => "old@example.com", "signedIn" => true} = ChatGpt.record("codex")
+    end
+
     test "a switch heard before the sign-in's end drops its login", %{port: port} do
       remember_old_account()
       {:ok, _} = HalC2.ProviderAuth.subscribe("codex", self())

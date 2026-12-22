@@ -8,10 +8,11 @@ defmodule HalC2.ProviderAuthModePropTest do
   from settings leaves no login behind, whether it was still waiting, already
   verifying with its login written, or had just ended. While the instance is on the
   CLI's login it does not sign in here. Only a flow finished under the
-  mode it started in saves its account. A flow the client cancels, whether waiting,
-  verifying or just ended, drops only a login it wrote: one the instance had when
-  the flow started stays (#3562); a flow from before a release upgrade, which has no
-  note of that, drops only what its ended worker left. The state names the mode's
+  mode it started in saves its account. A flow the client cancels, or that expires,
+  whether waiting, verifying or just ended, keeps no login it wrote: the instance
+  has the very login it had when the flow started, or none (#3562), as it does after
+  a switch; a flow from before a release upgrade, which has no note of that, drops
+  only what its ended worker left. The state names the mode's
   credential owner and methods, flow or not. A release upgrade from before flows
   kept their kind (`code_change/3`) changes none of this.
   """
@@ -33,6 +34,8 @@ defmodule HalC2.ProviderAuthModePropTest do
     # Stands in for `HalC2.Codex.ChatGpt`: a browser interaction, then, as Codex
     # does, a login written before the sign-in verifies, and an account for the
     # server to save or discard, each counted. One held (`"hold"`) stays verifying.
+    # Each login written is a new one, numbered; `discard/3` puts back the one
+    # `before/1` noted, or none.
     def methods(_instance), do: {:ok, methods()}
     def methods, do: [%{"id" => "chatgpt", "name" => "C", "type" => "agent"}]
 
@@ -48,7 +51,8 @@ defmodule HalC2.ProviderAuthModePropTest do
           60_000 -> exit({:shutdown, {:failed, "The stub was never accepted."}})
         end
 
-      :counters.put(counters(), 3, 1)
+      :counters.add(counters(), 4, 1)
+      :counters.put(counters(), 3, :counters.get(counters(), 4))
       send(server, {:auth_verifying, flow_id})
 
       if action == "hold" do
@@ -63,10 +67,10 @@ defmodule HalC2.ProviderAuthModePropTest do
 
     def signed_in(_instance, _result), do: count(1)
 
-    def before(_instance), do: %{login?: login?()}
+    def before(_instance), do: %{login: login()}
 
-    def discard(_instance, _result, _before) do
-      :counters.put(counters(), 3, 0)
+    def discard(_instance, _result, before) do
+      :counters.put(counters(), 3, (before && before.login) || 0)
       count(2)
     end
 
@@ -75,8 +79,13 @@ defmodule HalC2.ProviderAuthModePropTest do
 
     def counts, do: {:counters.get(counters(), 1), :counters.get(counters(), 2)}
 
-    # Whether the instance's home holds a login.
-    def login?, do: :counters.get(counters(), 3) == 1
+    # The login the instance's home holds, or nil.
+    def login do
+      case :counters.get(counters(), 3) do
+        0 -> nil
+        login -> login
+      end
+    end
 
     defp counters, do: :persistent_term.get({__MODULE__, :counts})
 
@@ -87,7 +96,7 @@ defmodule HalC2.ProviderAuthModePropTest do
   end
 
   property "a sign-in saves its account only under the login source it started in",
-    numtests: HalC2.Prop.numtests(40),
+    numtests: HalC2.Prop.numtests(200),
     max_size: 20 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
@@ -115,9 +124,9 @@ defmodule HalC2.ProviderAuthModePropTest do
   end
 
   # `flow` is nil, `:waiting` or `:verifying`; `saved` and `discarded` count the
-  # accounts the server saved and dropped, and `login` is whether a login is written.
-  # `had` is whether the instance had a login when the flow started, `:unknown` for a
-  # flow carried across a release upgrade.
+  # accounts the server saved and dropped, and `login` is which login is written (the
+  # `written`th the stub wrote), or nil. `had` is the login the instance had when the
+  # flow started, `:unknown` for a flow carried across a release upgrade.
   def initial_state,
     do: %{
       mode: "managed",
@@ -125,19 +134,32 @@ defmodule HalC2.ProviderAuthModePropTest do
       phase: "idle",
       saved: 0,
       discarded: 0,
-      login: false,
-      had: false
+      login: nil,
+      written: 0,
+      had: nil
     }
+
+  # Mostly what a flow can meet while one runs, and starting one when none does.
+  def command(%{flow: nil}) do
+    frequency([
+      {4, {:call, __MODULE__, :start, []}},
+      {1, {:call, __MODULE__, :finish, [elements(~w(accept hold))]}},
+      {2, {:call, __MODULE__, :set_mode, [elements(~w(managed existing))]}},
+      {1, {:call, __MODULE__, :cancel, []}},
+      {1, {:call, __MODULE__, :upgrade, []}}
+    ])
+  end
 
   def command(_state) do
     frequency([
-      {3, {:call, __MODULE__, :start, []}},
-      {2, {:call, __MODULE__, :finish, [elements(~w(accept hold))]}},
-      {2, {:call, __MODULE__, :set_mode, [elements(~w(managed existing))]}},
-      {2, {:call, __MODULE__, :finish_then_switch, []}},
-      {2, {:call, __MODULE__, :switch_then_finish, []}},
+      {1, {:call, __MODULE__, :start, []}},
+      {3, {:call, __MODULE__, :finish, [elements(~w(accept hold))]}},
+      {1, {:call, __MODULE__, :set_mode, [elements(~w(managed existing))]}},
+      {1, {:call, __MODULE__, :finish_then_switch, []}},
+      {1, {:call, __MODULE__, :switch_then_finish, []}},
       {2, {:call, __MODULE__, :cancel, []}},
       {2, {:call, __MODULE__, :finish_then_cancel, []}},
+      {2, {:call, __MODULE__, :expire, []}},
       {1, {:call, __MODULE__, :upgrade, []}}
     ])
   end
@@ -148,6 +170,8 @@ defmodule HalC2.ProviderAuthModePropTest do
       when op in [:finish_then_switch, :switch_then_finish, :finish_then_cancel],
       do: state.flow == :waiting
 
+  def precondition(state, {:call, _, :expire, []}), do: state.flow != nil
+
   def precondition(_state, _call), do: true
 
   def next_state(state, _result, call), do: expect(state, call) |> elem(1)
@@ -156,7 +180,7 @@ defmodule HalC2.ProviderAuthModePropTest do
     {reply, next} = expect(state, call)
 
     result == reply and auth["phase"] == next.phase and
-      Stub.counts() == {next.saved, next.discarded} and Stub.login?() == next.login and
+      Stub.counts() == {next.saved, next.discarded} and Stub.login() == next.login and
       ProviderAuth.changing?(@instance) == (next.flow != nil) and
       {auth["credentialOwner"], auth["methods"]} == idle(next.mode)
   end
@@ -179,11 +203,10 @@ defmodule HalC2.ProviderAuthModePropTest do
 
   defp expect(%{flow: :waiting} = state, {:call, _, :finish, ["accept"]}),
     do:
-      {{:ok, "waiting"},
-       %{state | flow: nil, phase: "succeeded", saved: state.saved + 1, login: true}}
+      {{:ok, "waiting"}, %{wrote(state) | flow: nil, phase: "succeeded", saved: state.saved + 1}}
 
   defp expect(%{flow: :waiting} = state, {:call, _, :finish, ["hold"]}),
-    do: {{:ok, "waiting"}, %{state | flow: :verifying, phase: "verifying", login: true}}
+    do: {{:ok, "waiting"}, %{wrote(state) | flow: :verifying, phase: "verifying"}}
 
   defp expect(%{flow: :verifying} = state, {:call, _, :finish, [_action]}),
     do: {{:error, @gone}, state}
@@ -205,28 +228,33 @@ defmodule HalC2.ProviderAuthModePropTest do
 
   defp expect(%{flow: nil} = state, {:call, _, :cancel, []}), do: {{:error, @not_active}, state}
 
-  # A flow the client cancels drops only a login it wrote; one from before a release
-  # upgrade knows of none it did not end with.
-  defp expect(state, {:call, _, :cancel, []}) do
-    if state.had == false,
-      do: {{:ok, "cancelled"}, dropped(state)},
-      else: {{:ok, "cancelled"}, %{state | flow: nil, phase: "cancelled"}}
-  end
+  # A flow the client cancels, or that expires, leaves the instance the login it had;
+  # one from before a release upgrade knows of none it did not end with.
+  defp expect(state, {:call, _, :cancel, []}),
+    do: {{:ok, "cancelled"}, unkept(state, "cancelled")}
+
+  defp expect(state, {:call, _, :expire, []}), do: {:ok, unkept(state, "failed")}
 
   # The sign-in wrote its login and ended before its process heard of the cancel.
-  defp expect(state, {:call, _, :finish_then_cancel, []}) do
-    if state.had == true,
-      do: {{:ok, "cancelled"}, %{state | flow: nil, phase: "cancelled", login: true}},
-      else: {{:ok, "cancelled"}, dropped(state)}
-  end
+  defp expect(state, {:call, _, :finish_then_cancel, []}),
+    do: {{:ok, "cancelled"}, dropped(wrote(state), "cancelled")}
 
   defp expect(state, {:call, _, op, []}) when op in [:finish_then_switch, :switch_then_finish],
-    do: {:ok, switched_away(state)}
+    do: {:ok, switched_away(wrote(state))}
 
-  defp switched_away(state), do: %{dropped(state) | mode: "existing"}
+  defp switched_away(state), do: %{dropped(state, "cancelled") | mode: "existing"}
 
-  defp dropped(state),
-    do: %{state | flow: nil, phase: "cancelled", discarded: state.discarded + 1, login: false}
+  defp unkept(%{had: :unknown} = state, phase), do: %{state | flow: nil, phase: phase}
+  defp unkept(state, phase), do: dropped(state, phase)
+
+  # The login the flow found is back, and none when it found none or no note of it.
+  defp dropped(state, phase) do
+    had = if state.had == :unknown, do: nil, else: state.had
+    %{state | flow: nil, phase: phase, discarded: state.discarded + 1, login: had}
+  end
+
+  # The stub wrote a new login.
+  defp wrote(state), do: %{state | written: state.written + 1, login: state.written + 1}
 
   # --- commands: each answers `{reply, the state the server now holds}` ------------
 
@@ -308,6 +336,14 @@ defmodule HalC2.ProviderAuthModePropTest do
 
   def cancel do
     {short(ProviderAuth.cancel(%{"instanceId" => @instance, "flowId" => flow_id()})), auth()}
+  end
+
+  # The sign-in's time is up.
+  def expire do
+    flow = flow_id()
+    send(server(), {:expire, flow})
+    await(&(&1["flowId"] == flow and &1["phase"] == "failed"))
+    {:ok, auth()}
   end
 
   # The sign-in ends, and the client's cancel arrives, before its process hears of either.
@@ -407,7 +443,7 @@ defmodule HalC2.ProviderAuthModePropTest do
   defp start_case do
     HalC2.Prop.scratch_home("provider-auth-mode")
     Application.put_env(:hal_c2, :provider_auth_module, Stub)
-    HalC2.PersistentTerm.put({Stub, :counts}, :counters.new(3, []))
+    HalC2.PersistentTerm.put({Stub, :counts}, :counters.new(4, []))
 
     HalC2.Prop.start_services([
       HalC2.Settings,
