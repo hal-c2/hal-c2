@@ -3,6 +3,9 @@
 Customize shortcuts in **Settings → Keybindings** on desktop. That page
 also lists the command IDs and defaults available in your version.
 
+With the keyboard, Tab reaches the list once: Up and Down move between bindings,
+Return goes into one to change it, and Escape comes back out.
+
 ## Composer controls
 
 In **Settings → General → Send shortcut**, choose whether Enter sends, requires

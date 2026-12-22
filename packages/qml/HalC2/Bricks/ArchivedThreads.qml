@@ -74,80 +74,96 @@ Rectangle {
                 model: page.groups
 
                 // A project's archived threads under its title, each on a hairline.
-                delegate: ColumnLayout {
+                delegate: Item {
                     id: group
 
                     required property var modelData
 
                     objectName: "group_" + modelData.key
                     Layout.fillWidth: true
-                    spacing: Theme.space.md
+                    implicitWidth: groupLines.implicitWidth
+                    implicitHeight: groupLines.implicitHeight
 
-                    SettingsHeading {
-                        text: group.modelData.title
-                        elide: Text.ElideRight
-                        wrapMode: Text.NoWrap
-                    }
+                    ColumnLayout {
+                        id: groupLines
 
-                    Repeater {
-                        model: group.modelData.threads
+                        width: parent.width
+                        spacing: Theme.space.md
 
-                        delegate: ColumnLayout {
-                            id: row
+                        SettingsHeading {
+                            text: group.modelData.title
+                            elide: Text.ElideRight
+                            wrapMode: Text.NoWrap
+                        }
 
-                            required property var modelData
+                        Repeater {
+                            model: group.modelData.threads
 
-                            objectName: "thread_" + modelData.key
-                            Layout.fillWidth: true
-                            spacing: Theme.space.md
+                            delegate: Item {
+                                id: row
 
-                            Rectangle {
+                                required property var modelData
+
+                                objectName: "thread_" + modelData.key
                                 Layout.fillWidth: true
-                                implicitHeight: 1
-                                color: Theme.palette.color("border", "#27272a")
-                            }
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: Theme.space.sm
+                                implicitWidth: rowLines.implicitWidth
+                                implicitHeight: rowLines.implicitHeight
 
                                 ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: Theme.space.xxs
+                                    id: rowLines
 
-                                    Label {
+                                    width: parent.width
+                                    spacing: Theme.space.md
+
+                                    Rectangle {
                                         Layout.fillWidth: true
-                                        text: row.modelData.title
-                                        color: page.foreground
-                                        font.pixelSize: Theme.type.body.size
-                                        elide: Text.ElideRight
+                                        implicitHeight: 1
+                                        color: Theme.palette.color("border", "#27272a")
                                     }
 
-                                    Label {
+                                    RowLayout {
                                         Layout.fillWidth: true
-                                        text: row.modelData.description
-                                        color: page.muted
-                                        font.pixelSize: Theme.type.meta.size
-                                        elide: Text.ElideRight
+                                        spacing: Theme.space.sm
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: Theme.space.xxs
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: row.modelData.title
+                                                color: page.foreground
+                                                font.pixelSize: Theme.type.body.size
+                                                elide: Text.ElideRight
+                                            }
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: row.modelData.description
+                                                color: page.muted
+                                                font.pixelSize: Theme.type.meta.size
+                                                elide: Text.ElideRight
+                                            }
+                                        }
+
+                                        ShellButton {
+                                            objectName: "unarchive"
+                                            enabled: !row.modelData.busy
+                                            text: qsTr("Unarchive")
+                                            onClicked: page.act("unarchive", row.modelData)
+                                        }
+
+                                        ShellButton {
+                                            objectName: "delete"
+                                            subtle: true
+                                            // Permanent, so it reads as destructive.
+                                            tint: Theme.palette.color("errorForeground", "#ef4444")
+                                            enabled: !row.modelData.busy
+                                            text: qsTr("Delete")
+                                            Accessible.name: qsTr("Delete %1").arg(row.modelData.title)
+                                            onClicked: page.act("delete", row.modelData)
+                                        }
                                     }
-                                }
-
-                                ShellButton {
-                                    objectName: "unarchive"
-                                    enabled: !row.modelData.busy
-                                    text: qsTr("Unarchive")
-                                    onClicked: page.act("unarchive", row.modelData)
-                                }
-
-                                ShellButton {
-                                    objectName: "delete"
-                                    subtle: true
-                                    // Permanent, so it reads as destructive.
-                                    tint: Theme.palette.color("errorForeground", "#ef4444")
-                                    enabled: !row.modelData.busy
-                                    text: qsTr("Delete")
-                                    Accessible.name: qsTr("Delete %1").arg(row.modelData.title)
-                                    onClicked: page.act("delete", row.modelData)
                                 }
                             }
                         }
