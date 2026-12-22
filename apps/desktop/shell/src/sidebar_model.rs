@@ -1666,9 +1666,11 @@ fn ago(iso: &str, now_ms: i64) -> String {
 
 /// How many threads are working, how many need the user (an approval or an
 /// answer) and how many failed or hit a usage limit and were not put away,
-/// for a shell's status line. Over every project, whichever the list is
-/// scoped to and however it is laid out; a thread on a machine that is out
-/// of reach counts for none, since what it last said may no longer hold.
+/// for a shell's status line. A thread that waits on its background work is
+/// working, as in the Working section, so a shell showing both agrees with
+/// itself. Over every project, whichever the list is scoped to and however it
+/// is laid out; a thread on a machine that is out of reach counts for none,
+/// since what it last said may no longer hold.
 ///
 /// `needsYouNext` and `failedNext` are the threads to go to from those two
 /// counts: the longest waiting, or the one after the open thread when that is
@@ -1683,7 +1685,6 @@ fn tally(threads: &[Thread], offline: &HashSet<String>, open: &Nullable, now_ms:
     {
         let entry = || (thread.updated_at.as_str(), thread.key());
         match status(thread) {
-            "working" => working += 1,
             "approval" | "input" => needs_you.push(entry()),
             "failed" | "limited"
                 if thread.settled_override.as_deref() != Some("settled")
@@ -1691,6 +1692,7 @@ fn tally(threads: &[Thread], offline: &HashSet<String>, open: &Nullable, now_ms:
             {
                 failed.push(entry());
             }
+            _ if self::working(thread) => working += 1,
             _ => {}
         }
     }

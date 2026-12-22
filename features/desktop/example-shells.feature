@@ -12,13 +12,14 @@ Feature: The example shells behave as the built-in one does
 
     # In an area the shell already has: the terminal's status line, the dashboard's brand pill,
     # the glass shell's title band, the minimal shell's title bar, the folder explorer's heading.
-    # A count of nought is not shown, so a window at rest shows none.
+    # A count of nought is not shown, so a window at rest shows none. A thread that waits
+    # on its background work counts as working, as in the sidebar's Working section.
     @desktop @backlog-desktop
     Scenario Outline: The <shell> example shell counts who works, who needs the user and who failed
       Given the window is drawn by the <shell> example shell
-      And 3 threads work, 2 need the user and 1 failed, over 3 projects
+      And 3 threads work, 1 waits on its background work, 2 need the user and 1 failed, over 3 projects
       Then the shell shows the three counts once, each with an icon or a word besides its colour
-      And a screen reader reads "3 agents working", "2 agents need you" and "1 agent failed"
+      And a screen reader reads "4 agents working", "2 agents need you" and "1 agent failed"
 
       Examples:
         | shell     |

@@ -200,8 +200,15 @@ fn the_tally_counts_every_projects_threads_in_any_layout() {
         // Out of reach: what it last said may no longer hold.
         thread("away", "t9", running),
         thread("e", "t10", json!({})),
+        // Its run ended, its background work goes on: in the Working section too.
+        thread(
+            "e",
+            "t11",
+            json!({"latestRunId": "r", "status": "idle", "latestRunCompletedAt": AT,
+                "pendingBackgroundTasks": [{"id": "b1"}]}),
+        ),
     ];
-    let counted = json!({"working": 2, "needsYou": 2, "needsYouNext": "e:t4", "failed": 1, "failedNext": "e:t5"});
+    let counted = json!({"working": 3, "needsYou": 2, "needsYouNext": "e:t4", "failed": 1, "failedNext": "e:t5"});
     let projects = ["p1", "p2"].map(|id| project("e", id, &format!("/w/{id}"), json!({})));
     let input = |tree: Option<Tree>| Input {
         projects: group_projects(&projects, &GroupingSettings::default(), "e", &threads),

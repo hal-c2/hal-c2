@@ -2979,7 +2979,7 @@ fn every_example_shows_who_works_and_takes_you_to_who_needs_you() {
             let mut names = Vec::new();
             accessible_names(&example.window.accessibility_tree(), &mut names);
             for (count, says) in [
-                ("tallyWorking", "3 agents working"),
+                ("tallyWorking", "4 agents working"),
                 ("tallyNeedsYou", "2 agents need you"),
                 ("tallyFailed", "1 agent failed"),
             ] {
