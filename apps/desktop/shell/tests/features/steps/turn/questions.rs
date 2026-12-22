@@ -3,7 +3,7 @@
 //! time, picked, typed and stepped through as the user does (desktop-qt's
 //! TurnSteps.cpp).
 
-use ljos::item::{KeyEvent, key};
+use ljos::item::{KeyEvent, Modifiers, key};
 use ljos::prelude::ObjectId;
 use serde_json::{Value, json};
 
@@ -170,7 +170,350 @@ fn above_editor(world: &mut World, parts: &[&str]) -> Outcome {
     Ok(())
 }
 
+/// Presses `key` (with `text`, and `modifiers`) where the keyboard is.
+fn press(world: &mut World, key: i32, text: &str, modifiers: Modifiers) -> Outcome {
+    world.key(
+        &KeyEvent::press(key)
+            .with_text(text)
+            .with_modifiers(modifiers),
+    )?;
+    world.key(
+        &KeyEvent::release(key)
+            .with_text(text)
+            .with_modifiers(modifiers),
+    )?;
+    world.sync()
+}
+
+/// The review comment the steps add: a note on lines of a diff.
+const REVIEW_NOTE: &str = "Check the token's expiry here";
+const REVIEW_DIFF: &str = "-  if (token) {\n+  if (token && !expired(token)) {";
+
+/// Adds a review comment as the diff panel's comment box does.
+fn add_review_comment(world: &mut World, path: &str, first: i64, last: i64) -> Outcome {
+    world.dispatch(
+        "composer.reviewComment.add",
+        json!({"filePath": path, "lineStart": first, "lineEnd": last,
+               "startIndex": 3, "endIndex": 7, "rangeLabel": format!("lines {first}-{last}"),
+               "text": REVIEW_NOTE, "diff": REVIEW_DIFF}),
+    )?;
+    world.sync()
+}
+
+/// The review comments the waiting question's answer carries.
+fn answer_comments(world: &World) -> Vec<Value> {
+    listed(world, "questions")
+        .first()
+        .and_then(|q| q["questions"][0]["reviewComments"].as_array().cloned())
+        .unwrap_or_default()
+}
+
+/// The one answer the MC was sent.
+fn the_answer(world: &mut World) -> Outcome<Value> {
+    settle_question(world)?;
+    let sent = commands_of(world, "runtime-request.respond")?;
+    expect!(sent.len() == 1, "the MC has {}", world.describe_commands());
+    Ok(sent[0].clone())
+}
+
+/// What the MC records once it took `sent` (orchestration.ex `response/2`):
+/// the request resolved, its item answered with the answers as sent and
+/// the context beside them.
+fn record_answer(world: &mut World, sent: &Value) -> Outcome {
+    let request_id = text(&sent["requestId"]).to_owned();
+    let item = {
+        let fake = world.mc.part::<FakeStreams>();
+        let thread = fake.thread.clone();
+        fake.threads
+            .get(&thread)
+            .into_iter()
+            .flatten()
+            .find(|(key, entity)| {
+                key.starts_with("turn-item\n") && text(&entity["requestId"]) == request_id
+            })
+            .map(|(_, entity)| text(&entity["id"]).to_owned())
+    };
+    let Some(item) = item else {
+        fail!("no item asked {request_id}");
+    };
+    let mut answer = json!({"requestId": request_id, "answers": sent["answers"],
+                            "attachmentsByQuestionId": {}});
+    if !sent["context"].is_null() {
+        answer["context"] = sent["context"].clone();
+    }
+    stream::set(
+        world,
+        "runtime-request",
+        &request_id,
+        json!({"status": "resolved"}),
+    )?;
+    stream::set(
+        world,
+        "turn-item",
+        &item,
+        json!({"status": "completed", "questionAnswer": answer}),
+    )
+}
+
+/// The previews the timeline's rows show, wherever a row keeps them.
+fn previews(world: &World) -> Vec<String> {
+    fn gather(value: &Value, into: &mut Vec<String>) {
+        match value {
+            Value::Object(map) => {
+                for (key, inner) in map {
+                    match inner {
+                        Value::String(s) if key == "preview" && !s.is_empty() => {
+                            into.push(s.clone());
+                        }
+                        _ => gather(inner, into),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|i| gather(i, into)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    let rows = stream::row_count(world).unwrap_or(0);
+    for row in 0..rows {
+        for name in ["preview", "entries"] {
+            match stream::role(world, row, name) {
+                Value::String(s) if !s.is_empty() => found.push(s),
+                other => gather(&other, &mut found),
+            }
+        }
+    }
+    found
+}
+
+/// The literal XML a step types as an answer.
+const TYPED_XML: &str = "<retry>3</retry>";
+
+fn register_kept_answers(steps: &mut Steps) {
+    steps.step(
+        &format!("the user presses Enter before answering {Q}"),
+        |world, c, _| {
+            settle_question(world)?;
+            expect_question_shown(world, &c[0])?;
+            // In the composer's editor, and in the question's empty answer.
+            let (brick, input) = editor(world)?;
+            let (x, y) = brick.at(world, input, 0.5, 0.5)?;
+            world.click_at(x, y)?;
+            press(world, key::RETURN, "\r", Modifiers::empty())?;
+            let Some((id, _)) = asked(&c[0]) else {
+                fail!("no question \"{}\" was asked", c[0]);
+            };
+            let field = part(world, &format!("questionAnswer-{id}"))?;
+            let (x, y) = brick.at(world, field, 0.5, 0.5)?;
+            world.click_at(x, y)?;
+            expect!(
+                brick.flag(world, field, "activeFocus"),
+                "the answer field did not take the keyboard"
+            );
+            press(world, key::RETURN, "\r", Modifiers::empty())
+        },
+    );
+    steps.step(
+        &format!("{Q} is still shown and Next stays unavailable"),
+        |world, c, _| {
+            settle_question(world)?;
+            expect_question_shown(world, &c[0])?;
+            let brick = composer_brick(world)?;
+            let button = part(world, "questionSubmit")?;
+            expect!(
+                !brick.flag(world, button, "enabled"),
+                "\"{}\" can be pressed",
+                brick.text_of(world, button, "text")
+            );
+            expect!(
+                commands_of(world, "runtime-request.respond")?.is_empty(),
+                "the MC has {}",
+                world.describe_commands()
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("the user picks {Q} and then {Q}"),
+        |world, c, _| {
+            settle_question(world)?;
+            click_part(world, &format!("questionOption-{}", c[0]))?;
+            expect_question_shown(world, "Which cache?")?;
+            click_part(world, &format!("questionOption-{}", c[1]))
+        },
+    );
+    steps.step("both answers are sent to the agent", |world, _, _| {
+        let sent = the_answer(world)?;
+        expect!(
+            sent["answers"] == json!({"database": "Postgres", "cache": "Redis"}),
+            "the MC was sent {}",
+            show(&sent)
+        );
+        Ok(())
+    });
+
+    steps.step(
+        "the agent is waiting on an answer to a pending question",
+        |world, _, _| {
+            settle_question(world)?;
+            expect_question_shown(world, "Which database?")
+        },
+    );
+    steps.step(
+        &format!("the user adds a review comment on {Q} lines (\\d+) to (\\d+) to the answer"),
+        |world, c, _| {
+            let (first, last) = (c[1].parse().unwrap_or(1), c[2].parse().unwrap_or(1));
+            add_review_comment(world, &c[0], first, last)?;
+            let comments = answer_comments(world);
+            expect!(
+                comments.len() == 1,
+                "the answer carries {}; the draft {}",
+                show(&Value::Array(comments)),
+                show(&world.state("composer")["reviewComments"])
+            );
+            // On the question card, where its chip takes it off again.
+            let id = text(&comments[0]["id"]).to_owned();
+            let brick = composer_brick(world)?;
+            let chip = part(world, &format!("reviewComment-{id}"))?;
+            expect!(
+                brick.flag(world, chip, "visible"),
+                "the comment is not shown on the question"
+            );
+            Ok(())
+        },
+    );
+    steps.step("the user submits the answer", |world, _, _| {
+        typed_answer(world, "database", "Keep the session check")?;
+        click_part(world, "questionSubmit")
+    });
+    steps.step(
+        "the agent receives the file path, line range, comment text and diff lines of that review comment",
+        |world, _, _| {
+            let sent = the_answer(world)?;
+            let answer = text(&sent["answers"]["database"]).to_owned();
+            let records = sent["context"]["records"].as_array().cloned().unwrap_or_default();
+            let Some(record) = records.first() else {
+                fail!("the answer carried no context: {}", show(&sent));
+            };
+            let context_id = text(&record["contextId"]);
+            expect!(
+                answer.starts_with("Keep the session check")
+                    && answer.contains(&format!(
+                        "(hal-c2-context://v1/review-comment/{context_id})"
+                    )),
+                "the answer reads {answer}"
+            );
+            expect!(
+                records.len() == 1
+                    && text(&record["kind"]) == "review-comment"
+                    && text(&record["filePath"]) == "src/auth.ts"
+                    && text(&record["rangeLabel"]) == "lines 10-14"
+                    && text(&record["label"]) == "src/auth.ts L10-14"
+                    && text(&record["text"]) == REVIEW_NOTE
+                    && text(&record["diff"]) == REVIEW_DIFF,
+                "the answer carried {}",
+                show(&sent["context"])
+            );
+            // Sent once, with the answer only.
+            world.wait_for("the answer to let go of the comment", |w| {
+                answer_comments(w).is_empty()
+            })?;
+            let draft = world.state("composer")["reviewComments"].clone();
+            expect!(
+                draft.as_array().is_none_or(Vec::is_empty),
+                "the draft keeps {}",
+                show(&draft)
+            );
+            Ok(())
+        },
+    );
+
+    steps.step(
+        "the user types an answer and chooses an option instead",
+        |world, _, _| {
+            ask_together(world, &["Which database?".into(), "Which cache?".into()])?;
+            settle_question(world)?;
+            expect_question_shown(world, "Which database?")?;
+            typed_answer(world, "database", "MySQL")?;
+            click_part(world, "questionOption-Postgres")?;
+            expect_question_shown(world, "Which cache?")
+        },
+    );
+    steps.step(
+        "the user restores the text with Undo and submits it",
+        |world, _, _| {
+            click_part(world, "questionPrevious")?;
+            expect_question_shown(world, "Which database?")?;
+            let brick = composer_brick(world)?;
+            let field = part(world, "questionAnswer-database")?;
+            let (x, y) = brick.at(world, field, 0.5, 0.5)?;
+            world.click_at(x, y)?;
+            press(world, 'Z' as i32, "", Modifiers::CONTROL)?;
+            let read = brick.text_of(world, field, "text");
+            expect!(read == "MySQL", "Undo left the answer reading \"{read}\"");
+            expect!(
+                !option_picked(world, "Postgres")?,
+                "\"Postgres\" is still picked"
+            );
+            click_part(world, "questionSubmit")?;
+            expect_question_shown(world, "Which cache?")?;
+            click_part(world, "questionOption-Redis")?;
+            let sent = the_answer(world)?;
+            expect!(
+                sent["answers"] == json!({"database": "MySQL", "cache": "Redis"}),
+                "the MC was sent {}",
+                show(&sent)
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        "the thread draft no longer contains that answer",
+        |world, _, _| {
+            let draft = super::open_draft(world);
+            expect!(!draft.contains("MySQL"), "the draft reads \"{draft}\"");
+            Ok(())
+        },
+    );
+
+    steps.step(
+        "the user submits a review comment with an answer containing literal XML",
+        |world, _, _| {
+            settle_question(world)?;
+            add_review_comment(world, "src/auth.ts", 10, 14)?;
+            typed_answer(world, "database", TYPED_XML)?;
+            click_part(world, "questionSubmit")?;
+            let sent = the_answer(world)?;
+            record_answer(world, &sent)
+        },
+    );
+    steps.step("the user reads the answer in history", |world, _, _| {
+        world.wait_for_with(
+            |w| !previews(w).is_empty(),
+            |w| format!("the answer in history; {}", stream::describe(w)),
+        )
+    });
+    steps.step(
+        "the typed XML remains and the provider's context envelope is hidden",
+        |world, _, _| {
+            let shown = previews(world);
+            let Some(answer) = shown.iter().find(|p| p.contains(TYPED_XML)) else {
+                fail!("history shows {}", shown.join(" | "));
+            };
+            expect!(
+                !answer.contains("hal-c2-context")
+                    && !answer.contains("hal_c2_context")
+                    && !answer.contains(REVIEW_NOTE)
+                    && !answer.contains("expired(token)"),
+                "history shows {answer}"
+            );
+            Ok(())
+        },
+    );
+}
+
 pub fn register(steps: &mut Steps) {
+    register_kept_answers(steps);
     steps.step(
         "each question, its options and the answer button sit above the composer's editor as the user steps through them",
         |world, _, _| {

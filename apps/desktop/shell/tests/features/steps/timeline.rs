@@ -301,7 +301,8 @@ fn carries_meta(world: &World, id: &str) -> Outcome<bool> {
     Ok(role(world, row_showing(world, id)?, "meta") == true)
 }
 
-fn toggle(world: &mut World, kind: &str) -> Outcome {
+/// Opens (or closes) the last row of `kind`'s folded entries.
+pub fn toggle(world: &mut World, kind: &str) -> Outcome {
     let row = last_row_of(world, kind)?;
     let id = text(&role(world, row, "rowId"));
     let obj = timeline_object(world)?;

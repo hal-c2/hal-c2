@@ -164,6 +164,8 @@ defmodule HalC2.Application do
       HalC2.Push,
       # Threads stopped on a usage limit resume at the reset, where the user asked.
       HalC2.Orchestration.LimitRecovery,
+      # Long idle Claude threads compact before their prompt cache expires, where set to.
+      HalC2.Claude.IdleCompaction,
       HalC2.Usage,
       # The sandboxes untrusted code reviews run in; deletes those an earlier MC left.
       HalC2.OpenShell.Review,

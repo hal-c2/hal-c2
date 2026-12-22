@@ -300,6 +300,9 @@ pub struct Data {
     /// Files added to a question's answer, by request then question; not
     /// kept across a restart.
     pub answer_files: HashMap<String, BTreeMap<String, Vec<Attachment>>>,
+    /// Review comments added while a question waits, the same way: they go
+    /// with that question's answer.
+    pub answer_excerpts: HashMap<String, BTreeMap<String, Vec<Excerpt>>>,
     /// The threads whose `queue.resume` the MC has not answered: one request
     /// at a time per thread, whichever window asks.
     pub resuming: HashSet<String>,

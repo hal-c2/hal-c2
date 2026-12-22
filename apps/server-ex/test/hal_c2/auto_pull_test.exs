@@ -86,4 +86,57 @@ defmodule HalC2.AutoPullTest do
     :ok = HalC2.Projects.auto_pull()
     assert head_message(repo) == "first"
   end
+
+  # The watcher's fetch pulls with a checkout's time limit (hal-c2#3394): a pull whose git
+  # hangs is stopped, with what git started, and logged as failed.
+  @tag timeout: 20_000
+  test "a watcher's automatic pull whose git hangs is stopped and logged", %{
+    repo: repo,
+    tmp_dir: dir
+  } do
+    start_supervised!({DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one})
+    {_, version} = HalC2.Settings.get()
+
+    {:ok, _} =
+      HalC2.Settings.put(
+        %{"projectSettingsOverrides" => %{"p1" => %{"defaultAutoPull" => true}}},
+        version
+      )
+
+    git = Path.join(dir, "git-blocks")
+    fifo = git <> ".fifo"
+    {_, 0} = System.cmd("mkfifo", [fifo])
+
+    File.write!(git, """
+    #!/bin/sh
+    case "$*" in *"pull --ff-only"*) read x < "$0.fifo" & echo $! > "$0.child"; wait; exit 1;; esac
+    exec git "$@"
+    """)
+
+    File.chmod!(git, 0o755)
+    Application.put_env(:hal_c2, :git_command, git)
+    Application.put_env(:hal_c2, :worktree_timeout, 500)
+
+    on_exit(fn ->
+      Application.delete_env(:hal_c2, :git_command)
+      Application.delete_env(:hal_c2, :worktree_timeout)
+      System.cmd("sh", ["-c", ~s(: 3<>"$1"), "sh", fifo])
+    end)
+
+    assert %{"_tag" => "snapshot"} = HalC2.Vcs.Watch.subscribe(repo, self())
+    [{watch, _}] = Registry.lookup(HalC2.Vcs.Registry, repo)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        HalC2.Test.VcsWatch.settle(watch)
+        send(watch, :fetch)
+        HalC2.Test.VcsWatch.settle(watch)
+      end)
+
+    assert log =~ "automatic pull of #{repo} failed"
+    assert log =~ "git pull timed out after 500 ms"
+    child = String.trim(File.read!(git <> ".child"))
+    refute match?({_, 0}, System.cmd("sh", ["-c", ~s(kill -0 "$1" 2>/dev/null), "sh", child]))
+    assert head_message(repo) == "first"
+  end
 end

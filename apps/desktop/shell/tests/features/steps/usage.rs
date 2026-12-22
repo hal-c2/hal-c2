@@ -27,6 +27,12 @@ struct FakeUsage {
     providers: HashMap<String, String>,
     /// Contract versions other than 5.
     versions: HashMap<String, i64>,
+    /// Records each environment's transcripts held that could not be
+    /// understood.
+    malformed: HashMap<String, u64>,
+    /// Every environment also reads Claude's directory on a shared disk,
+    /// which spent 7.77.
+    shared: bool,
     /// Requests the MC's own CLIProxyAPI plugin handed out, which its
     /// summary reports beside the totals.
     proxied: u64,
@@ -54,6 +60,8 @@ impl Default for FakeUsage {
         FakeUsage {
             providers: HashMap::new(),
             versions: HashMap::new(),
+            malformed: HashMap::new(),
+            shared: false,
             proxied: 0,
             proxy_accounts: Vec::new(),
             scanning: HashSet::new(),
@@ -157,9 +165,29 @@ fn summary(mc: &FakeMc, environment: &str, input: &Value) -> Value {
         },
         "status": "ok",
         "distinctSessions": 2,
+        "malformedRecords": mc
+            .peek::<FakeUsage>()
+            .and_then(|f| f.malformed.get(environment).copied())
+            .unwrap_or(0),
     });
     let mut buckets = vec![bucket.clone()];
     let mut sources = vec![source];
+    if mc.peek::<FakeUsage>().is_some_and(|f| f.shared) {
+        let mut shared = bucket.clone();
+        shared["provider"] = json!("claude");
+        shared["costUsd"] = json!(7.77);
+        buckets.push(shared);
+        sources.push(json!({
+            "fingerprint": {
+                "hostId": "nas",
+                "provider": "claude",
+                "resolvedHomePath": "/srv/shared/.claude",
+                "volumeId": "disk",
+            },
+            "status": "ok",
+            "distinctSessions": 1,
+        }));
+    }
     let proxied = mc.peek::<FakeUsage>().map_or(0, |f| f.proxied);
     let mut accounts = mc
         .peek::<FakeUsage>()
@@ -1295,6 +1323,108 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
+    steps.step(
+        &format!("{Q} reports usage in a newer format than this app reads"),
+        |world, c, _| {
+            join(world, &c[0], "claude");
+            fake(world).versions.insert(c[0].clone(), 7);
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("usage says this app must be updated to show {Q}"),
+        |world, c, _| {
+            let notice = format!(
+                "{} reports usage in a newer format. Update this app to show it.",
+                c[0]
+            );
+            world.wait_for_with(
+                |w| {
+                    usage(w)["notices"]
+                        .as_array()
+                        .is_some_and(|notices| notices.contains(&json!(notice)))
+                },
+                |w| format!("usage to say {notice}; the page is {}", show(&usage(w))),
+            )
+        },
+    );
+    steps.step(
+        &format!(r"{Q} skipped (\d+) unreadable Codex records? and {Q} skipped (\d+)"),
+        |world, c, _| {
+            for (environment, count) in [(&c[0], &c[1]), (&c[2], &c[3])] {
+                join(world, environment, "codex");
+                let count = count.parse().unwrap_or(0);
+                fake(world).malformed.insert(environment.clone(), count);
+            }
+            // Every environment also reads one directory on a shared disk.
+            fake(world).shared = true;
+            Ok(())
+        },
+    );
+    steps.step(
+        r"usage gives one notice of (\d+) skipped records",
+        |world, c, _| {
+            let notice = format!("Skipped {} session records that could not be read.", c[0]);
+            world.wait_for_with(
+                |w| {
+                    let notices = usage(w)["notices"].as_array().cloned().unwrap_or_default();
+                    let skipped: Vec<&Value> = notices
+                        .iter()
+                        .filter(|n| text(n).starts_with("Skipped"))
+                        .collect();
+                    skipped == [&json!(notice)]
+                },
+                |w| format!("one notice, {notice}; the page is {}", show(&usage(w))),
+            )
+        },
+    );
+    steps.step(
+        "a source reported by two connections is counted once",
+        |world, _, _| {
+            // The shared directory's 7.77 once, and each environment's own
+            // Codex history (1.5 each, three environments).
+            let cost_of = |w: &World, id: &str| {
+                at(&usage(w), "summary.providers")
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|row| row["id"] == json!(id))
+                    .map(|row| row["costUsd"].clone())
+                    .unwrap_or(Value::Null)
+            };
+            world.wait_for_with(
+                |w| cost_of(w, "claude") == json!(7.77) && cost_of(w, "codex") == json!(4.5),
+                |w| {
+                    format!(
+                        "Claude at 7.77 and Codex at 4.5; the page is {}",
+                        show(&usage(w))
+                    )
+                },
+            )
+        },
+    );
+    steps.step("no share of usage left out is given", |world, _, _| {
+        world.wait_for_with(
+            |w| !at(&usage(w), "summary").is_null(),
+            |w| format!("usage to be shown; the page is {}", show(&usage(w))),
+        )?;
+        let page = usage(world);
+        expect!(
+            at(&page, "summary.unpricedShare").as_f64() == Some(0.0),
+            "no share of usage without a price; the page is {}",
+            show(&page)
+        );
+        expect!(
+            page["notices"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .all(|notice| !text(notice).contains('%')),
+            "no notice to give a share; the page is {}",
+            show(&page)
+        );
+        Ok(())
+    });
     steps.step(
         "the user views usage for all environments",
         |world, _, _| {

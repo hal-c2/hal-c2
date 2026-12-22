@@ -35,12 +35,12 @@ defmodule HalC2.Vcs.Watch do
 
   Every git the watcher reads with has a time limit, so a git that hangs (a stuck credential
   helper, an fsmonitor, a network filesystem) holds neither the watcher nor its subscribers
-  (hal-c2#3312). The automatic pull has none yet (hal-c2#3394): it runs off this process,
-  and while it hangs the next full read waits behind it, though the branch still follows
-  HEAD. Each read, the first one included, gets git status's limit as a whole
+  (hal-c2#3312). Each read, the first one included, gets git status's limit as a whole
   (`Vcs.status_timeout/0`), and HEAD, read on this process, a few seconds. A read that runs
   past it is dropped: the status held stands until the next refresh or timed fetch reads
-  the checkout again.
+  the checkout again. The automatic pull, off this process, gets a checkout's limit
+  (`Vcs.pull/1`, hal-c2#3394): one past it is stopped and logged as failed, and the read
+  goes on with the counts from before it.
   """
 
   use GenServer, restart: :temporary
@@ -436,7 +436,7 @@ defmodule HalC2.Vcs.Watch do
 
   # Fetched first, then stamped: the fetch can move the base the Changes totals are
   # counted against, and a read that began while it ran is older (upstream #28600). The
-  # automatic pull is a git action, not a read, and is left to run out.
+  # automatic pull is a git action, not a read: it gets its own, longer limit (`Vcs.pull/1`).
   defp start_read(state, :fetch) do
     watcher = self()
     cwd = state.cwd

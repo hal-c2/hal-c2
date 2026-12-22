@@ -73,12 +73,12 @@ Feature: Projects settings panel
     When the user changes how projects are grouped
     Then the panel still shows "shop"
 
-  @desktop @mobile @tui @backlog-mobile @backlog-tui
+  @desktop @mobile @tui @backlog-mobile
   Scenario: Renaming a project renames every checkout
     When the user renames "shop" to "Shop web" in settings
     Then "Shop web" is shown for the checkouts on "laptop" and "server"
 
-  @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+  @desktop @mobile @tui @backlog-mobile @priority-low
   Scenario: A project name cannot be empty
     When the user clears the name of "shop" in settings
     Then the user is told the project title cannot be empty
@@ -142,7 +142,7 @@ Feature: Projects settings panel
     When the user removes the "server" checkout of "shop" and confirms
     Then "shop" is listed only on "laptop"
 
-  @desktop @mobile @tui @backlog-mobile @backlog-tui
+  @desktop @mobile @tui @backlog-mobile
   Scenario: Removing a project everywhere removes every checkout
     When the user removes "shop" everywhere and confirms
     Then "shop" is no longer listed on "laptop" or "server"
