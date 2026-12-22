@@ -2116,7 +2116,10 @@ providers/claude.feature: A reply to a Claude subagent's approval goes to the su
 providers/claude.feature: An MCP tool on Claude asks the user before it goes on
 providers/claude.feature: An approval Claude withdraws closes as cancelled
 providers/claude.feature: An approval reply that cannot be sent keeps the draft
+providers/claude.feature: An explicit Claude compaction window overrides the environment
 providers/claude.feature: Claude reports its refusal to bypass permissions as root
+providers/claude.feature: Claude's context meter follows its environment window
+providers/claude.feature: The Claude context meter names where Claude compacts for the size the user set
 providers/codex.feature: A plan Codex marked finished can still be implemented
 providers/installed-clis.feature: A provider names the CLI it runs and why another was skipped
 providers/models.feature: A hidden model can be shown again
