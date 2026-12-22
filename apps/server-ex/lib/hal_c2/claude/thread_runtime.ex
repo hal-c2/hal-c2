@@ -3611,7 +3611,9 @@ defmodule HalC2.Claude.ThreadRuntime do
     if empty_turn?(result) do
       update_in(state.turn, &Map.put_new(&1, :held, result))
     else
-      state |> record_usage(result) |> result_answer(result) |> put_in([:turn, :held], result)
+      state = state |> record_usage(result) |> result_answer(result)
+      held = %{held: result, held_items: Map.keys(state.items)}
+      update_in(state.turn, &Map.merge(&1, held))
     end
   end
 
@@ -4237,14 +4239,21 @@ defmodule HalC2.Claude.ThreadRuntime do
     |> finish_item(native, "completed", & &1)
   end
 
+  # Shows an answer Claude gave only in its result. The items of the turns the run was
+  # held after (`owing/2`) are answers to something else.
   defp result_answer(state, result) do
     text = non_empty(result["result"], "")
-    answered? = Enum.any?(state.items, fn {_, item} -> item.kind == :assistant end)
+    before = Map.get(state.turn, :held_items, [])
+
+    answered? =
+      state.items
+      |> Map.drop(before)
+      |> Enum.any?(fn {_, item} -> item.kind == :assistant end)
 
     if text == "" or answered? or text in Map.get(state.turn, :notices, []) do
       state
     else
-      id = result["uuid"] || "result:#{state.turn.ids.provider_turn}"
+      id = result["uuid"] || "result:#{state.turn.ids.provider_turn}:#{length(before)}"
 
       state
       |> flush()

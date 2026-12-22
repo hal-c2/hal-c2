@@ -193,6 +193,16 @@ defmodule HalC2.ClaudeChildTaskTest do
         World.await_runs(context, "child", [unquote(status)])
       end
     end
+
+    # Neither turn sent its answer as a message: each is only in its `result`.
+    test "shows its answer and the notice's, the last being the task's", %{context: context} do
+      says(context, [own_result(context, "The build is running")])
+      assert answers(context) == ["The build is running"]
+      says(context, [init(), requesting(), notice_result("The build passed"), activity("idle")])
+      assert_one_answer(context, "The build passed")
+      assert answers(context) == ["The build is running", "The build passed"]
+      World.await_runs(context, "child", ["completed"])
+    end
   end
 
   # The task ends once, with `answer`, and its parent is told once.
@@ -232,6 +242,13 @@ defmodule HalC2.ClaudeChildTaskTest do
           StreamState.list(World.state(context, "child"), "turn-item"),
         into: %{},
         do: {String.replace_prefix(item["input"], "run ", ""), item["status"]}
+  end
+
+  # What the child said, in order.
+  defp answers(context) do
+    for %{"type" => "assistant_message", "text" => text} <-
+          context |> World.state("child") |> StreamState.list("turn-item"),
+        do: text
   end
 
   defp await_background(context, tasks) do

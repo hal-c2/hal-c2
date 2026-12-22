@@ -7,14 +7,16 @@ defmodule HalC2.ClaudeChildTaskPropTest do
   end at any time, and its notice is due until the turn's next model request hears it;
   one still due when the turn ends gets a turn of Claude's own right after. Of several
   due, all but the last get an empty turn, and the last one's is answered or empty too.
-  With nothing left due, Claude goes idle. The MC restarts anywhere, at most twice, and
+  With nothing left due, Claude goes idle; a command may end just then, and its notice
+  gets a turn after all or never does. An answer may come only in the turn's result, and
+  a turn may fail or be cut short, which its result says in more ways than one. The MC restarts anywhere, at most twice, and
   its project continues the child or does not; a process resumed to continue first
   reports, in an empty turn, what the last one left.
 
   The promise (hal-c2#3649): the task runs while a turn of its child runs, is owed for a
   notice, or waits on a command, and across a restart that continues the child; it ends
-  once none of that is so, with the last answer the child gave, or interrupted when
-  nothing continued the child. Its caller is told once, and nothing changes it after.
+  once none of that is so, with the last answer the child gave, as its last turn did when
+  that failed or was cut short, or interrupted when nothing continued the child. Its caller is told once, and nothing changes it after.
   """
 
   use ExUnit.Case, async: false
@@ -33,6 +35,15 @@ defmodule HalC2.ClaudeChildTaskPropTest do
   @fake_claude Path.expand("../../test/support/fake_claude.py", __DIR__)
   @wait_ms 15_000
   @max_restarts 2
+
+  # The ways a turn ends without an answer, as its result says it, and the task then.
+  @unfinished %{
+    error: {%{"is_error" => true, "subtype" => "error_during_execution"}, "failed"},
+    budget: {%{"terminal_reason" => "budget_exhausted"}, "failed"},
+    rate_limited: {%{"api_error_status" => 429}, "failed"},
+    overloaded: {%{"api_error_status" => 529}, "failed"},
+    aborted: {%{"terminal_reason" => "aborted_streaming"}, "interrupted"}
+  }
 
   setup_all do
     HalC2.Prop.trap_real_clis(claude_command: ["python3", "-u", @fake_claude])
@@ -68,9 +79,13 @@ defmodule HalC2.ClaudeChildTaskPropTest do
   # MC asked for and `:own` for Claude's. open: commands running. due: the commands whose
   # notice waits for the model; silent: those whose own turn was empty. n: the number the
   # next answer or command takes. answer: the last answer. ended: how the task ended.
+  # said: whether the turn said anything yet. held: whether its run waits for the turn of
+  # a notice that was due as the last one ended.
   def initial_state,
     do: %{
       turn: :prompt,
+      said: false,
+      held: false,
       idle: false,
       open: [],
       due: [],
@@ -90,17 +105,31 @@ defmodule HalC2.ClaudeChildTaskPropTest do
   # may end its task early.
   defp calls(state) do
     [
-      {if(length(state.open) < 2, do: 20, else: 2),
+      {if(length(state.open ++ state.due) < 2, do: 20, else: 2),
        {:call, __MODULE__, :launch, [state.n, oneof([true, true, false])]}},
       {3, {:call, __MODULE__, :request, []}},
-      {if(state.open == [], do: 1, else: 12),
-       {:call, __MODULE__, :answer, [state.n, state.turn]}},
+      {if(state.open == [] and state.due == [] and not state.held, do: 1, else: 12),
+       {:call, __MODULE__, :answer, [state.n, state.turn, ending(state)]}},
       {12, {:call, __MODULE__, :empty_turn, [List.first(state.due)]}},
-      {4, {:call, __MODULE__, :own_turn, []}},
+      {if(state.held, do: 20, else: 4),
+       {:call, __MODULE__, :own_turn, [oneof([true, false, false])]}},
       {4, {:call, __MODULE__, :idle, []}},
       {1, {:call, __MODULE__, :restart, [state.restarts, oneof([true, true, false])]}},
       {1, {:call, __MODULE__, :look, []}}
-    ] ++ for id <- state.open, do: {8, {:call, __MODULE__, :command_ends, [id]}}
+    ] ++
+      Enum.flat_map(state.open, fn id ->
+        [
+          {if(state.due == [], do: 16, else: 4), {:call, __MODULE__, :command_ends, [id]}},
+          {if(state.silent == [], do: 2, else: 12),
+           {:call, __MODULE__, :ends_as_idle, [id, boolean()]}}
+        ]
+      end)
+  end
+
+  # How a turn ends: its answer a message of its own or only in the result, or none.
+  defp ending(state) do
+    unfinished = for how <- Map.keys(@unfinished), do: {1, how}
+    frequency([{12, :said}, {if(state.said, do: 0, else: 24), :result_only}] ++ unfinished)
   end
 
   def precondition(state, {:call, _, :launch, [n, _waits]}),
@@ -108,15 +137,22 @@ defmodule HalC2.ClaudeChildTaskPropTest do
 
   def precondition(state, {:call, _, :request, []}), do: state.turn != nil
 
-  def precondition(state, {:call, _, :answer, [n, turn]}),
-    do: state.turn != nil and turn == state.turn and n == state.n
+  def precondition(state, {:call, _, :answer, [n, turn, how]}),
+    do:
+      state.turn != nil and turn == state.turn and n == state.n and
+        not (state.said and how == :result_only)
 
   # A notice's own turn: empty for all but the last of those due.
   def precondition(state, {:call, _, :empty_turn, [id]}),
     do: state.turn == nil and id != nil and id == List.first(state.due)
 
-  def precondition(state, {:call, _, :own_turn, []}),
+  def precondition(state, {:call, _, :own_turn, [_says]}),
     do: state.turn == nil and match?([_], state.due)
+
+  def precondition(state, {:call, _, :ends_as_idle, [id, _answered]}),
+    do:
+      state.turn == nil and state.due == [] and not state.idle and not state.held and
+        id in state.open
 
   def precondition(state, {:call, _, :idle, []}),
     do: state.turn == nil and state.due == [] and not state.idle
@@ -135,20 +171,43 @@ defmodule HalC2.ClaudeChildTaskPropTest do
 
   def next_state(state, _result, {:call, _, :request, []}), do: %{state | due: []}
 
-  def next_state(state, _result, {:call, _, :answer, [n, _turn]}),
-    do: settled(%{state | n: n + 1, turn: nil, idle: false, answer: answer(n)})
+  def next_state(state, _result, {:call, _, :answer, [n, _turn, how]})
+      when is_map_key(@unfinished, how) do
+    {_, status} = @unfinished[how]
+
+    %{state | n: n + 1, turn: nil, held: false, idle: true, open: [], due: [], silent: []}
+    |> Map.put(:ended, status)
+  end
+
+  def next_state(state, _result, {:call, _, :answer, [n, _turn, _how]}),
+    do:
+      settled(%{
+        state
+        | n: n + 1,
+          turn: nil,
+          held: state.due != [],
+          idle: false,
+          answer: answer(n)
+      })
 
   def next_state(state, _result, {:call, _, :empty_turn, [id]}),
     do: %{state | idle: false, due: state.due -- [id], silent: state.silent ++ [id]}
 
-  def next_state(state, _result, {:call, _, :own_turn, []}),
-    do: %{state | turn: :own, idle: false, due: [], silent: []}
+  def next_state(state, _result, {:call, _, :own_turn, [says]}),
+    do: %{state | turn: :own, said: says, idle: false, due: [], silent: []}
 
   def next_state(state, _result, {:call, _, :idle, []}),
-    do: settled(%{state | idle: true, silent: []})
+    do: settled(%{state | idle: true, held: false, silent: []})
+
+  def next_state(state, _result, {:call, _, :ends_as_idle, [id, true]}),
+    do: %{state | open: state.open -- [id], due: [id], silent: []}
+
+  def next_state(state, _result, {:call, _, :ends_as_idle, [id, false]}),
+    do: settled(%{state | open: state.open -- [id], silent: [], idle: true})
 
   def next_state(%{ended: nil} = state, _result, {:call, _, :restart, [restarts, continue]}) do
-    state = %{state | restarts: restarts + 1, open: [], due: [], silent: [], idle: false}
+    state = %{state | restarts: restarts + 1, open: [], due: [], silent: []}
+    state = %{state | idle: false, held: false, said: false}
 
     if continue,
       do: %{state | turn: :prompt},
@@ -170,11 +229,11 @@ defmodule HalC2.ClaudeChildTaskPropTest do
 
   def postcondition(state, call, seen), do: seen == expected(next_state(state, seen, call))
 
-  # What `look/0` gives: the task's status, and once it ended its answer (an interrupted
-  # child's is not promised) and the number of results its caller was sent.
+  # What `look/0` gives: the task's status, and once it ended its answer (that of a child
+  # which did not finish is not promised) and the number of results its caller was sent.
   defp expected(%{ended: nil}), do: {"running", nil, 0}
   defp expected(%{ended: "completed"} = state), do: {"completed", state.answer, 1}
-  defp expected(%{ended: "interrupted"}), do: {"interrupted", nil, 1}
+  defp expected(%{ended: status}), do: {status, nil, 1}
 
   # --- commands -------------------------------------------------------------------
 
@@ -196,8 +255,20 @@ defmodule HalC2.ClaudeChildTaskPropTest do
   # The turn asks the model again, which hears the notices due.
   def request, do: says([requesting()])
 
-  # The turn ends with an answer: the MC's prompt's names it, Claude's own its notice.
-  def answer(n, turn) do
+  # A command ends as Claude goes idle, whose notice Claude then has a turn for, or none:
+  # then the time a held notice has runs out.
+  def ends_as_idle(id, true), do: says([notice(id), activity("idle")])
+
+  def ends_as_idle(id, false) do
+    HalC2.Prop.put_env(:claude_notice_hold_ms, 0)
+    says([notice(id), activity("idle")])
+    await(@child, fn -> runtime().notices == [] end)
+    HalC2.Prop.put_env(:claude_notice_hold_ms, 30_000)
+    look()
+  end
+
+  # The turn ends: the MC's prompt's names it, Claude's own its notice.
+  def answer(n, turn, how) do
     origin =
       case turn do
         # A turn whose prompt a notice's turn followed on is Claude's own by now.
@@ -205,7 +276,9 @@ defmodule HalC2.ClaudeChildTaskPropTest do
         :prompt -> %{"user_message_uuids" => [runtime().turn.prompt.uuid]}
       end
 
-    says([text(answer(n)), Map.merge(result(answer(n)), origin)])
+    {extra, _} = Map.get(@unfinished, how, {%{}, nil})
+    said = if how == :result_only, do: [], else: [text(answer(n))]
+    says(said ++ [answer(n) |> result() |> Map.merge(origin) |> Map.merge(extra)])
   end
 
   # A notice's own turn that asks the model nothing.
@@ -217,8 +290,13 @@ defmodule HalC2.ClaudeChildTaskPropTest do
     ])
   end
 
-  # The last notice's own turn begins, and asks the model.
-  def own_turn, do: says([activity("running"), init(), requesting(), text("Looking")])
+  # The last notice's own turn begins, and asks the model, which says something at once
+  # or not.
+  def own_turn(says),
+    do:
+      says(
+        [activity("running"), init(), requesting()] ++ if(says, do: [text("Looking")], else: [])
+      )
 
   def idle, do: says([activity("idle")])
 
@@ -260,9 +338,8 @@ defmodule HalC2.ClaudeChildTaskPropTest do
     quiesce()
 
     case {status(), task()["result"], length(results())} do
-      {"interrupted", _, told} -> {"interrupted", nil, told}
-      {"running", _, told} -> {"running", nil, told}
-      seen -> seen
+      {"completed", _, _} = seen -> seen
+      {status, _, told} -> {status, nil, told}
     end
   end
 
@@ -295,8 +372,8 @@ defmodule HalC2.ClaudeChildTaskPropTest do
       cond do
         state.open != [] -> {:command_ends, [hd(state.open)]}
         state.turn != nil and state.due != [] -> {:request, []}
-        state.turn != nil -> {:answer, [state.n, state.turn]}
-        match?([_], state.due) -> {:own_turn, []}
+        state.turn != nil -> {:answer, [state.n, state.turn, :said]}
+        match?([_], state.due) -> {:own_turn, [true]}
         state.due != [] -> {:empty_turn, [hd(state.due)]}
         true -> {:idle, []}
       end
@@ -486,8 +563,16 @@ defmodule HalC2.ClaudeChildTaskPropTest do
       receive do
         {:hal_c2_stream, ^id, _} -> await(id, fun, deadline)
       after
-        max(deadline - System.monotonic_time(:millisecond), 0) -> raise "never got there"
+        max(deadline - System.monotonic_time(:millisecond), 0) ->
+          raise "never got there: #{inspect(whereabouts(id))}"
       end
+  end
+
+  # What a wait that ran out names: the thread's runs, and the prompt its runtime is at.
+  defp whereabouts(id) do
+    runs = for run <- StreamState.list(stream(id), "run"), do: Map.take(run, ~w(status error))
+    state = if pid = runtime_pid(), do: :sys.get_state(pid)
+    {runs, state && state.turn && state.turn[:prompt], state && state.notices}
   end
 
   # --- what Claude says ---------------------------------------------------------------
