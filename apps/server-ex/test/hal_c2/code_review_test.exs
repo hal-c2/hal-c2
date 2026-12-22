@@ -7142,10 +7142,10 @@ defmodule HalC2.CodeReviewTest do
     settle()
   end
 
-  # The review of @key as the Reviews page shows it when the user opens it.
   # Discards the review, naming the run it has now, as the page shows it.
   defp discard, do: call("discard", %{"key" => @key, "threadId" => review()["threadId"]})
 
+  # The review of @key as the Reviews page shows it when the user opens it.
   defp review do
     case call("review", %{"key" => @key}) do
       # `report` and `trust` are the server's, so the call leaves them out; they are
@@ -7161,7 +7161,6 @@ defmodule HalC2.CodeReviewTest do
     end
   end
 
-  # The review as the user sees it, to publish: its key and the version of its findings.
   # The review as the user saw it before publishing: its findings' version and, read
   # when it waits to be published, the verdict its post goes with.
   defp seen do
