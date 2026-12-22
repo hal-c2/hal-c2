@@ -109,7 +109,20 @@ export const EMPTY_TIMELINE_VIEW: TimelineView = {
 /** Why the latest run failed. A usage limit reads as a warning that names when to retry. */
 export interface TimelineError {
   readonly message: string;
-  readonly usageLimit: { readonly resetAt: string | null; readonly code?: string | null } | null;
+  readonly usageLimit: {
+    readonly resetAt: string | null;
+    readonly code?: string | null;
+    /**
+     * Resuming at `resetAt` after run `runId`: offered once the agent said when the limit
+     * resets, `scheduled` while the MC will carry the choice out.
+     */
+    readonly resume?: {
+      readonly threadId: string;
+      readonly runId: string;
+      readonly resetAt: string;
+      readonly scheduled: boolean;
+    } | null;
+  } | null;
   /** The user dismissed this failure (its run and message); another one shows again. */
   readonly dismissed: boolean;
 }
@@ -497,7 +510,8 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
     );
   }
 
-  // Codex's own goal for the thread: what it works toward, and why it is not (paused, limited).
+  // The provider's own goal for the thread: what it works toward, why it is not (paused,
+  // limited), and whether it is done.
   const goal = (detail as OrchestrationThread & TuiThreadExtras).goal;
   if (showingLatest && goal) {
     items.push(
@@ -516,6 +530,13 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
                     : palette.warning,
               }),
               chunk(` · ${goal.objective}`, { fg: palette.dim }),
+              ...(goal.checks === undefined
+                ? []
+                : [
+                    chunk(` · ${`${goal.checks} check${goal.checks === 1 ? "" : "s"}`}`, {
+                      fg: palette.dim,
+                    }),
+                  ]),
             ),
           ),
         ],
@@ -562,6 +583,27 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
                   text: styled(chunk("✕ dismiss", { fg: palette.dim })),
                 },
               ),
+          ...(error.usageLimit?.resume && !error.dismissed
+            ? [
+                line(
+                  styled(
+                    chunk(
+                      error.usageLimit.resume.scheduled
+                        ? `  ⧉ Resumes at ${formatDayAwareTimestamp(reset!, ctx.timestampFormat, input.nowMs)} · cancel`
+                        : `  ⧉ Resume at the reset`,
+                      { fg: palette.accent },
+                    ),
+                  ),
+                  "timeline.limit.resume",
+                  {
+                    threadId: error.usageLimit.resume.threadId,
+                    runId: error.usageLimit.resume.runId,
+                    resetAt: error.usageLimit.resume.resetAt,
+                    autoResume: !error.usageLimit.resume.scheduled,
+                  },
+                ),
+              ]
+            : []),
           ...(recovery && !error.dismissed
             ? [
                 line(

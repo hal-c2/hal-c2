@@ -50,6 +50,8 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     /** Why the latest run failed, its class, and when a usage limit resets. */
     readonly lastErrorClass?: OrchestrationV2ThreadShell["lastErrorClass"];
     readonly usageLimitResetAt?: string | null;
+    /** What the user chose for the limit (resume at its reset); the MC arms it. */
+    readonly limitRecovery?: OrchestrationV2ThreadShell["limitRecovery"];
     /** ChatGPT's code for a plan limit: which recovery the thread offers. */
     readonly lastErrorCode?: string | null;
     /** The machine an MC is moving the thread to, until it arrives. */
@@ -198,6 +200,7 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
     session: shellSession(thread),
     ...(thread.lastErrorClass ? { lastErrorClass: thread.lastErrorClass } : {}),
     ...(thread.usageLimitResetAt ? { usageLimitResetAt: thread.usageLimitResetAt } : {}),
+    ...(thread.limitRecovery ? { limitRecovery: thread.limitRecovery } : {}),
     ...(thread.lastErrorCode ? { lastErrorCode: thread.lastErrorCode } : {}),
     latestUserMessageAt: nullableIso(thread.latestUserMessageAt),
     hasPendingApprovals:
@@ -650,7 +653,8 @@ function presentActivity(
   return {
     id: item.id as unknown as OrchestrationThreadActivity["id"],
     tone:
-      item.type === "error" && !item.retry
+      (item.type === "error" && !item.retry) ||
+      (item.type === "system_notice" && item.level === "error")
         ? "error"
         : item.type === "approval_request" || item.type === "user_input_request"
           ? "approval"
@@ -669,7 +673,7 @@ function presentActivity(
 
 /** What the adapter adds to the legacy thread shape for the terminal's timeline. */
 export interface TuiThreadExtras {
-  /** Codex's own goal for the thread (`/goal`), as its provider thread keeps it. */
+  /** The provider's own goal for the thread (`/goal`), as its provider thread keeps it. */
   readonly goal?: {
     readonly objective: string;
     readonly status:
@@ -679,6 +683,8 @@ export interface TuiThreadExtras {
       | "usage_limited"
       | "budget_limited"
       | "complete";
+    /** Claude: how often its Stop hook checked the goal. */
+    readonly checks?: number;
   };
   /** Work the provider still runs after the turn settled (monitors, background commands). */
   readonly pendingBackgroundTasks?: ReadonlyArray<{
@@ -1098,7 +1104,15 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     ],
     ...(pendingBackgroundTasks.length > 0 ? { pendingBackgroundTasks } : {}),
     ...(providerThread?.goal
-      ? { goal: { objective: providerThread.goal.objective, status: providerThread.goal.status } }
+      ? {
+          goal: {
+            objective: providerThread.goal.objective,
+            status: providerThread.goal.status,
+            ...(providerThread.goal.checks === undefined
+              ? {}
+              : { checks: providerThread.goal.checks }),
+          },
+        }
       : {}),
     ...(projection.subagents.length > 0
       ? {

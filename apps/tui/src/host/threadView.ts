@@ -295,12 +295,34 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const message = row?.session?.lastError;
     if (!detail || !row || !message) return null;
     const key = `${row.latestTurn?.turnId ?? ""}\u0000${message}`;
+    const resetAt = row.usageLimitResetAt ?? null;
+    const resetMs = resetAt ? Date.parse(resetAt) : Number.NaN;
+    // Offered only when the reset is after the run stopped: the MC refuses to arm a past reset.
+    const stoppedMs = Date.parse(row.latestTurn?.completedAt ?? row.updatedAt);
+    const recovery = row.limitRecovery;
+    const same = recovery?.runId === row.latestTurn?.turnId && recovery?.resetAt === resetAt;
+    // The MC carries a choice out only for the agent it was made for (`switched_agent?/2`).
+    const switched =
+      typeof recovery?.instanceId === "string" &&
+      row.modelSelection?.instanceId !== recovery.instanceId;
     return {
       message,
       key,
       usageLimit:
         row.lastErrorClass === "usage_limit"
-          ? { resetAt: row.usageLimitResetAt ?? null, code: row.lastErrorCode ?? null }
+          ? {
+              resetAt,
+              code: row.lastErrorCode ?? null,
+              resume:
+                row.latestTurn && resetAt && resetMs > stoppedMs
+                  ? {
+                      threadId: detail.id,
+                      runId: row.latestTurn.turnId,
+                      resetAt,
+                      scheduled: same && recovery?.autoResume === true && !switched,
+                    }
+                  : null,
+            }
           : null,
       dismissed: dismissedErrors.get(detail.id) === key,
     };
@@ -1473,6 +1495,39 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         if (action === "timeline.error.dismiss") dismissedErrors.set(detail.id, error.key);
         else dismissedErrors.delete(detail.id);
         publishTimeline();
+        return true;
+      }
+      case "timeline.limit.resume": {
+        // The choice the line showed, for the run and reset it showed: never toggled again
+        // here, so a change another device made since cannot turn it into its opposite.
+        const threadId = field(payload, "threadId");
+        const runId = field(payload, "runId");
+        const resetAt = field(payload, "resetAt");
+        const autoResume = field(payload, "autoResume");
+        if (
+          typeof threadId !== "string" ||
+          typeof runId !== "string" ||
+          typeof resetAt !== "string" ||
+          typeof autoResume !== "boolean"
+        )
+          return true;
+        const row = shellThread(threadId);
+        if (row?.latestTurn?.turnId !== runId || row.usageLimitResetAt !== resetAt) {
+          store.setStatus("Not set: the thread has moved past that usage limit.", "error");
+          return true;
+        }
+        void client.setLimitRecovery(row.id, { runId, resetAt, autoResume }).then(
+          () =>
+            store.setStatus(
+              autoResume ? "Saved: resume at the reset." : "Saved: no resume at the reset.",
+              "success",
+            ),
+          (error) =>
+            store.setStatus(
+              `Not set: ${error instanceof Error ? error.message : String(error)}`,
+              "error",
+            ),
+        );
         return true;
       }
       case "timeline.error.recover": {
