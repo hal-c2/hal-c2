@@ -81,9 +81,11 @@ export interface TuiSettingsClient {
   /**
    * The themes this machine publishes (its `themes` folder): the whole set on
    * each (re)connection, then whenever a file is added, changed or removed.
+   * The same stream carries the settings naming its default theme.
    */
   readonly subscribeEnvironmentThemes: (
     onThemes: (themes: ReadonlyArray<EnvironmentTheme>) => void,
+    onSettings: (settings: ServerSettings) => void,
   ) => () => void;
   /**
    * This machine's providers and usage hubs, now and whenever either changes.
@@ -329,7 +331,7 @@ export function makeTuiSettingsClient(
           ),
         ),
       ),
-    subscribeEnvironmentThemes: (onThemes) =>
+    subscribeEnvironmentThemes: (onThemes, onSettings) =>
       drain(
         Stream.unwrap(
           Effect.gen(function* () {
@@ -348,6 +350,8 @@ export function makeTuiSettingsClient(
           Stream.tap((event) =>
             Effect.sync(() => {
               if (event.type === "environmentThemesUpdated") onThemes(event.payload.themes);
+              if (event.type === "snapshot") onSettings(event.config.settings);
+              if (event.type === "settingsUpdated") onSettings(event.payload.settings);
               // An MC from before published themes never sends them: it offers none.
               if (
                 event.type === "snapshot" &&

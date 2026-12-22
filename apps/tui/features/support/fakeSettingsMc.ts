@@ -90,6 +90,8 @@ export interface FakeSettingsMc {
   environmentThemes: ReadonlyArray<EnvironmentTheme>;
   /** Tell whoever follows the published themes what `environmentThemes` holds now. */
   readonly emitEnvironmentThemes: () => void;
+  /** The settings last pushed, which a new theme subscriber starts from. */
+  serverSettings: ServerSettings | null;
   /** Push the MC's settings to whoever follows them, as when another client changes them. */
   readonly emitServerSettings: (settings: ServerSettings) => void;
   /** The AWS connections as the MC holds them; set them, then `emitAws`. */
@@ -213,7 +215,9 @@ export function fakeSettingsMc(): FakeSettingsMc {
     emitEnvironmentThemes: () => {
       for (const watcher of themeWatchers) watcher(fake.environmentThemes);
     },
+    serverSettings: null,
     emitServerSettings: (settings) => {
+      fake.serverSettings = settings;
       for (const watcher of settingsWatchers) watcher(settings);
     },
     aws: { connections: [], profiles: [], signIn: null },
@@ -328,11 +332,14 @@ export function fakeSettingsMc(): FakeSettingsMc {
         };
       },
       // Like the config stream, a subscriber gets the published set at once.
-      subscribeEnvironmentThemes: (onThemes) => {
+      subscribeEnvironmentThemes: (onThemes, onSettings) => {
         themeWatchers.add(onThemes);
+        settingsWatchers.add(onSettings);
         onThemes(fake.environmentThemes);
+        if (fake.serverSettings) onSettings(fake.serverSettings);
         return () => {
           themeWatchers.delete(onThemes);
+          settingsWatchers.delete(onSettings);
         };
       },
       // Like the config stream, a subscriber gets the current state at once.
