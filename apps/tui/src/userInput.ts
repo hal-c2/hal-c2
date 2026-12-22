@@ -13,7 +13,10 @@ import { isStalePendingRequestFailureDetail } from "./staleRequest.ts";
 // approval derivation in approvals.ts.
 
 export type UserInputOption = UserInputQuestionOption;
-export type UserInputQuestion = ContractUserInputQuestion;
+export type UserInputQuestion = ContractUserInputQuestion & {
+  /** The text a free answer starts from (a Pi editor dialog's current value), kept exactly. */
+  readonly initialAnswer?: string;
+};
 
 export interface PendingUserInput {
   readonly requestId: string;
@@ -57,6 +60,8 @@ function parseQuestions(payload: Record<string, unknown> | null): UserInputQuest
       question: record.question,
       options,
       multiSelect: record.multiSelect === true,
+      // A Pi editor dialog's current text, kept whole (spaces and line breaks included).
+      ...(typeof record.initialAnswer === "string" ? { initialAnswer: record.initialAnswer } : {}),
     });
   }
   return questions.length > 0 ? questions : null;
