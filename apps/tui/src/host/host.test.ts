@@ -386,3 +386,50 @@ describe("command palette titles", () => {
     host.destroy();
   });
 });
+
+// features/timeline/scrolling-and-links.feature, "The user cites part of a reply": a quote
+// is a chip on the prompt that can be taken off, and its comment cleared.
+describe("quotes in the prompt", () => {
+  const quoted = async () => {
+    const booted = boot();
+    booted.connect();
+    booted.emitThread({
+      ...thread(),
+      messages: [
+        { id: "m1", role: "assistant", text: "First. Second.", turnId: null, streaming: false },
+      ],
+    } as never);
+    await booted.host.idle();
+    booted.host.dispatch("reply.cite");
+    booted.host.dispatch("select.choose", { index: 0 });
+    booted.host.dispatch("select.choose", { index: 0 });
+    await booted.host.settled();
+    return booted;
+  };
+  const chips = (get: (key: string) => any) => get("composer").citations;
+
+  it("takes a chip off by its id and leaves the others", async () => {
+    const { host, get } = await quoted();
+    host.dispatch("reply.cite");
+    host.dispatch("select.choose", { index: 0 });
+    host.dispatch("select.choose", { index: 1 });
+    await host.settled();
+    const [first, second] = chips(get);
+    expect(chips(get)).toHaveLength(2);
+    host.dispatch("composer.citation.remove", { id: first.id });
+    expect(chips(get).map((chip: { id: string }) => chip.id)).toEqual([second.id]);
+    host.destroy();
+  });
+
+  it("clears the comment of a quote with an empty one", async () => {
+    const { host, get } = await quoted();
+    const [chip] = chips(get);
+    host.dispatch("citation.comment", { id: chip.id });
+    host.dispatch("ask.submit", { text: "Is this rounded?" });
+    expect(chips(get)[0]).toMatchObject({ id: chip.id, commented: true });
+    host.dispatch("citation.comment", { id: chip.id });
+    host.dispatch("ask.submit", { text: "" });
+    expect(chips(get)[0]).toMatchObject({ id: chip.id, commented: false });
+    host.destroy();
+  });
+});

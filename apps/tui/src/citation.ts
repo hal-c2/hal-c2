@@ -4,6 +4,9 @@ import {
   type AssistantCitation,
 } from "@hal-c2/contracts";
 
+import { markdownLines, plainText } from "./host/styledText.ts";
+import { THEME } from "./theme.ts";
+
 /** All but `A-Za-z0-9-._~` as %XX of its UTF-8, as the desktop writes it. */
 const encode = (value: string) =>
   encodeURIComponent(value).replace(
@@ -31,16 +34,27 @@ export function formatAssistantCitationLink(citation: AssistantCitation): string
   return `[Assistant quote](hal-c2-citation://v1/${path.join("/")}?${query.join("&")})`;
 }
 
+/** Wide enough that no line of a reply wraps, so offsets do not depend on the terminal. */
+const UNWRAPPED = 2_000;
+
+/**
+ * A reply as the timeline draws it, lines joined by newlines: emphasis, links and fences
+ * are gone, list markers stay. The contract's offsets are into this text, not the Markdown.
+ */
+export function renderedReply(markdown: string): string {
+  return markdownLines(markdown, THEME, UNWRAPPED).map(plainText).join("\n");
+}
+
 export interface ReplyPart {
   readonly text: string;
-  /** UTF-16 offsets into the reply's text. */
+  /** UTF-16 offsets into the reply's rendered text (`renderedReply`). */
   readonly start: number;
   readonly end: number;
 }
 
 /**
- * The sentences of a reply a user can quote, in order: each paragraph's sentences,
- * with the offsets they sit at. Parts that are blank or too long to cite are left out.
+ * The sentences of a reply's rendered text a user can quote, in order: each paragraph's
+ * sentences, with the offsets they sit at. Parts that are blank or too long to cite are left out.
  */
 export function replyParts(text: string): ReplyPart[] {
   const parts: ReplyPart[] = [];

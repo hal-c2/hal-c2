@@ -289,7 +289,7 @@ Feature: Moving through a thread and following links
     Given every turn of the thread is loaded
     Then no way to load earlier turns is offered
 
-  # Proved by tst_Timeline.qml (test_pageKeysScrollTheConversation), not yet by a step (hal-c2/hal-c2#213).
+  # Proved by tst_Timeline.qml (test_pageKeysScrollTheConversation), and by a TUI step; the desktop and mobile have no step for it yet (hal-c2/hal-c2#213).
   @shared @backlog-desktop @backlog-mobile
   Scenario: The keyboard pages through the conversation
     Given a long thread with the keyboard on it
@@ -297,7 +297,7 @@ Feature: Moving through a thread and following links
     Then the view scrolls a page up, to the start, a page down and to the end
     And the view follows new output again once it is at the end
 
-  # Proved by tst_Composer.qml (test_pageKeysGoToTheConversation), not yet by a step (hal-c2/hal-c2#213).
+  # Proved by tst_Composer.qml (test_pageKeysGoToTheConversation), and by a TUI step; the desktop and mobile have no step for it yet (hal-c2/hal-c2#213).
   @shared @backlog-desktop @backlog-mobile
   Scenario: Page Up and Page Down from the composer scroll the conversation
     Given the user is typing a short message in the composer
@@ -305,7 +305,7 @@ Feature: Moving through a thread and following links
     Then the conversation scrolls a page up
     And the composer keeps the keyboard
 
-  # Proved by tst_Timeline.qml (test_jumpToTheEndIsAKeyboardButton), not yet by a step (hal-c2/hal-c2#213).
+  # Proved by tst_Timeline.qml (test_jumpToTheEndIsAKeyboardButton), and by a TUI step; the desktop and mobile have no step for it yet (hal-c2/hal-c2#213).
   @shared @backlog-desktop @backlog-mobile
   Scenario: The scroll-to-end control is a button
     Given the user has scrolled away from the end

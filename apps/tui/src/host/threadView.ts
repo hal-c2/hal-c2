@@ -433,7 +433,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       : []),
   ];
 
-  /** `by` rows, or `page` view-heights (the timeline knows its height, less a row of overlap). */
+  /** `by` rows, or `page` view-heights (the timeline knows its height, less two rows so the last rows read stay in view). */
   const requestScroll = (to: "top" | "bottom" | null, by = 0, page = 0) => {
     scrollSeq += 1;
     state.set("timelineScroll", { seq: scrollSeq, to, by, page });

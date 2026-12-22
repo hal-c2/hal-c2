@@ -1,4 +1,4 @@
-import { citationOf, replyParts } from "../../citation.ts";
+import { citationOf, renderedReply, replyParts } from "../../citation.ts";
 import { clip } from "../../format.ts";
 import { payloadField, type Feature, type FeatureKit } from "./kit.ts";
 
@@ -79,7 +79,10 @@ export function createConversationFeature(kit: FeatureKit): Feature {
   /** A sentence of an agent reply, chosen to quote in the next message. */
   const citeReply = () => {
     const replies = messages()
-      .filter((message) => message.role === "assistant" && replyParts(message.text).length > 0)
+      .filter(
+        (message) =>
+          message.role === "assistant" && replyParts(renderedReply(message.text)).length > 0,
+      )
       .toReversed();
     const detail = kit.store.getState().detail;
     if (!detail || replies.length === 0) {
@@ -96,7 +99,8 @@ export function createConversationFeature(kit: FeatureKit): Feature {
       onChoose: (id) => {
         const reply = replies.find((candidate) => candidate.id === id);
         if (!reply) return;
-        const parts = replyParts(reply.text);
+        const rendered = renderedReply(reply.text);
+        const parts = replyParts(rendered);
         kit.menu({
           title: "quote",
           searchable: true,
@@ -115,6 +119,12 @@ export function createConversationFeature(kit: FeatureKit): Feature {
                   () => undefined,
                 )
                 .then((environmentId) => {
+                  // The lookup takes a moment: a quote of this thread's reply does not belong
+                  // in the prompt of the thread the user has moved to since.
+                  if (kit.store.getState().detail?.id !== detail.id) {
+                    kit.status("The quote was dropped: the thread changed.", "warning");
+                    return;
+                  }
                   const added = kit.addCitation(
                     citationOf(
                       {
@@ -122,7 +132,7 @@ export function createConversationFeature(kit: FeatureKit): Feature {
                         threadId: detail.id as string,
                         messageId: reply.id as string,
                       },
-                      reply.text,
+                      rendered,
                       part,
                     ),
                   );
