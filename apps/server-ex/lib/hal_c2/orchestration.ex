@@ -6028,7 +6028,8 @@ defmodule HalC2.Orchestration do
 
   # Choices about resuming a thread stopped on a usage limit (`HalC2.Orchestration.LimitRecovery`)
   # apply to the latest failed run and its reset only; snoozing to the reset sets the
-  # thread's wake time, and turning it off clears a wake time it set. The messages the
+  # thread's wake time, and turning it off, or leaving out one made for another agent,
+  # clears a wake time it set. The messages the
   # stop held in the queue wait behind it and do not stand in the way; one queued since
   # (it would start on its own) does.
   defp limit_recovery(
@@ -6041,15 +6042,16 @@ defmodule HalC2.Orchestration do
     now = JS.epoch_ms(at)
 
     with :ok <- valid_limit_recovery(state, update, thread, now) do
-      same? =
+      keep? =
         previous != nil and update != nil and previous["runId"] == update["runId"] and
-          previous["resetAt"] == update["resetAt"]
+          previous["resetAt"] == update["resetAt"] and
+          not HalC2.Orchestration.LimitRecovery.switched_agent?(previous, thread)
 
       recovery =
         update &&
           Map.merge(update, %{
-            "autoResume" => choice(update, previous, same?, "autoResume"),
-            "snooze" => choice(update, previous, same?, "snooze"),
+            "autoResume" => choice(update, previous, keep?, "autoResume"),
+            "snooze" => choice(update, previous, keep?, "snooze"),
             "requestId" => command["commandId"],
             # The agent the choice was made for; switching agents ends it.
             "instanceId" => get_in(thread, ["modelSelection", "instanceId"])
@@ -6072,10 +6074,10 @@ defmodule HalC2.Orchestration do
 
   defp limit_recovery(_state, _command, _thread, _at), do: %{}
 
-  # A choice the update leaves out keeps the one made for the same run and reset.
-  defp choice(update, previous, same?, key) do
+  # A choice the update leaves out keeps the one made for the same run, reset and agent.
+  defp choice(update, previous, keep?, key) do
     case update[key] do
-      nil -> same? and previous[key] == true
+      nil -> keep? and previous[key] == true
       value -> value
     end
   end
