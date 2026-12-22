@@ -420,9 +420,16 @@ for line in sys.stdin:
                  "commands": [{"name": n, "description": "", "argumentHint": ""} for n in json.loads(os.environ.get("FAKE_CLAUDE_COMMANDS", "[]"))]} if sub == "initialize" else {}
         # FAKE_CLAUDE_MODELS is the JSON list of models it reports (ModelInfo: value,
         # resolvedModel, displayName, description, supportedEffortLevels, ...). Unset, the
-        # reply has no models, as a Claude Code too old to list them answers.
+        # reply has no models, as a Claude Code too old to list them answers. As Claude Code
+        # does, an alias runs the model ANTHROPIC_DEFAULT_<ALIAS>_MODEL names, when set.
         if sub == "initialize" and os.environ.get("FAKE_CLAUDE_MODELS"):
             reply["models"] = json.loads(os.environ["FAKE_CLAUDE_MODELS"])
+            for row in reply["models"]:
+                alias = "OPUS" if row["value"] == "default" else row["value"].upper()
+                named = os.environ.get("ANTHROPIC_DEFAULT_" + alias + "_MODEL")
+                if named:
+                    row["resolvedModel"] = named + ("[1m]" if row["value"] == "default" else "")
+                    row["displayName"] = os.environ.get("ANTHROPIC_DEFAULT_" + alias + "_MODEL_NAME", named)
         # FAKE_CLAUDE_NO_ACCOUNT: an initialize that reports no sign-in.
         if sub == "initialize" and os.environ.get("FAKE_CLAUDE_NO_ACCOUNT"):
             reply.pop("account", None)

@@ -1239,6 +1239,124 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
     context
   end
 
+  # --- the models the proxy serves -------------------------------------------------------
+
+  step "the fake CLIProxyAPI serves the models {string}", %{args: [ids]} = context do
+    Fake.update(context.fake, &%{&1 | models: String.split(ids, ", ")})
+    context
+  end
+
+  step "the fake CLIProxyAPI refuses agents saying {string}", %{args: [message]} = context do
+    Fake.update(context.fake, &%{&1 | refuse_agents: message})
+    context
+  end
+
+  step "a new account {string} on the fake CLIProxyAPI brings the model {string}",
+       %{args: [email, model]} = context do
+    account = %{"id" => email, "name" => email, "provider" => "claude", "email" => email}
+
+    Fake.update(
+      context.fake,
+      &%{&1 | credentials: &1.credentials ++ [account], models: &1.models ++ [model]}
+    )
+
+    context
+  end
+
+  # The timer is an hour, so its message is sent here; the call after it answers once the
+  # drain has ended.
+  step "the CLIProxyAPI plugin's timer comes round {int} times", %{args: [n]} = context do
+    for _ <- 1..n do
+      send(server(), {:drain, :sys.get_state(server()).drain})
+      status(context)
+    end
+
+    context
+  end
+
+  step "the proxy was asked for its models {int} times", %{args: [n]} = context do
+    asked = Enum.filter(Fake.requests(context.fake), &(&1["path"] == "/v1/models"))
+    assert length(asked) == n
+    assert Enum.all?(asked, &(&1["authorization"] == "Bearer " <> client_key()))
+    context
+  end
+
+  step "the user refreshes the models of {string}", %{args: [id]} = context do
+    {_, context} =
+      World.call!(context, "server.refreshProviders", %{
+        "instanceId" => id,
+        "refreshModels" => true
+      })
+
+    context
+  end
+
+  step "the user sets {string} to {string} on {string}", %{args: [name, value, id]} = context do
+    write(context, fn settings ->
+      update_in(settings, ["providerInstances", id, "environment"], fn environment ->
+        (environment || []) ++ [%{"name" => name, "value" => value, "sensitive" => false}]
+      end)
+    end)
+  end
+
+  # The CLI is asked for its models beside the plugin's own work, so the list is waited
+  # for as a client has it: in the config the MC pushes, and in its changes.
+  step "the model picker of {string} comes to list:", %{args: [id], datatable: table} = context do
+    rows = maps(table)
+    sub = System.unique_integer([:positive])
+    shape = %{"type" => "config", "mc" => Atom.to_string(node())}
+    client = context |> World.client("pickers") |> Mc.sub(sub, shape)
+
+    listed? = fn
+      %{"id" => ^sub, "t" => "config", "config" => config} ->
+        lists?(config["providers"], id, rows)
+
+      %{"id" => ^sub, "t" => "config.providers", "providers" => list} ->
+        lists?(list, id, rows)
+
+      _ ->
+        false
+    end
+
+    {_, client} =
+      try do
+        Mc.await(client, listed?, 15_000)
+      rescue
+        error in RuntimeError ->
+          reraise ExUnit.AssertionError,
+                  [
+                    message:
+                      "#{error.message}; the picker lists:\n#{inspect(entry(id)["models"], pretty: true)}"
+                  ],
+                  __STACKTRACE__
+      end
+
+    World.put_client(context, "pickers", client)
+  end
+
+  step "the model picker of {string} lists {string}", %{args: [id, slug]} = context do
+    assert slug in picker(id)
+    context
+  end
+
+  step "the model picker of {string} does not list {string}", %{args: [id, slug]} = context do
+    refute slug in picker(id)
+    context
+  end
+
+  step "the agent of {string} runs {string} as {string}",
+       %{args: [id, family, model]} = context do
+    env = HalC2.Settings.instance_env(id)
+    assert env["ANTHROPIC_DEFAULT_#{String.upcase(family)}_MODEL"] == model
+    context
+  end
+
+  step "the agent of {string} runs its own models", %{args: [id]} = context do
+    env = HalC2.Settings.instance_env(id)
+    refute Enum.any?(Map.keys(env), &String.starts_with?(&1, "ANTHROPIC_DEFAULT_"))
+    context
+  end
+
   # --- Settings → Providers --------------------------------------------------------------
 
   step "the user renamed {string} to {string}", %{args: [id, label]} = context do
@@ -1666,6 +1784,28 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
   end
 
   # --- helpers ---------------------------------------------------------------------------
+
+  defp lists?(providers, id, rows) do
+    models = Enum.find(providers, %{}, &(&1["instanceId"] == id))["models"] || []
+
+    Enum.all?(rows, fn row ->
+      Enum.any?(models, fn model ->
+        model["slug"] == row["model"] and model["name"] == row["name"] and
+          (model["resolvedModel"] || "") == row["runs"] and
+          model["isLegacy"] == (row["older"] == "yes")
+      end)
+    end)
+  end
+
+  defp picker(id) do
+    for model <- entry(id)["models"], do: model["slug"]
+  end
+
+  defp entry(id) do
+    entry = Enum.find(HalC2.Environment.providers(), &(&1["instanceId"] == id))
+    assert entry, "#{id} is not a provider"
+    entry
+  end
 
   defp acp_registry(context) do
     served = Mc.tmp_dir(context.mc, "cliproxyapi-registry")

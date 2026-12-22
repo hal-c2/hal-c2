@@ -82,6 +82,7 @@ pub mod model;
 pub mod move_;
 pub mod navigation;
 pub mod onboarding;
+pub mod opencode;
 pub mod orchestration_view;
 pub mod other_machine;
 pub mod palette;
@@ -275,6 +276,7 @@ pub fn register(steps: &mut Steps) {
     move_::register(steps);
     navigation::register(steps);
     onboarding::register(steps);
+    opencode::register(steps);
     orchestration_view::register(steps);
     other_machine::register(steps);
     palette::register(steps);

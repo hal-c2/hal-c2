@@ -1384,6 +1384,13 @@ defmodule HalC2.Plugins do
   """
   def provider_account(instance), do: GenServer.cast(__MODULE__, {:provider_account, instance})
 
+  @doc """
+  Tells every running extension granted `providers:configure` that the user refreshed the
+  models of provider instances `instances`: `%{"type" => "provider.models",
+  "instanceIds"}`. One that lists its proxy's models reads them again.
+  """
+  def provider_models(instances), do: GenServer.cast(__MODULE__, {:provider_models, instances})
+
   # Runs `fun` in a process under the plugin run `sup`, given the task supervisor the run
   # gains on its first delivery, so stopping or replacing the run ends it: what was
   # handed to a run that is gone, or still waits behind a slow handler, never reaches the
@@ -1891,23 +1898,19 @@ defmodule HalC2.Plugins do
   end
 
   def handle_cast({:provider_account, instance}, state) do
-    event = %{"type" => "provider.account", "instanceId" => instance}
+    tell_extensions(state, "threads:create", %{
+      "type" => "provider.account",
+      "instanceId" => instance
+    })
 
-    for {id, %{sup: sup, module: module} = plugin} <- state.plugins,
-        sup != nil and "extension" in plugin.kinds,
-        "threads:create" in granted(id),
-        function_exported?(module, :handle_event, 2) do
-      context = %{id: id, settings: settings(plugin)}
+    {:noreply, state}
+  end
 
-      # Starting the delivery asks the run's supervisor, which this process does not wait on.
-      spawn(fn ->
-        deliver(sup, fn _tasks ->
-          with {:error, message} <- safely(fn -> module.handle_event(event, context) end),
-               do:
-                 Logger.warning("plugin #{id} failed handling provider.account: #{text(message)}")
-        end)
-      end)
-    end
+  def handle_cast({:provider_models, instances}, state) do
+    tell_extensions(state, "providers:configure", %{
+      "type" => "provider.models",
+      "instanceIds" => instances
+    })
 
     {:noreply, state}
   end
@@ -3250,6 +3253,24 @@ defmodule HalC2.Plugins do
 
       _ ->
         state
+    end
+  end
+
+  # Hands `event` to every running extension granted `permission`.
+  defp tell_extensions(state, permission, %{"type" => type} = event) do
+    for {id, %{sup: sup, module: module} = plugin} <- state.plugins,
+        sup != nil and "extension" in plugin.kinds,
+        permission in granted(id),
+        function_exported?(module, :handle_event, 2) do
+      context = %{id: id, settings: settings(plugin)}
+
+      # Starting the delivery asks the run's supervisor, which this process does not wait on.
+      spawn(fn ->
+        deliver(sup, fn _tasks ->
+          with {:error, message} <- safely(fn -> module.handle_event(event, context) end),
+               do: Logger.warning("plugin #{id} failed handling #{type}: #{text(message)}")
+        end)
+      end)
     end
   end
 

@@ -387,6 +387,125 @@ defmodule HalC2.OrchestrationQueueGuardsTest do
     assert ["m1"] = user_messages(thread_id)
   end
 
+  # #3680: a choice about a limit stop is made for the agent the thread was on. An update
+  # that leaves an option out keeps the choice only while the thread is still on that
+  # agent: stamping the new agent on the old choice would bring its resume back.
+  describe "a limit recovery update that leaves an option out" do
+    setup %{thread_id: thread_id} do
+      {:ok, _} = send_message(thread_id, "m1", "usage limit m1", "start_immediately")
+      await_statuses(thread_id, ["failed"])
+      :ok
+    end
+
+    test "keeps the other option while the thread is on the same agent", %{thread_id: id} do
+      {:ok, _} = choose(id, %{"autoResume" => true})
+      {:ok, _} = choose(id, %{"snooze" => true})
+      assert %{"autoResume" => true, "snooze" => true} = recovery(id)
+      {:ok, _} = choose(id, %{"autoResume" => true})
+      assert %{"autoResume" => true, "snooze" => true} = recovery(id)
+      assert wakes_at_reset?(id)
+      assert %{"type" => "message.dispatch"} = decided(id)
+    end
+
+    test "does not resume the agent switched to when only the snooze is named",
+         %{thread_id: id} do
+      {:ok, _} = choose(id, %{"autoResume" => true})
+      switch(id, "claudeAgent")
+      {:ok, _} = choose(id, %{"snooze" => true})
+
+      assert %{"autoResume" => false, "snooze" => true, "instanceId" => "claudeAgent"} =
+               recovery(id)
+
+      assert wakes_at_reset?(id)
+      assert decided(id) == nil
+    end
+
+    test "waking the thread after a switch does not schedule a resume", %{thread_id: id} do
+      {:ok, _} = choose(id, %{"autoResume" => true, "snooze" => true})
+      switch(id, "claudeAgent")
+      {:ok, _} = choose(id, %{"snooze" => false})
+
+      assert %{"autoResume" => false, "snooze" => false} = recovery(id)
+      assert snoozed_until(id) == nil
+      assert decided(id) == nil
+    end
+
+    # The snooze waited for the other agent's limit, so its wake time goes with it.
+    test "drops the other agent's snooze and the wake time it set", %{thread_id: id} do
+      {:ok, _} = choose(id, %{"snooze" => true})
+      assert wakes_at_reset?(id)
+      switch(id, "claudeAgent")
+      {:ok, _} = choose(id, %{"autoResume" => true})
+
+      assert %{"autoResume" => true, "snooze" => false} = recovery(id)
+      assert snoozed_until(id) == nil
+      assert %{"type" => "message.dispatch"} = decided(id)
+    end
+
+    test "leaves a wake time the user set by hand after a switch", %{thread_id: id} do
+      {:ok, _} = choose(id, %{"snooze" => true})
+      by_hand = DateTime.utc_now() |> DateTime.add(1, :hour) |> DateTime.to_iso8601()
+
+      {:ok, _} =
+        Orchestration.dispatch(%{
+          "type" => "thread.snooze",
+          "threadId" => id,
+          "snoozedUntil" => by_hand
+        })
+
+      switch(id, "claudeAgent")
+      {:ok, _} = choose(id, %{"autoResume" => true})
+      assert snoozed_until(id) == by_hand
+    end
+
+    test "keeps the choice for the agent the thread was switched back to", %{thread_id: id} do
+      {:ok, _} = choose(id, %{"autoResume" => true})
+      switch(id, "claudeAgent")
+      switch(id, "codex")
+      {:ok, _} = choose(id, %{"snooze" => true})
+      assert %{"autoResume" => true, "snooze" => true, "instanceId" => "codex"} = recovery(id)
+      assert %{"type" => "message.dispatch"} = decided(id)
+    end
+
+    test "does not bring the resume back for the first agent once dropped", %{thread_id: id} do
+      {:ok, _} = choose(id, %{"autoResume" => true})
+      switch(id, "claudeAgent")
+      {:ok, _} = choose(id, %{"snooze" => true})
+      switch(id, "codex")
+      {:ok, _} = choose(id, %{"snooze" => false})
+      assert %{"autoResume" => false, "snooze" => false} = recovery(id)
+      assert decided(id) == nil
+    end
+
+    test "takes the options it names after a switch", %{thread_id: id} do
+      {:ok, _} = choose(id, %{"autoResume" => false, "snooze" => false})
+      switch(id, "claudeAgent")
+      {:ok, _} = choose(id, %{"autoResume" => true, "snooze" => true})
+
+      assert %{"autoResume" => true, "snooze" => true, "instanceId" => "claudeAgent"} =
+               recovery(id)
+
+      assert wakes_at_reset?(id)
+      assert %{"type" => "message.dispatch"} = decided(id)
+    end
+
+    # Older data names no agent, and counts as made for the one the thread is on.
+    test "keeps a choice that names no agent", %{thread_id: id} do
+      {:ok, _} = choose(id, %{"autoResume" => true})
+      unnamed = Map.delete(recovery(id), "instanceId")
+
+      {:ok, _} =
+        HalC2.Streams.commit(id, :thread, [
+          {"thread", id, %{"s" => %{"limitRecovery" => unnamed}}}
+        ])
+
+      refute Map.has_key?(recovery(id), "instanceId")
+      switch(id, "claudeAgent")
+      {:ok, _} = choose(id, %{"snooze" => true})
+      assert %{"autoResume" => true, "snooze" => true} = recovery(id)
+    end
+  end
+
   # Found by the orchestration property: the second stop leaves the recovery as it is, and
   # its unchanged write reached the store as a nil change.
   test "stopping a limited thread twice gives up its resume once", %{thread_id: thread_id} do
@@ -534,19 +653,40 @@ defmodule HalC2.OrchestrationQueueGuardsTest do
 
   # Resume at the reset (or cancel that, `auto` false), as the limit banner asks for the
   # thread's current stop.
-  defp recover(thread_id, auto \\ true) do
+  defp recover(thread_id, auto \\ true), do: choose(thread_id, %{"autoResume" => auto})
+
+  # The options `choice` names for the thread's current stop, leaving the others out.
+  defp choose(thread_id, choice) do
     shell = HalC2.Projection.Shell.thread_shell(current(thread_id))
 
     Orchestration.dispatch(%{
       "type" => "thread.metadata.update",
       "threadId" => thread_id,
-      "limitRecovery" => %{
-        "runId" => shell["latestRunId"],
-        "resetAt" => shell["usageLimitResetAt"],
-        "autoResume" => auto
-      }
+      "limitRecovery" =>
+        Map.merge(
+          %{"runId" => shell["latestRunId"], "resetAt" => shell["usageLimitResetAt"]},
+          choice
+        )
     })
   end
+
+  defp switch(thread_id, instance) do
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "provider.switch",
+        "threadId" => thread_id,
+        "modelSelection" => %{"instanceId" => instance, "model" => "default"}
+      })
+
+    assert get_in(thread(thread_id), ["modelSelection", "instanceId"]) == instance
+  end
+
+  defp thread(thread_id), do: StreamState.get(current(thread_id), "thread")[thread_id]
+  defp recovery(thread_id), do: thread(thread_id)["limitRecovery"]
+  defp snoozed_until(thread_id), do: thread(thread_id)["snoozedUntil"]
+
+  defp wakes_at_reset?(thread_id),
+    do: snoozed_until(thread_id) == recovery(thread_id)["resetAt"]
 
   # What the recovery sweep a week on decides on for the thread, before it dispatches it.
   defp decided(thread_id) do
