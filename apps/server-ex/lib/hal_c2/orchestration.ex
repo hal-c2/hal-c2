@@ -2061,17 +2061,24 @@ defmodule HalC2.Orchestration do
   # read Waiting on it for good (hal-c2#3504). Once no runtime is left, what is still
   # marked running is that work, whichever turn started it; a replacement session
   # started since is live, and its work its own. The sidebar row says whether there
-  # is any, without loading the thread. While the MC stops, the work is the next
-  # boot's to continue (`Recovery.stopping?/0`), as the runtimes leave it.
+  # is any, so a thread without it is not walked. While the MC stops, the work is the
+  # next boot's to continue (`Recovery.stopping?/0`), as the runtimes leave it.
+  #
+  # What an import listed (`pendingBackgroundTasks`) ends too, on every provider
+  # thread: the row shows the active one's only (hal-c2#3653). Each caller has just
+  # written to the thread, so its stream is up, and its provider threads are few and
+  # in memory. Only the session's own work ending sweeps its native subagents' child
+  # threads: a roster is no run's, and the sweep would end work a replacement
+  # session started there since.
   defp end_left_work(thread_id) do
     with false <- HalC2.Orchestration.Recovery.stopping?(),
          false <- session_running?(thread_id),
          {"thread", row} <- HalC2.Shell.row(node(), thread_id),
-         [_ | _] <- row["runningBackgroundTasks"] || row["pendingBackgroundTasks"] || [],
-         [_ | _] <-
+         listed? = (row["runningBackgroundTasks"] || row["pendingBackgroundTasks"] || []) != [],
+         {[_ | _], _rosters} <-
            HalC2.Streams.transact(thread_id, :thread, fn state ->
-             changes = left_work(state)
-             {changes, changes}
+             {session, rosters} = left_work(state, listed?)
+             {session ++ rosters, {session, rosters}}
            end) do
       HalC2.Orchestration.NativeSubagent.settle_children(thread_id, "interrupted")
     end
@@ -2082,11 +2089,35 @@ defmodule HalC2.Orchestration do
   @left "Cancelled because the provider's process stopped before the work completed."
 
   # The background items and provider subagents a stopped session left running, ended
-  # as interrupted; none while a run is active, its process up and the work its own.
-  # A task the thread delegated runs on in its own thread, and a monitor that runs for
-  # the life of a session (`persistent`) is not listed.
-  defp left_work(state) do
-    at = Entities.now()
+  # as interrupted, when the row lists any (`listed?`), and apart from them every
+  # provider thread's roster (`pendingBackgroundTasks`, written only by imports: the
+  # source's runtime's work, which no runtime here owns or ends), emptied. Neither
+  # while a run is active, its process up and the work its own. A task the thread
+  # delegated runs on in its own thread, and a monitor that runs for the life of a
+  # session (`persistent`) is not listed.
+  defp left_work(state, listed?) do
+    if Enum.any?(StreamState.list(state, "run"), &(&1["status"] in @active_statuses)) do
+      {[], []}
+    else
+      at = Entities.now()
+      session = if listed?, do: session_work(state, at), else: []
+
+      rosters =
+        for %{"pendingBackgroundTasks" => [_ | _]} = thread <-
+              StreamState.list(state, "provider-thread"),
+            do:
+              upsert(
+                state,
+                "provider-thread",
+                thread["id"],
+                &Map.merge(&1, %{"pendingBackgroundTasks" => [], "updatedAt" => at})
+              )
+
+      {Enum.reject(session, &is_nil/1), Enum.reject(rosters, &is_nil/1)}
+    end
+  end
+
+  defp session_work(state, at) do
     ended = %{"status" => "interrupted", "completedAt" => at, "updatedAt" => at}
 
     delegated =
@@ -2112,9 +2143,7 @@ defmodule HalC2.Orchestration do
               &Map.merge(&1, Map.merge(ended, %{"streaming" => false, "statusDetail" => @left}))
             )
 
-    if Enum.any?(StreamState.list(state, "run"), &(&1["status"] in @active_statuses)),
-      do: [],
-      else: Enum.reject(subagents ++ items, &is_nil/1)
+    subagents ++ items
   end
 
   # A runtime runs under its provider plugin's sessions supervisor (`HalC2.Plugins`).
