@@ -30,6 +30,8 @@ export interface TuiAgentRow {
   readonly meta: string;
   /** Its latest word: progress while it works, its answer once it ended. */
   readonly activity: string;
+  /** Its own branch, when it works on another than the thread that started it. */
+  readonly branch: string | null;
   /** A worker with its own thread can be opened and stopped. */
   readonly childThreadId: string | null;
   readonly selected: boolean;
@@ -198,6 +200,8 @@ export function buildTuiAgentsState(input: {
   readonly agents: ReadonlyArray<TuiSubagent>;
   /** Pending requests on each worker's own thread, by child thread id. */
   readonly blocks: ReadonlyMap<string, AgentBlock>;
+  /** The branch of each worker's own thread that is not its parent's, by child thread id. */
+  readonly branches?: ReadonlyMap<string, string>;
   readonly selectedId: string | null;
   readonly nowMs: number;
   /** The panel's width in cells, border included. */
@@ -262,6 +266,7 @@ export function buildTuiAgentsState(input: {
     const titleWidth = inner - 2 - (elapsed ? Bun.stringWidth(elapsed) + 1 : 0);
     const labelText = clip(label, inner - 2);
     const latest = activity(agent, live);
+    const branch = (agent.childThreadId && input.branches?.get(agent.childThreadId)) || null;
     return {
       id: agent.id,
       state,
@@ -274,7 +279,9 @@ export function buildTuiAgentsState(input: {
         lines === 2 && latest ? ` · ${latest}` : ` · ${meta}`,
         inner - 2 - Bun.stringWidth(labelText),
       ),
-      activity: clip(latest, inner - 2),
+      // The branch leads: it is what tells the worker's checkout from its parent's.
+      activity: clip(branch ? `⎇ ${branch}${latest ? ` · ${latest}` : ""}` : latest, inner - 2),
+      branch,
       childThreadId: agent.childThreadId,
       selected: start + offset === selectedIndex,
       index: start + offset,

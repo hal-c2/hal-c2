@@ -326,7 +326,7 @@ Feature: Forking threads and merging work back
 
   # The branch is the child thread's own, read live: a task's new worktree is made on a
   # temporary branch that is renamed once the task is known.
-  @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
+  @desktop @mobile @tui @backlog-desktop @backlog-mobile
   Scenario: A subagent that works in a worktree of its own shows its branch
     Given "Plan billing" delegated "Tax tests" into a new worktree on branch "task/tax-tests"
     When the user looks at the relatives of "Plan billing"

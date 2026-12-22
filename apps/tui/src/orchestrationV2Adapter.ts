@@ -50,11 +50,13 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     /** Why the latest run failed, its class, and when a usage limit resets. */
     readonly lastErrorClass?: OrchestrationV2ThreadShell["lastErrorClass"];
     readonly usageLimitResetAt?: string | null;
+    /** What the user chose for the limit (resume at its reset); the MC arms it. */
+    readonly limitRecovery?: OrchestrationV2ThreadShell["limitRecovery"];
     /** ChatGPT's code for a plan limit: which recovery the thread offers. */
     readonly lastErrorCode?: string | null;
     /** The machine an MC is moving the thread to, until it arrives. */
     readonly moving?: OrchestrationV2ThreadMoveTarget | null;
-    /** Set on the row a machine keeps for a thread that moved away (clusterClient.ts drops it). */
+    /** Set on the row a machine keeps for a thread that left (clusterClient.ts: `movedAway`). */
     readonly movedTo?: OrchestrationV2ThreadMoveTarget | null;
     /** The plugin that started it, such as a code review. */
     readonly plugin?: ThreadPluginMark | null;
@@ -76,6 +78,14 @@ export type TuiShellSnapshot = Omit<OrchestrationShellSnapshot, "threads" | "pro
   readonly threads: ReadonlyArray<TuiThreadShell>;
   /** The cluster's machines, this one first; absent while this machine is alone. */
   readonly machines?: ReadonlyArray<TuiMachine>;
+  /**
+   * Threads that moved to a machine this client has no list from, and where each went:
+   * not rows (nothing here can open them), but a link to one can say where it is.
+   */
+  readonly movedAway?: ReadonlyArray<{
+    readonly id: TuiThreadShell["id"];
+    readonly movedTo: OrchestrationV2ThreadMoveTarget;
+  }>;
 };
 
 function legacyRunState(
@@ -198,6 +208,7 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
     session: shellSession(thread),
     ...(thread.lastErrorClass ? { lastErrorClass: thread.lastErrorClass } : {}),
     ...(thread.usageLimitResetAt ? { usageLimitResetAt: thread.usageLimitResetAt } : {}),
+    ...(thread.limitRecovery ? { limitRecovery: thread.limitRecovery } : {}),
     ...(thread.lastErrorCode ? { lastErrorCode: thread.lastErrorCode } : {}),
     latestUserMessageAt: nullableIso(thread.latestUserMessageAt),
     hasPendingApprovals:
@@ -650,7 +661,8 @@ function presentActivity(
   return {
     id: item.id as unknown as OrchestrationThreadActivity["id"],
     tone:
-      item.type === "error" && !item.retry
+      (item.type === "error" && !item.retry) ||
+      (item.type === "system_notice" && item.level === "error")
         ? "error"
         : item.type === "approval_request" || item.type === "user_input_request"
           ? "approval"
@@ -669,7 +681,7 @@ function presentActivity(
 
 /** What the adapter adds to the legacy thread shape for the terminal's timeline. */
 export interface TuiThreadExtras {
-  /** Codex's own goal for the thread (`/goal`), as its provider thread keeps it. */
+  /** The provider's own goal for the thread (`/goal`), as its provider thread keeps it. */
   readonly goal?: {
     readonly objective: string;
     readonly status:
@@ -679,6 +691,8 @@ export interface TuiThreadExtras {
       | "usage_limited"
       | "budget_limited"
       | "complete";
+    /** Claude: how often its Stop hook checked the goal. */
+    readonly checks?: number;
   };
   /** Work the provider still runs after the turn settled (monitors, background commands). */
   readonly pendingBackgroundTasks?: ReadonlyArray<{
@@ -840,6 +854,53 @@ function storedNoticeActivities(
       updatedAt: message.updatedAt,
       type: "notification",
       ...notice,
+    } as unknown as OrchestrationV2TurnItem;
+    const activity = presentActivity(
+      {
+        position: projection.visibleTurnItems.length + index,
+        visibility: "local",
+        sourceThreadId: message.threadId,
+        sourceItemId: item.id,
+        item,
+      },
+      projection,
+    );
+    return activity === null ? [] : [activity];
+  });
+}
+
+/**
+ * The notification rows of results still waiting to wake the agent: the MC has queued the
+ * run that delivers them but no turn item exists yet. The row names the worker and, as the
+ * notification row does once the run starts, opens the worker's thread.
+ */
+function waitingNoticeActivities(
+  projection: OrchestrationV2ThreadProjection,
+): OrchestrationThreadActivity[] {
+  const queued = new Set(
+    projection.runs.filter((run) => run.status === "queued").map((run) => run.id as string),
+  );
+  return projection.messages.flatMap((message, index) => {
+    const notification = message.notification;
+    if (notification == null || message.runId === null || !queued.has(message.runId)) return [];
+    const item = {
+      id: `turn-item:waiting-notice:${message.id}`,
+      threadId: message.threadId,
+      runId: message.runId,
+      nodeId: message.nodeId,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 0,
+      status: "completed",
+      title: null,
+      startedAt: message.createdAt,
+      completedAt: message.createdAt,
+      updatedAt: message.updatedAt,
+      type: "notification",
+      ...notification,
+      summary: `${notification.summary} · waiting to wake the agent`,
     } as unknown as OrchestrationV2TurnItem;
     const activity = presentActivity(
       {
@@ -1080,6 +1141,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
         return activity === null ? [] : [activity];
       }),
       ...storedNoticeActivities(projection),
+      ...waitingNoticeActivities(projection),
       // The header's context meter reads the newest of these (src/contextWindow.ts).
       ...(contextUsage && providerThread
         ? [
@@ -1098,7 +1160,15 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     ],
     ...(pendingBackgroundTasks.length > 0 ? { pendingBackgroundTasks } : {}),
     ...(providerThread?.goal
-      ? { goal: { objective: providerThread.goal.objective, status: providerThread.goal.status } }
+      ? {
+          goal: {
+            objective: providerThread.goal.objective,
+            status: providerThread.goal.status,
+            ...(providerThread.goal.checks === undefined
+              ? {}
+              : { checks: providerThread.goal.checks }),
+          },
+        }
       : {}),
     ...(projection.subagents.length > 0
       ? {

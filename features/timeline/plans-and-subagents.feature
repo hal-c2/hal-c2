@@ -441,7 +441,7 @@ Feature: Plans and subagents
     And the user can open the parent
 
   # Also proven by tst_TurnRequests.qml test_waitingResultOpensItsWorkersThread.
-  @desktop @mobile @tui @backlog-mobile @backlog-tui
+  @desktop @mobile @tui @backlog-mobile
   Scenario: A result waiting to wake the parent names its worker and opens its thread
     Given the agent delegated a task and chose to carry on
     And the subagent finishes with "12 tests added"

@@ -57,6 +57,7 @@ import {
   type VcsSwitchRefResult,
   McSettingsDocument,
   RunId,
+  type OrchestrationV2LimitRecoveryUpdate,
   TurnItemId,
   WS_METHODS,
 } from "@hal-c2/contracts";
@@ -752,6 +753,11 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     selectionBase?: number,
   ) => Promise<number | undefined>;
   readonly renameThread: (threadId: ThreadId, title: string) => Promise<void>;
+  /** Resume the thread when the usage limit of `runId` resets at `resetAt` (or stop doing so). */
+  readonly setLimitRecovery: (
+    threadId: ThreadId,
+    recovery: { readonly runId: string; readonly resetAt: string; readonly autoResume: boolean },
+  ) => Promise<void>;
   readonly archiveThread: (threadId: ThreadId) => Promise<void>;
   readonly unarchiveThread: (threadId: ThreadId) => Promise<void>;
   readonly deleteThread: (threadId: ThreadId) => Promise<void>;
@@ -770,7 +776,11 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
    * when the MC has nothing to retry (the setup is gone, running, or already past the worktree).
    */
   readonly retryWorktreeSetup: (threadId: ThreadId) => Promise<boolean>;
-  readonly revertCheckpoint: (threadId: ThreadId, turnCount: number) => Promise<void>;
+  readonly revertCheckpoint: (
+    threadId: ThreadId,
+    turnCount: number,
+    restoreFiles?: boolean,
+  ) => Promise<void>;
   /** Live git status for a worktree (folded from the snapshot/local/remote stream). */
   readonly subscribeVcsStatus: (
     cwd: string,
@@ -1402,6 +1412,14 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         ),
       ),
 
+    setLimitRecovery: (threadId, recovery) =>
+      runtime.runPromise(
+        updateThreadMetadata({
+          threadId,
+          limitRecovery: recovery as OrchestrationV2LimitRecoveryUpdate,
+        }).pipe(Effect.asVoid),
+      ),
+
     archiveThread: (threadId) =>
       runtime.runPromise(archiveThreadOp({ threadId }).pipe(Effect.asVoid)),
 
@@ -1434,11 +1452,13 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         .runPromise(request(WS_METHODS.worktreeSetupRetry, { threadId }))
         .then((result) => result.retried),
 
-    revertCheckpoint: (threadId, turnCount) =>
+    revertCheckpoint: (threadId, turnCount, restoreFiles) =>
       runtime.runPromise(
-        revertThreadCheckpoint({ threadId, turnCount: NonNegativeInt.make(turnCount) }).pipe(
-          Effect.asVoid,
-        ),
+        revertThreadCheckpoint({
+          threadId,
+          turnCount: NonNegativeInt.make(turnCount),
+          ...(restoreFiles === undefined ? {} : { restoreFiles }),
+        }).pipe(Effect.asVoid),
       ),
 
     subscribeTerminalMetadata: (onEvent) => {
