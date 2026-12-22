@@ -129,6 +129,24 @@ describe("TUI server update scope gating", () => {
     expect(fake.settings.callsTo("server.updateServer")).toEqual([]);
   });
 
+  it("says why on the status line when the MC rejects a provider update", async () => {
+    const { fake, host } = bootUpdates({
+      sessionScopes: ["orchestration:read", "orchestration:operate", "terminal:operate"],
+    });
+    fake.settings.on("server.updateProvider", () => {
+      throw new Error("The connection to the server was lost.");
+    });
+    await host.settled();
+    await openUpdates(host);
+
+    host.dispatch("section.activate", { id: "provider-local\u0000codex" });
+    await host.settled();
+    expect(host.state.get("status")).toEqual({
+      kind: "error",
+      text: "The connection to the server was lost.",
+    });
+  });
+
   it("keeps manual command copy unblocked even when server-update scopes are missing", async () => {
     const { fake, host, copied } = bootUpdates({
       sessionScopes: ["orchestration:read", "orchestration:operate"],

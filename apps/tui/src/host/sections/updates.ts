@@ -371,6 +371,8 @@ export function updatesSection(
             ),
           );
           providerOutcomes.set(key, { kind: "done", ...outcome });
+          // A failed update says why where the user looks, not only in its row.
+          if (!outcome.ok) host.status(outcome.text.replace(/^Failed: /, ""), "error");
           host.refresh();
         },
         (cause: unknown) => {
@@ -379,6 +381,7 @@ export function updatesSection(
             ok: false,
             text: `Failed: ${errorText(cause)}`,
           });
+          host.status(errorText(cause), "error");
           host.refresh();
         },
       );
