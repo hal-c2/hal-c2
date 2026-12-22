@@ -595,8 +595,11 @@ defmodule HalC2.Orchestration.Delegation do
   have been all the child waited on), when background work ends on a provider that
   does not wake itself for it, and periodically for children with no live provider
   process (`HalC2.Orchestration.IdleSessions`). Background work ending is not a
-  reason to check on providers that wake themselves: their wake run is queued only
-  after the work's item ended, and the child is not quiet until that run has ended.
+  reason to check on providers that wake themselves: the wake's run is the one to
+  check after. Claude's runtime keeps the work owed until then: a command's item runs
+  on until the wake that answers it has a run, a run Claude's next turn follows at
+  once stays open for it, and the runtime reports here when no answer is coming
+  (`HalC2.Claude.ThreadRuntime`).
   """
   def settle_if_quiet(thread_id) do
     hook(:settling, thread_id)
