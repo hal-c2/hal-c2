@@ -233,8 +233,10 @@ Feature: Creating threads
     But a link to a deleted or archived thread still returns to the start page
 
   # Upstream #27722: a new thread read before its creation landed was taken for deleted, and that
-  # was remembered, so its conversation stayed blank.
-  @backlog @shared @priority-high
+  # was remembered, so its conversation stayed blank. The shared client runtime no longer remembers
+  # a first-read 404 (packages/client-runtime/src/state/threads-sync.test.ts); no surface's runner
+  # serves a 404 thread read yet, so each stays backlog until its steps do.
+  @backlog-tui @backlog-desktop @backlog-mobile @shared @priority-high
   Scenario: A new thread read too early is asked for again
     Given the client asked for the new thread "Fix checkout" before the MC had created it
     And the MC answered that it does not exist
