@@ -4064,6 +4064,7 @@ threads/titles.feature: Renaming a thread from the desktop and phone
 threads/titles.feature: The title cannot be regenerated on an environment that needs an update
 threads/titles.feature: The title cannot be regenerated twice at once
 threads/unread-and-status.feature: A project shows the most urgent state of its threads
+threads/unread-and-status.feature: A question the agent does not wait on still shows the thread waiting for an answer
 threads/unread-and-status.feature: A thread row names its state [finished work the user has not seen, Done]
 threads/unread-and-status.feature: A thread row names its state [had its last run fail, Failed]
 threads/unread-and-status.feature: A thread row names its state [has a queued turn waiting to start, Waiting]
@@ -4072,6 +4073,7 @@ threads/unread-and-status.feature: A thread row names its state [has hit a usage
 threads/unread-and-status.feature: A thread row names its state [is waiting for an answer to a question, Input]
 threads/unread-and-status.feature: A thread row names its state [is waiting for an approval, Approval]
 threads/unread-and-status.feature: A thread row names its state [woke early from a snooze, Woke]
+threads/unread-and-status.feature: A turn waiting only on another thread reads Waiting
 threads/unread-and-status.feature: A working thread shows how long it has been working
 threads/unread-and-status.feature: Marking a thread unread from its menu
 threads/unread-and-status.feature: Marking several threads unread

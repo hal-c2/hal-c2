@@ -32,6 +32,38 @@ defmodule HalC2.LoginShellGroupTest do
     end
   end
 
+  # hal-c2/hal-c2#3610: the group was taken after the shell had been let go, so what the
+  # shell started by then counted as its own, mark or none. Nothing has been written to
+  # the `sh` that becomes the shell when the group is taken, and `sh` waits for that
+  # line before it starts the shell.
+  @tag :tmp_dir
+  test "the MC takes the login shell's group before it lets the shell start",
+       %{tmp_dir: dir} do
+    shell = Path.join(dir, "login-shell")
+
+    File.write!(shell, """
+    #!/bin/sh
+    /bin/sh -c "$2"
+    """)
+
+    File.chmod!(shell, 0o755)
+
+    env = %{"PATH" => "/usr/bin:/bin", "HOME" => dir, "SHELL" => shell}
+    test = self()
+
+    # The port's output is nil once a shell let go has already exited.
+    group_taken = fn port, group ->
+      send(test, {:group_taken, Port.info(port, :output), group})
+    end
+
+    assert {:ok, %{"HOME" => ^dir}} =
+             LoginShell.read(shell, env, 10_000, group_taken: group_taken)
+
+    assert_received {:group_taken, output, %{leader: leader, seen: seen}}
+    assert output == {:output, 0}, "the shell was let go before its group was taken"
+    assert leader != nil and seen != nil, "the group was taken once sh no longer led it"
+  end
+
   # hal-c2/hal-c2#3399: the shell's group was SIGKILLed by its id after the shell was
   # reaped, when nothing showed the group was still the shell's. Here the shell exits at
   # once and a helper gives the environment once the shell is reaped; the helper left

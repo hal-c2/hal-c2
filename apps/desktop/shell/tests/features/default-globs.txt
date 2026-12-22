@@ -633,6 +633,8 @@ threads/snooze.feature
 threads/settle.feature
 threads/unread-and-status.feature:A thread row names its state*
 threads/unread-and-status.feature:The most urgent state wins
+threads/unread-and-status.feature:A turn waiting only on another thread reads Waiting
+threads/unread-and-status.feature:A question the agent does not wait on*
 threads/unread-and-status.feature:A project shows the most urgent state*
 threads/unread-and-status.feature:A working thread shows how long*
 threads/unread-and-status.feature:Pinning a thread does not change its age

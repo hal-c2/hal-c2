@@ -3034,7 +3034,7 @@ Feature: ACP registry agents
       | the agent can neither resume nor load sessions | the follow-up starts a new session there that is handed the thread's history |
 
   # Upstream #35951: ACP threads accept a model change after their session detaches.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: A detached ACP thread accepts a different model
     Given settling detached the session but kept the native conversation
     When the user chooses another model and sends a message
@@ -3071,7 +3071,7 @@ Feature: ACP registry agents
 
   # Upstream #34474: approving a Devin plan never picks its bypass-permissions option.
   # The clients send only the decision; the MC picks the agent's option.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Approving a Devin plan preserves permission checks
     Given Devin offers bypass before its accept-edits option
     When the user approves the plan

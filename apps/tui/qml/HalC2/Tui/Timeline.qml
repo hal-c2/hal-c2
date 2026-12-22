@@ -215,6 +215,15 @@ ScrollView {
 
         WorkingIndicator {}
 
+        // "Sending…" from this thread's send until the MC takes the message: a static label.
+        Text {
+            objectName: "sendingIndicator"
+            visible: Shell.state.composer.isSending === true && Shell.state.timeline.working === null
+            marginBottom: 1
+            color: Theme.colors.dim
+            text: "Sending…"
+        }
+
         // A held queue says its messages are safe and how to go on (^X q, the palette).
         Item {
             id: queueHeld

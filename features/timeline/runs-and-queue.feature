@@ -356,7 +356,7 @@ Feature: Runs, interruptions and the queue
       | the agent replied      |
       | an automation sent one |
 
-  @shared @backlog-mobile @backlog-tui @priority-low
+  @shared @backlog-mobile @priority-low
   Scenario: A sent attachment of a kind this client does not know is listed by name only
     Given the message carries an attachment of a kind a newer environment added
     Then the message lists the attachment by its name

@@ -115,7 +115,7 @@ Feature: Recovering from restarts and releasing idle sessions
 
   # Upstream #19229: a question the agent asked was gone after a restart, and the thread only
   # said how long it had worked. Here it covers a program the MC could not reattach.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: A question whose program a restart ended is still asked
     Given the agent of "t1" asked the user a question
     And its program was not reattached when the MC restarted

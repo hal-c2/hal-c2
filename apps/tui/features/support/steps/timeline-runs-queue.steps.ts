@@ -5,12 +5,13 @@ import * as DateTime from "effect/DateTime";
 
 import { step } from "../../steps.ts";
 import { project, shell, thread } from "../fakeClient.ts";
-import { clickText } from "../threadUi.ts";
+import { clickText, statusText } from "../threadUi.ts";
 import {
   hostState,
   message,
   openThread,
   plain,
+  recorded,
   settle,
   updateThread,
   type ThreadWorld,
@@ -30,7 +31,9 @@ import {
   turns,
   type TurnWorld,
 } from "../turnWorld.ts";
-import { snapshot } from "../world.ts";
+import { settle as settleWorld, snapshot } from "../world.ts";
+import { formatDayAwareTimestamp } from "../../../src/timestampFormat.ts";
+import { callsTo } from "./composer.steps.ts";
 
 // --- How a message reached the agent -------------------------------------------------
 
@@ -167,6 +170,53 @@ step(
   },
 );
 
+// A kind a newer environment added: the projection carries it with its name and nothing else we use.
+step(
+  "the message carries an attachment of a kind a newer environment added",
+  async (ctx: ThreadWorld) => {
+    await openThread(ctx, {
+      ...thread(),
+      messages: [
+        message("m-1", "user", "Here it is", 1, {
+          attachments: [
+            {
+              type: "hologram",
+              id: "att-holo",
+              name: "scan.holo",
+              mimeType: "x/holo",
+              sizeBytes: 4096,
+            },
+          ],
+        } as never),
+      ],
+    } as never);
+  },
+);
+
+step("the message lists the attachment by its name", async (ctx: ThreadWorld) => {
+  const rows = itemsOf(ctx, "message").flatMap(linesOf);
+  expect(rows.some((row) => row.includes("scan.holo"))).toBe(true);
+  expect(await snapshot(ctx)).toContain("scan.holo");
+});
+
+step("there is nothing to open", async (ctx: ThreadWorld) => {
+  const entry = itemsOf(ctx, "message")
+    .flatMap((item) => item.lines)
+    .find((candidate) => plain(candidate.text).includes("scan.holo"));
+  expect(entry).toMatchObject({
+    action: null,
+    payload: null,
+    image: null,
+    parts: null,
+    right: null,
+  });
+  // A click on its name opens nothing.
+  const before = ctx.dispatched?.length ?? 0;
+  await clickText(ctx, "scan.holo");
+  expect(ctx.dispatched?.slice(before) ?? []).toEqual([]);
+  expect(recorded(ctx, "getAttachmentUrl")).toEqual([]);
+});
+
 // The size a sent attachment reads, for a file and for an image alike.
 const SIZED = new WeakMap<object, number>();
 
@@ -211,7 +261,7 @@ async function showError(ctx: ThreadWorld, error: string, extra: Record<string, 
         {
           id: "t1",
           projectId: "p1",
-          title: "Thread one",
+          title: ctx.threadTitle ?? "Thread one",
           updatedAt: "2026-07-13T00:00:00.000Z",
           session: { status: "error", lastError: error },
           latestTurn: null,
@@ -425,3 +475,127 @@ step("the context window reads {string}", async (ctx: TurnWorld, reading: string
   expect(plain(hostState(ctx, "timeline").context)).toContain(reading);
   expect(await snapshot(ctx)).toContain(reading);
 });
+
+// --- A stopped limited thread resumes at the reset ------------------------------------
+
+step(
+  "a connected environment with the thread {string} on Claude",
+  async (ctx: ThreadWorld, title: string) => {
+    ctx.threadTitle = title;
+    await updateThread(ctx, () => ({ title }));
+  },
+);
+
+/** 14:00 today, local time: the reset the scenario names. */
+const resetAtTwo = () => {
+  const reset = new Date();
+  reset.setHours(14, 0, 0, 0);
+  return reset;
+};
+
+step(
+  "the user stopped {string} after it stopped on a usage limit that resets at {word}",
+  async (ctx: ThreadWorld, _title: string, time: string) => {
+    expect(time).toBe("14:00");
+    const reset = resetAtTwo();
+    // The MC's row for the stopped run: it ended before the reset, which is still to come.
+    await showError(ctx, "You've hit your usage limit", {
+      lastErrorClass: "usage_limit",
+      usageLimitResetAt: reset.toISOString(),
+      latestTurn: {
+        turnId: "run-limit",
+        state: "interrupted",
+        requestedAt: new Date(reset.getTime() - 7_200_000).toISOString(),
+        startedAt: new Date(reset.getTime() - 7_200_000).toISOString(),
+        completedAt: new Date(reset.getTime() - 3_600_000).toISOString(),
+        assistantMessageId: null,
+      },
+    });
+    ctx.limitReset = reset.toISOString();
+  },
+);
+
+step("the user chooses to resume at the reset", async (ctx: ThreadWorld) => {
+  expect(await snapshot(ctx)).toContain("Resume at the reset");
+  await clickText(ctx, "Resume at the reset");
+  await settleWorld(ctx);
+});
+
+step(
+  "{string} continues on its own at {word}",
+  async (ctx: ThreadWorld, _title: string, time: string) => {
+    expect(time).toBe("14:00");
+    // What the MC expects: this run, this reset, auto-resume on.
+    expect(callsTo(ctx, "setLimitRecovery").map((call) => call.args)).toEqual([
+      ["t1", { runId: "run-limit", resetAt: ctx.limitReset, autoResume: true }],
+    ]);
+    // The MC arms it and the row says so.
+    await showError(ctx, "You've hit your usage limit", {
+      lastErrorClass: "usage_limit",
+      usageLimitResetAt: ctx.limitReset,
+      limitRecovery: { runId: "run-limit", resetAt: ctx.limitReset, autoResume: true },
+      latestTurn: {
+        turnId: "run-limit",
+        state: "interrupted",
+        requestedAt: ctx.limitReset,
+        startedAt: ctx.limitReset,
+        completedAt: new Date(Date.parse(ctx.limitReset!) - 3_600_000).toISOString(),
+        assistantMessageId: null,
+      },
+    });
+    const screen = await snapshot(ctx);
+    expect(screen).toContain("Resumes at");
+    expect(screen).toContain(formatDayAwareTimestamp(ctx.limitReset!, "locale", Date.now()));
+    expect(screen).not.toContain("⧉ Resume at the reset");
+  },
+);
+
+// --- A scheduled resume is cancelled ---------------------------------------------------
+
+/** The MC's row once it has armed the resume, or dropped it again. */
+const showLimitRow = (ctx: ThreadWorld, armed: boolean) =>
+  showError(ctx, "You've hit your usage limit", {
+    lastErrorClass: "usage_limit",
+    usageLimitResetAt: ctx.limitReset,
+    ...(armed
+      ? { limitRecovery: { runId: "run-limit", resetAt: ctx.limitReset, autoResume: true } }
+      : {}),
+    latestTurn: {
+      turnId: "run-limit",
+      state: "interrupted",
+      requestedAt: ctx.limitReset,
+      startedAt: ctx.limitReset,
+      completedAt: new Date(Date.parse(ctx.limitReset!) - 3_600_000).toISOString(),
+      assistantMessageId: null,
+    },
+  });
+
+step("the user chose to resume at the reset", async (ctx: ThreadWorld) => {
+  await clickText(ctx, "Resume at the reset");
+  await settleWorld(ctx);
+  await showLimitRow(ctx, true);
+  expect(await snapshot(ctx)).toContain("· cancel");
+  ctx.fake!.calls.length = 0;
+});
+
+step("the user cancels the scheduled resume", async (ctx: ThreadWorld) => {
+  await clickText(ctx, "· cancel");
+  await settleWorld(ctx);
+});
+
+step(
+  "{string} does not continue at {word}",
+  async (ctx: ThreadWorld, _title: string, time: string) => {
+    expect(time).toBe("14:00");
+    // The MC is told to stop resuming this run at this reset.
+    expect(callsTo(ctx, "setLimitRecovery").map((call) => call.args)).toEqual([
+      ["t1", { runId: "run-limit", resetAt: ctx.limitReset, autoResume: false }],
+    ]);
+    expect(statusText(ctx)).toBe("Saved: no resume at the reset.");
+    // The MC drops it, and the line goes back to offering the resume.
+    await showLimitRow(ctx, false);
+    const screen = await snapshot(ctx);
+    expect(screen).toContain("Resume at the reset");
+    expect(screen).not.toContain("Resumes at");
+  },
+);

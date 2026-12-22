@@ -347,6 +347,66 @@ describe("createHost", () => {
   });
 });
 
+// The model picker shows its search field once it has models to search, and keeps it
+// while a search finds none (clearing the query needs the field).
+describe("model picker search field", () => {
+  /** A macrotask turn runs every promise already settled. */
+  const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+  const open = async (listModels: () => Promise<unknown>) => {
+    const fake = fakeClient({ detail: thread() });
+    fake.override("listModels", listModels as never);
+    const host = createHost({
+      client: fake.client,
+      size: { columns: 140, rows: 40 },
+      log: () => {},
+      now: () => NOW,
+    });
+    fake.connect();
+    await settle();
+    host.dispatch("composer.modelPicker.toggle");
+    return { host, select: () => host.state.get("select") as any };
+  };
+
+  it("is not searchable while the models load", async () => {
+    const { host, select } = await open(() => new Promise(() => {}));
+    expect(select()).toMatchObject({ kind: "model", status: "loading", searchable: false });
+    host.destroy();
+  });
+
+  it("is not searchable when listing the models failed", async () => {
+    const { host, select } = await open(() => Promise.reject(new Error("offline")));
+    await settle();
+    expect(select()).toMatchObject({ kind: "model", status: "error", searchable: false });
+    host.destroy();
+  });
+
+  it("is not searchable when there are no models", async () => {
+    const { host, select } = await open(async () => []);
+    await settle();
+    expect(select()).toMatchObject({ kind: "model", status: "empty", searchable: false });
+    host.destroy();
+  });
+
+  it("stays searchable when a search finds nothing", async () => {
+    const { host, select } = await open(async () => [
+      {
+        instanceId: "codex",
+        model: "gpt-5",
+        label: "GPT-5",
+        providerLabel: "Codex",
+        capabilities: null,
+      },
+    ]);
+    await settle();
+    expect(select()).toMatchObject({ status: "ready", searchable: true });
+    host.dispatch("select.query.set", { query: "zzz" });
+    expect(select()).toMatchObject({ status: "empty", query: "zzz", searchable: true });
+    host.dispatch("select.query.set", { query: "" });
+    expect(select()).toMatchObject({ status: "ready", query: "", searchable: true });
+    host.destroy();
+  });
+});
+
 // features/settings/agent-sandbox.feature: the composer says when the thread's
 // project runs its agents in the sandbox, as the MC that owns the project names it
 // on its row, and follows it back off.
