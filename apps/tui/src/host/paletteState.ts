@@ -56,6 +56,8 @@ export interface PaletteContext {
   readonly hasProposedPlan: boolean;
   /** A Stop held the selected thread's queue. */
   readonly queueHeld: boolean;
+  /** The selected thread has a turn running. */
+  readonly running: boolean;
   /** A queued message is open for editing in the prompt. */
   readonly editingQueued: boolean;
   /** A message waits in the selected thread's queue. */
@@ -172,6 +174,15 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
   }
   if (context.threadId !== null && context.hasProposedPlan) {
     list.push({ id: "implement", title: "Implement plan", hint: "^Y", action: "plan.implement" });
+  }
+  // As the desktop's send menu: a message that waits for the running turn.
+  if (context.threadId !== null && context.running && !context.editingQueued) {
+    list.push({
+      id: "queue-message",
+      title: "Queue message",
+      keywords: "queue follow-up after this turn send wait",
+      action: "composer.submit.queue",
+    });
   }
   if (context.threadId !== null && context.editingQueued) {
     list.push({
