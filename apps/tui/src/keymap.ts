@@ -119,6 +119,11 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       },
       { keys: "^U", description: "Reopen a pending question", chords: ["ctrl+u"] },
       { keys: "Space", description: "Question: toggle an option", chords: ["space"] },
+      {
+        keys: "Tab · Shift+Tab",
+        description: "Question: next / previous question, answered or not",
+        chords: ["tab", "shift+tab"],
+      },
       { keys: "Esc", description: "Clear the draft / stop the turn", chords: ["escape"] },
       {
         keys: "^P",
@@ -423,6 +428,8 @@ export const KEYMAP_LAYERS = {
     up: "userInput.previous",
     down: "userInput.next",
     space: "userInput.toggle",
+    tab: "userInput.nextQuestion",
+    "shift+tab": "userInput.previousQuestion",
     return: "userInput.submit",
     escape: "userInput.defer",
   },
@@ -430,6 +437,7 @@ export const KEYMAP_LAYERS = {
     up: "checkpoint.revert.previous",
     down: "checkpoint.revert.next",
     return: "checkpoint.revert.confirm",
+    tab: "checkpoint.edit.files",
     escape: "checkpoint.revert.cancel",
   },
   terminal: {

@@ -500,6 +500,7 @@ export function createHost(options: HostOptions): Host {
     composerWidth: () => composerSurfaceWidth(layout.chatWidth),
     paneReplacedChanged: () => publishLayout(),
     onQuestionChange: () => composer?.sync(),
+    rewind: () => composer?.rewind,
     ownChangesSettled: (threadId) => composer?.ownChangesSettled(threadId) ?? Promise.resolve(),
     copyToClipboard: options.copyToClipboard,
     mutedThreads: options.mutedThreads,
@@ -511,7 +512,14 @@ export function createHost(options: HostOptions): Host {
     (composer?.pickerRows() ?? 0) +
     (palette.isOpen() ? Math.floor(size.rows * 0.5) : 0) +
     (mode === "revert"
-      ? Math.min(revertableCheckpoints(store.getState().detail?.checkpoints ?? []).length, 8) + 3
+      ? Math.min(
+          Math.max(
+            revertableCheckpoints(store.getState().detail?.checkpoints ?? []).length,
+            (store.getState().detail?.messages ?? []).filter((message) => message.role === "user")
+              .length,
+          ),
+          8,
+        ) + 3
       : 0) +
     (mode === "confirmDelete" ? 4 : 0);
   const publishLayout = () => {
@@ -1371,6 +1379,10 @@ export function createHost(options: HostOptions): Host {
         return handle("userInput.move", { delta: -1 });
       case "userInput.next":
         return handle("userInput.move", { delta: 1 });
+      case "userInput.nextQuestion":
+        return handle("userInput.skip", { delta: 1 });
+      case "userInput.previousQuestion":
+        return handle("userInput.skip", { delta: -1 });
       case "checkpoint.revert.previous":
         return handle("checkpoint.revert.move", { delta: -1 });
       case "checkpoint.revert.next":
