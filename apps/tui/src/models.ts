@@ -29,6 +29,8 @@ export interface ModelOption {
   /** The name the user would say, as the composer's model control shows it. */
   readonly buttonLabel?: string;
   readonly providerLabel: string;
+  /** The model an alias slug runs (Claude's `opus` → `claude-opus-5-5`), as the provider reports it. */
+  readonly resolvedModel?: string;
   readonly capabilities: ModelCapabilities | null;
   /** The provider cannot change models once a conversation has started. */
   readonly requiresNewThreadForModelChange?: boolean;
@@ -48,6 +50,7 @@ export function flattenModelOptions(providers: ReadonlyArray<ServerProvider>): M
         label: modelFullName(model),
         buttonLabel: modelButtonName(model, provider.driver),
         providerLabel,
+        ...(model.resolvedModel ? { resolvedModel: model.resolvedModel } : {}),
         capabilities: model.capabilities,
         ...(provider.requiresNewThreadForModelChange === true
           ? { requiresNewThreadForModelChange: true }

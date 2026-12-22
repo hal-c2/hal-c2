@@ -1731,11 +1731,17 @@ export function createComposer(options: ComposerOptions): Composer {
   const modelPickerOptions = (models: ReadonlyArray<ModelOption>): SelectOption[] =>
     modelPickerRows(models, legacyShown, settings, hiddenShown).map((row) => {
       if (row.kind === "model") {
+        // The provider, the version an alias runs, and whether the model is hidden.
+        const description = [
+          row.option.providerLabel,
+          row.option.resolvedModel,
+          row.hidden ? "hidden" : undefined,
+        ]
+          .filter(Boolean)
+          .join(" · ");
         return {
           label: row.favorite ? `★ ${row.option.label}` : row.option.label,
-          description: row.hidden
-            ? `${row.option.providerLabel} · hidden`
-            : row.option.providerLabel,
+          description,
           value: JSON.stringify({ instanceId: row.option.instanceId, model: row.option.model }),
         };
       }

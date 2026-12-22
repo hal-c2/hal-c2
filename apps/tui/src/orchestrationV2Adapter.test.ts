@@ -379,6 +379,58 @@ describe("orchestration V2 TUI presentation", () => {
     expect(result.messages.map((entry) => entry.id as string)).toEqual(["typed", "reply", "sent"]);
   });
 
+  it("names the model that answered a run on its replies when it is not the pick", () => {
+    const base = projection();
+    const run = (id: string, model: string, appliedModel?: string) => ({
+      id: RunId.make(id),
+      threadId,
+      ordinal: 1,
+      requestedAt: now,
+      startedAt: now,
+      completedAt: now,
+      userMessageId: `m-${id}`,
+      queuePosition: null,
+      status: "completed",
+      modelSelection: { instanceId: "claudeAgent", model },
+      ...(appliedModel ? { appliedModel } : {}),
+    });
+    const reply = (id: string, runId: string) => ({
+      id,
+      threadId,
+      runId,
+      nodeId: null,
+      role: "assistant",
+      text: id,
+      attachments: [],
+      streaming: false,
+      createdAt: now,
+      updatedAt: now,
+      createdBy: "agent",
+      creationSource: "provider",
+    });
+    const result = presentTuiThread({
+      ...base,
+      runs: [
+        run("run:alias", "opus", "claude-opus-5-5[1m]"),
+        run("run:same", "claude-sonnet-5-5", "claude-sonnet-5-5"),
+        run("run:silent", "opus"),
+      ],
+      messages: [
+        reply("alias", "run:alias"),
+        reply("same", "run:same"),
+        reply("silent", "run:silent"),
+      ],
+    } as never);
+
+    const served = Object.fromEntries(
+      result.messages.map((entry) => [
+        entry.id as string,
+        (entry as { servedModel?: string }).servedModel ?? null,
+      ]),
+    );
+    expect(served).toEqual({ alias: "claude-opus-5-5", same: null, silent: null });
+  });
+
   it("keeps the background work of a run a held queued message waits behind", () => {
     const base = projection();
     const run = (id: string, ordinal: number, fields: Record<string, unknown>) => ({
