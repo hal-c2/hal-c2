@@ -4800,11 +4800,23 @@ defmodule HalC2.Orchestration do
         do: %{"settleRequest" => nil},
         else: %{}
 
+    # A thread nobody has opened has no read watermark, and so never reads unread. Its
+    # first real message starts one just before it, so the turn it starts is unseen
+    # until the user opens the thread (a /compact or /logout starts no conversation).
+    watermark =
+      if thread["lastVisitedAt"] == nil and maintenance(command) == nil,
+        do: %{"lastVisitedAt" => JS.iso(System.os_time(:millisecond) - 1)},
+        else: %{}
+
     upsert(
       state,
       "thread",
       thread_id,
-      &(&1 |> Map.merge(unsettled) |> Map.merge(unsnoozed) |> Map.merge(request))
+      &(&1
+        |> Map.merge(unsettled)
+        |> Map.merge(unsnoozed)
+        |> Map.merge(request)
+        |> Map.merge(watermark))
     )
   end
 
@@ -5715,7 +5727,7 @@ defmodule HalC2.Orchestration do
       else: %{"lastVisitedAt" => visited}
   end
 
-  defp thread_fields("thread.mark-unread", _, _, _), do: %{"lastVisitedAt" => nil}
+  defp thread_fields("thread.mark-unread", _, _, _), do: %{}
 
   defp thread_fields("thread.runtime-mode.set", command, _, at),
     do: %{"runtimeMode" => command["runtimeMode"], "updatedAt" => at}
@@ -6152,6 +6164,46 @@ defmodule HalC2.Orchestration do
 
   defp refusal(_type, _command, _thread, _state), do: nil
 
+  # Marking a thread unread puts its read watermark just before the latest run finished
+  # (`latest_finished/1`), so that turn reads as unseen on every device; a thread with no
+  # finished run has nothing to be unread. A snooze that already ran out goes too, or its
+  # wake would still show over the turn the user wanted back.
+  defp unread_fields("thread.mark-unread", state, thread, at) do
+    completed = latest_finished(StreamState.list(state, "run"))
+
+    until = JS.epoch_ms(thread["snoozedUntil"])
+
+    cond do
+      JS.epoch_ms(completed) == nil ->
+        {:error, "Thread #{thread["id"]} has no completed run to mark unread."}
+
+      until != nil and until <= JS.epoch_ms(at) ->
+        %{
+          "lastVisitedAt" => JS.iso(JS.epoch_ms(completed) - 1),
+          "snoozedUntil" => nil,
+          "snoozedAt" => nil
+        }
+
+      true ->
+        %{"lastVisitedAt" => JS.iso(JS.epoch_ms(completed) - 1)}
+    end
+  end
+
+  defp unread_fields(_type, _state, _thread, _at), do: %{}
+
+  # When the run the thread's row shows finished (`latestRunCompletedAt`), or, while a
+  # newer one runs, the newest run before it that finished. Runs held and never started
+  # are passed over, as the row passes over them: a cancelled one has a `completedAt` no
+  # client shows.
+  defp latest_finished(runs) do
+    HalC2.Projection.Shell.latest_run(runs)["completedAt"] ||
+      runs
+      |> Enum.reject(&HalC2.Projection.Shell.held_never_started?/1)
+      |> Enum.map(& &1["completedAt"])
+      |> Enum.filter(&is_binary/1)
+      |> Enum.max_by(&JS.epoch_ms/1, fn -> nil end)
+  end
+
   # What `command`, one of `@thread_updates`, changes in `state`, the thread's stream, and
   # its reply: the transaction `dispatch/1` runs, and the one a settle the agent asked
   # for during its turn runs once the turn ends (`requested_settle/5`).
@@ -6183,8 +6235,9 @@ defmodule HalC2.Orchestration do
                refusal(type, command, thread, state) ||
                with(
                  %{} = fields <- thread_fields(type, command, thread, at),
+                 %{} = unread <- unread_fields(type, state, thread, at),
                  %{} = recovery <- limit_recovery(state, command, thread, at),
-                 do: Map.merge(fields, recovery)
+                 do: fields |> Map.merge(unread) |> Map.merge(recovery)
                ) do
           {:error, _} = error ->
             {[], error}

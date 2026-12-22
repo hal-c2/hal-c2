@@ -1624,8 +1624,14 @@ defmodule HalC2.Steps.Common do
     client_command(context, "thread.unsnooze", thread, &(&1["snoozedUntil"] == nil))
   end
 
+  # Unread: the row's read watermark is set and older than its latest run's end.
   step "a client marks {string} unread", %{args: [thread]} = context do
-    client_command(context, "thread.mark-unread", thread, &(&1["lastVisitedAt"] == nil))
+    client_command(
+      context,
+      "thread.mark-unread",
+      thread,
+      &(is_binary(&1["lastVisitedAt"]) and &1["lastVisitedAt"] < &1["latestRunCompletedAt"])
+    )
   end
 
   step "{string} is active again", %{args: [thread]} = context do
