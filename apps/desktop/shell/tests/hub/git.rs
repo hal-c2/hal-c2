@@ -310,6 +310,21 @@ fn landing_on_the_default_branch_asks_first_and_the_answer_decides_where_it_runs
 }
 
 #[test]
+fn a_clean_tree_merge_on_the_default_branch_is_not_called_nothing_to_commit() {
+    let mut merging = local(false, true);
+    merging["mergeInProgress"] = json!(true);
+    let hub = hub(merging, remote(0, 0));
+    hub.dispatch("git.quick", json!({}));
+    let reason = pill(&hub)["pendingDefaultBranch"]["featureBranchUnavailableReason"].clone();
+    assert!(
+        reason
+            .as_str()
+            .is_some_and(|r| r.starts_with("This merge changed no files")),
+        "{reason}"
+    );
+}
+
+#[test]
 fn a_question_about_one_checkout_does_not_follow_the_route() {
     let hub = hub(local(true, true), remote(0, 0));
     hub.dispatch("git.quick", json!({}));

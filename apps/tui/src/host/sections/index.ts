@@ -18,6 +18,7 @@ import { providersSection } from "./providers.ts";
 import { resourceMonitorSection } from "./resourceMonitor.ts";
 import { sandboxesSection } from "./sandboxes.ts";
 import { scheduledTasksSection } from "./scheduledTasks.ts";
+import { secretsSection } from "./secrets.ts";
 import { slackSection } from "./slack.ts";
 import { sourceControlSection } from "./sourceControl.ts";
 import { textGenerationSection } from "./textGeneration.ts";
@@ -66,6 +67,7 @@ export function registerSettingsSections(
   );
   sections.register("flows", (host) => flowsSection(host, { diagrams: options.diagrams }));
   sections.register("connections", connectionsSection);
+  sections.register("secrets", secretsSection);
   sections.register("aws", awsSection);
   sections.register("scheduledTasks", scheduledTasksSection);
   sections.register("storage", storageSection);

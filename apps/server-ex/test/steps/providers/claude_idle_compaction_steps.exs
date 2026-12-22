@@ -116,6 +116,14 @@ defmodule HalC2.Steps.Providers.ClaudeIdleCompaction do
        %{args: [change]} = context do
     context = context |> World.providers() |> World.launch_on(@thread, "claudeAgent", "wait")
     World.await_runs(context, @thread, ["running"])
+    # Claude names its session as it takes the prompt. A turn that ended before then would
+    # leave no session to compact, and the next message would open a new one.
+    World.await_state(context, @thread, fn state ->
+      Enum.any?(
+        StreamState.list(state, "provider-thread"),
+        &get_in(&1, ["nativeThreadRef", "nativeId"])
+      )
+    end)
 
     {{:ok, _}, context} =
       World.send_message(context, @thread, "a follow-up, cache 1h", %{

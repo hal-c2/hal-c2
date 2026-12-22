@@ -886,6 +886,51 @@ fn a_refused_save_keeps_a_pick_the_thread_already_runs() {
     assert_eq!(sut.shown_model(), "codex/gpt-b");
 }
 
+/// Found by the property: the same refusal once the client had seen another
+/// client's earlier change, with an access change of its own unanswered. The
+/// draft kept the revision the pick was made on, so the changes made since
+/// were counted against a pick the refusal said the thread runs.
+#[test]
+fn a_refused_save_keeps_a_pick_chosen_elsewhere_past_another_change() {
+    let ops = vec![
+        Op::Elsewhere(0, 0),
+        Op::Hold,
+        Op::PickModel(0),
+        Op::Elsewhere(0, 1),
+        Op::PickAccess(0, false),
+        Op::ElsewherePick,
+        Op::ElsewherePick,
+    ];
+    run_strict(ops).unwrap();
+}
+
+/// The same with the row of the model chosen elsewhere still to come: the
+/// composer showed the model before it, which the thread no longer runs. The
+/// pick gives way to the next change made elsewhere, as a saved one does.
+#[test]
+fn a_refused_save_shows_the_pick_until_the_row_catches_up() {
+    let mut sut = Sut::new(Kind::Named);
+    sut.strict = true;
+    for op in [
+        Op::Elsewhere(0, 0),
+        Op::Hold,
+        Op::PickModel(0),
+        Op::Elsewhere(0, 1),
+        Op::Lag,
+        Op::ElsewherePick,
+        Op::AnswerHeld,
+    ] {
+        sut.step(op);
+    }
+    assert_eq!(sut.seen_model(), "claudeAgent/claude-a");
+    assert_eq!(sut.shown_model(), "codex/gpt-a");
+    sut.step(Op::CatchUp);
+    assert_eq!(sut.shown_model(), "codex/gpt-a");
+    sut.step(Op::Elsewhere(0, 1));
+    assert_eq!(sut.shown_model(), "codex/gpt-b");
+    assert!(sut.violations.is_empty(), "{}", sut.violations.join("\n"));
+}
+
 /// Found by the property: a send refused for a change made elsewhere
 /// dropped a pick the user made after it went, past that change.
 #[test]

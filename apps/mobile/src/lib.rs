@@ -41,7 +41,17 @@ pub fn roots() -> Roots {
     let apps = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("mobile is in apps/");
-    roots_at(apps)
+    roots_with(apps, std::env::var_os("HAL_C2_BRICKS_DIR"))
+}
+
+/// [`roots`] with the desktop's `Roots::checkout` bricks override given
+/// (`HAL_C2_BRICKS_DIR`), empty meaning none.
+pub fn roots_with(apps: &Path, bricks: Option<std::ffi::OsString>) -> Roots {
+    let mut roots = roots_at(apps);
+    if let Some(bricks) = bricks.filter(|d| !d.is_empty()) {
+        roots.bricks = bricks.into();
+    }
+    roots
 }
 
 /// [`roots`] under an `apps/` directory, for tests.
@@ -191,6 +201,17 @@ mod tests {
         assert_eq!(roots.bricks, PathBuf::from("/apps/../packages/qml"));
         assert_eq!(roots.shell, PathBuf::from("/apps/mobile/qml"));
         assert!(roots.extra.is_empty());
+    }
+
+    #[test]
+    fn the_bricks_override_replaces_only_the_bricks() {
+        let apps = Path::new("/apps");
+        let plain = roots_with(apps, None);
+        assert_eq!(plain.bricks, PathBuf::from("/apps/../packages/qml"));
+        let over = roots_with(apps, Some("/elsewhere/qml".into()));
+        assert_eq!(over.bricks, PathBuf::from("/elsewhere/qml"));
+        assert_eq!(over.shell, plain.shell);
+        assert_eq!(roots_with(apps, Some("".into())).bricks, plain.bricks);
     }
 
     #[test]

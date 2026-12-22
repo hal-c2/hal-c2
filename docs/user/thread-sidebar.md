@@ -189,7 +189,8 @@ Choose **Snooze until reset** to hide the thread until its allowance returns.
 Snooze and auto-resume are independent: snooze alone wakes the thread without
 sending a message; enabling both wakes and continues it. **Wake now** cancels
 the snooze. Enable **Snooze limited threads** in thread behavior settings to
-snooze limit stops by default. Both choices are for the agent that hit the
+snooze limit stops by default; a thread you already snoozed keeps the time you
+chose. Both choices are for the agent that hit the
 limit: after switching the thread to another agent, choose again what you want
 to keep. Neither default applies to a subagent whose
 delegating thread is archived, settled or deleted; unarchive or unsettle that thread to have
