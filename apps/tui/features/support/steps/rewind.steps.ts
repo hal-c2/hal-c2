@@ -2,6 +2,7 @@
 // and the half-written answer that survives leaving the thread
 // (features/timeline/approvals-and-questions.feature).
 import { expect } from "bun:test";
+import { createComputed, createRoot } from "opentui-qml";
 
 import { step } from "../../steps.ts";
 import { PROVIDERS } from "../fakeClient.ts";
@@ -82,6 +83,27 @@ async function pickSecondMessage(ctx: RewindWorld): Promise<void> {
   await settle();
 }
 
+/**
+ * Wait for the rewind's own end: the host sets "Rewound to before message N." (or
+ * "rewind failed: …") once the images are in the composer. A failure rejects with its status.
+ */
+async function rewindEnded(ctx: RewindWorld): Promise<void> {
+  const ended = deferred();
+  const dispose = createRoot((disposeRoot) => {
+    createComputed(() => {
+      const { text } = ctx.host!.state.get("status") as { text: string };
+      if (text.startsWith("Rewound to before")) ended.resolve();
+      else if (text.startsWith("rewind failed")) ended.reject(new Error(text));
+    });
+    return disposeRoot;
+  });
+  try {
+    await ended.promise;
+  } finally {
+    dispose();
+  }
+}
+
 // --- editing from a message -------------------------------------------------------------
 
 step("the composer holds the draft {string}", async (ctx: RewindWorld, text: string) => {
@@ -99,8 +121,7 @@ step(
     expect(hostState(ctx, "revert")).toMatchObject({ open: true, confirming: 2 });
     expect(await snapshot(ctx)).toContain("rewind to before message 2 and revert its files?");
     await pressKey(ctx, "Enter");
-    await settle();
-    await settle();
+    await rewindEnded(ctx);
   },
 );
 
@@ -120,7 +141,7 @@ step("the conversation rewinds to before the second message", async (ctx: Rewind
 step(
   "the second message's prompt and attachments are added to the draft",
   async (ctx: RewindWorld) => {
-    await settle();
+    await rewindEnded(ctx);
     // What the draft held stays; the message's prompt follows after a blank line.
     expect(composer(ctx).text).toBe(`${ctx.draftBefore}\n\nRequest 2`);
     expect(composer(ctx).attachments.map((image) => image.name)).toEqual(["error.png"]);
