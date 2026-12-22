@@ -564,8 +564,8 @@ defmodule HalC2.Steps.Common do
     World.put_client(context, World.client(context))
   end
 
-  # "The thread" is `context.thread` (a title), or the scenario's only thread. As a When,
-  # the user settles it; as a Then, it is settled.
+  # "The thread" is `context.thread` (a title), or the scenario's only thread. As an
+  # action the user settles it; as a Then (or an And/But after one), it is settled.
   step "the thread is settled", context do
     title =
       context[:thread] ||
@@ -576,7 +576,7 @@ defmodule HalC2.Steps.Common do
 
     id = World.thread_id(context, title)
 
-    if match?(%{keyword: "When"}, context[:step]),
+    unless outcome_step?(context),
       do: {:ok, _} = HalC2.Orchestration.dispatch(%{"type" => "thread.settle", "threadId" => id})
 
     World.await_row(id, &(&1["settledOverride"] == "settled"))
