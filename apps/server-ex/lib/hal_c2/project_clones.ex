@@ -17,7 +17,8 @@ defmodule HalC2.ProjectClones do
   never went, nothing is removed and a retry is refused. A daemon git started that works
   elsewhere (ssh's `ControlPersist` connection, git's credential cache) holds up neither.
   A helper that writes by absolute path and holds nothing open in between is not seen,
-  and where nobody can look (macOS) the files are removed whatever helpers git left.
+  nor is a process nobody can read (gpg-agent), and where nobody can look (macOS) the
+  files are removed whatever helpers git left.
 
   Watchers (client sockets) get `{:hal_c2_project_clones, mc, snapshots}` on changes.
   """

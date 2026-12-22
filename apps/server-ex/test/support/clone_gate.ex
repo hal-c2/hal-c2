@@ -100,7 +100,7 @@ defmodule HalC2.Test.CloneGate do
     %{socket: helper, pid: pid |> String.trim() |> String.to_integer()}
   end
 
-  @doc "Has a helper do `order` (`\"write <path>\"`, `\"hide\"`), and waits until it has."
+  @doc "Has a helper do `order` (`\"write <path>\"`), and waits until it has."
   def order(%{socket: socket}, order) do
     :ok = :gen_tcp.send(socket, order <> "\n")
     {:ok, "done\n"} = :gen_tcp.recv(socket, 0, 5_000)

@@ -1170,10 +1170,8 @@ defmodule HalC2.Subprocess.Orphans do
   process with its `mark`, in any group, whose working directory or an open file is `dir`
   or inside it. nil when there is none, and where nobody can look (no `/proc`, as on
   macOS; no mark). Nothing is signalled. `since` (`stamp/0`) is from before the program
-  started, and passes over everything older.
-
-  A process whose environment and files cannot be read counts when it started since then
-  in this MC's cgroup, where whatever the program started is.
+  started, and passes over everything older. A process whose environment, working
+  directory or files cannot be read, as an agent that protects its memory, is not seen.
 
   What is found has about `wait` ms to go first: one just killed takes a moment to.
   """
@@ -1181,13 +1179,14 @@ defmodule HalC2.Subprocess.Orphans do
           pos_integer | nil
   def left_behind(mark, since, dir, wait) do
     if is_binary(mark) and mark != "",
-      do: look({"#{@mark_var}=#{mark}", since, dir}, wait, MapSet.new())
+      do: look({"#{@mark_var}=#{mark}", since, dir}, wait, 10, MapSet.new())
   end
 
   # `strangers`: the pids known not to count, not read again, so each look reads only
   # what is new. A process gone by the time it was read may have started another since
-  # the listing, so it takes a look that meets none to say nil.
-  defp look(sought, wait, strangers) do
+  # the listing, so after a look that met one comes another, `again` times at most: where
+  # short-lived processes come and go all the time, every look meets one.
+  defp look(sought, wait, again, strangers) do
     names = with {:ok, names} <- File.ls("/proc"), do: names, else: (_ -> [])
 
     found =
@@ -1201,13 +1200,14 @@ defmodule HalC2.Subprocess.Orphans do
       found[:left] && wait > 0 ->
         # Nothing signals an outside process's death.
         Process.sleep(10)
-        look(sought, wait - 10, strangers)
+        look(sought, wait - 10, again, strangers)
 
       left = found[:left] ->
         left |> hd() |> String.to_integer()
 
-      found[:gone] ->
-        look(sought, wait, strangers)
+      found[:gone] && again > 0 ->
+        Process.sleep(10)
+        look(sought, wait, again - 1, strangers)
 
       true ->
         nil
@@ -1229,7 +1229,6 @@ defmodule HalC2.Subprocess.Orphans do
     else
       :gone -> :gone
       {:error, reason} when reason in [:enoent, :esrch] -> :gone
-      {:error, _unreadable} -> if elsewhere?(pid), do: :stranger, else: :left
       _ -> :stranger
     end
   end
@@ -1243,15 +1242,6 @@ defmodule HalC2.Subprocess.Orphans do
   # The kernel marks the path of what was deleted.
   defp inside?(path, dir),
     do: path in [dir, dir <> " (deleted)"] or String.starts_with?(path, dir <> "/")
-
-  # Whether `pid`, a number listed in `/proc`, is surely in another cgroup than this MC.
-  # sobelow_skip ["Traversal.FileModule"]
-  defp elsewhere?(pid) do
-    case {File.read("/proc/#{pid}/cgroup"), File.read("/proc/self/cgroup")} do
-      {{:ok, theirs}, {:ok, ours}} -> theirs != ours
-      _ -> false
-    end
-  end
 
   # Marks are read afresh each round, so a command that forked meanwhile is caught and
   # each pid is signalled right after its mark is read. A sweep of `:any` does not read

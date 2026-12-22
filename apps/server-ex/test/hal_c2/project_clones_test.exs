@@ -234,21 +234,6 @@ defmodule HalC2.ProjectClonesTest do
       CloneGate.release(gate, "ok")
     end
 
-    test "keeps them too when it cannot be read", %{origin: origin, dir: dir} do
-      dest = Path.join(dir, "shop")
-      gate = gated_clone(origin, "project-16", origin, dest)
-      helper = CloneGate.leave_helper(gate, dest)
-      CloneGate.order(helper, "hide")
-
-      assert {:ok, %{"applied" => true}} =
-               HalC2.ProjectClones.cancel(%{"projectId" => "project-16"})
-
-      assert File.exists?(Path.join(dest, ".git/config"))
-      CloneGate.end_helper(helper)
-      assert :ok = HalC2.ProjectClones.discard("project-16")
-      assert File.ls!(dest) == []
-    end
-
     test "keeps a deleted project's files", %{origin: origin, dir: dir} do
       dest = Path.join(dir, "shop")
       gate = gated_clone(origin, "project-17", origin, dest)
@@ -303,6 +288,26 @@ defmodule HalC2.ProjectClonesTest do
       CloneGate.end_helper(helper)
     end
 
+    # As a gpg-agent that git's credential helper started does.
+    test "holds up no cancelled clone when it cannot be read", %{origin: origin, dir: dir} do
+      dest = Path.join(dir, "shop")
+      gated_clone(origin, "project-16", origin, dest)
+      mark = :sys.get_state(HalC2.ProjectClones).runs["project-16"].mark
+      {agent, pid} = unreadable([{"HAL_C2_PROGRAM_ID", mark}])
+
+      assert {:ok, %{"applied" => true}} =
+               HalC2.ProjectClones.cancel(%{"projectId" => "project-16"})
+
+      assert File.ls!(dest) == []
+
+      assert {:ok, %{"applied" => true}} =
+               HalC2.ProjectClones.retry(%{"projectId" => "project-16"})
+
+      refute HalC2.Subprocess.Orphans.gone?(pid)
+      CloneGate.release(CloneGate.await("shop"), "ok")
+      kill(agent)
+    end
+
     defp fail(gate, id) do
       {:ok, _} = HalC2.ProjectClones.subscribe(self())
       CloneGate.release(gate, "denied")
@@ -333,14 +338,14 @@ defmodule HalC2.ProjectClonesTest do
     CloneGate.end_helper(helper)
   end
 
-  # No test can hold a killed git in the kernel, so the server is told a `sleep` working
-  # elsewhere is the clone's git, whose report is held back until the stop times out.
+  # No test can hold a killed git in the kernel, so the server is told a process that
+  # works elsewhere and cannot be read is the clone's git, whose report is held back until
+  # the stop times out.
   test "a git that was killed and never went keeps the files until it goes",
        %{origin: origin, dir: dir} do
     dest = Path.join(dir, "shop")
     gate = gated_clone(origin, "project-21", origin, dest)
-    {:ok, stuck} = Exile.Process.start_link(["sleep", "600"], cd: "/")
-    {:ok, pid} = Exile.Process.os_pid(stuck)
+    {stuck, pid} = unreadable([])
     %{git: {git, _}, worker: worker} = :sys.get_state(HalC2.ProjectClones).runs["project-21"]
     :ok = :sys.suspend(git.pid)
     group = HalC2.Subprocess.program_group(pid, nil)
@@ -358,14 +363,32 @@ defmodule HalC2.ProjectClonesTest do
     assert {:error, error} = HalC2.ProjectClones.retry(%{"projectId" => "project-21"})
     assert error =~ "(process #{pid})"
 
-    exit_ref = stuck.exit_ref
-    Exile.Process.kill(stuck, :sigkill)
-    assert_receive {^exit_ref, _status}, 5_000
+    kill(stuck)
 
     assert {:ok, %{"applied" => true}} =
              HalC2.ProjectClones.retry(%{"projectId" => "project-21"})
 
     CloneGate.release(CloneGate.await("shop"), "ok")
+  end
+
+  # A process working in `/` that protects its memory (PR_SET_DUMPABLE 0), as gpg-agent
+  # and ssh-agent do. It ends with its stdin, so with this test too.
+  defp unreadable(env) do
+    script =
+      "import ctypes, sys; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0); " <>
+        "print('hidden', flush=True); sys.stdin.read()"
+
+    {:ok, proc} = Exile.Process.start_link(["python3", "-c", script], cd: "/", env: env)
+    assert {:ok, "hidden\n"} = Exile.Process.read(proc)
+    {:ok, pid} = Exile.Process.os_pid(proc)
+    assert {:error, :eacces} = File.read("/proc/#{pid}/environ")
+    {proc, pid}
+  end
+
+  defp kill(proc) do
+    exit_ref = proc.exit_ref
+    Exile.Process.kill(proc, :sigkill)
+    assert_receive {^exit_ref, _status}, 5_000
   end
 
   # hal-c2/hal-c2#3399: a stop killed git's group by its id, which could be another

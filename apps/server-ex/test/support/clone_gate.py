@@ -20,11 +20,9 @@
 #
 # "leave DIR" first has a held gate leave a helper behind: a process in a session of its
 # own, with DIR as its working directory, holding none of git's pipes, which git's end
-# does not end. It connects as the gate "helper", says its pid, and does what each line
-# tells it, saying when it is done: "write PATH" writes a file, "hide" keeps this user
-# from reading its environment. It ends with its connection, or when killed. The gate
-# goes on as before.
-import ctypes
+# does not end. It connects as the gate "helper", says its pid, and writes a file for
+# each line "write PATH", saying when it is done. It ends with its connection, or when
+# killed. The gate goes on as before.
 import os
 import select
 import shutil
@@ -64,13 +62,8 @@ def helper(dir):
     test = socket.create_connection(("127.0.0.1", port))
     test.sendall(b"helper\n%d\n" % os.getpid())
     while order := line(test):
-        verb, _, path = order.partition(" ")
-        if verb == "write":
-            with open(path, "w") as file:
-                file.write("a helper's")
-        elif verb == "hide":
-            PR_SET_DUMPABLE = 4
-            ctypes.CDLL(None).prctl(PR_SET_DUMPABLE, 0, 0, 0, 0)
+        with open(order.removeprefix("write "), "w") as file:
+            file.write("a helper's")
         test.sendall(b"done\n")
 
 
