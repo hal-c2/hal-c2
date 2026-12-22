@@ -54,9 +54,9 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       },
       { keys: "PgUp/PgDn", description: "Scroll the conversation", chords: ["pageup", "pagedown"] },
       {
-        keys: "Ctrl+End",
-        description: "Back to the end of the conversation",
-        chords: ["ctrl+end"],
+        keys: "Ctrl+Home / Ctrl+End",
+        description: "Start / end of the conversation (Home and End stay the prompt's cursor)",
+        chords: ["ctrl+home", "ctrl+end"],
       },
       {
         keys: "Enter",
@@ -338,6 +338,7 @@ const COMPOSE: KeymapLayer = {
   pagedown: "timeline.pageDown",
   // Plain End stays the prompt's own cursor-to-end.
   "ctrl+end": "timeline.showEnd",
+  "ctrl+home": "timeline.showStart",
   up: "approval.previous",
   down: "approval.next",
   "ctrl+up": "composer.grow",

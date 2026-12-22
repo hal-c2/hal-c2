@@ -1297,9 +1297,9 @@ export function createHost(options: HostOptions): Host {
       case "flows.open":
         return handle("section.open", { id: "flows" });
       case "timeline.pageUp":
-        return handle("timeline.scroll", { by: -10 });
+        return handle("timeline.scroll", { page: -1 });
       case "timeline.pageDown":
-        return handle("timeline.scroll", { by: 10 });
+        return handle("timeline.scroll", { page: 1 });
       case "terminal.focus":
         // Ctrl+P in the prompt reaches the terminal only while it is open.
         if (!terminal.visible()) return false;
