@@ -478,30 +478,38 @@ Column {
             Repeater {
                 model: settings.followed
 
-                delegate: Column {
+                delegate: Item {
                     id: own
 
                     required property string modelData
 
                     Layout.fillWidth: true
-                    spacing: Theme.space.xs
+                    implicitWidth: ownContent.implicitWidth
+                    implicitHeight: ownContent.implicitHeight
 
-                    Label {
-                        width: parent.width
-                        color: settings.muted
-                        wrapMode: Text.Wrap
-                        font.pixelSize: Theme.type.meta.size
-                        text: own.modelData
-                    }
+                    ColumnLayout {
+                        id: ownContent
 
-                    ShellTextArea {
-                        objectName: "maintenanceSetting:instructions:" + own.modelData
                         width: parent.width
-                        height: Math.max(60, implicitHeight)
-                        text: (settings.values.instructions ?? {})[own.modelData] ?? ""
-                        Accessible.name: qsTr("Instructions for %1").arg(own.modelData)
-                        onTextChanged: if (activeFocus)
-                            settings.setInstructions(own.modelData, text)
+                        spacing: Theme.space.xs
+
+                        Label {
+                            Layout.fillWidth: true
+                            color: settings.muted
+                            wrapMode: Text.Wrap
+                            font.pixelSize: Theme.type.meta.size
+                            text: own.modelData
+                        }
+
+                        ShellTextArea {
+                            objectName: "maintenanceSetting:instructions:" + own.modelData
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Math.max(60, implicitHeight)
+                            text: (settings.values.instructions ?? {})[own.modelData] ?? ""
+                            Accessible.name: qsTr("Instructions for %1").arg(own.modelData)
+                            onTextChanged: if (activeFocus)
+                                settings.setInstructions(own.modelData, text)
+                        }
                     }
                 }
             }

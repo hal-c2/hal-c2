@@ -149,7 +149,7 @@ Item {
                 spacing: 8
 
                 StatusIcon {
-                    visible: page.maintenance === null
+                    visible: page.maintenance === null && page.environment.length > 0
                     name: "circle-dashed"
                     motion: "pulse"
                     size: Theme.icon.sm
@@ -283,7 +283,7 @@ Item {
                             name: "circle-dashed"
                             motion: "spin"
                             size: Theme.icon.sm
-                            color: Theme.palette.color("accent", "#3b82f6")
+                            color: Theme.palette.color("info", "#3b82f6")
                         }
 
                         Text {
