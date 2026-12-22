@@ -225,7 +225,6 @@ Item {
 
     // What agents wrote is shown as written, never read as markup.
     component Note: Text {
-        Layout.fillWidth: true
         visible: text.length > 0
         color: page.muted
         wrapMode: Text.Wrap
@@ -259,6 +258,14 @@ Item {
                 Layout.fillWidth: true
                 spacing: 8
 
+                StatusIcon {
+                    visible: page.summary === null
+                    name: "circle-dashed"
+                    motion: "pulse"
+                    size: Theme.icon.sm
+                    color: page.muted
+                }
+
                 Text {
                     objectName: "memoryState"
                     Layout.fillWidth: true
@@ -282,7 +289,7 @@ Item {
             }
 
             // --- held, unsaved, refused ---
-            ColumnLayout {
+            Column {
                 objectName: "memoryHeld"
                 Layout.fillWidth: true
                 visible: !!page.summary?.held
@@ -290,11 +297,12 @@ Item {
 
                 Note {
                     objectName: "memoryHeldText"
+                    width: parent.width
                     color: page.errorColor
                     text: page.summary?.held ? qsTr("Memory is held: %1 Agents can neither read nor change it until you read it again or start afresh. Starting afresh keeps the unreadable file beside the new memory.").arg(page.summary.held) : ""
                 }
 
-                RowLayout {
+                Row {
                     spacing: 8
 
                     ShellButton {
@@ -314,12 +322,14 @@ Item {
 
             Note {
                 objectName: "memoryUnsaved"
+                Layout.fillWidth: true
                 text: page.summary?.unsaved ?? ""
                 color: page.warningColor
             }
 
             Note {
                 objectName: "memoryProblem"
+                Layout.fillWidth: true
                 text: page.refusal
                 color: page.warningColor
             }
@@ -335,6 +345,7 @@ Item {
             }
 
             Note {
+                Layout.fillWidth: true
                 visible: page.pending.length > 0
                 text: qsTr("Changes from conversations that took in outside content, such as a web page or an issue, or that the plugin could not follow. Nothing here is in memory until you approve it.")
             }
@@ -351,13 +362,13 @@ Item {
                     Layout.fillWidth: true
                     spacing: 8
 
-                    ColumnLayout {
+                    Column {
                         Layout.fillWidth: true
                         spacing: 2
 
                         Text {
                             objectName: "memoryProposalChange:" + proposal.modelData.id
-                            Layout.fillWidth: true
+                            width: parent.width
                             text: page.change(proposal.modelData)
                             color: page.foreground
                             wrapMode: Text.Wrap
@@ -367,6 +378,7 @@ Item {
 
                         Note {
                             objectName: "memoryProposalFrom:" + proposal.modelData.id
+                            width: parent.width
                             text: [qsTr("In %1").arg(proposal.modelData.title ?? proposal.modelData.scope), page.provenance(Object.assign({}, proposal.modelData.by, {
                                     tier: null
                                 }), proposal.modelData.at)].join(" · ")
@@ -374,6 +386,7 @@ Item {
 
                         Note {
                             objectName: "memoryProposalReason:" + proposal.modelData.id
+                            width: parent.width
                             text: qsTr("Waiting because %1.").arg(proposal.modelData.reason)
                             color: page.warningColor
                         }
@@ -409,7 +422,7 @@ Item {
             Repeater {
                 model: page.scopes
 
-                delegate: ColumnLayout {
+                delegate: Column {
                     id: scope
 
                     required property var modelData
@@ -420,7 +433,7 @@ Item {
                     spacing: 6
 
                     RowLayout {
-                        Layout.fillWidth: true
+                        width: parent.width
                         spacing: 8
 
                         ShellButton {
@@ -431,9 +444,22 @@ Item {
                             onClicked: page.open(scope.modelData.key)
                         }
 
-                        Note {
+                        Text {
                             objectName: "memoryScopeSize:" + scope.modelData.key
+                            Layout.fillWidth: true
+                            color: page.muted
+                            wrapMode: Text.Wrap
+                            font.pixelSize: Theme.type.meta.size
+                            textFormat: Text.PlainText
                             text: [page.kindLabel(scope.modelData.kind), page.count(scope.modelData.entities, qsTr("1 entity"), qsTr("%1 entities")), page.count(scope.modelData.observations, qsTr("1 fact"), qsTr("%1 facts"))].join(" · ")
+                        }
+
+                        StatusIcon {
+                            visible: scope.isOpen && page.opened === null
+                            name: "circle-dashed"
+                            motion: "spin"
+                            size: Theme.icon.sm
+                            color: page.muted
                         }
 
                         ShellButton {
@@ -449,12 +475,16 @@ Item {
                     // Forgetting a whole scope asks once more.
                     RowLayout {
                         objectName: "memoryForgetConfirm:" + scope.modelData.key
-                        Layout.fillWidth: true
+                        width: parent.width
                         visible: scope.isOpen && page.forgetting === scope.modelData.key
                         spacing: 8
 
-                        Note {
+                        Text {
+                            Layout.fillWidth: true
                             color: page.warningColor
+                            wrapMode: Text.Wrap
+                            font.pixelSize: Theme.type.meta.size
+                            textFormat: Text.PlainText
                             text: qsTr("Forget everything in %1? Agents will no longer find any of it.").arg(scope.modelData.title)
                         }
 
@@ -475,12 +505,20 @@ Item {
                         }
                     }
 
-                    Loader {
-                        Layout.fillWidth: true
-                        Layout.leftMargin: 16
-                        active: scope.isOpen
-                        visible: active
-                        sourceComponent: openScope
+                    Item {
+                        width: parent.width
+                        implicitHeight: scopeLoader.implicitHeight
+                        visible: scope.isOpen
+
+                        Loader {
+                            id: scopeLoader
+
+                            x: 16
+                            width: parent.width - 16
+                            active: scope.isOpen
+                            visible: active
+                            sourceComponent: openScope
+                        }
                     }
                 }
             }
@@ -492,11 +530,12 @@ Item {
     Component {
         id: openScope
 
-        ColumnLayout {
+        Column {
             spacing: 6
 
             Note {
                 objectName: "memoryEmpty"
+                width: parent.width
                 visible: page.opened !== null && (page.opened.entities ?? []).length === 0
                 text: qsTr("Nothing remembered here yet.")
             }
@@ -504,17 +543,17 @@ Item {
             Repeater {
                 model: page.opened?.entities ?? []
 
-                delegate: ColumnLayout {
+                delegate: Column {
                     id: entity
 
                     required property var modelData
 
                     objectName: "memoryEntity:" + modelData.name
-                    Layout.fillWidth: true
+                    width: parent.width
                     spacing: 4
 
                     RowLayout {
-                        Layout.fillWidth: true
+                        width: parent.width
                         spacing: 8
 
                         Text {
@@ -543,19 +582,25 @@ Item {
                     Repeater {
                         model: entity.modelData.observations ?? []
 
-                        delegate: ColumnLayout {
+                        delegate: Item {
                             id: fact
 
                             required property var modelData
                             readonly property bool isEditing: page.editing === modelData.id
 
                             objectName: "memoryFact:" + modelData.id
-                            Layout.fillWidth: true
-                            Layout.leftMargin: 12
-                            spacing: 2
+                            width: parent.width
+                            implicitHeight: factColumn.implicitHeight
+
+                            Column {
+                                id: factColumn
+
+                                x: 12
+                                width: parent.width - 12
+                                spacing: 2
 
                             RowLayout {
-                                Layout.fillWidth: true
+                                width: parent.width
                                 visible: !fact.isEditing
                                 spacing: 8
 
@@ -593,7 +638,7 @@ Item {
                             }
 
                             RowLayout {
-                                Layout.fillWidth: true
+                                width: parent.width
                                 visible: fact.isEditing
                                 spacing: 8
 
@@ -633,7 +678,9 @@ Item {
 
                             Note {
                                 objectName: "memoryFactFrom:" + fact.modelData.id
+                                width: parent.width
                                 text: page.provenance(fact.modelData, fact.modelData.editedAt ?? fact.modelData.at) + (fact.modelData.editedAt ? qsTr(" · edited") : "")
+                            }
                             }
                         }
                     }
@@ -649,7 +696,7 @@ Item {
                     required property var modelData
 
                     objectName: "memoryRelation:" + modelData.from + ":" + modelData.type + ":" + modelData.to
-                    Layout.fillWidth: true
+                    width: parent.width
                     spacing: 8
 
                     Text {
@@ -681,10 +728,16 @@ Item {
             }
 
             // A fact the user adds is theirs: approved as they write it.
-            GridLayout {
-                Layout.fillWidth: true
-                Layout.topMargin: 4
-                columns: page.narrow ? 1 : 3
+            Item {
+                width: parent.width
+                implicitHeight: addRow.implicitHeight + 4
+
+                GridLayout {
+                    id: addRow
+
+                    y: 4
+                    width: parent.width
+                    columns: page.narrow ? 1 : 3
                 columnSpacing: 8
                 rowSpacing: 6
 
@@ -727,6 +780,7 @@ Item {
                         if (addFact)
                             addFact.clear();
                     })
+                }
                 }
             }
         }
