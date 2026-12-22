@@ -5,7 +5,9 @@
 composer/model-and-mode.feature: A model picked in the composer runs the next turn however it starts [another agent sends a message to the thread]
 composer/model-and-mode.feature: A model picked in the composer runs the next turn however it starts [the user answers the agent's question]
 composer/model-and-mode.feature: A new thread says which permissions its first message uses
+composer/model-and-mode.feature: A newly chosen model starts with its own traits
 composer/model-and-mode.feature: A started thread always names its permissions
+composer/model-and-mode.feature: The model picker says which version an alias runs
 composer/model-and-mode.feature: The phone's back leaves the permissions menu before the model control
 composer/model-and-mode.feature: Typing after choosing a new thread's permissions writes the prompt
 composer/prompt-links.feature: A prompt link asks before replacing what the user already wrote
@@ -18,9 +20,13 @@ composer/question-answers.feature: A question already being answered cannot be s
 composer/question-answers.feature: A question can be dismissed without an answer
 composer/question-answers.feature: A question that can no longer be answered disables its controls
 composer/question-answers.feature: A question that does not allow a typed answer ignores typed text
+composer/question-answers.feature: Answer history distinguishes review context from typed text
+composer/question-answers.feature: Enter does not move past an unanswered question
 composer/question-answers.feature: Picking an option again takes it back when a question allows several answers
 composer/question-answers.feature: Questions in one request are sent only when each has an answer
+composer/question-answers.feature: Review comments attached to a question answer reach the agent with their full text
 composer/question-answers.feature: The question panel can be folded away to read the conversation
+composer/question-answers.feature: Undo restores an answer without leaving a second copy
 composer/queue-and-steer.feature: A queued message can be removed on the phone
 composer/queue-and-steer.feature: A queued message cannot be edited while a question is open
 composer/queue-and-steer.feature: A queued message offers to send it now, edit it or remove it
@@ -692,6 +698,17 @@ plugins/plugin-contributions.feature: The same plugin on two environments is one
 plugins/plugin-contributions.feature: The settings of a plugin that did not load say why
 plugins/plugin-contributions.feature: There are no tabs while no plugin adds a page
 plugins/plugin-contributions.feature: UI parts that watch the same topic share it
+providers/claude.feature: A Claude approval in Full access says why Claude asked [Claude's own safety check on a recursive delete, Claude's own safety check]
+providers/claude.feature: A Claude approval in Full access says why Claude asked [an ask rule in the user's Claude permissions, the user's ask rule]
+providers/claude.feature: A Claude approval in Supervised mode carries no Full access explanation
+providers/claude.feature: A Claude approval that may not be remembered offers no "always allow"
+providers/claude.feature: A Claude command approval shows the command, not Claude's description of it
+providers/claude.feature: A Claude whose settings restrict bypass still asks the user in Full access
+providers/claude.feature: A nested proxy error cannot set the pool's cooldown
+providers/claude.feature: A proxy cooldown uses the outer reset
+providers/claude.feature: An MCP tool on Claude asks the user before it goes on
+providers/claude.feature: An approval Claude withdraws closes as cancelled
+providers/claude.feature: Claude reports its refusal to bypass permissions as root
 providers/codex.feature: A plan Codex marked finished can still be implemented
 settings/licenses.feature: Each notice names its version, license and where it is used
 settings/licenses.feature: Opening an entry shows its full notice text
@@ -756,11 +773,14 @@ settings/updates.feature: The phone lists only the enabled providers of an envir
 settings/updates.feature: The phone shows a provider update until it ends
 settings/updates.feature: The user copies the update command instead
 settings/updates.feature: Updating every machine confirms desktop hosts first
+settings/usage.feature: An environment on a newer usage format is left out and the app is named as behind
+settings/usage.feature: Skipped session records are reported once, with the total
 source-control/agent-code-review.feature: A push while the reviews page is open is shown before it can be approved
 source-control/agent-code-review.feature: A review thread is marked as a review in the thread list
 source-control/agent-code-review.feature: A review thread shows the pull request and the verdict above the conversation
 source-control/agent-code-review.feature: Publishing from a review thread first shows what will be posted
 source-control/agent-code-review.feature: Resetting the prompt leaves the user's other changes unsaved
+source-control/agent-code-review.feature: The reviews page discards the run of the review it shows
 source-control/agent-code-review.feature: The reviews page finds a pull request by its number, title or branch
 source-control/agent-code-review.feature: The reviews page lets the user review here what a machine out of reach had
 source-control/agent-code-review.feature: The reviews page lets the user withdraw an approval of any commit
@@ -768,6 +788,7 @@ source-control/agent-code-review.feature: The reviews page lists reviews by stat
 source-control/agent-code-review.feature: The reviews page says until when reviews are paused, and resumes them
 source-control/agent-code-review.feature: The reviews page says why a pull request is not reviewed and lets the user approve it
 source-control/agent-code-review.feature: The reviews page shows a check the machine blocked as a problem of the machine
+source-control/agent-code-review.feature: The reviews page shows the findings kept for the summary at their place
 source-control/agent-code-review.feature: The reviews page shows which machine reviews a pull request
 source-control/agent-code-review.feature: The reviews page starts a queued review now
 source-control/agent-code-review.feature: The settings offer each source control host
@@ -1108,6 +1129,8 @@ threads/settle.feature: Settling dismisses questions the agent is waiting on
 threads/sidebar-list.feature: Settled threads a plugin started stay out of the settled section
 threads/sidebar-list.feature: The user can list settled plugin threads in the settled section
 threads/sidebar-list.feature: Very long settled shelves are shown a page at a time
+threads/unread-and-status.feature: A question the agent does not wait on still shows the thread waiting for an answer
+threads/unread-and-status.feature: A turn waiting only on another thread reads Waiting
 timeline/approvals-and-questions.feature: A provider's warning is shown with the option it applies to
 timeline/approvals-and-questions.feature: A question stays answerable after its turn ends
 timeline/approvals-and-questions.feature: A question with nothing the user could answer is not shown
@@ -1257,6 +1280,7 @@ timeline/streaming.feature: A message says when it was sent, in the time format 
 timeline/streaming.feature: A message says when it was sent, in the time format the user chose [locale, 9:05 AM]
 timeline/streaming.feature: A reply that finishes while the connection is down is caught up
 timeline/streaming.feature: A running turn shows how long the agent has been working
+timeline/streaming.feature: A settled turn names the model that answered it
 timeline/streaming.feature: A stopped turn says who stopped it [after 40 seconds, You stopped after 40s]
 timeline/streaming.feature: A stopped turn says who stopped it [before it did any work, You stopped this response]
 timeline/streaming.feature: A thread that falls behind is caught up from the MC
@@ -1265,6 +1289,7 @@ timeline/streaming.feature: A thread with no conversation yet suggests what to a
 timeline/streaming.feature: A turn interrupted in this session stays open
 timeline/streaming.feature: A turn that is still streaming a reply is not folded
 timeline/streaming.feature: A turn that only compacted the context has nothing to fold
+timeline/streaming.feature: A turn that ran on the model picked names no other
 timeline/streaming.feature: Finished reasoning is labelled by what was thought
 timeline/streaming.feature: Only a turn's last reply carries its time and actions
 timeline/streaming.feature: Reasoning shows while it is written

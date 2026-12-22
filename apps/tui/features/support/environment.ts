@@ -39,6 +39,8 @@ export interface EnvProject {
   /** The machine it is on, in a cluster. */
   machine?: string;
   workspaceRoot: string;
+  /** What makes checkouts on several machines one project. */
+  repositoryIdentity?: { canonicalKey: string } | null;
   defaultModelSelection: { instanceId: string; model: string };
   createdAt: string;
   updatedAt: string;
@@ -72,12 +74,21 @@ export interface EnvThread {
   autoSettleDisabledAt?: string | null;
   session: { status: string } | null;
   latestUserMessageAt: string | null;
+  /** The last message the user typed, which the MC reports apart from wakes and agents' own. */
+  latestUserAuthoredMessageAt?: string | null;
+  /** Background work the MC says holds the thread Working once its turn ended. */
+  backgroundLiveness?: "working" | "monitoring" | null;
   hasPendingApprovals: boolean;
   hasPendingUserInput: boolean;
   hasActionableProposedPlan: boolean;
+  /** Only awaited background work is left (`waitsOnBackground`): the row reads Waiting. */
+  waitingOnBackground?: boolean;
   /** The plugin that started it, such as a code review. */
   plugin?: { id: string; kind: string; listed: boolean } | null;
 }
+
+/** The id the fake environment's server config reports for itself. */
+export const ENVIRONMENT_ID = "env-local";
 
 export interface Environment {
   readonly projects: EnvProject[];
@@ -93,6 +104,8 @@ export interface Environment {
   refs: VcsRef[];
   /** The cluster's machines, this one first; empty while this machine is alone. */
   machines: EnvMachine[];
+  /** Threads that moved to a machine with no client here, and where each went (clusterClient.ts). */
+  movedAway: Array<{ id: string; movedTo: { label: string; environmentId: string } }>;
   /** How each machine is doing, by label; one not named is idle. */
   loads: Record<string, EnvLoad>;
   /** The home MC's settings document and its version (`hal-c2.readSettings`). */
@@ -132,6 +145,7 @@ export function env(ctx: World): Environment {
       defaultThreadEnvMode: null,
       refs: [{ name: "main", current: true, isDefault: true, worktreePath: null } as VcsRef],
       machines: [],
+      movedAway: [],
       loads: {},
       settings: {},
       settingsVersion: 0,
@@ -235,6 +249,7 @@ function snapshotOf(environment: Environment): OrchestrationShellSnapshot {
     ...(environment.machines.length > 0
       ? { machines: environment.machines.map((machine) => ({ ...machine })) }
       : {}),
+    ...(environment.movedAway.length > 0 ? { movedAway: [...environment.movedAway] } : {}),
     updatedAt: new Date().toISOString(),
   } as unknown as OrchestrationShellSnapshot;
 }
@@ -302,6 +317,7 @@ function installClient(ctx: World): void {
           defaultThreadEnvMode: environment.defaultThreadEnvMode ?? undefined,
         },
         environment: {
+          environmentId: ENVIRONMENT_ID,
           capabilities: {
             threadSettlement: environment.settlement,
             threadAutoSettleOptOut: environment.autoSettleOptOut,

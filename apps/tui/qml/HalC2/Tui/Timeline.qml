@@ -16,7 +16,7 @@ ScrollView {
         heightBefore = -1
         if (scrollRequest.to === "top") scroller.scrollToTop()
         else if (scrollRequest.to === "bottom") scroller.scrollToBottom()
-        else scroller.scrollBy(scrollRequest.by)
+        else scroller.scrollBy(scrollRequest.by + scrollRequest.page * Math.max(1, layoutHeight - 2))
     }
 
     // Where the user is, for the "Scroll to end" offer under the timeline.
@@ -214,6 +214,15 @@ ScrollView {
         }
 
         WorkingIndicator {}
+
+        // "Sending…" from this thread's send until the MC takes the message: a static label.
+        Text {
+            objectName: "sendingIndicator"
+            visible: Shell.state.composer.isSending === true && Shell.state.timeline.working === null
+            marginBottom: 1
+            color: Theme.colors.dim
+            text: "Sending…"
+        }
 
         // A held queue says its messages are safe and how to go on (^X q, the palette).
         Item {

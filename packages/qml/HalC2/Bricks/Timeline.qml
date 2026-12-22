@@ -1550,6 +1550,26 @@ Item {
                         CopyButton {
                             rowId: row.rowId
                         }
+                        // The model that answered, when the provider named one
+                        // other than the pick: the version "Opus" ran.
+                        Text {
+                            id: servedModel
+                            objectName: "servedModel"
+                            visible: text.length > 0
+                            height: Theme.control.sm
+                            verticalAlignment: Text.AlignVCenter
+                            text: row.model.servedModel ?? ""
+                            color: root.mutedColor
+                            font.family: root.uiFamily
+                            font.pixelSize: Theme.type.meta.size
+                            Accessible.name: qsTr("Answered by %1").arg(text)
+                            HoverHandler {
+                                id: servedHover
+                            }
+                            ToolTip.visible: servedHover.hovered
+                            ToolTip.delay: 500
+                            ToolTip.text: qsTr("Answered by %1").arg(servedModel.text)
+                        }
                         Stamp {
                             height: Theme.control.sm
                             verticalAlignment: Text.AlignVCenter

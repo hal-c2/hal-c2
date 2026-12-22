@@ -1,5 +1,6 @@
 import type { SettingsSections } from "../settingsSections.ts";
 import { autoSettleSection } from "./autoSettle.ts";
+import { awsSection } from "./aws.ts";
 import { backgroundActivitySection } from "./backgroundActivity.ts";
 import type { ProjectScript } from "@hal-c2/contracts";
 
@@ -10,18 +11,22 @@ import type { MermaidDiagrams } from "../mermaidDiagrams.ts";
 import { projectSearchSection } from "./projectSearch.ts";
 import { plannerSection } from "./planner.ts";
 import { reviewsSection } from "./reviews.ts";
+import { mcpConnectorsSection } from "./mcpConnectors.ts";
 import { pluginsSection, type PluginsPageHost } from "./plugins.ts";
 import { projectsSection } from "./projects.ts";
 import { providersSection } from "./providers.ts";
 import { resourceMonitorSection } from "./resourceMonitor.ts";
 import { sandboxesSection } from "./sandboxes.ts";
 import { scheduledTasksSection } from "./scheduledTasks.ts";
+import { slackSection } from "./slack.ts";
 import { sourceControlSection } from "./sourceControl.ts";
+import { textGenerationSection } from "./textGeneration.ts";
 
 /** The settings pages the terminal has, in the order the palette lists them. */
 import { storageSection } from "./storage.ts";
 import { pullRequestWakesSection } from "./pullRequestWakes.ts";
 import { subagentsSection } from "./subagents.ts";
+import { idleCompactionSection } from "./idleCompaction.ts";
 import { updatesSection } from "./updates.ts";
 import type { UsageViewStore } from "../usageViewSetting.ts";
 import { usageSection } from "./usage.ts";
@@ -61,13 +66,17 @@ export function registerSettingsSections(
   );
   sections.register("flows", (host) => flowsSection(host, { diagrams: options.diagrams }));
   sections.register("connections", connectionsSection);
+  sections.register("aws", awsSection);
   sections.register("scheduledTasks", scheduledTasksSection);
   sections.register("storage", storageSection);
   sections.register("sourceControl", sourceControlSection);
   sections.register("backgroundActivity", backgroundActivitySection);
   sections.register("subagents", subagentsSection);
+  sections.register("idleCompaction", idleCompactionSection);
   sections.register("pullRequestWakes", pullRequestWakesSection);
   sections.register("autoSettle", autoSettleSection);
+  sections.register("textGeneration", textGenerationSection);
+  sections.register("mcpConnectors", mcpConnectorsSection);
   sections.register("sandboxes", sandboxesSection);
   sections.register("diagnostics", diagnosticsSection);
   sections.register("resourceMonitor", resourceMonitorSection);
@@ -75,6 +84,7 @@ export function registerSettingsSections(
   sections.register("planner", plannerSection);
   sections.register("reviews", reviewsSection);
   sections.register("providers", providersSection);
+  sections.register("slack", slackSection);
   sections.register("usage", (host) => usageSection(host, options.usageView));
   sections.register("usageLimits", usageLimitsSection);
   sections.register("updates", (host) =>

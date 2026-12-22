@@ -115,6 +115,71 @@ defmodule HalC2.PiLateSteerTest do
     refute Enum.any?(log, &(&1["delivered"] == text))
   end
 
+  # hal-c2#3480, found the same way (`steer_after_stop`): a stopped turn ends at Pi's
+  # settle whatever steers are still out, and dropped them, so a steer Pi took only after
+  # that went unnoticed and Pi ran it in the next turn. The fake answers a steer saying
+  # "after the turn" only once the next prompt started a run.
+  test "a steer Pi takes only after the stopped turn ended is cleared and named in that turn",
+       %{work: work, dir: dir} do
+    thread_id = create_thread(work)
+    text = "after the turn: use the staging database"
+    {:ok, _} = dispatch(thread_id, "m1", "please work", %{"type" => "queue_after_active"})
+    await(thread_id, &working?(&1, 1))
+
+    [{runtime, _}] = Registry.lookup(HalC2.Pi.Registry, thread_id)
+    :erlang.trace(runtime, true, [:receive])
+    steered = Task.async(fn -> dispatch(thread_id, "m2", text, nil) end)
+
+    assert_receive {:trace, ^runtime, :receive, {:"$gen_call", _, {:steer, _, _}}}, @wait
+    :erlang.trace(runtime, false, [:receive])
+    stop(thread_id)
+    assert {:ok, _} = Task.await(steered, @wait)
+
+    state =
+      await(
+        thread_id,
+        &Enum.any?(StreamState.list(&1, "run"), fn run -> run["status"] == "interrupted" end)
+      )
+
+    [%{"id" => stopped}] = StreamState.list(state, "run")
+
+    {:ok, _} = dispatch(thread_id, "m3", "please work on", %{"type" => "queue_after_active"})
+
+    state =
+      await(thread_id, fn state ->
+        working?(state, 2) and Enum.any?(StreamState.list(state, "turn-item"), &notice?(&1, text))
+      end)
+
+    assert [%{"status" => "completed", "runId" => ^stopped}] =
+             Enum.filter(StreamState.list(state, "turn-item"), &notice?(&1, text))
+
+    log = Path.join(dir, "log.jsonl") |> File.read!() |> HalC2.Test.Jsonl.decode()
+    assert Enum.any?(log, &(&1["cleared"] == [text]))
+    refute Enum.any?(log, &(&1["delivered"] == text))
+
+    # The next turn works on, without the steer, until it is stopped too.
+    stop(thread_id)
+
+    await(
+      thread_id,
+      &Enum.all?(StreamState.list(&1, "run"), fn run -> run["status"] == "interrupted" end)
+    )
+  end
+
+  defp working?(state, turns),
+    do:
+      Enum.count(StreamState.list(state, "turn-item"), &(&1["type"] == "assistant_message")) ==
+        turns
+
+  defp stop(thread_id) do
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "commandId" => "cmd-stop-#{System.unique_integer([:positive])}",
+        "threadId" => thread_id
+      })
+  end
+
   defp notice?(item, text),
     do: item["type"] == "system_notice" and (item["message"] || "") =~ ~s("#{text}")
 

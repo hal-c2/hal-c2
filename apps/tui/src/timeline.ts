@@ -230,17 +230,23 @@ function deriveTurnFolds(
               maxIso(terminalUpdatedAt, lastEnd),
             );
     const duration = elapsedMs !== null ? formatDuration(elapsedMs) : null;
-    const label = interrupted
-      ? duration
-        ? `You stopped after ${duration}`
-        : "You stopped this response"
-      : failed
+    // A run the MC cut off at a restart or shutdown was not stopped by the user.
+    const cutOffBy = interrupted ? (latestTurn as { cutOffBy?: string }).cutOffBy : undefined;
+    const label = cutOffBy
+      ? cutOffBy === "shutdown"
+        ? "Server shut down"
+        : "Server restarted"
+      : interrupted
         ? duration
-          ? `Failed after ${duration}`
-          : "Failed"
-        : duration
-          ? `Worked for ${duration}`
-          : "Worked";
+          ? `You stopped after ${duration}`
+          : "You stopped this response"
+        : failed
+          ? duration
+            ? `Failed after ${duration}`
+            : "Failed"
+          : duration
+            ? `Worked for ${duration}`
+            : "Worked";
 
     folds.set(first.id, {
       turnId,

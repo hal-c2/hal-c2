@@ -123,7 +123,7 @@ Feature: Unread and status in the thread list
     Then the row for "Build search" reads "Approval"
 
   # Upstream #21500: a turn blocked only on another thread showed Working.
-  @backlog @shared @mobile @mc
+  @shared @mobile @mc
   Scenario: A turn waiting only on another thread reads Waiting
     Given the agent of "Build search" is waiting on a task it delegated and doing nothing else
     When the user looks at the thread list
@@ -135,7 +135,7 @@ Feature: Unread and status in the thread list
   # it kept working; it shows Input once the run ends, and a secret request still shows Input at once.
   # Upstream #28515: reverses #15430; any question waiting for the user moves the thread out of
   # Working at once, whether or not the agent keeps working.
-  @backlog @mc @desktop @mobile @tui
+  @mc @desktop @mobile @tui
   Scenario: A question the agent does not wait on still shows the thread waiting for an answer
     Given "Build search" has an agent working that asked a question it does not wait on
     When the user looks at the thread list
@@ -275,7 +275,7 @@ Feature: Unread and status in the thread list
     Then "Build search" stays read as of 10:05
 
   # Upstream #15607: a thread never opened finished without showing as unread.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A thread the user never opened is unread when it finishes
     Given a thread was started in the background and the user has not opened it
     When its agent finishes
@@ -283,7 +283,7 @@ Feature: Unread and status in the thread list
     And opening it marks it read
 
   # Upstream #15607: imported history and the MC's own maintenance leave a thread's reads unset.
-  @backlog @mc
+  @mc
   Scenario: A thread imported with its finished history is not unread
     Given a thread was imported with its finished history and nobody has opened it
     When a client lists the environment's threads
@@ -420,7 +420,7 @@ Feature: Unread and status in the thread list
     And only subagents and work the agent waits on read "Waiting on" with a pulse
     And Stop is still offered
 
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: A thread whose session was released stops reading Waiting
     Given a <provider> thread ended its turn with background work running in its session
     When the thread is <released>
@@ -433,7 +433,16 @@ Feature: Unread and status in the thread list
       | Claude   | settled                          |
       | Claude   | archived                         |
       | Claude   | released after its session idled |
-      | Muse     | settled                          |
+      | Claude   | settled after its process died   |
+      | Claude   | archived after its process died  |
+
+    # Muse ends its subagents with the turn today (#447), so it leaves no work running
+    # until "A Muse Code subagent still running when its turn completes answers
+    # afterwards" (muse.feature) lands.
+    @backlog
+    Examples:
+      | provider | released |
+      | Muse     | settled  |
 
   # OpenCode's background subagents run on a server its sessions share and can
   # outlive the session, so its list is kept.
@@ -456,7 +465,7 @@ Feature: Unread and status in the thread list
     Then it is dismissed on the user's other devices too
 
   # Upstream #24080: Mark unread brought a dismissed Woke back instead of showing Done.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Marking a thread unread after its wake was dismissed shows Done, not Woke
     Given "Build search" was snoozed, woke, and the user dismissed Woke
     When the user marks "Build search" unread

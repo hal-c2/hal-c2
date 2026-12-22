@@ -353,8 +353,10 @@ defmodule HalC2.Steps.Parity.Commands do
   end
 
   defp prepare("thread.mark-unread", context) do
-    setup!(context, "thread.visit", %{"visitedAt" => World.iso_from_now(0)})
-    on_thread(context, %{}, &(&1["lastVisitedAt"] == nil))
+    World.add_run(context, "Parity thread", "completed", World.iso_from_now(-60_000))
+    visited = World.iso_from_now(0)
+    setup!(context, "thread.visit", %{"visitedAt" => visited})
+    on_thread(context, %{}, &(is_binary(&1["lastVisitedAt"]) and &1["lastVisitedAt"] < visited))
   end
 
   defp prepare("thread.metadata.update", context),

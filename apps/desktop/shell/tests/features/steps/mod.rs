@@ -13,6 +13,7 @@ pub mod attachment_viewer;
 pub mod aws_settings;
 pub mod centre;
 pub mod checkpoint_edit;
+pub mod claude_cooldown;
 pub mod cliproxyapi;
 pub mod clone;
 pub mod cluster;
@@ -125,6 +126,7 @@ pub mod settings_scope;
 pub mod settings_scoped_rows;
 pub mod settings_search;
 pub mod settings_text_generation;
+pub mod shell_host;
 pub mod shortcut;
 pub mod side_streams;
 pub mod sidebar;
@@ -193,6 +195,7 @@ pub mod usage_limits_command;
 pub mod user_shell;
 pub mod viewing;
 pub mod window;
+pub mod window_chrome;
 pub mod workspace;
 
 /// Every domain's steps.
@@ -314,6 +317,7 @@ pub fn register(steps: &mut Steps) {
     settings_scoped_rows::register(steps);
     settings_search::register(steps);
     settings_text_generation::register(steps);
+    shell_host::register(steps);
     shortcut::register(steps);
     side_streams::register(steps);
     sidebar::register(steps);
@@ -357,6 +361,7 @@ pub fn register(steps: &mut Steps) {
     thread_create::register(steps);
     thread_fork::register(steps);
     thread_limit::register(steps);
+    claude_cooldown::register(steps);
     thread_list::register(steps);
     thread_menu::register(steps);
     thread_order::register(steps);
@@ -381,5 +386,6 @@ pub fn register(steps: &mut Steps) {
     user_shell::register(steps);
     viewing::register(steps);
     window::register(steps);
+    window_chrome::register(steps);
     workspace::register(steps);
 }

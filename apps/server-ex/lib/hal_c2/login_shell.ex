@@ -1,7 +1,7 @@
 defmodule HalC2.LoginShell do
   @moduledoc """
   The environment an MC started by a service manager or a desktop launcher is missing:
-  the search path, certificate settings, SSH agent and mise record the user's login
+  the search path, certificate settings, SSH agent, JDK and mise record the user's login
   shell sets up, a `HOME` from the user's account, and on Linux the session bus. Boot
   (`HalC2.Application`) puts it into the MC's own environment, which every command the
   MC starts inherits.
@@ -32,8 +32,9 @@ defmodule HalC2.LoginShell do
   @timeout 5_000
   @retry_timeout 20_000
 
-  # Kept when the MC has them; taken from the login shell when it has not.
-  @filled ~w(SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS SSH_AUTH_SOCK)
+  # Kept when the MC has them; taken from the login shell when it has not. JAVA_HOME is
+  # the JDK the Android emulator and Gradle need (upstream #22856).
+  @filled ~w(SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS SSH_AUTH_SOCK JAVA_HOME)
 
   @type env :: %{String.t() => String.t()}
 
@@ -156,30 +157,34 @@ defmodule HalC2.LoginShell do
 
   @doc """
   The environment `shell` sets up as an interactive login shell started with `env`,
-  `{:error, reason}` when it gives none within `timeout` milliseconds.
+  `{:error, reason}` when it gives none within `timeout` milliseconds. `opts`:
+  `:group_taken`, a function given the port and the shell's process group once the MC
+  has taken the group and before it lets the shell start (tests).
   """
-  @spec read(String.t(), env, timeout()) :: {:ok, env} | {:error, String.t()}
-  def read(shell, env, timeout) do
-    with {:error, reason} <- read_posix(shell, env, timeout), do: {:error, describe(reason)}
+  @spec read(String.t(), env, timeout(), keyword()) :: {:ok, env} | {:error, String.t()}
+  def read(shell, env, timeout, opts \\ []) do
+    with {:error, reason} <- read_posix(shell, env, timeout, opts),
+         do: {:error, describe(reason)}
   end
 
-  defp read_posix(shell, env, timeout) do
+  defp read_posix(shell, env, timeout, opts \\ []) do
     case System.find_executable("sh") do
       nil -> {:error, "no sh to start it with"}
-      sh -> run(sh, shell, env, timeout)
+      sh -> run(sh, shell, env, timeout, Keyword.get(opts, :group_taken))
     end
   end
 
   defp describe({:no_answer, timeout}), do: "it gave no environment within #{timeout} ms"
   defp describe(reason), do: reason
 
-  # `sh` closes standard input and drops the shell's error output before it becomes the
-  # shell: its pid is the session's and process group's (an Erlang port's program
-  # starts a session of its own), so killing the group takes whatever the shell started.
-  # The shell sees `env` and nothing else of the MC's environment, but for the mark that
-  # tells its processes from others (`HalC2.Subprocess.signal_group/2`).
-  defp run(sh, shell, env, timeout) do
-    script = ~s(exec "$0" "$@" </dev/null 2>/dev/null)
+  # `sh` waits for a line on standard input, then closes it and drops the shell's error
+  # output as it becomes the shell: its pid is the session's and process group's (an
+  # Erlang port's program starts a session of its own), so killing the group takes
+  # whatever the shell started. The shell sees `env` and nothing else of the MC's
+  # environment, but for the mark that tells its processes from others
+  # (`HalC2.Subprocess.signal_group/2`).
+  defp run(sh, shell, env, timeout, group_taken) do
+    script = ~s(read -r _ && exec "$0" "$@" </dev/null 2>/dev/null)
     {mark, {mark_var, _}} = HalC2.Subprocess.Orphans.new_mark()
     env = env |> Map.new() |> Map.put(mark_var, mark)
     unset = for {name, _} <- System.get_env(), not Map.has_key?(env, name), do: {name, false}
@@ -197,11 +202,15 @@ defmodule HalC2.LoginShell do
           )
       ])
 
-    # A shell that exits at once has closed its port already and has no pid to ask for.
-    # Its group is taken now, while the shell is surely its leader.
+    # The group is taken before the line lets the shell start, while `sh` surely leads
+    # it: a shell that exits at once would have no pid left to ask for, and one taken
+    # later would count what the shell started by then as its own, mark or none.
     group =
       with {:os_pid, pid} <- Port.info(port, :os_pid),
            do: HalC2.Subprocess.program_group(pid, mark)
+
+    if group_taken, do: group_taken.(port, group)
+    Port.command(port, "\n")
 
     deadline = System.monotonic_time(:millisecond) + timeout
     {exited?, result} = collect(port, {[], ""}, deadline, {timeout, :posix})

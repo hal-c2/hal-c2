@@ -118,6 +118,17 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
       | Codex    | GPT-5.5                  | GPT-5.5          |
       | OpenCode | NVIDIA: Nemotron 3 Super | Nemotron 3 Super |
 
+  # New models keep landing behind the same alias, so "Opus" alone does not say which version
+  # runs. Claude Code names it (providers/claude.feature); the other providers' slugs name
+  # their model already, or report nothing an alias resolves to.
+  @shared
+  Scenario: The model picker says which version an alias runs
+    Given Claude offers "Opus" as an alias that runs "claude-opus-5-5"
+    And Claude offers "Sonnet 4.6" by its own id
+    When the user opens the model picker
+    Then "Opus" is listed as running "claude-opus-5-5"
+    And "Sonnet 4.6" is listed without another version
+
   # A bare version keeps its family prefix ("GPT-5.5" above): "5.5" alone would not say which
   # family it belongs to. Upstream #24205's own modelShortName test pins this; an earlier row
   # here said "5.5", which upstream never did.
@@ -1069,7 +1080,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     Then "sonnet" was offered with low effort and "opus" is back at high effort
 
   # Upstream #21406: an existing thread on the phone hid accounts it could move to.
-  @backlog @desktop @mobile
+  @desktop @mobile @backlog-mobile
   Scenario: An existing thread offers every account its conversation can continue on
     Given the thread runs on one Codex account and a second Codex account can continue its conversation
     When the user opens the thread's model picker
@@ -1181,7 +1192,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
 
   # Upstream #16546: a thread saved without model options took the project's or Settings'
   # options when reopened, and sent them on an untouched follow-up.
-  @backlog @shared
+  @shared @backlog-mobile
   Scenario: A thread saved without model options keeps the model's defaults
     Given "t1" uses "gpt-6" with no options of its own, and Settings default to high effort
     When the user reopens "t1" and sends a follow-up without touching the picker
@@ -1204,7 +1215,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     And the selected models and worktree base are preserved
 
   # Upstream #36621: model picks no longer inherit another model’s traits.
-  @backlog @shared @priority-high
+  @shared @priority-high
   Scenario: A newly chosen model starts with its own traits
     Given the current model uses high effort and another model has no remembered traits
     When the user switches to that other model
@@ -1212,7 +1223,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
 
   # Upstream #24619: seeded default composer models could overwrite the model or traits already
   # selected on a thread that had started.
-  @backlog @desktop
+  @desktop
   Scenario: Seeded default models yield to a started thread's selection
     Given a thread has already started with a chosen provider model and traits
     When default composer models are seeded or refreshed

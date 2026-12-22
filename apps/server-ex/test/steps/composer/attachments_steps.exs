@@ -3,6 +3,7 @@ defmodule HalC2.Steps.Composer.Attachments do
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
+  alias HalC2.Test.Documents
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
@@ -333,6 +334,305 @@ defmodule HalC2.Steps.Composer.Attachments do
     end
 
     context
+  end
+
+  # --- documents (upstream #21458) ---------------------------------------------------
+
+  @left_out "[The rest of this document's text was left out"
+
+  step ~r/^the user sends a message with "(?<name>[^"]+)" attached$/, %{args: [name]} = context do
+    phrase = "#{name} says the launch is on Friday"
+    context |> send_document(name, Documents.saying(name, phrase)) |> Map.put(:phrase, phrase)
+  end
+
+  step "the agent is told where {string} is and where its text is", %{args: [name]} = context do
+    {path, sidecar} = attached(context, name)
+    assert File.exists?(path)
+    assert sidecar, "the agent was not told where the text of #{name} is: #{context.received}"
+    Map.put(context, :document_text, File.read!(sidecar))
+  end
+
+  step "the text holds what {string} says", context do
+    assert context.document_text =~ context.phrase
+    context
+  end
+
+  step ~r/^the user sends a message with a "(?<name>[^"]+)" saved by TextEdit attached$/,
+       %{args: [name]} = context do
+    send_document(context, name, textedit_rtf())
+  end
+
+  step "the agent reads each of its paragraphs on its own line", context do
+    assert document_text(context, "letter.rtf") ==
+             "Dear team,\nThe fee is now $700.\nSee you Friday."
+
+    context
+  end
+
+  step "a file with Windows line endings gives one line break per paragraph, not two", context do
+    context =
+      send_document(context, "letter-crlf.rtf", String.replace(textedit_rtf(), "\n", "\r\n"))
+
+    assert document_text(context, "letter-crlf.rtf") ==
+             "Dear team,\nThe fee is now $700.\nSee you Friday."
+
+    context
+  end
+
+  step ~r/^the user sends a message with a "(?<name>[^"]+)" holding (?<hidden>.+) attached$/,
+       %{args: [name, hidden]} = context do
+    body =
+      case hidden do
+        ~s(the tracked change "Fee ~~$500~~ $700") ->
+          ~s(<w:p><w:r><w:t xml:space="preserve">Fee </w:t></w:r><w:del><w:r><w:delText>$500</w:delText></w:r></w:del><w:ins><w:r><w:t>$700</w:t></w:r></w:ins></w:p>)
+
+        ~s(a table of contents line "Intro" on page 3) ->
+          ~s(<w:p><w:hyperlink><w:r><w:t>Intro</w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r>) <>
+            ~s(<w:r><w:instrText xml:space="preserve"> PAGEREF _Toc1 \\h </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>) <>
+            ~s(<w:r><w:t xml:space="preserve"> 3</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:hyperlink></w:p>)
+
+        ~s(a paragraph "Fee $700" set with a tab stop on the ruler) ->
+          ~s(<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr><w:r><w:t>Fee $700</w:t></w:r></w:p>)
+
+        "the text box " <> box ->
+          text_box(String.trim(box, ~s(")), "Deadline moved to Friday") <>
+            text_box(nil, "Only older readers see this")
+      end
+
+    send_document(context, name, Documents.docx(body))
+  end
+
+  step "the agent's text for {string} reads {string}", %{args: [name, text]} = context do
+    assert String.trim(document_text(context, name)) == text
+    context
+  end
+
+  step "the agent's text for {string} holds {string} once", %{args: [name, text]} = context do
+    assert context |> document_text(name) |> String.split(text) |> length() == 2
+    context
+  end
+
+  step "text a document keeps only for older readers still reaches the agent", context do
+    assert document_text(context, "plan.docx") =~ "Only older readers see this"
+    context
+  end
+
+  step ~r/^the user sends a message with a damaged "(?<name>[^"]+)" attached$/,
+       %{args: [name]} = context do
+    send_document(context, name, "PK\x03\x04 the rest of this document is lost")
+  end
+
+  # An OLE compound file as legacy Office writes it: the signature, then words in UTF-16.
+  step ~r/^the user sends a message with a legacy Office "(?<name>[^"]+)" attached$/,
+       %{args: [name]} = context do
+    words =
+      :unicode.characters_to_binary(
+        "#{name} says the launch is on Friday",
+        :utf8,
+        {:utf16, :little}
+      )
+
+    send_document(context, name, <<0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1>> <> words)
+  end
+
+  step "the agent is told where {string} is", %{args: [name]} = context do
+    {path, sidecar} = attached(context, name)
+    assert File.exists?(path)
+    context |> Map.put(:document_path, path) |> Map.put(:sidecar, sidecar)
+  end
+
+  step "the agent is not given text for it", context do
+    assert context.sidecar == nil
+    refute File.exists?(context.document_path <> ".txt")
+    context
+  end
+
+  step ~r/^the user sends a message with a "(?<name>[^"]+)" whose sheets are larger than the agent is given$/,
+       %{args: [name]} = context do
+    rows =
+      Enum.map_join(
+        1..10_050,
+        &~s(<row r="#{&1}"><c r="A#{&1}" t="inlineStr"><is><t>row #{&1}</t></is></c></row>)
+      )
+
+    send_document(context, name, Documents.xlsx(rows))
+  end
+
+  step "the agent's text for {string} ends where the limit was reached",
+       %{args: [name]} = context do
+    text = document_text(context, name)
+    assert text =~ "row 10000\n"
+    refute text =~ "row 10001"
+    assert [_, notice] = String.split(text, "row 10000\n\n\n")
+    assert String.starts_with?(notice, @left_out)
+    Map.put(context, :document_text, text)
+  end
+
+  step "it says once that the rest was left out", context do
+    assert context.document_text |> String.split(@left_out) |> length() == 2
+    context
+  end
+
+  step "the user sends an RTF document with zero-width joiners, non-joiners and left-to-right and right-to-left marks",
+       context do
+    send_document(context, "marks.rtf", "{\\rtf1\\ansi a\\zwj b\\zwnj c\\ltrmark d\\rtlmark e}")
+  end
+
+  step "the agent receives those characters in their original positions", context do
+    assert document_text(context, "marks.rtf") == "a‍b‌c‎d‏e"
+    context
+  end
+
+  step "the user attaches a Word document with a non-breaking hyphen in {string}",
+       %{args: [word]} = context do
+    [before, rest] = String.split(word, "‑")
+
+    body =
+      ~s(<w:p><w:r><w:t>#{before}</w:t><w:noBreakHyphen/><w:t>#{rest}</w:t></w:r></w:p>)
+
+    send_document(context, "plan.docx", Documents.docx(body))
+  end
+
+  step "the agent receives {string} with the hyphen intact", %{args: [word]} = context do
+    assert String.trim(document_text(context, "plan.docx")) == word
+    context
+  end
+
+  step "the user attaches an XLSX sheet containing the escaped literal {string}",
+       %{args: [escaped]} = context do
+    rows = ~s(<row r="1"><c r="A1" t="s"><v>0</v></c></row>)
+    send_document(context, "budget.xlsx", Documents.xlsx(rows, [escaped]))
+  end
+
+  step "the agent reads the literal {string} in that cell", %{args: [literal]} = context do
+    assert document_text(context, "budget.xlsx") == "## Budget\n#{literal}\n"
+    context
+  end
+
+  step "the user attaches an XLSX sheet with true and false boolean cells", context do
+    rows =
+      ~s(<row r="1"><c r="A1" t="b"><v>1</v></c><c r="B1" t="b"><v>0</v></c><c r="C1"><v>1</v></c></row>)
+
+    send_document(context, "budget.xlsx", Documents.xlsx(rows))
+  end
+
+  step "the agent reads {string} and {string} in those cells", %{args: [yes, no]} = context do
+    assert document_text(context, "budget.xlsx") == "## Budget\n#{yes}\t#{no}\t1\n"
+    context
+  end
+
+  step "the user sends an OpenDocument presentation with a phrase split by XML indentation and an explicit line break after it",
+       context do
+    body = """
+    <office:presentation>
+      <draw:page draw:name="Review">
+        <draw:frame><draw:text-box>
+          <text:p>Quarterly
+            review<text:line-break/>
+            next steps</text:p>
+        </draw:text-box></draw:frame>
+      </draw:page>
+    </office:presentation>
+    """
+
+    send_document(context, "review.odp", Documents.odf(body))
+  end
+
+  step "the agent reads the phrase with a single space and the line break after it", context do
+    assert document_text(context, "review.odp") == "## Review\nQuarterly review\nnext steps\n"
+    context
+  end
+
+  # TextEdit ends each paragraph with a backslash and a line break.
+  defp textedit_rtf do
+    """
+    {\\rtf1\\ansi\\ansicpg1252\\cocoartf2761
+    {\\fonttbl\\f0\\fswiss\\fcharset0 Helvetica;}
+    {\\colortbl;\\red255\\green255\\blue255;}
+    \\pard\\tx566\\pardirnatural\\partightenfactor0
+
+    \\f0\\fs24 \\cf0 Dear team,\\
+    The fee is now $700.\\
+    See you Friday.}
+    """
+  end
+
+  # A Word text box as Word keeps it: for current readers (`choice`, none when nil) and
+  # again for older ones (`fallback`).
+  defp text_box(choice, fallback) do
+    box = &"<w:txbxContent>#{Documents.docx_paragraph(&1)}</w:txbxContent>"
+    drawing = if choice, do: "<w:drawing>#{box.(choice)}</w:drawing>", else: "<w:drawing/>"
+
+    "<w:p><w:r><mc:AlternateContent><mc:Choice Requires=\"wps\">#{drawing}</mc:Choice>" <>
+      "<mc:Fallback><w:pict>#{box.(fallback)}</w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>"
+  end
+
+  # Uploads `bytes` as the file `name`, sends a message with it, and keeps what the
+  # provider read of the turn as `:received`.
+  defp send_document(context, name, bytes) do
+    context = World.providers(context)
+    thread = World.current(context)
+
+    {%{"attachmentId" => id, "relativeUrl" => "/api/attachments/upload/" <> token}, context} =
+      World.call!(context, "attachments.createUploadUrl", %{
+        "type" => "file",
+        "name" => name,
+        "mimeType" => "application/octet-stream",
+        "sizeBytes" => byte_size(bytes)
+      })
+
+    :ok = HalC2.Attachments.store(token, bytes)
+
+    file = %{
+      "type" => "file",
+      "id" => id,
+      "name" => name,
+      "mimeType" => "application/octet-stream",
+      "sizeBytes" => byte_size(bytes)
+    }
+
+    before = length(World.provider_inputs(context))
+
+    settled =
+      &(&1
+        |> HalC2.StreamState.list("run")
+        |> Enum.count(fn run -> run["status"] not in ["starting", "queued"] end))
+
+    settled_before = settled.(World.state(context, thread))
+
+    {{:ok, _}, context} =
+      World.dispatch(
+        context,
+        World.message_command(context, thread, "read this", %{"attachments" => [file]})
+      )
+
+    World.await_state(context, thread, &(settled.(&1) > settled_before))
+
+    inputs = World.provider_inputs(context)
+    assert length(inputs) == before + 1
+
+    received =
+      inputs |> List.last() |> Enum.filter(&(&1["type"] == "text")) |> Enum.map_join(& &1["text"])
+
+    Map.put(context, :received, received)
+  end
+
+  # Where the agent was told the file `name` is, and where its text is (nil if it was not).
+  defp attached(context, name) do
+    pattern =
+      ~r/\[Attached file "#{Regex.escape(name)}" is saved at: (.+?)(?: \(text extracted to: (.+?)\))?\]/
+
+    case Regex.run(pattern, context.received) do
+      [_, path] -> {path, nil}
+      [_, path, sidecar] -> {path, sidecar}
+      nil -> flunk("the agent was not told where #{name} is: #{context.received}")
+    end
+  end
+
+  defp document_text(context, name) do
+    {_path, sidecar} = attached(context, name)
+    assert sidecar, "the agent was not told where the text of #{name} is"
+    File.read!(sidecar)
   end
 
   # Uploads the draft's image, sends the draft with `dispatch`, waits until the provider

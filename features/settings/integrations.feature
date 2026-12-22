@@ -636,13 +636,13 @@ Feature: Integrations settings
     # The connection belongs to the MC: one Slack app (bot token and Socket Mode app token)
     # per environment, lent to the plugins granted slack:read or slack:write.
 
-    @mc @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @mc @desktop @mobile @tui @backlog-mobile
     Scenario: The user connects Slack with the app's tokens
       When the user enters a Slack bot token and app token and connects
       Then Slack shows as connected to the workspace "acme" as the bot "HAL"
       And the tokens show as set but are never shown again
 
-    @mc @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @mc @desktop @mobile @tui @backlog-mobile
     Scenario: Tokens Slack refuses leave Slack disconnected
       When the user connects Slack with a bot token Slack refuses
       Then Slack shows as not connected with Slack's reason "invalid_auth"
@@ -653,7 +653,7 @@ Feature: Integrations settings
       When the user connects Slack with a bot token of one Slack app and an app token of another
       Then Slack shows as not connected with Slack's reason "belong to different Slack apps"
 
-    @mc @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @mc @desktop @mobile @tui @backlog-mobile
     Scenario: The user disconnects Slack
       Given Slack is connected
       When the user disconnects Slack
@@ -705,14 +705,14 @@ Feature: Integrations settings
         | im       |
         | mpim     |
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: The page shows how to make the Slack app
       When the user opens the Slack section
       Then it offers to copy a Slack app manifest with the scopes, events and Socket Mode HAL-C2 needs
 
     # The MC turns the page down when HalC2.Slack is not running or the MC serving the
     # environment is out of reach, and follows nothing for it until the user asks again.
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: The Slack section that could not load says why and tries again
       Given Slack is connected
       And the MC cannot reach the environment's Slack connection

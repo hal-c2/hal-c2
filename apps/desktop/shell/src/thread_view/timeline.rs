@@ -173,10 +173,13 @@ pub enum Role {
     ScheduledTask,
     /// The run a work group's plugin notice offers to stop, folded or not.
     StopRun,
+    /// The model that answered a settled turn, on its last reply, when the
+    /// provider reported one other than the pick (an alias's version).
+    ServedModel,
 }
 
 impl Role {
-    pub const ALL: [Role; 37] = [
+    pub const ALL: [Role; 38] = [
         Role::Id,
         Role::Kind,
         Role::Author,
@@ -214,6 +217,7 @@ impl Role {
         Role::Span,
         Role::ScheduledTask,
         Role::StopRun,
+        Role::ServedModel,
     ];
 
     pub fn name(self) -> &'static str {
@@ -255,6 +259,7 @@ impl Role {
             Role::Span => "span",
             Role::ScheduledTask => "scheduledTask",
             Role::StopRun => "stopRun",
+            Role::ServedModel => "servedModel",
         }
     }
 
@@ -341,6 +346,9 @@ struct Row {
     at: Option<DateTime<Utc>>,
     /// A reply's: whether it is its settled turn's last.
     meta: bool,
+    /// A meta reply's: the model that answered, when it says more than the
+    /// pick ([`served_model`]).
+    served: String,
     /// A work group's: its turn settled and it has several calls, so it
     /// collapses into its summary.
     summarized: bool,
@@ -382,6 +390,43 @@ fn only_appended(was: &Obj, now: &Obj) -> bool {
             (Some(before), after) => before == after,
             (None, _) => false,
         })
+}
+
+/// The model a run's provider reported answering on (its `appliedModel`),
+/// when that says more than the pick: the version an alias such as `opus`
+/// runs, what `auto` chose, or another model. Empty when it reported none or
+/// the same model, dated or suffixed (`[1m]`), as the MC's `AppliedModel`
+/// reads them. Shown without its suffix.
+pub(crate) fn served_model(run: &Obj) -> String {
+    let applied = text(run, "appliedModel").trim();
+    let picked = text(object(run, "modelSelection"), "model");
+    if applied.is_empty() || plain_model(applied) == plain_model(picked) {
+        return String::new();
+    }
+    unsuffixed(applied).to_owned()
+}
+
+/// A model name without its `[...]` suffix.
+fn unsuffixed(name: &str) -> &str {
+    match name.strip_suffix(']').and_then(|rest| rest.rfind('[')) {
+        Some(at) => name[..at].trim_end(),
+        None => name,
+    }
+}
+
+/// A model name without its case, its `[...]` suffix or its release date
+/// (`-20251001`).
+fn plain_model(name: &str) -> String {
+    let name = unsuffixed(name.trim()).to_lowercase();
+    let bytes = name.as_bytes();
+    let dated = bytes.len() > 9
+        && bytes[bytes.len() - 8..].iter().all(u8::is_ascii_digit)
+        && matches!(bytes[bytes.len() - 9], b'-' | b'@');
+    if dated {
+        name[..name.len() - 9].to_owned()
+    } else {
+        name
+    }
 }
 
 /// Names another thread of this one's environment by id; empty when it is
@@ -1035,10 +1080,13 @@ fn workspace_image(path: &str, root: &str) -> String {
 }
 
 /// One answer as its preview reads (getQuestionAnswerText): text, a
-/// list's items joined, an object's `answers`.
+/// list's items joined, an object's `answers`. A link to context sent with
+/// it (a review comment) reads as its label; what the user typed stays.
 fn answer_text(value: &Json) -> String {
+    static CONTEXT_LINK: LazyLock<Regex> =
+        LazyLock::new(|| regex(r"\[([^\]]*)\]\(hal-c2-context://[^)]*\)"));
     match value {
-        Json::String(s) => s.clone(),
+        Json::String(s) => CONTEXT_LINK.replace_all(s, "$1").into_owned(),
         Json::Array(parts) => parts
             .iter()
             .map(answer_text)
@@ -3035,6 +3083,9 @@ impl Timeline {
             {
                 row.checkpoint = turn.checkpoint.clone();
                 row.meta = !turn.streaming && settled(text(run(run_id), "status"));
+                if row.meta {
+                    row.served = served_model(run(run_id));
+                }
             }
             let meta = row.meta;
             rows.push(row);
@@ -4187,6 +4238,7 @@ impl Timeline {
                 String::new()
             }),
             Role::Meta => Json::from(row.meta),
+            Role::ServedModel => Json::from(row.served.as_str()),
             Role::MessageId => Json::from(if kind == "assistant_message" {
                 text(item, "messageId")
             } else {

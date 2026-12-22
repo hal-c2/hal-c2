@@ -66,7 +66,7 @@ defmodule HalC2.MixProject do
 
   def application do
     [
-      extra_applications: [:logger, :inets, :ssl, :public_key],
+      extra_applications: [:logger, :inets, :ssl, :public_key, :xmerl],
       mod: {HalC2.Application, []}
     ]
   end
@@ -370,6 +370,8 @@ defmodule HalC2.MixProject do
     # Maude itself, unless MAUDE_PATH names one: where config/proof.exs looks for it.
     unless System.get_env("MAUDE_PATH") || File.exists?("_build/maude/maude") do
       Mix.Task.run("deps.loadpaths")
+      # The installer fetches over HTTPS, and a mix task has only Mix's own applications loaded.
+      Enum.each([:inets, :ssl, :public_key], &Mix.ensure_application!/1)
       Mix.Task.run("maude.install", ["--path", "_build/maude"])
     end
 

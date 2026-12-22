@@ -22,7 +22,7 @@ import { TUI_RENDERER_CONFIG } from "../../../src/terminalStartup.ts";
 import { addThread, flush, ui } from "../environment.ts";
 import { launchSetup, type LaunchWorld } from "../launchWorld.ts";
 import { thread } from "../fakeClient.ts";
-import { chooseCommand } from "../threadUi.ts";
+import { chooseCommand, openWorking } from "../threadUi.ts";
 import {
   checkpoint,
   hostState,
@@ -219,6 +219,8 @@ step(
 );
 
 async function expectGlyph(ctx: World, glyph: string, colour: string): Promise<void> {
+  // Working and connecting threads are in the Working section, which starts folded.
+  await openWorking(ctx);
   await snapshot(ctx);
   // The status dot opens the row: a card's first line, above its title.
   const [y] = rowLineYs(ctx, "Thread one");

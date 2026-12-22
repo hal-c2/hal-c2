@@ -48,6 +48,7 @@ function setup(fails: (place: string, name: string) => boolean = () => false) {
       },
     },
     state,
+    openReview: () => undefined,
     openThread: () => undefined,
     selected: () => undefined,
     marksChanged: () => {
@@ -78,23 +79,23 @@ function setup(fails: (place: string, name: string) => boolean = () => false) {
   return { parts, state, publish, mounted, alive, announced: () => announced };
 }
 
-const mark = { id: "code-review", kind: "review", listed: false };
+const mark = { id: "audit-plugin", kind: "review", listed: false };
 
 describe("plugin thread marks", () => {
   it("follows the plugin as it stops, restarts and changes its label", async () => {
     const at = setup();
     expect(at.parts.listed({ plugin: mark })).toBe(false);
     const before = at.announced();
-    await at.publish([entry("code-review", "running", kinds("Review"))]);
+    await at.publish([entry("audit-plugin", "running", kinds("Review"))]);
     expect(at.parts.listed({ plugin: mark })).toBe(false);
     expect(at.parts.markOf({ id: "t1", plugin: mark })).toBe("Review");
     expect(at.announced()).toBe(before + 1);
 
-    await at.publish([entry("code-review", "running", kinds("Audit"))]);
+    await at.publish([entry("audit-plugin", "running", kinds("Audit"))]);
     expect(at.parts.markOf({ id: "t1", plugin: mark })).toBe("Audit");
     expect(at.announced()).toBe(before + 2);
 
-    await at.publish([entry("code-review", "stopped", kinds("Audit"))]);
+    await at.publish([entry("audit-plugin", "stopped", kinds("Audit"))]);
     expect(at.parts.listed({ plugin: mark })).toBe(true);
     expect(at.parts.markOf({ id: "t1", plugin: mark })).toBeNull();
     expect(at.announced()).toBe(before + 3);
@@ -102,7 +103,7 @@ describe("plugin thread marks", () => {
 
   it("builds a header for the open thread, rebuilds it on a new title and drops it on removal", async () => {
     const at = setup();
-    await at.publish([entry("code-review", "running", kinds("Review", "header.qml"))]);
+    await at.publish([entry("audit-plugin", "running", kinds("Review", "header.qml"))]);
     const thread = { id: "t1", title: "One", plugin: mark };
     at.parts.showThread(thread);
     await at.parts.settled();
@@ -113,7 +114,7 @@ describe("plugin thread marks", () => {
     expect(at.alive("pluginHeader")).toHaveLength(1);
     expect(at.mounted.filter((record) => record.place === "pluginHeader")).toHaveLength(2);
 
-    await at.publish([entry("code-review", "running", kinds("Review"))]);
+    await at.publish([entry("audit-plugin", "running", kinds("Review"))]);
     expect(at.alive("pluginHeader")).toHaveLength(0);
 
     at.parts.showThread(null);
@@ -143,11 +144,11 @@ describe("plugin parts that cannot be built", () => {
 
   it("says why a header could not be built and drops the message with the header", async () => {
     const at = setup((place) => place === "pluginHeader");
-    await at.publish([entry("code-review", "running", kinds("Review", "header.qml"))]);
+    await at.publish([entry("audit-plugin", "running", kinds("Review", "header.qml"))]);
     at.parts.showThread({ id: "t1", title: "One", plugin: mark });
     await at.parts.settled();
     expect(at.alive("pluginHeader")).toHaveLength(0);
-    expect(extras(at).header).toContain("code-review failed: cannot build");
+    expect(extras(at).header).toContain("audit-plugin failed: cannot build");
 
     at.parts.showThread(null);
     expect(extras(at).header).toBeNull();

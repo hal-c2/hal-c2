@@ -811,7 +811,7 @@ defmodule HalC2.Mcp.Tools do
   end
 
   # Only the agent session that opened a tab can close it; a tab no agent
-  # opened is the user's, and another session's is that session's.
+  # opened is unclaimed, the user's to close, and another session's is that session's.
   def run("hal_c2_preview_close", %{"tabId" => tab}, %{row: me} = caller) do
     scope = %{thread_id: me["id"], instance: caller.instance}
 
@@ -826,8 +826,8 @@ defmodule HalC2.Mcp.Tools do
          "That preview tab belongs to another agent session; only the session that opened it can close it."}
 
       :not_agent ->
-        {:error, "preview_tab_not_opened_by_agent",
-         "You did not open that preview tab; only the agent session that opened a tab can close it."}
+        {:error, "preview_tab_unclaimed",
+         "You did not open that preview tab and no agent owns it; ask the user to close it in the browser panel."}
     end
   end
 
@@ -1245,8 +1245,9 @@ defmodule HalC2.Mcp.Tools do
     do: HalC2.Orchestration.Settlement.snoozed?(row, System.system_time(:millisecond))
 
   # A thread's status as lists and reads report it: its run's, or `waiting` while its turn
-  # ended and work it waits on still runs, as the sidebar's Waiting pill has it
-  # (`HalC2.Projection.BackgroundWork.holding/1`; upstream #34674, #33858).
+  # ended and work it waits on still runs, or its turn does nothing but wait on another
+  # thread, as the sidebar's Waiting pill has it (`HalC2.Projection.BackgroundWork`;
+  # upstream #34674, #33858, #21500).
   defp status(row) do
     if row["pendingBackgroundTasks"] not in [nil, []],
       do: "waiting",

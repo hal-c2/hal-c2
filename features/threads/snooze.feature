@@ -219,7 +219,7 @@ Feature: Snoozing threads
 
   # Upstream #20058: a thread waiting for an answer can be snoozed; the question stays pending.
   # Replaces the question row of the outline above once every surface carries it.
-  @backlog @mc @desktop @mobile @tui
+  @mc @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A thread waiting for an answer to a question can be snoozed
     Given "Refactor cart" is waiting for an answer to a question
     When the user snoozes "Refactor cart" until tomorrow
@@ -227,7 +227,7 @@ Feature: Snoozing threads
     And the question can still be answered from the thread
 
   # Upstream #20058: a newer question wakes the thread; answering or waking it clears the snooze.
-  @backlog @mc @desktop @mobile
+  @mc @desktop @mobile @backlog-desktop @backlog-mobile
   Scenario Outline: A thread snoozed over a question wakes when <event>
     Given "Refactor cart" was snoozed while waiting for an answer to a question
     When <event>
@@ -361,7 +361,7 @@ Feature: Snoozing threads
 
   # Upstream #14887: every snooze is stamped afresh, so snoozing a woken thread again until
   # the same time shelves it again; a retried command is still applied once.
-  @backlog @mc
+  @mc
   Scenario: A woken thread snoozed again until the same time is shelved again
     Given "Refactor cart" was snoozed until tomorrow 09:00 and woke early because its run failed
     When a client snoozes "Refactor cart" until tomorrow 09:00 again
@@ -473,7 +473,7 @@ Feature: Snoozing threads
       | the agent session fails                  |
 
   # Upstream #35661: snooze no longer waits two minutes after a steered queued message.
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Steering with queued input leaves Snooze ready at turn end
     Given the user steered a running turn with a queued message
     When the turn finishes

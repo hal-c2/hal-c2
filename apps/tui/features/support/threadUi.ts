@@ -25,6 +25,21 @@ export const threadRows = (ctx: World, rows = sidebar(ctx).rows): ThreadRow[] =>
 /** Titles in list order (every listed row, not only the ones on screen). */
 export const listedTitles = (ctx: World) => threadRows(ctx).map((row) => row.thread.title);
 
+/**
+ * The Working section as a user reads it: open, so its threads are listed. A scenario that
+ * needs a running thread finds it here, where the product default puts it.
+ */
+export async function openWorking(ctx: World): Promise<void> {
+  await ui(ctx);
+  const header = sidebar(ctx).rows.find(
+    (row) => row.kind === "section" && row.section === "working",
+  );
+  if (header?.kind === "section" && !header.expanded) {
+    ctx.host!.dispatch("sidebar.section.toggle", { section: "working" });
+    await flush(ctx);
+  }
+}
+
 export function listedRow(ctx: World, title: string): ThreadRow | undefined {
   return threadRows(ctx).find((row) => row.thread.title === title);
 }
@@ -37,7 +52,7 @@ export function listOrigin(ctx: World): { x: number; y: number } {
   return { x: renderable.x, y: renderable.y };
 }
 
-/** The screen rows of the thread `title`'s lines on screen (a card has four), top to bottom. */
+/** The screen rows of the thread `title`'s lines on screen (a card has three), top to bottom. */
 export function rowLineYs(ctx: World, title: string): number[] {
   const row = listedRow(ctx, title);
   if (!row) throw new Error(`"${title}" is not in the thread list`);
@@ -53,12 +68,10 @@ export function rowLineYs(ctx: World, title: string): number[] {
 export function rowPosition(ctx: World, title: string): { x: number; y: number } {
   const row = listedRow(ctx, title);
   if (!row) throw new Error(`"${title}" is not in the thread list`);
-  // An active thread's card has its title on its second line, inside the card's padding;
+  // An active thread's card has its title on its first line, inside the card's padding;
   // a shelved row's title follows the selection bar and the status dot.
   const card = row.thread.section === "active";
-  const index = sidebar(ctx).lines.findIndex(
-    (line) => line.key === row.key && line.part === (card ? 1 : 0),
-  );
+  const index = sidebar(ctx).lines.findIndex((line) => line.key === row.key && line.part === 0);
   if (index < 0) throw new Error(`"${title}" is not on screen in the thread list`);
   const origin = listOrigin(ctx);
   return { x: origin.x + (card ? 3 : 4), y: origin.y + index };
@@ -89,7 +102,8 @@ export async function clickText(ctx: World, text: string): Promise<void> {
 }
 
 export async function selectThread(ctx: World, title: string): Promise<void> {
-  await ui(ctx);
+  // A running thread is in the Working section, where a user opens it.
+  await openWorking(ctx);
   await click(ctx, rowPosition(ctx, title));
   expect(sidebar(ctx).activeThreadKey).toBe(listedRow(ctx, title)!.key);
 }
@@ -101,7 +115,7 @@ export async function rightClick(ctx: World, at: { x: number; y: number }): Prom
 }
 
 export async function openMenu(ctx: World, title: string): Promise<TuiContextMenuState> {
-  await ui(ctx);
+  await openWorking(ctx);
   await rightClick(ctx, rowPosition(ctx, title));
   const menu = contextMenu(ctx);
   expect(menu?.threadKey).toBe(listedRow(ctx, title)!.key);

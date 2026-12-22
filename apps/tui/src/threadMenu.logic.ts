@@ -14,6 +14,7 @@ export type ThreadContextMenuAction =
   | "copy-path"
   | "copy-branch"
   | "copy-thread-id"
+  | "copy-thread-link"
   | "move"
   | "archive"
   | "delete";
@@ -69,6 +70,7 @@ export function buildThreadContextMenuItems(input: {
     },
     ...(row.thread.branch ? [{ id: "copy-branch" as const, label: "Copy branch" }] : []),
     { id: "copy-thread-id", label: "Copy thread ID" },
+    { id: "copy-thread-link", label: "Copy thread link" },
     ...(input.canMove
       ? [{ id: "move" as const, label: MOVE_THREAD_LABEL, separatorBefore: true }]
       : []),

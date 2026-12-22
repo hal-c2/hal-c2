@@ -17,6 +17,7 @@ interface WireField {
   readonly hidden?: boolean;
   readonly order?: number;
   readonly clearWhenEmpty?: string;
+  readonly default?: unknown;
   readonly options?: ReadonlyArray<{
     readonly value?: string;
     readonly label?: string;
@@ -34,6 +35,8 @@ interface WireProvider {
   readonly auth?: {
     readonly status?: string;
     readonly type?: string;
+    /** The plan the account is on, as the MC words it ("Claude Max Subscription"). */
+    readonly label?: string;
     /** The signed-in account, apart from every text shown as is: shown only on request. */
     readonly email?: string;
   };
@@ -50,6 +53,8 @@ export interface ProviderField {
   readonly options: ReadonlyArray<{ readonly value: string; readonly label: string }>;
   /** A cleared value is saved as an empty string instead of being dropped. */
   readonly keepEmpty: boolean;
+  /** What the MC reads while the field is unset, as text; "" when the manifest names none. */
+  readonly fallback: string;
 }
 
 /**
@@ -89,6 +94,7 @@ export function manifestFields(provider: {
           label: option.label ?? option.value ?? "",
         })),
       keepEmpty: field.clearWhenEmpty === "persist",
+      fallback: field.default === undefined || field.default === null ? "" : String(field.default),
     }));
 }
 
@@ -181,15 +187,18 @@ export function providersSection(host: SectionHost): SettingsSection {
     signIn = null;
   };
 
-  /** What a sign-in's state tells the user: the link to open, else the MC's own words. */
-  const signInText = (state: {
-    readonly phase?: string;
-    readonly message?: string | null;
-    readonly authorizationUrl?: string | null;
-  }) => {
+  /** What a sign-in to `account` tells the user: the link to open, else the MC's own words. */
+  const signInText = (
+    account: "OpenAI" | "Cursor",
+    state: {
+      readonly phase?: string;
+      readonly message?: string | null;
+      readonly authorizationUrl?: string | null;
+    },
+  ) => {
     const link = state.authorizationUrl ?? null;
     if (state.phase === "waiting" && link) {
-      return { message: `Open ${link} to sign in with OpenAI.`, tone: "dim" as const };
+      return { message: `Open ${link} to sign in with ${account}.`, tone: "dim" as const };
     }
     if (!state.message) return null;
     return {
@@ -227,7 +236,7 @@ export function providersSection(host: SectionHost): SettingsSection {
               if (!current()) return;
               record.id = state.flowId ?? record.id;
               record.over = ["succeeded", "failed", "cancelled"].includes(state.phase ?? "");
-              signIn = signInText(state) ?? signIn;
+              signIn = signInText("OpenAI", state) ?? signIn;
               flow =
                 state.flowId &&
                 (state.phase === "waiting" || state.phase === "verifying") &&
@@ -254,6 +263,32 @@ export function providersSection(host: SectionHost): SettingsSection {
             host.refresh();
           },
         ),
+    );
+  };
+
+  /** Signs in to Cursor: the sign-in's own stream tells how it goes, a rejected account in the MC's words. */
+  const connectCursor = (provider: WireProvider) => {
+    stopSignIn?.();
+    const at = visit;
+    const mine = ++attempt;
+    const current = () => visit === at && attempt === mine;
+    stopSignIn =
+      client.subscribeProviderAuth?.(provider.instanceId, (state) => {
+        if (!current()) return;
+        signIn = signInText("Cursor", state) ?? signIn;
+        // Signed in or turned away: the page shows the account the MC kept, if any.
+        if (state.phase === "succeeded" || state.phase === "failed") load();
+        host.refresh();
+      }) ?? null;
+    void host.track(
+      client.mcCall("provider.auth.start", { instanceId: provider.instanceId }).then(
+        () => {},
+        (cause) => {
+          if (!current()) return;
+          signIn = { message: errorText(cause), tone: "warning" };
+          host.refresh();
+        },
+      ),
     );
   };
 
@@ -385,11 +420,18 @@ export function providersSection(host: SectionHost): SettingsSection {
   const fieldRow = (provider: WireProvider, field: ProviderField, config: Json): SectionItem => {
     const stored = config[field.key];
     const text = stored === undefined || stored === null ? "" : String(stored);
+    // A choice shows its option's label, and while unset the default the MC reads.
+    const chosen = field.kind === "choice" && text === "" ? field.fallback : text;
+    const option = field.options.find((candidate) => candidate.value === chosen);
     const shown =
-      field.kind === "secret" ? (text === "" ? "not set" : "set") : text === "" ? "not set" : text;
+      field.kind === "secret"
+        ? text === ""
+          ? "not set"
+          : "set"
+        : (option?.label ?? (text === "" ? "not set" : text));
     const run = () => {
       if (field.kind === "choice" && field.options.length > 0) {
-        const at = field.options.findIndex((option) => option.value === text);
+        const at = field.options.findIndex((candidate) => candidate.value === chosen);
         save(provider, field, field.options[(at + 1) % field.options.length]!.value);
       } else {
         host.ask(
@@ -525,8 +567,23 @@ export function providersSection(host: SectionHost): SettingsSection {
         run: () =>
           edit(provider, (current) => ({ ...current, enabled: provider.enabled === false })),
       });
-      if (provider.status === "warning" && provider.message) {
+      if ((provider.status === "warning" || provider.status === "error") && provider.message) {
         items.push({ kind: "note", text: provider.message, tone: "warning" });
+      }
+      if (provider.auth?.status === "authenticated" && provider.auth.label) {
+        items.push({ kind: "note", text: `Plan: ${provider.auth.label}` });
+      }
+      if (provider.driver === "cursor") {
+        if (provider.auth?.status !== "authenticated") {
+          items.push({
+            kind: "row",
+            id: "connect-cursor",
+            label: "Sign in to Cursor",
+            value: "",
+            run: () => connectCursor(provider),
+          });
+        }
+        if (signIn !== null) items.push({ kind: "note", text: signIn.message, tone: signIn.tone });
       }
       if (provider.driver === "codex") items.push(...codexAccountRows(provider, config));
       if (fields.length === 0) {

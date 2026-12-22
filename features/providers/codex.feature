@@ -5,6 +5,7 @@
 #   https://github.com/pingdotgg/t3code/pull/26555
 #   https://github.com/hal-c2/hal-c2/issues/3367 (a kept app-server that died at a write lost how it ended)
 #   https://github.com/hal-c2/hal-c2/issues/3437 (a failed turn dropped the steers Codex never read)
+#   https://github.com/hal-c2/hal-c2/issues/3562 (a ChatGPT sign-in cancelled while Codex checked it kept the login Codex wrote)
 #   https://github.com/pingdotgg/t3code/pull/36526
 #   https://github.com/pingdotgg/t3code/pull/36331
 #   https://github.com/pingdotgg/t3code/pull/30019
@@ -140,6 +141,7 @@
 #   https://github.com/pingdotgg/t3code/pull/36223
 #   https://github.com/pingdotgg/t3code/pull/27928
 #   https://github.com/pingdotgg/t3code/pull/36501
+#   apps/server-ex/lib/hal_c2/orchestration/applied_model.ex (the model a run's provider ran)
 
 @plugin-codex @mc
 Feature: Codex
@@ -706,7 +708,7 @@ Feature: Codex
 
   # Upstream #25341: Codex reports a used-up ChatGPT sharing allowance as a stream disconnect,
   # which failed the thread with no way to recover.
-  @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: A sharing limit reported as a disconnect leaves the thread limited, not failed
     Given Codex is signed in with a personal ChatGPT plan
     When a turn stops with "stream disconnected before completion: The ChatGPT user has reached their Subscription Sharing usage limit."
@@ -861,6 +863,34 @@ Feature: Codex
     And its account is remembered but no longer signed in
     When the user chooses to use the existing Codex CLI in its provider settings
     Then the instance uses the Codex CLI's own login from then on
+
+  # #3491: a switch saved while a ChatGPT sign-in was open let the sign-in finish under the
+  # old mode, keep the account and report success. The TUI cancels the sign-in before it
+  # switches (#3477); the MC ends it for any client that saves the mode directly.
+  @mc
+  Scenario: Switching Codex to the CLI's login cancels an open ChatGPT sign-in
+    Given the user is connecting ChatGPT to Codex
+    When the user chooses to use the existing Codex CLI in its provider settings
+    Then the ChatGPT sign-in ends as cancelled
+    And no ChatGPT account was connected to the instance
+    And the instance uses the Codex CLI's own login from then on
+
+  # #3562: a ChatGPT sign-in cancelled from a client, or expired, while Codex checked the
+  # account kept the login Codex had already written, so the user was signed in although
+  # they cancelled. The MC notes whether the instance had a login before the sign-in.
+  @mc
+  Scenario Outline: A ChatGPT sign-in that ends unfinished keeps only the login the user already had
+    Given <before>
+    And Codex is checking a ChatGPT account the user approved with OpenAI
+    When <ending>
+    Then the ChatGPT sign-in ends saying "<message>"
+    And <after>
+
+    Examples:
+      | before                                                                     | ending                               | message                                       | after                                            |
+      | the user has a ChatGPT plan and Codex is not signed in on the environment | the user cancels the ChatGPT sign-in | ChatGPT sign-in was cancelled.                | no ChatGPT account was connected to the instance |
+      | the user has a ChatGPT plan and Codex is not signed in on the environment | the ChatGPT sign-in expires          | ChatGPT sign-in expired. Start sign-in again. | no ChatGPT account was connected to the instance |
+      | Codex is connected with a ChatGPT account                                  | the user cancels the ChatGPT sign-in | ChatGPT sign-in was cancelled.                | Codex is still signed in with the account it had |
 
   # The MC carries the email apart from every text a client shows as is (the account's
   # `email`, the sign-in method's `accountEmail`), so the clients can hide it.
@@ -1237,6 +1267,14 @@ Feature: Codex
     When Codex reroutes the turn to "gpt-5.4-mini"
     Then the run records "gpt-5.4-mini" as the model it ran on
     And the thread shows the notice "This turn runs on gpt-5.4-mini, not the selected gpt-5.4."
+
+  # Behind a proxy (CLIProxyAPI and the like) Codex names the model it asked for, not the one
+  # the upstream answered with. The proxy's response says which, but Codex does not pass it on.
+  @backlog @mc
+  Scenario: A Codex turn behind a proxy records the model the upstream answered with
+    Given Codex runs behind a proxy that answers "gpt-5.4" with "gpt-5.4-2026-11-01"
+    When a Codex turn settles
+    Then the run records "gpt-5.4-2026-11-01" as the model it ran on
 
   @mc
   Scenario: Codex without the HAL-C2 tools is given no HAL-C2 instructions
@@ -1810,7 +1848,7 @@ Feature: Codex
     And the turn stays completed
     And a late completion for that command does not bring it back
 
-  @mc @shared @plugin-codex @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @plugin-codex @backlog-desktop @backlog-mobile
   Scenario Outline: /goal drives Codex's own goal
     When the user sends "<input>" in a Codex thread
     Then the thread uses Codex's goal for it
@@ -1825,7 +1863,7 @@ Feature: Codex
       | /goal                |
 
   # Upstream #25426: a Codex goal that Codex does not continue within its window is paused as the run ends.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A Codex goal Codex does not continue is paused when the run ends
     Given a Codex thread is working toward a goal
     When the run ends and Codex does not continue the goal within five seconds
@@ -1841,7 +1879,7 @@ Feature: Codex
 
   # Upstream #23033: an oversized objective reached Codex as a generic start failure, and retrying it
   # could clear the previous goal first.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A goal over Codex's 4,000-character limit is refused before Codex is asked
     Given a Codex thread is working toward "ship the fix"
     When the user sends "/goal" with an objective of 4,100 characters
@@ -2014,7 +2052,7 @@ Feature: Codex
 
   # Upstream #34871: a Codex turn refused by an org-managed requirements policy showed a generic
   # "retry" error instead of naming the rejected setting and advising a different access mode.
-  @mc @shared @plugin-codex @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @plugin-codex @backlog-desktop @backlog-mobile @priority-high
   Scenario Outline: A Codex turn refused by a managed access policy explains why instead of saying retry
     Given a managed Codex policy forbids the thread's approval policy or sandbox mode
     When Codex refuses to <step> with a constraint error for that setting
@@ -2143,7 +2181,7 @@ Feature: Codex
       | is stopped by the user | interrupted |
 
   # Upstream #32188: proxied Codex usage limits keep their reset time.
-  @shared @plugin-cliproxyapi @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @plugin-cliproxyapi @priority-high @backlog-desktop @backlog-mobile
   Scenario: A proxied Codex limit can use the reset time in the failure
     Given the proxy omits the reset from its limits but Codex reports a local retry time
     When the thread reaches that limit

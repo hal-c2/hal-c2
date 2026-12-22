@@ -83,6 +83,7 @@ fn image_picker_instances(offer: &Obj, catalogue: &[Instance]) -> Vec<Json> {
                         "name": if shown.is_empty() { slug } else { shown },
                         "shortName": null,
                         "subProvider": null,
+                        "resolvedModel": null,
                         "isFavorite": false,
                         "isCustom": false,
                         "isNew": false,
