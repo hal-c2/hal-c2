@@ -2817,7 +2817,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
           label: "new subpage",
           placeholder: "title",
           onSubmit: (title) => {
-            send<{ page: SpacePage }>(WS_METHODS.spacePageCreate, {
+            void send<{ page: SpacePage }>(WS_METHODS.spacePageCreate, {
               spaceId: id,
               title,
               parentPageId: parent,
