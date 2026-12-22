@@ -32,6 +32,7 @@ describe("serverUpdateScopeReason", () => {
 function bootUpdates(options: {
   sessionScopes: ReadonlyArray<string> | null;
   localCapabilities?: Record<string, unknown>;
+  holdSession?: boolean;
 }) {
   const providers = [
     {
@@ -60,6 +61,7 @@ function bootUpdates(options: {
       }) as never,
   });
   fake.settings.sessionScopes = options.sessionScopes;
+  fake.settings.session.hold = options.holdSession ?? false;
   fake.settings.on("server.refreshProviders", () => ({ providers }));
   fake.settings.on("server.updateProvider", () => ({
     providers: [
@@ -162,6 +164,41 @@ describe("TUI server update scope gating", () => {
     await host.settled();
     expect(copied).toEqual(["npx hal-c2@1.4.0"]);
     expect(fake.settings.callsTo("server.updateServer")).toEqual([]);
+  });
+
+  it("shows the notice before the session read lands and offers its action only once it allows", async () => {
+    const { fake, host } = bootUpdates({
+      sessionScopes: [
+        "orchestration:read",
+        "orchestration:operate",
+        "access:write",
+        "terminal:operate",
+      ],
+      holdSession: true,
+    });
+    await host.settled();
+
+    // The read is still out: the notice is there, says so, and offers no Update.
+    expect(fake.settings.session.asked).toBeGreaterThan(0);
+    let notice = host.state.get("updateNotice") as TuiUpdateNotice | null;
+    expect(notice?.text).toContain("server is on 1.3.0, behind this app (1.4.0)");
+    expect(notice?.text).toContain("Checking whether this session may update it");
+    expect(notice?.pending).toBe(true);
+    host.dispatch("palette.open");
+    let palette = host.state.get("palette") as { commands: ReadonlyArray<{ id: string }> };
+    expect(palette.commands.some((c) => c.id === "update.notice.open")).toBe(false);
+    expect(palette.commands.some((c) => c.id === "update.notice.dismiss")).toBe(true);
+    host.dispatch("palette.close");
+
+    fake.settings.answerSessions();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    notice = host.state.get("updateNotice") as TuiUpdateNotice | null;
+    expect(notice?.pending).toBeUndefined();
+    expect(notice?.blockedReason).toBeUndefined();
+    expect(notice?.text).toContain('Update it: ^K, "Updates".');
+    host.dispatch("palette.open");
+    palette = host.state.get("palette") as { commands: ReadonlyArray<{ id: string }> };
+    expect(palette.commands.some((c) => c.id === "update.notice.open")).toBe(true);
   });
 
   it("asks again on reopening while an earlier opening's read is out, and drops that read's failure", async () => {
