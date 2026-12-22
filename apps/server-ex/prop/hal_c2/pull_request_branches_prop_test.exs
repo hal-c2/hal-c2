@@ -12,7 +12,7 @@ defmodule HalC2.PullRequestBranchesPropTest do
     past either, or past one read before a given time;
   - a failure is answered again until its wait passes (20 seconds, doubling with each
     failure in a row up to 15 minutes), fresh or not, and one followed by a long quiet
-    starts over;
+    starts over; one a hand refresh meets inside the wait makes the next no longer;
   - readers asking at once share one read and one answer;
   - a forgotten or removed checkout's branches are asked again, and no other's; a
     forgotten pull request's branches are asked again, and no other's;
@@ -27,7 +27,9 @@ defmodule HalC2.PullRequestBranchesPropTest do
     again, a failed look-up shows the branch as unknown without reading a list, and the
     list read is always the one of the server the remote names, as the login it was
     last found to be;
-  - a hand refresh (`fresh: :hand`) asks past every wait, a failure's too;
+  - a hand refresh (`fresh: :hand`) asks past every wait, a failure's too, but not a
+    Forgejo server's rate limit: until its wait passes neither it nor a forget has the
+    list read or the login looked up again;
   - a pooled look-up matches non-fork open pull requests from the repository's held open
     list without asking per branch, falls back per branch only when no same-repo open
     pull request matches, skips the open list when `fresh:` is set, and returns a pooled
@@ -78,7 +80,8 @@ defmodule HalC2.PullRequestBranchesPropTest do
        "state" => "open",
        "headIdentity" => "h2"
      }},
-    {:error, {:failed, "offline"}}
+    {:error, {:failed, "offline"}},
+    {:error, {:rate_limited, "slow down"}}
   ]
   @open {:open, "github.com", "o/r"}
   @open_answers [
@@ -116,7 +119,8 @@ defmodule HalC2.PullRequestBranchesPropTest do
        ],
        complete: true
      }},
-    {:error, {:failed, "offline"}}
+    {:error, {:failed, "offline"}},
+    {:error, {:rate_limited, "slow down"}}
   ]
   # One server's list and another's on the same host, told apart only by the port, each
   # remote's URL, and the server's list read as another login.
@@ -177,7 +181,8 @@ defmodule HalC2.PullRequestBranchesPropTest do
     {:ok, %{pulls: [], complete: false}},
     {:ok, %{pulls: [@pull_x], complete: true}},
     {:ok, %{pulls: [@pull_x, @pull_y], complete: false}},
-    {:error, {:failed, "offline"}}
+    {:error, {:failed, "offline"}},
+    {:error, {:rate_limited, "slow down"}}
   ]
 
   property "each branch's pull request is asked of GitHub once for every reader",
@@ -266,13 +271,13 @@ defmodule HalC2.PullRequestBranchesPropTest do
         ]}},
       {4,
        {:call, __MODULE__, :lookup_pooled,
-        [oneof(@cwds), oneof(@branches), fresh(), boolean(), oneof([:none, "h1", "h2"])]}},
+        [oneof(@cwds), oneof(@branches), hand_fresh(), boolean(), oneof([:none, "h1", "h2"])]}},
       {2, {:call, __MODULE__, :answers, [branch_key(), oneof(@answers)]}},
       {3, {:call, __MODULE__, :answers, [@open, oneof(@open_answers)]}},
       {3, {:call, __MODULE__, :answers, [oneof(@lists), oneof(@list_answers)]}},
       {2,
        {:call, __MODULE__, :resolves,
-        [oneof(@cwds), oneof(Map.keys(@urls)), oneof([:own, :other_login, :error])]}},
+        [oneof(@cwds), oneof(Map.keys(@urls)), oneof([:own, :other_login, :error, :limited])]}},
       {1, {:call, __MODULE__, :forget, [oneof([nil | @cwds])]}},
       {1, {:call, __MODULE__, :drop_checkout, [oneof(@cwds)]}},
       {1, {:call, __MODULE__, :forget_pull_request, [oneof([1, 2, 3])]}},
@@ -286,7 +291,7 @@ defmodule HalC2.PullRequestBranchesPropTest do
 
   defp fresh, do: oneof([false, true, {:since, oneof([0, 1_000, 30_000])}])
 
-  # A status refreshed by hand asks with `:hand`; a pooled GitHub read never does.
+  # A status refreshed by hand asks with `:hand`.
   defp hand_fresh, do: oneof([fresh(), :hand])
 
   defp branch_key, do: {oneof(@cwds), oneof(@branches)}
@@ -321,7 +326,13 @@ defmodule HalC2.PullRequestBranchesPropTest do
     do: put_in(state.github[key], answer)
 
   def next_state(state, _result, {:call, _, :forget, [cwd]}),
-    do: %{state | held: Map.reject(state.held, fn {key, _} -> forgotten?(key, cwd) end)}
+    do: %{
+      state
+      | held:
+          Map.reject(state.held, fn {key, _} ->
+            forgotten?(key, cwd) and not slowed?(state, key)
+          end)
+    }
 
   # The repository's lists stand: removing a checkout changes nothing on the host.
   def next_state(state, _result, {:call, _, :drop_checkout, [cwd]}) do
@@ -337,7 +348,8 @@ defmodule HalC2.PullRequestBranchesPropTest do
   def next_state(state, _result, {:call, _, :forget_pull_request, [number]}) do
     held =
       Map.reject(state.held, fn {key, {answer, _, _, _}} ->
-        repository?(key) or match?({:ok, %{"number" => ^number}}, answer)
+        (repository?(key) and not slowed?(state, key)) or
+          match?({:ok, %{"number" => ^number}}, answer)
       end)
 
     %{state | held: held}
@@ -359,6 +371,7 @@ defmodule HalC2.PullRequestBranchesPropTest do
       {state, {answer, false}, 0}
     else
       answer = state.github[key] || nothing(key)
+      state = prune(state)
       state = put_in(state.held[key], entry(state, key, answer))
       {%{state | known: known(state.known, key, answer)}, {answer, true}, 1}
     end
@@ -397,6 +410,18 @@ defmodule HalC2.PullRequestBranchesPropTest do
   defp step_pooled(state, cwd, branch, fresh, _on_read?, _identity) do
     {state, branch_result, branch_asked} = step_lookup(state, {cwd, branch}, fresh)
     {state, branch_result, {0, branch_asked}, nil}
+  end
+
+  # Each read drops what no longer counts: an answer past its time, a failure past its
+  # long quiet too. Who a remote was read as is then looked up again, slowed or not.
+  defp prune(state) do
+    held =
+      Map.reject(state.held, fn {key, {answer, _, expires, _}} ->
+        quiet = if match?({:error, _}, answer), do: 900_000, else: 0
+        expires + quiet <= state.now and not slowed?(state, key)
+      end)
+
+    %{state | held: held}
   end
 
   defp known(known, {_kind, _, _}, _answer), do: known
@@ -456,9 +481,28 @@ defmodule HalC2.PullRequestBranchesPropTest do
 
   defp in_list({:error, _}, _branch), do: :unknown
 
-  defp held?(_state, _key, :hand), do: false
+  defp held?(state, key, fresh), do: slowed?(state, key) or believed?(state, key, fresh)
 
-  defp held?(state, key, fresh) do
+  # A Forgejo server that said to slow down is left alone until the wait passes: its list
+  # is not read, and who it is read as not looked up.
+  defp slowed?(state, {kind, _, _} = key) when kind in [:list, :reader] do
+    case state.held[key] do
+      {{:error, {:rate_limited, _}}, _, expires, _} ->
+        expires > state.now
+
+      {{:ok, %{api: api, login: login, repository: repository}}, _, _, _} ->
+        slowed?(state, {:list, {api, login}, repository})
+
+      _ ->
+        false
+    end
+  end
+
+  defp slowed?(_state, _key), do: false
+
+  defp believed?(_state, _key, :hand), do: false
+
+  defp believed?(state, key, fresh) do
     case {state.held[key], fresh} do
       {{{:error, _}, _, expires, _}, _} -> expires > state.now
       {{_, _, expires, read}, {:since, ms}} -> expires > state.now and read >= state.now - ms
@@ -481,9 +525,10 @@ defmodule HalC2.PullRequestBranchesPropTest do
   defp entry(state, key, error) do
     failures =
       case state.held[key] do
-        {{:error, _}, failures, expires, _} when expires + 900_000 > state.now -> failures
-        _ -> 0
-      end + 1
+        {{:error, _}, failures, expires, _} when expires > state.now -> failures
+        {{:error, _}, failures, _, _} -> failures + 1
+        _ -> 1
+      end
 
     {error, failures, state.now + min(20_000 * 2 ** (failures - 1), 900_000), state.now}
   end
@@ -592,6 +637,8 @@ defmodule HalC2.PullRequestBranchesPropTest do
   # What the remote at `url` resolves to: its own server as this login (`:own`) or
   # another (`:other_login`, only on the default port's server), or not at all.
   defp resolution(_url, :error), do: {:error, {:unauthenticated, "No matching Forgejo login."}}
+
+  defp resolution(_url, :limited), do: {:error, {:rate_limited, "Forgejo CLI command failed."}}
 
   defp resolution(url, choice) do
     api = @urls[url]

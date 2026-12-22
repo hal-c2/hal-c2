@@ -164,7 +164,7 @@ defmodule HalC2.Orchestration.Settlement do
     summaries =
       if refs == [],
         do: %{},
-        else: guarded(rows, %{}, fn -> HalC2.PullRequests.summaries(refs) end)
+        else: guarded(rows, %{}, fn -> HalC2.PullRequests.summaries(refs, checks: false) end)
 
     projects =
       for row <- rows,
