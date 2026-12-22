@@ -539,7 +539,7 @@ mod CODE-REVIEW-CLAIMS is
   --- another machine has the head and this one has not reviewed it.
   ceq applied(rv(St, Cl, Rd, Hd, E, Ho), S, W) = rv(St, Cl, Rd, S, W, Ho)
     if not active(St) /\ Rd =/= S /\ W =/= nobody .
-  --- a run that could not start waits for a retry or a push.
+  --- a run that could not start waits for a retry or a push, but see polled-behind.
   eq applied(rv(failed, Cl, nosha, S, E, Ho), S, nobody) = rv(failed, Cl, nosha, S, nobody, Ho) .
   --- never reviewed: queued.
   ceq applied(rv(St, Cl, nosha, Hd, E, Ho), S, nobody) = queued(rv(St, Cl, nosha, S, nobody, Ho))
@@ -765,6 +765,18 @@ mod CODE-REVIEW-CLAIMS is
            poll(X, rearm(K == tick or ticks(L1), Bu, Pl))
            periodic(spend(K == tick or ticks(L1), Bu)) counted(X, C))) }
     if R' := (if B then R else applied(R, S, orAway(W, R, S, near(X, C))) fi) .
+  --- ... or a look queues again a review whose run failed before its claim, as the forge
+  --- would not serve its head (behind_due?/2, #3714): any whose checkout failed, as why
+  --- it did is not told here, and at any look, as time is not. Only with fails(F), where
+  --- checkouts fail: elsewhere a review failed so is one the user stopped, which stays.
+  crl [polled-behind] :
+    { mc(X, true, N, rv(failed, false, nosha, S, E, Ho)) looks(X, L1 ; lk(K, S, W, false) ; L2)
+      poll(X, Pl) periodic(Bu) fails(F) C }
+    => { pump(X, set(X, rv(failed, false, nosha, S, E, Ho), queued(rv(failed, false, nosha, S, nobody, Ho)),
+           mc(X, true, N, rv(failed, false, nosha, S, E, Ho)) looks(X, L2)
+           poll(X, rearm(K == tick or ticks(L1), Bu, Pl)) fails(F)
+           periodic(spend(K == tick or ticks(L1), Bu)) counted(X, C))) }
+    if orAway(W, rv(failed, false, nosha, S, E, Ho), S, near(X, C)) == nobody /\ not reoffered(X, C) .
 
   op counted : Id Conf -> Conf .
   eq counted(X, polls(X, F) C) = polls(X, if F < 5 then s F else F fi) C .
