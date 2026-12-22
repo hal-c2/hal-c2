@@ -65,12 +65,16 @@ defmodule HalC2.Codex.ChatGpt do
   # Every path here is under `<data>/secrets/codex/<dir_name>`, a plain or hashed id.
   # sobelow_skip ["Traversal.FileModule"]
   def home(instance) do
-    secrets = Path.join(HalC2.Paths.data_dir(), "secrets")
-    dir = Path.join([secrets, "codex", dir_name(instance)])
+    dir = dir(instance)
+    secrets = dir |> Path.dirname() |> Path.dirname()
     File.mkdir_p!(dir)
     for path <- [secrets, Path.dirname(dir), dir], do: File.chmod(path, 0o700)
     dir
   end
+
+  # Where `home/1` is, without making it.
+  defp dir(instance),
+    do: Path.join([HalC2.Paths.data_dir(), "secrets", "codex", dir_name(instance)])
 
   # Instance ids are the operator's; anything but a plain id is hashed into one.
   defp dir_name(instance) do
@@ -204,7 +208,8 @@ defmodule HalC2.Codex.ChatGpt do
   # The path is under the MC's secrets (`home/1`).
   # sobelow_skip ["Traversal.FileModule"]
   def before(instance) do
-    case File.read(login_path(instance)) do
+    # Read where `home/1` is, without making it: a home that cannot be made has no login.
+    case File.read(Path.join(dir(instance), "auth.json")) do
       {:ok, login} ->
         {:ok, %{login: login, record: record(instance)}}
 
@@ -227,34 +232,84 @@ defmodule HalC2.Codex.ChatGpt do
   a release upgrade, which remembered its account itself), the login goes and the
   remembered account is signed out. The account clients are shown follows, so one a
   usage probe saw while the sign-in ran does not outlive it.
+
+  `:ok`, or `{:error, message}` for the user when what the instance had cannot be
+  put back (the MC's secrets cannot be written): the instance is then signed out, or
+  the message says it may still have the sign-in's login. It never raises, since it
+  runs on the sign-in's process (`HalC2.ProviderAuth`).
   """
+  def discard(instance, _result, before) do
+    restore(instance, before)
+  rescue
+    error in [File.Error, File.RenameError] ->
+      Logger.error(
+        "codex #{instance}: the ChatGPT account it had before a sign-in " <>
+          "was not put back: #{Exception.message(error)}"
+      )
+
+      not_restored(instance, before, :file.format_error(error.reason))
+  end
+
+  # Puts back what the sign-in found, raising a `File` error when it cannot. The record
+  # goes first: a failure after the login is back would otherwise take that login away
+  # (`not_restored/3`).
   # The path is under the MC's secrets (`home/1`).
   # sobelow_skip ["Traversal.FileModule"]
-  def discard(instance, _result, before) do
-    case before do
-      %{login: login, record: record} when is_binary(login) ->
-        put_login!(instance, login)
-        if record, do: put_record(instance, record), else: HalC2.Secrets.delete(secret(instance))
-        # A login with no account remembered: which one it is waits for the next probe.
-        shown = if record, do: shown(record), else: %{}
-        Limits.remember_account(instance, shown)
+  defp restore(instance, %{login: login, record: record}) when is_binary(login) do
+    if record, do: put_record(instance, record), else: HalC2.Secrets.delete(secret(instance))
+    put_login!(instance, login)
+    # A login with no account remembered: which one it is waits for the next probe.
+    Limits.remember_account(instance, if(record, do: shown(record), else: %{}))
+    :ok
+  end
 
-      %{record: record} ->
-        _ = File.rm(login_path(instance))
+  # sobelow_skip ["Traversal.FileModule"]
+  defp restore(instance, %{record: record}) do
+    _ = File.rm(login_path(instance))
 
-        if record,
-          do: put_record(instance, Map.put(record, "signedIn", false)),
-          else: HalC2.Secrets.delete(secret(instance))
+    if record,
+      do: put_record(instance, Map.put(record, "signedIn", false)),
+      else: HalC2.Secrets.delete(secret(instance))
 
-        Limits.remember_account(instance, @unauthenticated)
+    Limits.remember_account(instance, @unauthenticated)
+    :ok
+  end
 
-      nil ->
-        _ = File.rm(login_path(instance))
-        seen(instance, nil)
-        Limits.remember_account(instance, @unauthenticated)
+  # sobelow_skip ["Traversal.FileModule"]
+  defp restore(instance, nil) do
+    _ = File.rm(login_path(instance))
+    seen(instance, nil)
+    Limits.remember_account(instance, @unauthenticated)
+    :ok
+  end
+
+  # What the sign-in found cannot be put back. Its login is removed rather than kept:
+  # the user cancelled it, and maybe signed in with another account than they meant
+  # to, so keeping it would leave Codex on the wrong account. Signed out, they sign in
+  # again with the one they want; when even that removal fails, the message says so.
+  # The path is under the MC's secrets (`home/1`), which is not made again here.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp not_restored(instance, before, reason) do
+    removed? = File.rm(Path.join(dir(instance), "auth.json")) in [:ok, {:error, :enoent}]
+
+    try do
+      record = before && before.record
+      if record, do: put_record(instance, Map.put(record, "signedIn", false))
+    rescue
+      _ in [File.Error, File.RenameError] -> :ok
     end
 
-    :ok
+    if removed?, do: Limits.remember_account(instance, @unauthenticated)
+
+    {:error,
+     "HAL-C2 could not put this Codex's ChatGPT account back as it was before the " <>
+       "sign-in (#{reason}). " <>
+       if(removed?,
+         do: "Codex is signed out: sign in again.",
+         else:
+           "Codex may still be signed in with the account the sign-in connected: " <>
+             "sign out of it."
+       )}
   end
 
   # The account clients are shown for a remembered one.
@@ -542,7 +597,7 @@ defmodule HalC2.Codex.ChatGpt do
     Limits.remember_account(instance, Usage.account(Map.put(record, "type", "chatgpt")))
     :ok
   rescue
-    error in File.Error ->
+    error in [File.Error, File.RenameError] ->
       {:error, "The account could not be saved there: " <> Exception.message(error)}
 
     MatchError ->

@@ -431,6 +431,47 @@ defmodule HalC2.Codex.ChatGptTest do
       end
     end
 
+    # #3619: the rollback ran on the sign-in's process and raised when it could not
+    # write the login back, so a cancel crashed it and left the sign-in's login.
+    test "a cancel that cannot put the login back ends failed, signed out" do
+      had_login()
+      home = ChatGpt.home("codex")
+      {:ok, _} = HalC2.ProviderAuth.subscribe("codex", self())
+      {:ok, %{"flowId" => flow}} = HalC2.ProviderAuth.start(%{"instanceId" => "codex"})
+      await_phase(flow, "waiting")
+      [{server, _}] = Registry.lookup(HalC2.ProviderAuth.Registry, "codex")
+
+      # The instance's home is gone, and its folder cannot be written to make it again.
+      File.rm_rf!(home)
+      File.chmod!(Path.dirname(home), 0o500)
+      on_exit(fn -> File.chmod(Path.dirname(home), 0o700) end)
+
+      {reply, log} =
+        ExUnit.CaptureLog.with_log(fn ->
+          HalC2.ProviderAuth.cancel(%{"instanceId" => "codex", "flowId" => flow})
+        end)
+
+      assert {:ok, %{"phase" => "failed", "message" => message}} = reply
+      assert message =~ "could not put this Codex's ChatGPT account back"
+      assert message =~ "Codex is signed out: sign in again."
+      assert log =~ "codex codex: the ChatGPT account it had before a sign-in was not put back"
+      assert Process.alive?(server)
+      refute HalC2.ProviderAuth.signing_in?("codex")
+      refute File.exists?(Path.join(home, "auth.json"))
+      assert %{"email" => "old@example.com", "signedIn" => false} = ChatGpt.record("codex")
+    end
+
+    # #3619: when the sign-in's login cannot be removed either, the user is told.
+    test "a rollback that cannot remove the sign-in's login says so" do
+      File.mkdir_p!(Path.join(login_file(), "in-the-way"))
+      before = %{login: "{}", record: %{"email" => "old@example.com", "signedIn" => true}}
+
+      assert {:error, message} = ChatGpt.discard("codex", nil, before)
+      assert message =~ "could not put this Codex's ChatGPT account back"
+      assert message =~ "may still be signed in with the account the sign-in connected"
+      assert %{"email" => "old@example.com", "signedIn" => false} = ChatGpt.record("codex")
+    end
+
     # #3540: a sign-in worker running `login/4` from before #3533 saved its account
     # itself and exited `:normal`, or `{:shutdown, {:succeeded, message}}`. New code
     # never ends that way, so the old worker is faked inside the sign-in's process.

@@ -574,8 +574,8 @@ defmodule HalC2.ProviderAuth do
         # A sign-in that outlived the way it signs in saves nothing and does not
         # succeed, even if it ended before this process heard of the change.
         _ when outlived? ->
-          if drop_login?(flow, reason), do: discard(state.instance, flow, reason)
-          finish(state, "cancelled", text(state, :mode_changed))
+          dropped = if drop_login?(flow, reason), do: discard(state.instance, flow, reason)
+          finish(state, "cancelled", text(state, :mode_changed), dropped)
 
         :normal ->
           succeeded(state, text(state, :succeeded))
@@ -627,12 +627,16 @@ defmodule HalC2.ProviderAuth do
   # Drops what a flow that is not kept may have written (`discard/3`, for the modules
   # whose sign-in writes something HAL-C2 keeps), given what the flow found
   # (`before/1`). It removes a file and a record of the MC's own, never calling the
-  # agent, so it runs on this process.
+  # agent, so it runs on this process. `{:error, message}` when what the instance had
+  # could not be put back, which the flow ends with (`finish/4`), else `:ok`.
   defp discard(instance, flow, reason) do
     module = auth_module(flow.kind)
     result = with {:shutdown, {:signed_in, result}} <- reason, do: result, else: (_ -> nil)
 
-    if exports?(module, :discard, 3), do: module.discard(instance, result, flow[:before])
+    case exports?(module, :discard, 3) && module.discard(instance, result, flow[:before]) do
+      {:error, message} -> {:error, message}
+      _ -> :ok
+    end
   end
 
   # What the instance has before a flow starts (`before/1` of the modules whose
@@ -786,9 +790,14 @@ defmodule HalC2.ProviderAuth do
         0 -> nil
       end
 
-    if drop? or drop_login?(flow, reason), do: discard(state.instance, flow, reason)
-    finish(%{state | flow: nil}, phase, message)
+    dropped = if drop? or drop_login?(flow, reason), do: discard(state.instance, flow, reason)
+    finish(%{state | flow: nil}, phase, message, dropped)
   end
+
+  # A flow whose rollback (`discard/3`) failed ends failed, saying what the instance
+  # is left with, whatever ended it.
+  defp finish(state, _phase, _message, {:error, message}), do: finish(state, "failed", message)
+  defp finish(state, phase, message, _dropped), do: finish(state, phase, message)
 
   # A finished flow keeps its id, so clients can tell which sign-in ended.
   defp finish(state, phase, message) do
