@@ -4533,6 +4533,9 @@ defmodule HalC2.Orchestration do
   end
 
   defp dispatch_message(thread_id, command) do
+    # A send may start the queue's first run (`behind_ready_queue/4`), as `start_next/1` does.
+    :ok = HalC2.Orchestration.Delegation.drop_stale_notices(thread_id)
+
     decide = fn state ->
       {changes, result} = decide_dispatch(state, thread_id, command)
       titling = if match?({:ok, d} when d != :sent, result), do: first_title(state, command)
