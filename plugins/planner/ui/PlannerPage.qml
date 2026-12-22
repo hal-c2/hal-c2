@@ -166,6 +166,11 @@ Item {
     // The pull request the Link PR field names, as `owner/name#12` or by its web address,
     // or null. An address `Plan.ref/2` would not keep would quietly link the pull request
     // on github.com instead of its own host, so one is no pull request here. So is an IPv6 literal host, which only an agent can send.
+    // GitLab writes a merge request `!12`, known by its link, as the MC does.
+    function sigil(url) {
+        return /\/-\/merge_requests\/\d+(?:[\/?#]|$)/.test(url ?? "") ? "!" : "#";
+    }
+
     function pullRequestRef(text) {
         const given = text.trim();
         // A `.` or `..` owner or name is no repository; the MC would refuse the link.
@@ -661,7 +666,7 @@ Item {
         case "link":
             {
                 const ref = fields.pullRequest ?? fields.issue ?? {};
-                return qsTr("Link %1 to %2#%3").arg(title).arg(ref.repository ?? "").arg(ref.number ?? "");
+                return qsTr("Link %1 to %2").arg(title).arg((ref.repository ?? "") + page.sigil(ref.url) + (ref.number ?? ""));
             }
         default:
             {
@@ -1755,7 +1760,7 @@ Item {
                             spacing: 6
 
                             Line {
-                                text: qsTr("PR %1#%2 %3 · %4").arg(pull.modelData.repository).arg(pull.modelData.number).arg(pull.modelData.title ?? "").arg(pull.modelData.state ?? "")
+                                text: qsTr("PR %1 %2 · %3").arg(pull.modelData.repository + page.sigil(pull.modelData.url) + pull.modelData.number).arg(pull.modelData.title ?? "").arg(pull.modelData.state ?? "")
                                 elide: Text.ElideRight
                                 wrapMode: Text.NoWrap
                             }

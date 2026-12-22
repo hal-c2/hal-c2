@@ -91,8 +91,11 @@ export function changeText(change: RunChange, items: ReadonlyArray<PlanItem> | u
       const ref = (fields.pullRequest ?? fields.issue ?? {}) as {
         repository?: string;
         number?: number;
+        url?: string;
       };
-      return `Link ${title} to ${ref.repository ?? ""}#${ref.number ?? ""}`;
+      // GitLab writes a merge request `!12`, known by its link, as the MC does.
+      const mark = /\/-\/merge_requests\/\d+(?:[/?#]|$)/u.test(ref.url ?? "") ? "!" : "#";
+      return `Link ${title} to ${ref.repository ?? ""}${mark}${ref.number ?? ""}`;
     }
     default: {
       const record = (item ?? {}) as unknown as Record<string, unknown>;

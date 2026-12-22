@@ -290,6 +290,21 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     end
   end
 
+  step "{string} is merged on GitLab and the MC reads it", %{args: [pr]} = context do
+    assert {"GitLab", _, _} = @away[pr]
+    context |> gitlab_answers(:merged) |> read()
+  end
+
+  step "the agent of {string} is woken about {string} by that name",
+       %{args: [thread, pr]} = context do
+    context = woken_once(context, thread, pr)
+    {_, _, url} = @away[pr]
+    assert context.wake["notification"]["summary"] == "#{pr}: merged"
+    assert context.wake["text"] =~ "Merge request #{pr} #{url} needs your attention:"
+    refute context.wake["text"] =~ String.replace(pr, "!", "#")
+    context
+  end
+
   # A read a minute, as the sync sweeps, each refused for want of a connection;
   # upstream's watch gave up after eight (#29450).
   step "the host cannot be reached for {int} minutes", %{args: [minutes]} = context do
@@ -1313,9 +1328,7 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     assert context.wake["text"] =~
              "call subscribe_pull_request on it again only if it is still open"
 
-    # A wake names every pull request `repository#number`, a GitLab merge request too.
-    assert context.wake["notification"]["summary"] ==
-             "#{String.replace(pr, "!", "#")}: stopped watching, access refused"
+    assert context.wake["notification"]["summary"] == "#{pr}: stopped watching, access refused"
 
     context
   end
@@ -1567,12 +1580,15 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     ])
   end
 
-  defp gitlab_answers(context, title) do
+  defp gitlab_answers(context, :merged), do: gitlab_answers(context, "MR 12", "merged")
+  defp gitlab_answers(context, title), do: gitlab_answers(context, title, "opened")
+
+  defp gitlab_answers(context, title, state) do
     mr = %{
       "iid" => 12,
       "title" => title,
       "description" => "",
-      "state" => "opened",
+      "state" => state,
       "draft" => false,
       "source_branch" => "feature/12",
       "target_branch" => "main",
