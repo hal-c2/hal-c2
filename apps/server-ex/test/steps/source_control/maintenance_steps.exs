@@ -17,6 +17,7 @@ defmodule HalC2.Steps.SourceControl.Maintenance do
   # The plugin installs when a scenario enables it, so its modules are not compiled yet.
   @compile {:no_warn_undefined, HalC2Plugins.Maintenance}
   import ExUnit.Assertions
+  import HalC2.Test.Shell, only: [sh: 1]
 
   alias HalC2.Flows
   alias HalC2.Steps.Plugins.Fixtures
@@ -438,6 +439,11 @@ defmodule HalC2.Steps.SourceControl.Maintenance do
 
   step "its branch is pushed to {string}", %{args: [_repository]} = context do
     assert remote_branches(context) == [run!(context)["branch"]]
+
+    # As `git push -u` leaves it, for a later push from the worktree.
+    assert World.git!(await_worktree(context.thread), ~w(rev-parse --abbrev-ref @{upstream})) ==
+             "origin/#{run!(context)["branch"]}"
+
     context
   end
 
@@ -555,6 +561,84 @@ defmodule HalC2.Steps.SourceControl.Maintenance do
     World.git!(path, ~w(add -A))
     World.git!(path, ["commit", "-q", "-m", "chore(deps): keep what was left"])
     assert World.git!(path, ~w(status --porcelain)) == ""
+    context
+  end
+
+  # --- commits after the report ----------------------------------------------------------
+
+  step "the commit its agent reported is amended", context do
+    path = await_worktree(context.thread)
+    World.git!(path, ["commit", "-q", "--amend", "-m", "chore(deps): reworded"])
+    refute World.git!(path, ~w(rev-parse HEAD)) == context.sha
+    context
+  end
+
+  # The git the plugin reads with commits on the branch as soon as it has listed the
+  # commits after the reported one, so before the push.
+  step "another commit lands on its branch once its description is made", context do
+    path = await_worktree(context.thread)
+    script = Path.join(context.mc.home, "git-committing")
+
+    File.write!(script, """
+    #!/bin/sh
+    git "$@"
+    code=$?
+    case " $* " in
+      *" log "*#{sh(context.sha)}..*)
+        git -C #{sh(path)} commit -q --allow-empty -m "docs: landed late" >/dev/null 2>&1
+        ;;
+    esac
+    exit $code
+    """)
+
+    File.chmod!(script, 0o755)
+    prior = Application.get_env(:hal_c2, :git_command)
+    Application.put_env(:hal_c2, :git_command, script)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      if prior,
+        do: Application.put_env(:hal_c2, :git_command, prior),
+        else: Application.delete_env(:hal_c2, :git_command)
+    end)
+
+    Map.put(context, :lands_late, "docs: landed late")
+  end
+
+  step "its description says only {string} came after the report and its checks",
+       %{args: [subject]} = context do
+    path = await_worktree(context.thread)
+    pushed = pushed_commit(context)
+
+    # The commit that landed during the opening is on the branch, and was not pushed.
+    if late = context[:lands_late],
+      do: assert(World.git!(path, ~w(log -1 --format=%s)) == late)
+
+    assert World.git!(path, ["log", "--format=%s", "#{context.sha}..#{pushed}"]) == subject
+    short = World.git!(path, ["rev-parse", "--short", pushed])
+    [note, report] = String.split(opened_body(context), "\n\nMaintenance of ", parts: 2)
+
+    assert note ==
+             "This commit came after the report below, and the report's checks did not cover it:" <>
+               "\n\n- #{short} `#{subject}`"
+
+    assert report =~ "`npm test`: passed"
+    context
+  end
+
+  step "its description says its branch was rewritten after the report, naming no commit",
+       context do
+    [note, _report] = String.split(opened_body(context), "\n\nMaintenance of ", parts: 2)
+    assert note =~ "was rewritten after the report below"
+    refute note =~ "\n"
+    refute note =~ "reworded"
+    context
+  end
+
+  step "its description is the report and nothing else", context do
+    body = opened_body(context)
+    assert String.starts_with?(body, "Maintenance of #{context.repository}, ")
+    assert String.ends_with?(body, "## Gate\n\n`npm test`: passed")
+    refute body =~ "keep what was left"
     context
   end
 
@@ -1161,6 +1245,18 @@ defmodule HalC2.Steps.SourceControl.Maintenance do
   defp await_status(context, status) do
     {_, context} = await_run(context, &(&1["status"] == status))
     context
+  end
+
+  # The description the run's one pull request was opened with.
+  defp opened_body(context) do
+    [call] = World.cli_calls(context, "pr create")
+    call["stdin"]
+  end
+
+  # The commit the fake GitHub has the run's branch at.
+  defp pushed_commit(context) do
+    bare = Path.join(System.fetch_env!("HAL_C2_FAKE_REMOTES"), "#{context.repository}.git")
+    World.git!(bare, ["rev-parse", "refs/heads/#{run!(context)["branch"]}"])
   end
 
   # The maintenance branches the fake GitHub has.
