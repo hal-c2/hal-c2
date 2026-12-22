@@ -349,19 +349,17 @@ Item {
                 spacing: 6
 
                 StatusIcon {
-                    visible: page.loopGuard === null
+                    visible: page.loopGuard === null && page.environment.length > 0
                     name: "circle-dashed"
                     motion: "pulse"
                     size: Theme.icon.sm
                     color: page.muted
                 }
 
-                Text {
+                Line {
                     objectName: "tokenEconomizerLoopGuard"
                     Layout.fillWidth: true
-                    color: page.muted
-                    wrapMode: Text.Wrap
-                    font.pixelSize: Theme.type.meta.size
+                    visible: true
                     text: {
                         const guard = page.loopGuard;
                         if (guard === null)
@@ -389,12 +387,12 @@ Item {
                     Layout.fillWidth: true
                     spacing: 8
 
-                    Text {
+                    Line {
                         Layout.fillWidth: true
+                        visible: true
                         text: qsTr("%1 · %2 · %3").arg(Format.dateTime(recent.modelData.at)).arg(recent.modelData.action === "stop" ? qsTr("offered to stop") : qsTr("redirected")).arg(recent.modelData.reason ?? "")
-                        color: page.muted
                         elide: Text.ElideRight
-                        font.pixelSize: Theme.type.meta.size
+                        wrapMode: Text.NoWrap
                     }
 
                     ShellButton {
@@ -500,12 +498,10 @@ Item {
                     color: page.muted
                 }
 
-                Text {
+                Line {
                     objectName: "tokenEconomizerImport"
                     Layout.fillWidth: true
-                    color: page.muted
-                    wrapMode: Text.Wrap
-                    font.pixelSize: Theme.type.meta.size
+                    visible: true
                     text: {
                         const history = page.skills?.history ?? {};
                         const left = page.leftOut(history);
@@ -578,11 +574,9 @@ Item {
                     Layout.fillWidth: true
                     spacing: 8
 
-                    Text {
+                    Line {
                         Layout.fillWidth: true
-                        color: page.muted
-                        wrapMode: Text.Wrap
-                        font.pixelSize: Theme.type.meta.size
+                        visible: true
                         text: qsTr("Dropped: %1, never staged or learned again").arg(dropped.modelData)
                     }
 
@@ -711,11 +705,11 @@ Item {
                             width: parent.width
                             spacing: 8
 
-                            Text {
+                            Line {
                                 Layout.fillWidth: true
-                                color: page.muted
+                                visible: true
                                 elide: Text.ElideRight
-                                font.pixelSize: Theme.type.meta.size
+                                wrapMode: Text.NoWrap
                                 text: held.modelData.away ? qsTr("Away on another machine, holding nothing off until it comes back: %1").arg(held.modelData.thread) : qsTr("Holding pruning off: %1").arg(held.modelData.thread)
                             }
 
