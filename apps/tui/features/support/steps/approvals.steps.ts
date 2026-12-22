@@ -541,7 +541,7 @@ step("the agent proposed a plan and the thread is idle", async (ctx: ThreadWorld
     proposedPlans: [plan("plan-1", planMarkdown("Add caching"), 5, { turnId: "turn-1" } as never)],
   }));
   expect(hostState(ctx, "mode")).toBe("compose");
-  expect(plain(hostState(ctx, "timeline").header.right.text)).toStartWith("idle");
+  expect(plain(hostState(ctx, "timeline").header.right.text)).toStartWith("Idle");
 });
 
 step("the timeline shows a plan card titled {string}", async (ctx: ThreadWorld, title: string) => {
