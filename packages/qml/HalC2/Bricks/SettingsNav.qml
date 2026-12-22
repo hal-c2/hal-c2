@@ -108,6 +108,10 @@ Rectangle {
     property real topInset: 0
     // The way back to the thread; a window of their own closes instead.
     property bool backButton: true
+    // A phone, where this list is a screen of its own: everything pressed is
+    // a finger's height, and no section is marked, as none is open beside it.
+    property bool touchRows: false
+    readonly property int controlHeight: touchRows ? Math.max(44, Theme.control.md) : Theme.control.md
 
     Item {
         objectName: "settingsNavTitleBand"
@@ -135,8 +139,10 @@ Rectangle {
             spacing: 8
 
             ShellButton {
+                objectName: "settingsBack"
                 visible: nav.backButton
                 subtle: true
+                implicitHeight: nav.controlHeight
                 iconName: "arrow-left"
                 Accessible.name: qsTr("Back")
                 onClicked: Shell.dispatch("settings.back")
@@ -165,6 +171,7 @@ Rectangle {
             Layout.leftMargin: Theme.space.sm
             Layout.rightMargin: Theme.space.sm
             Layout.bottomMargin: Theme.space.sm
+            implicitHeight: nav.controlHeight
             placeholderText: qsTr("Search settings")
             Accessible.name: qsTr("Search settings")
             text: nav.route !== null ? (nav.route.search ?? "") : ""
@@ -185,6 +192,7 @@ Rectangle {
             Layout.bottomMargin: Theme.space.sm
             Layout.maximumWidth: nav.width - 2 * Theme.space.sm
             subtle: true
+            implicitHeight: nav.controlHeight
             // A quiet way back, not a call to action.
             font.weight: Font.Normal
             tint: Theme.palette.color("inkSecondary", "#b8bdc7")
@@ -257,14 +265,14 @@ Rectangle {
                     objectName: "settingsRow" + entry.index
 
                     readonly property bool isResult: modelData.result
-                    readonly property bool current: !isResult && nav.currentSection === modelData.to
+                    readonly property bool current: !isResult && !nav.touchRows && nav.currentSection === modelData.to
                     readonly property bool emphasized: current && row.Window.active
                     // The list's keyboard cursor, drawn while the list holds focus.
                     readonly property bool cursor: entry.ListView.isCurrentItem && list.activeFocus
 
                     width: parent.width
                     // TODO(hal-c2/ljos-ui#1303): follow macOS NSTableViewDefaultSizeMode (24 / 28 / 32) once exposed.
-                    implicitHeight: isResult ? Math.max(Theme.control.md + Theme.type.caption.lineHeight + Theme.space.xs, implicitContentHeight + topPadding + bottomPadding) : Theme.control.md
+                    implicitHeight: isResult ? Math.max(nav.controlHeight + Theme.type.caption.lineHeight + Theme.space.xs, implicitContentHeight + topPadding + bottomPadding) : nav.controlHeight
                     topPadding: 4
                     bottomPadding: 4
                     leftPadding: 16
