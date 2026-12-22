@@ -2080,7 +2080,9 @@ defmodule HalC2.Orchestration do
   # The background items and provider subagents a stopped session left running, ended
   # as interrupted; none while a run is active, its process up and the work its own.
   # A task the thread delegated runs on in its own thread, and a monitor that runs for
-  # the life of a session (`persistent`) is not listed.
+  # the life of a session (`persistent`) is not listed. A provider thread's roster
+  # (`pendingBackgroundTasks`, written only by imports: the source's runtime's work,
+  # which no runtime here owns or ends) empties with it.
   defp left_work(state) do
     at = Entities.now()
     ended = %{"status" => "interrupted", "completedAt" => at, "updatedAt" => at}
@@ -2108,9 +2110,20 @@ defmodule HalC2.Orchestration do
               &Map.merge(&1, Map.merge(ended, %{"streaming" => false, "statusDetail" => @left}))
             )
 
+    rosters =
+      for %{"pendingBackgroundTasks" => [_ | _]} = thread <-
+            StreamState.list(state, "provider-thread"),
+          do:
+            upsert(
+              state,
+              "provider-thread",
+              thread["id"],
+              &Map.merge(&1, %{"pendingBackgroundTasks" => [], "updatedAt" => at})
+            )
+
     if Enum.any?(StreamState.list(state, "run"), &(&1["status"] in @active_statuses)),
       do: [],
-      else: Enum.reject(subagents ++ items, &is_nil/1)
+      else: Enum.reject(subagents ++ items ++ rosters, &is_nil/1)
   end
 
   # A runtime runs under its provider plugin's sessions supervisor (`HalC2.Plugins`).

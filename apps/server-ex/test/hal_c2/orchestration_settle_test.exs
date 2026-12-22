@@ -299,6 +299,53 @@ defmodule HalC2.OrchestrationSettleTest do
              "has background work"
   end
 
+  # hal-c2#3521: an import brings a provider thread's roster (`pendingBackgroundTasks`)
+  # in from its source, work that source's runtime ran and none here owns or ends.
+  # Settling the thread, or releasing its session, ends it with the session's other
+  # work; a roster on a thread that is not released stays.
+  for how <- [:settled, :released] do
+    test "an imported roster ends when the thread is #{how}", %{thread_id: thread_id} do
+      {:ok, _} = Orchestration.dispatch(%{"type" => "thread.unsnooze", "threadId" => thread_id})
+
+      {:ok, _} =
+        HalC2.Streams.commit(thread_id, :thread, [
+          {"run", "run-1", %{"s" => %{"id" => "run-1", "ordinal" => 1, "status" => "completed"}}},
+          {"provider-thread", "pt-1",
+           %{
+             "s" => %{
+               "id" => "pt-1",
+               "appThreadId" => thread_id,
+               "pendingBackgroundTasks" => [
+                 %{"taskId" => "src-agent", "taskType" => "local_agent"},
+                 %{"taskId" => "src-bash", "taskType" => "local_bash"}
+               ]
+             }
+           }}
+        ])
+
+      :ok = HalC2.Streams.flush_shell(thread_id)
+      {"thread", row} = HalC2.Shell.row(node(), thread_id)
+      assert [%{"taskId" => "src-agent"}] = row["pendingBackgroundTasks"]
+      assert length(row["runningBackgroundTasks"]) == 2
+
+      end_session(unquote(how), thread_id)
+      :ok = HalC2.Streams.flush_shell(thread_id)
+
+      assert StreamState.get(stream(thread_id), "provider-thread")["pt-1"][
+               "pendingBackgroundTasks"
+             ] == []
+
+      {"thread", row} = HalC2.Shell.row(node(), thread_id)
+      assert row["pendingBackgroundTasks"] == []
+      assert row["runningBackgroundTasks"] == []
+    end
+  end
+
+  defp end_session(:settled, thread_id),
+    do: {:ok, _} = Orchestration.dispatch(%{"type" => "thread.settle", "threadId" => thread_id})
+
+  defp end_session(:released, thread_id), do: :ok = Orchestration.release_session(thread_id)
+
   # A question the agent asked in the background is answered with a message, so it does
   # not block settling; settling dismisses it unanswered.
   test "settling dismisses questions the agent asked in the background", %{thread_id: thread_id} do

@@ -1343,6 +1343,65 @@ defmodule HalC2.Steps.Threads do
     Map.put(context, :thread, @released)
   end
 
+  # A thread a previous server's import brought in: its source's Claude session listed
+  # a background subagent and a background command on its provider thread
+  # (`pendingBackgroundTasks`), work no runtime here owns. The subagent holds the
+  # thread Waiting.
+  step "a previous server's Claude thread ended its turn with background work running in its session",
+       context do
+    World.put_os_env("FAKE_CLAUDE_PROCESS_IDS", "1")
+    context = World.fake_providers(context)
+    id = "v2-#{String.downcase(@released)}"
+    at = "2026-09-01T10:00:00.000Z"
+
+    thread =
+      v2_thread(id, @released)
+      |> Map.delete("projectId")
+      |> Map.merge(%{
+        "modelSelection" => %{"instanceId" => "claudeAgent", "model" => "sonnet"},
+        "runtimeMode" => "full-access",
+        "interactionMode" => "default"
+      })
+
+    roster = [
+      %{"taskId" => "src-agent-1", "taskType" => "local_agent", "description" => "Survey"},
+      %{"taskId" => "src-bash-1", "taskType" => "local_bash", "description" => "npm run dev"}
+    ]
+
+    events = [
+      {"thread", id, "thread.created", at, thread},
+      {"thread", id, "provider-thread.updated", at,
+       %{
+         "id" => "pt-v2",
+         "appThreadId" => id,
+         "providerInstanceId" => "claudeAgent",
+         "driver" => "claudeAgent",
+         "status" => "idle",
+         "nativeThreadRef" => %{"driver" => "claudeAgent", "nativeId" => "src-session"},
+         "lastRunOrdinal" => 1,
+         "pendingBackgroundTasks" => roster
+       }},
+      {"thread", id, "run.updated", at,
+       %{
+         "id" => "run-v2",
+         "threadId" => id,
+         "ordinal" => 1,
+         "status" => "completed",
+         "providerInstanceId" => "claudeAgent",
+         "providerThreadId" => "pt-v2"
+       }}
+    ]
+
+    {log, _} = v2_log(context, events, [@released]).v2_log
+    assert {:ok, %{streams: 1}} = HalC2.Import.V2.run(log, HalC2.Store)
+    context = %{context | mc: Mc.restart(context.mc), clients: %{}}
+    context = context |> put_in([:threads, @released], id) |> Map.put(:thread, @released)
+
+    row = World.await_row(id, &(length(&1["runningBackgroundTasks"] || []) == 2))
+    assert [%{"taskId" => "src-agent-1"}] = row["pendingBackgroundTasks"]
+    context
+  end
+
   step "the thread is archived", context do
     id = World.thread_id(context, context.thread)
     {:ok, _} = HalC2.Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => id})
@@ -1423,7 +1482,7 @@ defmodule HalC2.Steps.Threads do
       |> Enum.group_by(& &1["runId"], & &1["status"])
 
     assert Enum.sort(by_run[second["id"]]) == ["running", "running"]
-    refute Enum.any?(by_run[first["id"]], &(&1 in ["pending", "running", "waiting"]))
+    refute Enum.any?(by_run[first["id"]] || [], &(&1 in ["pending", "running", "waiting"]))
     context
   end
 

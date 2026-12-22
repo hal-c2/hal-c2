@@ -33,7 +33,9 @@ defmodule HalC2.ClaudeSessionPropTest do
   (Upstream #36569). Claude's process exiting between turns ends that work too, and so
   does the user force stopping a later turn on the same process, which kills the
   runtime: the subagents read as interrupted, not running and not failed
-  (hal-c2#3319). Plan
+  (hal-c2#3319). Settling a thread whose runtime died (killed, never running its
+  terminate) ends the work it left listed (hal-c2#3504), and the work an import's
+  source listed on the thread's provider thread with it (hal-c2#3521). Plan
   mode Claude entered itself lasts one turn: the next one runs in the thread's mode. A
   prompt Claude acknowledges but never starts a turn for fails, keeps the process, and
   keeps no room in the conversation for an answer that is not coming (#1735), unless
@@ -256,7 +258,31 @@ defmodule HalC2.ClaudeSessionPropTest do
     try do
       calls = [
         {:turn, [1, "claude-opus-4-6", true, :background]},
-        {:die_and_settle, []},
+        {:die_and_settle, [false]},
+        {:turn, [2, "claude-opus-4-6", true, :background]},
+        {:stop, []}
+      ]
+
+      commands =
+        for {{name, args}, n} <- Enum.with_index(calls, 1),
+            do: {:set, {:var, n}, {:call, __MODULE__, name, args}}
+
+      {history, state, result} = run_commands(__MODULE__, commands)
+      assert result == :ok, HalC2.Prop.report(commands, history, state, result)
+    after
+      stop_case()
+    end
+  end
+
+  # hal-c2#3521, as rare: an imported thread's roster, its source's background work,
+  # ends with the session the user settles, and the next turn's work is its own.
+  test "settling a thread ends the background work its import listed" do
+    start(false, true)
+
+    try do
+      calls = [
+        {:turn, [1, "claude-opus-4-6", true, :background]},
+        {:die_and_settle, [true]},
         {:turn, [2, "claude-opus-4-6", true, :background]},
         {:stop, []}
       ]
@@ -484,7 +510,7 @@ defmodule HalC2.ClaudeSessionPropTest do
     do: [
       {4, {:call, __MODULE__, :exit_between_turns, []}},
       {4, {:call, __MODULE__, :force_stop, [n, model, fast]}},
-      {4, {:call, __MODULE__, :die_and_settle, []}}
+      {4, {:call, __MODULE__, :die_and_settle, [boolean()]}}
     ]
 
   defp cut_off(_state), do: []
@@ -523,7 +549,7 @@ defmodule HalC2.ClaudeSessionPropTest do
     do: state.session and state.background
 
   # A thread the user settles has its background work cut off by a runtime that died.
-  def precondition(%{held: nil} = state, {:call, _, :die_and_settle, []}),
+  def precondition(%{held: nil} = state, {:call, _, :die_and_settle, [_imported]}),
     do: state.session and state.background
 
   def precondition(%{held: nil} = state, {:call, _, :force_stop, [_n, model, fast]}),
@@ -600,7 +626,7 @@ defmodule HalC2.ClaudeSessionPropTest do
   def next_state(state, _result, {:call, _, :exit_between_turns, []}),
     do: %{state | session: false, background: false}
 
-  def next_state(state, _result, {:call, _, :die_and_settle, []}),
+  def next_state(state, _result, {:call, _, :die_and_settle, [_imported]}),
     do: %{state | session: false, background: false}
 
   def next_state(state, _result, {:call, _, :force_stop, [_n, _model, _fast]}),
@@ -803,9 +829,9 @@ defmodule HalC2.ClaudeSessionPropTest do
     do: interrupted?(seen.ended)
 
   # Settling releases the dead runtime's session, which ends the work it left listed
-  # (hal-c2#3504).
-  def postcondition(_state, {:call, _, :die_and_settle, []}, seen),
-    do: seen == %{listed: [], running: []}
+  # (hal-c2#3504), and what an import listed on its provider thread (hal-c2#3521).
+  def postcondition(_state, {:call, _, :die_and_settle, [_imported]}, seen),
+    do: seen == %{listed: [], running: [], roster: []}
 
   def postcondition(_state, {:call, _, :force_stop, _}, seen),
     do: seen.status == "interrupted" and interrupted?(seen.ended)
@@ -1118,8 +1144,11 @@ defmodule HalC2.ClaudeSessionPropTest do
 
   # Claude's runtime dies without its terminate/2 (killed) while the background work
   # it ran still runs, so nothing ended that work, and the user settles the thread:
-  # what the thread still lists and marks running.
-  def die_and_settle do
+  # what the thread still lists and marks running. An `imported` thread's provider
+  # thread also lists work its import's source ran (`pendingBackgroundTasks`), as a
+  # thread imported from a previous server whose session ran background work does.
+  def die_and_settle(imported) do
+    if imported, do: import_roster()
     [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, @tid)
     # The release reads the sidebar row, which has long caught up with the turn's end.
     HalC2.Streams.flush_shell(@tid)
@@ -1142,7 +1171,36 @@ defmodule HalC2.ClaudeSessionPropTest do
           type in ~w(command_execution subagent) and status in ~w(pending running waiting),
           do: item["id"]
 
-    %{listed: row["runningBackgroundTasks"], running: running}
+    roster =
+      for thread <- StreamState.list(current(@tid), "provider-thread"),
+          task <- thread["pendingBackgroundTasks"] || [],
+          do: task["taskId"]
+
+    %{listed: row["runningBackgroundTasks"], running: running, roster: roster}
+  end
+
+  defp import_roster do
+    roster = [
+      %{"taskId" => "src-agent", "taskType" => "local_agent", "description" => "Survey"},
+      %{"taskId" => "src-bash", "taskType" => "local_bash", "description" => "npm run dev"}
+    ]
+
+    {:ok, _} =
+      HalC2.Streams.transact(@tid, :thread, fn state ->
+        changes =
+          for thread <- StreamState.list(state, "provider-thread"),
+              change =
+                Orchestration.upsert(
+                  state,
+                  "provider-thread",
+                  thread["id"],
+                  &Map.put(&1, "pendingBackgroundTasks", roster)
+                ),
+              change != nil,
+              do: change
+
+        {changes, {:ok, changes}}
+      end)
   end
 
   # The user force stops a turn Claude holds open on the process up while background
