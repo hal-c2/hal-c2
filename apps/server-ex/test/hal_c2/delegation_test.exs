@@ -1663,6 +1663,14 @@ defmodule HalC2.Orchestration.DelegationTest do
   end
 
   describe "the user's Stop of a child whose task a stale item holds open (upstream #32307)" do
+    # The Stop of a failed run answers that it is not interruptible.
+    test "ends the task of a child whose run failed" do
+      delegate("failed")
+      stale_item()
+      assert {:ok, _} = stop_task()
+      assert task()["status"] == "failed"
+    end
+
     test "ends the task with the child's answer" do
       delegate("completed")
       answered("m1", "cr", "Done.")
