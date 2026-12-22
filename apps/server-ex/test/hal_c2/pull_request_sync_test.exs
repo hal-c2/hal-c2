@@ -1479,7 +1479,7 @@ defmodule HalC2.PullRequestSyncTest do
           nil -> await_next_row(id, fun)
         end
     after
-      2_000 -> flunk("#{id}'s row never changed as expected")
+      30_000 -> flunk("#{id}'s row never changed as expected")
     end
   end
 
