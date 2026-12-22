@@ -202,6 +202,51 @@ defmodule HalC2.Codex.ChatGptTest do
       assert ChatGpt.record("codex") == nil
     end
 
+    test "the idle state names the login source the instance switched to" do
+      {:ok, auth} = HalC2.ProviderAuth.subscribe("codex", self())
+      # The methods are read off the process, and may be in before the subscriber.
+      unless auth["methods"], do: await_idle("hal-c2", [%{"id" => "chatgpt"}])
+      assert auth["credentialOwner"] == "hal-c2"
+
+      set_mode(%{"setupMode" => "existing"})
+      await_idle("provider", [])
+
+      set_mode(%{"setupMode" => "managed"})
+      await_idle("hal-c2", [%{"id" => "chatgpt"}])
+    end
+
+    # A release upgrade (`HalC2.Upgrade.Appup`) keeps the process, which migrates
+    # its state through `code_change/3`.
+    test "a sign-in open across a release upgrade is still cancelled by the switch" do
+      {:ok, _} = HalC2.ProviderAuth.subscribe("codex", self())
+      {:ok, %{"flowId" => flow}} = HalC2.ProviderAuth.start(%{"instanceId" => "codex"})
+      await_phase(flow, "waiting")
+      [{server, _}] = Registry.lookup(HalC2.ProviderAuth.Registry, "codex")
+      ref = Process.monitor(:sys.get_state(server).flow.worker)
+
+      # The state of a process from before flows kept their kind: it watches no
+      # settings, and neither it nor its flow knows its kind.
+      :ok = :sys.suspend(server)
+      Settings.unwatch(server)
+
+      :sys.replace_state(server, fn state ->
+        state |> Map.delete(:kind) |> Map.update!(:flow, &Map.delete(&1, :kind))
+      end)
+
+      :ok = :sys.change_code(server, HalC2.ProviderAuth, :old, [])
+      :ok = :sys.resume(server)
+      # The process watches settings again once it has handled what it sent itself.
+      _ = :sys.get_state(server)
+
+      set_mode(%{"setupMode" => "existing"})
+
+      assert %{"message" => message} = await_phase(flow, "cancelled")
+      assert message =~ "no longer signs in through HAL-C2"
+      assert_receive {:DOWN, ^ref, :process, _, :killed}, 5_000
+      await_idle("provider", [])
+      assert Process.alive?(server)
+    end
+
     defp set_mode(config) do
       {:ok, _} =
         Settings.update(fn settings ->
@@ -209,6 +254,14 @@ defmodule HalC2.Codex.ChatGptTest do
             Map.update(providers, "codex", config, &Map.merge(&1, config))
           end)
         end)
+    end
+
+    defp await_idle(owner, methods) do
+      assert_receive {:hal_c2_provider_auth, "codex",
+                      %{"credentialOwner" => ^owner, "methods" => listed}},
+                     15_000
+
+      if Enum.map(listed, &Map.take(&1, ["id"])) != methods, do: await_idle(owner, methods)
     end
 
     defp await_phase(flow, phase) do

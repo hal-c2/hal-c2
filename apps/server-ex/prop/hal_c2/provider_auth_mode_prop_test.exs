@@ -6,7 +6,9 @@ defmodule HalC2.ProviderAuthModePropTest do
   switch was saved, but before the sign-in's process heard of it, saves nothing
   (its login is discarded) and ends cancelled, never succeeded. While the instance
   is on the CLI's login it does not sign in here. Only a flow finished under the
-  mode it started in saves its account.
+  mode it started in saves its account. The state names the mode's credential owner
+  and methods, flow or not. A release upgrade from before flows kept their kind
+  (`code_change/3`) changes none of this.
   """
 
   use ExUnit.Case, async: false
@@ -24,7 +26,8 @@ defmodule HalC2.ProviderAuthModePropTest do
     @moduledoc false
     # Stands in for `HalC2.Codex.ChatGpt`: a browser interaction, then an account
     # for the server to save or discard, each counted.
-    def methods(_instance), do: {:ok, [%{"id" => "chatgpt", "name" => "C", "type" => "agent"}]}
+    def methods(_instance), do: {:ok, methods()}
+    def methods, do: [%{"id" => "chatgpt", "name" => "C", "type" => "agent"}]
 
     def login(_instance, _method, server, flow_id) do
       interaction = %{"type" => "browser", "id" => "i", "url" => "https://x.test/#{flow_id}"}
@@ -93,7 +96,8 @@ defmodule HalC2.ProviderAuthModePropTest do
       {3, {:call, __MODULE__, :start, []}},
       {2, {:call, __MODULE__, :finish, []}},
       {2, {:call, __MODULE__, :set_mode, [elements(~w(managed existing))]}},
-      {2, {:call, __MODULE__, :finish_then_switch, []}}
+      {2, {:call, __MODULE__, :finish_then_switch, []}},
+      {1, {:call, __MODULE__, :upgrade, []}}
     ])
   end
 
@@ -108,8 +112,13 @@ defmodule HalC2.ProviderAuthModePropTest do
 
     result == reply and auth["phase"] == next.phase and
       Stub.counts() == {next.saved, next.discarded} and
-      ProviderAuth.changing?(@instance) == next.flow
+      ProviderAuth.changing?(@instance) == next.flow and
+      {auth["credentialOwner"], auth["methods"]} == idle(next.mode)
   end
+
+  # Who keeps the instance's credentials, and how it signs in here.
+  defp idle("managed"), do: {"hal-c2", Stub.methods()}
+  defp idle("existing"), do: {"provider", []}
 
   # What the call answers and the model after it.
   defp expect(%{mode: "existing"} = state, {:call, _, op, []}) when op in [:start, :finish],
@@ -130,6 +139,8 @@ defmodule HalC2.ProviderAuthModePropTest do
     do: {:ok, %{state | mode: "existing", flow: false, phase: "cancelled"}}
 
   defp expect(state, {:call, _, :set_mode, [mode]}), do: {:ok, %{state | mode: mode}}
+
+  defp expect(state, {:call, _, :upgrade, []}), do: {:ok, state}
 
   defp expect(state, {:call, _, :finish_then_switch, []}),
     do:
@@ -173,10 +184,10 @@ defmodule HalC2.ProviderAuthModePropTest do
     {short(reply), auth()}
   end
 
+  # The state is told the mode's owner after it ends a flow of the other mode.
   def set_mode(mode) do
-    flow = :sys.get_state(server()).flow
     put_mode(mode)
-    if flow != nil and mode == "existing", do: await(&(&1["phase"] == "cancelled"))
+    await_idle(mode)
     {:ok, auth()}
   end
 
@@ -195,8 +206,32 @@ defmodule HalC2.ProviderAuthModePropTest do
 
     put_mode("existing")
     :ok = :sys.resume(server())
-    await(&(&1["phase"] == "cancelled"))
+    await_idle("existing")
     {:ok, auth()}
+  end
+
+  # The process from before is suspended, given the state it had then (no settings
+  # watch, no kind of its own or its flow's), and migrated as a relup does.
+  def upgrade do
+    server = server()
+    mode = if :sys.get_state(server).kind == :codex, do: "managed", else: "existing"
+    :ok = :sys.suspend(server)
+    HalC2.Settings.unwatch(server)
+
+    :sys.replace_state(server, fn state ->
+      Map.update!(Map.delete(state, :kind), :flow, &(&1 && Map.delete(&1, :kind)))
+    end)
+
+    :ok = :sys.change_code(server, ProviderAuth, :old, [])
+    :ok = :sys.resume(server)
+    # Settings are watched again, and the idle state read again.
+    await_idle(mode)
+    {:ok, auth()}
+  end
+
+  defp await_idle(mode) do
+    {owner, _methods} = idle(mode)
+    await(&(&1["credentialOwner"] == owner and is_list(&1["methods"])))
   end
 
   defp put_mode(mode) do

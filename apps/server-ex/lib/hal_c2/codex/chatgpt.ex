@@ -194,12 +194,15 @@ defmodule HalC2.Codex.ChatGpt do
 
   @doc """
   Drops the login a sign-in (`login/4`) left in the instance's home, which Codex
-  wrote before the instance stopped being managed: nothing of it is kept.
+  wrote before the instance stopped being managed: nothing of it is kept, and a
+  remembered account is signed out, its login gone. `result` is nil for a sign-in
+  from before a release upgrade, which remembered its account itself.
   """
   # The path is under the MC's secrets (`home/1`).
   # sobelow_skip ["Traversal.FileModule"]
   def discard(instance, _result) do
     _ = File.rm(login_path(instance))
+    seen(instance, nil)
     :ok
   end
 

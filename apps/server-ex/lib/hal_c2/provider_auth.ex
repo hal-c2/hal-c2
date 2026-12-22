@@ -19,7 +19,8 @@ defmodule HalC2.ProviderAuth do
   A flow keeps the way it signs in (`kind/1`) from its start. A settings change
   that signs the instance in another way, such as a Codex instance switched to the
   Codex CLI's own login, cancels it; a flow that finishes after such a change
-  saves nothing (the module's `discard/2`) and ends cancelled, not succeeded.
+  saves nothing (the module's `discard/2`) and ends cancelled, not succeeded. The
+  idle state then names the new way's credential owner and methods.
 
   A flow belongs to the client that started it (its `owner/2`; `nil` is the MC
   itself, which may act on any flow). Only the owner answers or cancels it, and while it runs no one else starts
@@ -225,23 +226,46 @@ defmodule HalC2.ProviderAuth do
     Process.flag(:trap_exit, true)
     # A change of how the instance signs in ends its flow.
     :ok = HalC2.Settings.watch(self())
-    read_methods(instance)
 
     {:ok,
-     %{
+     read_methods(%{
        instance: instance,
        auth: idle(instance, nil),
        methods: nil,
        watchers: %{},
        flow: nil,
-       stopping: nil
-     }}
+       stopping: nil,
+       kind: kind(instance)
+     })}
   end
 
-  defp read_methods(instance) do
+  # A process from before a release upgrade watches no settings, and neither it nor
+  # its flow knows its kind: both take the instance's current one, and the idle
+  # state is read again once settings are watched.
+  @impl true
+  def code_change(_old_vsn, state, _extra) do
+    kind = kind(state.instance)
+    unless Map.has_key?(state, :kind), do: send(self(), :watch_settings)
+
+    {:ok,
+     state
+     |> Map.put_new(:kind, kind)
+     |> Map.update!(:flow, fn
+       %{} = flow -> Map.put_new(flow, :kind, kind)
+       nil -> nil
+     end)}
+  end
+
+  # The methods of the way the instance signs in now, as `{:methods, kind, result}`;
+  # an instance that does not sign in here has none.
+  defp read_methods(%{kind: :none} = state),
+    do: %{state | methods: [], auth: Map.put(state.auth, "methods", [])}
+
+  defp read_methods(%{instance: instance, kind: kind} = state) do
     server = self()
-    module = auth_module(kind(instance))
-    Task.start(fn -> send(server, {:methods, module.methods(instance)}) end)
+    module = auth_module(kind)
+    Task.start(fn -> send(server, {:methods, kind, module.methods(instance)}) end)
+    state
   end
 
   defp idle(instance, message) do
@@ -253,10 +277,12 @@ defmodule HalC2.ProviderAuth do
       "expiresAt" => nil,
       "message" => message,
       "interaction" => nil,
-      "credentialOwner" => if(codex?(instance), do: "hal-c2", else: "provider"),
+      "credentialOwner" => credential_owner(instance),
       "_owner" => nil
     }
   end
+
+  defp credential_owner(instance), do: if(codex?(instance), do: "hal-c2", else: "provider")
 
   @impl true
   def handle_call({:subscribe, pid, ref}, _from, state) do
@@ -288,7 +314,13 @@ defmodule HalC2.ProviderAuth do
         true -> method_id || default_method(state.instance, methods)
       end
 
-    refusal = if not codex?(state.instance), do: HalC2.Acp.sign_in_refusal(state.instance)
+    refusal =
+      case kind(state.instance) do
+        :codex -> nil
+        # Switched away since `call/2` let the request through.
+        :none -> "This provider does not sign in here."
+        _acp -> HalC2.Acp.sign_in_refusal(state.instance)
+      end
 
     if refusal do
       {:reply, error(state.instance, "start", refusal), state}
@@ -395,21 +427,25 @@ defmodule HalC2.ProviderAuth do
   end
 
   @impl true
-  def handle_info({:methods, {:ok, methods}}, state) do
+  def handle_info({:methods, kind, {:ok, methods}}, %{kind: kind} = state) do
     state = %{state | methods: methods}
     {:noreply, publish(state, %{"methods" => methods})}
   end
 
   # Methods already listed stay; the user is told why they could not be read again.
-  def handle_info({:methods, {:error, message}}, state) do
+  def handle_info({:methods, kind, {:error, message}}, %{kind: kind} = state) do
     state = %{state | methods: state.methods || []}
     {:noreply, publish(state, %{"methods" => state.methods, "message" => message})}
   end
 
-  def handle_info(:refresh, state) do
-    read_methods(state.instance)
-    {:noreply, state}
-  end
+  # The methods of a way the instance no longer signs in.
+  def handle_info({:methods, _kind, _result}, state), do: {:noreply, state}
+
+  # A read started before a release upgrade (`code_change/3`).
+  def handle_info({:methods, result}, state),
+    do: handle_info({:methods, state.kind, result}, state)
+
+  def handle_info(:refresh, state), do: {:noreply, read_methods(state)}
 
   def handle_info({:logged_out, worker, result}, %{stopping: %{worker: worker}} = state),
     do: logged_out(state, result)
@@ -452,11 +488,20 @@ defmodule HalC2.ProviderAuth do
   def handle_info({:expire, flow_id}, %{flow: %{id: flow_id}} = state),
     do: {:noreply, end_flow(state, "failed", text(state, :expired))}
 
-  # The instance signs in another way now: its flow is over.
-  def handle_info({:hal_c2_settings, _mc, _settings}, %{flow: %{kind: kind}} = state) do
-    if kind(state.instance) == kind,
-      do: {:noreply, state},
-      else: maybe_stop(end_flow(state, "cancelled", text(state, :mode_changed)))
+  # The instance signs in another way now: its flow is over, and its idle state
+  # names the new way.
+  def handle_info({:hal_c2_settings, _mc, _settings}, state) do
+    kind = kind(state.instance)
+    state = end_outlived(state, kind)
+    maybe_stop(if kind == state.kind, do: state, else: switch_kind(state, kind))
+  end
+
+  # Settings are watched from a release upgrade on (`code_change/3`), and the idle
+  # state from before may name a way the instance no longer signs in.
+  def handle_info(:watch_settings, state) do
+    :ok = HalC2.Settings.watch(self())
+    kind = kind(state.instance)
+    maybe_stop(switch_kind(end_outlived(state, kind), kind))
   end
 
   def handle_info({:EXIT, worker, reason}, %{flow: %{worker: worker} = flow} = state) do
@@ -471,7 +516,9 @@ defmodule HalC2.ProviderAuth do
           module.discard(state.instance, result)
           finish(state, "cancelled", text(state, :mode_changed))
 
+        # A ChatGPT sign-in from before a release upgrade saved its account itself.
         _ when outlived? ->
+          if flow.kind == :codex and saved?(reason), do: module.discard(state.instance, nil)
           finish(state, "cancelled", text(state, :mode_changed))
 
         :normal ->
@@ -503,6 +550,21 @@ defmodule HalC2.ProviderAuth do
   def handle_info(_message, state), do: {:noreply, state}
 
   # --- helpers ---------------------------------------------------------------------
+
+  defp saved?(:normal), do: true
+  defp saved?({:shutdown, {:succeeded, _message}}), do: true
+  defp saved?(_reason), do: false
+
+  defp end_outlived(%{flow: %{kind: kind}} = state, kind), do: state
+  defp end_outlived(%{flow: nil} = state, _kind), do: state
+  defp end_outlived(state, _kind), do: end_flow(state, "cancelled", text(state, :mode_changed))
+
+  # The idle state of the way the instance signs in now: its credential owner, and its
+  # methods once they are read again.
+  defp switch_kind(state, kind) do
+    state = %{state | kind: kind, methods: nil, auth: Map.delete(state.auth, "methods")}
+    publish(read_methods(state), %{"credentialOwner" => credential_owner(state.instance)})
+  end
 
   # Signed out, or not: the flow is gone either way, and so is its owner.
   defp logged_out(state, result) do
@@ -652,12 +714,14 @@ defmodule HalC2.ProviderAuth do
   defp codex?(instance), do: HalC2.Codex.ChatGpt.managed?(instance)
 
   # How `instance` signs in here now: through Google (Antigravity), with a ChatGPT
-  # account HAL-C2 connects (Codex), or as any other ACP agent does.
+  # account HAL-C2 connects (Codex), as any other ACP agent does, or not here at all
+  # (`:none`, such as a Codex instance on the Codex CLI's own login).
   defp kind(instance) do
     cond do
       antigravity?(instance) -> :antigravity
       codex?(instance) -> :codex
-      true -> :acp
+      HalC2.Acp.agent?(instance) -> :acp
+      true -> :none
     end
   end
 
@@ -688,7 +752,7 @@ defmodule HalC2.ProviderAuth do
 
   defp text(:antigravity, instance, key), do: antigravity_text(instance, key)
   defp text(:codex, _instance, key), do: codex_text(key)
-  defp text(:acp, _instance, key), do: generic_text(key)
+  defp text(_kind, _instance, key), do: generic_text(key)
 
   defp codex_text(key) do
     case key do
