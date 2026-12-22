@@ -171,7 +171,9 @@ export function createAgentsPanel(deps: {
             {
               label: "Stop the worker",
               description:
-                "Its run is interrupted, with what it delegated; the thread that started it is told.",
+                runId === null
+                  ? "Its task is ended, with what it delegated; the thread that started it is told."
+                  : "Its run is interrupted, with what it delegated; the thread that started it is told.",
               value: "stop",
             },
             { label: "Keep it running", description: "Nothing is stopped.", value: "keep" },
