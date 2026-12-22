@@ -202,10 +202,6 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   let timeline: TimelineState | null = null;
   // Set while Ctrl+Home loads the turns before the ones held, a page at a time, to reach the first message.
   let pendingStart: string | null = null;
-  // What the current Ctrl+Home request is waiting on: whether the page was seen loading, and the
-  // error that was already showing when it was asked (a fresh failure differs or follows loading).
-  let startSawLoading = false;
-  let startAskedError: string | null = null;
   let pendingOlder: { readonly detailId: string; readonly rowCount: number } | null = null;
   let scrollSeq = 0;
 
@@ -588,17 +584,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     pendingStart = null;
     if (detail && page?.hasMore) {
       pendingStart = detail.id;
-      if (!page.loadingOlder) askStartPage(detail.id);
-      else startSawLoading = true;
+      if (!page.loadingOlder) client.loadOlderThreadTurns(detail.id as never);
       return;
     }
     scrollToFirstRows();
-  };
-
-  const askStartPage = (id: string) => {
-    startSawLoading = false;
-    startAskedError = page?.error ?? null;
-    client.loadOlderThreadTurns(id as never);
   };
 
   const scrollToFirstRows = () => {
@@ -615,15 +604,16 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     if (pendingStart !== detail?.id) {
       pendingStart = null;
     } else if (page?.loadingOlder) {
-      startSawLoading = true;
-    } else if (page?.error && (startSawLoading || page.error !== startAskedError)) {
-      // The request failed and hasMore is still true: asking again would loop on the same failure.
+      return;
+    } else if (page?.error) {
+      // Starting a request clears the error (threads.ts loadEarlier), so one here means the last
+      // request failed; hasMore is still true, and asking again would loop on the same failure.
       pendingStart = null;
       store.setStatus(`Could not load earlier turns: ${page.error}`, "error");
     } else if (page?.hasMore) {
       // The last request ended with the cursor moved: ask for the next page. (One asked too early
       // is answered "busy" by the history controller.)
-      askStartPage(detail.id);
+      client.loadOlderThreadTurns(detail.id as never);
     } else {
       pendingStart = null;
       scrollToFirstRows();
