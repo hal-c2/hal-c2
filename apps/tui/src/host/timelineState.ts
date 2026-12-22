@@ -760,7 +760,10 @@ function workingText(
 }
 
 /** The header's word for the session, or for the approval it waits on. */
-function headerState(detail: OrchestrationThread & TuiThreadExtras, approvalCount: number) {
+export function headerState(
+  detail: Pick<OrchestrationThread, "session"> & TuiThreadExtras,
+  approvalCount: number,
+) {
   if (approvalCount > 0) return AGENT_STATES.approval.word;
   switch (detail.session?.status) {
     case "running":
