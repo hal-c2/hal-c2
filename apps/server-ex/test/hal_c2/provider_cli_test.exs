@@ -174,6 +174,38 @@ defmodule HalC2.ProviderCliTest do
     assert ProviderCli.env(["git", "status"], env) == env
   end
 
+  test "a dispatcher named as the binary path finds its CLI on the instance's own PATH",
+       %{tmp_dir: dir} do
+    Env.put_app(:home, dir)
+    start_supervised!(HalC2.Settings)
+
+    dispatcher = dispatcher(dir, "claude")
+    cli(dir, "one/claude", "echo one")
+    own = Path.dirname(cli(dir, "own/claude", "echo own"))
+    path = "#{Path.dirname(dispatcher)}:#{own}:#{Path.join(dir, "one")}:/usr/bin:/bin"
+
+    {:ok, _} =
+      HalC2.Settings.update(
+        &Map.put(&1, "providerInstances", %{
+          "work" => %{
+            "driver" => "claudeAgent",
+            "environment" => [%{"name" => "PATH", "value" => path}],
+            "config" => %{"binaryPath" => dispatcher}
+          }
+        })
+      )
+
+    env = Enum.to_list(HalC2.Settings.instance_env("work"))
+    assert ProviderCli.env([dispatcher], env) == env
+
+    {:ok, %{reader: reader}} = HalC2.Subprocess.start([dispatcher], env: env, scope: false)
+    assert_receive {:subprocess_lines, ^reader, ["own"]}, 5_000
+
+    # A project's PATH is no instance's: the copy that runs still goes ahead there.
+    project = [{"PATH", path <> ":/project"}]
+    assert ProviderCli.env([dispatcher], project) != project
+  end
+
   test "a dispatcher with no CLI behind it is not shown as one", %{tmp_dir: dir} do
     dispatcher(dir, "claude")
     argv = ProviderCli.command("claudeAgent", ["claude"])

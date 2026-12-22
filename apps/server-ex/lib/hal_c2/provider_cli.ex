@@ -23,7 +23,8 @@ defmodule HalC2.ProviderCli do
   run the next CLI of that name on the PATH. A dispatcher stays the program that is
   started, whichever copy runs, and `env/2` makes that copy the next one it finds.
 
-  An instance whose own variables set `PATH` picks its CLI by that PATH, when it starts.
+  An instance whose own variables set `PATH` picks its CLI by that PATH, when it starts,
+  also through a dispatcher its `binaryPath` names.
 
   Test seams (application env): `:provider_cli_mise` (the mise to ask, false for none),
   `:provider_cli_skip_dirs` (PATH folders not searched) and `:provider_cli_clock` (the
@@ -210,18 +211,20 @@ defmodule HalC2.ProviderCli do
   @doc """
   `env`, the variables `argv` is started with, for an Omarchy dispatcher: with the folder of
   the copy that runs on its PATH ahead of any other that has a CLI of that name, which makes
-  it the one the dispatcher finds. Any other program's are left as they are.
+  it the one the dispatcher finds. Any other program's are left as they are, and so is a
+  `PATH` an instance's own variables set.
   """
   # A copy that npm installed under mise's Node brings that Node's folder along: the
   # user's global Node, behind whatever a project's environment put ahead.
   @spec env([String.t()], [{String.t(), String.t()}]) :: [{String.t(), String.t()}]
   def env(argv, env) do
     exe = program(argv)
+    given = List.last(for {"PATH", path} <- env, do: path)
 
     with true <- is_binary(exe) and dispatcher?(exe),
+         false <- given != nil and given in own_paths(),
          %{cli: cli} <- choose(name(exe)) do
-      given = for {"PATH", path} <- env, do: path
-      path = List.last(given) || HalC2.Subprocess.Env.clean()["PATH"] || ""
+      path = given || HalC2.Subprocess.Env.clean()["PATH"] || ""
 
       Enum.reject(env, &match?({"PATH", _}, &1)) ++ [{"PATH", ahead(path, cli, name(exe))}]
     else
@@ -581,6 +584,16 @@ defmodule HalC2.ProviderCli do
 
   defp binary_path?(instance), do: Settings.instance_setting(instance, "binaryPath") != nil
   defp own_path(instance), do: Settings.instance_env(instance)["PATH"]
+
+  # `env/2` is given a program's variables and not whose they are. An instance's PATH goes
+  # over the project's (`HalC2.ProjectEnvironment.merge/3`), so it arrives as it was set.
+  defp own_paths,
+    do:
+      for(
+        {id, _} <- Settings.settings()["providerInstances"] || %{},
+        path = own_path(id),
+        do: path
+      )
 
   # Where a project's own mise or npm settings do not reach the CLI.
   defp at_home do
