@@ -15,6 +15,7 @@ use serde_json::{Map, Value, json};
 
 use super::keybinding::{press_key, send_key, set_key_focus};
 use super::settings::publish_themes;
+use super::user_shell::layout_id;
 use super::{add_project as palette, plugin};
 use crate::brick::{self, Brick, Shown, key_event};
 use crate::harness::{Outcome, Q, Steps, at, show, text};
@@ -374,6 +375,57 @@ fn appearance_list(world: &mut World) -> Outcome<Brick> {
         720.0,
         900.0,
     )
+}
+
+/// Settings → Appearance tall enough for its layouts to be in the window.
+fn layouts_page(world: &mut World) -> Outcome<Brick> {
+    shown_or(
+        world,
+        "import QtQuick\nimport HalC2.Bricks\nAppearanceSettings { width: 720; height: 3600 }\n",
+        720.0,
+        3600.0,
+    )
+}
+
+/// The tile of the layout offered as `title`.
+fn layout_tile(world: &mut World, title: &str) -> Outcome<(Brick, ObjectId)> {
+    let page = layouts_page(world)?;
+    let id = layout_id(world, title)?;
+    let tile = page.item(world, &format!("layout:{id}"))?;
+    Ok((page, tile))
+}
+
+/// The button `label` of the layout `title`, when it has it.
+fn layout_button(
+    world: &mut World,
+    title: &str,
+    label: &str,
+) -> Outcome<(Brick, Option<ObjectId>)> {
+    let (page, tile) = layout_tile(world, title)?;
+    let name = match label {
+        "Try" => "try",
+        "Keep" => "keep",
+        "Back to what I had" => "back",
+        other => fail!("a layout has no \"{other}\""),
+    };
+    let button = page.visible_in(world, tile, name)?;
+    if let Some(button) = button {
+        let read = page.text_of(world, button, "text");
+        expect!(read == label, "the {name} button reads \"{read}\"");
+    }
+    Ok((page, button))
+}
+
+fn layout_offers(world: &mut World, title: &str, labels: &[&str]) -> Outcome {
+    for label in ["Try", "Keep", "Back to what I had"] {
+        let shown = layout_button(world, title, label)?.1.is_some();
+        expect!(
+            shown == labels.contains(&label),
+            "the {title} layout {} \"{label}\"",
+            if shown { "offers" } else { "does not offer" }
+        );
+    }
+    Ok(())
 }
 
 /// Which theme the list marks as drawn in `appearance`.
@@ -824,6 +876,66 @@ pub fn register(steps: &mut Steps) {
                 },
             )
         },
+    );
+
+    // The layouts, further down the same page.
+    steps.step(
+        "the user looks at the layouts in Settings → Appearance",
+        |world, _, _| layouts_page(world).map(|_| ()),
+    );
+    steps.step(
+        "each layout has a picture and a line on what it is",
+        |world, _, _| {
+            let layouts = world.state("shellLayouts")["layouts"].clone();
+            let layouts = layouts.as_array().cloned().unwrap_or_default();
+            expect!(layouts.len() > 1, "{} layouts are offered", layouts.len());
+            for layout in layouts {
+                let (page, tile) = layout_tile(world, &text(&layout["title"]))?;
+                let picture = page.visible_in(world, tile, "picture")?;
+                let line = text(&layout["description"]);
+                expect!(
+                    picture.is_some()
+                        && !line.is_empty()
+                        && page.shows_under(world, tile, &line)?,
+                    "the tile of {} has {}",
+                    show(&layout),
+                    if picture.is_some() {
+                        "no line"
+                    } else {
+                        "no picture"
+                    }
+                );
+            }
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("the {Q} layout is said to be {Q}"),
+        |world, c, _| {
+            let (page, tile) = layout_tile(world, &c[0])?;
+            let note = page.visible_in(world, tile, "note")?;
+            let read = note.map_or_else(String::new, |note| page.text_of(world, note, "text"));
+            expect!(read == c[1], "the {} layout is said to be \"{read}\"", c[0]);
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("the user presses {Q} on the {Q} layout"),
+        |world, c, _| {
+            let (page, Some(button)) = layout_button(world, &c[1], &c[0])? else {
+                fail!("the {} layout does not offer \"{}\"", c[1], c[0]);
+            };
+            let (x, y) = page.at(world, button, 0.5, 0.5)?;
+            world.click_at(x, y)?;
+            world.sync()
+        },
+    );
+    steps.step(&format!("the {Q} layout offers {Q}"), |world, c, _| {
+        layout_offers(world, &c[0], &[&c[1]])
+    });
+    steps.step(
+        &format!("the {Q} layout offers {Q} and {Q}"),
+        |world, c, _| layout_offers(world, &c[0], &[&c[1], &c[2]]),
     );
 
     // The keyboard: the dialogs over a message field holding it, as the composer does.

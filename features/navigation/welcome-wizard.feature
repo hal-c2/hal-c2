@@ -29,7 +29,8 @@
 
 Feature: Welcome wizard
   A new installation, or a first visit to the hosted app, walks the user through connecting
-  computers, checking agents and importing projects. Existing workspaces skip it.
+  computers, checking agents, importing projects and choosing how the app looks. Existing
+  workspaces skip it.
 
   Rule: When the wizard appears
 
@@ -766,11 +767,54 @@ Feature: Welcome wizard
       Then the repository's main checkout is offered as a project to import
       And HAL-C2's own managed worktrees remain excluded
 
+  Rule: Make it yours
+
+    # The last step, once there is something to look at: the wizard itself
+    # changes as the user chooses.
+    @desktop
+    Scenario: Setup ends with how the app looks
+      When the user continues without importing projects
+      Then it is titled "Make it yours"
+      And the user can choose a color scheme, a theme and a layout
+      And the wizard says where to find them later
+
+    @desktop
+    Scenario: What is chosen shows at once and is kept when setup ends
+      Given the user is on the last step
+      When the user chooses the dark scheme and the "Minimal" layout there
+      Then the wizard is dark and the "Minimal" layout is being tried
+      When the user starts using HAL-C2
+      Then the app opens
+      And the dark scheme and the "Minimal" layout are kept
+
+    @desktop
+    Scenario: The last step is passed in one press
+      Given the user is on the last step
+      When the user starts using HAL-C2
+      Then the app opens
+      And the look and the layout are as they were
+
+    @desktop
+    Scenario: After an import the last step still leads to the imported project
+      Given the user imported a project
+      Then it is titled "Make it yours"
+      When the user starts using HAL-C2
+      Then the app opens in the imported project
+
+    # The phone has one layout and no wizard: it opens on pairing. Its themes
+    # and scheme are in Settings › Appearance.
+    @backlog @mobile
+    Scenario: A new phone offers its look once it is paired
+      Given the phone was just paired for the first time
+      When the app opens
+      Then the user can choose a color scheme and a theme, or pass over them in one press
+
   Rule: Moving through the wizard
 
     @desktop
     Scenario: The user can skip configuring agents and importing projects
       When the user continues without importing projects
+      And the user starts using HAL-C2
       Then the app opens
 
     @desktop

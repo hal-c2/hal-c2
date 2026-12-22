@@ -253,6 +253,41 @@ Feature: Appearance
       When the user selects that theme in Appearance settings and reloads
       Then the published "constructor" theme is applied and restored instead of falling back to the default palette
 
+  Rule: Layouts
+
+    @desktop
+    Scenario: The layouts are shown as pictures with what each is
+      When the user looks at the layouts in Settings → Appearance
+      Then each layout has a picture and a line on what it is
+      And the "Built-in" layout is said to be "In use"
+
+    @desktop
+    Scenario: A layout is tried before it is kept
+      Given the user looks at the layouts in Settings → Appearance
+      When the user presses "Try" on the "Minimal" layout
+      Then the "Minimal" layout is said to be "Trying it"
+      And the "Built-in" layout is said to be "What you had"
+      And the "Minimal" layout offers "Keep" and "Back to what I had"
+      When the user presses "Keep" on the "Minimal" layout
+      Then the "Minimal" layout is said to be "In use"
+      And the "Built-in" layout offers "Try"
+
+    @desktop
+    Scenario: Going back from a layout leaves the one the user had
+      Given the user looks at the layouts in Settings → Appearance
+      When the user presses "Try" on the "Terminal" layout
+      And the user presses "Back to what I had" on the "Terminal" layout
+      Then the "Built-in" layout is said to be "In use"
+      And the "Terminal" layout offers "Try"
+
+    @desktop
+    Scenario: The layouts are in the command palette
+      When the user runs "Change layout" from the palette
+      Then the palette shows the "Change layout" submenu
+      When the user chooses "Minimal"
+      Then the user sees an "info" toast "Trying the Minimal layout"
+      And the toast "Trying the Minimal layout" offers "Keep" and "Back to what I had"
+
   Rule: Interface
 
     @desktop

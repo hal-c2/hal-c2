@@ -54,6 +54,7 @@ pub mod scheduled_tasks;
 pub mod server_updates;
 pub mod settings;
 pub mod settings_scope;
+pub mod shell_layouts;
 pub mod sidebar;
 pub mod slack_settings;
 pub mod slow_requests;

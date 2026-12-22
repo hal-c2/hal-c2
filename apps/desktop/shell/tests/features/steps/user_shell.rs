@@ -2,13 +2,15 @@
 //! desktop runs (features/desktop/user-shell.feature): saved changes keep
 //! what the window holds, a change that does not load keeps the layout and
 //! says why, removing the file gives the window back to the built-in layout,
-//! and that layout is built with the app. How the app runs the files is
+//! that layout is built with the app, and the layouts the app ships are tried
+//! and kept. How the app runs the files is
 //! user_shell.rs beside world.rs.
 
+use hal_c2_shell::runtime;
 use ljos::prelude::{ObjectId, Value};
 use serde_json::json;
 
-use crate::harness::{Outcome, Q, Steps};
+use crate::harness::{Outcome, Q, Steps, text};
 use crate::user_shell;
 use crate::world::World;
 use crate::{expect, fail};
@@ -117,7 +119,94 @@ fn shows_mark(world: &mut World, mark: &str) -> Outcome {
     )
 }
 
+/// The id of the layout the app offers as `title`.
+pub fn layout_id(world: &World, title: &str) -> Outcome<String> {
+    let layouts = world.state("shellLayouts")["layouts"].clone();
+    let offered = layouts.as_array().cloned().unwrap_or_default();
+    match offered.iter().find(|l| text(&l["title"]) == title) {
+        Some(layout) => Ok(text(&layout["id"])),
+        None => fail!("no \"{title}\" layout is offered: {layouts}"),
+    }
+}
+
+fn try_layout(world: &mut World, title: &str) -> Outcome {
+    let id = layout_id(world, title)?;
+    world.dispatch("shellLayout.try", json!({ "id": id }))
+}
+
+/// Where the shell shown was made from.
+fn shell_address(world: &World) -> String {
+    let engine = world.engine();
+    runtime::window(engine)
+        .and_then(|shell| engine.document_url(shell))
+        .map_or_else(String::new, |url| url.as_str().to_owned())
+}
+
+/// The window shows the layout shipped as `title`, from its own file.
+fn shows_shipped(world: &mut World, title: &str) -> Outcome {
+    let file = format!("/{}/shell.", layout_id(world, title)?);
+    world.wait_within(
+        user_shell::PATIENCE,
+        |w| shell_address(w).contains(&file),
+        |w| {
+            format!(
+                "the {title} layout; the shell is {}, the choice {}; {}",
+                shell_address(w),
+                w.state("shellLayouts"),
+                user_shell::describe(w)
+            )
+        },
+    )
+}
+
 pub fn register(steps: &mut Steps) {
+    // A layout the app ships, or the user's own among them.
+    steps.step(&format!("the user tries the {Q} layout"), |world, c, _| {
+        try_layout(world, &c[0])
+    });
+    steps.step("the user keeps the layout", |world, _, _| {
+        world.dispatch("shellLayout.keep", json!({}))
+    });
+    steps.step(
+        &format!("the user tried the {Q} layout and kept it"),
+        |world, c, _| {
+            try_layout(world, &c[0])?;
+            shows_shipped(world, &c[0])?;
+            world.dispatch("shellLayout.keep", json!({}))
+        },
+    );
+    steps.step("the user opens the app anew", |world, _, _| {
+        world.restart()?;
+        user_shell::open(world)
+    });
+    steps.step(
+        &format!("the window shows the {Q} layout"),
+        |world, c, _| shows_shipped(world, &c[0]),
+    );
+    steps.step(
+        "the user's shell layout file is as they wrote it",
+        |world, _, _| {
+            let path = world.config_dir().join("shell.qml");
+            let wrote = layout(&world.part::<Layout>().mark);
+            let read = std::fs::read_to_string(&path).unwrap_or_default();
+            expect!(read == wrote, "{} reads {read}", path.display());
+            Ok(())
+        },
+    );
+    steps.step(
+        "the user's shell layout file no longer loads",
+        |world, _, _| user_shell::save(world, Some(BROKEN)),
+    );
+    steps.step("no layout is said not to have loaded", |world, _, _| {
+        world.pump()?;
+        let state = world.state("shellLayouts");
+        expect!(
+            state["error"].is_null() && user_shell::error_shown(world).is_none(),
+            "the choice of layouts is {state}; {}",
+            user_shell::describe(world)
+        );
+        Ok(())
+    });
     steps.step(
         "the app is using the user's own shell layout",
         |world, _, _| {

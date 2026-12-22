@@ -1,5 +1,6 @@
 //! The files the shell's QML loads besides QML and JavaScript: the
-//! terminal's symbol font, the provider icons, the device bodies' models.
+//! terminal's symbol font, the provider icons, the device bodies' models, a
+//! shipped layout's animation.
 //! The pack names the QML by key (`file:///HalC2/Bricks/TerminalSplits.qml`),
 //! where a release has no file, so a path a brick gives relative to itself
 //! names none either. build.rs builds these in, and [`install`] gives each
@@ -64,6 +65,7 @@ mod tests {
             "HalC2/Bricks/fonts/SymbolsNerdFontMono-Regular.woff2",
             "HalC2/Bricks/icons/antigravity.png",
             "HalC2/Bricks/models/phone.glb",
+            "dashboard/cat-playing.json",
         ] {
             assert!(keys.contains(&key), "{key} is not among {keys:?}");
         }

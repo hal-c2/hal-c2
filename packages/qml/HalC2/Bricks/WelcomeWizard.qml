@@ -6,8 +6,9 @@ import HalC2.Shell
 
 // The first-run gate and the welcome wizard, drawn from `onboarding` (OnboardingController): nothing once
 // the app opens, a blank window until the MC confirms the workspace, the
-// recovery page when it cannot, and otherwise the three steps (Connect,
-// Agents, Projects) over the whole window.
+// recovery page when it cannot, and otherwise the steps (Connect, Agents,
+// Projects, and Make it yours where there are layouts to choose from) over
+// the whole window.
 Item {
     id: wizard
 
@@ -20,7 +21,8 @@ Item {
     readonly property bool pairing: !!(onboarding && onboarding.pairing)
     readonly property string step: onboarding ? onboarding.step : ""
     readonly property int stage: onboarding ? onboarding.stage : 0
-    readonly property bool canContinue: step === "agents" || !!(onboarding && onboarding.canContinue)
+    readonly property var layouts: Shell.state.shellLayouts ?? null
+    readonly property bool canContinue: step === "agents" || step === "customise" || !!(onboarding && onboarding.canContinue)
     readonly property int importCount: importState.selectedCount ?? 0
     // Why the step's main button is off, said beside it; empty while it is on.
     readonly property string holdUp: {
@@ -144,13 +146,17 @@ Item {
             }
 
             // WizardSteps: back only, and not while an import runs.
-            RowLayout {
+            Row {
+                id: stages
+
                 Layout.fillWidth: true
                 Layout.topMargin: Theme.space.md
                 spacing: Theme.space.sm
 
                 Repeater {
-                    model: [qsTr("Connect"), qsTr("Agents"), qsTr("Projects")]
+                    id: stageButtons
+
+                    model: [qsTr("Connect"), qsTr("Agents"), qsTr("Projects")].concat(wizard.layouts !== null ? [qsTr("Look")] : [])
 
                     delegate: AbstractButton {
                         id: stageButton
@@ -159,7 +165,7 @@ Item {
                         required property string modelData
 
                         objectName: "onboardingStage" + index
-                        Layout.fillWidth: true
+                        width: (stages.width - (stageButtons.count - 1) * stages.spacing) / stageButtons.count
                         implicitHeight: contentItem.implicitHeight
                         leftInset: -Theme.space.xs
                         rightInset: -Theme.space.xs
@@ -249,6 +255,7 @@ Item {
                     sourceComponent: !wizard.onboarding ? null
                         : wizard.step === "agents" ? agentsStep
                         : wizard.step === "import" ? importStep
+                        : wizard.step === "customise" ? customiseStep
                         : connectStep
                     // Every step starts at its top.
                     onSourceComponentChanged: scroller.contentY = 0
@@ -302,7 +309,7 @@ Item {
                         Layout.alignment: Qt.AlignRight
                         visible: wizard.step !== "import"
                         primary: true
-                        text: qsTr("Continue")
+                        text: wizard.step === "customise" ? qsTr("Start using HAL-C2") : qsTr("Continue")
                         enabled: wizard.canContinue
                         Accessible.description: wizard.holdUp
                         onClicked: wizard.dispatch("onboarding.continue")
@@ -1194,5 +1201,205 @@ Item {
         anchors.right: parent.right
         anchors.rightMargin: Theme.space.xs
         y: Theme.space.xs
+    }
+
+    // ── Make it yours ────────────────────────────────────────
+    // One of a sheet of pictures to choose from: its picture, and its name.
+    component Pick: AbstractButton {
+        id: pick
+
+        // What `contentItem` draws over the name.
+        required property Component picture
+
+        implicitHeight: topPadding + drawn.height + Theme.space.xs + name.implicitHeight + bottomPadding
+        padding: Theme.space.xs
+        hoverEnabled: true
+        ToolTip.visible: hovered && Accessible.description.length > 0
+        ToolTip.text: Accessible.description
+
+        background: Rectangle {
+            readonly property color hover: Theme.palette.color("accentSurface", "#27272a")
+
+            radius: Theme.radiusMd
+            color: pick.hovered || pick.down ? hover : pick.checked ? Theme.palette.color("surfaceRaised", "#1f1f24") : Qt.alpha(hover, 0)
+            border.width: pick.visualFocus ? 2 : 0
+            border.color: Theme.palette.color("focus", "#3b82f6")
+        }
+
+        contentItem: Item {
+            Loader {
+                id: drawn
+
+                width: pick.availableWidth
+                height: Math.round(width * 0.625)
+                sourceComponent: pick.picture
+            }
+            // Never by the fill and the ink alone.
+            ShellIcon {
+                id: mark
+
+                anchors.verticalCenter: name.verticalCenter
+                visible: pick.checked
+                name: "check"
+                size: Theme.icon.sm
+                color: name.color
+            }
+            Label {
+                id: name
+
+                x: mark.visible ? mark.width + Theme.space.xxs : 0
+                width: pick.availableWidth - x
+                anchors.bottom: parent.bottom
+                text: pick.text
+                elide: Text.ElideRight
+                font.pixelSize: Theme.type.caption.size
+                font.weight: pick.checked ? Font.DemiBold : Font.Normal
+                color: pick.checked ? Theme.palette.color("accentText", "#60a5fa") : wizard.foreground
+            }
+        }
+    }
+
+    component SheetTitle: Label {
+        Layout.fillWidth: true
+        Layout.topMargin: Theme.space.md
+        font.pixelSize: Theme.type.meta.size
+        font.weight: Font.DemiBold
+        color: wizard.foreground
+    }
+
+    Component {
+        id: customiseStep
+
+        Item {
+            id: customise
+
+            readonly property var shown: (wizard.layouts?.layouts ?? []).find(layout => layout.current) ?? null
+            // As many to a row as keep their names readable, all of them as wide.
+            readonly property int abreast: Math.max(2, Math.min(6, Math.floor((width + Theme.space.xs) / (80 * Theme.fontScale + Theme.space.xs))))
+            readonly property real pickWidth: Math.floor((width - (abreast - 1) * Theme.space.xs) / abreast)
+
+            implicitHeight: customiseCol.implicitHeight
+
+            ColumnLayout {
+                id: customiseCol
+
+                width: parent.width
+                spacing: Theme.space.xs
+
+                Title {
+                    text: qsTr("Make it yours")
+                }
+
+                SheetTitle {
+                    text: qsTr("Color scheme")
+                }
+                Row {
+                    id: schemes
+
+                    readonly property var modes: [
+                        { mode: "system", label: qsTr("System") },
+                        { mode: "light", label: qsTr("Light") },
+                        { mode: "dark", label: qsTr("Dark") }
+                    ]
+
+                    Layout.fillWidth: true
+                    spacing: Theme.space.sm
+
+                    Repeater {
+                        model: schemes.modes
+
+                        delegate: ShellButton {
+                            required property var modelData
+
+                            objectName: "onboardingScheme_" + modelData.mode
+                            width: Math.floor((schemes.width - 2 * schemes.spacing) / 3)
+                            checked: Themes.mode === modelData.mode
+                            iconName: checked ? "check" : ""
+                            tint: checked ? Theme.palette.color("accentText", "#60a5fa") : wizard.foreground
+                            text: modelData.label
+                            Accessible.name: qsTr("%1 appearance").arg(modelData.label)
+                            onClicked: Themes.setMode(modelData.mode)
+                        }
+                    }
+                }
+
+                SheetTitle {
+                    text: qsTr("Theme")
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: Theme.space.xs
+
+                    Repeater {
+                        // The themes there are for how the app looks now.
+                        model: [{ id: "hal-c2", label: "HAL-C2", pictures: Themes.standardPictures }].concat(Themes.available).filter(theme => theme.pictures[Theme.appearance] !== undefined)
+
+                        delegate: Pick {
+                            id: theme
+
+                            required property var modelData
+
+                            objectName: "onboardingTheme_" + modelData.id
+                            width: customise.pickWidth
+                            checked: Themes.resolvedId === modelData.id
+                            text: modelData.label
+                            Accessible.name: qsTr("Use %1").arg(modelData.label)
+                            picture: ThemePicture {
+                                colors: theme.modelData.pictures[Theme.appearance]
+                            }
+                            onClicked: Themes.choose(modelData.id === "hal-c2" ? "" : modelData.id)
+                        }
+                    }
+                }
+
+                SheetTitle {
+                    text: qsTr("Layout")
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: Theme.space.xs
+
+                    Repeater {
+                        model: wizard.layouts?.layouts ?? []
+
+                        delegate: Pick {
+                            id: layout
+
+                            required property var modelData
+
+                            objectName: "onboardingLayout_" + modelData.id
+                            width: customise.pickWidth
+                            checked: modelData.current
+                            text: modelData.title
+                            Accessible.name: qsTr("Use the %1 layout").arg(modelData.title)
+                            Accessible.description: modelData.description
+                            picture: LayoutPicture {
+                                layout: layout.modelData.id
+                            }
+                            // What is chosen here is kept when the wizard is done.
+                            onClicked: wizard.dispatch("shellLayout.try", { id: modelData.id })
+                        }
+                    }
+                }
+                Label {
+                    objectName: "onboardingLayoutNote"
+                    readonly property var failure: wizard.layouts?.error ?? null
+
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Theme.space.xs
+                    wrapMode: Text.Wrap
+                    text: failure !== null ? failure.title + ". " + failure.text : customise.shown?.description ?? ""
+                    font.pixelSize: Theme.type.caption.size
+                    color: failure !== null ? Theme.palette.color("errorForeground", "#ef4444") : wizard.muted
+                }
+
+                Detail {
+                    objectName: "onboardingCustomiseLater"
+                    Layout.topMargin: Theme.space.md
+                    font.pixelSize: Theme.type.meta.size
+                    text: qsTr("All of this is in Settings › Appearance later. The theme editor and a shell file of your own go further.")
+                }
+            }
+        }
     }
 }

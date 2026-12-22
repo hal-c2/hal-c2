@@ -1,5 +1,6 @@
-//! Compiles the checkout's QML (the bricks and `qml/`, as `Roots::checkout`
-//! lays them out) into the pack the app runs, `$OUT_DIR/qml.pack`
+//! Compiles the checkout's QML (the bricks, `qml/` and the layouts of
+//! `examples/`, as `Roots::checkout` lays them out) into the pack the app
+//! runs, `$OUT_DIR/qml.pack`
 //! (`hal_c2_shell::pack`), and its bindings and handlers to Rust in
 //! `$OUT_DIR/qml.rs`, against the native types `ljostypes.json` describes
 //! (tests/shell_tree.rs keeps it current). The pack carries its sources: a
@@ -20,7 +21,11 @@ fn main() {
         println!("cargo::rustc-link-arg-bins=-Wl,-rpath,$ORIGIN");
     }
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets it"));
-    let dirs = [Path::new("../../../packages/qml"), Path::new("../qml")];
+    let dirs = [
+        Path::new("../../../packages/qml"),
+        Path::new("../qml"),
+        Path::new("../examples"),
+    ];
     let files = ljos::build::Options::new()
         .with_sources()
         .compile_dirs_with_types_to_rust(&dirs, "ljostypes.json".as_ref(), &out.join("qml.pack"))
@@ -43,9 +48,10 @@ fn main() {
 
 /// What the QML loads besides QML and JavaScript, which the pack does not
 /// carry: a release has no checkout to read them from (src/assets.rs).
-const ASSETS: [&str; 15] = [
+/// JSON is the layouts' Lottie animations.
+const ASSETS: [&str; 16] = [
     "woff2", "woff", "ttf", "otf", "png", "jpg", "jpeg", "gif", "bmp", "svg", "webp", "glb",
-    "gltf", "bin", "ktx2",
+    "gltf", "bin", "ktx2", "json",
 ];
 
 /// Writes `out`, a list of each asset under `dirs` as (key, bytes), the key

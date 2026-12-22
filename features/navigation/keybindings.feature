@@ -27,7 +27,7 @@
 #   threadPanel.toggle, rightPanel.toggleMaximized, rightPanel.close, pullRequest.copyNumber,
 #   diff.toggle, preview.toggle, preview.refresh, preview.focusUrl, preview.zoomIn,
 #   preview.zoomOut, preview.resetZoom, commandPalette.toggle, filePicker.toggle,
-#   projectSearch.toggle, theme.select, appearance.cycle,
+#   projectSearch.toggle, theme.select, appearance.cycle, shellLayout.back,
 #   themeEditor.toggle (plugins/theme-editor.feature), composer.stash,
 #   composer.sendAlternate, composer.sendBackground, composer.host, composer.effort,
 #   composer.increaseEffort, composer.decreaseEffort,
@@ -126,6 +126,7 @@ Feature: Keybindings
         | composer.stash               | mod+s               | outside a terminal         | aligned |
         | composer.previousWorktree    | mod+shift+l         | outside a terminal         | aligned |
         | preview.toggle               | mod+shift+j         | anywhere                   | aligned |
+        | shellLayout.back             | mod+alt+shift+b     | anywhere                   | aligned |
         | thread.jump.1                | mod+1               | anywhere                   | aligned |
         | thread.jump.2                | mod+2               | anywhere                   | aligned |
         | thread.jump.3                | mod+3               | anywhere                   | aligned |

@@ -7,10 +7,12 @@ use std::path::PathBuf;
 
 use hal_c2_shell::controllers::onboarding::Onboarding;
 use hal_c2_shell::controllers::settings::Settings;
+use hal_c2_shell::controllers::shell_layouts::PREFERENCE;
 use ljos::prelude::ObjectId;
 use serde_json::{Value, json};
 
 use super::settings::fake_config;
+use super::user_shell::layout_id;
 use crate::brick::{Brick, Shown};
 use crate::fake_mc::{FakeMc, Rpc};
 use crate::harness::{Outcome, Q, Steps, show, text};
@@ -335,6 +337,20 @@ fn import_project(world: &mut World) -> Outcome {
         json!({"keys": keys, "selected": true}),
     )?;
     act(world, "onboarding.import", Value::Null)
+}
+
+/// Past the projects, to how the app looks.
+fn reach_look(world: &mut World) -> Outcome {
+    reach_import(world)?;
+    act(world, "onboarding.skip", Value::Null)?;
+    look_is_open(world)
+}
+
+fn look_is_open(world: &mut World) -> Outcome {
+    world.wait_for_with(
+        |w| text(&onboarding(w)["step"]) == "customise",
+        |w| format!("the last step; the wizard is {}", show(&onboarding(w))),
+    )
 }
 
 fn app_opens(world: &mut World) -> Outcome {
@@ -707,8 +723,113 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     });
     steps.step("the user finishes the wizard", |world, _, _| {
-        reach_import(world)?;
-        act(world, "onboarding.skip", Value::Null)
+        reach_look(world)?;
+        act(world, "onboarding.continue", Value::Null)
+    });
+
+    // ---- Make it yours ----
+    steps.step("the user is on the last step", |world, _, _| {
+        reach_look(world)
+    });
+    steps.step(
+        "the user can choose a color scheme, a theme and a layout",
+        |world, _, _| {
+            let brick = window(world)?;
+            for name in [
+                "onboardingScheme_system",
+                "onboardingScheme_light",
+                "onboardingScheme_dark",
+                "onboardingTheme_hal-c2",
+                "onboardingLayout_builtin",
+                "onboardingLayout_minimal",
+            ] {
+                expect!(
+                    brick.find_visible(world, name)?.is_some(),
+                    "the step has no {name}"
+                );
+            }
+            Ok(())
+        },
+    );
+    steps.step("the wizard says where to find them later", |world, _, _| {
+        wizard_says(
+            world,
+            "All of this is in Settings › Appearance later. The theme editor and a shell file of \
+             your own go further.",
+        )
+    });
+    steps.step(
+        &format!("the user chooses the dark scheme and the {Q} layout there"),
+        |world, c, _| {
+            let layout = layout_id(world, &c[0])?;
+            let brick = window(world)?;
+            brick.click(world, "onboardingScheme_dark")?;
+            brick.click(world, &format!("onboardingLayout_{layout}"))?;
+            world.sync()
+        },
+    );
+    steps.step(
+        &format!("the wizard is dark and the {Q} layout is being tried"),
+        |world, c, _| {
+            let layout = layout_id(world, &c[0])?;
+            let look = world.state("theme");
+            let trying = text(&world.state("shellLayouts")["trying"]);
+            expect!(
+                text(&look["appearance"]) == "dark" && trying == layout,
+                "the look is {}, the layout tried \"{trying}\"",
+                show(&look)
+            );
+            expect!(
+                !device_settings(world).contains_key(PREFERENCE),
+                "the layout was saved already"
+            );
+            Ok(())
+        },
+    );
+    steps.step("the user starts using HAL-C2", |world, _, _| {
+        look_is_open(world)?;
+        let brick = window(world)?;
+        let button = brick.item(world, "onboardingContinue")?;
+        let read = brick.text_of(world, button, "text");
+        expect!(read == "Start using HAL-C2", "the button reads \"{read}\"");
+        brick.click(world, "onboardingContinue")?;
+        world.sync()
+    });
+    steps.step(
+        &format!("the dark scheme and the {Q} layout are kept"),
+        |world, c, _| {
+            let layout = layout_id(world, &c[0])?;
+            let device = device_settings(world);
+            expect!(
+                device.get("appearance") == Some(&json!("dark"))
+                    && device.get(PREFERENCE) == Some(&json!(layout)),
+                "the device settings are {}",
+                show(&Value::Object(device))
+            );
+            Ok(())
+        },
+    );
+    steps.step("the look and the layout are as they were", |world, _, _| {
+        let device = device_settings(world);
+        expect!(
+            ["appearance", "theme", PREFERENCE]
+                .iter()
+                .all(|key| !device.contains_key(*key)),
+            "the device settings are {}",
+            show(&Value::Object(device))
+        );
+        Ok(())
+    });
+    steps.step("the user imported a project", |world, _, _| {
+        import_project(world)?;
+        look_is_open(world)
+    });
+    steps.step("the app opens in the imported project", |world, _, _| {
+        app_opens(world)?;
+        world.wait_for_with(
+            |w| text(&w.state("route")["kind"]) == "draft",
+            |w| format!("a new thread; the window shows {}", show(&w.state("route"))),
+        )
     });
 
     // ---- Connect your computers ----
@@ -1430,6 +1551,8 @@ pub fn register(steps: &mut Steps) {
             for rpc in &held {
                 answer_import(&mut world.mc, rpc);
             }
+            look_is_open(world)?;
+            act(world, "onboarding.continue", Value::Null)?;
             app_opens(world)
         },
     );

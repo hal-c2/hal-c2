@@ -52,7 +52,9 @@ what the cache kept; `--action` dispatches shell actions first to show a given p
 
 `qml/Main.ljos` is Ljós's `ShellLoader`: it shows the config dir's `shell.qml`, or the built-in shell when
 there is none or it does not load, with the error in its overlay: `HalC2/Bricks/GlassShell.qml` on macOS and
-`HalC2/Bricks/DefaultShell.qml` elsewhere. A `shell.ljos` (Ljós's API) is given to the loader before a
+`HalC2/Bricks/DefaultShell.qml` elsewhere. The folders of `examples/` are built into the app too, as layouts
+to choose in Settings → Appearance: the choice is the device preference `shellLayout`, a name, and the user's
+file is never written (`shell/src/controllers/shell_layouts.rs`). A `shell.ljos` (Ljós's API) is given to the loader before a
 `shell.qml`, and the loaders, plugins and pack take `.ljos` files beside `.qml` ones; the pinned Ljós does not
 compile `.ljos` yet ([#2400](https://github.com/hal-c2/hal-c2/issues/2400)). The app
 lays the config dir's files over its pack (`App::user_qml`, `qml/` beside `shell.qml` on the import path) and

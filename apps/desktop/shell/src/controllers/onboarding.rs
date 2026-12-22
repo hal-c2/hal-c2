@@ -7,7 +7,7 @@
 //!
 //! Publishes `onboarding`:
 //!   {gate: "pending" | "wizard" | "app", recovery: null | "connection" | "settings",
-//!    step: "connection" | "agents" | "import", stage, importing,
+//!    step: "connection" | "agents" | "import" | "customise", stage, importing,
 //!    computers: [{environmentId, label, connected, selected}], canContinue,
 //!    pairing, pairingError, pairingDetail,
 //!    agents: [{environmentId, label, cards: [{driver, name, state, headline, detail,
@@ -26,8 +26,12 @@
 //! `onboarding.terminal.retry`, `onboarding.terminal.close`,
 //! `onboarding.scan.retry {environmentId}`, `onboarding.project {keys,
 //! selected}`, `onboarding.selectAll`, `onboarding.selectNone`,
-//! `onboarding.import`, `onboarding.skip` (finishes without importing, or
+//! `onboarding.import`, `onboarding.skip` (goes on without importing, or
 //! without the rest after a partial import).
+//!
+//! The last step, "customise", is the desktop's: an app with no layouts to
+//! choose from ([`shell_layouts`]) finishes after the import. A layout tried
+//! there is kept when the wizard finishes.
 //!
 //! The setup terminal is `Onboarding.terminal` in QML, a terminal session
 //! the MC runs with the provider instance's own env and home.
@@ -58,7 +62,7 @@ use crate::controllers::terminals::{
     self, Session as TerminalSession, SessionEvent, TerminalPlace,
 };
 use crate::controllers::toasts::{DEFAULT_TIMEOUT_MS, Toasts};
-use crate::controllers::{drafts, provider_settings};
+use crate::controllers::{drafts, provider_settings, shell_layouts};
 use crate::json::Json;
 use crate::mc::{Mc, SubId};
 use crate::session::{Session, expires_text};
@@ -324,8 +328,10 @@ pub struct Onboarding {
     skipped_threads: i64,
     selection_size: i64,
     rescan: Vec<String>,
-    /// The project the wizard lands on once the shell lists it.
+    /// The project the wizard goes on with once the shell lists it.
     landing: Option<ProjectRef>,
+    /// The project the wizard lands on when it finishes.
+    destination: Option<ProjectRef>,
 }
 
 impl Controller for Onboarding {
@@ -388,6 +394,7 @@ impl Controller for Onboarding {
             selection_size: 0,
             rescan: Vec::new(),
             landing: None,
+            destination: None,
         };
         onboarding.start_timeout(engine);
         onboarding.publish(engine);
@@ -457,6 +464,7 @@ impl Controller for Onboarding {
             "onboarding.continue" => match self.step {
                 "connection" => self.start_setup(engine),
                 "agents" => self.set_stage(engine, 2),
+                "customise" => self.finish(engine),
                 _ => {}
             },
             "onboarding.stage" => {
@@ -522,8 +530,10 @@ impl Controller for Onboarding {
                 if self.importing {
                     return true;
                 }
-                if self.import_error.is_empty() {
-                    self.finish(engine, None);
+                if self.step == "customise" {
+                    self.finish(engine);
+                } else if self.import_error.is_empty() {
+                    self.leave_import(engine, None);
                 } else {
                     self.finish_after_import(engine);
                 }
@@ -593,7 +603,7 @@ impl Onboarding {
             })
         {
             self.landing = None;
-            self.finish(engine, Some((environment_id, project_id)));
+            self.leave_import(engine, Some((environment_id, project_id)));
         }
         self.publish(engine);
     }
@@ -848,7 +858,11 @@ impl Onboarding {
             return;
         }
         self.close_setup(engine);
-        self.step = if index == 0 { "connection" } else { "agents" };
+        self.step = match index {
+            0 => "connection",
+            1 => "agents",
+            _ => "import",
+        };
     }
 
     // ---- Agents -----------------------------------------------------------
@@ -1187,7 +1201,7 @@ impl Onboarding {
     }
 
     fn run_import(&mut self, engine: &Engine) {
-        if self.importing {
+        if self.importing || self.step == "customise" {
             return;
         }
         let keys = self.selected_keys(engine);
@@ -1197,7 +1211,7 @@ impl Onboarding {
             .filter(|c| keys.contains(str_of(c, "key")))
             .collect();
         if selection.is_empty() {
-            self.finish(engine, None);
+            self.leave_import(engine, None);
             return;
         }
         self.importing = true;
@@ -1371,14 +1385,14 @@ impl Onboarding {
             })
             .cloned();
         let Some(project) = project else {
-            self.finish(engine, None);
+            self.leave_import(engine, None);
             return;
         };
         let listed = store::with(engine, |s| {
             s.project(&format!("{}:{}", project.0, project.1)).is_some()
         });
         if listed {
-            self.finish(engine, Some(project));
+            self.leave_import(engine, Some(project));
             return;
         }
         self.importing = true;
@@ -1559,9 +1573,22 @@ impl Onboarding {
 
     // ---- Finishing --------------------------------------------------------
 
+    /// The projects are in, or were passed over: on to the last step, where
+    /// there is one. `project` is where the wizard then lands; passing over
+    /// the projects the second time keeps the one from the first.
+    fn leave_import(&mut self, engine: &Engine, project: Option<ProjectRef>) {
+        self.destination = project.or(self.destination.take());
+        if !shell_layouts::offered(engine) {
+            return self.finish(engine);
+        }
+        self.importing = false;
+        self.import_error.clear();
+        self.step = "customise";
+    }
+
     /// Saves that setup is done, then opens the app: on a new thread in the
     /// project it lands on, else home.
-    fn finish(&mut self, engine: &Engine, project: Option<ProjectRef>) {
+    fn finish(&mut self, engine: &Engine) {
         if self.finishing {
             return;
         }
@@ -1603,7 +1630,8 @@ impl Onboarding {
         self.importing = false;
         self.gate = "app";
         self.publish(engine);
-        match project {
+        shell_layouts::keep(engine);
+        match self.destination.take() {
             Some((environment_id, project_id)) => {
                 drafts::start(engine, &environment_id, &project_id);
             }
@@ -1689,6 +1717,7 @@ fn stage_of(step: &str) -> i64 {
     match step {
         "agents" => 1,
         "import" => 2,
+        "customise" => 3,
         _ => 0,
     }
 }

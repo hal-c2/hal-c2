@@ -22,6 +22,22 @@ Android uses **Material You Layout** by default unless you have turned it off in
 It changes shapes, spacing, and controls independently
 of the selected theme.
 
+## Layout
+
+On desktop, **Settings → Appearance → Layout** shows the layouts HAL-C2 comes with, each with a
+small picture of where things go. **Try** shows one at once and saves nothing: select **Keep** to
+stay with it, or **Back to what I had**. **Change layout** in the command palette offers the same
+choices.
+
+A layout may have no settings button. **Cmd+Option+Shift+B** on macOS or **Ctrl+Alt+Shift+B** on
+Windows/Linux goes back to the layout you had from anywhere, and quitting without keeping a layout
+does too. If a layout does not load, HAL-C2 returns to the one you had and says why.
+
+Layouts change where things are, not their colors: your theme stays as it is.
+
+If you have written your own shell file, it is listed as **Your layout**. HAL-C2 never changes the
+file, and you can go back to it at any time.
+
 ## Composer context
 
 Git-backed projects show branch and worktree controls below the composer while you create a thread.

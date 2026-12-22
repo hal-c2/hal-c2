@@ -6,8 +6,8 @@ import HalC2.Shell
 import "js/settingsRows.js" as Rows
 
 // Settings → Appearance, natively: the appearance mode and theme this device
-// draws with (Themes), its own themes, and the interface, font and motion
-// rows. Picking a theme is HAL-C2's own; making one is the Theme editor
+// draws with (Themes), its own themes, the window's layout (LayoutPicker) where
+// there is one to choose, and the interface, font and motion rows. Picking a theme is HAL-C2's own; making one is the Theme editor
 // plugin's, so creating, editing, duplicating, importing, exporting and
 // removing show only while it runs on an environment — and lead to turning
 // it on while it is installed but off.
@@ -511,5 +511,18 @@ SettingsPage {
             Themes.requestRemoveMany(page.selected);
             page.selected = [];
         }
+    }
+
+    Heading {
+        objectName: "layouts"
+        visible: layoutPicker.visible
+        text: qsTr("Layout")
+    }
+
+    LayoutPicker {
+        id: layoutPicker
+
+        Layout.fillWidth: true
+        visible: model !== null
     }
 }

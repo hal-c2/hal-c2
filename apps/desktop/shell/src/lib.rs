@@ -382,12 +382,14 @@ pub fn has_mc(engine: &Engine) -> bool {
 /// one, the shell store subscribes to it and they activate on its first
 /// snapshot, previewing what the cache kept until then.
 pub fn start(engine: &Engine, launch: &Launch, mc: Rc<dyn mc::Mc>) {
-    start_with(engine, launch, mc, Vec::new());
+    let desktop = vec![controllers::shell_layouts::registration()];
+    start_with(engine, launch, mc, desktop);
 }
 
 /// [`start`] with controllers of the app's own beside the shell's (the
-/// phone's, in apps/mobile): built, activated and offered actions in
-/// name order with the rest, their state keys declared the same way.
+/// desktop's layouts, or the phone's in apps/mobile): built, activated and
+/// offered actions in name order with the rest, their state keys declared
+/// the same way.
 pub fn start_with(
     engine: &Engine,
     launch: &Launch,
