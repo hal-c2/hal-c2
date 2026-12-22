@@ -7,10 +7,14 @@ defmodule HalC2.PiLateSteerTest do
   import HalC2.Test.Shell, only: [sh: 1]
 
   alias HalC2.{Orchestration, StreamState}
+  alias HalC2.Orchestration.Recovery
+  alias HalC2.Pi.ThreadRuntime
+  alias HalC2.Subprocess.Durable
 
   @moduletag :tmp_dir
   @fake_pi Path.expand("../support/fake_pi_rpc.py", __DIR__)
   @wait 10_000
+  @png <<137, 80, 78, 71, 13, 10, 26, 10>>
 
   setup %{tmp_dir: dir} do
     work = Path.join(dir, "work")
@@ -29,6 +33,10 @@ defmodule HalC2.PiLateSteerTest do
       JSON.encode!(%{
         "version" => "0.84.4",
         "turns" => [
+          %{
+            "match" => "after the stop",
+            "steps" => [%{"text" => "Using staging."}, %{"waitAbort" => true}]
+          },
           %{"match" => "work", "steps" => [%{"text" => "Working on it."}, %{"waitAbort" => true}]}
         ]
       })
@@ -48,8 +56,11 @@ defmodule HalC2.PiLateSteerTest do
     HalC2.Acp.forget("pi")
 
     on_exit(fn ->
-      for key <- ~w(settings_check_ms pi_stop_wait_ms)a, do: Application.delete_env(:hal_c2, key)
+      for key <- ~w(settings_check_ms pi_stop_wait_ms pi_steer_answer_ms)a,
+          do: Application.delete_env(:hal_c2, key)
+
       HalC2.Acp.forget("pi")
+      Recovery.leaving(false)
     end)
 
     start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
@@ -166,6 +177,218 @@ defmodule HalC2.PiLateSteerTest do
     )
   end
 
+  # hal-c2#3502 (1): Pi answered the stopped turn's steer only once it settled, idle, so
+  # the steer started a run of its own, shown as Pi waking by itself. The fake takes a
+  # steer saying "after the stop" so. Pi stops that run as it starts, and the stopped
+  # turn names the steer, as one the clear takes is.
+  test "a steer Pi takes idle after the stopped turn ended is stopped and named in that turn",
+       %{work: work, dir: dir} do
+    thread_id = create_thread(work)
+    text = "after the stop: use the staging database"
+    stopped = steer_and_stop(thread_id, text)
+
+    state =
+      await(
+        thread_id,
+        &Enum.any?(StreamState.list(&1, "turn-item"), fn item ->
+          notice?(item, text) and item["status"] == "completed"
+        end)
+      )
+
+    assert [%{"status" => "completed", "runId" => ^stopped}] =
+             Enum.filter(StreamState.list(state, "turn-item"), &notice?(&1, text))
+
+    # The steer's run is over: the next message is a turn of its own, and Pi's run of
+    # the steer showed nowhere.
+    {:ok, _} = dispatch(thread_id, "m3", "please work on", %{"type" => "queue_after_active"})
+    state = await(thread_id, &working?(&1, 2))
+
+    assert [%{"id" => ^stopped}, %{"status" => "running"}] = StreamState.list(state, "run")
+    refute Enum.any?(StreamState.list(state, "turn-item"), &(&1["text"] == "Using staging."))
+    refute Enum.any?(StreamState.list(state, "message"), &(&1["text"] =~ "continued on its own"))
+
+    log = Path.join(dir, "log.jsonl") |> File.read!() |> HalC2.Test.Jsonl.decode()
+    assert Enum.any?(log, &(&1["accepted"] == text and &1["idle"]))
+    assert 2 == Enum.count(log, &match?(%{"recv" => %{"type" => "abort"}}, &1))
+
+    stop(thread_id)
+  end
+
+  # hal-c2#3502 (2): what a late steer's clear took of the running turn's steers went
+  # back to Pi as text only. The fake queues a steer saying "after a steer" right
+  # behind the next steer it queues, so the clear takes both.
+  test "a running turn's steer a late steer's clear took goes back to Pi with its images",
+       %{work: work, dir: dir} do
+    thread_id = create_thread(work)
+    late = "after a steer: use the staging database"
+    stopped = steer_and_stop(thread_id, late)
+    {:ok, _} = dispatch(thread_id, "m3", "please work on", %{"type" => "queue_after_active"})
+    await(thread_id, &working?(&1, 2))
+
+    text = "queue it: look at this"
+    {:ok, _} = dispatch(thread_id, "m4", text, nil, [upload_png()])
+
+    state =
+      await(
+        thread_id,
+        &Enum.any?(StreamState.list(&1, "turn-item"), fn item -> notice?(item, late) end)
+      )
+
+    assert [%{"runId" => ^stopped}] =
+             Enum.filter(StreamState.list(state, "turn-item"), &notice?(&1, late))
+
+    # Stopping the turn finds the steer back in Pi's queue, after its requeue. Pi has it
+    # with the line naming where its image is saved.
+    stop(thread_id)
+    named? = &(&1["type"] == "system_notice" and (&1["message"] || "") =~ ~s("#{text}\n))
+    state = await(thread_id, &Enum.any?(StreamState.list(&1, "turn-item"), named?))
+    assert [%{"runId" => running}] = Enum.filter(StreamState.list(state, "turn-item"), named?)
+    assert running != stopped
+    log = Path.join(dir, "log.jsonl") |> File.read!() |> HalC2.Test.Jsonl.decode()
+
+    assert [sent, requeued] =
+             for(
+               %{"recv" => %{"message" => message} = prompt} <- log,
+               String.starts_with?(message, text),
+               do: prompt
+             )
+
+    assert [%{"type" => "image", "mimeType" => "image/png", "data" => data}] = sent["images"]
+    assert data == Base.encode64(@png)
+    assert requeued["images"] == sent["images"]
+    assert requeued["streamingBehavior"] == "steer"
+  end
+
+  # hal-c2#3502 (3): a steer Pi did not answer in its budget was dropped, so Pi's late
+  # answer went unnoticed and it ran in the next turn.
+  test "a steer whose answer timed out and that Pi takes after the stopped turn ended is cleared and named",
+       %{work: work, dir: dir} do
+    Application.put_env(:hal_c2, :pi_steer_answer_ms, 200)
+    thread_id = create_thread(work)
+    text = "after the turn: use the staging database"
+    {:ok, _} = dispatch(thread_id, "m1", "please work", %{"type" => "queue_after_active"})
+    await(thread_id, &working?(&1, 1))
+
+    # The steer's caller hears `:held` once its budget is over, before the Stop.
+    assert {:ok, _} = dispatch(thread_id, "m2", text, nil)
+    stop(thread_id)
+
+    state =
+      await(
+        thread_id,
+        &Enum.any?(StreamState.list(&1, "run"), fn run -> run["status"] == "interrupted" end)
+      )
+
+    [%{"id" => stopped}] = StreamState.list(state, "run")
+    {:ok, _} = dispatch(thread_id, "m3", "please work on", %{"type" => "queue_after_active"})
+
+    state =
+      await(thread_id, fn state ->
+        working?(state, 2) and Enum.any?(StreamState.list(state, "turn-item"), &notice?(&1, text))
+      end)
+
+    assert [%{"runId" => ^stopped}] =
+             Enum.filter(StreamState.list(state, "turn-item"), &notice?(&1, text))
+
+    log = Path.join(dir, "log.jsonl") |> File.read!() |> HalC2.Test.Jsonl.decode()
+    assert Enum.any?(log, &(&1["cleared"] == [text]))
+    refute Enum.any?(log, &(&1["delivered"] == text))
+    stop(thread_id)
+  end
+
+  # hal-c2#3502 (4): an adopt forgot the stopped turn's late steers, so Pi's answer to
+  # one after an MC restart went unnoticed, and Pi ran it in the next turn.
+  test "a stopped turn's late steer Pi takes after an MC restart is cleared and named",
+       %{work: work, dir: dir} do
+    durable_programs()
+    thread_id = create_thread(work)
+    text = "after the turn: use the staging database"
+    stopped = steer_and_stop(thread_id, text)
+    restart(thread_id)
+    {:ok, _} = dispatch(thread_id, "m3", "please work on", %{"type" => "queue_after_active"})
+
+    state =
+      await(thread_id, fn state ->
+        working?(state, 2) and Enum.any?(StreamState.list(state, "turn-item"), &notice?(&1, text))
+      end)
+
+    assert [%{"runId" => ^stopped}] =
+             Enum.filter(StreamState.list(state, "turn-item"), &notice?(&1, text))
+
+    log = Path.join(dir, "log.jsonl") |> File.read!() |> HalC2.Test.Jsonl.decode()
+    assert Enum.any?(log, &(&1["cleared"] == [text]))
+    refute Enum.any?(log, &(&1["delivered"] == text))
+    stop(thread_id)
+  end
+
+  # Pi outlives its runtime, as across an MC restart, and its watcher looks once a second,
+  # so it does not outlive the test by long.
+  defp durable_programs do
+    Application.put_env(:hal_c2, :durable_programs, true)
+    Application.put_env(:hal_c2, :durable_look_seconds, 1)
+
+    on_exit(fn ->
+      Application.put_env(:hal_c2, :durable_programs, false)
+      Application.delete_env(:hal_c2, :durable_look_seconds)
+    end)
+  end
+
+  # The MC goes down, leaving Pi running, and the next one adopts it from its checkpoint.
+  defp restart(thread_id) do
+    [{runtime, _}] = Registry.lookup(HalC2.Pi.Registry, thread_id)
+    %{conn: conn} = :sys.get_state(runtime)
+    ref = Process.monitor(conn)
+    Recovery.leaving(true)
+    GenServer.stop(runtime, :shutdown)
+    assert_receive {:DOWN, ^ref, :process, _, _}, @wait
+    Recovery.leaving(false)
+    :ok = ThreadRuntime.adopt(thread_id, Map.fetch!(Durable.survivors_peek(), thread_id))
+  end
+
+  # Steers `text` into a new working turn, then stops the turn while Pi has not answered
+  # the steer. Returns the stopped run's id once it ended.
+  defp steer_and_stop(thread_id, text) do
+    {:ok, _} = dispatch(thread_id, "m1", "please work", %{"type" => "queue_after_active"})
+    await(thread_id, &working?(&1, 1))
+
+    [{runtime, _}] = Registry.lookup(HalC2.Pi.Registry, thread_id)
+    :erlang.trace(runtime, true, [:receive])
+    steered = Task.async(fn -> dispatch(thread_id, "m2", text, nil) end)
+
+    assert_receive {:trace, ^runtime, :receive, {:"$gen_call", _, {:steer, _, _}}}, @wait
+    :erlang.trace(runtime, false, [:receive])
+    stop(thread_id)
+    assert {:ok, _} = Task.await(steered, @wait)
+
+    state =
+      await(
+        thread_id,
+        &Enum.any?(StreamState.list(&1, "run"), fn run -> run["status"] == "interrupted" end)
+      )
+
+    [%{"id" => stopped}] = StreamState.list(state, "run")
+    stopped
+  end
+
+  defp upload_png do
+    {:ok, %{"attachmentId" => id, "relativeUrl" => "/api/attachments/upload/" <> token}} =
+      HalC2.Attachments.create_upload_url(%{
+        "name" => "a.png",
+        "mimeType" => "image/png",
+        "sizeBytes" => byte_size(@png)
+      })
+
+    :ok = HalC2.Attachments.store(token, @png)
+
+    %{
+      "type" => "image",
+      "id" => id,
+      "name" => "a.png",
+      "mimeType" => "image/png",
+      "sizeBytes" => byte_size(@png)
+    }
+  end
+
   defp working?(state, turns),
     do:
       Enum.count(StreamState.list(state, "turn-item"), &(&1["type"] == "assistant_message")) ==
@@ -202,14 +425,14 @@ defmodule HalC2.PiLateSteerTest do
     thread_id
   end
 
-  defp dispatch(thread_id, message_id, text, mode) do
+  defp dispatch(thread_id, message_id, text, mode, attachments \\ []) do
     command = %{
       "type" => "message.dispatch",
       "commandId" => "cmd-#{message_id}",
       "threadId" => thread_id,
       "messageId" => message_id,
       "text" => text,
-      "attachments" => []
+      "attachments" => attachments
     }
 
     command =

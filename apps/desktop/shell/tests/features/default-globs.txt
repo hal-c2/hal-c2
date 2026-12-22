@@ -374,6 +374,8 @@ providers/usage.feature:Environments still scanning*
 providers/usage-limits.feature:Automatic checks wait*
 providers/claude.feature
 providers/codex.feature
+providers/opencode.feature:A resumed OpenCode call gets its own completion report
+providers/opencode.feature:OpenCode keeps cached models through an empty startup probe
 providers/pi.feature:A Pi extension notification*
 providers/capabilities.feature
 providers/permission-modes.feature:The permission mode can be changed from the desktop*

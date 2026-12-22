@@ -52,8 +52,14 @@ pub struct Instance {
 }
 
 impl Instance {
+    /// Whether a turn can run on it: ready, or limited (a warning) while it
+    /// still lists models, such as OpenCode offering the models it listed
+    /// before while its startup probe reports none. The picker still says
+    /// why a limited one is limited.
     pub fn ready(&self) -> bool {
-        self.enabled && self.available && self.status == "ready"
+        self.enabled
+            && self.available
+            && (self.status == "ready" || self.status == "warning" && !self.models.is_empty())
     }
 }
 
@@ -632,7 +638,8 @@ pub fn picker_instances(
                 })
             })
             .collect();
-        let reason = if instance.ready() {
+        // A limited instance runs turns and still says why it is limited.
+        let reason = if instance.ready() && instance.status == "ready" {
             Json::Null
         } else {
             Json::String(unavailable_reason(instance))

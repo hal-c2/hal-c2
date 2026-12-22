@@ -2111,6 +2111,8 @@ providers/codex.feature: A plan Codex marked finished can still be implemented
 providers/installed-clis.feature: A provider names the CLI it runs and why another was skipped
 providers/models.feature: A hidden model can be shown again
 providers/models.feature: Favourite, hidden and ordered models are remembered on the device
+providers/opencode.feature: A resumed OpenCode call gets its own completion report
+providers/opencode.feature: OpenCode keeps cached models through an empty startup probe
 providers/permission-modes.feature: The permission mode can be changed from the desktop and mobile composers
 providers/pi.feature: A Pi extension notification shows as a notice in the thread
 providers/provider-instances.feature: A clashing instance id gets a number
@@ -4117,6 +4119,7 @@ timeline/approvals-and-questions.feature: An approval recorded by an older versi
 timeline/approvals-and-questions.feature: An approval recorded by an older version is shown as the kind of request it was [file_read_approval, read a file]
 timeline/approvals-and-questions.feature: An approval recorded by an older version is shown as the kind of request it was [mcp_elicitation_approval, answer an MCP request]
 timeline/approvals-and-questions.feature: Several pending approvals are answered one at a time
+timeline/approvals-and-questions.feature: Stopping a stalled run closes its unanswered requests
 timeline/approvals-and-questions.feature: The user answers an approval request [always allow it this session, the command runs and matching requests stop asking this session]
 timeline/approvals-and-questions.feature: The user answers an approval request [approve it, the command runs and the agent continues]
 timeline/approvals-and-questions.feature: The user answers an approval request [cancel the request, the command is not run and the turn stops waiting]
