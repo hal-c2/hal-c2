@@ -164,23 +164,80 @@ defmodule HalC2.Orchestration.DelegationTest do
   end
 
   describe "a task whose child was interrupted at boot" do
-    test "is interrupted, with its timeline item, when the project does not continue it" do
-      delegate("running")
-      # Recovery reads the sidebar rows: both threads' must be there, the parent's for
-      # its task to be reconciled and the child's for its run to be settled. Each
-      # stream writes its row on its own debounce, so one row says nothing of the other.
-      for id <- ["p", "c"], do: :ok = HalC2.Streams.flush_shell(id)
-
-      assert "c" in Recovery.run()
+    # Recovery reads the sidebar rows: each thread's must be there, a caller's for its
+    # task to be reconciled and a child's for its run to be settled. Each stream writes
+    # its row on its own debounce, so one row says nothing of another.
+    defp boot(ids \\ ["p", "c"]) do
+      for id <- ids, do: :ok = HalC2.Streams.flush_shell(id)
+      settled = Recovery.run()
       assert task()["status"] == "running"
       assert item()["status"] == "running"
-
       Recovery.continue()
+      settled
+    end
+
+    # hal-c2#3649: its caller's turn may be over, waiting for a result nothing else sends.
+    test "is interrupted, with its timeline item, and wakes its caller when the project does not continue it" do
+      delegate("running")
+      assert "c" in boot()
+
+      assert %{"status" => "interrupted", "completionDelivery" => %{"state" => "delivered"}} =
+               task()
+
+      assert item()["status"] == "interrupted"
+      assert woken?()
+
+      # A later boot has nothing left to tell.
+      assert Delegation.reconcile("p", false) == 0
+    end
+
+    test "wakes nobody on an MC without automatic actions" do
+      Application.put_env(:hal_c2, :auto_actions, false)
+      on_exit(fn -> Application.delete_env(:hal_c2, :auto_actions) end)
+      delegate("running")
+      boot()
 
       assert %{"status" => "interrupted", "completionDelivery" => %{"state" => "disposed"}} =
                task()
 
-      assert item()["status"] == "interrupted"
+      refute woken?()
+    end
+
+    # Its caller, a subagent too, is woken: the task that caller works on goes on.
+    test "leaves the task its caller works on running" do
+      delegate("running")
+      open = %{"status" => "running", "id" => "outer"}
+
+      {:ok, _} =
+        HalC2.Streams.commit("g", :thread, [
+          thread("g", %{"runtimeMode" => "full-access", "interactionMode" => "default"}),
+          run("gr", 1, "completed", %{"completedAt" => @at}),
+          {"subagent", "outer",
+           %{
+             "s" =>
+               Map.merge(open, %{
+                 "origin" => "app_owned",
+                 "childThreadId" => "p",
+                 "completionWake" => "always",
+                 "completionDelivery" => %{"state" => "pending", "observedByRunId" => nil},
+                 "runId" => "gr"
+               })
+           }},
+          {"node", "outer", %{"s" => Map.put(open, "kind", "subagent")}}
+        ])
+
+      lineage = %{"relationshipToParent" => "subagent", "parentThreadId" => "g"}
+
+      {:ok, _} =
+        HalC2.Streams.commit("p", :thread, [{"thread", "p", %{"s" => %{"lineage" => lineage}}}])
+
+      working_provider()
+      boot(["g", "p", "c"])
+
+      assert task()["status"] == "interrupted"
+      assert woken?()
+      state = HalC2.Streams.Server.state(HalC2.Streams.ensure("g"))
+      assert StreamState.get(state, "subagent")["outer"]["status"] == "running"
     end
   end
 
@@ -1468,6 +1525,21 @@ defmodule HalC2.Orchestration.DelegationTest do
       assert %{"status" => "interrupted"} = StreamState.get(state, "turn-item")["turn-item:bg"]
       refute woken?()
     end
+  end
+
+  # Stands in for Codex: its runtimes take every turn, and none ends.
+  defp working_provider do
+    pid = spawn_link(&take_calls/0)
+    Process.register(pid, HalC2.Codex.Supervisor)
+  end
+
+  defp take_calls do
+    receive do
+      {:"$gen_call", from, {:start_child, _spec}} -> GenServer.reply(from, {:ok, self()})
+      {:"$gen_call", from, _call} -> GenServer.reply(from, :ok)
+    end
+
+    take_calls()
   end
 
   # Stands in for `thread_id`'s Codex runtime, refusing every stop with `reason`.

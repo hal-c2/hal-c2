@@ -1,8 +1,9 @@
 defmodule HalC2.DelegationProofTest do
   # One delegated task, its parent and a child thread with a few runs and a command it
   # may leave running in the background, on a provider that wakes itself when the command
-  # ends or one that does not, with the caller waiting or not and cancelling, a report
-  # that fails, and the MC stopping at any step and booting again. prop/hal_c2/delegation_prop_test.exs runs the code in sequence;
+  # ends (Claude also saying what it still owes) or one that does not, with the caller
+  # waiting or not and cancelling, a report that fails, and the MC stopping at any step
+  # and booting again. prop/hal_c2/delegation_prop_test.exs runs the code in sequence;
   # this explores every interleaving up to the bounds.
   @tool "the agent's tool call, a thin front to start/3 and wait/3; the model has the call and the wait"
   @continuations "a test pause between a check's reads of the child's continuations and of its stream, read in that order so they are one view; the model's check and continue are each one step, and prop/hal_c2/delegation_prop_test.exs sends a continuation at each pause"
@@ -138,7 +139,12 @@ defmodule HalC2.DelegationProofTest do
         "a run of the child leaves a provider subagent whose end its provider never reports (upstream #32307)",
       "bg-end" =>
         "the command ends; Codex is woken with a run about it, Grok's runtime checks the child, as the Codex runtime does when a subagent it spawned for a delegated child ends (hal-c2#2988)",
-      "wake-run" => "the Codex runtime queues its run about the command (a Claude CLI its own)",
+      "wake-run" => "the Codex runtime queues its run about the command",
+      "notice-run" => "Claude's own turn about a command that ended asks the model, a run",
+      "empty-turn" =>
+        "Claude's own turn about a command that ended asks nothing: another notice's turn answers it (hal-c2#3649)",
+      "claude-idle" =>
+        "Claude says it is idle, with a notice no turn answered; its runtime checks the child",
       "crash" => "the MC stops: its calls, reports and waits die; its store stays",
       "restart" => "the MC starts again and boots",
       "parent-idle" => "the parent's own turn ends"
@@ -154,6 +160,7 @@ defmodule HalC2.DelegationProofTest do
         "A task whose end never reached its caller settles when the MC starts",
         "A task whose end report failed settles on the retry",
         "A task still working when the MC stopped ends with the turn that continues it",
+        "A task continued after a restart does not end while Claude reports the work the restart cut off",
         "A task whose subagent is not continued after a restart is interrupted",
         "Cancelling a running task interrupts the subagent",
         "Cancelling a finished task is refused",
@@ -175,12 +182,15 @@ defmodule HalC2.DelegationProofTest do
               stop-child)
 
   # The code's own rules, which a rule that stays enabled takes in the end.
-  @fair ~w(record launch wait-done child-end finished bg-end wake-run check sweep reconcile-boot
-           recover-settle continue skip-continue finish-stop reconcile-after restart)
+  @fair ~w(record launch wait-done child-end finished bg-end wake-run notice-run claude-idle check
+           sweep reconcile-boot recover-settle continue skip-continue finish-stop reconcile-after
+           restart)
 
   for init <- [
         "waiting-start(2, wakes-itself)",
         "async-start(2, wakes-itself)",
+        "waiting-start(2, claude)",
+        "async-start(2, claude)",
         "waiting-start(2, grok)",
         "async-start(2, grok)",
         "stopped-start(2, wakes-itself)",
@@ -220,10 +230,11 @@ defmodule HalC2.DelegationProofTest do
       refute_reachable(proof, unquote(init), "bg-settled", [])
     end
 
-    # A provider that wakes itself (Codex, Claude) ends the command before it queues the
-    # run about it, and nothing the MC stores tells that gap from a quiet child: a report
-    # or a check landing in it settles the task early. A known limit, not claimed here.
-    if init =~ "grok" do
+    # Codex, which wakes itself, ends the command before it queues the run about it, and
+    # nothing the MC stores tells that gap from a quiet child: a report or a check landing
+    # in it settles the task early. A known limit, not claimed here. Claude's notice holds
+    # the task until it is answered (hal-c2#3649).
+    if init =~ "grok" or init =~ "claude" do
       test "a task never ends while its child works or owes work, from #{init}", %{
         proof: proof
       } do
@@ -242,6 +253,13 @@ defmodule HalC2.DelegationProofTest do
     test "a task whose child stopped ends, across restarts, while reports are retried, from #{init}",
          %{proof: proof} do
       assert_ltl(proof, unquote(init), "[] (stopped -> <> over)", fair: unquote(fair))
+    end
+
+    # A child that ended before the stop is another matter: its caller's turn is long over.
+    test "the caller of a task a restart cut short is told how it ended, from #{init}", %{
+      proof: proof
+    } do
+      assert_ltl(proof, unquote(init), "[] (cut-short -> ((~ untold) W crashed))", fair: [])
     end
 
     # A provider subagent no report ends holds the task until the user's Stop clears it.

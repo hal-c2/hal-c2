@@ -18,10 +18,11 @@ mod DELEGATION is
   ops settled-only always : -> Wake [ctor] .
   ops nowait waiting got timedout dead : -> Wait [ctor] .
   ops up down b1 b2 b3 b4 : -> Phase [ctor] .
-  --- The child's provider: one that wakes itself when background work ends (Codex,
-  --- Claude), or one that does not (Grok, and a subagent Codex spawned for the child,
-  --- whose end the Codex runtime reports as Grok's does).
-  ops wakes-itself grok : -> Prov [ctor] .
+  --- The child's provider: one that wakes itself when background work ends (Codex), one
+  --- whose program does, and is heard to say what it still owes (Claude), or one that
+  --- does not (Grok, and a subagent Codex spawned for the child, whose end the Codex
+  --- runtime reports as Grok's does).
+  ops wakes-itself claude grok : -> Prov [ctor] .
 
   --- The parent: whether its own run is active.
   op parent : Busy -> Item [ctor] .
@@ -62,6 +63,10 @@ mod DELEGATION is
   op stales : Nat -> Item [ctor] .
   --- The provider's run about a command that ended, yet to be queued (a process).
   op wake-due : -> Item [ctor] .
+  --- Claude's notice of a command that ended, held in the store until the turn it starts
+  --- about it, or its word that it is idle; and one whose own turn asked the model
+  --- nothing, which only the next turn or that word answers (hal-c2#3649).
+  ops notice silent : -> Item [ctor] .
   --- A check for a quiet child, started off the provider's process (a process).
   op chk : -> Item [ctor] .
 
@@ -142,10 +147,14 @@ mod DELEGATION is
   op owes : Conf -> Bool .
   eq owes(bg C) = true .
   eq owes(stale C) = true .
+  eq owes(notice C) = true .
+  eq owes(silent C) = true .
   eq owes(C) = false [owise] .
   --- A background command still running, which only its end or a cancel clears.
   op commanding : Conf -> Bool .
   eq commanding(bg C) = true .
+  eq commanding(notice C) = true .
+  eq commanding(silent C) = true .
   eq commanding(C) = false [owise] .
 
   --- background work ------------------------------------------------------------------
@@ -164,6 +173,24 @@ mod DELEGATION is
   rl [bg-end] :
     bg prov(wakes-itself) child(true, N, K) mc(up)
     => prov(wakes-itself) child(true, N, K) mc(up) (if K == N then wake-due else empty fi) .
+  --- Claude's notice between turns holds the task, in the append that ends the command.
+  --- One a working turn hears is answered by it.
+  rl [bg-end] :
+    bg prov(claude) child(true, N, K) mc(up)
+    => prov(claude) child(true, N, K) mc(up) (if K == N then notice else empty fi) .
+  --- Claude's turn about the notice asks the model, a run of the child; or it is empty,
+  --- which is no run (hal-c2#3649). A run the user started meanwhile answers it.
+  rl [notice-run] :
+    notice child(true, N, K) mc(up)
+    => child(true, (if K == N then s N else N fi), K) mc(up) .
+  rl [notice-run] :
+    silent child(true, N, K) mc(up)
+    => child(true, (if K == N then s N else N fi), K) mc(up) .
+  rl [empty-turn] : notice mc(up) => silent mc(up) .
+  --- Claude says it is idle: nothing is left to answer the notice, and the child is
+  --- checked (Delegation.report/5).
+  rl [claude-idle] :
+    silent child(true, K, K) mc(up) => child(true, K, K) mc(up) chk .
   rl [bg-end] :
     bg prov(grok) child(true, N, K) mc(up)
     => prov(grok) child(true, N, K) mc(up) (if K == N then chk else empty fi) .
@@ -232,11 +259,10 @@ mod DELEGATION is
     = task(failed, disposed, W) child(false, 0, 0) settles(s S) C .
   eq reconcile(C) = C [owise] .
 
-  --- The pass after continue/0: a child never launched may be about to be.
+  --- The pass after continue/0: a child never launched may be about to be. The caller of
+  --- one the restart cut short, with nothing continuing it, is told (hal-c2#3649).
   op resettle : Conf -> Conf .
-  ceq resettle(task(running, D, W) child(true, K, K) settles(S) C)
-    = task(ended, disposed, W) child(true, K, K) settles(s S) C if K > 0 /\ not owes(C) .
-  eq resettle(C) = C [owise] .
+  eq resettle(C) = quiet-settle(C) .
 
   --- Boot ends the child's working run and the commands it left running; the run, or a
   --- turn telling the child which commands stopped, may continue it.
@@ -246,6 +272,8 @@ mod DELEGATION is
   op unbg : Conf -> Conf .
   eq unbg(bg C) = unbg(C) .
   eq unbg(stale C) = unbg(C) .
+  eq unbg(notice C) = unbg(C) .
+  eq unbg(silent C) = unbg(C) .
   eq unbg(C) = C [owise] .
   op idle-parent : Conf -> Conf .
   eq idle-parent(parent(B) C) = parent(idle) C .
@@ -346,6 +374,8 @@ mod DELEGATION is
   --- Ended (not cancelled) while the child works or a command of it runs.
   ceq owing-settled({ task(ended, D, W) child(true, N, K) C }) = true if K < N .
   eq owing-settled({ task(ended, D, W) bg C }) = true .
+  eq owing-settled({ task(ended, D, W) notice C }) = true .
+  eq owing-settled({ task(ended, D, W) silent C }) = true .
   eq owing-settled({ C }) = false [owise] .
 
   --- The Stop's mark outlives the Stop: the task ended, nothing is left to cancel it,
@@ -375,7 +405,9 @@ mod DELEGATION-PROPS is
   --- The user stopped the parent while the task ran.
   --- The task is running and its child is not going to work for it but for a provider
   --- subagent no report ends, which only the user's Stop (or a boot) clears.
-  ops stopped over asked held : -> Prop [ctor] .
+  --- The boot has cut the child's work short and the task still runs; the MC stopped
+  --- again; and the task ended without its caller being told.
+  ops stopped over asked held cut-short crashed untold : -> Prop [ctor] .
   var D : Delivery .
   var W : Wake .
   var T : Status .
@@ -397,6 +429,12 @@ mod DELEGATION-PROPS is
   eq { C } |= held = false [owise] .
   ceq { task(T, D, W) C } |= over = true if T =/= running /\ T =/= unrecorded .
   eq { C } |= over = false [owise] .
+  eq { mc(b3) task(running, D, W) C } |= cut-short = true .
+  eq { C } |= cut-short = false [owise] .
+  eq { mc(down) C } |= crashed = true .
+  eq { C } |= crashed = false [owise] .
+  eq { task(ended, disposed, W) C } |= untold = true .
+  eq { C } |= untold = false [owise] .
   eq { stop-req C } |= asked = true .
   eq { C } |= asked = false [owise] .
 endm

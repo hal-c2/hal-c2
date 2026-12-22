@@ -701,39 +701,51 @@ defmodule HalC2.Orchestration.Delegation do
   @doc """
   Settles the tasks `parent_id` delegated whose child stopped working without its end
   reaching the caller (a report lost to a crash or a restart): how the child's latest
-  run ended (`last_end/1`) is how the task ended, and when. The caller is not woken;
-  its turn is long over. Recovery calls it before interrupting any run, so a child
-  still working when the MC stopped is not taken for one that ended, and again once
-  the runs it continues have started. With `boot?`, a task whose child was never
-  launched (the MC stopped between recording it and launching) failed; later a child
-  may be about to launch, so Recovery leaves those out.
+  run ended (`last_end/1`) is how the task ended, and when. Recovery calls it before
+  interrupting any run, so a child still working when the MC stopped is not taken for
+  one that ended, and again once the runs it continues have started. With `boot?`, a
+  task whose child was never launched (the MC stopped between recording it and
+  launching) failed; later a child may be about to launch, so Recovery leaves those
+  out. The caller of a task that ended before the stop is not woken; its turn is long
+  over. One whose child the restart cut short, with nothing continuing it, is (not
+  `boot?`): it still waits for that child (hal-c2#3649).
   Returns how many it settled.
   """
   def reconcile(parent_id, boot? \\ true) do
+    # Starting the caller's turn is an automatic action.
+    wake? = not boot? and Application.get_env(:hal_c2, :auto_actions, true)
+
     for %{"origin" => "app_owned", "childThreadId" => child_id, "status" => status} = task <-
           StreamState.list(stream(parent_id), "subagent"),
         status not in @terminal and is_binary(child_id),
         {ended, run, ended_at} <- [stopped(child_id, task, boot?)],
-        settle(
-          parent_id,
-          task,
-          ended,
-          # Named also when no run is left to speak for the child (every one rolled
-          # back): its pull requests are handed over all the same.
-          if(run == :unsent,
-            do: "The follow-up never reached the subagent: the server stopped first.",
-            else:
-              child_id
-              |> result_for(task, run, ended)
-              |> with_pull_requests(stream(child_id), child_id, parent_id)
+        settled =
+          settle(
+            parent_id,
+            task,
+            ended,
+            # Named also when no run is left to speak for the child (every one rolled
+            # back): its pull requests are handed over all the same.
+            if(run == :unsent,
+              do: "The follow-up never reached the subagent: the server stopped first.",
+              else:
+                child_id
+                |> result_for(task, run, ended)
+                |> with_pull_requests(stream(child_id), child_id, parent_id)
+            ),
+            "disposed",
+            :once,
+            ended_at,
+            wake?
           ),
-          "disposed",
-          :once,
-          ended_at
-        ) != :already,
+        settled != :already,
         reduce: 0 do
       count ->
         hand_over_pull_requests(child_id)
+
+        with {:settled, "delivered", {{:ok, _} = sent, command}} <- settled,
+             do: Orchestration.dispatched(parent_id, command, sent)
+
         count + 1
     end
   end

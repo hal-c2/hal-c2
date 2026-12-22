@@ -33,6 +33,8 @@ defmodule HalC2.DelegationPropTest do
     quiet, and a background command ending on a provider that wakes itself does not; a
     provider subagent left running at the child's last run settles it once it ends
     and the child is checked (hal-c2#2988);
+  - the caller of a task whose child a restart cut short, with nothing continuing it, is
+    sent its result (hal-c2#3649);
   - a delegation without a task prompt is refused, whatever the task is doing, and
     starts nothing;
   - a child whose worktree is still being prepared is working, and a task whose child
@@ -670,9 +672,25 @@ defmodule HalC2.DelegationPropTest do
 
     agree?(task) and unmarked?(task) and kept?(before, task) and never_owing?(before, task, quiet) and
       as_ended?(before, task, child) and delivered_once?() and pending_has_wake?() and
-      wakes_agree?() and failed_stops?(task, child) and
+      wakes_agree?() and failed_stops?(task, child) and cut_short_told?(call, state, before, task) and
       expected?(call, args, before, task, child, quiet)
   end
+
+  # The caller of a task whose child a restart cut short, with nothing continuing it, is
+  # sent the result it still waited for (hal-c2#3649).
+  # One whose child had ended by then, its report lost, is not.
+  defp cut_short_told?(call, state, before, task)
+       when call in [:restart_unresumed, :restart_waiting] do
+    working =
+      Enum.any?(state.runs, &(&1.status == "running")) or Enum.any?(state.commands, & &1.open)
+
+    delivery = &get_in(&1, ["subagent", "completionDelivery", "state"])
+
+    not working or settled?(before) or not settled?(task) or delivery.(before) == "disposed" or
+      delivery.(task) != "disposed"
+  end
+
+  defp cut_short_told?(_call, _state, _before, _task), do: true
 
   # A task that ended failed stopped its child's provider, so nothing works on in the
   # child's checkout once the caller hears it failed (hal-c2/hal-c2#896).
