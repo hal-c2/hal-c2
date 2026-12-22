@@ -1614,7 +1614,7 @@ Feature: OpenCode
     Then only requests after the fork add tokens and cost to the original totals
 
   # Upstream #36386: a resumed OpenCode call gets its own completion report.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @shared @priority-high
   Scenario: A resumed OpenCode call gets its own completion report
     Given the completion report for an earlier call to the same child was lost
     When the resumed child reports its result
@@ -1645,7 +1645,7 @@ Feature: OpenCode
     Then the user is asked to approve the subagent's read in the parent thread
 
   # Upstream #33640: OpenCode keeps its cached models when a cold probe lists none.
-  @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @priority-high
   Scenario: OpenCode keeps cached models through an empty startup probe
     Given the MC restarts with a saved list of OpenCode models
     When OpenCode is running but reports no models yet

@@ -158,6 +158,8 @@ timeline/tool-calls.feature
 timeline/approvals-and-questions.feature
 providers/claude.feature:A Claude monitor shows as background work, not as a command
 providers/claude.feature:A Claude monitor stays listed while the next turn runs
+providers/opencode.feature:A resumed OpenCode call gets its own completion report
+providers/opencode.feature:OpenCode keeps cached models through an empty startup probe
 timeline/markdown.feature:A link in a reply is a file only when its destination looks like one*
 space/search-and-links.feature
 settings/licenses.feature:Each notice names its version*

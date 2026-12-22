@@ -364,7 +364,7 @@ Feature: Approvals and agent questions
     Then only the question and its answer appear
 
   # Upstream #30695: Stop on a stalled run closes its approval and question cards.
-  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared @priority-high
+  @mc @shared @priority-high
   Scenario: Stopping a stalled run closes its unanswered requests
     Given a stalled run is waiting for approval or an answer
     When the user stops it and the provider never reports completion

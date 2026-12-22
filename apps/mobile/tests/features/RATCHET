@@ -693,6 +693,8 @@ plugins/plugin-contributions.feature: The settings of a plugin that did not load
 plugins/plugin-contributions.feature: There are no tabs while no plugin adds a page
 plugins/plugin-contributions.feature: UI parts that watch the same topic share it
 providers/codex.feature: A plan Codex marked finished can still be implemented
+providers/opencode.feature: A resumed OpenCode call gets its own completion report
+providers/opencode.feature: OpenCode keeps cached models through an empty startup probe
 settings/licenses.feature: Each notice names its version, license and where it is used
 settings/licenses.feature: Opening an entry shows its full notice text
 settings/scheduled-tasks.feature: A link to a task that is gone says so
@@ -1121,6 +1123,7 @@ timeline/approvals-and-questions.feature: An approval recorded by an older versi
 timeline/approvals-and-questions.feature: An approval recorded by an older version is shown as the kind of request it was [file_read_approval, read a file]
 timeline/approvals-and-questions.feature: An approval recorded by an older version is shown as the kind of request it was [mcp_elicitation_approval, answer an MCP request]
 timeline/approvals-and-questions.feature: Several pending approvals are answered one at a time
+timeline/approvals-and-questions.feature: Stopping a stalled run closes its unanswered requests
 timeline/approvals-and-questions.feature: The user answers an approval request [always allow it this session, the command runs and matching requests stop asking this session]
 timeline/approvals-and-questions.feature: The user answers an approval request [approve it, the command runs and the agent continues]
 timeline/approvals-and-questions.feature: The user answers an approval request [cancel the request, the command is not run and the turn stops waiting]
