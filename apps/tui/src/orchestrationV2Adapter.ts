@@ -54,6 +54,11 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     readonly limitRecovery?: OrchestrationV2ThreadShell["limitRecovery"];
     /** ChatGPT's code for a plan limit: which recovery the thread offers. */
     readonly lastErrorCode?: string | null;
+    /**
+     * The last message the user typed, not an agent's, a wake's or a delegated result
+     * (the Working section's order). Absent from older MCs.
+     */
+    readonly latestUserAuthoredMessageAt?: string | null;
     /** The machine an MC is moving the thread to, until it arrives. */
     readonly moving?: OrchestrationV2ThreadMoveTarget | null;
     /** Set on the row a machine keeps for a thread that left (clusterClient.ts: `movedAway`). */
@@ -211,6 +216,9 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
     ...(thread.limitRecovery ? { limitRecovery: thread.limitRecovery } : {}),
     ...(thread.lastErrorCode ? { lastErrorCode: thread.lastErrorCode } : {}),
     latestUserMessageAt: nullableIso(thread.latestUserMessageAt),
+    ...(thread.latestUserAuthoredMessageAt === undefined
+      ? {}
+      : { latestUserAuthoredMessageAt: nullableIso(thread.latestUserAuthoredMessageAt) }),
     hasPendingApprovals:
       thread.pendingRuntimeRequest !== null &&
       thread.pendingRuntimeRequest.kind !== "user_input" &&
