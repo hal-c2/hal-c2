@@ -9,6 +9,10 @@ defmodule HalC2Plugins.Maintenance.Runs do
        ├─turn ends unreported─▶ failed          └─▶ waiting (publishError)
        └─cancel─▶ cancelled
 
+  A run whose pull request was refused over uncommitted work takes another report
+  while it waits, until that report or the pull request comes, so its agent can
+  commit and report again whatever else a later try fails on.
+
   A turn that ends without a report fails the run, but not for good: the user can
   continue its thread, and the report its agent then makes is kept as if the run
   had never stopped. A turn that ended at a usage limit leaves the run running, as
@@ -30,7 +34,7 @@ defmodule HalC2Plugins.Maintenance.Runs do
 
   @doc """
   Whether a run may still report: only once, while it runs or after a turn of it
-  ended without reporting.
+  ended without reporting, and again while its pull request waits on a commit.
   """
   def reportable(%{"status" => "running"}), do: :ok
 
@@ -38,6 +42,7 @@ defmodule HalC2Plugins.Maintenance.Runs do
     do: {:error, "This run was dismissed; your report is not kept."}
 
   def reportable(%{"status" => "failed", "unreported" => true}), do: :ok
+  def reportable(%{"status" => "waiting", "uncommitted" => true}), do: :ok
 
   def reportable(%{"status" => "cancelled"}),
     do: {:error, "This run was cancelled; your report is not kept. Stop here."}
@@ -70,7 +75,7 @@ defmodule HalC2Plugins.Maintenance.Runs do
       "applied" => applied,
       "error" => nil
     })
-    |> Map.delete("unreported")
+    |> Map.drop(~w(unreported uncommitted publishError))
     |> finish()
   end
 
@@ -105,7 +110,8 @@ defmodule HalC2Plugins.Maintenance.Runs do
   def claim(%{"dismissed" => true}), do: {:error, "That run was dismissed."}
 
   def claim(%{"status" => status} = run) when status in ~w(waiting kept),
-    do: {:ok, Map.merge(run, %{"status" => "publishing", "publishError" => nil})}
+    do:
+      {:ok, Map.merge(run, %{"status" => "publishing", "publishError" => nil})}
 
   def claim(%{"status" => "publishing"}), do: {:error, "Its pull request is being opened."}
 
@@ -113,14 +119,26 @@ defmodule HalC2Plugins.Maintenance.Runs do
     do: {:error, "That run is #{run["status"]}; there is no pull request to open."}
 
   def published(%{"status" => "publishing"} = run, url),
-    do: {:ok, Map.merge(run, %{"status" => "published", "prUrl" => url, "publishError" => nil})}
+    do:
+      {:ok,
+       run
+       |> Map.delete("uncommitted")
+       |> Map.merge(%{"status" => "published", "prUrl" => url, "publishError" => nil})}
 
   def published(run, _url), do: {:error, "That run is #{run["status"]}, not publishing."}
 
-  def publish_failed(%{"status" => "publishing"} = run, message),
-    do: {:ok, Map.merge(run, %{"status" => "waiting", "publishError" => message})}
+  @doc "Opening the pull request failed; `uncommitted` when a commit would answer it."
+  def publish_failed(%{"status" => "publishing"} = run, message, uncommitted),
+    do:
+      {:ok,
+       Map.merge(run, %{
+         "status" => "waiting",
+         "publishError" => message,
+         "uncommitted" => uncommitted or run["uncommitted"] == true
+       })}
 
-  def publish_failed(run, _message), do: {:error, "That run is #{run["status"]}, not publishing."}
+  def publish_failed(run, _message, _uncommitted),
+    do: {:error, "That run is #{run["status"]}, not publishing."}
 
   @doc """
   A run as the server finds it on starting again: one it was publishing waits for
