@@ -55,6 +55,7 @@ defmodule HalC2.Space.PageAgent do
     thread_id = HalC2.Environment.uuid4()
 
     with {:ok, request} <- request(request),
+         :ok <- context(choices["context"]),
          {:ok, target} <- target.(choices),
          {:ok, attachments} <- attachments(thread_id, choices["attachments"]),
          {:ok, agent, page, space} <- record(space_id, page_id, request, thread_id) do
@@ -359,6 +360,13 @@ defmodule HalC2.Space.PageAgent do
   end
 
   defp request(_), do: {:error, :invalid, "Say what the agent should do to this page."}
+
+  # Refused here, before the page records an agent: the launch that would refuse it
+  # runs after the reply.
+  defp context(context) do
+    with {:error, message} <- HalC2.ComposerContext.check(context),
+         do: {:error, :invalid, message}
+  end
 
   # In one step with the check on the page, so of two asks at once only one has a thread.
   defp record(space_id, page_id, request, thread_id) do

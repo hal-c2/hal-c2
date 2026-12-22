@@ -381,6 +381,7 @@ defmodule HalC2.Orchestration do
               HalC2.Flows.origin_fields(HalC2.Flows.run_origin(state, run, command["threadId"]))
 
         command
+        |> Map.delete("context")
         |> Map.merge(origin_fields)
         |> Map.merge(inherited)
         |> Map.put("notification", %{
@@ -415,7 +416,8 @@ defmodule HalC2.Orchestration do
     plan = unless ref == nil or delivered?(thread_id, command["messageId"]), do: ref
     uploads = command["attachments"] || []
 
-    with :ok <- claim_plan(thread_id, command["messageId"], plan) do
+    with :ok <- new_context(command),
+         :ok <- claim_plan(thread_id, command["messageId"], plan) do
       # Uploads join the thread before the message names them.
       case HalC2.Attachments.claim(thread_id, uploads) do
         {:ok, attachments} ->
@@ -773,7 +775,8 @@ defmodule HalC2.Orchestration do
     # context, when given, replaces its context records.
     state = HalC2.Streams.state(thread_id)
 
-    with :ok <- users_run(state, run_id, "edited"),
+    with :ok <- HalC2.ComposerContext.check(command["context"]),
+         :ok <- users_run(state, run_id, "edited"),
          :ok <- not_emptied(state, run_id, command),
          {:ok, claimed_command, candidates} <-
            edit_claims(thread_id, state, run_id, command) do
@@ -1228,7 +1231,8 @@ defmodule HalC2.Orchestration do
   def dispatch(%{"type" => "runtime-request.respond", "threadId" => thread_id} = command) do
     request = HalC2.Streams.get(thread_id, "runtime-request", command["requestId"])
 
-    with :ok <- answerable(thread_id, request, command) do
+    with :ok <- HalC2.ComposerContext.check(command["context"]),
+         :ok <- answerable(thread_id, request, command) do
       command = plain_answers(command)
 
       if request && HalC2.Orchestration.TurnWriter.message_request?(request) do
@@ -3193,6 +3197,7 @@ defmodule HalC2.Orchestration do
       # A project whose clone has not landed takes no threads, launched or created.
       true ->
         with :ok <- HalC2.ProjectClones.thread_block(input["projectId"]),
+             :ok <- HalC2.ComposerContext.check(input["initialMessage"]["context"]),
              do: do_launch_thread(input, opts)
     end
   end
@@ -5419,6 +5424,11 @@ defmodule HalC2.Orchestration do
       &MapSet.member?(attempts, &1["runAttemptId"])
     )
   end
+
+  # A resumed message carries what is stored, which is not checked again. Only the MC
+  # sets `resumedRunId` (`@internal_command_fields`).
+  defp new_context(%{"resumedRunId" => _}), do: :ok
+  defp new_context(command), do: HalC2.ComposerContext.check(command["context"])
 
   # Uploads claimed into the thread, with the context records that name them, and a
   # text too long to send whole folded into a file (`HalC2.Attachments.fold_long_text/3`).

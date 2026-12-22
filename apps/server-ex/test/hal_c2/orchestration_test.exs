@@ -7216,6 +7216,219 @@ defmodule HalC2.OrchestrationTest do
              StreamState.get(current(thread_id), "turn-item")["turn-item:q1"]
   end
 
+  # A preview annotation over the contract's limits is refused where a client hands
+  # one in, before anything is stored or sent to an agent (#3092). The limit counts
+  # UTF-16 code units, so an emoji is two.
+  describe "a preview comment over the limit" do
+    @at_limit String.duplicate("a", 7_998) <> "😀"
+    @over_limit String.duplicate("a", 7_999) <> "😀"
+    @refused "A preview annotation's comment can be at most 8,000 characters."
+    @link "This one [Pay](hal-c2-context://v1/preview-annotation/a1)"
+
+    test "is refused on a message, sent or queued" do
+      thread_id = launch("hello")
+      _ = await_run(thread_id, "completed")
+
+      for mode <- ~w(start_immediately queue_after_active) do
+        assert rpc("message.dispatch", thread_id, %{
+                 "messageId" => "m-over",
+                 "text" => @link,
+                 "attachments" => [],
+                 "context" => annotated(@over_limit),
+                 "dispatchMode" => %{"type" => mode}
+               }) == {:error, @refused}
+      end
+
+      assert StreamState.get(current(thread_id), "message")["m-over"] == nil
+      assert length(runs(current(thread_id))) == 1
+
+      assert {:ok, _} =
+               rpc("message.dispatch", thread_id, %{
+                 "messageId" => "m-at",
+                 "text" => @link,
+                 "attachments" => [],
+                 "context" => annotated(@at_limit),
+                 "dispatchMode" => %{"type" => "start_immediately"}
+               })
+
+      _ = await_statuses(thread_id, ~w(completed completed))
+      stored = StreamState.get(current(thread_id), "message")["m-at"]
+      assert stored["context"] == annotated(@at_limit)
+    end
+
+    test "is refused on an edit of a queued message" do
+      {thread_id, run_id} = recorded_run("queued")
+      message = fn -> StreamState.get(current(thread_id), "message")["m1"] end
+
+      assert rpc("queued-run.edit", thread_id, %{
+               "runId" => run_id,
+               "text" => @link,
+               "context" => annotated(@over_limit)
+             }) == {:error, @refused}
+
+      assert message.()["text"] == "first"
+      refute message.()["context"]
+
+      assert {:ok, _} =
+               rpc("queued-run.edit", thread_id, %{
+                 "runId" => run_id,
+                 "text" => @link,
+                 "context" => annotated(@at_limit)
+               })
+
+      assert message.()["context"] == annotated(@at_limit)
+
+      # One stored before the limit was enforced is still read, and its text edited.
+      {:ok, _} =
+        HalC2.Streams.commit(thread_id, :thread, [
+          {"message", "m1", %{"s" => %{message.() | "context" => annotated(@over_limit)}}}
+        ])
+
+      assert {:ok, _} =
+               rpc("queued-run.edit", thread_id, %{"runId" => run_id, "text" => "edited"})
+
+      assert %{"text" => "edited", "context" => context} = message.()
+      assert context == annotated(@over_limit)
+    end
+
+    test "is refused on the answer to a question, which stays open" do
+      thread_id = launch("hello")
+      _ = await_run(thread_id, "completed")
+
+      {:ok, _} =
+        HalC2.Streams.commit(thread_id, :thread, [
+          {"runtime-request", "q1",
+           %{
+             "s" => %{
+               "id" => "q1",
+               "status" => "pending",
+               "kind" => "user-input",
+               "nodeId" => "node:q1",
+               "createdAt" => HalC2.Orchestration.Entities.now(),
+               "responseCapability" => %{"type" => "message"}
+             }
+           }},
+          {"turn-item", "turn-item:q1",
+           %{
+             "s" => %{
+               "id" => "turn-item:q1",
+               "type" => "user_input_request",
+               "status" => "waiting",
+               "ordinal" => 100,
+               "questions" => [%{"id" => "0", "question" => "Which button?"}]
+             }
+           }}
+        ])
+
+      answer = fn comment ->
+        rpc("runtime-request.respond", thread_id, %{
+          "requestId" => "q1",
+          "answers" => %{"0" => @link},
+          "context" => annotated(comment)
+        })
+      end
+
+      assert answer.(@over_limit) == {:error, @refused}
+      state = current(thread_id)
+      assert StreamState.get(state, "runtime-request")["q1"]["status"] == "pending"
+      assert StreamState.get(state, "message")["async-answer:q1"] == nil
+
+      assert {:ok, _} = answer.(@at_limit)
+      stored = StreamState.get(current(thread_id), "message")["async-answer:q1"]
+      assert stored["context"] == annotated(@at_limit)
+    end
+
+    test "is refused on a thread launch's first message, leaving no thread" do
+      thread_id = "thread-#{System.unique_integer([:positive])}"
+      :ok = HalC2.Streams.subscribe(thread_id, self(), nil)
+
+      launch = fn comment ->
+        Orchestration.handle("orchestration.launchThread", %{
+          "commandId" => "cmd-#{System.unique_integer([:positive])}",
+          "threadId" => thread_id,
+          "projectId" => "project-1",
+          "title" => "Annotated",
+          "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+          "runtimeMode" => "full-access",
+          "interactionMode" => "default",
+          "workspaceStrategy" => %{"type" => "root"},
+          "initialMessage" => %{
+            "messageId" => "m-launch",
+            "text" => @link,
+            "attachments" => [],
+            "context" => annotated(comment)
+          }
+        })
+      end
+
+      assert launch.(@over_limit) == {:error, @refused}
+      assert StreamState.get(current(thread_id), "thread") == %{}
+      assert StreamState.get(current(thread_id), "message") == %{}
+
+      assert {:ok, _} = launch.(@at_limit)
+      _ = await_run(thread_id, "completed")
+    end
+
+    test "stored before the limit is still sent again on resume" do
+      {thread_id, run_id} = recorded_run("interrupted")
+      message = StreamState.get(current(thread_id), "message")["m1"]
+      stored = %{message | "text" => @link} |> Map.put("context", annotated(@over_limit))
+
+      {:ok, _} =
+        HalC2.Streams.commit(thread_id, :thread, [{"message", "m1", %{"s" => stored}}])
+
+      assert {:ok, _} =
+               rpc("message.dispatch", thread_id, %{
+                 "messageId" => "m-resume",
+                 "manualContinuationOfRunId" => run_id,
+                 "dispatchMode" => %{"type" => "start_immediately"}
+               })
+
+      _ = await_statuses(thread_id, ~w(interrupted completed))
+      resent = StreamState.get(current(thread_id), "message")["m-resume"]
+      assert resent["context"] == annotated(@over_limit)
+    end
+
+    # The request is sent again as stored, so what comes with the resume is no part of it.
+    test "handed in with a resume is not taken" do
+      {thread_id, run_id} = recorded_run("interrupted")
+
+      assert {:ok, _} =
+               rpc("message.dispatch", thread_id, %{
+                 "messageId" => "m-resume",
+                 "manualContinuationOfRunId" => run_id,
+                 "context" => annotated(@over_limit),
+                 "dispatchMode" => %{"type" => "start_immediately"}
+               })
+
+      _ = await_statuses(thread_id, ~w(interrupted completed))
+      refute StreamState.get(current(thread_id), "message")["m-resume"]["context"]
+    end
+
+    defp rpc(type, thread_id, fields) do
+      Orchestration.handle(
+        "orchestration.dispatchCommand",
+        Map.merge(
+          %{
+            "type" => type,
+            "threadId" => thread_id,
+            "commandId" => "cmd-#{System.unique_integer([:positive])}"
+          },
+          fields
+        )
+      )
+    end
+
+    defp annotated(comment) do
+      %{
+        "version" => 1,
+        "records" => [
+          %{"contextId" => "a1", "kind" => "preview-annotation", "comment" => comment}
+        ]
+      }
+    end
+  end
+
   # Context an answer links to (a preview annotation, say) goes with the message that
   # answers a question asked in the background, which hands it to the provider as any
   # message's context; the recorded answer keeps it beside the typed text.

@@ -25,8 +25,93 @@ defmodule HalC2.ComposerContext do
   # JavaScript's Number.MAX_SAFE_INTEGER, the contract's limit on an offset.
   @citation_offset_max 9_007_199_254_740_991
 
+  # The limits `OrchestrationMessageContext` puts on the records of a context and on a
+  # preview annotation's fields, as `composerContext.ts` states them: a number is the
+  # most UTF-16 code units of a text, `{count, limit}` the most entries of a list and
+  # the limit on each.
+  @max_records 200
+  @short 2_048
+  @element %{
+    "pageUrl" => @short,
+    "pageTitle" => @short,
+    "tagName" => 255,
+    "selector" => @short,
+    "htmlPreview" => 8_000,
+    "componentName" => @short,
+    "source" => %{"functionName" => @short, "fileName" => @short},
+    "styles" => 8_000
+  }
+  @preview_annotation %{
+    "label" => @label_max,
+    "annotationId" => @short,
+    "pageUrl" => @short,
+    "pageTitle" => @short,
+    "comment" => 8_000,
+    "targetSummary" => @short,
+    "styleChanges" => {200, @short},
+    "elements" => {50, @element},
+    "elementIds" => {50, @short},
+    "styleChangeDetails" =>
+      {200,
+       %{
+         "targetId" => @short,
+         "selector" => @short,
+         "property" => @short,
+         "previousValue" => 8_000,
+         "value" => 8_000
+       }}
+  }
+
   # What the agent reads for a message of attachments and no words (upstream #16480).
   @attachments_only "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]"
+
+  @doc """
+  `:ok` for a context a client hands in that is within the contract's limits on its
+  number of records and on its preview annotations, else `{:error, message}` naming the
+  one it is over. Stored messages are not checked: they are read as they are.
+  """
+  @spec check(term) :: :ok | {:error, String.t()}
+  def check(%{"records" => records}) when is_list(records) do
+    if length(records) > @max_records do
+      {:error, "A message can carry at most #{@max_records} context records."}
+    else
+      Enum.find_value(records, :ok, fn
+        %{"kind" => "preview-annotation"} = record ->
+          with {field, max, unit} <- over(record, @preview_annotation, nil) do
+            {:error, "A preview annotation's #{field} can be at most #{delimited(max)} #{unit}."}
+          end
+
+        _ ->
+          nil
+      end)
+    end
+  end
+
+  def check(_context), do: :ok
+
+  # The first `{field, max, unit}` of `value` that is over its limit, else nil. A value
+  # of another type than its limit's is left to `readable?/1`.
+  defp over(value, max, field) when is_integer(max) and is_binary(value) do
+    # The contract trims a tag name before measuring it, and no other field here.
+    value = if field == "tagName", do: String.trim(value), else: value
+    if units(value) > max, do: {field, max, "characters"}
+  end
+
+  defp over(values, {count, limit}, field) when is_list(values) do
+    if length(values) > count,
+      do: {field, count, "entries"},
+      else: Enum.find_value(values, &over(&1, limit, field))
+  end
+
+  defp over(%{} = value, %{} = limits, _field),
+    do: Enum.find_value(limits, fn {key, limit} -> over(value[key], limit, key) end)
+
+  defp over(_value, _limit, _field), do: nil
+
+  defp delimited(number) when number < 1_000, do: Integer.to_string(number)
+
+  defp delimited(number),
+    do: "#{div(number, 1_000)},#{String.pad_leading("#{rem(number, 1_000)}", 3, "0")}"
 
   @doc "The text a provider reads for a message with `context` (or nil)."
   def for_provider(text, context) do
