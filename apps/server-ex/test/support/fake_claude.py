@@ -536,8 +536,9 @@ for line in sys.stdin:
         send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}o", "role": "assistant", "content": [{"type": "text", "text": "The survey stopped"}]}})
         send({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": "The survey stopped",
               "origin": {"kind": "task-notification"}, "session_id": session})
-        # Then Claude starts the prompt it queued, unless it never runs one for it.
-        if "never start a turn" not in text:
+        # Then Claude starts the prompt it queued, unless it never runs one for it: the
+        # user's message says so, not the history handed over before it.
+        if "never start a turn" not in text.rsplit("</conversation_history>\n\n", 1)[-1]:
             lifecycle("started")
         orphaned = None
     send({"type": "system", "subtype": "init", "session_id": session, "model": running, "permissionMode": mode})

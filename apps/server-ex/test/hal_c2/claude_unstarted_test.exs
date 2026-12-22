@@ -149,6 +149,96 @@ defmodule HalC2.ClaudeUnstartedTest do
     assert claude_session(context) == session
   end
 
+  # #3519's second counterexample: the turn that could not start reached no Claude, so
+  # the next turn, which resumes the session, hands Claude its message before its own,
+  # as it does a turn refused for background work (Upstream #16287). The user wrote it
+  # in the thread, and Claude answering as if it was never said would be answering
+  # another conversation.
+  test "a message whose turn Claude could not be started for reaches Claude with the next",
+       %{context: context, command: command} do
+    session = claude_session(context)
+    release_claude(context)
+
+    World.post_message(context, @thread, "enter plan mode yourself")
+    World.await_latest_run(context, @thread, "failed")
+
+    Application.put_env(:hal_c2, :claude_command, command)
+    World.post_message(context, @thread, "where are we")
+    World.await_latest_run(context, @thread, "completed")
+
+    assert resume_of(context) == session
+    sent = List.last(said(context))
+    assert [history, "where are we"] = String.split(sent, "</conversation_history>\n\n")
+    assert history =~ "User: enter plan mode yourself"
+    refute history =~ "first question"
+  end
+
+  # #3519's first counterexample: a first turn that could not start leaves its message
+  # in the thread, so the first session Claude starts is handed it. Claude finishing
+  # that handoff's prompt without starting a turn leaves the handoff unconfirmed: the
+  # next turn starts a new session handed the whole thread again, rather than resume
+  # a conversation that may lack it.
+  test "a handoff Claude never started after a turn that could not start goes again",
+       %{context: context, command: command} do
+    context = World.launch_on(context, "Fresh", "claudeAgent", "survey in the background")
+    World.await_latest_run(context, "Fresh", "failed")
+
+    Application.put_env(:hal_c2, :claude_command, command)
+    before = length(said(context))
+    World.post_message(context, "Fresh", "never start a turn")
+    World.await_latest_run(context, "Fresh", "failed")
+
+    assert [handed] = Enum.drop(said(context), before)
+    assert handed =~ "User: survey in the background"
+    assert resume_of(context) == nil
+
+    launched = length(argvs(context))
+    World.post_message(context, "Fresh", "hello")
+    World.await_latest_run(context, "Fresh", "completed")
+
+    assert length(argvs(context)) == launched + 1
+    assert resume_of(context) == nil
+
+    assert [history, "hello"] =
+             String.split(List.last(said(context)), "</conversation_history>\n\n")
+
+    assert history =~ "User: survey in the background"
+    assert history =~ "User: never start a turn"
+  end
+
+  # #3519's third counterexample: the history handed on is not the user's message. A
+  # resumed Claude that first reports background work its last process left running
+  # still starts the prompt it queued when the history quotes a message Claude never
+  # started a turn for.
+  test "a handed-on message Claude never started does not stop the next turn",
+       %{context: context, command: command} do
+    release_claude(context)
+    World.post_message(context, @thread, "never start a turn, mid-answer")
+    World.await_latest_run(context, @thread, "failed")
+
+    Application.put_env(:hal_c2, :claude_command, command)
+    World.put_os_env("FAKE_CLAUDE_ORPHANED", "task-agent-1")
+    World.post_message(context, @thread, "where are we")
+    World.await_latest_run(context, @thread, "completed")
+
+    assert [history, "where are we"] =
+             String.split(List.last(said(context)), "</conversation_history>\n\n")
+
+    assert history =~ "User: never start a turn, mid-answer"
+  end
+
+  # The user messages Claude's processes read, oldest first.
+  defp said(context) do
+    for %{"in" => %{"type" => "user", "message" => %{"content" => content}}} <-
+          World.provider_log(context, "claude"),
+        do: text_of(content)
+  end
+
+  defp text_of(content) when is_binary(content), do: content
+
+  defp text_of(blocks),
+    do: Enum.map_join(blocks, &if(&1["type"] == "text", do: &1["text"], else: ""))
+
   defp claude_thread(context) do
     context
     |> World.thread_id(@thread)
@@ -192,13 +282,15 @@ defmodule HalC2.ClaudeUnstartedTest do
     end)
   end
 
-  defp last_argv(context) do
+  defp last_argv(context), do: context |> argvs() |> List.last()
+
+  # What each Claude process the MC started was started with, oldest first.
+  defp argvs(context) do
     context
     |> World.provider_log("claude")
     |> Enum.flat_map(fn
       %{"argv" => argv} -> [argv]
       _ -> []
     end)
-    |> List.last()
   end
 end
