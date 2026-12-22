@@ -4,15 +4,17 @@ import { afterEach, describe, expect, test } from "bun:test";
 
 import { matchStep } from "./steps.ts";
 import { statusText } from "./support/gitWorld.ts";
-import { mc, sectionState } from "./support/settingsWorld.ts";
+import { fillField, mc, sectionState } from "./support/settingsWorld.ts";
 import { barOnScreen, zoomToDays } from "./support/steps/planner-gantt.steps.ts";
 import {
   add,
   callsTo,
   itemNamed,
+  openTask,
   openView,
   planner,
   type PlannerWorld,
+  walkTo,
 } from "./support/steps/planner.steps.ts";
 import { pressKey, settle, snapshot } from "./support/world.ts";
 
@@ -203,8 +205,10 @@ describe("dragging a bar", () => {
     const ctx = await timeline({ API }, ["orchestration:read"]);
     const before = await barOnScreen(ctx, "API");
     await press(ctx, before.first, before.y);
-    await moveTo(ctx, before.first + 5, before.y);
+    for (const step of [3, 4, 5]) await moveTo(ctx, before.first + step, before.y);
     expect(await barOnScreen(ctx, "API")).toEqual(before);
+    // Told once, when the drag ends, not at every cell of it.
+    expect(statusText(ctx)).not.toContain("only read");
     await release(ctx, before.first + 5, before.y);
     expect(saved(ctx)).toEqual([]);
     expect(statusText(ctx)).toContain("only read");
@@ -238,5 +242,31 @@ describe("dragging a bar", () => {
     await release(ctx, bar.first + 2, bar.y);
     expect(saved(ctx)).toEqual([]);
     expect(statusText(ctx)).toContain("gone");
+  });
+});
+
+describe("the same from the keyboard", () => {
+  for (const [row, dates] of [
+    ["shift:later", { start: "2026-10-28", due: "2026-11-06" }],
+    ["shift:earlier", { start: "2026-10-14", due: "2026-10-23" }],
+  ] as const)
+    test(`the task's ${row} row moves the bar a week`, async () => {
+      const ctx = await timeline({ API });
+      await openTask(ctx, "API");
+      await walkTo(ctx, (each) => each.id === row, row);
+      await pressKey(ctx, "Enter");
+      await settle(ctx);
+      expect(saved(ctx)).toEqual([dates]);
+      expect(itemNamed(ctx, "API")).toMatchObject(dates);
+    });
+
+  test("the task's Due row moves the end alone", async () => {
+    const ctx = await timeline({ API });
+    await openTask(ctx, "API");
+    await walkTo(ctx, (each) => each.id === "due", "the Due row");
+    await pressKey(ctx, "Enter");
+    await fillField(ctx, "2026-11-03");
+    expect(saved(ctx)).toEqual([{ due: "2026-11-03" }]);
+    expect(itemNamed(ctx, "API")).toMatchObject({ start: "2026-10-21", due: "2026-11-03" });
   });
 });

@@ -371,13 +371,16 @@ export function plannerSection(host: SectionHost): SettingsSection {
     if (cell < 0 || cell >= WINDOW) return null;
     const kind = dragKind(chart, item, left + cell);
     if (kind === null) return null;
+    // Said once, on release, not at every cell the pointer passes.
+    if (readOnly)
+      return {
+        to: () => {},
+        drop: () => host.status("Planner: this session can only read the plan.", "error"),
+        cancel: () => {},
+      };
     const { id } = item;
     return {
       to: (columns) => {
-        if (readOnly) {
-          host.status("Planner: this session can only read the plan.", "error");
-          return;
-        }
         pin(chart, left);
         dragged = { id, kind, days: columns * chart.cell };
       },
