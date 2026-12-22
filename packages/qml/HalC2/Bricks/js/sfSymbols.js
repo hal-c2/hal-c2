@@ -68,6 +68,7 @@ var symbols = {
     "hammer": "hammer",
     "hash": "number",
     "heart": "heart",
+    "hourglass": "hourglass",
     "house": "house",
     "image": "photo",
     "info": "info.circle",
