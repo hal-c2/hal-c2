@@ -341,6 +341,93 @@ defmodule HalC2.OrchestrationSettleTest do
     end
   end
 
+  # hal-c2#3653: the row lists only the active provider thread's roster, and a roster
+  # on another one (an import whose other provider ran work, or a switch since) still
+  # counts as running to a handoff (`Handoff.background?/3`). It ends all the same.
+  for how <- [:settled, :released] do
+    test "an imported roster on an inactive provider thread ends when the thread is #{how}",
+         %{thread_id: thread_id} do
+      {:ok, _} = Orchestration.dispatch(%{"type" => "thread.unsnooze", "threadId" => thread_id})
+
+      {:ok, _} =
+        HalC2.Streams.commit(thread_id, :thread, [
+          {"run", "run-1", %{"s" => %{"id" => "run-1", "ordinal" => 1, "status" => "completed"}}},
+          {"provider-thread", "pt-old",
+           %{
+             "s" => %{
+               "id" => "pt-old",
+               "appThreadId" => thread_id,
+               "pendingBackgroundTasks" => [
+                 %{"taskId" => "src-agent", "taskType" => "local_agent"}
+               ]
+             }
+           }},
+          {"provider-thread", "pt-new",
+           %{"s" => %{"id" => "pt-new", "appThreadId" => thread_id}}},
+          {"thread", thread_id, %{"s" => %{"activeProviderThreadId" => "pt-new"}}}
+        ])
+
+      :ok = HalC2.Streams.flush_shell(thread_id)
+      {"thread", row} = HalC2.Shell.row(node(), thread_id)
+      assert row["runningBackgroundTasks"] == []
+      old = StreamState.get(stream(thread_id), "provider-thread")["pt-old"]
+      assert HalC2.Orchestration.Handoff.background?(stream(thread_id), old, "run-2")
+
+      end_session(unquote(how), thread_id)
+
+      old = StreamState.get(stream(thread_id), "provider-thread")["pt-old"]
+      assert old["pendingBackgroundTasks"] == []
+      refute HalC2.Orchestration.Handoff.background?(stream(thread_id), old, "run-2")
+    end
+  end
+
+  # A roster is no run's work, so ending it alone leaves the child threads of the
+  # thread's native subagents be: one a replacement session resumed runs its work there
+  # (the sweep that ends a dead session's would end it too).
+  test "ending only an imported roster leaves a native subagent's child thread running", %{
+    thread_id: thread_id
+  } do
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.unsnooze", "threadId" => thread_id})
+    child = "#{thread_id}-child"
+
+    {:ok, _} =
+      HalC2.Streams.commit(thread_id, :thread, [
+        {"run", "run-1", %{"s" => %{"id" => "run-1", "ordinal" => 1, "status" => "completed"}}},
+        {"subagent", "sub-1",
+         %{
+           "s" => %{
+             "id" => "sub-1",
+             "origin" => "provider_native",
+             "status" => "completed",
+             "childThreadId" => child
+           }
+         }},
+        {"provider-thread", "pt-1",
+         %{
+           "s" => %{
+             "id" => "pt-1",
+             "appThreadId" => thread_id,
+             "pendingBackgroundTasks" => [%{"taskId" => "src-bash", "taskType" => "local_bash"}]
+           }
+         }}
+      ])
+
+    {:ok, _} =
+      HalC2.Streams.commit(child, :thread, [
+        {"turn-item", "child-work",
+         %{"s" => %{"id" => "child-work", "threadId" => child, "status" => "running"}}}
+      ])
+
+    :ok = HalC2.Streams.flush_shell(thread_id)
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.settle", "threadId" => thread_id})
+
+    assert StreamState.get(stream(thread_id), "provider-thread")["pt-1"][
+             "pendingBackgroundTasks"
+           ] == []
+
+    assert StreamState.get(stream(child), "turn-item")["child-work"]["status"] == "running"
+  end
+
   defp end_session(:settled, thread_id),
     do: {:ok, _} = Orchestration.dispatch(%{"type" => "thread.settle", "threadId" => thread_id})
 
