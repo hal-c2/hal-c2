@@ -764,6 +764,13 @@ Feature: The desktop app runs its own MC
       Then the picture shows more than one of the app with no MC does
       And the desktop app quits without a failure
 
+    # `--render`: no window at all, so nothing but the picture lets the thread load.
+    @desktop
+    Scenario: A picture drawn without a window shows a thread of a busy app
+      When a picture is drawn without a window of a busy desktop app with a thread open
+      Then the picture shows the thread's conversation
+      And the desktop app quits without a failure
+
   Rule: What only a browser tab did has no replacement
 
     # Upstream #35806: "Try again" recovers from a failed page chunk load.

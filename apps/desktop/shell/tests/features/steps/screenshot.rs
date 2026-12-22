@@ -1,8 +1,8 @@
 //! Pictures of the desktop app taken from its command line (features/desktop/
 //! shell-host.feature): of a start that fails, of the user's own layout and
 //! of a busy app. The capture and the exit code are main.rs's, so these run
-//! the built `hal-c2-ljos` itself (no window: `--screenshot` draws offscreen)
-//! with a home of its own. desktop-qt's ScreenshotSteps.cpp.
+//! the built `hal-c2-ljos` itself (no window: `--screenshot` draws offscreen,
+//! `--render` without one) with a home of its own. desktop-qt's ScreenshotSteps.cpp.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -50,8 +50,14 @@ fn layout(world: &World, text: &str) -> Outcome {
     }
 }
 
-/// Runs the app with `args` for a picture named `name`, until it quits.
+/// Takes a screenshot named `name` of the app run with `args`.
 fn take(world: &mut World, name: &str, args: &[&str]) -> Outcome {
+    run(world, "--screenshot", name, args)
+}
+
+/// Runs the app with `args` until it quits, for a picture named `name`:
+/// `how` is `--screenshot` or `--render`.
+fn run(world: &mut World, how: &str, name: &str, args: &[&str]) -> Outcome {
     let home = home(world)?;
     let shot = home.join(name);
     let child = Command::new(crate::surface::DESKTOP_BIN)
@@ -59,7 +65,7 @@ fn take(world: &mut World, name: &str, args: &[&str]) -> Outcome {
         .arg(&home)
         .arg("--config-dir")
         .arg(home.join("shell"))
-        .arg("--screenshot")
+        .arg(how)
         .arg(&shot)
         .args(args)
         .env("HAL_C2_HOME", &home)
@@ -165,6 +171,39 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         "a picture is taken of the desktop app with a working day's threads",
         |world, _, _| take(world, "busy.png", &["--load"]),
+    );
+    steps.step(
+        "a picture is drawn without a window of a busy desktop app with a thread open",
+        |world, _, _| {
+            run(
+                world,
+                "--render",
+                "thread.png",
+                &[
+                    "--load",
+                    "--action",
+                    r#"thread.open={"key":"env-audit:t1"}"#,
+                ],
+            )
+        },
+    );
+    steps.step(
+        "the picture shows the thread's conversation",
+        |world, _, _| {
+            let run = world.part::<Shot>();
+            let picture = picture(&run.shot)?;
+            // Beside the sidebar. A thread that never loaded draws about 120
+            // edges there and an open one about 1000.
+            let (width, height) = picture.dimensions();
+            let right = image::imageops::crop_imm(&picture, width / 2, 0, width / 2, height);
+            let edges = drawn(&right.to_image());
+            expect!(
+                edges > 400,
+                "{edges} edges drawn where the thread is; the desktop app said:\n{}",
+                run.log
+            );
+            Ok(())
+        },
     );
     steps.step(
         "the screenshot is of the user's shell layout",
