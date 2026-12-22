@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { chartOf, clampLeft, gantt, startCell, WINDOW } from "./plannerGantt.ts";
+import { chartOf, clampLeft, gantt, rangeText, startCell, WINDOW } from "./plannerGantt.ts";
 import { pullRequestRef } from "./plannerView.ts";
 
 const item = (id: string, extra: Record<string, unknown> = {}) =>
@@ -41,4 +41,18 @@ test("pull request references", () => {
     "ftp://x.com/a/b/pull/1",
   ])
     expect(pullRequestRef(bad)).toBeNull();
+});
+
+test("the legend names every mark the chart draws", () => {
+  const plan = { today: "2026-10-20", items: [item("a", { due: "2026-10-30" })] } as any;
+  const legend = rangeText(chartOf(plan, "week"), 0);
+  for (const mark of [
+    "█ done",
+    "▒ to do",
+    "░ proposed",
+    "◆ milestone",
+    "▼ today",
+    "┐┊└─► waits for",
+  ])
+    expect(legend).toContain(mark);
 });

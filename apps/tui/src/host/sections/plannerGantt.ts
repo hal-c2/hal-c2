@@ -162,7 +162,7 @@ export const rangeText = (chart: Chart, left: number) =>
     chart.first + (left + WINDOW) * chart.cell - 1,
   )} of ${isoOf(chart.first)} to ${isoOf(chart.last)} · 1 cell = ${
     chart.cell === 1 ? "1 day" : `${chart.cell} days`
-  } · █ done ▒ to do ◆ milestone ▼ today · ←/→ slide`;
+  } · █ done ▒ to do ░ proposed ◆ milestone ▼ today ┐┊└─► waits for · ←/→ slide`;
 
 export interface Gantt {
   readonly chart: Chart;
