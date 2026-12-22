@@ -292,7 +292,7 @@ Feature: Planner
       Then "API" is hidden until the user presses Space again
 
     # The terminal sorts from the view's menu, which has no column headings.
-    @desktop @mobile
+    @desktop @mobile @backlog-desktop @backlog-mobile
     Scenario: The list sorts by a column from the keyboard
       Given the plan has "API"
       When the user focuses the heading "due" on "All tasks" and presses Enter
