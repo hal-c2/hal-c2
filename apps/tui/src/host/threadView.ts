@@ -261,6 +261,14 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const shellThread = (threadId: string) =>
     store.getState().shell?.threads.find((thread) => thread.id === threadId) ?? null;
   const threadTitle = (threadId: string) => shellThread(threadId)?.title ?? null;
+  const threadEffort = (threadId: string) => {
+    const value = shellThread(threadId)?.modelSelection?.options?.find(
+      (option) => option.id === "reasoning_effort",
+    )?.value;
+    return typeof value === "string" && value !== ""
+      ? value[0]!.toUpperCase() + value.slice(1)
+      : null;
+  };
   /** The thread the open one is a subagent of, from the thread list's lineage. */
   const parentThread = () => {
     const lineage = detail ? shellThread(detail.id)?.lineage : null;
@@ -299,6 +307,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       openTurns: interruptedTurns,
       copied,
       threadTitle,
+      threadEffort,
       parent: parentThread(),
       paneWidth,
       nowMs: options.nowMs(),
@@ -433,9 +442,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       : []),
   ];
 
-  const requestScroll = (to: "top" | "bottom" | null, by = 0) => {
+  /** `by` rows, or `page` view-heights (the timeline knows its height, less two rows so the last rows read stay in view). */
+  const requestScroll = (to: "top" | "bottom" | null, by = 0, page = 0) => {
     scrollSeq += 1;
-    state.set("timelineScroll", { seq: scrollSeq, to, by });
+    state.set("timelineScroll", { seq: scrollSeq, to, by, page });
   };
 
   // --- command output -----------------------------------------------------
@@ -1298,11 +1308,15 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       case "timeline.showEnd":
         showEnd();
         return true;
+      case "timeline.showStart":
+        requestScroll("top");
+        return true;
       case "timeline.scroll": {
         const to = field(payload, "to");
         requestScroll(
           to === "top" || to === "bottom" ? to : null,
           Number(field(payload, "by") ?? 0),
+          Number(field(payload, "page") ?? 0),
         );
         return true;
       }

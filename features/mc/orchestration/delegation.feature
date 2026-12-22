@@ -986,7 +986,7 @@ Feature: Delegating tasks to subagents
   # Upstream #22581: Stop on a subagent that was never given a run clears its task on
   # the caller even while the caller is idle, whatever else the subagent is doing.
   # Upstream #22653: same change as #22581.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Stopping a stuck subagent clears its task even when the caller is idle
     Given "parent" is idle and lists a delegated task as running
     And no run of the subagent was ever bound to that task
@@ -1023,7 +1023,7 @@ Feature: Delegating tasks to subagents
 
   # Upstream #22653: Stop on a task that already ended sends its state again, so a client
   # with a stale copy stops showing it as running.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Stopping a task that already ended brings a stale client up to date
     Given a client still shows a delegated task of "parent" as running
     And the task already ended as "cancelled"
@@ -1454,18 +1454,18 @@ Feature: Delegating tasks to subagents
   # Upstream #30390: an untitled subagent's title cut from its prompt could keep half of an
   # emoji, shown where its workflow group has no name of its own.
   # Upstream #29906: a subagent's title cut from a long task title or prompt kept half of an emoji.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A subagent titled from its prompt does not end in a broken character
     When the provider of "parent" starts a subagent with no title and a prompt with an emoji where the cut falls
     Then the subagent's title is cut before the emoji, not through it, and followed by "..."
     And the agents list shows that title without a replacement character
 
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A subagent titled from its prompt does not end in a joiner
     When the provider of "parent" starts a subagent with no title and a prompt with a joined emoji where the cut falls
     Then the subagent's title is cut before the joined emoji, and is followed by "..."
 
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario Outline: A subagent titled from its prompt is cut on a character boundary
     When the provider of "parent" starts a subagent with no title and a prompt of <letters> letters and the emoji "<emoji>"
     Then the subagent's title is <kept> letters and the emoji "<kept_emoji>" followed by "..."
@@ -1755,7 +1755,7 @@ Feature: Delegating tasks to subagents
     Then the parent receives a failure and the task leaves the running list
 
   # Upstream #32307: Stop clears a finished task held open by stale native activity.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Stop clears a finished task held open by stale native activity
     Given a delegated child finished with no live work but a native subagent still appears active
     When the user stops the task

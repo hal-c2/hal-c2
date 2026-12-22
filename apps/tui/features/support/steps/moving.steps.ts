@@ -45,6 +45,8 @@ interface MovingWorld extends World {
   written?: string;
   /** Connection phases since this client started watching. */
   phases?: TuiConnectionPhase[];
+  /** A thread link the user copied, as the desktop writes it. */
+  link?: string;
 }
 
 const MOVE_COMMAND = "Move to another machine";
@@ -306,7 +308,28 @@ step(
   },
 );
 
+step(
+  "the user copied a link to {string} while it lived on {string}",
+  async (ctx: MovingWorld, title: string, machine: string) => {
+    const alpha = threadNamed(ctx, title);
+    expect(alpha.machine).toBe(machine);
+    ctx.link = `hal-c2://thread/${machineId(ctx, machine)}/${alpha.id}`;
+    // The link is followed from another thread, so opening it is the link's doing.
+    const other = addThread(ctx, "Beta", { projectId: alpha.projectId, machine });
+    await selectThread(ctx, other.title);
+  },
+);
+
 step("{string} has since moved to {string}", movedElsewhere);
+
+// A copied link is pasted where the palette asks for one ("Open a thread link…").
+step("the user follows the link", async (ctx: MovingWorld) => {
+  await chooseCommand(ctx, "Open a thread link…");
+  expect(ctx.host!.state.get("ask")).toMatchObject({ label: "thread link" });
+  await typeText(ctx, ctx.link!);
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+});
 
 step("the user opens the notification", async (ctx: World) => {
   await clickText(ctx, "[Open]");

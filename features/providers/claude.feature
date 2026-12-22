@@ -1322,7 +1322,7 @@ Feature: Claude
     Then the approval reads "Bash: npm test"
     And a longer summary is cut at 400 characters
   # Upstream #20145: a Bash approval showed Claude's one-line description instead of the command.
-  @mc @shared @backlog-desktop @backlog-mobile @priority-high
+  @mc @shared @priority-high
   Scenario: A Claude command approval shows the command, not Claude's description of it
     Given a Claude thread in supervised
     When Claude asks to run "printf done > marker.txt" and describes it as "Write the triage marker"
@@ -1339,7 +1339,7 @@ Feature: Claude
 
   # Upstream #27320: Claude withdrew a permission request it no longer needed (a hook had already
   # allowed it), and the thread kept saying "Approval needed" with a card that did nothing.
-  @shared @backlog-desktop @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: An approval Claude withdraws closes as cancelled
     Given a Claude thread waiting on a command approval
     When Claude withdraws the request before the user answers
@@ -2250,7 +2250,7 @@ Feature: Claude
     And the raw name like "Mcp__server__tool" is not shown
 
   # Upstream #21903: an MCP tool asking Claude's user to confirm was declined without asking.
-  @shared @backlog-desktop @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: An MCP tool on Claude asks the user before it goes on
     Given a Claude thread is running
     When an MCP tool asks the user to confirm what it is about to do
@@ -2708,7 +2708,7 @@ Feature: Claude
     Then Claude still has the conversation the fork inherited
 
   # Upstream #21806: Full access approved requests Claude's settings meant to ask the user about.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @plugin-claude @priority-high
+  @mc @shared @plugin-claude @priority-high
   Scenario: A Claude whose settings restrict bypass still asks the user in Full access
     Given the project's or the managed Claude settings restrict bypassing permissions
     When a Claude thread in Full access wants to run a tool those settings guard
@@ -2732,7 +2732,7 @@ Feature: Claude
     And a task change that failed leaves the list as it was
 
   # Upstream #21682: compact a long idle Claude thread before the prompt cache expires (beta).
-  @backlog @mc @shared @plugin-claude
+  @mc @shared @plugin-claude @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: An idle Claude thread is compacted before its prompt cache expires
     Given idle Claude threads are set to compact "Before the cache expires"
     And a Claude thread finished a turn and Claude reported its prompt cache lasts an hour
@@ -2741,7 +2741,7 @@ Feature: Claude
     And the user's next message only reprocesses the summary
 
   # Upstream #21682: a thread used again before its cache expires is not compacted.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A Claude thread used again before the cache expires is not compacted
     Given idle Claude threads are set to compact "Before the cache expires"
     And a Claude thread is waiting to be compacted before its prompt cache expires
@@ -2774,7 +2774,7 @@ Feature: Claude
 
   # Upstream #28102: finishing a delegated task's completion on the earlier run replaced the latest
   # run's compaction timer, and the thread never compacted.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A late completion of an earlier run does not cancel the idle compaction
     Given idle Claude threads are set to compact "Before the cache expires"
     And a Claude thread's latest run completed after a delegated task finished
@@ -2783,7 +2783,7 @@ Feature: Claude
 
   # Upstream #29904: a removed or steered follow-up left a never-started cancelled run that was read
   # as the latest run, and the compaction was skipped.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario Outline: A follow-up that was <change> does not cancel the idle compaction
     Given idle Claude threads are set to compact "Before the cache expires"
     And the user queued a follow-up while Claude was working and it was <change>
@@ -2796,7 +2796,7 @@ Feature: Claude
       | turned into a steer    |
 
   # Upstream #23037: "Never" answers Claude's own resume prompt with continue.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A Claude set never to compact idle threads resumes without asking
     Given idle Claude threads are set to compact "Never"
     When Claude asks whether to compact before resuming a long idle conversation
@@ -2804,7 +2804,7 @@ Feature: Claude
     And the user is not asked
 
   # Upstream #23037: each Claude instance can override the default, or use it.
-  @backlog @mc @shared @plugin-claude
+  @mc @shared @plugin-claude @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A Claude instance overrides the idle compaction default
     Given idle Claude threads are set to compact "When you return"
     And the Claude instance "Work" is set to compact idle threads "Never"
@@ -2814,7 +2814,7 @@ Feature: Claude
     And the "Personal" thread is offered compaction on the next send
 
   # Upstream #23037: the old on/off beta switch keeps its choice.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario Outline: The old idle compaction switch is read as one of the three choices
     Given the settings saved compacting idle threads as <saved>
     When the MC reads its settings
@@ -2827,7 +2827,7 @@ Feature: Claude
 
   # Upstream #23454: the mode replaced the on/off value on the wire, and every older client
   # failed to read the settings and dropped the connection. The on/off value stays beside it.
-  @backlog @mc @plugin-claude @priority-low
+  @mc @plugin-claude @priority-low
   Scenario Outline: A client from before the three choices still connects and keeps its choice
     Given idle Claude threads are set to compact "<when>"
     When a client that knows only the on/off switch connects
@@ -2863,7 +2863,7 @@ Feature: Claude
 
   # Upstream #22546: in Full access Claude still asks when its own safety check or a user ask rule
   # fires; the approval says why.
-  @mc @shared @backlog-desktop @backlog-mobile @plugin-claude @priority-high
+  @mc @shared @plugin-claude @priority-high
   Scenario Outline: A Claude approval in Full access says why Claude asked
     Given a Claude thread in Full access
     When <cause> makes Claude ask to run a command
@@ -2885,7 +2885,7 @@ Feature: Claude
 
   # Upstream #22546: when Claude forbids remembering the answer, the approval offers only decline
   # and approve.
-  @mc @shared @plugin-claude @backlog-desktop @backlog-mobile
+  @mc @shared @plugin-claude
   Scenario: A Claude approval that may not be remembered offers no "always allow"
     Given a Claude thread in Full access
     When Claude's safety check asks to run a command and forbids an always-allow rule
@@ -2900,7 +2900,7 @@ Feature: Claude
     Then the pending approval includes Claude's reason
 
   # Upstream #22546: an ordinary approval outside Full access looks as before.
-  @shared @plugin-claude @backlog-desktop @backlog-mobile
+  @shared @plugin-claude
   Scenario: A Claude approval in Supervised mode carries no Full access explanation
     Given a Claude thread in Supervised mode
     When Claude asks to run "touch notes.txt"
@@ -3124,7 +3124,7 @@ Feature: Claude
 
   # Upstream #33863: a delegated task finishing just before the cache expired looked idle to the
   # compaction check, and the thread compacted in the middle of its work.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: Idle compaction does not run while a delegated result is being delivered
     Given idle Claude threads are set to compact "Before the cache expires"
     And a Claude thread's delegated task finishes just before its cache expires
@@ -3414,7 +3414,7 @@ Feature: Claude
     Then Claude lists that session under the new thread title
 
   # Upstream #34621: show Claude's root refusal when it exits before the turn starts.
-  @shared @backlog-desktop @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: Claude reports its refusal to bypass permissions as root
     When Claude exits before starting a turn because it refuses to bypass permissions as root
     Then the user sees Claude's explanation of the refusal

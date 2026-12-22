@@ -37,7 +37,7 @@ export function listOrigin(ctx: World): { x: number; y: number } {
   return { x: renderable.x, y: renderable.y };
 }
 
-/** The screen rows of the thread `title`'s lines on screen (a card has four), top to bottom. */
+/** The screen rows of the thread `title`'s lines on screen (a card has three), top to bottom. */
 export function rowLineYs(ctx: World, title: string): number[] {
   const row = listedRow(ctx, title);
   if (!row) throw new Error(`"${title}" is not in the thread list`);
@@ -53,12 +53,10 @@ export function rowLineYs(ctx: World, title: string): number[] {
 export function rowPosition(ctx: World, title: string): { x: number; y: number } {
   const row = listedRow(ctx, title);
   if (!row) throw new Error(`"${title}" is not in the thread list`);
-  // An active thread's card has its title on its second line, inside the card's padding;
+  // An active thread's card has its title on its first line, inside the card's padding;
   // a shelved row's title follows the selection bar and the status dot.
   const card = row.thread.section === "active";
-  const index = sidebar(ctx).lines.findIndex(
-    (line) => line.key === row.key && line.part === (card ? 1 : 0),
-  );
+  const index = sidebar(ctx).lines.findIndex((line) => line.key === row.key && line.part === 0);
   if (index < 0) throw new Error(`"${title}" is not on screen in the thread list`);
   const origin = listOrigin(ctx);
   return { x: origin.x + (card ? 3 : 4), y: origin.y + index };

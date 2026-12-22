@@ -395,3 +395,90 @@ step('"server" can still be updated', async (ctx: SettingsWorld) => {
   await openUpdates(ctx);
   expect(await paneWords(ctx)).toContain("server 1.3.0 → 1.4.0 · Update server");
 });
+
+// What the MC advertises for a provider is its own business (it asks npm for the version npm
+// would install, and says "unknown" when npm cannot answer); the Updates page shows that answer.
+function codexAdvisory(
+  ctx: SettingsWorld,
+  advisory: { status: string; currentVersion: string; latestVersion: string | null },
+): void {
+  app(ctx);
+  fixture(ctx).local.providers = [
+    {
+      instanceId: "codex",
+      driver: "codex",
+      displayName: "Codex",
+      versionAdvisory: { ...advisory, canUpdate: advisory.status === "behind_latest" },
+    },
+  ];
+}
+
+step(
+  "npm would install an older version than the latest published release",
+  (ctx: SettingsWorld) => {
+    codexAdvisory(ctx, {
+      status: "behind_latest",
+      currentVersion: "0.1.0",
+      latestVersion: "9.8.0",
+    });
+  },
+);
+
+step(
+  "npm finds nothing newer than the installed version it would install",
+  (ctx: SettingsWorld) => {
+    codexAdvisory(ctx, { status: "current", currentVersion: "0.1.0", latestVersion: "0.1.0" });
+  },
+);
+
+step("the user checks a global npm provider for updates", async (ctx: SettingsWorld) => {
+  await openUpdates(ctx);
+});
+
+step(
+  "only the version npm would install is offered if it is newer than the installed one",
+  (ctx: SettingsWorld) => {
+    expect(words(pageText(ctx))).toContain("Codex on This machine 0.1.0 → 9.8.0 · Update");
+  },
+);
+
+step("the provider reads as current", (ctx: SettingsWorld) => {
+  const page = words(pageText(ctx));
+  expect(page).toContain("Every provider is on its latest release.");
+  expect(page).not.toContain("Codex on");
+});
+
+step("npm cannot check an installed provider's eligible releases", async (ctx: SettingsWorld) => {
+  codexAdvisory(ctx, { status: "unknown", currentVersion: "0.1.0", latestVersion: null });
+  await openUpdates(ctx);
+});
+
+step("the user sees no advertised update based on the registry tag alone", (ctx: SettingsWorld) => {
+  const page = words(pageText(ctx));
+  expect(page).toContain("Every provider is on its latest release.");
+  expect(page).not.toContain("Codex on");
+});
+
+step("updating Codex takes longer than the MC waits", (ctx: SettingsWorld) => {
+  codexAdvisory(ctx, {
+    status: "behind_latest",
+    currentVersion: "0.50.0",
+    latestVersion: "0.51.0",
+  });
+  mc(ctx).on("server.updateProvider", () => ({
+    providers: [
+      {
+        instanceId: "codex",
+        driver: "codex",
+        displayName: "Codex",
+        updateState: { status: "failed", message: "Update timed out after 30 minutes." },
+      },
+    ],
+  }));
+});
+
+step("the user updates Codex", async (ctx: SettingsWorld) => {
+  await openUpdates(ctx);
+  await chooseRow(ctx, "Codex on This machine");
+  await settle(ctx);
+});
