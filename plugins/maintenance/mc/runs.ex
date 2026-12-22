@@ -113,8 +113,7 @@ defmodule HalC2Plugins.Maintenance.Runs do
   def claim(%{"dismissed" => true}), do: {:error, "That run was dismissed."}
 
   def claim(%{"status" => status} = run) when status in ~w(waiting kept),
-    do:
-      {:ok, Map.merge(run, %{"status" => "publishing", "publishError" => nil})}
+    do: {:ok, Map.merge(run, %{"status" => "publishing", "publishError" => nil})}
 
   def claim(%{"status" => "publishing"}), do: {:error, "Its pull request is being opened."}
 
