@@ -369,3 +369,31 @@ step("a message is not sent until the user picks a model", async (ctx: World) =>
   expect(sent).toHaveLength(1);
   expect(sent[0]!.args[3]).toMatchObject({ instanceId: "codex_work", model: "gpt-5" });
 });
+
+// --- A newly chosen model starts with its own traits (upstream #36621) -----------
+
+step(
+  "the current model uses high effort and another model has no remembered traits",
+  async (ctx: FallbackWorld) => {
+    ctx.accounts = [
+      ...(PROVIDERS as ServerProvider[]),
+      account("Traits", "claudeAgent", [
+        accountModel("first", "First Model"),
+        accountModel("second", "Second Model"),
+      ]),
+    ];
+    await connect(ctx);
+    await pickModel(ctx, "First Model", "Traits");
+    await pickEffort(ctx, "High");
+    expect(effortOf(ctx)).toBe("high");
+  },
+);
+
+step("the user switches to that other model", async (ctx: World) => {
+  await pickModel(ctx, "Second Model", "Traits");
+  expect(composer(ctx).selectedModel).toBe("second");
+});
+
+step("the composer uses the new model's defaults", (ctx: World) => {
+  expect(effortOf(ctx)).toBe("low");
+});

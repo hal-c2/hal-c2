@@ -453,11 +453,11 @@ defmodule HalC2.Orchestration.Settlement do
   @doc """
   Whether sidebar row `row` is still parked by its snooze at `now` (ms): snoozed until
   a later time, and nothing since needs the user. The agent waiting on them (an
-  approval, a question) wakes it early, and so does a run that began and failed after
-  the snooze. A run that began before the snooze ending later (a late failure) does
-  not, nor one that finished, was interrupted or cancelled: the work ending is the
-  agent working on, not news for the user (upstream #22202), and a stop is the user's
-  own doing. Waking leaves the snooze fields be; a row with them and not snoozed is
+  approval, a question asked after the snooze) wakes it early, and so does a run that
+  began and failed after the snooze. A run that began before the snooze ending later
+  (a late failure) does not, nor one that finished, was interrupted or cancelled: the
+  work ending is the agent working on, not news for the user (upstream #22202), and a
+  stop is the user's own doing. Waking leaves the snooze fields be; a row with them and not snoozed is
   woke. Settlement (`blocker/2`) and the MCP thread tools read it.
   """
   def snoozed?(row, now) do
@@ -471,12 +471,19 @@ defmodule HalC2.Orchestration.Settlement do
         (began == nil or began > snoozed_at) and row["status"] == "failed"
 
     # A provider's token refresh is answered by a client, not the user: the clients and
-    # alerts read it so too.
+    # alerts read it so too. A question the user snoozed over waits in the thread; a
+    # newer one wakes it (upstream #20058).
     request = row["pendingRuntimeRequest"]
 
+    asked = request && epoch_ms(request["createdAt"])
+
+    snoozed_over? =
+      request["kind"] == "user_input" and snoozed_at != nil and asked != nil and
+        asked <= snoozed_at
+
     needs_user? =
-      (request != nil and request["kind"] != "auth_refresh") or failed_after_snooze? or
-        (row["status"] == "failed" and snoozed_at == nil)
+      (request != nil and request["kind"] != "auth_refresh" and not snoozed_over?) or
+        failed_after_snooze? or (row["status"] == "failed" and snoozed_at == nil)
 
     until != nil and until > now and not needs_user?
   end

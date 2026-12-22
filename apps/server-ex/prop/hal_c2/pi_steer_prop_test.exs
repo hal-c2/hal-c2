@@ -32,8 +32,9 @@ defmodule HalC2.PiSteerPropTest do
   before it, so its prompt is still held, steer it meanwhile and stop it, which names the
   steer and sends neither; steer a working turn with a message Pi keeps in
   its own queue and stop it, which Pi must then never run (also with the message still on
-  its way into that queue as the Stop lands, or with Pi answering nothing until the abort
-  reaches it); ask for Pi's release while it compacts between
+  its way into that queue as the Stop lands, with Pi answering nothing until the abort
+  reaches it, or with Pi taking it only once the next turn runs, also after an MC restart
+  that adopts Pi between the stop and that turn); ask for Pi's release while it compacts between
   turns, announced (also when Pi does not answer the release's check) or only as the
   next message reaches it, which is refused, and once
   that message ran after the compaction, let Pi go; interrupt it. Send a message after whose turn
@@ -77,6 +78,9 @@ defmodule HalC2.PiSteerPropTest do
   use PropCheck.StateM
 
   alias HalC2.{Orchestration, StreamState}
+  alias HalC2.Orchestration.Recovery
+  alias HalC2.Pi.ThreadRuntime
+  alias HalC2.Subprocess.Durable
 
   @moduletag timeout: :infinity
 
@@ -362,6 +366,10 @@ defmodule HalC2.PiSteerPropTest do
             ])
 
             HalC2.Acp.forget("pi")
+            # Durable, so Pi outlives the MC that started it (`restart/0`); its watcher
+            # looks once a second, so it does not outlive the case by long.
+            Application.put_env(:hal_c2, :durable_programs, true)
+            Application.put_env(:hal_c2, :durable_look_seconds, 1)
             Application.put_env(:hal_c2, :pi_steer_answer_ms, @answer_ms)
             # Long enough that a working turn's first event always lands first:
             # the fake calls itself idle whenever it is asked.
@@ -383,6 +391,9 @@ defmodule HalC2.PiSteerPropTest do
             {history, state, result} = run_commands(__MODULE__, cmds)
             HalC2.Prop.stop_services()
             HalC2.Acp.forget("pi")
+            Recovery.leaving(false)
+            Application.put_env(:hal_c2, :durable_programs, false)
+            Application.delete_env(:hal_c2, :durable_look_seconds)
             Application.delete_env(:hal_c2, :pi_steer_answer_ms)
             Application.delete_env(:hal_c2, :pi_turn_watchdog_ms)
             Application.delete_env(:hal_c2, :pi_abort_deadline_ms)
@@ -532,6 +543,8 @@ defmodule HalC2.PiSteerPropTest do
       {2, {:call, __MODULE__, :steer_slow_stop, [id(next)]}},
       {2, {:call, __MODULE__, :steer_queued_stuck_stop, [id(next)]}},
       {2, {:call, __MODULE__, :steer_late_stop, [id(next)]}},
+      {2, {:call, __MODULE__, :steer_after_stop, [id(next), id(next + 1)]}},
+      {4, {:call, __MODULE__, :steer_after_restart, [id(next), id(next + 1)]}},
       {1, {:call, __MODULE__, :interrupt, []}}
     ])
   end
@@ -612,7 +625,9 @@ defmodule HalC2.PiSteerPropTest do
              :steer_queued_stop,
              :steer_slow_stop,
              :steer_queued_stuck_stop,
-             :steer_late_stop
+             :steer_late_stop,
+             :steer_after_stop,
+             :steer_after_restart
            ],
       do: state.how == :joins
 
@@ -867,6 +882,15 @@ defmodule HalC2.PiSteerPropTest do
              :steer_late_stop
            ],
       do: end_turn(%{state | next: state.next + 1, unread: state.unread ++ [msg]}, "interrupted")
+
+  # Stopped with the steer Pi takes only once the next turn runs: Pi never runs it, the
+  # stopped turn names it, and the next turn works on, also when the MC restarted between.
+  def next_state(state, _result, {:call, _, call, [msg, next]})
+      when call in [:steer_after_stop, :steer_after_restart] do
+    stopped = end_turn(%{state | unread: state.unread ++ [msg]}, "interrupted")
+    runs = stopped.runs ++ [{next, "running"}]
+    %{stopped | next: state.next + 2, runs: runs, turn: next, how: :joins}
+  end
 
   # The first completes; the second, sent while Pi compacts after it, waits
   # for the compaction, which then ends in the second's turn and shows there.
@@ -2369,6 +2393,89 @@ defmodule HalC2.PiSteerPropTest do
         else: result
 
     {reply, projection}
+  end
+
+  # Steers a working turn with a message Pi takes into its own queue only once the next
+  # prompt started a run, after the stopped turn ended (the Stop's wait kept short, so it
+  # runs out first), stops the turn, and sends `next`, a "joins" turn: the runtime must
+  # clear Pi's queue once Pi answers the steer, and Pi must never run it (hal-c2#3480).
+  def steer_after_stop(msg, next, mc \\ :stays) do
+    ending = active_runs()
+    text = "steer #{msg}, after the turn"
+
+    steered =
+      Task.async(fn ->
+        Orchestration.dispatch(message(msg, text, "start_immediately", "steer"))
+      end)
+
+    :ok = await_log(&match?(%{"recv" => %{"message" => ^text}}, &1))
+    Application.put_env(:hal_c2, :pi_stop_wait_ms, 100)
+
+    # The short wait is this command's alone: a raise must not leave it to later commands.
+    {result, projection} =
+      try do
+        {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @tid})
+
+        result =
+          case Task.yield(steered, @wait_ms) || Task.shutdown(steered, :brutal_kill) do
+            {:ok, reply} -> answer(reply)
+            _ -> {:error, "the steer was never answered"}
+          end
+
+        stopped =
+          case settled(ending, System.monotonic_time(:millisecond) + @wait_ms) do
+            {:timeout, _} -> {:error, "the stopped turn never ended"}
+            _ -> :ok
+          end
+
+        if mc == :restarts, do: restart()
+
+        sent =
+          Orchestration.dispatch(message(next, "joins #{next}", "queue_after_active", "auto"))
+
+        projection = settled([], System.monotonic_time(:millisecond) + @wait_ms)
+        {result |> both(stopped) |> both(answer(sent)), projection}
+      after
+        Application.put_env(:hal_c2, :pi_stop_wait_ms, @wait_ms)
+      end
+
+    reply =
+      cond do
+        Enum.any?(fake_log(), &match?({%{"delivered" => ^text}, _}, &1)) ->
+          {:error, "Pi ran it"}
+
+        :timeout == await_log(&match?(%{"queued" => ^text}, &1), 0) ->
+          {:error, "Pi never took it"}
+
+        true ->
+          result
+      end
+
+    {reply, projection}
+  end
+
+  # As `steer_after_stop/2`, with the MC restarting between the stop and the next turn.
+  def steer_after_restart(msg, next), do: steer_after_stop(msg, next, :restarts)
+
+  # The MC goes down, leaving Pi running, and the next one adopts it from its checkpoint.
+  defp restart do
+    [{runtime, _}] = Registry.lookup(HalC2.Pi.Registry, @tid)
+    ref = Process.monitor(:sys.get_state(runtime).conn)
+    Recovery.leaving(true)
+
+    try do
+      GenServer.stop(runtime, :shutdown)
+
+      receive do
+        {:DOWN, ^ref, :process, _, _} -> :ok
+      after
+        @wait_ms -> raise "the connection outlived its runtime"
+      end
+    after
+      Recovery.leaving(false)
+    end
+
+    :ok = ThreadRuntime.adopt(@tid, Map.fetch!(Durable.survivors_peek(), @tid))
   end
 
   # Steers a working turn with a message Pi keeps in its own queue, then stops the turn

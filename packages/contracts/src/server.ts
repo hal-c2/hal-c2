@@ -77,6 +77,11 @@ export const ServerProviderModel = Schema.Struct({
   shortName: Schema.optional(TrimmedNonEmptyString),
   subProvider: Schema.optional(TrimmedNonEmptyString),
   aliases: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  /**
+   * The model an alias slug (Claude's `opus`) runs on the installed provider, as it
+   * reports it (`claude-opus-5-5`); absent when the slug already names its model.
+   */
+  resolvedModel: Schema.optional(TrimmedNonEmptyString),
   badge: Schema.optional(Schema.Literal("new")),
   isCustom: Schema.Boolean,
   isDefault: Schema.optional(Schema.Boolean),

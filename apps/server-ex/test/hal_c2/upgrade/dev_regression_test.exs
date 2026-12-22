@@ -37,4 +37,51 @@ defmodule HalC2.Upgrade.DevRegressionTest do
     # The test VM, like `mix hal_c2.server`, started on OTP's own boot script.
     assert boot == before
   end
+
+  # `mise run mc:reload` after the MC came to need `:xmerl` failed with systools'
+  # "Undefined applications: [xmerl]". A reload only swaps code; starting an OTP
+  # application the MC newly needs is a restart's job, and the reload says so.
+  test "an OTP application the MC newly needs is named, not built into the release",
+       %{tmp_dir: tmp} do
+    lib = Path.join(tmp, "lib")
+
+    app = fn name, deps ->
+      ebin = Path.join([lib, to_string(name), "ebin"])
+      File.mkdir_p!(ebin)
+      keys = [vsn: ~c"0.1.0", modules: [], applications: deps]
+
+      File.write!(
+        Path.join(ebin, "#{name}.app"),
+        :io_lib.format(~c"~p.~n", [{:application, name, keys}])
+      )
+    end
+
+    app.(:hal_c2, [:kernel, :xmerl, :new_dep])
+    app.(:new_dep, [:kernel])
+
+    running = [{:kernel, "10.0", "/otp/lib/kernel-10.0"}, {:hal_c2, "0.1.0", "/b/hal_c2"}]
+    assert Dev.new_otp_apps(lib, running) == [:xmerl]
+    assert Dev.new_otp_apps(lib, [{:xmerl, "2.0", "/otp/lib/xmerl-2.0"} | running]) == []
+  end
+
+  test "a reload whose MC newly needs an OTP application asks for a restart",
+       %{tmp_dir: tmp} do
+    previous = Application.get_env(:hal_c2, :home)
+    Application.put_env(:hal_c2, :home, {:root, Path.join(tmp, "home")})
+    on_exit(fn -> Application.put_env(:hal_c2, :home, previous) end)
+
+    # A build whose MC needs two OTP applications this node has never loaded.
+    ebin = Path.join([tmp, "build", "lib", "hal_c2", "ebin"])
+    File.mkdir_p!(ebin)
+    keys = [vsn: ~c"0.1.0", modules: [], applications: [:kernel, :otp_b, :otp_a]]
+
+    File.write!(
+      Path.join(ebin, "hal_c2.app"),
+      :io_lib.format(~c"~p.~n", [{:application, :hal_c2, keys}])
+    )
+
+    assert Dev.reload(Path.join(tmp, "build")) ==
+             {:error,
+              "this needs a restart: the MC newly needs OTP applications (otp_a, otp_b), and a reload only swaps code"}
+  end
 end

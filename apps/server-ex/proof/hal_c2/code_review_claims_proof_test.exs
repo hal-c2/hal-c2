@@ -174,7 +174,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview.existing_comments/4" =>
         "the review comments the agent's prompt quotes; text, no claim or run state",
       "HalC2Plugins.CodeReview handle_call {:preview, _}" => @reads,
-      "HalC2Plugins.CodeReview handle_call {:discard, _}" => @user,
+      "HalC2Plugins.CodeReview handle_call {:discard, _, _}" => @user,
       "HalC2Plugins.CodeReview handle_call {:settings, _}" =>
         "a save applies from the next step: the model looks at any time, starts a queued review in the step that queues it and has no display",
       "HalC2Plugins.CodeReview handle_cast {:launched, _}" => @shown,

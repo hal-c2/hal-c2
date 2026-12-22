@@ -564,7 +564,8 @@ defmodule HalC2.Steps.Common do
     World.put_client(context, World.client(context))
   end
 
-  # "The thread" is `context.thread` (a title), or the scenario's only thread.
+  # "The thread" is `context.thread` (a title), or the scenario's only thread. As an
+  # action the user settles it; as a Then (or an And/But after one), it is settled.
   step "the thread is settled", context do
     title =
       context[:thread] ||
@@ -573,7 +574,12 @@ defmodule HalC2.Steps.Common do
           titles -> flunk("no single thread in this scenario: #{inspect(titles)}")
         end
 
-    World.await_row(World.thread_id(context, title), &(&1["settledOverride"] == "settled"))
+    id = World.thread_id(context, title)
+
+    unless outcome_step?(context),
+      do: {:ok, _} = HalC2.Orchestration.dispatch(%{"type" => "thread.settle", "threadId" => id})
+
+    World.await_row(id, &(&1["settledOverride"] == "settled"))
     context
   end
 
@@ -1624,8 +1630,14 @@ defmodule HalC2.Steps.Common do
     client_command(context, "thread.unsnooze", thread, &(&1["snoozedUntil"] == nil))
   end
 
+  # Unread: the row's read watermark is set and older than its latest run's end.
   step "a client marks {string} unread", %{args: [thread]} = context do
-    client_command(context, "thread.mark-unread", thread, &(&1["lastVisitedAt"] == nil))
+    client_command(
+      context,
+      "thread.mark-unread",
+      thread,
+      &(is_binary(&1["lastVisitedAt"]) and &1["lastVisitedAt"] < &1["latestRunCompletedAt"])
+    )
   end
 
   step "{string} is active again", %{args: [thread]} = context do

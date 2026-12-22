@@ -8,7 +8,9 @@ import {
 } from "@hal-c2/client-runtime/state/thread-settled";
 
 import type { OrchestrationShellSnapshot } from "./connection.ts";
+import { resolveThreadStatus } from "./theme.ts";
 
+export const SIDEBAR_WORKING_SECTION_ID = "sidebar-v2:working";
 export const SIDEBAR_SNOOZED_SECTION_ID = "sidebar-v2:snoozed";
 export const SIDEBAR_SETTLED_SECTION_ID = "sidebar-v2:settled";
 export const SIDEBAR_SETTLED_INITIAL_COUNT = 10;
@@ -16,7 +18,7 @@ export const SIDEBAR_SETTLED_INITIAL_COUNT = 10;
 export const SIDEBAR_SETTLED_PAGE = 25;
 const MINUTE_MS = 60 * 1_000;
 
-export type SidebarSection = "active" | "snoozed" | "settled";
+export type SidebarSection = "working" | "active" | "snoozed" | "settled";
 
 export type Selection =
   | { readonly kind: "project"; readonly id: string }
@@ -56,6 +58,33 @@ function timestampMs(value: string | null | undefined): number {
   if (!value) return 0;
   const parsed = Date.parse(value);
   return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+/**
+ * Whether the Working section holds the thread: its run is going or the MC says background
+ * work does, including work that only waits on another thread (its dot reads Waiting).
+ */
+export function isWorking(thread: OrchestrationThreadShell): boolean {
+  const key = resolveThreadStatus(thread).key;
+  return key === "working" || key === "waiting" || key === "connecting";
+}
+
+/**
+ * The Working section's order: the last message the user typed, newest first. A run
+ * ending or a wake is not the user's, so it moves no row. An MC that does not say which
+ * messages the user typed leaves the latest message of any kind.
+ */
+function workingOrder(left: OrchestrationThreadShell, right: OrchestrationThreadShell): number {
+  const sent = (thread: OrchestrationThreadShell) =>
+    Math.max(
+      timestampMs(thread.createdAt),
+      timestampMs(
+        thread.latestUserAuthoredMessageAt === undefined
+          ? thread.latestUserMessageAt
+          : thread.latestUserAuthoredMessageAt,
+      ),
+    );
+  return sent(right) - sent(left) || left.id.localeCompare(right.id);
 }
 
 function activeOrder(left: OrchestrationThreadShell, right: OrchestrationThreadShell): number {
@@ -141,6 +170,7 @@ export function buildRows(
   now = new Date().toISOString(),
   showSettledPluginThreads = false,
   isListed: (thread: OrchestrationThreadShell) => boolean = () => true,
+  workingShelf = false,
 ): Row[] {
   if (!shell) return [];
 
@@ -159,6 +189,7 @@ export function buildRows(
     );
   });
 
+  const working: OrchestrationThreadShell[] = [];
   const active: OrchestrationThreadShell[] = [];
   const snoozed: OrchestrationThreadShell[] = [];
   const settled: OrchestrationThreadShell[] = [];
@@ -175,11 +206,14 @@ export function buildRows(
         needle.length === 0 &&
         thread.id !== selectedThreadId;
       if (!hidden) settled.push(thread);
+    } else if (workingShelf && isWorking(thread)) {
+      working.push(thread);
     } else {
       active.push(thread);
     }
   }
 
+  working.sort(workingOrder);
   active.sort(activeOrder);
   snoozed.sort(
     (left, right) =>
@@ -201,8 +235,23 @@ export function buildRows(
     timestamp: section === "settled" ? settledTimestamp(thread) : thread.updatedAt,
   });
 
-  const rows: Row[] = active.map((thread) => rowFor(thread, "active"));
+  const rows: Row[] = [];
   const searchExpanded = needle.length > 0;
+  if (working.length > 0) {
+    // Unlike the other shelves it starts folded, as the desktop's does.
+    const sectionExpanded = searchExpanded || expanded.has(SIDEBAR_WORKING_SECTION_ID);
+    rows.push({
+      kind: "section",
+      id: SIDEBAR_WORKING_SECTION_ID,
+      section: "working",
+      title: "Working",
+      count: working.length,
+      expanded: sectionExpanded,
+    });
+    const shown = sectionExpanded ? working : keepSelectedVisible([], working, selectedThreadId);
+    rows.push(...shown.map((thread) => rowFor(thread, "working")));
+  }
+  rows.push(...active.map((thread) => rowFor(thread, "active")));
   if (snoozed.length > 0) {
     const sectionExpanded = searchExpanded || expanded.has(SIDEBAR_SNOOZED_SECTION_ID);
     rows.push({
@@ -245,7 +294,11 @@ export function buildRows(
   return rows;
 }
 
-/** Active thread cards use three content lines plus one line of separation. */
+/** The sections whose threads are cards: the ones a user works from. */
+export const cardSection = (section: SidebarSection): boolean =>
+  section === "active" || section === "working";
+
+/** Active thread cards use two content lines (title, then project and branch) plus a gap. */
 export function rowHeight(row: Row): number {
-  return row.kind === "thread" && row.section === "active" ? 4 : 1;
+  return row.kind === "thread" && cardSection(row.section) ? 3 : 1;
 }

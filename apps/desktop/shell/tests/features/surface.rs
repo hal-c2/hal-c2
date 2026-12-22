@@ -136,8 +136,11 @@ pub fn connect_to(world: &mut World, label: &str) -> crate::harness::Outcome {
 }
 
 /// The system opens the app with the `hal-c2:` link `url`: on the
-/// desktop the shell's `link.open`, as a link clicked in the app is.
+/// desktop what a later launch hands the running window (main.rs), which
+/// opens it as a link clicked in the app is (`link.open`).
 pub fn open_link(world: &mut World, url: &str) -> crate::harness::Outcome {
-    world.dispatch("link.open", serde_json::json!({"url": url}))?;
+    let engine = world.engine().clone();
+    hal_c2_shell::open_launched(&engine, &[url.to_owned()]);
+    world.pump()?;
     world.sync()
 }

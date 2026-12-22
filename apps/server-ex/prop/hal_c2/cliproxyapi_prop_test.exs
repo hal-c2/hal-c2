@@ -5,6 +5,7 @@ Code.require_file("../../../../plugins/cliproxyapi/mc/usage_limits.ex", __DIR__)
 Code.require_file("../../../../plugins/cliproxyapi/mc/instances.ex", __DIR__)
 Code.require_file("../../../../plugins/cliproxyapi/mc/requests.ex", __DIR__)
 Code.require_file("../../../../plugins/cliproxyapi/mc/oauth.ex", __DIR__)
+Code.require_file("../../../../plugins/cliproxyapi/mc/models.ex", __DIR__)
 
 defmodule HalC2.CliProxyApiPropTest do
   @moduledoc """
@@ -35,18 +36,21 @@ defmodule HalC2.CliProxyApiPropTest do
   message the supervisor sends, never a sleep.
 
   The plugin process is modelled only for the port it runs the proxy on
-  (`cliproxyapi_port_prop_test.exs`). The rest of what it decides is what the proxy's
+  (`cliproxyapi_port_prop_test.exs`) and the release it runs
+  (`cliproxyapi_release_prop_test.exs`). The rest of what it decides is what the proxy's
   management API, the MC's settings and the host answer it, so a model of it would be
   a model of the fake proxy; `features/plugins/cliproxyapi.feature` drives it through
   each of those answers instead. Pure properties below also cover takeover restoration,
-  device sign-in transitions, the recent-request sanitization boundary, and the hub
-  ledger with what Limits reads from it beside the plugin's own proxy.
+  device sign-in transitions, the recent-request sanitization boundary, the hub
+  ledger with what Limits reads from it beside the plugin's own proxy, and what a
+  picker lists of the models the proxy serves (`HalC2Plugins.CliProxyApi.Models`).
   """
   use ExUnit.Case, async: false
   use PropCheck
   use PropCheck.StateM
 
-  alias HalC2Plugins.CliProxyApi.{Hubs, Instances, OAuth, Proxy, Requests, Usage, UsageLimits}
+  alias HalC2Plugins.CliProxyApi.{Hubs, Instances, Models, OAuth, Proxy, Requests, Usage}
+  alias HalC2Plugins.CliProxyApi.UsageLimits
 
   @today ~D[2026-11-19]
   @accounts ["a1", "a2", "k1", "unknown"]
@@ -56,6 +60,81 @@ defmodule HalC2.CliProxyApiPropTest do
   @wait_ms 10_000
   # The port the config names: the fake listens on nothing, so any port does.
   @port 18_317
+
+  # -- Models --------------------------------------------------------------------
+
+  # Whatever a proxy serves, in any order: a picker lists its own provider's models and
+  # each name once; an alias runs the highest version its family is served plain in, a
+  # variant never; and a model is legacy exactly when it is older than that.
+  property "an instance lists its provider's models, and an alias runs the newest served",
+    numtests: HalC2.Prop.numtests(300) do
+    forall models <- list(served_model()) do
+      ids = Enum.map(models, &model_id/1)
+      %{"models" => rows, "env" => env} = Models.served("claude", ids)
+      %{"models" => codex, "env" => codex_env} = Models.served("codex", ids)
+
+      newest =
+        for {:claude, family, version, "", _spelling} <- models, reduce: %{} do
+          acc -> Map.update(acc, family, version, &max(&1, version))
+        end
+
+      by_id = Map.new(models, &{model_id(&1), &1})
+      slugs = Enum.map(rows, & &1["slug"])
+      names = Enum.map(rows, & &1["name"])
+
+      aliases =
+        for family <- ["opus", "sonnet", "haiku"], into: %{} do
+          id = env["ANTHROPIC_DEFAULT_#{String.upcase(family)}_MODEL"]
+          {family, id && by_id[id]}
+        end
+
+      (Enum.all?(slugs, &match?({:claude, _, _, _, _}, by_id[&1])) and
+         Enum.all?(codex, &match?({:gpt, _, _}, by_id[&1["slug"]])) and
+         codex_env == %{} and
+         names == Enum.uniq(names) and
+         length(rows) ==
+           models
+           |> Enum.filter(&(elem(&1, 0) == :claude))
+           |> Enum.uniq_by(&Tuple.delete_at(&1, 4))
+           |> length() and
+         Enum.all?(rows, fn row ->
+           {:claude, family, version, _variant, _spelling} = by_id[row["slug"]]
+           row["isLegacy"] == version < Map.get(newest, family, {0, 0})
+         end) and
+         Enum.all?(aliases, fn
+           {family, nil} ->
+             not is_map_key(newest, family)
+
+           {family, {:claude, of, version, variant, _}} ->
+             of == family and variant == "" and version == newest[family]
+         end) and
+         Models.served("claude", Enum.reverse(ids)) == Models.served("claude", ids))
+      |> when_fail(
+        IO.puts("Served: #{inspect(ids)}\nRows: #{inspect(rows)}\nEnv: #{inspect(env)}")
+      )
+    end
+  end
+
+  defp served_model do
+    version = {integer(4, 6), integer(0, 11)}
+
+    frequency([
+      {5,
+       {:claude, elements(["opus", "sonnet", "haiku"]), version,
+        elements(["", "", "high", "low"]), elements([:dashed, :dotted])}},
+      {1, {:gpt, version, elements(["", "-astra"])}},
+      {1, {:other, elements(["gemini-3.1-pro", "grok-5", "gpt-image-2", "codex-auto-review"])}}
+    ])
+  end
+
+  defp model_id({:claude, family, {major, minor}, variant, spelling}) do
+    separator = if spelling == :dashed, do: "-", else: "."
+    suffix = if variant == "", do: "", else: "-" <> variant
+    "claude-#{family}-#{major}#{separator}#{minor}#{suffix}"
+  end
+
+  defp model_id({:gpt, {major, minor}, variant}), do: "gpt-#{major}.#{minor}#{variant}"
+  defp model_id({:other, id}), do: id
 
   # -- Usage ---------------------------------------------------------------------
 

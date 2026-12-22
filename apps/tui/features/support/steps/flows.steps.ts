@@ -28,6 +28,10 @@ interface FlowsWorld extends SettingsWorld {
 }
 
 const flows = (ctx: FlowsWorld) => ctx.flows!;
+/** The MC of a scenario that has no "connected to an MC with flows" step of its own. */
+const withFlows = (ctx: FlowsWorld) => {
+  ctx.flows ??= fakeFlows(mc(ctx));
+};
 const only = (ctx: FlowsWorld): FakeFlow => [...flows(ctx).flows.values()][0]!;
 const idOf = (ctx: FlowsWorld, name: string): FlowNodeId => {
   const id = ctx.flowNodes?.get(name);
@@ -1005,4 +1009,86 @@ step("the machine {string} comes back", async (ctx: FlowsWorld, label: string) =
   await setOnline(ctx, label, true);
   // Followed again once it is back.
   expect(flows(ctx).followers(machineId(ctx, label), "flows")).toBe(1);
+});
+
+// The MC's own words for a run that would close a loop of waits (flows/nodes/control.ex).
+const DEADLOCK =
+  "Waiting for a would never end: the run holding it waits for b, which this run holds.";
+
+step('two flows taking the keys "a" and "b" in opposite orders', (ctx: FlowsWorld) => {
+  withFlows(ctx);
+  for (const [name, first, second] of [
+    ["Keys a then b", "a", "b"],
+    ["Keys b then a", "b", "a"],
+  ] as const) {
+    const flow = flows(ctx).add(name);
+    flows(ctx).addNode(flow, "Lock", `Take ${first}`);
+    flows(ctx).addNode(flow, "Lock", `Take ${second}`);
+  }
+});
+
+step("a run of each holds its first key", (ctx: FlowsWorld) => {
+  // The MC fails the run that closes the loop and lets the other one through.
+  const first = flows(ctx).named("Keys a then b");
+  const second = flows(ctx).named("Keys b then a");
+  flows(ctx).run(first, {
+    id: "run-ab",
+    summary: "Issue 12",
+    status: "completed",
+    nodes: Object.fromEntries(first.nodes.map((node) => [node.id, { status: "completed" }])),
+  });
+  flows(ctx).run(second, {
+    id: "run-ba",
+    summary: "Issue 12",
+    status: "failed",
+    nodes: {
+      [second.nodes[0]!.id]: { status: "completed" },
+      [second.nodes[1]!.id]: { status: "failed", error: DEADLOCK },
+    },
+  });
+});
+
+step(
+  "the run that would wait on the other fails with {string}",
+  async (ctx: FlowsWorld, error: string) => {
+    await runPaletteCommand(ctx, "Open flows");
+    await chooseRow(ctx, "Keys b then a");
+    await expectLine(ctx, "2. Take a Lock · failed");
+    expect(await lastRunLine(ctx)).toStartWith("failed");
+    await chooseRow(ctx, ". Take a");
+    await settle(ctx);
+    // The page wraps a long error across lines.
+    expect(pageText(ctx).replace(/\s+/g, " ")).toContain(error);
+  },
+);
+
+step("the other run goes on and completes", async (ctx: FlowsWorld) => {
+  await pressKey(ctx, "escape");
+  await pressKey(ctx, "escape");
+  await settle(ctx);
+  await chooseRow(ctx, "Keys a then b");
+  await expectLine(ctx, "1. Take a Lock · completed");
+  await expectLine(ctx, "2. Take b Lock · completed");
+  expect(await lastRunLine(ctx)).toStartWith("completed");
+});
+
+step("a flow with a for-each node", (ctx: FlowsWorld) => {
+  withFlows(ctx);
+  const flow = flows(ctx).add("Each issue");
+  addNode(ctx, flow, "For each", "Each item");
+});
+
+step("the user sets the for each to run a lock for each item", async (ctx: FlowsWorld) => {
+  await runPaletteCommand(ctx, "Open flows");
+  await chooseRow(ctx, "Each issue");
+  await chooseRow(ctx, ". Each item");
+  await chooseRow(ctx, "Node type");
+  await fillField(ctx, "lock");
+});
+
+step("the request is refused with {string}", async (ctx: FlowsWorld, message: string) => {
+  await settle(ctx);
+  const status = ctx.host!.state.get("status") as { text?: string } | undefined;
+  expect(status?.text ?? "").toContain(message);
+  expect(nodeNamed(ctx, "Each item").config.type).toBeUndefined();
 });

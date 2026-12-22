@@ -18,6 +18,7 @@ defmodule HalC2.ShellProjectionPropTest do
   @moduletag timeout: :infinity
 
   @thread "t1"
+  @thread_wait "mcp__hal-c2__hal_c2_thread_wait"
   @t0 1_790_000_000_000
 
   property "a thread's row is the same however its events are folded",
@@ -78,6 +79,94 @@ defmodule HalC2.ShellProjectionPropTest do
       end
     end
   end
+
+  # Upstream #21500: a running turn's row reads Waiting (the sidebar status every client
+  # derives from it, `HalC2.Push.Alerts`) exactly while everything it has in flight
+  # waits on another thread; a delegated task's own item is its child's work. A pending
+  # approval or question wins either way, a question the agent does not wait on
+  # included (upstream #28515).
+  property "a running turn reads Waiting only while all it does is wait on another thread",
+    numtests: HalC2.Prop.numtests(100) do
+    forall {items, request} <-
+             {resize(5, list(turn_item())), oneof([nil, "approval", "user_input"])} do
+      HalC2.Prop.scratch_home("shell-projection-waiting")
+      HalC2.Prop.start_services([{Store, path: Store.home_path()}])
+
+      try do
+        run = %{"id" => "r1", "ordinal" => 1, "status" => "running", "requestedAt" => iso0()}
+        # Each item its own entity; a delegated task's keeps the id `Delegation` gives it.
+        items =
+          for {item, i} <- Enum.with_index(items),
+              do: Map.merge(item, %{"id" => "#{item["id"]}-#{i}", "runId" => "r1"})
+
+        events =
+          [
+            {"thread", @thread, %{"s" => %{"id" => @thread, "title" => "Build search"}}},
+            {"run", "r1", %{"s" => run}}
+          ] ++
+            for(item <- items, do: {"turn-item", item["id"], %{"s" => item}}) ++
+            if(request,
+              do: [
+                {"runtime-request", "q1",
+                 %{
+                   "s" => %{
+                     "id" => "q1",
+                     "runId" => "r1",
+                     "kind" => request,
+                     "status" => "pending"
+                   }
+                 }}
+              ],
+              else: []
+            )
+
+        state =
+          events
+          |> Enum.with_index()
+          |> Enum.map(fn {{kind, id, patch}, i} -> {kind, id, patch, @t0 + i * 1_000} end)
+          |> then(&fold(StreamState.new(), &1, 1))
+
+        {"thread", row} = Projection.row(Store.path(), @thread, state)
+        status = HalC2.Push.Alerts.thread("env", row, "shop").status
+
+        busy =
+          Enum.filter(
+            items,
+            &(&1["status"] in ~w(pending running) and &1["type"] != "assistant_message" and
+                not String.starts_with?(&1["id"], "turn-item:subagent:"))
+          )
+
+        waiting = busy != [] and Enum.all?(busy, &waits_on_thread?/1)
+
+        expected =
+          case request do
+            "approval" -> "approval"
+            "user_input" -> "input"
+            nil -> if waiting, do: "waiting", else: "working"
+          end
+
+        (status == expected)
+        |> when_fail(
+          IO.puts("""
+          items: #{inspect(items, pretty: true)}
+          request: #{inspect(request)}
+          status: #{status}, expected: #{expected}
+          row: #{inspect(row, pretty: true)}
+          """)
+        )
+        |> collect(expected)
+      after
+        HalC2.Prop.stop_services()
+      end
+    end
+  end
+
+  defp waits_on_thread?(%{"toolName" => @thread_wait}), do: true
+
+  defp waits_on_thread?(%{"toolName" => "hal-c2.delegate_task", "input" => input}),
+    do: input == %{"mode" => "wait"}
+
+  defp waits_on_thread?(_item), do: false
 
   # hal-c2#2768: a writer reads a thread's links through `Links.of/1`, which leaves
   # out the ones it cannot read; it owns only what it read, so every stored record
@@ -414,7 +503,8 @@ defmodule HalC2.ShellProjectionPropTest do
       {"ordinal", integer(0, 3)},
       {"updatedAt", iso()},
       {"title", maybe(oneof(["  ", "Build"]))},
-      {"input", oneof([nil, "make", %{"persistent" => true}])},
+      {"input", oneof([nil, "make", %{"persistent" => true}, %{"mode" => "wait"}])},
+      {"toolName", maybe(oneof([@thread_wait, "hal-c2.delegate_task", "Bash"]))},
       {"awaited", maybe(boolean())},
       {"nativeItemRef", maybe(%{"nativeId" => "task-1"})},
       {"failure",
@@ -427,12 +517,52 @@ defmodule HalC2.ShellProjectionPropTest do
     ])
   end
 
+  # An item of a running turn: what it says, a command, a delegated task's own item, or
+  # a tool call that may wait on another thread.
+  defp turn_item do
+    let {kind, status, input} <-
+          {oneof([:text, :command, :delegated, :wait, :delegate, :tool]),
+           oneof(~w(pending running completed failed)),
+           oneof([%{"mode" => "wait"}, %{"mode" => "async"}, %{}])} do
+      case kind do
+        :text ->
+          %{"id" => "text", "type" => "assistant_message", "status" => status}
+
+        :command ->
+          %{"id" => "cmd", "type" => "command_execution", "status" => status}
+
+        :delegated ->
+          %{"id" => "turn-item:subagent:task", "type" => "subagent", "status" => status}
+
+        :wait ->
+          tool_item(@thread_wait, status, %{})
+
+        :delegate ->
+          tool_item("hal-c2.delegate_task", status, input)
+
+        :tool ->
+          tool_item("Bash", status, %{})
+      end
+    end
+  end
+
+  defp tool_item(name, status, input),
+    do: %{
+      "id" => "call",
+      "type" => "dynamic_tool",
+      "status" => status,
+      "toolName" => name,
+      "input" => input
+    }
+
+  defp iso0, do: "2026-09-10T09:13:16.387Z"
+
   defp message_fields,
     do: some([{"role", oneof(["user", "assistant"])}, {"updatedAt", iso()}])
 
   defp request_fields do
     some([
-      {"kind", "approval"},
+      {"kind", oneof(["approval", "user_input"])},
       {"status", oneof(["pending", "resolved"])},
       {"createdAt", iso()}
     ])

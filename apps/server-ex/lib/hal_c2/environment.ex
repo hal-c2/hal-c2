@@ -289,6 +289,9 @@ defmodule HalC2.Environment do
 
   # Agents are probed apart, so one slow agent does not hold up the others.
   defp probe(ids, models?) do
+    # A plugin reads what its proxy serves (`HalC2.Plugins.Host.provider_routes/3`).
+    if models?, do: HalC2.Plugins.provider_models(ids)
+
     if models? and Enum.any?(ids, &HalC2.Settings.known_instance?(&1, "codex")),
       do: HalC2.Codex.Provider.load()
 

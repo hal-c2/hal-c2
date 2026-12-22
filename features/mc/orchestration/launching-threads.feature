@@ -264,7 +264,7 @@ Feature: Launching a thread with its first message
     Then the setup terminal is closed and its history is deleted
     And the thread records no branch and no worktree
 
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: A failed workspace preparation can be retried
     Given a run failed with "Workspace preparation failed"
     When the user chooses Retry

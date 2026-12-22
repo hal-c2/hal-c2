@@ -53,6 +53,16 @@ You can also send `/compact` in an existing conversation. Desktop offers
 a large older thread. See [commands and skills](./composer.md#commands-and-skills)
 for using composer commands.
 
+**Compact idle Claude threads** in Settings → General (its own page in the terminal app's
+command palette) decides what happens to a long conversation you leave idle.
+**When you return**, the default, lets Claude offer to compact
+it when you come back. **Before the cache expires** (beta) compacts it shortly before
+Claude's prompt cache runs out, so your next message reprocesses a short summary instead of
+the whole history at the uncached price. The compaction shows in the thread as a message
+from HAL-C2. **Never** keeps the full history and continues without asking. A Claude
+instance's own **Compact idle threads** choice, under Providers, overrides the global one;
+leave it on **Use the global setting** to follow Settings → General.
+
 ## Usage limits
 
 If your Claude subscription runs out of usage mid-turn, the thread shows which

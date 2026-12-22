@@ -53,17 +53,19 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
                 description: `Create it from ${status()?.refName ?? "the current commit"} and switch to it.`,
                 value: NEW,
               },
-              ...listed.refs
-                .filter((ref) => ref.isRemote !== true)
-                .map((ref) => ({
-                  label: ref.name,
-                  description: ref.current
-                    ? "current"
-                    : ref.worktreePath
-                      ? `in a worktree: ${ref.worktreePath}`
+              // A remote branch is switched to by its own name: the MC checks out a local
+              // branch tracking it, or refuses, and never detaches HEAD.
+              ...listed.refs.map((ref) => ({
+                label: ref.name,
+                description: ref.current
+                  ? "current"
+                  : ref.worktreePath
+                    ? `in a worktree: ${ref.worktreePath}`
+                    : ref.isRemote === true
+                      ? "remote branch"
                       : "local branch",
-                  value: ref.name,
-                })),
+                value: ref.name,
+              })),
             ],
             index: 1,
             onChoose: (name) => {
@@ -545,8 +547,8 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
         const action = value as PullRequestAction;
         // A host that names no method for an action it offers uses its own default.
         if (action === "merge" || action === "enable-auto-merge") {
-          const methods = (["merge", "squash", "rebase"] as const).filter(
-            (method) => detail.mergeCapabilities[method],
+          const methods = (["merge", "squash", "rebase", "fast-forward"] as const).filter(
+            (method) => detail.mergeCapabilities[method] === true,
           );
           if (methods.length === 0) return runPullRequestAction(entry, action);
           kit.menu({

@@ -483,7 +483,9 @@ defmodule HalC2.Plugins.Extension do
   `%{id, settings, thread_id}` (`thread_id` only where a thread is asking):
 
     * `call(method, input, context)`: answers its UI parts (`plugins.call`) with
-      `{:ok, json}` or `{:error, message}`.
+      `{:ok, json}` or `{:error, message}`; a refusal the client can act on is
+      `{:error, %{"reason" => reason, "message" => message}}`, and the client gets
+      `reason` beside the message.
     * `handle_event(event, context)`: a turn finished in a thread the plugin started,
       `%{"type" => "turn.finished", "threadId", "status", "plugin" => mark}`, plus
       `"errorClass"`, `"error"` and `"resetAt"` when the turn failed (a usage limit
@@ -497,6 +499,8 @@ defmodule HalC2.Plugins.Extension do
       `slack.status` events reach a plugin one at a time, in the order they happened.
       With `threads:create`, `%{"type" => "provider.account", "instanceId"}` when
       another account signs in to a provider instance (`HalC2.Plugins.provider_account/1`).
+      With `providers:configure`, `%{"type" => "provider.models", "instanceIds"}` when
+      the user refreshes the models of those instances (`HalC2.Plugins.provider_models/1`).
     * `agent_tools(context)` and `call_agent_tool(name, arguments, context)`: tools
       offered to agents in HAL-C2's MCP server, as an MCP tool pack's are (errors
       included), when the plugin was granted `agentTools`. The context names the thread whose agent is
@@ -570,7 +574,8 @@ defmodule HalC2.Plugins.Extension do
   use HalC2.Plugins.Kind
 
   @callback call(method :: String.t(), input :: term, context :: map) ::
-              {:ok, term} | {:error, String.t()}
+              {:ok, term}
+              | {:error, String.t() | %{required(String.t()) => String.t()}}
   @callback handle_event(event :: map, context :: map) :: any
   @callback agent_tools(context :: map) :: [map]
   @callback mcp_servers(context :: map) :: [map]

@@ -65,6 +65,12 @@ export interface FakePullRequestActions {
   staleMaintainerEdits: boolean | null;
   /** What the next listing could not read: a project's error, as the host words it. */
   listErrors: Array<{ projectTitle: string; message: string }>;
+  /**
+   * Pull requests by the repository name the host holds them under. With `remoteRepository`
+   * set the listing answers only that repository's, as the MC does for a project's remote.
+   */
+  repositories: Record<string, PullRequestListEntry[]>;
+  remoteRepository: string | null;
   /** The host's refusal of the next write, worded as the host words it. */
   refuse: string | null;
   /** Every action the client sent. */
@@ -147,6 +153,8 @@ export function fakeFeatureClient(shell: FakeShellPort): {
       maintainerEdits: null,
       staleMaintainerEdits: null,
       listErrors: [],
+      repositories: {},
+      remoteRepository: null,
       refuse: null,
       ran: [],
       readOnly: false,
@@ -214,9 +222,10 @@ export function fakeFeatureClient(shell: FakeShellPort): {
       } as never;
     },
     listPullRequests: async () => {
-      const { entry, listErrors } = server.pullRequestActions;
+      const { entry, listErrors, repositories, remoteRepository } = server.pullRequestActions;
       return {
-        entries: entry ? [entry] : [],
+        entries:
+          remoteRepository !== null ? (repositories[remoteRepository] ?? []) : entry ? [entry] : [],
         errors: listErrors.map((error) => ({ projectId: "p1", ...error })) as never,
         providers: [],
       };
@@ -367,6 +376,13 @@ export function fakeFeatureClient(shell: FakeShellPort): {
     listPreviews: async (threadId) =>
       server.previews.filter((preview) => preview.threadId === threadId),
     openPreview: async (threadId, url) => {
+      // The MC's own rule (`HalC2.Preview.validate_scheme`): an absolute http(s) address with a host.
+      const match = /^([A-Za-z][A-Za-z\d+.-]*):\/\/([^/?#]*)/.exec(url.trim());
+      const scheme = match?.[1]?.toLowerCase();
+      if (scheme !== "http" && scheme !== "https") {
+        throw new Error(`Invalid preview URL (unsupported-protocol: ${scheme ?? "none"}:)`);
+      }
+      if (!match?.[2]) throw new Error("Invalid preview URL (parse)");
       previewCount += 1;
       const preview = {
         threadId,

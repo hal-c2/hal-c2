@@ -50,6 +50,11 @@ struct Reorder {
     commands_before: usize,
 }
 
+/// The thread whose status the Waiting scenarios follow
+/// (threads/unread-and-status.feature).
+#[derive(Default)]
+struct StatusSubject(String);
+
 /// A row the row-lines steps draw on its own.
 #[derive(Default)]
 struct RowItem(Value);
@@ -299,6 +304,24 @@ fn wait_until_lost(world: &mut World, fewest: &Rc<Cell<usize>>) -> Outcome {
         fewest.set(fewest.get().min(active_count(w)));
         !w.client_ready()
     })
+}
+
+/// The `delegate_task` call in wait mode the MC lists as the task a turn is
+/// blocked on.
+fn delegate_wait() -> Value {
+    json!({"taskId": "call-delegate", "taskType": "dynamic_tool", "awaited": true})
+}
+
+fn expect_word(world: &mut World, key: &str, word: &str) -> Outcome {
+    world.sync()?;
+    let row = row_of(world, key);
+    let shown = row.as_ref().map_or("", word_of);
+    expect!(
+        shown == word,
+        "the row reads \"{shown}\", not \"{word}\": {}",
+        shown_row(world, key)
+    );
+    Ok(())
 }
 
 fn set_state(row: &mut Map<String, Value>, now: DateTime<Utc>, state: &str) {
@@ -1053,6 +1076,93 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
+    // The rows the MC sends for a running turn blocked on another thread (the
+    // call it waits in is a task that holds the thread, as the MC's
+    // `BackgroundWork.thread_waits/2` lists it) and for a question the agent
+    // does not wait on (a pending `user_input` request while the run goes on).
+    steps.step(
+        &format!(
+            "(?:the agent of {Q} is waiting on a task it delegated and doing nothing else|{Q} has an agent working that asked a question it does not wait on)"
+        ),
+        |world, c, _| {
+            let (thread, delegated) = if c[0].is_empty() {
+                (c[1].clone(), false)
+            } else {
+                (c[0].clone(), true)
+            };
+            let now = world.now();
+            let key = key_of(world, &thread)?;
+            world.part::<StatusSubject>().0 = key.clone();
+            update_row(world, id_in(&key), |row| {
+                set_state(row, now, "has an agent working");
+                if delegated {
+                    row.insert("pendingBackgroundTasks".into(), json!([delegate_wait()]));
+                    row.insert("runningBackgroundTasks".into(), json!([delegate_wait()]));
+                } else {
+                    row.insert(
+                        "pendingRuntimeRequest".into(),
+                        json!({"id": "q1", "kind": "user_input", "createdAt": iso(now)}),
+                    );
+                }
+            })
+        },
+    );
+    steps.step(
+        &format!("it reads {Q} again once the task ends and the turn carries on"),
+        |world, c, _| {
+            let key = world.part::<StatusSubject>().0.clone();
+            update_row(world, id_in(&key), |row| {
+                row.insert("pendingBackgroundTasks".into(), json!([]));
+                row.insert("runningBackgroundTasks".into(), json!([]));
+            })?;
+            expect_word(world, &key, &c[0])?;
+            // The turn waits on the task once more for what follows.
+            update_row(world, id_in(&key), |row| {
+                row.insert("pendingBackgroundTasks".into(), json!([delegate_wait()]));
+            })
+        },
+    );
+    steps.step(
+        "an approval or a question still wins over Waiting",
+        |world, _, _| {
+            let key = world.part::<StatusSubject>().0.clone();
+            expect_word(world, &key, "Waiting")?;
+            for (kind, word) in [("command_approval", "Approval"), ("user_input", "Input")] {
+                update_row(world, id_in(&key), |row| {
+                    row.insert(
+                        "pendingRuntimeRequest".into(),
+                        json!({"id": kind, "kind": kind, "createdAt": AT}),
+                    );
+                })?;
+                expect_word(world, &key, word)?;
+            }
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("{Q} is shown as waiting for an answer"),
+        |world, c, _| {
+            let key = key_of(world, &c[0])?;
+            expect_word(world, &key, "Input")
+        },
+    );
+    steps.step("it is not in the Working section", |world, _, _| {
+        let key = world.part::<StatusSubject>().0.clone();
+        world.sync()?;
+        let section = section_of(world, &key);
+        expect!(
+            section != "working",
+            "it is in the Working section: {}",
+            shown_row(world, &key)
+        );
+        let working = row_of(world, &key).is_some_and(|row| text(&row["status"]) == "working");
+        expect!(
+            !working,
+            "its row reads Working: {}",
+            shown_row(world, &key)
+        );
+        Ok(())
+    });
     steps.step(
         &format!("the row for {Q} reads \"([^\"·]*)\""),
         |world, c, _| {

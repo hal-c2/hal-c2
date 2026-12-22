@@ -27,6 +27,21 @@ export function clip(text: string, width: number): string {
   return `${clipCells(text, width - 1)}…`;
 }
 
+/** Truncate to `width` display columns, losing the middle to an ellipsis (a branch keeps both ends). */
+export function clipMiddle(text: string, width: number): string {
+  if (width <= 0) return "";
+  if (Bun.stringWidth(text) <= width) return text;
+  if (width === 1) return "…";
+  const tail = Math.floor((width - 1) / 2);
+  const head = width - 1 - tail;
+  const chars = [...graphemes.segment(text)].map((part) => part.segment);
+  let end = "";
+  for (let i = chars.length - 1; i >= 0 && Bun.stringWidth(chars[i]! + end) <= tail; i -= 1) {
+    end = chars[i]! + end;
+  }
+  return `${clipCells(text, head)}…${end}`;
+}
+
 /**
  * `text` broken into rows of at most `width` columns: at its own newlines, then at spaces,
  * and inside a word only when the word alone is wider than a row. With `maxRows`, wrapping
@@ -40,15 +55,26 @@ export function wrapCells(text: string, width: number, maxRows = Infinity): stri
     for (const word of paragraph.split(" ")) {
       if (rows.length > maxRows) return rows;
       let rest = word;
-      while (Bun.stringWidth(rest) > width) {
-        if (rows.length > maxRows) return rows;
+      if (Bun.stringWidth(word) > width) {
         if (row !== "") {
           rows.push(row);
           row = "";
         }
-        const head = clipCells(rest, width) || rest.slice(0, 1);
-        rows.push(head);
-        rest = rest.slice(head.length);
+        // One pass over the word, measuring each character once, so a huge unbroken
+        // word costs what it is long rather than its length squared.
+        let used = 0;
+        rest = "";
+        for (const { segment } of graphemes.segment(word)) {
+          const segmentWidth = Bun.stringWidth(segment);
+          if (used + segmentWidth > width && rest !== "") {
+            if (rows.length > maxRows) return rows;
+            rows.push(rest);
+            rest = "";
+            used = 0;
+          }
+          rest += segment;
+          used += segmentWidth;
+        }
       }
       const joined = row === "" ? rest : `${row} ${rest}`;
       if (Bun.stringWidth(joined) <= width) row = joined;

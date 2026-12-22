@@ -2,11 +2,17 @@ import { describe, expect, it } from "bun:test";
 
 import type { ScheduledTask } from "@hal-c2/contracts";
 
-import { fakeClient } from "../../../features/support/fakeClient.ts";
+import { fakeClient, project, shell } from "../../../features/support/fakeClient.ts";
 import { createHost } from "../host.ts";
 import type { TuiSettingsSectionState } from "../settingsSections.ts";
 
-import { draftToUpsert, localDateTime, parseLocalDateTime, taskToDraft } from "./scheduledTasks.ts";
+import {
+  destinationAfterProjectChange,
+  draftToUpsert,
+  localDateTime,
+  parseLocalDateTime,
+  taskToDraft,
+} from "./scheduledTasks.ts";
 
 describe("one-time run dates", () => {
   it("round-trips a date and time through the editor's text", () => {
@@ -72,6 +78,68 @@ describe("saving a task whose trigger has no form here", () => {
     const input = "input" in saved ? saved.input : {};
     expect(input.title).toBe("Triage pull requests");
     expect("schedule" in input).toBe(false);
+  });
+});
+
+describe("saving a task's destination", () => {
+  const task = {
+    id: "t",
+    title: "T",
+    prompt: "P",
+    enabled: true,
+    schedule: { type: "interval", everyMs: 3_600_000 },
+    projectId: "api",
+    threadId: "thread-old",
+    threadMode: "continue",
+    workspaceStrategy: { type: "root" },
+    modelSelection: { instanceId: "codex", model: "gpt-x" },
+  } as unknown as ScheduledTask;
+  const inputOf = (draft: ReturnType<typeof taskToDraft>) => {
+    const saved = draftToUpsert(draft);
+    return "input" in saved ? (saved.input as Record<string, unknown>) : {};
+  };
+
+  it("sends the mode but not the thread it was read with", () => {
+    const input = inputOf(taskToDraft(task));
+    expect(input.threadMode).toBe("continue");
+    expect("threadId" in input).toBe(false);
+  });
+
+  it("sends the thread that was picked", () => {
+    const input = inputOf({ ...taskToDraft(task), pickedThreadId: "thread-new" });
+    expect(input.threadId).toBe("thread-new");
+  });
+
+  it("unbinds the thread for a new thread each run", () => {
+    const input = inputOf({ ...taskToDraft(task), threadMode: "new_thread" });
+    expect(input.threadMode).toBe("new_thread");
+    expect(input.threadId).toBeNull();
+  });
+
+  it("resends a once task's saved run time to the second", () => {
+    // The field shows minutes only, so an unchanged field must not round 09:00:30 to 09:00.
+    const runAt = "2027-01-01T09:00:30.000Z";
+    const once = { ...task, schedule: { type: "once", runAt } };
+    const input = inputOf(taskToDraft(once as unknown as ScheduledTask));
+    expect(input.schedule).toEqual({ type: "once", runAt });
+  });
+
+  it("drops the bound thread when the project changes, read or picked", () => {
+    const read = taskToDraft(task);
+    const moved = { ...read, ...destinationAfterProjectChange(read, "web"), projectId: "web" };
+    expect(moved.threadMode).toBe("new_thread");
+    const input = inputOf(moved);
+    expect(input.threadMode).toBe("new_thread");
+    expect(input.threadId).toBeNull();
+
+    const picked = { ...read, pickedThreadId: "thread-new" };
+    expect(destinationAfterProjectChange(picked, "web").pickedThreadId).toBeNull();
+    expect(destinationAfterProjectChange(read, "api")).toEqual({});
+  });
+
+  it("offers a webhook as a new task's trigger", () => {
+    const input = inputOf({ ...taskToDraft(task), scheduleMode: "webhook" });
+    expect(input.schedule).toEqual({ type: "webhook" });
   });
 });
 
@@ -251,5 +319,64 @@ describe("following the tasks of a machine of the cluster", () => {
     fake.emitCluster();
     await host.settled();
     expect(laptop()).toBe(1);
+  });
+});
+
+describe("the project a task on another machine names", () => {
+  // Both machines have a project "api"; the merged shell keys the laptop's `env-laptop:api`.
+  it("is the laptop's project in the task list and in the editor's Project row", async () => {
+    const fake = fakeClient();
+    const remoteTask = {
+      id: "t1",
+      title: "Check Sentry",
+      prompt: "Look at Sentry",
+      enabled: true,
+      schedule: { type: "fixed_time", timeOfDay: "09:00" },
+      projectId: "api",
+      threadId: null,
+      workspaceStrategy: { type: "root" },
+      modelSelection: { instanceId: "codex", model: "gpt-x" },
+      lastRunStatus: "never",
+      runCount: 0,
+      nextRunAt: "2099-01-01T09:00:00.000Z",
+    } as unknown as ScheduledTask;
+    fake.settings.on("scheduledTasks.list", (_payload, environmentId) => ({
+      tasks: environmentId === "env-laptop" ? [remoteTask] : [],
+    }));
+    fake.cluster.members = [
+      {
+        id: "env-laptop",
+        label: "Laptop",
+        addresses: ["env-laptop.example:47730"],
+        version: "1.4.0",
+        connected: true,
+      },
+    ];
+    const host = createHost({
+      client: fake.client,
+      size: { columns: 120, rows: 40 },
+      log: () => {},
+    });
+    fake.connect();
+    const projects = [
+      { ...project, id: "api", title: "This machine api" },
+      { ...project, id: "env-laptop:api", title: "Laptop api" },
+    ] as unknown as Parameters<typeof shell>[1];
+    fake.emitShell(shell([], projects));
+    const page = () =>
+      (host.state.get("settingsSection") as TuiSettingsSectionState).lines.join("\n");
+
+    host.dispatch("section.open", { id: "scheduledTasks" });
+    await host.settled();
+    host.dispatch("section.activate", { id: "machine" });
+    await host.settled();
+    expect(page()).toContain("Laptop api · Look at Sentry");
+    expect(page()).not.toContain("This machine api");
+
+    host.dispatch("section.activate", { id: "task-t1" });
+    await host.settled();
+    expect(page()).toMatch(/Project\s+Laptop api/);
+    expect(page()).not.toContain("This machine api");
+    host.destroy();
   });
 });

@@ -6,8 +6,8 @@ import type { PreviewSessionSnapshot } from "@hal-c2/contracts";
 
 import type { TuiSelectState } from "../../../src/host/composerState.ts";
 import { step } from "../../steps.ts";
-import { objectRows } from "../design.ts";
-import { pressKey, settle, type World } from "../world.ts";
+import { objectRows, rectOf, textWithin } from "../design.ts";
+import { pressKey, settle, typeText, type World } from "../world.ts";
 import { ensureOpen, type FilesWorld } from "./files.steps.ts";
 import { command, script, setScripts, terminalPrints } from "./slice-projects.steps.ts";
 
@@ -113,6 +113,7 @@ step("the user refreshes or closes one in the terminal client", async (ctx: Worl
   await pick(ctx, DEV);
   expect(select(ctx).options.map((option) => option.label)).toEqual([
     "Copy link",
+    "Open in browser",
     "Refresh",
     "Close preview",
   ]);
@@ -139,4 +140,72 @@ step("the MC's tab list updates and unreachable pages are reported", async (ctx:
   expect(ctx.fake!.server.previews.map((preview) => preview.tabId)).toEqual(["tab-2"]);
   await command(ctx, "Previews");
   expect(select(ctx).options).toEqual([{ label: STORYBOOK, description: "open preview" }]);
+});
+
+// --- Browser tabs opened from the terminal --------------------------------------------------
+
+const ask = (ctx: World) => ctx.host!.state.get("ask") as { label: string } | null;
+const previewsOnMc = (ctx: World) =>
+  ctx.fake!.server.previews.map((preview) => (preview.navStatus as { url: string }).url);
+
+step("a client opens a browser tab for the thread at {string}", async (ctx: FilesWorld, typed) => {
+  await ensureOpen(ctx);
+  await command(ctx, "Open browser tab…");
+  expect(ask(ctx)).toMatchObject({ label: "browser tab address" });
+  await typeText(ctx, typed);
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+});
+
+step("the thread has a new tab loading {string}", async (ctx: World, address: string) => {
+  // A bare host is a page at its root: every client sends `http://localhost:5173/`.
+  const loaded = new URL(address).href;
+  // The MC was asked for exactly this address, and now lists the one new tab.
+  expect(callsTo(ctx, "openPreview")).toEqual([["t1", loaded]]);
+  expect(previewsOnMc(ctx)).toEqual([loaded]);
+  expect(status(ctx)).toEqual({ kind: "success", text: `Preview opened: ${loaded}` });
+  await command(ctx, "Previews");
+  expect(select(ctx).options).toEqual([{ label: loaded, description: "open preview" }]);
+});
+
+step("no tab opens", async (ctx: World) => {
+  // Refused before it reached the MC, and nothing is listed there.
+  expect(callsTo(ctx, "openPreview")).toEqual([]);
+  expect(previewsOnMc(ctx)).toEqual([]);
+});
+
+step("the client is told the address cannot be opened", async (ctx: World) => {
+  expect(status(ctx)).toEqual({
+    kind: "error",
+    text: "That address cannot be opened: only http and https pages open in a browser tab.",
+  });
+  expect((await settle(ctx)).includes("cannot be opened")).toBe(true);
+});
+
+step("a thread with a browser tab at {string}", async (ctx: FilesWorld, url: string) => {
+  await ensureOpen(ctx);
+  ctx.fake!.server.previews = [tab("tab-1", url)];
+});
+
+step("the user opens the tab", async (ctx: World) => {
+  await command(ctx, "Previews");
+  await pick(ctx, previewsOnMc(ctx)[0]!);
+  await pick(ctx, "Open in browser");
+});
+
+step("the page opens in the system's browser, not inside the app", async (ctx: World) => {
+  // The terminal hands the link over, as for the pull request; it draws no page itself.
+  const url = "http://localhost:5173";
+  expect(ctx.clipboard).toEqual([url]);
+  expect(status(ctx)).toEqual({
+    kind: "success",
+    text: "Link copied. Ctrl-click the link to open it in your browser.",
+  });
+  // The address stays on screen as an OSC 8 hyperlink to exactly the tab's URL; the user's
+  // terminal opens it on Ctrl-click. The TUI starts no browser and draws no page itself.
+  const where = await textWithin(ctx, rectOf(ctx, "selectOverlay"), url);
+  expect(ctx.app!.renderer.getLinkAt(where.x, where.y)).toBe(url);
+  expect(ctx.app!.renderer.getLinkAt(where.x + url.length - 1, where.y)).toBe(url);
+  expect(callsTo(ctx, "openPreview")).toEqual([]);
+  expect(ctx.host!.state.get("page")).toMatchObject({ kind: "thread" });
 });

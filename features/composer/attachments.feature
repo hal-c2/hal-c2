@@ -709,7 +709,7 @@ Feature: Attaching images and files to a message
 
   # Upstream #21458: attached office documents, e-books and notebooks reach the agent as readable
   # text kept beside the original file, instead of only a binary path.
-  @backlog @mc
+  @mc
   Scenario Outline: An attached document reaches the agent as text beside the original
     When the user sends a message with "<file>" attached
     Then the agent is told where "<file>" is and where its text is
@@ -729,15 +729,48 @@ Feature: Attaching images and files to a message
 
   # Upstream #30848: TextEdit ends each RTF paragraph with a backslash and a line break, which was
   # skipped, so the agent read the whole document as one run-on paragraph.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: An RTF paragraph ended by a backslash reaches the agent as its own line
     When the user sends a message with a "letter.rtf" saved by TextEdit attached
     Then the agent reads each of its paragraphs on its own line
     And a file with Windows line endings gives one line break per paragraph, not two
 
+  # Issue #3524: legacy Word, Excel and PowerPoint files (.doc, .xls, .ppt) keep their text in an
+  # OLE compound file, not a zip of XML. No established, maintained reader the MC can bound the
+  # way it bounds the zip formats exists. Hex has a container reader with a single 0.1.0 release
+  # (each format's record parser would still be ours to write) and Calamine NIFs that read only
+  # .xls and run inside the VM, where the per-document memory limit and kill cannot reach them;
+  # no reader is a system tool the MC already requires. Dropped rather than hand-writing an OLE
+  # parser; these files reach the agent as a path (next scenario).
+  @mc @dropped
+  Scenario Outline: A legacy Office document reaches the agent as text beside the original
+    When the user sends a message with "<file>" attached
+    Then the agent is told where "<file>" is and where its text is
+    And the text holds what "<file>" says
+
+    Examples:
+      | file       |
+      | plan.doc   |
+      | budget.xls |
+      | pitch.ppt  |
+
+  # Issue #3524: with their text dropped (above), legacy Office files still reach the agent, as
+  # the path of the file it can open with its own tools.
+  @mc @priority-low
+  Scenario Outline: A legacy Office document reaches the agent as a path
+    When the user sends a message with a legacy Office "<file>" attached
+    Then the agent is told where "<file>" is
+    And the agent is not given text for it
+
+    Examples:
+      | file       |
+      | plan.doc   |
+      | budget.xls |
+      | pitch.ppt  |
+
   # Upstream #29796: a document's text kept tracked deletions, field codes and tab stops it never
   # shows, so "Fee ~~$500~~ $700" read "Fee $500$700".
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A document's text for the agent holds only what the document shows
     When the user sends a message with a "plan.docx" holding <hidden> attached
     Then the agent's text for "plan.docx" reads "<text>"
@@ -750,21 +783,21 @@ Feature: Attaching images and files to a message
 
   # Upstream #29827: Word keeps a text box's text twice, once for older readers, and the agent read
   # every line of it twice.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A Word text box reaches the agent once
     When the user sends a message with a "plan.docx" holding the text box "Deadline moved to Friday" attached
     Then the agent's text for "plan.docx" holds "Deadline moved to Friday" once
     And text a document keeps only for older readers still reaches the agent
 
   # Upstream #21458: a document whose text could not be extracted was dropped; it is still passed on as a file.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A document whose text cannot be read is still attached as it is
     When the user sends a message with a damaged "plan.docx" attached
     Then the agent is told where "plan.docx" is
     And the agent is not given text for it
 
   # Upstream #21458: document text is cut at a limit, with one notice that the rest was left out.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A document's text past the limits is cut with one notice
     When the user sends a message with a "budget.xlsx" whose sheets are larger than the agent is given
     Then the agent's text for "budget.xlsx" ends where the limit was reached
@@ -816,19 +849,19 @@ Feature: Attaching images and files to a message
     Then the draft can send the original file without attaching it again
 
   # Upstream #36824: RTF attachment text keeps joiners and direction marks.
-  @backlog @mc
+  @mc
   Scenario: RTF attachments retain joiners and direction marks
     When the user sends an RTF document with zero-width joiners, non-joiners and left-to-right and right-to-left marks
     Then the agent receives those characters in their original positions
 
   # Upstream #36845: preserve DOCX non-breaking hyphens in attachment text.
-  @backlog @mc
+  @mc
   Scenario: Word attachments preserve non-breaking hyphens
     When the user attaches a Word document with a non-breaking hyphen in "non‑stop"
     Then the agent receives "non‑stop" with the hyphen intact
 
   # Upstream #36849: decode escaped XLSX attachment text.
-  @backlog @mc
+  @mc
   Scenario: Spreadsheet attachments decode escaped cell text once
     When the user attaches an XLSX sheet containing the escaped literal "_x005F_x000D_"
     Then the agent reads the literal "_x000D_" in that cell
@@ -840,13 +873,13 @@ Feature: Attaching images and files to a message
     Then the image precedes "hello" and typing continues after "hello"
 
   # Upstream #35191: keep boolean XLSX cells as true/false in extracted text.
-  @backlog @mc
+  @mc
   Scenario: Spreadsheet attachments distinguish booleans from numbers
     When the user attaches an XLSX sheet with true and false boolean cells
     Then the agent reads "true" and "false" in those cells
 
   # Upstream #36883: preserve ODF paragraph whitespace in agent sidecars.
-  @backlog @mc
+  @mc
   Scenario: OpenDocument attachments distinguish paragraph spacing from explicit breaks
     When the user sends an OpenDocument presentation with a phrase split by XML indentation and an explicit line break after it
     Then the agent reads the phrase with a single space and the line break after it

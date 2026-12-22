@@ -590,6 +590,16 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
+  step "{string} names {string} as the model it runs", %{args: [slug, resolved]} = context do
+    assert resolved == listed_model(context, slug)["resolvedModel"]
+    context
+  end
+
+  step "a model Claude Code lists by its own id names no other", context do
+    refute Map.has_key?(listed_model(context, "claude-sonnet-4-6"), "resolvedModel")
+    context
+  end
+
   step "a listed model the manifest knows offers Claude Code's reasoning levels and ultrathink",
        context do
     # Sonnet 4.6's manifest profile runs "max" as "high"; this Claude Code runs it itself.

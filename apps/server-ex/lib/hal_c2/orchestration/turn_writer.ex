@@ -2270,6 +2270,7 @@ defmodule HalC2.Orchestration.TurnWriter do
           at,
           %{
             "title" => "Checkpoint not saved",
+            "level" => "error",
             "message" => "Git failed to checkpoint this turn: #{String.trim(failure)}"
           }
         )

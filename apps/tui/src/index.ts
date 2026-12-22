@@ -16,6 +16,7 @@ import { createHost } from "./host/host.ts";
 import { fileMutedThreads, MUTED_THREADS_FILE } from "./host/mutedThreads.ts";
 import { fileTimestampFormat, TIMESTAMP_FORMAT_FILE } from "./host/timestampFormatSetting.ts";
 import { fileUsageView, USAGE_VIEW_FILE } from "./host/usageViewSetting.ts";
+import { fileWorkingSection, WORKING_SECTION_FILE } from "./host/workingSectionSetting.ts";
 import { EFFORT_DISPLAY_FILE, fileEffortDisplay } from "./host/effortDisplaySetting.ts";
 import { enginePluginPort, filePluginStore, PLUGIN_RECORDS_FILE } from "./host/plugins.ts";
 import { movePromptCursorToEnd } from "./host/promptCursor.ts";
@@ -240,6 +241,7 @@ async function main(): Promise<void> {
     mutedThreads: fileMutedThreads(NodePath.join(configDir, MUTED_THREADS_FILE)),
     timestampFormat: fileTimestampFormat(NodePath.join(configDir, TIMESTAMP_FORMAT_FILE)),
     effortDisplay: fileEffortDisplay(NodePath.join(configDir, EFFORT_DISPLAY_FILE)),
+    workingSection: fileWorkingSection(NodePath.join(configDir, WORKING_SECTION_FILE)),
     usageView: fileUsageView(NodePath.join(configDir, USAGE_VIEW_FILE)),
     // So are the Space pane's project sections the user expanded.
     projectSections: fileMutedThreads(NodePath.join(configDir, "space-sections.json")),

@@ -570,3 +570,44 @@ step("the draft is on {string} with Supervised access", (ctx: World, name: strin
     runtimeModeLabel: "Supervised",
   });
 });
+
+// --- The version an alias runs ------------------------------------------------
+
+/** Claude's models the scenario names; it adds each in turn. */
+const offeredByClaude: Array<{ slug: string; name: string; resolvedModel?: string }> = [];
+
+async function offerClaude(ctx: ControlsWorld, model: (typeof offeredByClaude)[number]) {
+  offeredByClaude.push(model);
+  const models = offeredByClaude.map((entry) => ({
+    ...entry,
+    isCustom: false,
+    capabilities: null,
+  }));
+  const providers = PROVIDERS.map((provider) =>
+    provider.instanceId === "claude" ? { ...provider, models } : provider,
+  ) as unknown as ReadonlyArray<ServerProvider>;
+  await restartClient(ctx, { providers });
+}
+
+step(
+  "Claude offers {string} as an alias that runs {string}",
+  async (ctx: ControlsWorld, name: string, version: string) => {
+    offeredByClaude.length = 0;
+    await offerClaude(ctx, { slug: name.toLowerCase(), name, resolvedModel: version });
+  },
+);
+
+step("Claude offers {string} by its own id", (ctx: ControlsWorld, name: string) =>
+  offerClaude(ctx, { slug: "claude-sonnet-4-6", name }),
+);
+
+const detailOf = (ctx: World, label: string) =>
+  select(ctx).options.find((option) => option.label === label)?.description;
+
+step("{string} is listed as running {string}", (ctx: World, label: string, version: string) => {
+  expect(detailOf(ctx, label)).toBe(`Claude · ${version}`);
+});
+
+step("{string} is listed without another version", (ctx: World, label: string) => {
+  expect(detailOf(ctx, label)).toBe("Claude");
+});
