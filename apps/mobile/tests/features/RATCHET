@@ -692,6 +692,8 @@ plugins/plugin-contributions.feature: The same plugin on two environments is one
 plugins/plugin-contributions.feature: The settings of a plugin that did not load say why
 plugins/plugin-contributions.feature: There are no tabs while no plugin adds a page
 plugins/plugin-contributions.feature: UI parts that watch the same topic share it
+providers/claude.feature: A nested proxy error cannot set the pool's cooldown
+providers/claude.feature: A proxy cooldown uses the outer reset
 providers/codex.feature: A plan Codex marked finished can still be implemented
 settings/licenses.feature: Each notice names its version, license and where it is used
 settings/licenses.feature: Opening an entry shows its full notice text

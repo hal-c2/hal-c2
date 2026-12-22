@@ -13,6 +13,7 @@ pub mod attachment_viewer;
 pub mod aws_settings;
 pub mod centre;
 pub mod checkpoint_edit;
+pub mod claude_cooldown;
 pub mod cliproxyapi;
 pub mod clone;
 pub mod cluster;
@@ -357,6 +358,7 @@ pub fn register(steps: &mut Steps) {
     thread_create::register(steps);
     thread_fork::register(steps);
     thread_limit::register(steps);
+    claude_cooldown::register(steps);
     thread_list::register(steps);
     thread_menu::register(steps);
     thread_order::register(steps);
