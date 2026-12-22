@@ -37,6 +37,7 @@ defmodule HalC2.Codex.Provider do
 
     with [executable | _] <- command(id),
          path when is_binary(path) <- System.find_executable(executable) do
+      path = HalC2.ProviderCli.target(id, path)
       version = version(path)
 
       %{
@@ -247,12 +248,14 @@ defmodule HalC2.Codex.Provider do
     deadline = System.monotonic_time(:millisecond) + check_budget()
 
     env = HalC2.Codex.Home.instance_env(id)
+    cmd = command(id)
+    started = HalC2.ProviderCli.starting(id, cmd)
 
     result =
-      with [_ | _] = cmd <- command(id),
+      with [_ | _] <- cmd,
            {:ok, args} <- launch_args(id),
            {:ok, home} <- HalC2.Codex.Home.env(id),
-           {:ok, conn} <- start_probe(cmd ++ args, app_server_env(home ++ env)),
+           {:ok, conn} <- start_probe(cmd ++ args, app_server_env(home ++ env), started),
            {:ok, %{} = init} <- initialize(conn, remaining(deadline)),
            :ok <- Connection.notify(conn, "initialized", nil) do
         # The account and binary checked out; only the model list can still be
@@ -328,7 +331,19 @@ defmodule HalC2.Codex.Provider do
           {:failed, "invalid response"}
       end
 
+    if result == :ok or match?({:warning, _}, result), do: HalC2.ProviderCli.worked(started)
+
+    # Another installed Codex takes the place of one that ended as it started.
+    result =
+      if match?({kind, _} when kind in [:spawn, :exited], result) and
+           HalC2.ProviderCli.failover(started, result) == :next,
+         do: :next,
+         else: result
+
     case result do
+      :next ->
+        probe(id)
+
       :ok ->
         put_check(id, :ok)
 
@@ -503,11 +518,12 @@ defmodule HalC2.Codex.Provider do
   # never starts means the binary path is wrong, not that Codex misbehaved.
   # What a Codex that died on start printed is the only account of why (a missing
   # optional dependency of the npm package, say), so the check keeps its stderr's end.
-  defp start_probe(cmd, env) do
+  defp start_probe(cmd, env, started) do
     case Connection.start_link(
            cmd: cmd,
            handler: self(),
            env: env,
+           cli: started,
            program: "Codex App Server",
            stderr_tail: true,
            eof_grace: 250
@@ -750,7 +766,11 @@ defmodule HalC2.Codex.Provider do
     with [executable | _] <- command(instance),
          path when is_binary(path) <- System.find_executable(executable) do
       versions = :persistent_term.get({__MODULE__, :version}, %{})
-      HalC2.PersistentTerm.put({__MODULE__, :version}, Map.delete(versions, path))
+
+      HalC2.PersistentTerm.put(
+        {__MODULE__, :version},
+        Map.delete(versions, HalC2.ProviderCli.target(instance, path))
+      )
     end
 
     :ok

@@ -911,6 +911,27 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     });
     steps.step(
+        &format!("it cannot be changed, because {Q}"),
+        |world, c, _| {
+            let brick = composer_brick(world)?;
+            let picker = host_picker(world)?;
+            let choice = part(world, "hostChoice")?;
+            expect!(
+                !brick.flag(world, picker, "enabled"),
+                "another machine can be chosen"
+            );
+            let (x, y) = brick.at(world, choice, 0.5, 0.5)?;
+            world.hover_at(x, y)?;
+            let why = brick.text_of(world, choice, "lockedReason");
+            expect!(
+                brick.flag(world, choice, "explained") && why == c[0],
+                "resting on the machine says \"{why}\", shown {}",
+                brick.flag(world, choice, "explained")
+            );
+            Ok(())
+        },
+    );
+    steps.step(
         "no other machine is offered, by the menu or by the machine shortcut",
         |world, _, _| {
             let brick = composer_brick(world)?;

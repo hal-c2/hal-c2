@@ -50,6 +50,8 @@ Item {
     // read is the latest: an answer to an older one is dropped.
     property var opened: null
     property int openAsk: 0
+    // Whether findings of the picked review have been read, if not its newest ones.
+    readonly property bool read: listed !== null && opened !== null && opened.key === listed.key && opened.environment === listed.environment
     // The picked review with the findings last read for it, the list's fresh metadata
     // (status, headline) beside them. When the list names a newer version than the one
     // read, the older findings stay shown, with their own version so that what is
@@ -59,9 +61,9 @@ Item {
         const listed = page.listed;
         if (listed === null)
             return null;
-        const opened = page.opened;
-        if (opened === null || opened.key !== listed.key || opened.environment !== listed.environment)
+        if (!page.read)
             return listed;
+        const opened = page.opened;
         return Object.assign({}, listed, {
             version: opened.version,
             summary: opened.summary,
@@ -72,9 +74,15 @@ Item {
     }
     // What decides the findings to read: the picked review and its version.
     readonly property string wanted: listed === null ? "" : listed.id + "|" + (listed.version ?? "")
+    // Whether that read is under way.
+    property bool opening: false
     // Why the last action from this page failed, until the next one.
     property string refusal: ""
     property int busy: 0
+    // How many of the MCs asked to look for pull requests have yet to answer.
+    property int looking: 0
+    // Whether no MC has said yet which reviews it has.
+    readonly property bool waiting: plugin.environments.length > 0 && !plugin.environments.some(environment => byEnvironment[environment])
     readonly property bool several: plugin.environments.length > 1
     readonly property color foreground: Theme.palette.color("text", "#e4e4e7")
     readonly property color muted: Theme.palette.color("textMuted", "#a1a1aa")
@@ -102,6 +110,7 @@ Item {
     function open() {
         const listed = page.listed;
         const ask = ++page.openAsk;
+        page.opening = listed !== null;
         if (listed === null)
             return;
         page.plugin.call("review", {
@@ -109,6 +118,7 @@ Item {
         }, (result, error) => {
             if (ask !== page.openAsk)
                 return;
+            page.opening = false;
             if (error)
                 page.refusal = error;
             else
@@ -117,14 +127,24 @@ Item {
     }
 
     // Calls the MC part of `environment`; what it refuses is shown above the list.
-    function ask(method, input, environment) {
+    function ask(method, input, environment, done) {
         page.refusal = "";
         page.busy += 1;
         page.plugin.call(method, input, (result, error) => {
             page.busy -= 1;
             if (error)
                 page.refusal = error;
+            if (done)
+                done();
         }, environment);
+    }
+
+    // Has every MC look for pull requests now.
+    function look() {
+        for (const environment of page.plugin.environments) {
+            page.looking += 1;
+            page.ask("refresh", {}, environment, () => page.looking -= 1);
+        }
     }
 
     function environmentLabel(environment) {
@@ -288,8 +308,10 @@ Item {
             ColumnLayout {
                 id: bar
 
-                anchors.fill: parent
-                anchors.margins: 10
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.topMargin: 10
                 anchors.leftMargin: 16
                 anchors.rightMargin: 16
                 spacing: 6
@@ -378,15 +400,20 @@ Item {
                         }
                     }
 
+                    StatusIcon {
+                        visible: page.looking > 0
+                        name: "circle-dashed"
+                        motion: "spin"
+                        size: Theme.icon.sm
+                        color: page.muted
+                    }
+
                     ShellButton {
                         objectName: "codeReviewRefresh"
                         subtle: true
                         enabled: page.busy === 0
-                        text: qsTr("Look now")
-                        onClicked: {
-                            for (const environment of page.plugin.environments)
-                                page.ask("refresh", {}, environment);
-                        }
+                        text: page.looking > 0 ? qsTr("Looking…") : qsTr("Look now")
+                        onClicked: page.look()
                     }
                 }
 
@@ -456,163 +483,196 @@ Item {
             Layout.fillHeight: true
             spacing: 0
 
-            ColumnLayout {
-                // Its children fill it, which would make it fill the row too.
-                Layout.fillWidth: false
+            Item {
                 Layout.preferredWidth: Math.min(380, page.width * 0.4)
                 Layout.fillHeight: true
-                spacing: 0
 
-                // Narrows the list by number, title, repository, author or branch.
-                ShellTextField {
-                    id: search
+                ColumnLayout {
+                    anchors.fill: parent
+                    spacing: 0
 
-                    objectName: "codeReviewSearch"
-                    Layout.fillWidth: true
-                    Layout.margins: 8
-                    placeholderText: qsTr("Search pull requests")
-                    Accessible.name: qsTr("Search pull requests")
-                    onTextChanged: searchPause.restart()
-                    Keys.onEscapePressed: text = ""
-                    Keys.onDownPressed: list.forceActiveFocus()
+                    // Narrows the list by number, title, repository, author or branch.
+                    ShellTextField {
+                        id: search
 
-                    // One filter per pause in typing, not one per key.
-                    Timer {
-                        id: searchPause
+                        objectName: "codeReviewSearch"
+                        Layout.fillWidth: true
+                        Layout.margins: 8
+                        placeholderText: qsTr("Search pull requests")
+                        Accessible.name: qsTr("Search pull requests")
+                        onTextChanged: searchPause.restart()
+                        Keys.onEscapePressed: text = ""
+                        Keys.onDownPressed: list.forceActiveFocus()
 
-                        interval: 150
-                        onTriggered: page.query = search.text
-                    }
-                }
+                        // One filter per pause in typing, not one per key.
+                        Timer {
+                            id: searchPause
 
-                ListView {
-                    id: list
-
-                    objectName: "codeReviewList"
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    clip: true
-                    model: page.shown
-                    currentIndex: page.shown.findIndex(review => review.id === page.selected)
-                    keyNavigationEnabled: true
-                    boundsBehavior: Flickable.StopAtBounds
-                    onCurrentIndexChanged: if (currentIndex >= 0 && activeFocus)
-                        page.selected = page.shown[currentIndex].id
-
-                    ScrollBar.vertical: ScrollBar {}
-
-                    delegate: Column {
-                        id: entry
-
-                        required property var modelData
-                        required property int index
-
-                        width: ListView.view.width
-
-                        // The first review of a state names it.
-                        Text {
-                            width: entry.width
-                            visible: entry.index === 0 || page.shown[entry.index - 1]?.status !== entry.modelData.status
-                            leftPadding: 16
-                            topPadding: entry.index > 0 ? 14 : 10
-                            bottomPadding: 4
-                            textFormat: Text.PlainText
-                            text: page.statusText(entry.modelData.status)
-                            color: page.muted
-                            font.pixelSize: Theme.type.caption.size
-                            font.weight: Font.Medium
-                            font.capitalization: Font.AllUppercase
+                            interval: 150
+                            onTriggered: page.query = search.text
                         }
+                    }
 
-                        ItemDelegate {
-                            id: row
+                    ListView {
+                        id: list
 
-                            readonly property var modelData: entry.modelData
-                            readonly property int index: entry.index
+                        objectName: "codeReviewList"
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        model: page.shown
+                        // Picked once the list has room to show it: a list without any would
+                        // scroll the row's end into view, and open past it.
+                        currentIndex: height > 0 ? page.shown.findIndex(review => review.id === page.selected) : -1
+                        keyNavigationEnabled: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        onCurrentIndexChanged: if (currentIndex >= 0 && activeFocus)
+                            page.selected = page.shown[currentIndex].id
 
-                            objectName: "codeReview:" + modelData.key
-                            width: entry.width
-                            leftPadding: 16
-                            rightPadding: 12
-                            topPadding: 6
-                            bottomPadding: 6
-                            highlighted: modelData.id === page.selected
-                            Accessible.name: qsTr("#%1 %2, %3").arg(modelData.number).arg(modelData.title).arg(page.statusText(modelData.status))
-                            onClicked: {
-                                page.selected = modelData.id;
-                                list.currentIndex = index;
-                                list.forceActiveFocus();
+                        ScrollBar.vertical: ScrollBar {}
+
+                        delegate: Column {
+                            id: entry
+
+                            required property var modelData
+                            required property int index
+
+                            width: ListView.view.width
+
+                            // The first review of a state names it, and shows whether that
+                            // state's reviews are at work or wait for a free reviewer.
+                            Item {
+                                width: entry.width
+                                height: stateName.height
+                                visible: entry.index === 0 || page.shown[entry.index - 1]?.status !== entry.modelData.status
+
+                                Text {
+                                    id: stateName
+
+                                    leftPadding: 16
+                                    topPadding: entry.index > 0 ? 14 : 10
+                                    bottomPadding: 4
+                                    textFormat: Text.PlainText
+                                    text: page.statusText(entry.modelData.status)
+                                    color: page.muted
+                                    font.pixelSize: Theme.type.caption.size
+                                    font.weight: Font.Medium
+                                    font.capitalization: Font.AllUppercase
+                                }
+
+                                StatusIcon {
+                                    x: stateName.width + 6
+                                    y: stateName.topPadding + (stateName.height - stateName.topPadding - stateName.bottomPadding - height) / 2
+                                    visible: ["running", "queued", "publishing"].includes(entry.modelData.status)
+                                    agentState: entry.modelData.status === "queued" ? "queued" : "working"
+                                    size: Theme.icon.sm
+                                }
                             }
 
-                            background: Rectangle {
-                                color: row.highlighted ? Theme.palette.color("sidebarRowSelected", "#27272a") : row.hovered ? Theme.palette.color("sidebarRowHover", "#1f1f23") : "transparent"
-                            }
+                            ItemDelegate {
+                                id: row
 
-                            contentItem: ColumnLayout {
-                                spacing: 2
+                                readonly property var modelData: entry.modelData
+                                readonly property int index: entry.index
 
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 6
+                                objectName: "codeReview:" + modelData.key
+                                width: entry.width
+                                leftPadding: 16
+                                rightPadding: 12
+                                topPadding: 6
+                                bottomPadding: 6
+                                highlighted: modelData.id === page.selected
+                                Accessible.name: qsTr("#%1 %2, %3").arg(modelData.number).arg(modelData.title).arg(page.statusText(modelData.status))
+                                onClicked: {
+                                    page.selected = modelData.id;
+                                    list.currentIndex = index;
+                                    list.forceActiveFocus();
+                                }
 
-                                    Text {
-                                        Layout.fillWidth: true
-                                        textFormat: Text.PlainText
-                                        text: "#" + row.modelData.number + "  " + (row.modelData.title ?? "")
-                                        color: page.foreground
-                                        elide: Text.ElideRight
-                                        font.pixelSize: Theme.type.body.size
+                                background: Rectangle {
+                                    color: row.highlighted ? Theme.palette.color("sidebarRowSelected", "#27272a") : row.hovered ? Theme.palette.color("sidebarRowHover", "#1f1f23") : "transparent"
+                                }
+
+                                contentItem: Column {
+                                    spacing: 2
+
+                                    RowLayout {
+                                        width: parent.width
+                                        spacing: 6
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            textFormat: Text.PlainText
+                                            text: "#" + row.modelData.number + "  " + (row.modelData.title ?? "")
+                                            color: page.foreground
+                                            elide: Text.ElideRight
+                                            font.pixelSize: Theme.type.body.size
+                                        }
+
+                                        Text {
+                                            visible: text.length > 0
+                                            textFormat: Text.PlainText
+                                            text: page.verdictText(row.modelData.verdict)
+                                            color: page.verdictColor(row.modelData.verdict)
+                                            font.pixelSize: Theme.type.caption.size
+                                            font.weight: Font.Medium
+                                        }
                                     }
 
                                     Text {
+                                        width: parent.width
+                                        textFormat: Text.PlainText
+                                        text: {
+                                            const parts = [row.modelData.repository, row.modelData.author];
+                                            if (row.modelData.sandboxed)
+                                                parts.push(qsTr("In a sandbox"));
+                                            if (page.several)
+                                                parts.push(page.environmentLabel(row.modelData.environment));
+                                            return parts.filter(part => part).join(" · ");
+                                        }
+                                        color: page.muted
+                                        elide: Text.ElideRight
+                                        font.pixelSize: Theme.type.caption.size
+                                    }
+
+                                    Text {
+                                        width: parent.width
                                         visible: text.length > 0
                                         textFormat: Text.PlainText
-                                        text: page.verdictText(row.modelData.verdict)
-                                        color: page.verdictColor(row.modelData.verdict)
+                                        text: page.note(row.modelData)
+                                        color: !row.modelData.elsewhere && (row.modelData.status === "failed" || row.modelData.publishError) ? page.errorColor : page.muted
+                                        elide: Text.ElideRight
                                         font.pixelSize: Theme.type.caption.size
-                                        font.weight: Font.Medium
                                     }
-                                }
-
-                                Text {
-                                    Layout.fillWidth: true
-                                    textFormat: Text.PlainText
-                                    text: {
-                                        const parts = [row.modelData.repository, row.modelData.author];
-                                        if (row.modelData.sandboxed)
-                                            parts.push(qsTr("In a sandbox"));
-                                        if (page.several)
-                                            parts.push(page.environmentLabel(row.modelData.environment));
-                                        return parts.filter(part => part).join(" · ");
-                                    }
-                                    color: page.muted
-                                    elide: Text.ElideRight
-                                    font.pixelSize: Theme.type.caption.size
-                                }
-
-                                Text {
-                                    Layout.fillWidth: true
-                                    visible: text.length > 0
-                                    textFormat: Text.PlainText
-                                    text: page.note(row.modelData)
-                                    color: !row.modelData.elsewhere && (row.modelData.status === "failed" || row.modelData.publishError) ? page.errorColor : page.muted
-                                    elide: Text.ElideRight
-                                    font.pixelSize: Theme.type.caption.size
                                 }
                             }
                         }
-                    }
 
-                    Text {
-                        anchors.centerIn: parent
-                        width: parent.width - 48
-                        visible: page.shown.length === 0
-                        textFormat: Text.PlainText
-                        text: page.reviews.length === 0 ? qsTr("No reviews yet. Pick repositories to watch in the plugin's settings, or start a review above.") : qsTr("No pull request matches %1.").arg(page.query.trim())
-                        color: page.muted
-                        wrapMode: Text.Wrap
-                        horizontalAlignment: Text.AlignHCenter
-                        font.pixelSize: Theme.type.body.size
+                        StatusIcon {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            anchors.bottom: noReviews.top
+                            anchors.bottomMargin: Theme.space.sm
+                            visible: page.waiting
+                            name: "circle-dashed"
+                            motion: "pulse"
+                            size: Theme.icon.md
+                            color: page.muted
+                        }
+
+                        Text {
+                            id: noReviews
+
+                            objectName: "codeReviewNoReviews"
+                            anchors.centerIn: parent
+                            width: parent.width - 48
+                            visible: page.shown.length === 0
+                            textFormat: Text.PlainText
+                            text: page.waiting ? qsTr("Loading the reviews…") : page.reviews.length === 0 ? qsTr("No reviews yet. Pick repositories to watch in the plugin's settings, or start a review above.") : qsTr("No pull request matches %1.").arg(page.query.trim())
+                            color: page.muted
+                            wrapMode: Text.Wrap
+                            horizontalAlignment: Text.AlignHCenter
+                            font.pixelSize: Theme.type.body.size
+                        }
                     }
                 }
             }
@@ -815,6 +875,20 @@ Item {
                             }
                         }
 
+                        Item {
+                            width: Theme.icon.sm
+                            height: approve.height
+                            visible: findings.open && findings.confirming && findings.preview === null
+
+                            StatusIcon {
+                                anchors.centerIn: parent
+                                name: "circle-dashed"
+                                motion: "spin"
+                                size: Theme.icon.sm
+                                color: page.muted
+                            }
+                        }
+
                         // How the post goes, for the user to confirm before anything is posted.
                         Text {
                             objectName: "codeReviewPublishVerdict"
@@ -983,6 +1057,29 @@ Item {
                         font.weight: Font.DemiBold
                     }
 
+                    // The findings are read once the review is picked: until then only what
+                    // the list has of it is shown.
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: page.opening && !page.read && findings.version.length > 0
+                        spacing: Theme.space.xs
+
+                        StatusIcon {
+                            name: "circle-dashed"
+                            motion: "spin"
+                            size: Theme.icon.sm
+                            color: page.muted
+                        }
+
+                        Text {
+                            objectName: "codeReviewReading"
+                            Layout.fillWidth: true
+                            text: qsTr("Reading the findings…")
+                            color: page.muted
+                            font.pixelSize: Theme.type.meta.size
+                        }
+                    }
+
                     // A review agent wrote this, from a pull request anyone can open: shown through the brick for untrusted
                     // Markdown (no HTML, no images loaded), and its links open only on the web.
                     Markdown {
@@ -1002,7 +1099,7 @@ Item {
                             { name: "ran", title: qsTr("Ran"), lines: (findings.review?.validation?.ran ?? []).map(entry => entry.command + ": " + entry.result) }
                         ].filter(section => section.lines.length > 0)
 
-                        delegate: ColumnLayout {
+                        delegate: Column {
                             id: section
 
                             required property var modelData
@@ -1023,7 +1120,7 @@ Item {
                             Text {
                                 objectName: "codeReviewValidationLines:" + section.modelData.name
                                 textFormat: Text.PlainText
-                                Layout.fillWidth: true
+                                width: parent.width
                                 text: section.modelData.lines.map(line => "• " + line).join("\n")
                                 color: page.foreground
                                 wrapMode: Text.Wrap
@@ -1062,7 +1159,9 @@ Item {
                             ColumnLayout {
                                 id: commentColumn
 
-                                anchors.fill: parent
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.top: parent.top
                                 anchors.margins: 8
                                 anchors.leftMargin: 12
                                 spacing: 4
@@ -1120,7 +1219,7 @@ Item {
                     Repeater {
                         model: findings.review?.general ?? []
 
-                        delegate: ColumnLayout {
+                        delegate: Column {
                             id: general
 
                             required property var modelData
@@ -1132,7 +1231,7 @@ Item {
 
                             Text {
                                 objectName: "codeReviewGeneralPlace"
-                                Layout.fillWidth: true
+                                width: parent.width
                                 textFormat: Text.PlainText
                                 text: general.modelData.path + ":" + general.modelData.line + page.severityText(general.modelData.severity)
                                 color: page.muted
@@ -1143,7 +1242,7 @@ Item {
 
                             Markdown {
                                 objectName: "codeReviewGeneralBody"
-                                Layout.fillWidth: true
+                                width: parent.width
                                 visible: (general.modelData.body ?? "").length > 0
                                 text: general.modelData.body ?? ""
                                 textColor: page.foreground

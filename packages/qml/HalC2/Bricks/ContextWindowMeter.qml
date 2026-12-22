@@ -125,24 +125,30 @@ AbstractButton {
                 }
             }
 
-            component Fact: RowLayout {
+            component Fact: Item {
                 id: fact
                 property string label
                 property string value
                 visible: value.length > 0
                 Layout.fillWidth: true
-                Label {
-                    Layout.fillWidth: true
-                    text: fact.label
-                    color: Theme.palette.color("textMuted", "#8b8b93")
-                    font.pixelSize: Theme.type.caption.size
-                }
-                Label {
-                    objectName: "contextWindowFact:" + fact.label
-                    text: fact.value
-                    color: Theme.palette.color("textMuted", "#8b8b93")
-                    font.pixelSize: Theme.type.caption.size
-                    font.weight: Font.Medium
+                implicitWidth: factRow.implicitWidth
+                implicitHeight: factRow.implicitHeight
+                RowLayout {
+                    id: factRow
+                    anchors.fill: parent
+                    Label {
+                        Layout.fillWidth: true
+                        text: fact.label
+                        color: Theme.palette.color("textMuted", "#8b8b93")
+                        font.pixelSize: Theme.type.caption.size
+                    }
+                    Label {
+                        objectName: "contextWindowFact:" + fact.label
+                        text: fact.value
+                        color: Theme.palette.color("textMuted", "#8b8b93")
+                        font.pixelSize: Theme.type.caption.size
+                        font.weight: Font.Medium
+                    }
                 }
             }
 

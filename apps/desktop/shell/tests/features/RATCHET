@@ -360,10 +360,15 @@ composer/qt-shell-backlog.feature: The global Snap Shot shortcut attaches a scre
 composer/question-answers.feature: A failed answer keeps what the user wrote
 composer/question-answers.feature: A number key picks the option in that place
 composer/question-answers.feature: A proposed plan is implemented from the composer
+composer/question-answers.feature: A question answered elsewhere while its thread is not open lets go of its half-written answer
 composer/question-answers.feature: A question asked during a turn still lets the user stop the turn
 composer/question-answers.feature: A question can be dismissed without an answer
 composer/question-answers.feature: A question that allows several answers waits for the user to move on
 composer/question-answers.feature: A question that could not be dismissed stays and says why
+composer/question-answers.feature: A question that ends unanswered during a queued-message edit returns its files and review comments once the edit ends [the turn ends without an answer]
+composer/question-answers.feature: A question that ends unanswered during a queued-message edit returns its files and review comments once the edit ends [the user stops the turn]
+composer/question-answers.feature: A question that ends unanswered here returns its answer's files and review comments to the thread draft [the turn ends without an answer]
+composer/question-answers.feature: A question that ends unanswered here returns its answer's files and review comments to the thread draft [the user stops the turn]
 composer/question-answers.feature: A question with only fixed choices takes no attachments
 composer/question-answers.feature: An answer is not sent while its files are still uploading or failed
 composer/question-answers.feature: Answer history distinguishes review context from typed text
@@ -376,6 +381,8 @@ composer/question-answers.feature: Picking an option of a single-choice question
 composer/question-answers.feature: Questions asked while the composer is open are shown above its editor
 composer/question-answers.feature: Review comments attached to a question answer reach the agent with their full text
 composer/question-answers.feature: Several questions are stepped through and answered together
+composer/question-answers.feature: Stopping or expiring a question recovers an edited custom answer into the thread draft [the turn ends without an answer]
+composer/question-answers.feature: Stopping or expiring a question recovers an edited custom answer into the thread draft [the user stops the turn]
 composer/question-answers.feature: The answer button moves on while a question still waits
 composer/question-answers.feature: The answer button on the last question goes back to one left unanswered
 composer/question-answers.feature: The first question still unanswered is the one shown
@@ -693,6 +700,7 @@ desktop/stage.feature: The stage survives a visit to settings
 desktop/stage.feature: The stage's shortcuts move the tab and put the timeline away
 desktop/user-shell.feature: A shell layout change applies without restarting, with what the window holds kept
 desktop/user-shell.feature: A shell layout change that does not load leaves the layout shown and says why
+desktop/user-shell.feature: A shell layout in Ljós's API is shown in place of the built-in one
 desktop/user-shell.feature: Removing the user's shell layout gives the window back to the built-in one, working
 desktop/user-shell.feature: The released app finds every file its built-in layout loads
 desktop/user-shell.feature: The released app starts its built-in layout without compiling it
@@ -2110,6 +2118,7 @@ providers/claude.feature: An approval Claude withdraws closes as cancelled
 providers/claude.feature: An approval reply that cannot be sent keeps the draft
 providers/claude.feature: Claude reports its refusal to bypass permissions as root
 providers/codex.feature: A plan Codex marked finished can still be implemented
+providers/installed-clis.feature: A provider names the CLI it runs and why another was skipped
 providers/models.feature: A hidden model can be shown again
 providers/models.feature: Favourite, hidden and ordered models are remembered on the device
 providers/opencode.feature: A resumed OpenCode call gets its own completion report
@@ -3832,6 +3841,8 @@ threads/fork-and-lineage.feature: Opening the parent of a fork
 threads/fork-and-lineage.feature: Seeing a thread's relatives
 threads/fork-and-lineage.feature: The conversation shows where a fork came from
 threads/limited-threads.feature: A limited thread says so in the thread list
+threads/limited-threads.feature: A stopped limited thread can be set to resume at the reset again
+threads/limited-threads.feature: A stopped limited thread's scheduled resume can be cancelled
 threads/limited-threads.feature: Agents without a reset time offer a manual retry
 threads/limited-threads.feature: Snoozing a limited thread until its reset
 threads/limited-threads.feature: Snoozing and auto-resume together wake and continue the thread
@@ -4466,6 +4477,7 @@ timeline/streaming.feature: Only a turn's last reply carries its time and action
 timeline/streaming.feature: Reasoning shows while it is written
 timeline/streaming.feature: Reasoning written in Markdown is labelled by its words alone
 timeline/streaming.feature: Retrying follows the thread again once its MC sends it
+timeline/streaming.feature: The user copies a reply with the keyboard
 timeline/streaming.feature: The user copies an assistant reply
 timeline/streaming.feature: The working time counts from the message while the agent is still starting up
 timeline/tool-calls.feature: A HAL-C2 tool call that answered with an error counts as failed though the provider finished it
@@ -4553,6 +4565,11 @@ timeline/tool-calls.feature: A tool call shows how it ended [failed, Failed]
 timeline/tool-calls.feature: A tool call shows how it ended [is still running, Running]
 timeline/tool-calls.feature: A tool call shows how it ended [was declined by the user, Declined]
 timeline/tool-calls.feature: A tool call shows how it ended [was interrupted, Stopped]
+timeline/tool-calls.feature: A tool call that finished carries no mark
+timeline/tool-calls.feature: A tool call that is running, failed or stopped is told apart from a finished one [failed, failed, Failed]
+timeline/tool-calls.feature: A tool call that is running, failed or stopped is told apart from a finished one [is still running, under way, Running]
+timeline/tool-calls.feature: A tool call that is running, failed or stopped is told apart from a finished one [was declined by the user, stopped, Declined]
+timeline/tool-calls.feature: A tool call that is running, failed or stopped is told apart from a finished one [was interrupted, stopped, Stopped]
 timeline/tool-calls.feature: A tool call's icon says what kind of work it was [asked for approval, message-circle]
 timeline/tool-calls.feature: A tool call's icon says what kind of work it was [called an MCP tool, wrench]
 timeline/tool-calls.feature: A tool call's icon says what kind of work it was [changed a file, square-pen]
