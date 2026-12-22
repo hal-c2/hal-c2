@@ -232,6 +232,23 @@ export function createConversationFeature(kit: FeatureKit): Feature {
               keywords: "cite citation selection comment",
               action: "reply.cite",
             },
+            // The quote chips' click targets, for the keyboard: they act on the last chip.
+            ...(kit.citations().length === 0
+              ? []
+              : [
+                  {
+                    id: "citation.comment",
+                    title: "Comment on the last quote…",
+                    keywords: "cite citation chip words",
+                    action: "citation.comment",
+                  },
+                  {
+                    id: "citation.remove",
+                    title: "Remove last quote",
+                    keywords: "cite citation chip",
+                    action: "composer.citation.remove",
+                  },
+                ]),
             {
               id: "reference.open",
               title: "Open a file reference in $EDITOR…",
@@ -262,7 +279,8 @@ export function createConversationFeature(kit: FeatureKit): Feature {
           citeReply();
           return true;
         case "citation.comment": {
-          const id = payloadField(payload, "id");
+          // A palette run has no id: it means the last chip.
+          const id = payloadField(payload, "id") ?? kit.citations().at(-1)?.id;
           if (typeof id === "string") commentOnCitation(id);
           return true;
         }

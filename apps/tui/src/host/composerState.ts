@@ -3558,7 +3558,8 @@ export function createComposer(options: ComposerOptions): Composer {
         return true;
       }
       case "composer.citation.remove": {
-        const id = field(payload, "id");
+        // A palette run has no id: it drops the last chip.
+        const id = field(payload, "id") ?? draftFor(target()).citations?.at(-1)?.id;
         setDraft(target(), (draft) => ({
           ...draft,
           citations: (draft.citations ?? []).filter((entry) => entry.id !== id),

@@ -21,6 +21,7 @@ describe("editing a file the conversation names as a page", () => {
     const kit = {
       store: { getState: () => ({ detail: { messages: [{ text: "See [it](docs/guide.md)." }] } }) },
       workspace: () => workspace,
+      citations: () => [],
       status: () => {},
       dispatch: (action: string, payload: unknown) => dispatched.push({ action, payload }) > 0,
     } as unknown as FeatureKit;

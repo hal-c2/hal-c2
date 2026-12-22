@@ -421,6 +421,16 @@ describe("quotes in the prompt", () => {
     host.destroy();
   });
 
+  it("comments on and removes the last quote from the palette, with no id", async () => {
+    const { host, get } = await quoted();
+    host.dispatch("citation.comment");
+    host.dispatch("ask.submit", { text: "Why?" });
+    expect(chips(get)[0]).toMatchObject({ commented: true });
+    host.dispatch("composer.citation.remove");
+    expect(chips(get)).toHaveLength(0);
+    host.destroy();
+  });
+
   it("clears the comment of a quote with an empty one", async () => {
     const { host, get } = await quoted();
     const [chip] = chips(get);
