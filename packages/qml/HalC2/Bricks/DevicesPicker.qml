@@ -14,9 +14,11 @@ Popup {
     readonly property var choices: BrowserJs.presets.concat([BrowserJs.desktop])
 
     padding: 4
-    // As wide as its longest row, and as tall as its rows up to where they scroll.
+    // As wide as its longest row, and as tall as its rows up to where they
+    // scroll, inside the window.
+    margins: 8
     width: Math.max(260, implicitWidth)
-    height: Math.min(implicitHeight, Math.round(320 * Theme.fontScale))
+    height: Math.min(implicitHeight, Math.round(320 * Theme.fontScale), parent.Window.height - 2 * margins)
     focus: false
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
 
