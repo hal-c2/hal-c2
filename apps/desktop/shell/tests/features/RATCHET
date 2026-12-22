@@ -3000,6 +3000,7 @@ source-control/commit-and-generated-messages.feature: A commit offers to push it
 source-control/commit-and-generated-messages.feature: A failed action is reported
 source-control/commit-and-generated-messages.feature: A git action on another machine of the cluster runs there
 source-control/commit-and-generated-messages.feature: Cancelling the commit leaves everything as it was
+source-control/commit-and-generated-messages.feature: Commit finishes a merge resolved entirely in favour of the current branch
 source-control/commit-and-generated-messages.feature: Committing on a new branch
 source-control/commit-and-generated-messages.feature: Committing on the default branch carries a warning
 source-control/commit-and-generated-messages.feature: Committing only the files the user picked
