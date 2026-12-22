@@ -310,6 +310,10 @@ pub struct Data {
     /// files and comments. One whose request ends without it returns to its
     /// thread's draft (`Composer::recover_answers`).
     pub answers: HashMap<String, Answering>,
+    /// What the user typed to tell the agent on an approval's card, by
+    /// request, until the MC takes the decline it goes with; not kept
+    /// across a restart.
+    pub approval_replies: HashMap<String, String>,
     /// The threads whose `queue.resume` the MC has not answered: one request
     /// at a time per thread, whichever window asks.
     pub resuming: HashSet<String>,

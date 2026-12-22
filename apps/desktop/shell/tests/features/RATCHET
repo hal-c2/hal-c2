@@ -2111,8 +2111,10 @@ providers/claude.feature: A Claude monitor stays listed while the next turn runs
 providers/claude.feature: A Claude whose settings restrict bypass still asks the user in Full access
 providers/claude.feature: A nested proxy error cannot set the pool's cooldown
 providers/claude.feature: A proxy cooldown uses the outer reset
+providers/claude.feature: A reply to a Claude subagent's approval goes to the subagent
 providers/claude.feature: An MCP tool on Claude asks the user before it goes on
 providers/claude.feature: An approval Claude withdraws closes as cancelled
+providers/claude.feature: An approval reply that cannot be sent keeps the draft
 providers/claude.feature: Claude reports its refusal to bypass permissions as root
 providers/codex.feature: A plan Codex marked finished can still be implemented
 providers/models.feature: A hidden model can be shown again

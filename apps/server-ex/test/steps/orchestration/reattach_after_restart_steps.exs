@@ -687,7 +687,9 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
       end)
 
     saved = :sys.get_state(runtime(context, thread))
-    refute saved[:interrupted] || saved[:stopped]
+    refute saved[:interrupted]
+    # Codex keeps whether it stopped the turn, Pi which runs it stopped.
+    assert saved[:stopped] in [nil, false, %{}]
     assert status(context, thread) == "running"
     context
   end
