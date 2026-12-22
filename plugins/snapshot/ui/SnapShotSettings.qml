@@ -34,7 +34,8 @@ SettingsPage {
     title: qsTr("SnapShots")
 
     // A row's title, what it does, and why it cannot, beside its control.
-    component Row: RowLayout {
+    // Not `Row`: Ljós's own Row is what a RowLayout becomes, and it would hold itself.
+    component SettingRow: Item {
         id: row
 
         property string heading: ""
@@ -43,47 +44,55 @@ SettingsPage {
         default property alias control: slot.data
 
         Layout.fillWidth: true
-        spacing: Theme.space.md
-
-        Column {
-            Layout.fillWidth: true
-            spacing: Theme.space.xxs
-
-            Label {
-                text: row.heading
-                color: Theme.palette.color("ink", "#e4e4e7")
-                font.pixelSize: Theme.type.body.size
-                font.weight: Font.Medium
-            }
-
-            Label {
-                width: parent.width
-                visible: text.length > 0
-                text: row.description
-                color: Theme.palette.color("inkTertiary", "#a1a1aa")
-                font.pixelSize: Theme.type.meta.size
-                wrapMode: Text.Wrap
-            }
-
-            Label {
-                objectName: "status"
-                width: parent.width
-                visible: text.length > 0
-                text: row.status
-                color: Theme.palette.color("inkTertiary", "#a1a1aa")
-                font.pixelSize: Theme.type.meta.size
-                wrapMode: Text.Wrap
-            }
-        }
+        implicitWidth: rowContent.implicitWidth
+        implicitHeight: rowContent.implicitHeight
 
         RowLayout {
-            id: slot
-            spacing: Theme.space.sm
+            id: rowContent
+
+            width: parent.width
+            spacing: Theme.space.md
+
+            Column {
+                Layout.fillWidth: true
+                spacing: Theme.space.xxs
+
+                Label {
+                    text: row.heading
+                    color: Theme.palette.color("ink", "#e4e4e7")
+                    font.pixelSize: Theme.type.body.size
+                    font.weight: Font.Medium
+                }
+
+                Label {
+                    width: parent.width
+                    visible: text.length > 0
+                    text: row.description
+                    color: Theme.palette.color("inkTertiary", "#a1a1aa")
+                    font.pixelSize: Theme.type.meta.size
+                    wrapMode: Text.Wrap
+                }
+
+                Label {
+                    objectName: "status"
+                    width: parent.width
+                    visible: text.length > 0
+                    text: row.status
+                    color: Theme.palette.color("inkTertiary", "#a1a1aa")
+                    font.pixelSize: Theme.type.meta.size
+                    wrapMode: Text.Wrap
+                }
+            }
+
+            RowLayout {
+                id: slot
+                spacing: Theme.space.sm
+            }
         }
     }
 
     // A cue or option that is a switch: accessibility, flash, animations.
-    component Toggle: Row {
+    component Toggle: SettingRow {
         id: toggle
 
         property string key: ""
@@ -174,7 +183,7 @@ SettingsPage {
         wrapMode: Text.Wrap
     }
 
-    Row {
+    SettingRow {
         objectName: "snapShot:enabled"
         visible: !snap.elsewhere
         heading: qsTr("SnapShots")
@@ -450,7 +459,10 @@ SettingsPage {
                     visible: (configPanel.config?.connecting ?? "").length > 0
                     spacing: Theme.space.xs
 
+                    // The shortcut's own status says why it cannot connect; then it
+                    // waits for the user, not for the desktop.
                     StatusIcon {
+                        visible: (snap.shortcut?.status ?? "").length === 0
                         name: "circle-dashed"
                         motion: "pulse"
                         size: Theme.icon.sm
@@ -701,7 +713,7 @@ SettingsPage {
         visible: (snap.settings?.rows ?? false) && snap.wizard === null && !snap.elsewhere
         spacing: Theme.space.md
 
-        Row {
+        SettingRow {
             objectName: "snapShot:shortcut"
             heading: qsTr("Shortcut")
             description: snap.shortcut?.description ?? ""
@@ -743,7 +755,7 @@ SettingsPage {
             description: qsTr("Include text and controls when the app makes them available.")
         }
 
-        Row {
+        SettingRow {
             objectName: "snapShot:sound"
             heading: qsTr("Sound")
             description: qsTr("Choose the sound played when capture starts.")
