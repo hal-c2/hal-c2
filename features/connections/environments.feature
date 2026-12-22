@@ -592,7 +592,7 @@ Feature: Managing environments on a client
 
   # Upstream #22629: WSL environments showed inconsistent labels locally versus remotely, making
   # it hard to tell which Windows host a WSL backend belonged to.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: WSL environments include their Windows host name in their label on every client
     Given an MC runs inside a WSL distro on a Windows host
     When any local or remote client lists connected environments
