@@ -1322,7 +1322,7 @@ Feature: Claude
     Then the approval reads "Bash: npm test"
     And a longer summary is cut at 400 characters
   # Upstream #20145: a Bash approval showed Claude's one-line description instead of the command.
-  @mc @shared @backlog-desktop @backlog-mobile @priority-high
+  @mc @shared @priority-high
   Scenario: A Claude command approval shows the command, not Claude's description of it
     Given a Claude thread in supervised
     When Claude asks to run "printf done > marker.txt" and describes it as "Write the triage marker"
@@ -1339,7 +1339,7 @@ Feature: Claude
 
   # Upstream #27320: Claude withdrew a permission request it no longer needed (a hook had already
   # allowed it), and the thread kept saying "Approval needed" with a card that did nothing.
-  @shared @backlog-desktop @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: An approval Claude withdraws closes as cancelled
     Given a Claude thread waiting on a command approval
     When Claude withdraws the request before the user answers
@@ -2250,7 +2250,7 @@ Feature: Claude
     And the raw name like "Mcp__server__tool" is not shown
 
   # Upstream #21903: an MCP tool asking Claude's user to confirm was declined without asking.
-  @shared @backlog-desktop @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: An MCP tool on Claude asks the user before it goes on
     Given a Claude thread is running
     When an MCP tool asks the user to confirm what it is about to do
@@ -2708,7 +2708,7 @@ Feature: Claude
     Then Claude still has the conversation the fork inherited
 
   # Upstream #21806: Full access approved requests Claude's settings meant to ask the user about.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @plugin-claude @priority-high
+  @mc @shared @plugin-claude @priority-high
   Scenario: A Claude whose settings restrict bypass still asks the user in Full access
     Given the project's or the managed Claude settings restrict bypassing permissions
     When a Claude thread in Full access wants to run a tool those settings guard
@@ -2863,7 +2863,7 @@ Feature: Claude
 
   # Upstream #22546: in Full access Claude still asks when its own safety check or a user ask rule
   # fires; the approval says why.
-  @mc @shared @backlog-desktop @backlog-mobile @plugin-claude @priority-high
+  @mc @shared @plugin-claude @priority-high
   Scenario Outline: A Claude approval in Full access says why Claude asked
     Given a Claude thread in Full access
     When <cause> makes Claude ask to run a command
@@ -2885,7 +2885,7 @@ Feature: Claude
 
   # Upstream #22546: when Claude forbids remembering the answer, the approval offers only decline
   # and approve.
-  @mc @shared @plugin-claude @backlog-desktop @backlog-mobile
+  @mc @shared @plugin-claude
   Scenario: A Claude approval that may not be remembered offers no "always allow"
     Given a Claude thread in Full access
     When Claude's safety check asks to run a command and forbids an always-allow rule
@@ -2900,7 +2900,7 @@ Feature: Claude
     Then the pending approval includes Claude's reason
 
   # Upstream #22546: an ordinary approval outside Full access looks as before.
-  @shared @plugin-claude @backlog-desktop @backlog-mobile
+  @shared @plugin-claude
   Scenario: A Claude approval in Supervised mode carries no Full access explanation
     Given a Claude thread in Supervised mode
     When Claude asks to run "touch notes.txt"
@@ -3414,7 +3414,7 @@ Feature: Claude
     Then Claude lists that session under the new thread title
 
   # Upstream #34621: show Claude's root refusal when it exits before the turn starts.
-  @shared @backlog-desktop @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: Claude reports its refusal to bypass permissions as root
     When Claude exits before starting a turn because it refuses to bypass permissions as root
     Then the user sees Claude's explanation of the refusal

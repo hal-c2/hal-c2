@@ -440,6 +440,7 @@ Item {
                 }
 
                 Text {
+                    objectName: "approvalDetail"
                     Layout.fillWidth: true
                     visible: text.length > 0 && text !== requests.approval?.title
                     text: requests.approval?.detail ?? ""
@@ -449,6 +450,29 @@ Item {
                     wrapMode: Text.WrapAnywhere
                     maximumLineCount: 6
                     elide: Text.ElideRight
+                }
+
+                // The provider's own reason for asking, and why Full access still asked.
+                Text {
+                    objectName: "approvalReason"
+                    Layout.fillWidth: true
+                    visible: text.length > 0 && text !== requests.approval?.detail
+                    text: requests.approval?.reason ?? ""
+                    color: requests.foreground
+                    font.family: requests.uiFont
+                    font.pixelSize: Theme.type.meta.size
+                    wrapMode: Text.Wrap
+                }
+
+                Text {
+                    objectName: "approvalWhy"
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    text: requests.approval?.why ?? ""
+                    color: requests.muted
+                    font.family: requests.uiFont
+                    font.pixelSize: Theme.type.meta.size
+                    wrapMode: Text.Wrap
                 }
 
                 Text {

@@ -22,6 +22,7 @@ use crate::steps::stream::{self, FakeStreams, PROJECT, THREAD};
 use crate::world::World;
 use crate::{expect, fail};
 
+mod claude;
 mod questions;
 mod queue;
 
@@ -746,6 +747,7 @@ fn register_tasks(steps: &mut Steps) {
 }
 
 pub fn register(steps: &mut Steps) {
+    claude::register(steps);
     questions::register(steps);
     queue::register(steps);
     // Threads.

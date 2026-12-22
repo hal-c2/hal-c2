@@ -181,6 +181,12 @@ impl Composer {
                 let prompt = field(item, "prompt");
                 approval.insert("title".into(), json!(title));
                 approval.insert("appName".into(), json!(field(item, "appName")));
+                // The provider's own reason, and why a Full access thread still asked.
+                approval.insert("reason".into(), json!(field(item, "reason")));
+                approval.insert(
+                    "why".into(),
+                    json!(text::full_access_why(field(item, "fullAccessOverride"))),
+                );
                 approval.insert(
                     "detail".into(),
                     json!(if prompt.is_empty() { title } else { prompt }),
