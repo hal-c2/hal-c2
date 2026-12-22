@@ -320,10 +320,14 @@ fn settings_row(world: &mut World, to: &str, what: &str) -> Outcome<ObjectId> {
 
 /// The user opens archived threads: home's bar, then Settings' sections.
 fn open_archive(world: &mut World) -> Outcome {
-    if !world.is_open() || world.state("connection")["phase"] != "connected" {
+    if world.state("connection")["phase"] != "connected" {
         pair_with_environment(world, true)?;
+    } else if !world.is_open() {
+        // Connected by the scenario's background, which may have opened
+        // a thread: the app opens, and the user goes back home.
+        world.open()?;
     }
-    world.item("homeScreen")?;
+    back_home(world)?;
     world.touch("settings")?;
     world.wait_until(
         |world| world.find("settingsSections").is_some(),
@@ -535,6 +539,22 @@ pub fn register(steps: &mut Steps) {
 
     steps.surface_step("the user opens archived threads", |world, _, _| {
         open_archive(world)
+    });
+
+    // threads/archive-delete.feature's open archive that follows the other
+    // devices: "Older spike" archived and listed, reached the phone's way.
+    steps.surface_step("the user is viewing archived threads", |world, _, _| {
+        archive_thread(world, "Older spike");
+        open_archive(world)?;
+        world.wait_until(
+            |world| archive_lists(world, "Older spike"),
+            |world| {
+                format!(
+                    "Older spike in the archive; it is {}",
+                    show(&world.state("archivedThreads"))
+                )
+            },
+        )
     });
 
     // Archived elsewhere, by the MC's own row.

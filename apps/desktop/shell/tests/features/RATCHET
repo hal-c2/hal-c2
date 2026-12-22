@@ -3680,6 +3680,7 @@ terminal/tabs.feature: The user splits the terminal [vertically, stacked]
 threads/archive-delete.feature: A worktree that cannot be removed is reported
 threads/archive-delete.feature: An archived thread action that fails says why [delete, Failed to delete thread]
 threads/archive-delete.feature: An archived thread action that fails says why [unarchive, Failed to unarchive thread]
+threads/archive-delete.feature: An open archive follows changes from another device
 threads/archive-delete.feature: An unarchived thread leaves the archived threads at once
 threads/archive-delete.feature: Archived threads are grouped by project
 threads/archive-delete.feature: Archived threads for one project show only that project's threads
@@ -3687,7 +3688,9 @@ threads/archive-delete.feature: Archiving and unarchiving from the desktop and p
 threads/archive-delete.feature: Archiving asks first when the user wants confirmation
 threads/archive-delete.feature: Archiving the open thread opens a new thread in its project
 threads/archive-delete.feature: Archiving the open thread when the next thread cannot be opened
+threads/archive-delete.feature: Archiving waits for delegated work
 threads/archive-delete.feature: Archiving waits for the agent on the desktop and phone
+threads/archive-delete.feature: Deleting an archived thread elsewhere removes it from the open archive
 threads/archive-delete.feature: Deleting an archived thread takes it out of the archive
 threads/archive-delete.feature: Deleting from the desktop and phone asks when the user wants confirmation
 threads/archive-delete.feature: Deleting several threads at once

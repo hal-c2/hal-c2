@@ -449,6 +449,9 @@ export interface PickRequest {
   readonly trailing?: PickRequest["options"][number];
 }
 
+/** Replaces an open picker's status and options (`Composer.pick`). */
+export type PickUpdate = (next: Pick<PickRequest, "status" | "options">) => void;
+
 const EMPTY_DRAFT: Draft = { text: "", images: [] };
 
 const BAR_HEIGHTS = "▁▂▃▄▅▆▇█";
@@ -515,9 +518,10 @@ export interface Composer {
   readonly pickerRows: () => number;
   /**
    * Ask the user to choose in the picker. The returned function replaces the
-   * status and options (a list that was loading) while that picker is still open.
+   * status and options (a list that was loading, or one that changed) while
+   * that picker is still open, keeping its search and the option under the cursor.
    */
-  readonly pick: (request: PickRequest) => (next: Pick<PickRequest, "status" | "options">) => void;
+  readonly pick: (request: PickRequest) => PickUpdate;
   /** Resolves when every request the composer started has settled. */
   readonly idle: () => Promise<void>;
   /** For the palette: what the composer can offer right now. */
@@ -1503,12 +1507,10 @@ export function createComposer(options: ComposerOptions): Composer {
         };
   const pickerRows = () =>
     picker ? Math.max(picker.options.length, 1) * 2 + 3 + (picker.request?.searchable ? 1 : 0) : 0;
-  /** Narrow a searchable menu to the options whose label or description holds the query. */
-  const searchMenu = (query: string) => {
-    const spec = picker?.request;
-    if (!picker || !spec?.searchable) return;
+  /** A choice's options whose label or description holds the query (all of them when empty). */
+  const narrow = (spec: PickRequest, query: string): SelectOption[] => {
     const needle = query.trim().toLowerCase();
-    const matches = spec.options
+    return spec.options
       .filter(
         (option) =>
           needle === "" ||
@@ -1517,6 +1519,13 @@ export function createComposer(options: ComposerOptions): Composer {
       )
       .concat(needle === "" && spec.trailing ? [spec.trailing] : [])
       .map(selectOption);
+  };
+  /** Narrow a searchable menu to the options whose label or description holds the query. */
+  const searchMenu = (query: string) => {
+    const spec = picker?.request;
+    if (!picker || !spec?.searchable) return;
+    const needle = query.trim().toLowerCase();
+    const matches = narrow(spec, query);
     picker = {
       ...picker,
       query,
@@ -1623,15 +1632,20 @@ export function createComposer(options: ComposerOptions): Composer {
           ? firstChoosable(list)
           : Math.min(Math.max(0, request.index), Math.max(0, list.length - 1)),
     });
+    let asked = request;
     return (next) => {
       // Closed, or another choice took its place: nothing to update.
-      if (picker?.request !== request) return;
-      const listed = next.options.map(selectOption);
+      if (!picker || picker.request !== asked) return;
+      const under = picker.options[picker.index]?.value;
+      asked = { ...asked, options: next.options };
+      const listed = narrow(asked, picker.query ?? "");
+      const kept = listed.findIndex((option) => option.value === under && !option.disabled);
       picker = {
         ...picker,
+        request: asked,
         status: next.status ?? (listed.length > 0 ? "ready" : "empty"),
         options: listed,
-        index: firstChoosable(listed),
+        index: kept >= 0 ? kept : firstChoosable(listed),
       };
       publish();
     };

@@ -1084,6 +1084,8 @@ terminal/io.feature: The user types into a terminal from the phone
 terminal/reconnect.feature: The phone reattaches to a terminal after losing its connection
 terminal/sessions.feature: The user opens a thread's terminal on the phone
 terminal/tabs.feature: The user switches between a thread's terminals on the phone
+threads/archive-delete.feature: An open archive follows changes from another device
+threads/archive-delete.feature: Deleting an archived thread elsewhere removes it from the open archive
 threads/creating.feature: A failed thread creation is reported
 threads/creating.feature: A new thread cannot be created while the environment is offline
 threads/creating.feature: A new thread from another thread takes that thread's model and mode

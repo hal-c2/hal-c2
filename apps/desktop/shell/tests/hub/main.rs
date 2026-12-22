@@ -9,6 +9,7 @@ mod agents_panel;
 mod alerts;
 mod alerts_parity_prop;
 mod archived_threads;
+mod archived_threads_prop;
 mod attachment_viewer_brick;
 mod attachment_viewer_parity_prop;
 mod aws;
