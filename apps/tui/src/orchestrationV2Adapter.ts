@@ -988,6 +988,8 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
             startedAt: latestRun.startedAt,
             completedAt: latestRun.completedAt,
             assistantMessageId: latestRun.assistantMessageId,
+            // A run the MC cut off says which (the timeline names it, not the user).
+            ...(latestRun.cutOffBy === undefined ? {} : { cutOffBy: latestRun.cutOffBy }),
             ...(latestRun.sourcePlanRef === undefined
               ? {}
               : {

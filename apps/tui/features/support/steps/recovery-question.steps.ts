@@ -126,7 +126,11 @@ step(
     expect(ctx.thread!.id as string).toBe(id);
     expect(hostState(ctx, "mode")).toBe("userInput");
     expect(findObject(ctx, "pendingUserInput").get("visible")).toBe(true);
-    expect(await snapshot(ctx)).toContain(QUESTION);
+    const screen = await snapshot(ctx);
+    expect(screen).toContain(QUESTION);
+    // The MC cut the run off, not the user: the thread says so and never "You stopped".
+    expect(screen).not.toContain("You stopped");
+    expect(screen.split("Server restarted").length - 1).toBe(1);
     // It can still be answered: the answer goes to the MC for that question.
     for (let presses = 0; presses < 5; presses += 1) {
       const current = hostState(ctx, "userInput").options.find(
