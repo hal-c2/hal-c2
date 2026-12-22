@@ -74,6 +74,11 @@ page and becomes the pull request's description.
 - **Keep in HAL-C2**: the branch stays in its worktree. You can still open a
   pull request for it from the page.
 
+A pull request is not opened while the run's worktree has a merge waiting on its
+commit, or changed or untracked files (ignored files do not count). The run
+keeps waiting and says which. Commit or remove them, then open it again. If
+your project's setup script writes files into a worktree, have git ignore them.
+
 While a run waits for you, no new run of that repository starts. **Dismiss**
 removes an ended run from the page and frees its repository; **Cancel** stops
 a run that is still going.
