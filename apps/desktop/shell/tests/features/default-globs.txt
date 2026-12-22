@@ -83,6 +83,7 @@ navigation/appearance.feature:Word wrap*
 navigation/appearance.feature:Font preferences*
 navigation/appearance.feature:A new interface font reaches*
 navigation/appearance.feature:Controls grow with larger text*
+navigation/appearance.feature:A settings page fits a small window*
 navigation/appearance.feature:Text fields can be made out*
 navigation/appearance.feature:The environment can be identified*
 navigation/appearance.feature:A development build is identified as Dev*

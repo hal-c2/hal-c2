@@ -144,6 +144,34 @@ fn heights(world: &mut World) -> Outcome<Vec<(&'static str, f64, f64)>> {
         .collect()
 }
 
+/// A settings page as wide as the smallest window leaves it beside the
+/// navigation, and what of it runs past its right edge: a control, or a
+/// text wider than its room that does not end in an ellipsis. What a field
+/// or a view scrolls sideways is in its own room.
+const SMALL_PAGE: &str = r#"import QtQuick
+import HalC2.Bricks
+Item {
+    objectName: "smallPage"
+    anchors.fill: parent
+    function past() {
+        const over = []
+        const look = item => {
+            if (!item || !item.visible || item.width <= 0) return
+            const text = item.truncated !== undefined && !item.truncated ? item.contentWidth : 0
+            const right = item.mapToItem(page, Math.max(item.width, text), 0).x
+            if (right > page.width + 1)
+                over.push(`${item.objectName || item.text || item} by ${Math.round(right - page.width)}`)
+            const scrolls = item.flickableDirection !== undefined && item.contentWidth > item.width + 1
+            if (scrolls || item.cursorPosition !== undefined) return
+            for (const child of item.children) look(child)
+        }
+        look(page)
+        return over.join(", ")
+    }
+    %PAGE%Settings { id: page; anchors.fill: parent }
+}
+"#;
+
 pub fn register(steps: &mut Steps) {
     // The navigation's groups.
     steps.step(
@@ -332,6 +360,28 @@ pub fn register(steps: &mut Steps) {
         ljos::testing::update_system_prefs(world.engine(), |prefs| prefs.font_scale = 2.0);
         world.pump()
     });
+    steps.step(
+        "the (.+) settings are on screen in a small window",
+        |world, c, _| {
+            let page = SMALL_PAGE.replace("%PAGE%", &c[0].replace(' ', ""));
+            Brick::show(world, &page, 380.0, 900.0)?;
+            world.sync()
+        },
+    );
+    steps.step(
+        "nothing on the page runs past its right edge",
+        |world, _, _| {
+            world.sync()?;
+            let page = shown(world)?.item(world, "smallPage")?;
+            let past = world
+                .engine()
+                .invoke_by_name(page, "past", &[])
+                .map_err(|e| Failure(format!("past: {e:?}")))?;
+            let past = world.engine().to_js_string(&past).to_string();
+            expect!(past.is_empty(), "past the edge: {past}");
+            Ok(())
+        },
+    );
     steps.step(
         "their text is larger and none of it is cut off",
         |world, _, _| {

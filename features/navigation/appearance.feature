@@ -567,6 +567,21 @@ Feature: Appearance
         | the system asks for text twice as large        |
 
     @desktop
+    Scenario Outline: A settings page fits a small window at twice the text size
+      Given the <page> settings are on screen in a small window
+      When the system asks for text twice as large
+      Then nothing on the page runs past its right edge
+
+      Examples:
+        | page           |
+        | General        |
+        | Keybindings    |
+        | Integrations   |
+        | Source Control |
+        | Cluster        |
+        | Diagnostics    |
+
+    @desktop
     Scenario: A new interface font reaches the text already on screen
       Given a label that names no font is on screen
       When the user sets the interface font to "Inter" at 14
