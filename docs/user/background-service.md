@@ -1,6 +1,6 @@
 # Running HAL-C2 in the background
 
-On Linux and macOS, HAL-C2 can run as a service for your user so you do not need
+On Linux, macOS and Windows, HAL-C2 can run as a service for your user so you do not need
 to keep a terminal open.
 
 ## Manage the service
@@ -9,12 +9,20 @@ Download the MC file first ([Install HAL-C2](./install.md#command-line)), then r
 these commands on the machine that will host HAL-C2. `<mc>` stands for
 `./hal-c2-mc-<version>-<platform>`:
 
-| Task                            | Command          |
-| ------------------------------- | ---------------- |
-| Install and start               | `<mc> install`   |
-| Inspect status and log location | `<mc> status`    |
-| Restart                         | `<mc> restart`   |
-| Stop and remove from startup    | `<mc> uninstall` |
+| Task                                     | Command                   |
+| ---------------------------------------- | ------------------------- |
+| Install and start                        | `<mc> install`            |
+| Let other devices on the network pair    | `<mc> install --lan`      |
+| Rewrite the service without restarting   | `<mc> install --no-start` |
+| Inspect status, version and log location | `<mc> status`             |
+| Restart                                  | `<mc> restart`            |
+| Stop and remove from startup             | `<mc> uninstall`          |
+
+The service answers only on this machine until you install it with `--lan`. Then
+anyone on your local network or tailnet can reach its port, and the pairing code is
+all that keeps them out. `<mc> status` says which one the service does, and an
+`install` without `--lan` takes it off the network again. `--no-start` leaves a
+running service on the version it runs, which `status` reports as `restart-pending`.
 
 Uninstalling the service leaves your projects, threads, and settings intact.
 Running `<mc> install` again repairs a service that `<mc> status` reports as
@@ -31,6 +39,8 @@ To keep the service's files somewhere else, install it with
 [`--home-dir` or `--base-dir`](./install.md#where-hal-c2-keeps-its-files)
 (`<mc> install --home-dir <dir>`); the service starts with that flag. `status`,
 `restart` and `uninstall` read it from the installed service, so they need no flag.
+Run with a flag or `HAL_C2_MC_HOME` that names another home, they leave a service
+that serves a different home alone and say how to name it.
 Give a repairing `install` the same flag again: without it, `install` moves the
 service back to the usual directories.
 
@@ -69,7 +79,7 @@ Mac logged in and awake for unattended remote access. Installing over SSH while
 nobody is logged in at the Mac's screen can fail at the final start step; the
 service is still installed and will start at the next login.
 
-Windows background services are not supported.
+Windows starts the service when you log in, as a Task Scheduler task.
 
 ## Troubleshooting
 
