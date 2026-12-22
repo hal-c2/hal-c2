@@ -55,15 +55,26 @@ export function wrapCells(text: string, width: number, maxRows = Infinity): stri
     for (const word of paragraph.split(" ")) {
       if (rows.length > maxRows) return rows;
       let rest = word;
-      while (Bun.stringWidth(rest) > width) {
-        if (rows.length > maxRows) return rows;
+      if (Bun.stringWidth(word) > width) {
         if (row !== "") {
           rows.push(row);
           row = "";
         }
-        const head = clipCells(rest, width) || rest.slice(0, 1);
-        rows.push(head);
-        rest = rest.slice(head.length);
+        // One pass over the word, measuring each character once, so a huge unbroken
+        // word costs what it is long rather than its length squared.
+        let used = 0;
+        rest = "";
+        for (const { segment } of graphemes.segment(word)) {
+          const segmentWidth = Bun.stringWidth(segment);
+          if (used + segmentWidth > width && rest !== "") {
+            if (rows.length > maxRows) return rows;
+            rows.push(rest);
+            rest = "";
+            used = 0;
+          }
+          rest += segment;
+          used += segmentWidth;
+        }
       }
       const joined = row === "" ? rest : `${row} ${rest}`;
       if (Bun.stringWidth(joined) <= width) row = joined;

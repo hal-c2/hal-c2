@@ -292,6 +292,9 @@ defmodule HalC2.Environment do
     # A CLI that was passed over may have been mended since.
     HalC2.ProviderCli.forget()
 
+    # A plugin reads what its proxy serves (`HalC2.Plugins.Host.provider_routes/3`).
+    if models?, do: HalC2.Plugins.provider_models(ids)
+
     if models? and Enum.any?(ids, &HalC2.Settings.known_instance?(&1, "codex")),
       do: HalC2.Codex.Provider.load()
 

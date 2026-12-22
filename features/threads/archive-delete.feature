@@ -365,7 +365,8 @@ Feature: Archiving and deleting threads
     Then the session of "t1" is let go and its MCP credentials no longer work
 
   # Upstream #26078: archive refuses a thread with running delegated tasks.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  # Backlog on the phone, which has no way to archive a thread yet (#3574).
+  @mc @shared @backlog-mobile @priority-high
   Scenario: Archiving waits for delegated work
     Given an idle thread has a running task delegated through the MC
     When the user tries to archive the thread
@@ -379,14 +380,14 @@ Feature: Archiving and deleting threads
     Then the user can choose whether to remove the worktree
 
   # Upstream #36909: refresh open archive when threads are archived elsewhere.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared
   Scenario: An open archive follows changes from another device
     Given the user is viewing archived threads
     When another device archives a thread
     Then the thread appears in the open archive without reopening it
 
   # Upstream #36909: refresh open archive when threads are archived elsewhere.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared
   Scenario: Deleting an archived thread elsewhere removes it from the open archive
     Given the user is viewing archived threads
     When another device deletes one of those threads

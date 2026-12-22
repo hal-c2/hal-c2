@@ -374,6 +374,7 @@ providers/usage.feature:Environments still scanning*
 providers/usage-limits.feature:Automatic checks wait*
 providers/claude.feature
 providers/codex.feature
+providers/pi.feature:A Pi extension notification*
 providers/capabilities.feature
 providers/permission-modes.feature:The permission mode can be changed from the desktop*
 providers/usage-limits.feature:The /usage-limits command*
@@ -589,6 +590,8 @@ threads/archive-delete.feature:Archived threads are grouped*
 threads/archive-delete.feature:Archived threads for one project*
 threads/archive-delete.feature:An archived thread action that fails*
 threads/archive-delete.feature:Deleting an archived thread*
+threads/archive-delete.feature:Archiving waits for delegated work
+threads/archive-delete.feature:An open archive follows changes from another device
 threads/pinning-and-order.feature
 threads/creating.feature:A new worktree needs a base branch
 threads/creating.feature:A thread cannot start from an empty task

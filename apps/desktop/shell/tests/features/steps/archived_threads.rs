@@ -1,5 +1,6 @@
 //! The Archive settings section on the desktop (ArchivedThreads): the
-//! archived threads scenarios of threads/archive-delete.feature. The
+//! archived threads scenarios of threads/archive-delete.feature, and
+//! archiving a thread whose delegated work still runs. The
 //! Background's thread and project come from thread_menu.rs, whose MC
 //! follows the thread commands it accepts. desktop-qt's
 //! ArchivedThreadsSteps.cpp.
@@ -10,6 +11,7 @@ use serde_json::{Value, json};
 use crate::brick::Shown;
 use crate::fake_mc::FakeMc;
 use crate::harness::{Outcome, Q, Steps, at, show, text};
+use crate::steps::thread_menu::{id_of, key_of, open_menu, pick, route_thread, section_of};
 use crate::world::World;
 use crate::{expect, fail};
 
@@ -20,7 +22,14 @@ use crate::{expect, fail};
 pub struct FakeArchive {
     pub refusal: String,
     pub asked: usize,
+    /// The thread another device archived or deleted.
+    pub elsewhere: String,
 }
+
+/// Why the MC refuses to archive a thread whose delegated tasks still work
+/// (orchestration.ex, Upstream #26078).
+const DELEGATED: &str =
+    "Old spike has delegated tasks still working. Wait for them or stop them before archiving.";
 
 pub const HOLD: &str = "archive";
 const ARCHIVED_AT: &str = "2026-09-23T09:30:00Z";
@@ -192,6 +201,117 @@ pub fn archive_lists_only(world: &World, title: &str) -> bool {
 
 pub fn register(steps: &mut Steps) {
     steps.extension(extension);
+
+    // Archiving waits for delegated work: the thread's own turn is over, a
+    // task it delegated still works, and the MC refuses the archive.
+    steps.step(
+        "an idle thread has a running task delegated through the MC",
+        |world, _, _| {
+            let id = id_of(world, "Old spike")?;
+            world
+                .mc
+                .refusals
+                .insert(format!("thread.archive:{id}"), DELEGATED.into());
+            Ok(())
+        },
+    );
+    steps.step("the user tries to archive the thread", |world, _, _| {
+        open_menu(world, "Old spike")?;
+        pick(world, "archive")?;
+        world.sync()
+    });
+    steps.step(
+        "the MC refuses and leaves the thread available to receive the result",
+        |world, _, _| {
+            let told = |w: &World| {
+                w.state("toasts")["items"].as_array().is_some_and(|items| {
+                    items.iter().any(|item| {
+                        item["title"] == json!("Failed to archive thread")
+                            && item["description"] == json!(DELEGATED)
+                    })
+                })
+            };
+            world.wait_for_with(told, |w| {
+                format!(
+                    "the refusal and why; the toasts are {}",
+                    show(&w.state("toasts"))
+                )
+            })?;
+            // Where it was: listed, still open, and not archived.
+            let key = key_of(world, "Old spike")?;
+            expect!(
+                !section_of(world, &key).is_empty(),
+                "Old spike left the thread list: {}",
+                show(&world.state("sidebar"))
+            );
+            expect!(
+                route_thread(world) == key,
+                "the window went to {}",
+                route_thread(world)
+            );
+            let id = id_of(world, "Old spike")?;
+            expect!(
+                world.mc.threads[&id].get("archivedAt").is_none(),
+                "the MC archived it"
+            );
+            Ok(())
+        },
+    );
+
+    // An open archive follows the other devices: "Older spike" is archived
+    // and listed; "Old spike" (the Background's) is not.
+    steps.step("the user is viewing archived threads", |world, _, _| {
+        archive(world, "Older spike", "shop")?;
+        open(world)?;
+        wait_listed(world, "Older spike")?;
+        Ok(())
+    });
+    steps.step(
+        "another device (archives a thread|deletes one of those threads)",
+        |world, c, _| {
+            if c[0] == "archives a thread" {
+                world.mc.part::<FakeArchive>().elsewhere = "Old spike".into();
+                return archive(world, "Old spike", "");
+            }
+            world.mc.part::<FakeArchive>().elsewhere = "Older spike".into();
+            let id = thread_named(world, "Older spike", "")?;
+            let mut gone = world.mc.threads.remove(&id).unwrap_or_else(|| json!({}));
+            gone["deletedAt"] = json!("2026-09-23T10:00:00Z");
+            world.mc.send_row(&id, &gone);
+            Ok(())
+        },
+    );
+    steps.step(
+        "the thread appears in the open archive without reopening it",
+        |world, _, _| {
+            let title = world.mc.part::<FakeArchive>().elsewhere.clone();
+            wait_listed(world, &title)?;
+            expect!(
+                listed(world, "Older spike").is_some()
+                    && at(&world.state("archivedThreads"), "open") == &json!(true),
+                "the archive shows {}",
+                show(&world.state("archivedThreads"))
+            );
+            Ok(())
+        },
+    );
+    steps.step("it disappears from the open archive", |world, _, _| {
+        let title = world.mc.part::<FakeArchive>().elsewhere.clone();
+        world.wait_for_with(
+            |w| {
+                let page = w.state("archivedThreads");
+                listed(w, &title).is_none()
+                    && at(&page, "open") == &json!(true)
+                    && at(&page, "status") == &json!("empty")
+            },
+            |w| {
+                format!(
+                    "{title} gone from the open archive; it shows {}",
+                    show(&w.state("archivedThreads"))
+                )
+            },
+        )
+    });
 
     steps.step(&format!("{Q} is archived"), |world, c, _| {
         archive(world, &c[0], "")?;
