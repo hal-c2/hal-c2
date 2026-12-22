@@ -1237,7 +1237,14 @@ defmodule HalC2.Orchestration do
               release_answers(command, response)
               refused
 
+            # The user is back in the thread: answering ends its snooze, as a message
+            # does (`woken/3`). A token refresh is a client's answer, not the user's,
+            # and leaves a snoozed thread parked (`Settlement.snoozed?/2`).
             sent ->
+              if request["kind"] != "auth_refresh" and
+                   HalC2.Streams.get(thread_id, "thread", thread_id)["snoozedUntil"] != nil,
+                 do: dispatch(%{"type" => "thread.unsnooze", "threadId" => thread_id})
+
               sent
           end
         end
@@ -1688,10 +1695,11 @@ defmodule HalC2.Orchestration do
 
   # A pending request a provider waits on. A question answered with a message holds
   # nothing up.
-  defp blocking_request?(state) do
+  defp blocking_request?(state, which \\ fn _ -> true end) do
     Enum.any?(
       StreamState.list(state, "runtime-request"),
-      &(&1["status"] == "pending" and not HalC2.Orchestration.TurnWriter.message_request?(&1))
+      &(&1["status"] == "pending" and not HalC2.Orchestration.TurnWriter.message_request?(&1) and
+          which.(&1))
     )
   end
 
@@ -6065,8 +6073,9 @@ defmodule HalC2.Orchestration do
       do: {:error, unsettleable(command["threadId"], blocker)}
   end
 
-  # A snoozed thread rests until its wake time, so it must be able to: nothing may be
-  # waiting on the user and no queued run may be about to start.
+  # A snoozed thread rests until its wake time, so it must be able to: no approval may be
+  # waiting on the user and no queued run may be about to start. A question waits in the
+  # snoozed thread for its answer (upstream #20058, `Settlement.snoozed?/2`).
   defp refusal("thread.snooze", command, _thread, state) do
     id = command["threadId"]
     until = command["snoozedUntil"]
@@ -6075,9 +6084,8 @@ defmodule HalC2.Orchestration do
       not future?(until) ->
         {:error, "Thread #{id} snooze wake time #{until} is not in the future."}
 
-      blocking_request?(state) ->
-        {:error,
-         "Thread #{id} has a pending approval or user-input request and cannot be snoozed."}
+      blocking_request?(state, &(&1["kind"] != "user_input")) ->
+        {:error, "Thread #{id} has a pending approval and cannot be snoozed."}
 
       Enum.any?(
         StreamState.list(state, "run"),
