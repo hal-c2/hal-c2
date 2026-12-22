@@ -69,8 +69,8 @@ pub fn compile_roots(roots: &Roots) -> ljos::dev::Compiled {
         }
     }
 
-    static COMPILED: Mutex<Option<HashMap<u64, (MapSource, Vec<ljos::dev::Diagnostic>)>>> =
-        Mutex::new(None);
+    type Cache = HashMap<u64, (MapSource, Vec<ljos::dev::Diagnostic>)>;
+    static COMPILED: Mutex<Option<Cache>> = Mutex::new(None);
 
     let dirs = roots.dirs().unwrap_or_else(|e| panic!("{e}"));
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
