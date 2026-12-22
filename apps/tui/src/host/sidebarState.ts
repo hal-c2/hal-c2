@@ -16,7 +16,7 @@ import {
   SIDEBAR_SETTLED_PAGE,
   type SidebarSection,
 } from "../sidebar.logic.ts";
-import { padClip } from "../format.ts";
+import { clip, clipMiddle, padClip } from "../format.ts";
 import { projectLabel, type TuiThreadShell } from "../orchestrationV2Adapter.ts";
 import {
   ansi,
@@ -112,7 +112,7 @@ export interface TuiSidebarLine {
   readonly key: string;
   /** The shelf a section header toggles. */
   readonly section: string | null;
-  /** Which line of its row this is (an active card has four). */
+  /** Which line of its row this is (an active card has three). */
   readonly part: number;
   readonly text: StyledText;
   /** Inside an active thread's card: padded one cell each side. */
@@ -291,27 +291,30 @@ function rowLines(
   }
   const contentWidth = Math.max(6, innerWidth - 2);
   const idle = status.key === "idle";
-  const topTrailing = idle ? time : status.label;
-  const projectBudget = Math.max(1, contentWidth - 5 - Bun.stringWidth(topTrailing));
-  // Title and branch sit under the project name, two cells past the dot.
-  const textBudget = Math.max(1, contentWidth - 4 - markText.length);
+  // The status word is the marker's spoken name: a terminal screen reader reads text, not glyphs.
+  const trailing = idle ? time : status.label;
+  const textBudget = Math.max(1, contentWidth - 5 - markText.length - Bun.stringWidth(trailing));
+  const { projectTitle } = row;
+  const { branch } = row.thread;
+  // "project · branch" sits under the title, two cells past the dot. The project keeps at most
+  // half the line and the branch takes the rest, losing its middle as the desktop's does.
+  const detailWidth = Math.max(1, contentWidth - 4);
+  const project = branch ? clip(projectTitle, Math.floor(detailWidth / 2)) : projectTitle;
+  const branchBudget = detailWidth - Bun.stringWidth(project) - 3;
+  const detail = branch
+    ? branchBudget >= 1
+      ? `${project} · ${clipMiddle(branch, branchBudget)}`
+      : project
+    : projectTitle;
   return [
     styled(
       marker,
       dot,
-      chunk(` ${padClip(row.projectTitle, projectBudget)} `, { fg: palette.dim }),
-      chunk(topTrailing, { fg: idle ? palette.dim : ansi(status.color) }),
-    ),
-    styled(
-      chunk("    ", { fg: palette.text }),
-      chunk(markText, { fg: palette.dim }),
+      chunk(` ${markText}`, { fg: palette.dim }),
       chunk(padClip(row.thread.title, textBudget), { fg: palette.text, bold: true }),
+      chunk(` ${trailing}`, { fg: idle ? palette.dim : ansi(status.color) }),
     ),
-    styled(
-      row.thread.branch
-        ? chunk(`    ${padClip(row.thread.branch, textBudget)}`, { fg: palette.dim })
-        : null,
-    ),
+    styled(chunk(`    ${padClip(detail, detailWidth)}`, { fg: palette.dim })),
     styled(),
   ];
 }
@@ -497,8 +500,8 @@ export function scrollWindow(
     row.lines.forEach((text, part) => {
       const at = row.top + part;
       if (at < scrollTop || at >= end) return;
-      // The card's padded box is its first three lines; the fourth is a gap.
-      const inCard = card && part < 3;
+      // The card's padded box is its first two lines; the third is a gap.
+      const inCard = card && part < 2;
       lines.push({
         kind: row.kind,
         key: row.key,

@@ -315,11 +315,14 @@ Feature: Thread lifecycle in the orchestration engine
     When a client records a visit to "t1" at 10:00
     Then thread "t1" is still read as of 10:05
 
+  # Upstream sets the visit just before the latest turn finished; clearing it left the
+  # thread looking never opened, which no client shows as unread.
   @mc
-  Scenario: Marking a thread unread clears its last visit
-    Given thread "t1" was visited
+  Scenario: Marking a thread unread moves its last visit to just before its latest turn finished
+    Given thread "t1" has a completed turn the user has not seen
+    And a client records a visit to "t1"
     When a client marks "t1" unread
-    Then thread "t1" has no last visit
+    Then thread "t1" was last visited just before its latest turn finished
     And a thread-marked-unread event is recorded
 
   @mc
@@ -367,7 +370,7 @@ Feature: Thread lifecycle in the orchestration engine
       | change the model of          |
       | link a pull request to       |
 
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: A thread that never finished a turn cannot be marked unread
     Given thread "t1" exists in "demo" and has no completed run
     When a client marks "t1" unread

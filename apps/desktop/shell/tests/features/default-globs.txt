@@ -44,6 +44,9 @@ navigation/windows.feature:The settings shortcut opens settings
 navigation/windows.feature:Zooming the app*
 navigation/windows.feature:Actual size undoes the zoom
 navigation/windows.feature:Every window follows the app's zoom
+navigation/windows.feature:The window controls act on the window*
+navigation/windows.feature:Maximize restores a maximized window
+navigation/windows.feature:A theme can make the window translucent
 navigation/windows.feature:Holding the quit shortcut quits
 navigation/windows.feature:Pressing the quit shortcut twice quits
 navigation/windows.feature:A single quick press does not quit
@@ -194,6 +197,7 @@ composer/drafting-and-sending.feature:One prompt starts a thread*
 composer/model-and-mode.feature:A new thread can run on a machine*
 composer/model-and-mode.feature:A new thread on another machine shows*
 composer/qt-shell-backlog.feature
+composer/model-and-mode.feature:A newly chosen model starts with its own traits
 composer/model-and-mode.feature:Ultrathink*
 composer/model-and-mode.feature:The last model used*
 composer/model-and-mode.feature:New threads start with the default permissions
@@ -298,6 +302,31 @@ navigation/qt-shell-backlog.feature:A device tab streams a device screen
 navigation/qt-shell-backlog.feature:Opening a folder*
 desktop/shell-host.feature:A screenshot taken without a display shows the app's window
 desktop/shell-host.feature:A screenshot of a desktop app that fails to start*
+desktop/shell-host.feature:Starting the desktop app starts an MC with the desktop's HAL-C2 home*
+desktop/shell-host.feature:The desktop's own client is given the MC and its access token*
+desktop/shell-host.feature:A configured MC release is the MC the desktop app runs*
+desktop/shell-host.feature:A development shell does not start an MC release without a home of its own*
+desktop/shell-host.feature:An MC home the MC would not use stops the start*
+desktop/shell-host.feature:An old home as the HAL-C2 home stops the start*
+desktop/shell-host.feature:In a checkout without a release the MC runs from source*
+desktop/shell-host.feature:An MC run from source runs in the development environment*
+desktop/shell-host.feature:An MC run from source keeps its access token in the development profile*
+desktop/shell-host.feature:The MC's JavaScript sidecars run on the desktop app's Node*
+desktop/shell-host.feature:Without a configured port the MC takes the next free one*
+desktop/shell-host.feature:An MC already running on the desktop's files is used instead of starting another*
+desktop/shell-host.feature:An MC that takes the desktop's files while the desktop's own MC starts is used instead*
+desktop/shell-host.feature:A running MC whose access token cannot be read stops the start*
+desktop/shell-host.feature:Restarting the desktop app connects to the same environment again*
+desktop/shell-host.feature:Attaching to an MC with its pairing link*
+desktop/shell-host.feature:An attached desktop's own client is given the token of an MC on this machine*
+desktop/shell-host.feature:An attached desktop's own client pairs with an MC it has no files for*
+desktop/shell-host.feature:Attaching with a pairing link the MC refuses*
+desktop/shell-host.feature:An address that is not an MC is refused*
+desktop/shell-host.feature:Attaching to an MC that is not running*
+desktop/shell-host.feature:Quitting the desktop app stops its MC*
+desktop/shell-host.feature:Quitting an attached desktop app leaves the MC running*
+desktop/shell-host.feature:The MC fails to start*
+desktop/shell-host.feature:The MC's port the desktop app was told to use is taken*
 navigation/qt-shell-backlog.feature:The previous worktree shortcut works in the native composer
 navigation/qt-shell-backlog.feature:Thread number shortcuts work in the native desktop shell
 navigation/qt-scenarios.feature
@@ -917,3 +946,4 @@ timeline/notifications.feature:Dismissing the last notification hides the notifi
 composer/prompt-links.feature:A prompt link opens a draft and never sends it
 composer/prompt-links.feature:A prompt link cannot change how the thread runs*
 composer/prompt-links.feature:A prompt link asks before replacing*
+source-control/commit-and-generated-messages.feature:Committing only the picked files of a project inside a larger repository

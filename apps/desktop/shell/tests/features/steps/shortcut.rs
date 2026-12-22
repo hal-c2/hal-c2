@@ -408,7 +408,7 @@ pub fn register(steps: &mut Steps) {
     steps.step("the window closes", |world, _, _| {
         let closes = state(world).close_requests.get();
         expect!(
-            closes == 1,
+            closes == 1 || (closes == 0 && super::window_chrome::closed_by_control(world)),
             "{}; the window was asked to close {closes} times",
             describe_key_press(world)
         );

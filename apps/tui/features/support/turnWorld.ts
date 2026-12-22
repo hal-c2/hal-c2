@@ -26,6 +26,7 @@ interface Fixture {
   providerThreads?: Fields[];
   /** The agent processes that ran them, running or stopped. */
   providerSessions?: Fields[];
+  providerTurns?: Fields[];
   /** Fields of the thread itself (interaction mode, model). */
   thread: Fields;
   created: number;
@@ -99,7 +100,7 @@ export function projection(ctx: TurnWorld): OrchestrationV2ThreadProjection {
     subagents: fixture.subagents,
     providerSessions: fixture.providerSessions ?? [],
     providerThreads: fixture.providerThreads ?? [],
-    providerTurns: [],
+    providerTurns: fixture.providerTurns ?? [],
     runtimeRequests: fixture.requests,
     messages: fixture.messages,
     plans: fixture.plans,

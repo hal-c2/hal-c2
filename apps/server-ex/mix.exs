@@ -66,7 +66,7 @@ defmodule HalC2.MixProject do
 
   def application do
     [
-      extra_applications: [:logger, :inets, :ssl, :public_key],
+      extra_applications: [:logger, :inets, :ssl, :public_key, :xmerl],
       mod: {HalC2.Application, []}
     ]
   end
