@@ -175,7 +175,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
 
     assert {:error, _message, %{"detail" => detail}} = reply
     assert detail =~ ~s(The worktree location "D:\\worktrees")
-    assert detail =~ "Settings → Storage"
+    assert detail =~ "Settings › Storage"
     refute World.git!(root, ~w(branch --list feature/nowhere)) =~ "feature/nowhere"
     context
   end
@@ -1746,7 +1746,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     assert script == %{
              "status" => "skipped",
              "detail" =>
-               "the checkout's setup script was not run; import or save the setup action under Settings → Project → Actions first"
+               "the checkout's setup script was not run; import or save the setup action under Settings › Project › Actions first"
            }
 
     context

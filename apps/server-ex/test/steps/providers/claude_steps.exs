@@ -8797,7 +8797,7 @@ defmodule HalC2.Steps.Providers.Claude do
     state = World.await_runs(context, @thread, ["failed"])
     [run] = StreamState.list(state, "run")
     assert run["failure"] =~ "Claude could not start"
-    assert run["failure"] =~ "Settings → Providers → Claude → Binary path"
+    assert run["failure"] =~ "Settings › Providers › Claude › Binary path"
     context
   end
 

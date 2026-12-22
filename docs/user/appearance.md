@@ -1,6 +1,6 @@
 # Appearance and themes
 
-On desktop, open **Settings → Appearance** to choose a theme and follow the system
+On desktop, open **Settings › Appearance** to choose a theme and follow the system
 appearance or stay in light or dark mode. To use different themes for light and dark mode, select
 the corresponding preview within each theme. Appearance preferences are saved separately on each
 device.
@@ -9,9 +9,9 @@ On desktop, use **Change theme** in the command palette to select a theme withou
 Press **Cmd+Option+A** on macOS or **Ctrl+Alt+A** on Windows/Linux to open the theme picker directly.
 **Change appearance** there chooses System, Light, or Dark independently of
 the theme. **Cmd+Option+Shift+A** on macOS or **Ctrl+Alt+Shift+A** on Windows/Linux cycles through
-those modes. Customize these shortcuts under **Settings → Keybindings**.
+those modes. Customize these shortcuts under **Settings › Keybindings**.
 
-On mobile, open **Settings → Appearance**. Mobile has its own themes and text,
+On mobile, open **Settings › Appearance**. Mobile has its own themes and text,
 code, and terminal preferences. It does not follow environment themes or defaults.
 
 On Android 12 or newer, choose the **Material You** theme in Appearance to use colors from
@@ -47,7 +47,7 @@ themes stay listed here and drawn whether it runs or not.
 Environment themes and defaults come from the desktop app's main local environment.
 Additional connections do not use them.
 
-Select a published theme in **Settings → Appearance** to follow its palette as the server updates
+Select a published theme in **Settings › Appearance** to follow its palette as the server updates
 it. With the Theme editor on, **Duplicate** makes an independent copy you can edit. A saved custom theme with the same ID
 takes precedence. If the server stops publishing the selected theme, HAL-C2 falls back to its
 standard theme.

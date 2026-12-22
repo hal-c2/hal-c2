@@ -5,18 +5,18 @@ It has its own sign-in, separate from the Antigravity IDE or CLI. Google control
 which models and account access are available through this agent.
 
 Antigravity runs as the `antigravity` plugin, which ships with HAL-C2. Turning
-that plugin off in Settings → Plugins takes Antigravity out of the model picker, and an instance you set up stays in Settings → Providers marked unavailable, its custom models kept. Threads that ran on Antigravity stay readable, and sending in
+that plugin off in Settings › Plugins takes Antigravity out of the model picker, and an instance you set up stays in Settings › Providers marked unavailable, its custom models kept. Threads that ran on Antigravity stay readable, and sending in
 one is refused naming the missing provider until you turn the plugin back on
 or switch the thread to another provider. Its instances keep their settings
 and sign-in, so they come back as they were.
 
 ## Set up Antigravity
 
-On desktop, open **Settings > Providers**, choose the environment that runs
+On desktop, open **Settings › Providers**, choose the environment that runs
 your project, and enable Antigravity. Install its runtime there, then choose
 **Sign in** and complete the browser sign-in. Wait for HAL-C2 to confirm
 account access and load models before starting a thread. Once the runtime is installed,
-you can also sign in from **Settings > Provider accounts** in the mobile app.
+you can also sign in from **Settings › Provider accounts** in the mobile app.
 
 Installation continues if you leave settings or reconnect. Setup requires
 permission to operate the environment; update an older server if it does not offer
@@ -114,7 +114,7 @@ inspect activity.
 ## Accounts and removal
 
 Add an Antigravity provider instance for each Google account in
-**Settings > Providers** on desktop. Each has its own sign-in; downloaded
+**Settings › Providers** on desktop. Each has its own sign-in; downloaded
 runtimes are shared on the environment.
 
 | Action                    | Effect                                                            |

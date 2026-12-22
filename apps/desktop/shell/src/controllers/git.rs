@@ -411,7 +411,7 @@ fn publish_hosts(discovered: &[Json], answered: bool) -> Vec<Json> {
                     }
                     if hint.is_empty() {
                         hint = format!(
-                            "{label} is not installed. Open Settings -> Source Control for setup guidance."
+                            "{label} is not installed. Open Settings › Source Control for setup guidance."
                         );
                     }
                     hint
@@ -419,7 +419,7 @@ fn publish_hosts(discovered: &[Json], answered: bool) -> Vec<Json> {
                     let hint = some(auth.get("detail"));
                     if hint.is_empty() {
                         format!(
-                            "{label} is not authenticated. Open Settings -> Source Control for setup guidance."
+                            "{label} is not authenticated. Open Settings › Source Control for setup guidance."
                         )
                     } else {
                         hint
@@ -428,7 +428,7 @@ fn publish_hosts(discovered: &[Json], answered: bool) -> Vec<Json> {
                     String::new()
                 }
             } else {
-                "Provider status unavailable. Open Settings -> Source Control and rescan.".into()
+                "Provider status unavailable. Open Settings › Source Control and rescan.".into()
             };
             json!({
                 "value": kind,
@@ -1494,7 +1494,7 @@ mod tests {
         assert_eq!(hosts[1]["ready"], false);
         assert_eq!(
             hosts[1]["hint"],
-            "Provider status unavailable. Open Settings -> Source Control and rescan."
+            "Provider status unavailable. Open Settings › Source Control and rescan."
         );
         let waiting = publish_hosts(&[], false);
         assert_eq!(waiting[0]["hint"], "Checking GitHub...");

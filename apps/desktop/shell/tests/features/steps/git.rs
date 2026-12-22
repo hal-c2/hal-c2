@@ -29,7 +29,7 @@ use crate::{expect, fail};
 const THREAD: &str = "t1";
 const PR_URL: &str = "https://github.com/acme/shop/pull/42";
 const NOT_AUTHENTICATED: &str =
-    "GitHub is not authenticated. Open Settings -> Source Control for setup guidance.";
+    "GitHub is not authenticated. Open Settings › Source Control for setup guidance.";
 
 pub struct Commit {
     pub subject: String,

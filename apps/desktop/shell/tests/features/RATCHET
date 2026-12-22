@@ -1108,7 +1108,7 @@ navigation/appearance.feature: Interface sliders change the look [glass opacity,
 navigation/appearance.feature: Panel animations can be slowed down
 navigation/appearance.feature: Panel animations respect reduced motion
 navigation/appearance.feature: Panels open and close immediately by default
-navigation/appearance.feature: Settings → Appearance marks the theme in use, the standard theme included
+navigation/appearance.feature: Settings › Appearance marks the theme in use, the standard theme included
 navigation/appearance.feature: Switching threads never replays panel transitions
 navigation/appearance.feature: System appearance follows the operating system as it changes
 navigation/appearance.feature: The app's name carries its stage unless it is the latest release [Dev, HAL-C2 (Dev)]
@@ -1200,7 +1200,7 @@ navigation/environment-themes.feature: Duplicating a published theme makes an in
 navigation/environment-themes.feature: Editing the shell theme file recolors the app live
 navigation/environment-themes.feature: Extra connections do not impose their themes
 navigation/environment-themes.feature: Selecting a published theme follows its updates
-navigation/environment-themes.feature: Settings → Appearance says a shell theme file is in charge
+navigation/environment-themes.feature: Settings › Appearance says a shell theme file is in charge
 navigation/focus.feature: A settings result opens from the keyboard
 navigation/focus.feature: Escape clears the settings search
 navigation/focus.feature: Leaving settings goes back to the thread

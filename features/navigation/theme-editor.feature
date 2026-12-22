@@ -38,7 +38,7 @@ Feature: Custom themes
 
   Background:
     Given the Theme editor plugin is running
-    And the user is in Settings → Appearance
+    And the user is in Settings › Appearance
 
   # Upstream #25130: Esc closes the theme editor, not Settings.
   @backlog @desktop @priority-low
