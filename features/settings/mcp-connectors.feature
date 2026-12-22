@@ -10,8 +10,8 @@
 # The shared QML page and both shells' settings registries ship with the MC
 # behaviour; the desktop and mobile feature runners have no steps for the new
 # page yet, so these scenarios stay @backlog on their surfaces until that
-# coverage lands (hal-c2/hal-c2#1939). The TUI has no settings surface that
-# reaches MC rows today.
+# coverage lands (hal-c2/hal-c2#1939). The TUI's MCP connectors page lists the
+# project servers and edits the user's own connectors.
 Feature: Configuring MCP connectors in Settings
   Settings → MCP connectors holds the MCP servers every agent session on the
   selected environments gets. A secret value is typed once and kept by the
@@ -120,12 +120,12 @@ Feature: Configuring MCP connectors in Settings
     When the user opens the MCP connectors settings
     Then "Shop" shows that its .mcp.json could not be read, and why
 
-  @tui @backlog-tui @priority-low
+  @tui @priority-low
   Scenario: Seeing project MCP servers from the terminal client
     Given the user opens settings in the terminal client
     Then the servers each trusted project's .mcp.json adds are listed
 
-  @tui @backlog-tui @priority-low
+  @tui @priority-low
   Scenario: Configuring MCP connectors from the terminal client
     Given the user opens settings in the terminal client
     Then the MCP connectors can be added, edited, turned off and removed

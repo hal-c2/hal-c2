@@ -1,0 +1,412 @@
+defmodule HalC2.Steps.Providers.ClaudeIdleCompaction do
+  @moduledoc """
+  Steps for the idle compaction scenarios in `features/providers/claude.feature`
+  (`HalC2.Claude.IdleCompaction`). The sweep runs on the scenario's clock: a step
+  calls `IdleCompaction.sweep/1` with the moment it stands for, counted from when
+  the fake Claude's prompt cache expires ("cache 1h" in a message, `fake_claude.py`).
+  """
+  use Cucumber.StepDefinition
+  import ExUnit.Assertions
+
+  alias HalC2.Claude.IdleCompaction
+  alias HalC2.StreamState
+  alias HalC2.Test.Mc.World
+
+  import HalC2.Projection.JS, only: [epoch_ms: 1]
+
+  @thread "Claude work"
+  @lead 120_000
+
+  @modes %{
+    "Before the cache expires" => "beforeCacheExpires",
+    "When you return" => "onReturn",
+    "Never" => "off"
+  }
+
+  # Read back after "the MC reads its settings", it is what the client was shown;
+  # otherwise it is the user's choice.
+  step "idle Claude threads are set to compact {string}", %{args: [label]} = context do
+    mode = Map.fetch!(@modes, label)
+
+    case context[:read_settings] do
+      nil ->
+        World.update_settings(context, %{"idleCompaction" => mode})
+
+      settings ->
+        assert settings["idleCompaction"] == mode
+        assert settings["compactIdleThreads"] == (mode == "beforeCacheExpires")
+        context
+    end
+  end
+
+  # --- the core: compacted before the cache expires, unless used again ---------------
+
+  step "a Claude thread finished a turn and Claude reported its prompt cache lasts an hour",
+       context do
+    cached_turn(context)
+  end
+
+  step "the thread has been idle for 58 minutes", context do
+    sweep(context, context.expires - @lead)
+  end
+
+  step "the thread is compacted with a message sent by HAL-C2", context do
+    compacted(context)
+    [message] = compact_messages(context)
+    assert %{"createdBy" => "system", "creationSource" => "server"} = message
+    context
+  end
+
+  step "the user's next message only reprocesses the summary", context do
+    # The compaction's own usage is the summary's size, which the next request reads.
+    assert %{"usedTokens" => used} = latest_usage(context)
+    assert used < 2_000
+    context
+  end
+
+  step "a Claude thread is waiting to be compacted before its prompt cache expires", context do
+    context = cached_turn(context)
+    due = context.expires - 60_000
+    id = World.thread_id(context, @thread)
+    command = IdleCompaction.command(HalC2.Streams.state(id), id, due)
+    assert %{"text" => "/compact"} = command
+    Map.merge(context, %{due: due, stale: command})
+  end
+
+  step "the user sends a message first", context do
+    World.finish_turn(context, @thread, "thanks")
+    context
+  end
+
+  step "the thread is not compacted", context do
+    context = sweep(context, context.due)
+    assert context.swept == []
+
+    # A compaction worked out before the thread was used is refused when it arrives.
+    if context[:stale], do: assert({:error, _} = HalC2.Orchestration.dispatch(context.stale))
+
+    assert compact_messages(context) == []
+    refute "/compact" in prompts(context)
+    context
+  end
+
+  # --- edge cases --------------------------------------------------------------------
+
+  step "a Claude thread's latest run completed after a delegated task finished", context do
+    context =
+      context |> World.providers() |> World.launch_on(@thread, "claudeAgent", "hello")
+
+    World.await_runs(context, @thread, ["completed"])
+    [%{"id" => earlier}] = World.runs(context, @thread)
+    World.finish_turn(context, @thread, "carry on, cache 1h")
+    Map.merge(context, %{earlier: earlier, expires: expires(context)})
+  end
+
+  step "the earlier run reports that it completed a moment later", context do
+    later = HalC2.Projection.JS.iso(System.system_time(:millisecond))
+
+    World.put_entity(context, @thread, "run", context.earlier, %{"s" => %{"completedAt" => later}})
+  end
+
+  step "the thread is compacted before its prompt cache expires", context do
+    context |> sweep(context.expires - 60_000) |> compacted()
+  end
+
+  step ~r/^the user queued a follow-up while Claude was working and it was (?<change>removed from the queue|turned into a steer)$/,
+       %{args: [change]} = context do
+    context = context |> World.providers() |> World.launch_on(@thread, "claudeAgent", "wait")
+    World.await_runs(context, @thread, ["running"])
+
+    {{:ok, _}, context} =
+      World.send_message(context, @thread, "a follow-up, cache 1h", %{
+        "modelSelection" => World.thread(context, @thread)["modelSelection"]
+      })
+
+    World.await_runs(context, @thread, ["running", "queued"])
+    [%{"id" => running}, %{"id" => queued}] = World.runs(context, @thread)
+    id = World.thread_id(context, @thread)
+
+    command =
+      if change == "turned into a steer",
+        do: %{
+          "type" => "queued-message.promote-to-steer",
+          "queuedRunId" => queued,
+          "targetRunId" => running
+        },
+        else: %{"type" => "queued-run.cancel", "runId" => queued}
+
+    assert {:ok, _} =
+             HalC2.Orchestration.dispatch(
+               Map.merge(command, %{"threadId" => id, "commandId" => "follow-up:#{queued}"})
+             )
+
+    World.await_runs(context, @thread, ["running", "cancelled"])
+    Map.put(context, :change, change)
+  end
+
+  step "Claude's run completes and the thread stays idle", context do
+    # A steer is a message the fake Claude answers with a cached turn; with the follow-up
+    # removed, Claude finishes the waiting turn the same way.
+    if context.change == "removed from the queue" do
+      claude_says(context, %{
+        "type" => "stream_event",
+        "event" => %{"type" => "message_start", "message" => %{"id" => "m-done"}}
+      })
+
+      claude_says(context, %{
+        "type" => "assistant",
+        "message" => %{
+          "id" => "m-done",
+          "role" => "assistant",
+          "content" => [%{"type" => "text", "text" => "Done"}],
+          "usage" => %{
+            "input_tokens" => 10,
+            "cache_read_input_tokens" => 139_000,
+            "cache_creation_input_tokens" => 940,
+            "output_tokens" => 50,
+            "cache_creation" => %{"ephemeral_1h_input_tokens" => 940}
+          }
+        }
+      })
+
+      claude_says(context, %{"type" => "result", "subtype" => "success", "is_error" => false})
+    end
+
+    World.await_runs(context, @thread, ["completed", "cancelled"])
+    Map.put(context, :expires, expires(context))
+  end
+
+  step "Claude asks whether to compact before resuming a long idle conversation", context do
+    context = resumed(context, @thread, "claudeAgent")
+    World.await_runs(context, @thread, ["completed", "completed"])
+    context
+  end
+
+  step "Claude is told to continue", context do
+    assert "resume continue" in World.replies(context, @thread)
+    context
+  end
+
+  step "the user is not asked", context do
+    refute_asked(context, @thread)
+    context
+  end
+
+  step "the Claude instance {string} is set to compact idle threads {string}",
+       %{args: [name, label]} = context do
+    instance(context, name, Map.fetch!(@modes, label))
+  end
+
+  step "the Claude instance {string} uses the default", %{args: [name]} = context do
+    instance(context, name, "default")
+  end
+
+  step "long idle threads on each instance are resumed", context do
+    Enum.reduce(context.instances, World.providers(context), fn {name, instance}, context ->
+      resumed(context, name, instance)
+    end)
+  end
+
+  step "the {string} thread is not offered compaction", %{args: [name]} = context do
+    World.await_runs(context, name, ["completed", "completed"])
+    assert "resume continue" in World.replies(context, name)
+    refute_asked(context, name)
+    context
+  end
+
+  step "the {string} thread is offered compaction on the next send", %{args: [name]} = context do
+    assert %{"kind" => "user_input"} = World.await_request(context, name)
+    context
+  end
+
+  step "a Claude thread's delegated task finishes just before its cache expires", context do
+    context = cached_turn(context)
+    [%{"id" => run_id}] = World.runs(context, @thread)
+    context = Map.put(context, :run_id, run_id)
+    due = context.expires - 60_000
+
+    # The task ended; its result is still to reach the thread.
+    World.put_entity(context, @thread, "subagent", "task-1", %{
+      "s" => %{
+        "id" => "task-1",
+        "origin" => "app_owned",
+        "title" => "Survey the repo",
+        "status" => "completed",
+        "result" => "Two folders.",
+        "runId" => context.run_id,
+        "completionDelivery" => %{"state" => "pending"}
+      }
+    })
+
+    context = sweep(context, due)
+    assert context.swept == []
+    Map.put(context, :due, due)
+  end
+
+  # The MC delivers the pending result as it does once a run ends: a wake turn.
+  step "the task's result starts a turn on the thread", context do
+    :ok = HalC2.Orchestration.Delegation.flush_pending(World.thread_id(context, @thread))
+
+    World.await_runs(context, @thread, ["completed", "completed"])
+    context
+  end
+
+  # --- the setting -------------------------------------------------------------------
+
+  step ~r/^the settings saved compacting idle threads as (?<saved>on|off)$/,
+       %{args: [saved]} = context do
+    HalC2.Test.Mc.ensure(HalC2.Settings)
+    {settings, version} = HalC2.Settings.get()
+
+    settings =
+      settings |> Map.delete("idleCompaction") |> Map.put("compactIdleThreads", saved == "on")
+
+    {:ok, _} = HalC2.Settings.put(settings, version)
+    context
+  end
+
+  step "the MC reads its settings", context do
+    {%{"settings" => settings}, context} = World.call!(context, "hal-c2.readSettings")
+    Map.put(context, :read_settings, settings)
+  end
+
+  # It reads the document and writes it back whole, without the choice it does not know.
+  step ~r/^a client that knows only the on\/off switch connects$/, context do
+    {%{"settings" => settings, "version" => version}, context} =
+      World.call!(context, "hal-c2.readSettings")
+
+    Map.put(context, :old_client, {Map.delete(settings, "idleCompaction"), version})
+  end
+
+  step ~r/^it connects and shows the switch (?<shown>on|off)$/, %{args: [shown]} = context do
+    {settings, _} = context.old_client
+    assert settings["compactIdleThreads"] == (shown == "on")
+    context
+  end
+
+  # A switch shown off is turned on first; only then can it be turned off.
+  step "turning the switch off from that client sets {string}", %{args: [label]} = context do
+    {settings, _} = context.old_client
+    context = if settings["compactIdleThreads"], do: context, else: old_write(context, true)
+    context = old_write(context, false)
+
+    assert HalC2.Settings.settings()["idleCompaction"] == Map.fetch!(@modes, label)
+    {%{"settings" => read}, context} = World.call!(context, "hal-c2.readSettings")
+    assert read["compactIdleThreads"] == false
+    context
+  end
+
+  # --- helpers -----------------------------------------------------------------------
+
+  defp cached_turn(context) do
+    context =
+      context |> World.providers() |> World.launch_on(@thread, "claudeAgent", "hello cache 1h")
+
+    World.await_runs(context, @thread, ["completed"])
+    Map.put(context, :expires, expires(context))
+  end
+
+  # When the latest usage says the prompt cache expires, an hour after its request.
+  defp expires(context) do
+    usage = latest_usage(context)
+    assert usage["promptCacheTtlMs"] == 3_600_000
+    epoch_ms(usage["promptCacheExpiresAt"])
+  end
+
+  # The usage last reported: of the latest run that reported any, its latest provider turn's.
+  defp latest_usage(context) do
+    stream = World.stream(context, @thread)
+
+    runs =
+      for {run, i} <- Enum.with_index(World.runs(context, @thread)), into: %{}, do: {run["id"], i}
+
+    attempts =
+      for a <- StreamState.list(stream, "run-attempt"), into: %{}, do: {a["id"], runs[a["runId"]]}
+
+    stream
+    |> StreamState.list("provider-turn")
+    |> Enum.filter(&is_map(&1["tokenUsage"]))
+    |> Enum.max_by(&{attempts[&1["runAttemptId"]] || -1, &1["ordinal"] || 0})
+    |> Map.fetch!("tokenUsage")
+  end
+
+  defp sweep(context, now) do
+    :ok = HalC2.Streams.flush_shell(World.thread_id(context, @thread))
+    Map.put(context, :swept, IdleCompaction.sweep(now))
+  end
+
+  defp compacted(context) do
+    assert [%{"messageId" => id, "text" => "/compact", "createdBy" => "system"}] = context.swept
+    runs = World.runs(context, @thread)
+    # The compaction's run ends like any turn, the run included if it is not listed yet.
+    pending = if Enum.any?(runs, &(&1["userMessageId"] == id)), do: [], else: ["completed"]
+    World.await_runs(context, @thread, Enum.map(runs, &done(&1["status"])) ++ pending)
+    assert "/compact" in prompts(context)
+    assert [_] = compact_messages(context)
+    context
+  end
+
+  defp done(status) when status in ~w(preparing queued starting running), do: "completed"
+  defp done(status), do: status
+
+  defp compact_messages(context) do
+    for m <- context |> World.stream(@thread) |> StreamState.list("message"),
+        m["role"] == "user" and m["text"] == "/compact",
+        do: m
+  end
+
+  defp prompts(context) do
+    for prompt <- World.provider_prompts(context, "claudeAgent"),
+        do: if(is_map(prompt), do: prompt["text"], else: prompt) |> to_string() |> String.trim()
+  end
+
+  # A thread on `instance` finished a turn, its Claude process went away, and the next
+  # message resumes a conversation the fake Claude finds long and old enough to ask about.
+  defp resumed(context, title, instance) do
+    context = context |> World.providers() |> World.launch_on(title, instance, "hello")
+    World.await_runs(context, title, ["completed"])
+    :ok = HalC2.Orchestration.release_session(World.thread_id(context, title))
+    World.send_turn(context, title, "long session")
+  end
+
+  defp refute_asked(context, title) do
+    stream = World.stream(context, title)
+    assert StreamState.list(stream, "runtime-request") == []
+    refute Enum.any?(StreamState.list(stream, "turn-item"), &(&1["type"] == "user_input_request"))
+  end
+
+  defp instance(context, name, mode) do
+    id = "claude-" <> String.downcase(name)
+
+    context =
+      World.update_settings(context, %{
+        "providerInstances" => %{
+          id => %{
+            "driver" => "claudeAgent",
+            "enabled" => true,
+            "displayName" => "Claude (#{name})",
+            "config" => %{"idleCompaction" => mode}
+          }
+        }
+      })
+
+    Map.update(context, :instances, [{name, id}], &(&1 ++ [{name, id}]))
+  end
+
+  defp old_write(context, switch) do
+    {%{"settings" => settings, "version" => version}, context} =
+      World.call!(context, "hal-c2.readSettings")
+
+    settings = settings |> Map.delete("idleCompaction") |> Map.put("compactIdleThreads", switch)
+
+    {%{"version" => _}, context} =
+      World.call!(context, "hal-c2.writeSettings", %{"settings" => settings, "version" => version})
+
+    Map.put(context, :old_client, {settings, version})
+  end
+
+  defp claude_says(context, message) do
+    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, @thread))
+    send(pid, {:claude, :sys.get_state(pid).session, {:message, message}})
+  end
+end

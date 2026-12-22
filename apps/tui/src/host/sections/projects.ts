@@ -9,6 +9,7 @@ import {
   readProjectFile,
   validateProjectAction,
 } from "../../projectActions.ts";
+import { checkoutsOf, renameCheckouts } from "../projectCheckouts.ts";
 import type { PaletteCommand } from "../paletteState.ts";
 import type {
   SectionHost,
@@ -504,6 +505,19 @@ export function projectsSection(
 
   const projectPage = (target: ShellProject): SectionPage => {
     const items: SectionItem[] = [
+      {
+        kind: "row",
+        id: "name",
+        label: "Name",
+        value: target.title,
+        run: () =>
+          host.ask({ label: "Project name", value: target.title }, (title) => {
+            if (title !== "" && title === target.title) return;
+            void host.track(
+              renameCheckouts(host, checkoutsOf(projects(), target), title, errorText),
+            );
+          }),
+      },
       { kind: "row", id: "folder", label: "Folder", value: target.workspaceRoot },
       {
         kind: "row",
