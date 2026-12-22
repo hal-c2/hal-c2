@@ -235,22 +235,45 @@ defmodule HalC2.Pi do
   @doc """
   Reads Pi's models, commands and skills from a throwaway session in `cwd`:
   `{:ok, %{models, commands, skills}}`, where `models` are Pi's own (without
-  "Pi default"), or `{:error, reason}`.
+  "Pi default"), or `{:error, reason}`. A Pi that dies as it starts gives way to another
+  installed one (`HalC2.ProviderCli`).
   """
   def discover(instance, cwd) do
     with {:ok, argv, env} <-
            launch(instance,
              ephemeral: true,
              trusted: HalC2.Projects.trusted?(HalC2.Projects.at(cwd))
-           ),
-         {:ok, conn} <-
-           Connection.start_link(cmd: argv, handler: self(), cd: cwd, env: env, dialect: :pi) do
+           ) do
+      case Connection.trapping(fn -> discover(argv, env, cwd) end) do
+        {:not_started, reason} ->
+          if HalC2.ProviderCli.failover(instance, argv, reason) == :next,
+            do: discover(instance, cwd),
+            else: {:error, reason}
+
+        result ->
+          result
+      end
+    end
+  end
+
+  defp discover(argv, env, cwd) do
+    with {:ok, conn} <-
+           Connection.start_link(
+             cmd: argv,
+             handler: self(),
+             cd: cwd,
+             env: env,
+             dialect: :pi,
+             program: "pi",
+             stderr_tail: true
+           ) do
       try do
         # Discovery waits up to 30 seconds per read: Pi's extensions can load
         # slowly, and their models are part of what discovery finds.
         wait = Application.get_env(:hal_c2, :pi_discover_ms, 30_000)
 
-        with {:ok, state} <- Connection.call(conn, "get_state", %{}, wait),
+        with {:ok, state} <- first_call(conn, wait),
+             :ok = HalC2.ProviderCli.worked(argv),
              {:ok, available} <- Connection.call(conn, "get_available_models", %{}, wait) do
           commands =
             case Connection.call(conn, "get_commands", %{}, wait) do
@@ -275,11 +298,22 @@ defmodule HalC2.Pi do
            }}
         end
       after
-        Connection.stop(conn)
+        Connection.close(conn)
       end
+    else
+      {:error, reason} -> {:not_started, reason}
     end
   catch
     :exit, reason -> {:error, reason}
+  end
+
+  # A Pi that died as it started has stopped its connection before the call reaches it.
+  defp first_call(conn, wait) do
+    with {:error, reason} <- Connection.call(conn, "get_state", %{}, wait),
+         do: {:not_started, reason}
+  catch
+    :exit, exit ->
+      with {:error, reason} <- Connection.gone(conn, exit), do: {:not_started, reason}
   end
 
   @doc """

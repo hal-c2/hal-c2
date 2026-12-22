@@ -6,6 +6,13 @@ HalC2.Test.MemoryWatch.start()
 # A machine's own shell startup is not a test's: it may outlast a wait. A test that cares sets its own.
 System.put_env("SHELL", "/bin/sh")
 
+# Only the CLIs a test puts on the PATH are candidates, never this machine's own.
+Application.put_env(
+  :hal_c2,
+  :provider_cli_skip_dirs,
+  String.split(System.get_env("PATH") || "", ":")
+)
+
 # Exile binds a Unix socket under `System.tmp_dir!()`. Fall back to a short per-run
 # directory when an inherited TMPDIR would push that path past `sockaddr_un` (hal-c2#2091).
 HalC2.Test.TmpDir.ensure_short!()

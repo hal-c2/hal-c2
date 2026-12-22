@@ -37,6 +37,7 @@ defmodule HalC2.Codex.Provider do
 
     with [executable | _] <- command(id),
          path when is_binary(path) <- System.find_executable(executable) do
+      path = HalC2.ProviderCli.target(path)
       version = version(path)
 
       %{
@@ -247,9 +248,10 @@ defmodule HalC2.Codex.Provider do
     deadline = System.monotonic_time(:millisecond) + check_budget()
 
     env = HalC2.Codex.Home.instance_env(id)
+    cmd = command(id)
 
     result =
-      with [_ | _] = cmd <- command(id),
+      with [_ | _] <- cmd,
            {:ok, args} <- launch_args(id),
            {:ok, home} <- HalC2.Codex.Home.env(id),
            {:ok, conn} <- start_probe(cmd ++ args, app_server_env(home ++ env)),
@@ -328,7 +330,19 @@ defmodule HalC2.Codex.Provider do
           {:failed, "invalid response"}
       end
 
+    if result == :ok or match?({:warning, _}, result), do: HalC2.ProviderCli.worked(cmd)
+
+    # Another installed Codex takes the place of one that ended as it started.
+    result =
+      if match?({kind, _} when kind in [:spawn, :exited], result) and
+           HalC2.ProviderCli.failover(id, cmd, result) == :next,
+         do: :next,
+         else: result
+
     case result do
+      :next ->
+        probe(id)
+
       :ok ->
         put_check(id, :ok)
 

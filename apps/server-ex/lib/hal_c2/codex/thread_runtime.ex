@@ -1930,6 +1930,7 @@ defmodule HalC2.Codex.ThreadRuntime do
            ),
          {:ok, _} <- initialize(conn) do
       Connection.notify(conn, "initialized", nil)
+      HalC2.ProviderCli.worked(cmd)
       # A new app-server's turns are its own: an id an earlier connection used
       # is not an earlier run's turn here.
       {:ok,
@@ -1941,7 +1942,12 @@ defmodule HalC2.Codex.ThreadRuntime do
          conn_binary: HalC2.Codex.Installation.fingerprint(cmd)
        })}
     else
-      {:error, reason} -> {:error, reason, state}
+      # Another installed Codex takes the place of one that ended as it started.
+      {:error, reason} ->
+        if Map.get(turn, :contain) == nil and
+             HalC2.ProviderCli.failover(instance, cmd, reason) == :next,
+           do: connect(state, turn),
+           else: {:error, reason, state}
     end
   end
 

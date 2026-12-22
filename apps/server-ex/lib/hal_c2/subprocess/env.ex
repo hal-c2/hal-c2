@@ -57,20 +57,28 @@ defmodule HalC2.Subprocess.Env do
   to it (`Exile`, `Port.open/2`, `System.cmd/3`): `caller` as given, then each other
   variable `clean/2` drops (as `""`, which all three unset) or changes. Under `mix`
   it is `caller`.
+
+  A PATH that leads with Omarchy's dispatchers has the CLIs mise runs after them
+  (`HalC2.ProviderCli.dispatch_path/1`).
   """
   @spec overlay(Enumerable.t(), %{String.t() => String.t()}, String.t() | nil) ::
           [{String.t(), String.t()}]
   def overlay(caller \\ [], env \\ System.get_env(), root \\ release_root()) do
     caller = Enum.to_list(caller)
     given = MapSet.new(caller, fn {name, _} -> to_string(name) end)
-    cleaned = clean(env, root)
+    cleaned = clean(env, root) |> Map.new(&dispatched/1)
 
-    caller ++
+    Enum.map(caller, &dispatched/1) ++
       for {name, value} <- env,
           not MapSet.member?(given, name),
           (new = Map.get(cleaned, name, "")) != value,
           do: {name, new}
   end
+
+  defp dispatched({"PATH", path}) when is_binary(path),
+    do: {"PATH", HalC2.ProviderCli.dispatch_path(path)}
+
+  defp dispatched(variable), do: variable
 
   defp keep?(name, value, root) do
     cond do

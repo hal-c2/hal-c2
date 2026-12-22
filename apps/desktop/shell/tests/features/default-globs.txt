@@ -368,6 +368,7 @@ providers/provider-instances.feature:Provider settings for a disconnected device
 providers/provider-instances.feature:Provider status headlines*
 providers/provider-instances.feature:A disabled provider says so once*
 providers/provider-instances.feature:Two clients adding the same instance*
+providers/installed-clis.feature:A provider names the CLI*
 providers/usage.feature:Usage can be filtered by environment
 providers/usage.feature:Environments still scanning*
 providers/usage-limits.feature:Automatic checks wait*

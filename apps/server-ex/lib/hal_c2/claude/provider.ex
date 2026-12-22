@@ -637,7 +637,11 @@ defmodule HalC2.Claude.Provider do
     task =
       Task.async(fn ->
         try do
-          {:ok, System.cmd(path, ["auth", "status"], env: env, stderr_to_stdout: true)}
+          {:ok,
+           System.cmd(path, ["auth", "status"],
+             env: HalC2.Subprocess.Env.overlay(env),
+             stderr_to_stdout: true
+           )}
         rescue
           _ -> :error
         catch
@@ -892,9 +896,11 @@ defmodule HalC2.Claude.Provider do
     end
   end
 
-  # Without the user's hooks or MCP servers, as the usage probe runs it.
+  # Without the user's hooks or MCP servers, as the usage probe runs it. One that ends
+  # before it answers gives way to another installed `claude`.
   defp read_capabilities(id) do
     Process.flag(:trap_exit, true)
+    claude = command(id)
 
     home =
       case home_path(id) do
@@ -906,7 +912,7 @@ defmodule HalC2.Claude.Provider do
       handler: self(),
       command:
         scrubbed_command(
-          command(id) ++ ["--settings", ~s({"disableAllHooks":true}), "--strict-mcp-config"],
+          claude ++ ["--settings", ~s({"disableAllHooks":true}), "--strict-mcp-config"],
           id
         ),
       persist_session: false,
@@ -928,19 +934,25 @@ defmodule HalC2.Claude.Provider do
         result =
           receive do
             {:claude, ^session, {:initialized, {:ok, reply}}} ->
+              HalC2.ProviderCli.worked(claude)
               {:ok, reply}
 
             {:claude, ^session, {:initialized, _error}} ->
               :error
 
-            {:EXIT, ^session, _reason} ->
-              :error
+            {:EXIT, ^session, reason} ->
+              HalC2.ProviderCli.failover(id, claude, reason)
           after
             @probe_timeout -> :error
           end
 
         stop(session)
-        result
+
+        case result do
+          :next -> read_capabilities(id)
+          :none -> :error
+          result -> result
+        end
 
       _ ->
         :error
@@ -1651,17 +1663,21 @@ defmodule HalC2.Claude.Provider do
     end
   end
 
-  defp command(id) do
-    id
-    |> HalC2.Settings.instance_command(default_command())
-    |> resolve_command()
+  @doc """
+  The command instance `id` runs Claude Code with: its `binaryPath`, else the installed
+  `claude` that runs (`HalC2.ProviderCli.command/2`).
+  """
+  @spec command(String.t()) :: [String.t()]
+  def command(id) do
+    command = HalC2.Settings.instance_command(id, default_command())
+    id |> HalC2.ProviderCli.command(command) |> resolve_command()
   end
 
   # The instance's `claude` on this machine, or nil when it names nothing.
   defp executable(id) do
     with [executable | _] <- command(id),
          path when is_binary(path) <- System.find_executable(executable),
-         do: path,
+         do: HalC2.ProviderCli.target(path),
          else: (_ -> nil)
   end
 

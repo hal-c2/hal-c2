@@ -24,6 +24,7 @@ defmodule HalC2.Acp.Antigravity do
 
   alias HalC2.Acp.Antigravity.SessionFiles
   alias HalC2.JsonRpc.Connection
+  alias HalC2.ProviderCli
 
   @version "agy_acp_server_1.1.1"
   # Google's published builds (the ACP Registry's `antigravity-acp` entry).
@@ -139,26 +140,23 @@ defmodule HalC2.Acp.Antigravity do
   # --- resolving the executable ---------------------------------------------------
 
   @doc """
-  The executable an instance runs: its `binaryPath` (with the helper beside it),
-  else the managed runtime, else `agy_acp_server.par` on PATH. `{:ok, %{executable,
-  harness, version, source}}` or `{:error, detail}`.
+  The executable an instance runs: its `binaryPath` (with the helper beside it), else
+  the first of the managed runtime and each `agy_acp_server.par` on PATH that is whole
+  and did not die as it started (`failover/3`). `{:ok, %{executable, harness, version,
+  source}}` or `{:error, detail}`.
+
+  None is checked by running it: each start of the runtime unpacks a gigabyte.
   """
   def resolve(binary_path) do
-    {exe, _harness} = names()
-
     case trim(binary_path) do
       nil ->
-        cond do
-          File.exists?(active_path()) ->
-            with {:ok, %{"releaseId" => id}} when is_binary(id) <- read_json(active_path()),
-                 {:ok, found} <- completed(id) do
-              {:ok, found}
-            else
-              _ -> {:error, "The managed Antigravity runtime is incomplete. Reinstall it."}
-            end
+        installed = installed()
 
-          found = Enum.find_value(path_candidates(exe), &external(&1, "path")) ->
-            {:ok, found}
+        cond do
+          found = Enum.find(installed, &(unusable(&1) == nil)) || List.first(installed) ->
+            with {_path, {:error, _}} <- found,
+                 do: {:error, "The managed Antigravity runtime is incomplete. Reinstall it."},
+                 else: ({_path, found} -> found)
 
           release() ->
             {:error, "Antigravity is not installed or its executable could not be found."}
@@ -180,6 +178,61 @@ defmodule HalC2.Acp.Antigravity do
           found ->
             {:ok, found}
         end
+    end
+  end
+
+  # `{path, {:ok, found} | {:error, reason}}` of the managed runtime, when there is one,
+  # and of each on the PATH.
+  defp installed do
+    {exe, _harness} = names()
+
+    managed =
+      if File.exists?(active_path()) do
+        with {:ok, %{"releaseId" => id}} when is_binary(id) <- read_json(active_path()),
+             {:ok, found} <- completed(id) do
+          [{found.executable, {:ok, found}}]
+        else
+          _ -> [{managed_dir(), {:error, "is incomplete"}}]
+        end
+      else
+        []
+      end
+
+    managed ++
+      for path <- path_candidates(exe), found = external(path, "path"), do: {path, {:ok, found}}
+  end
+
+  defp unusable({_path, {:error, reason}}), do: reason
+  defp unusable({path, {:ok, _found}}), do: ProviderCli.failure(path)
+
+  @doc "As `HalC2.ProviderCli.failover/3`, for a runtime started with `command`."
+  @spec failover(String.t(), [String.t()], term) :: :next | :none
+  def failover(instance, command, reason) do
+    with nil <- config(instance)["binaryPath"],
+         {:ok, %{executable: started}} <- resolve(nil),
+         true <- started in command and ProviderCli.pass_over(started, reason),
+         {:ok, %{executable: next}} <- resolve(nil),
+         nil <- ProviderCli.failure(next) do
+      :next
+    else
+      _ -> :none
+    end
+  end
+
+  @doc "The contract's `ServerProvider.binary` for `instance`, or nil without a runtime."
+  @spec binary(String.t()) :: map | nil
+  def binary(instance) do
+    path = config(instance)["binaryPath"]
+
+    with {:ok, %{executable: exe}} <- resolve(path) do
+      skipped =
+        if path == nil,
+          do: Enum.take_while(installed(), fn {path, _} -> path != exe end),
+          else: []
+
+      ProviderCli.binary(exe, for(copy <- skipped, do: {elem(copy, 0), unusable(copy)}))
+    else
+      _ -> nil
     end
   end
 

@@ -973,7 +973,7 @@ defmodule HalC2.ProviderUpdates do
 
   @doc """
   The executable instance `instance` of `driver` updates, or nil. An OpenCode instance
-  runs its `binaryPath`, else `opencode` on the PATH.
+  runs its `binaryPath`, else the installed `opencode` (`HalC2.ProviderCli`).
   """
   def executable(driver, instance)
 
@@ -981,22 +981,21 @@ defmodule HalC2.ProviderUpdates do
     command =
       if driver == "codex",
         do: HalC2.Codex.Installation.command(instance),
-        else:
-          HalC2.Settings.instance_command(
-            instance,
-            HalC2.Claude.Provider.default_command()
-          )
+        else: HalC2.Claude.Provider.command(instance)
 
     case command do
-      [command | _] -> System.find_executable(command)
+      [command | _] -> installed(command)
       _ -> nil
     end
   end
 
   def executable("opencode", instance) do
     case HalC2.Acp.binary_path(instance) do
-      nil -> nil
-      path -> if Path.type(path) == :absolute, do: path, else: System.find_executable(path)
+      nil ->
+        nil
+
+      path ->
+        if Path.type(path) == :absolute, do: HalC2.ProviderCli.target(path), else: installed(path)
     end
   end
 
@@ -1004,18 +1003,24 @@ defmodule HalC2.ProviderUpdates do
   def executable("grok", instance) do
     case HalC2.Acp.binary_path(instance) do
       nil -> nil
-      path -> System.find_executable(path)
+      path -> installed(path)
     end
   end
 
   def executable("pi", instance) do
     case HalC2.Acp.binary_path(instance) do
       nil -> nil
-      path -> System.find_executable(path)
+      path -> installed(path)
     end
   end
 
   def executable(_driver, _instance), do: nil
+
+  # The CLI itself, past an Omarchy dispatcher: what an installer put there.
+  defp installed(command) do
+    path = System.find_executable(command)
+    path && HalC2.ProviderCli.target(path)
+  end
 
   # Provider entries cache the version of each executable; an update makes the
   # updated one's stale, and only that one is read again. OpenCode's is read again from

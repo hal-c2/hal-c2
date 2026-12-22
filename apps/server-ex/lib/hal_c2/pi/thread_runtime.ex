@@ -401,7 +401,7 @@ defmodule HalC2.Pi.ThreadRuntime do
       end
     else
       {:error, reason, state} ->
-        Logger.warning("pi turn failed to start: #{inspect(reason)}")
+        Logger.warning("pi turn failed to start: #{HalC2.Acp.Stderr.redact(inspect(reason))}")
 
         why =
           if HalC2.Subprocess.Priority.not_started?(reason),
@@ -1225,26 +1225,46 @@ defmodule HalC2.Pi.ThreadRuntime do
            |> launch_error(state),
          env = HalC2.ProjectEnvironment.for_turn(turn, env, argv),
          {:ok, conn} <- connect(argv, env, turn, state) do
-      state = %{
-        state
-        | conn: conn,
-          instance: turn.instance,
-          mode: turn.runtime_mode,
-          trusted: trusted
-      }
-
       # The session's skills are given a few seconds: a Pi that cannot list them
       # in time does not hold up the thread, and the lookup is retried the first
       # time a message mentions a skill (`prompt_skills/2`). Unknown is `nil`.
-      {skills, extension_commands} =
-        case pi_call_within(conn, "get_commands", %{}, skills_ms()) do
-          {:ok, data} -> {skill_names(data), HalC2.Pi.extension_commands(data)}
-          _ -> {nil, nil}
-        end
+      commands = pi_call_within(conn, "get_commands", %{}, skills_ms())
 
-      state = %{state | skills: skills, extension_commands: extension_commands}
-      switch(state, turn.native_thread_id)
+      # Another installed Pi takes the place of one that died as it started.
+      if failover(turn, argv, commands) == :next do
+        launch(state, turn, trusted)
+      else
+        {skills, extension_commands} =
+          case commands do
+            {:ok, data} -> {skill_names(data), HalC2.Pi.extension_commands(data)}
+            _ -> {nil, nil}
+          end
+
+        switch(
+          %{
+            state
+            | conn: conn,
+              instance: turn.instance,
+              mode: turn.runtime_mode,
+              trusted: trusted,
+              skills: skills,
+              extension_commands: extension_commands
+          },
+          turn.native_thread_id
+        )
+      end
     end
+  end
+
+  defp failover(_turn, argv, {:ok, _commands}) do
+    HalC2.ProviderCli.worked(argv)
+    :none
+  end
+
+  defp failover(turn, argv, {:error, reason}) do
+    if Map.get(turn, :contain) == nil,
+      do: HalC2.ProviderCli.failover(turn.instance, argv, reason),
+      else: :none
   end
 
   defp launch_error({:error, message}, state), do: {:error, message, state}
@@ -1260,8 +1280,10 @@ defmodule HalC2.Pi.ThreadRuntime do
            durable: state.thread_id,
            # The agent sandbox the project asks for (`HalC2.AgentSandbox`), or nil.
            contain: Map.get(turn, :contain),
-           # A request open when Pi exits fails with Pi's exit code.
-           program: "pi"
+           # A request open when Pi exits fails with Pi's exit code, and one that died as
+           # it started with what it said (`HalC2.ProviderCli`).
+           program: "pi",
+           stderr_tail: true
          ) do
       {:ok, conn} -> {:ok, conn}
       {:error, reason} -> {:error, reason, state}
@@ -1851,6 +1873,8 @@ defmodule HalC2.Pi.ThreadRuntime do
 
     case Task.yield(task, ms) || Task.shutdown(task, :brutal_kill) do
       {:ok, result} -> result
+      {:exit, {reason, _} = exit} when reason in [:noproc, :normal] -> Connection.gone(conn, exit)
+      {:exit, {{:shutdown, {_kind, error}}, _}} -> {:error, error}
       _ -> {:error, :timeout}
     end
   end

@@ -870,6 +870,12 @@ Rectangle {
                 text: card.provider.detail
             }
 
+            Note {
+                objectName: "binary"
+                visible: text.length > 0
+                text: card.provider.binary ?? ""
+            }
+
             // The account email, scrambled until the user asks.
             RedactedText {
                 objectName: "email"

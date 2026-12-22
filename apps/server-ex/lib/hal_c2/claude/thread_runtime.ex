@@ -1270,6 +1270,7 @@ defmodule HalC2.Claude.ThreadRuntime do
         # it found it, as a refused turn does (`unsent/2`), and the next run resumes
         # the conversation.
         state.turn && prompt_unstarted?(state) ->
+          failover(state.turn, claude(state.turn), reason)
           unsent(state, state.turn)
           finish(state, "failed", exit_failure(reason))
           %{state | turn: nil, items: %{}, blocks: %{}, requests: %{}}
@@ -2195,6 +2196,8 @@ defmodule HalC2.Claude.ThreadRuntime do
     [command | args] = command(turn)
     env = Enum.to_list(HalC2.Settings.instance_env(Entities.instance(turn.ids)))
 
+    env = HalC2.Subprocess.Env.overlay(env)
+
     case System.cmd(command, args ++ ["--version"], env: env, stderr_to_stdout: true) do
       {out, 0} -> out |> String.split() |> List.first() |> semver()
       _ -> nil
@@ -2302,29 +2305,70 @@ defmodule HalC2.Claude.ThreadRuntime do
 
     case saved_session(turn) do
       :new ->
-        start_session(state, turn)
+        start_new(state, turn)
 
       :gone ->
-        start_session(Map.put(state, :fresh_start, true), new_conversation(turn))
+        start_new(Map.put(state, :fresh_start, true), new_conversation(turn))
 
       :resume ->
+        claude = claude(turn)
+
         with {:ok, state} <- start_session(state, turn) do
           case opening(state.session) do
             :ok ->
               {:ok, state}
 
             {:ended, reason} ->
-              if resume_gone?(reason),
-                do:
-                  start_session(
-                    Map.put(%{state | session: nil}, :fresh_start, true),
-                    new_conversation(turn)
-                  ),
-                else: {:error, reason}
+              state = %{state | session: nil}
+
+              cond do
+                resume_gone?(reason) ->
+                  start_new(Map.put(state, :fresh_start, true), new_conversation(turn))
+
+                failover(turn, claude, reason) == :next ->
+                  ensure_session(state, turn)
+
+                true ->
+                  {:error, reason}
+              end
           end
         end
     end
   end
+
+  # A new conversation's prompt goes to Claude without waiting for it to answer, unless
+  # this copy of it has yet to open a session while another is installed: one that ends
+  # first gives way to the next (`HalC2.ProviderCli`).
+  defp start_new(state, turn) do
+    claude = claude(turn)
+
+    with {:ok, state} <- start_session(state, turn) do
+      with true <- here?(turn) and HalC2.ProviderCli.unproven?(claude),
+           {:ended, reason} <- opening(state.session) do
+        if failover(turn, claude, reason) == :next,
+          do: start_new(%{state | session: nil}, turn),
+          else: {:error, reason}
+      else
+        :ok ->
+          HalC2.ProviderCli.worked(claude)
+          {:ok, state}
+
+        false ->
+          {:ok, state}
+      end
+    end
+  end
+
+  # `:next` when the turn's Claude, started with `claude`, ended as it started and another
+  # installed one now runs in its place.
+  defp failover(turn, claude, reason) do
+    if here?(turn),
+      do: HalC2.ProviderCli.failover(Entities.instance(turn.ids), claude, reason),
+      else: :none
+  end
+
+  # Whether the turn's Claude runs on this machine as the user would run it, in no sandbox.
+  defp here?(turn), do: Map.get(turn, :contain) == nil and Map.get(turn, :sandbox) != true
 
   # Claude Code's account of a resume it cannot make at all: the session, or the
   # message to resume it at, is not in its transcripts.
@@ -2665,10 +2709,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # That `claude` itself, which `startable/4` checks: not the `env` it may run through.
   defp claude(turn) do
-    turn.ids
-    |> Entities.instance()
-    |> HalC2.Settings.instance_command(HalC2.Claude.Provider.default_command())
-    |> HalC2.Claude.Provider.resolve_command()
+    turn.ids |> Entities.instance() |> HalC2.Claude.Provider.command()
   end
 
   # A fork's first turn resumes the source session at the fork point, as a new session.

@@ -375,6 +375,20 @@ pub fn summary(provider: &Json) -> (String, String) {
     ("Available".into(), message)
 }
 
+/// The CLI the instance runs and, under it, why each copy ahead of it was passed over;
+/// empty when the MC names none.
+fn binary(provider: &Json) -> String {
+    let binary = at(provider, "binary");
+    let path = text(binary, "path");
+    if path.is_empty() {
+        return path;
+    }
+    match text(binary, "skipped") {
+        skipped if skipped.is_empty() => format!("Runs {path}"),
+        skipped => format!("Runs {path}\n{skipped}"),
+    }
+}
+
 /// getProviderVersionAdvisoryPresentation: a version outside the supported
 /// range first, else an update, else null.
 fn advisory(provider: &Json) -> Json {
@@ -1816,6 +1830,7 @@ impl ProviderSettings {
             "status": str_at(provider, "status"),
             "headline": headline,
             "detail": detail,
+            "binary": binary(provider),
             "email": text(auth, "email"),
             "models": models,
             "modelCount": reported,
@@ -2152,6 +2167,20 @@ mod tests {
         let p =
             json!({"enabled": true, "installed": true, "status": "warning", "message": " Odd "});
         assert_eq!(summary(&p), ("Needs attention".into(), "Odd".into()));
+    }
+
+    #[test]
+    fn binaries() {
+        assert_eq!(binary(&json!({})), "");
+        assert_eq!(
+            binary(&json!({"binary": {"path": "/usr/bin/codex"}})),
+            "Runs /usr/bin/codex"
+        );
+        let p = json!({"binary": {"path": "/usr/bin/codex", "skipped": "/opt/codex: gone. Using /usr/bin/codex."}});
+        assert_eq!(
+            binary(&p),
+            "Runs /usr/bin/codex\n/opt/codex: gone. Using /usr/bin/codex."
+        );
     }
 
     #[test]

@@ -68,6 +68,41 @@ describe("providers settings", () => {
     host.destroy();
   });
 
+  it("names the CLI a provider runs, and why another was skipped", async () => {
+    const codex = (binary: object) =>
+      fakeClient({
+        getServerConfig: (async () => ({
+          settings: {},
+          providers: [
+            { instanceId: "codex", driver: "codex", displayName: "Codex", enabled: true, binary },
+          ],
+          environment: { environmentId: "here", label: "Here", capabilities: {} },
+        })) as never,
+      });
+    const shown = async (binary: object) => {
+      const fake = codex(binary);
+      fake.settings.on("hal-c2.readSettings", () => ({ settings: {}, version: 1 }));
+      const host = createHost({
+        client: fake.client,
+        size: { columns: 200, rows: 40 },
+        log: () => {},
+      });
+      fake.connect();
+      host.dispatch("section.open", { id: "providers" });
+      await host.settled();
+      host.dispatch("section.activate", { id: "provider-codex" });
+      await host.settled();
+      const { lines } = host.state.get("settingsSection") as TuiSettingsSectionState;
+      host.destroy();
+      return lines.join("\n");
+    };
+    const skipped = "/opt/homebrew/bin/codex: Missing optional dependency. Using mise codex 1.0.0.";
+    const both = await shown({ path: "/mise/bin/codex", skipped });
+    expect(both).toContain("Runs /mise/bin/codex");
+    expect(both).toContain(skipped);
+    expect(await shown({ path: "/usr/bin/codex" })).toContain("Runs /usr/bin/codex");
+  });
+
   /** A host on a fake MC whose one provider is grok, with `fields`, and the settings document it writes. */
   function grokHost(settings: Record<string, unknown>, fields: unknown[]) {
     const fake = fakeClient({

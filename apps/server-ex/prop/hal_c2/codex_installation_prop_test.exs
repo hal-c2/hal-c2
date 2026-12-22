@@ -166,12 +166,12 @@ defmodule HalC2.CodexInstallationPropTest do
 
   def initial_state, do: %{active: nil, pinned_dir: false, op: false, handler: nil, op_id: nil}
 
-  def command(%{op: false}) do
+  def command(%{op: false} = state) do
     frequency([
       {3, {:call, __MODULE__, :start, [nil]}},
       {1, {:call, __MODULE__, :place_old, []}},
       {1, {:call, __MODULE__, :remove, []}},
-      {1, {:call, __MODULE__, :restart, [nil]}},
+      {1, {:call, __MODULE__, :restart, [nil, state.active == @old]}},
       {2, {:call, __MODULE__, :which, []}}
     ])
   end
@@ -184,7 +184,7 @@ defmodule HalC2.CodexInstallationPropTest do
       {1, {:call, __MODULE__, :cancel, [state.handler, state.op_id]}},
       {1, {:call, __MODULE__, :start, [state.op_id]}},
       {1, {:call, __MODULE__, :remove, []}},
-      {1, {:call, __MODULE__, :restart, [state.handler]}},
+      {1, {:call, __MODULE__, :restart, [state.handler, state.active == @old]}},
       {1, {:call, __MODULE__, :which, []}}
     ])
   end
@@ -284,7 +284,7 @@ defmodule HalC2.CodexInstallationPropTest do
     expected =
       if state.active,
         do: [Path.join([Installation.managed_dir(), state.active, "bin", "codex"]), "app-server"],
-        else: ["codex", "app-server"]
+        else: [Path.join([Application.get_env(:hal_c2, :home), "path", "codex"]), "app-server"]
 
     active == state.active and command == expected
   end
@@ -359,16 +359,42 @@ defmodule HalC2.CodexInstallationPropTest do
     end
   end
 
-  @doc "Restarts the service, letting a held download go; then as `start/0` for what it began."
-  def restart(handler) do
+  @doc """
+  Restarts the service, letting a held download go; then as `start/0` for the update it
+  begins on its own (`updates?`), once it has seen which Codex runs.
+  """
+  def restart(handler, updates?) do
     :ok = HalC2.Prop.restart_service(Installation)
     if handler, do: send(handler, {:go, :not_found})
-    {:ok, %{"operationId" => id, "phase" => phase}} = Installation.subscribe("codex", self())
+    forget_installs()
+
+    {id, phase} =
+      case Installation.subscribe("codex", self()) do
+        {:ok, %{"operationId" => nil}} when updates? -> await_update()
+        {:ok, %{"operationId" => id, "phase" => phase}} -> {id, phase}
+      end
 
     case phase do
       "downloading" -> held(id, phase)
       _ when id != nil -> settle(id, phase)
       _ -> {nil, id, phase}
+    end
+  end
+
+  defp await_update do
+    receive do
+      {:hal_c2_provider_install, "codex", %{"operationId" => id, "phase" => phase}}
+      when id != nil ->
+        {id, phase}
+    end
+  end
+
+  # What the service that stopped had sent.
+  defp forget_installs do
+    receive do
+      {:hal_c2_provider_install, _, _} -> forget_installs()
+    after
+      0 -> :ok
     end
   end
 

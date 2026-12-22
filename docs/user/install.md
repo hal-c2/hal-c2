@@ -167,8 +167,11 @@ computer.
 | Pi          | Install [Pi](https://pi.dev), then run `pi` once to finish its login or API-key setup.       |
 | Muse Code   | Install Muse Code, then run `muse login`.                                                    |
 
-Provider CLIs must be on the server's `PATH`. If HAL-C2 cannot find one, set its
-**Binary path** in provider settings, especially when using a version manager.
+Provider CLIs must be installed with [mise](https://mise.jdx.dev) or be on the
+server's `PATH`. When a machine has several copies of one, HAL-C2 runs mise's, or
+else the first on the `PATH` that works. The provider's card in **Settings →
+Providers** names the copy in use and why another was skipped. To run a particular
+copy, set its **Binary path** there.
 Cursor's executable is `cursor-agent`, although its login command is
 `agent login`. Antigravity can use its managed runtime without a `PATH` entry.
 
