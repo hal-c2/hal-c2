@@ -24,6 +24,8 @@ interface Machine {
   provider: string;
   costUsd: number;
   contractVersion: number;
+  /** Records its transcripts held that could not be understood. */
+  malformedRecords: number;
   gate: Promise<void> | null;
   release: () => void;
 }
@@ -32,6 +34,39 @@ interface Machine {
 export const usageAnsweredBy = new WeakSet<SettingsWorld>();
 
 const machinesOf = new WeakMap<SettingsWorld, Map<string, Machine>>();
+
+/** Worlds whose machines all read one more directory, Claude's on a shared disk, at $7.77. */
+const sharedDirectory = new WeakSet<SettingsWorld>();
+
+const usageBucket = (day: string, provider: string, costUsd: number) => ({
+  day,
+  provider,
+  model: "model",
+  totals: {
+    uncachedInputTokens: 1000,
+    cachedInputTokens: 0,
+    cacheCreationTokens: 0,
+    outputTokens: 500,
+    reasoningTokens: 0,
+  },
+  costUsd,
+  cacheSavingsUsd: 0,
+  costSource: "modelPriced",
+  records: 3,
+  unpricedRecords: 0,
+  sessions: 1,
+});
+
+/** A transcript directory as the MC fingerprints it: by host, provider, path and disk. */
+const usageSource = (hostId: string, provider: string, home: string, malformedRecords = 0) => ({
+  fingerprint: { hostId, provider, resolvedHomePath: home, volumeId: "disk" },
+  status: malformedRecords > 0 ? "partial" : "ok",
+  scannedFiles: 1,
+  skippedFiles: 0,
+  malformedRecords,
+  distinctSessions: 1,
+  message: null,
+});
 
 /** A machine's usage by its environment id: this one's Codex, the laptop's Claude, any other's Grok. */
 function machineFor(machines: Map<string, Machine>, id: string): Machine {
@@ -42,6 +77,7 @@ function machineFor(machines: Map<string, Machine>, id: string): Machine {
       provider: id === "" ? "codex" : laptop ? "claude" : "grok",
       costUsd: id === "" ? 1.11 : laptop ? 2.22 : 5.55,
       contractVersion: 6,
+      malformedRecords: 0,
       gate: null,
       release: () => {},
     };
@@ -63,31 +99,26 @@ function usageMachines(ctx: SettingsWorld): Map<string, Machine> {
     const machine = machineFor(made, environmentId ?? "");
     if (machine.gate) await machine.gate;
     const input = payload as { sinceDay: string; untilDay: string; timeZone: string };
+    const host = environmentId || "this";
+    const buckets = [usageBucket(input.untilDay, machine.provider, machine.costUsd)];
+    const sources = [
+      usageSource(
+        host,
+        machine.provider,
+        `/home/sam/.${machine.provider}`,
+        machine.malformedRecords,
+      ),
+    ];
+    if (sharedDirectory.has(ctx)) {
+      buckets.push(usageBucket(input.untilDay, "claude", 7.77));
+      sources.push(usageSource("nas", "claude", "/srv/shared/.claude"));
+    }
     return {
       contractVersion: machine.contractVersion,
       readAt: new Date(NOW_MS).toISOString(),
       ...input,
-      buckets: [
-        {
-          day: input.untilDay,
-          provider: machine.provider,
-          model: "model",
-          totals: {
-            uncachedInputTokens: 1000,
-            cachedInputTokens: 0,
-            cacheCreationTokens: 0,
-            outputTokens: 500,
-            reasoningTokens: 0,
-          },
-          costUsd: machine.costUsd,
-          cacheSavingsUsd: 0,
-          costSource: "modelPriced",
-          records: 3,
-          unpricedRecords: 0,
-          sessions: 1,
-        },
-      ],
-      sources: [],
+      buckets,
+      sources,
       pricing: { status: "fresh", source: "litellm", knownModels: 1 },
       scanDurationMs: 1,
     };
@@ -193,6 +224,51 @@ step(
     addMachine(ctx, label).contractVersion = 7;
   },
 );
+
+step(
+  /^"([^"]+)" skipped (\d+) unreadable Codex records? and "([^"]+)" skipped (\d+)$/,
+  (ctx: SettingsWorld, first: string, firstCount: string, second: string, secondCount: string) => {
+    for (const [label, count] of [
+      [first, firstCount],
+      [second, secondCount],
+    ] as const) {
+      const machine = addMachine(ctx, label);
+      machine.provider = "codex";
+      machine.malformedRecords = Number(count);
+    }
+    // Every machine also reads one directory on a shared disk.
+    sharedDirectory.add(ctx);
+  },
+);
+
+step(/^usage gives one notice of (\d+) skipped records$/, (ctx: SettingsWorld, count: string) => {
+  // A long notice wraps across lines of the page.
+  const text = sectionState(ctx)
+    .lines.map((line) => line.trim())
+    .join(" ");
+  expect(text.match(/Skipped/g)).toHaveLength(1);
+  expect(text).toContain(`Skipped ${count} session records that could not be read.`);
+});
+
+step("a source reported by two connections is counted once", async (ctx: SettingsWorld) => {
+  const text = pageText(ctx);
+  // The shared directory's $7.77 once, and every machine's own Codex history.
+  expect(text).toContain("$7.77 estimated");
+  expect(text).not.toContain("$15.54");
+  expect(text).not.toContain("$23.31");
+  expect(text).toContain("$8.88 estimated");
+  expect(text.replace(/\s+/g, " ")).toContain(
+    "Counted once across environments sharing a transcript directory",
+  );
+  expect(await paneWords(ctx)).toContain("$7.77 estimated");
+});
+
+step("no share of usage left out is given", (ctx: SettingsWorld) => {
+  const text = pageText(ctx);
+  expect(text).toContain("$7.77 estimated");
+  expect(text).not.toContain("%");
+  expect(text).not.toContain("without a known price");
+});
 
 step("the user views usage for all environments", async (ctx: SettingsWorld) => {
   await openUsage(ctx);

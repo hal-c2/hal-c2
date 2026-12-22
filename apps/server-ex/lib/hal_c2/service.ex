@@ -90,15 +90,34 @@ defmodule HalC2.Service do
   @doc """
   `install`, `status`, `restart` or `uninstall`, each with an optional `--home-dir` or
   `--base-dir` naming the service's home, as `{:ok, text}` or `{:error, message}`.
+  `install` also takes `--lan`, which lets other devices reach the MC over the local
+  network (it answers on this machine only otherwise), and `--no-start`, which rewrites
+  the unit without starting it (`install/2`).
   """
   def command(args) do
+    {flags, args} = Enum.split_with(args, &(&1 in ~w(--lan --no-start)))
+
     case HalC2.Paths.home_flags(args) do
-      {:ok, home, [name]} when name in ~w(install status restart uninstall) ->
-        # Without a flag, all but `install` act on the home the installed unit passes on.
-        home = home || if(name != "install", do: installed_home())
+      {:ok, home, [name]}
+      when name in ~w(install status restart uninstall) and
+             (flags == [] or name == "install") ->
+        # A home the user names, with a flag or else the home variables, is the one a
+        # restart or uninstall must find the service on (`other_home/1`).
+        named = home != nil or chosen_home() != []
+        # Without a flag, all but `install` act on the home the installed unit passes on,
+        # unless the home variables name another one for `restart` and `uninstall`.
+        home =
+          home ||
+            if(name == "status" or (name != "install" and chosen_home() == []),
+              do: installed_home()
+            )
+
         # The flag's home is the one every path below resolves in.
         if home, do: Application.put_env(:hal_c2, :home, home)
-        run_command(name, home)
+
+        if name in ~w(restart uninstall) and named,
+          do: with(:ok <- other_home(name), do: run_command(name, home, flags)),
+          else: run_command(name, home, flags)
 
       {:error, message} ->
         {:error, message <> "\n" <> usage()}
@@ -185,18 +204,20 @@ defmodule HalC2.Service do
 
   defp usage,
     do:
-      "usage: hal-c2-service install | status | restart | uninstall [--home-dir <dir> | --base-dir <dir>]"
+      "usage: hal-c2-service install [--lan] [--no-start] | status | restart | uninstall [--home-dir <dir> | --base-dir <dir>]"
 
-  defp run_command("install", home) do
-    with {:ok, result} <- install(home) do
+  defp run_command("install", home, flags) do
+    opts = [lan: "--lan" in flags, start: "--no-start" not in flags]
+
+    with {:ok, result} <- install(home, opts) do
       verb = if result["previouslyInstalled"], do: "updated", else: "installed"
       {:ok, "Background service #{verb}. Logs: #{result["logPath"]}"}
     end
   end
 
-  defp run_command("status", home), do: {:ok, format_status(status(home), home)}
+  defp run_command("status", home, _flags), do: {:ok, format_status(status(home), home)}
 
-  defp run_command("restart", _home) do
+  defp run_command("restart", _home, _flags) do
     case restart() do
       {:ok, true} -> {:ok, "Background service restarted."}
       {:ok, false} -> {:ok, "Background service: not installed"}
@@ -204,9 +225,37 @@ defmodule HalC2.Service do
     end
   end
 
-  defp run_command("uninstall", _home) do
+  defp run_command("uninstall", _home, _flags) do
     with :ok <- uninstall(), do: {:ok, "Background service removed."}
   end
+
+  # A `restart` or `uninstall` from a home other than the one the installed service
+  # runs leaves that service alone (upstream #29872), and says how to name its home. A
+  # unit whose home cannot be read, or that names none (T3 Code's), is this home's.
+  defp other_home(verb) do
+    state = Path.expand(HalC2.Paths.state_dir())
+
+    with manager when manager != nil <- manager(),
+         {_name, path} <-
+           Enum.find(installed(manager), fn {_, path} ->
+             (unit_state(manager, path) || state) |> Path.expand() != state
+           end) do
+      dir = unit_state(manager, path)
+
+      how =
+        case installed_home() do
+          nil -> "Run it with the HAL_C2_MC_HOME or HAL_C2_HOME the service was installed with."
+          home -> "Run `#{Enum.join(["hal-c2-mc", verb | home_words(home)], " ")}`."
+        end
+
+      {:error,
+       "The background service serves another HAL-C2 home (its state is in #{dir}), so it was left alone. #{how}"}
+    else
+      _ -> :ok
+    end
+  end
+
+  defp home_words(home), do: Enum.map(HalC2.Paths.home_args(home), &shell_word/1)
 
   @doc """
   What `mix hal_c2.service status` prints for a `status/1`. Its repair commands carry
@@ -226,25 +275,46 @@ defmodule HalC2.Service do
             do: "Background service: installed",
             else: "Background service: installed, needs an update or repair"
 
+        # A repair keeps the service on the local network when it is.
+        lan = status["localNetwork"] == true
+
         problems =
           for problem <- status["problems"],
-              do: "  [#{problem}] #{with_home(problem_message(problem), home)}"
+              do: "  [#{problem}] #{with_home(problem_message(problem), home, lan)}"
 
         next =
           if status["current"],
             do: [],
-            else: [with_home("  Next: Run `hal-c2-mc install` to repair it.", home)]
+            else: [with_home("  Next: Run `hal-c2-mc install` to repair it.", home, lan)]
 
         Enum.join(
-          [headline, "  Unit: #{status["unitPath"]}", "  Logs: #{status["logPath"]}"] ++
-            problems ++ next,
+          [
+            headline,
+            "  Version: #{HalC2.Upgrade.version()}",
+            "  Unit: #{status["unitPath"]}",
+            "  Logs: #{status["logPath"]}",
+            "  Network: #{network(lan, home)}"
+          ] ++ problems ++ next,
           "\n"
         )
     end
   end
 
-  defp with_home(text, home) do
-    args = Enum.map(HalC2.Paths.home_args(home), &shell_word/1)
+  # Who can reach the service's MC (upstream #27996): this machine alone, or anyone who
+  # reaches its port, with the pairing code the only thing keeping them out.
+  defp network(true, _home) do
+    port = Application.get_env(:hal_c2, :port, 3790)
+
+    "local network on, with a pairing code as its lock. Anyone on the local network or tailnet can reach port #{port}."
+  end
+
+  defp network(false, home) do
+    lan = Enum.join(["hal-c2-mc install" | home_words(home)] ++ ["--lan"], " ")
+    "this machine only. Run `#{lan}` to let other devices on the local network pair with it."
+  end
+
+  defp with_home(text, home, lan) do
+    args = home_words(home) ++ if(lan, do: ["--lan"], else: [])
 
     String.replace(
       text,
@@ -285,11 +355,12 @@ defmodule HalC2.Service do
       "A newer version is installed but the service is still running the previous one. Run `hal-c2-mc restart` to switch."
 
   @doc """
-  `%{"supported", "installed", "current", "problems", "unitPath", "logPath"}`: whether
-  this platform has a service manager, whether the unit exists, what keeps it from
-  running (`problem_message/1`), and whether it is the one this MC would write
-  with nothing in its way. `home` is the `--home-dir` or `--base-dir` home the unit
-  would pass on (`install/1`).
+  `%{"supported", "installed", "current", "problems", "unitPath", "logPath",
+  "localNetwork"}`: whether this platform has a service manager, whether the unit
+  exists, what keeps it from running (`problem_message/1`), whether it is the one this
+  MC would write with nothing in its way, and whether it lets other devices reach the
+  MC over the local network (`install/2`'s `:lan`). `home` is the `--home-dir` or
+  `--base-dir` home the unit would pass on (`install/2`).
   """
   def status(home \\ nil) do
     case manager() do
@@ -299,23 +370,26 @@ defmodule HalC2.Service do
           "installed" => false,
           "current" => false,
           "problems" => [],
-          "logPath" => log_path()
+          "logPath" => log_path(),
+          "localNetwork" => false
         }
 
       manager ->
         path = unit_path(manager)
         installed = installed(manager)
         problems = if installed == [], do: [], else: problems(manager)
+        lan = lan?(path)
 
         %{
           "supported" => true,
           "installed" => installed != [],
           "current" =>
             problems == [] and installed == [{name(manager), path}] and
-              File.read(path) == {:ok, render(manager, home)},
+              File.read(path) == {:ok, render(manager, home, lan)},
           "problems" => problems,
           "unitPath" => if(installed == [], do: path, else: installed |> hd() |> elem(1)),
-          "logPath" => log_path()
+          "logPath" => log_path(),
+          "localNetwork" => lan
         }
     end
   end
@@ -325,26 +399,41 @@ defmodule HalC2.Service do
   `home` from `--home-dir` or `--base-dir` (`HalC2.Paths.home_flags/1`) is passed on
   as that flag. `{:ok, %{"previouslyInstalled" => boolean, ...status}}` or
   `{:error, message}`.
+
+  The MC answers on this machine only, unless `lan: true` lets other devices reach it
+  over the local network (`HAL_C2_MC_HOST=0.0.0.0`), where a pairing code is all that
+  keeps them out. Installing again without it takes the MC off the network.
+  `start: false` writes and enables the unit without starting it: a service still
+  running is marked as waiting for a restart (`mark_restart_pending/1`).
   """
-  def install(home \\ nil) do
+  def install(home \\ nil, opts \\ []) do
+    lan = Keyword.get(opts, :lan, false)
+    start = Keyword.get(opts, :start, true)
+
     with {:ok, manager} <- manager_or_unsupported(),
          # A service systemd could not keep running is refused before anything changes.
          :ok <- prerequisites(manager) do
       before = status(home)
       path = unit_path(manager)
+      running = start == false and running?(manager, name(manager))
 
       # A unit from before the rename is replaced by this one.
       result =
         with :ok <- remove(manager, Enum.reject(installed(manager), &(elem(&1, 1) == path))) do
           File.mkdir_p!(Path.dirname(path))
           File.mkdir_p!(Path.dirname(log_path()))
-          File.write!(path, render(manager, home))
-          run_all(activate(manager, path))
+          File.write!(path, render(manager, home, lan))
+          run_all(if(start, do: activate(manager, path), else: register(manager, path)))
         end
 
       case result do
         :ok ->
-          clear_restart_pending()
+          cond do
+            start -> clear_restart_pending()
+            running -> mark_restart_pending(HalC2.Upgrade.version())
+            true -> :ok
+          end
+
           {:ok, Map.put(status(home), "previouslyInstalled", before["installed"])}
 
         error ->
@@ -500,7 +589,7 @@ defmodule HalC2.Service do
   defp unit_state(:schtasks, path) do
     case Regex.run(
            ~r/>> "([^"]+)\\logs\\boot-service\.log"/,
-           xml_text(unit_text(File.read!(path)))
+           xml_text(unit_text(read(path)))
          ) do
       [_, dir] -> String.replace(dir, "\\", "/")
       nil -> nil
@@ -511,7 +600,7 @@ defmodule HalC2.Service do
   defp unit_state(manager, path) do
     case Regex.run(
            ~r{(?:StandardOutput=append:|<key>StandardOutPath</key>\s*<string>)([^\n<]+)/logs/boot-service\.log},
-           File.read!(path)
+           read(path)
          ) do
       [_, dir] when manager == :systemd ->
         String.replace(dir, "%%", "%")
@@ -526,6 +615,18 @@ defmodule HalC2.Service do
         nil
     end
   end
+
+  # A unit's text, or none when it cannot be read.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp read(path) do
+    case File.read(path) do
+      {:ok, text} -> text
+      {:error, _} -> ""
+    end
+  end
+
+  # Whether the unit at `path` lets other devices reach the MC (`install/2`'s `:lan`).
+  defp lan?(path), do: read(path) |> unit_text() |> String.contains?("HAL_C2_MC_HOST")
 
   defp remove(_manager, []), do: :ok
 
@@ -693,13 +794,16 @@ defmodule HalC2.Service do
 
   # Lingering, which keeps the user manager and so the service running after
   # logout, is a prerequisite (`prerequisites/1`).
-  defp activate(:systemd, _path) do
-    [
-      {"systemctl", ["--user", "daemon-reload"]},
-      {"systemctl", ["--user", "enable", @unit]},
-      # Not waiting for the MC to be up: it may wait on the MC holding its home.
-      {"systemctl", ["--user", "restart", "--no-block", @unit]}
-    ]
+  defp activate(:systemd, path) do
+    register(:systemd, path) ++
+      [
+        # A unit systemd stopped restarting after too many failed starts (its start
+        # limit) starts again once the cause is repaired, not only once the limit
+        # expires (upstream #36359).
+        {"systemctl", ["--user", "reset-failed", @unit], :ignore},
+        # Not waiting for the MC to be up: it may wait on the MC holding its home.
+        {"systemctl", ["--user", "restart", "--no-block", @unit]}
+      ]
   end
 
   # A running task is ended first: `/Run` does nothing while it runs. The MC it ended may
@@ -720,6 +824,19 @@ defmodule HalC2.Service do
       {"launchctl", ["bootstrap", domain, path]}
     ]
   end
+
+  # The unit, written, as the service manager's to start at boot or login, without
+  # starting it now. A LaunchAgent reads its plist when it is next loaded.
+  defp register(:systemd, _path),
+    do: [
+      {"systemctl", ["--user", "daemon-reload"]},
+      {"systemctl", ["--user", "enable", @unit]}
+    ]
+
+  defp register(:schtasks, path),
+    do: [{"schtasks", ["/Create", "/F", "/TN", @task, "/XML", path]}]
+
+  defp register(:launchd, _path), do: []
 
   defp deactivate(:systemd, unit), do: [{"systemctl", ["--user", "disable", "--now", unit]}]
 
@@ -757,7 +874,12 @@ defmodule HalC2.Service do
   defp unit_home(nil), do: chosen_home()
   defp unit_home(_home), do: []
 
-  defp render(:systemd, home) do
+  # The variables a unit sets for the MC beyond PATH: its home's, and the address it
+  # listens on when other devices may reach it.
+  defp unit_vars(home, lan),
+    do: unit_home(home) ++ if(lan, do: [{"HAL_C2_MC_HOST", "0.0.0.0"}], else: [])
+
+  defp render(:systemd, home, lan) do
     {argv, cwd} = program(home)
     log = unit_value(log_path(), :path)
 
@@ -775,7 +897,10 @@ defmodule HalC2.Service do
         "NotifyAccess=all",
         "TimeoutStartSec=infinity",
         "WorkingDirectory=#{unit_value(cwd, :path)}",
-        for({name, dir} <- unit_home(home), do: "Environment=#{name}=#{unit_value(dir, :env)}"),
+        for(
+          {name, value} <- unit_vars(home, lan),
+          do: "Environment=#{name}=#{unit_value(value, :env)}"
+        ),
         "Environment=PATH=#{unit_value(System.get_env("PATH", ""), :env)}",
         "Environment=HAL_C2_WAIT_FOR_HOME=1",
         "ExecStart=#{Enum.map_join(argv, " ", &unit_value(&1, :exec))}",
@@ -807,12 +932,12 @@ defmodule HalC2.Service do
   # Task Scheduler starts no second copy of a running task (`IgnoreNew`); a second MC
   # on the same home, the task's own after an `/End`, waits for the first's to exit
   # (`HalC2.HomeLock`). Task Scheduler reads the definition as UTF-16.
-  defp render(:schtasks, home) do
+  defp render(:schtasks, home, lan) do
     {argv, cwd} = program(home)
     user = xml(System.get_env("USERNAME") || System.get_env("USER") || "")
 
     set =
-      for {name, value} <- [{"HAL_C2_WAIT_FOR_HOME", "1"} | unit_home(home)],
+      for {name, value} <- [{"HAL_C2_WAIT_FOR_HOME", "1"} | unit_vars(home, lan)],
           do: ~s(set "#{name}=#{windows_path(value)}" &&)
 
     words = Enum.map(argv, &~s("#{windows_path(&1)}"))
@@ -861,7 +986,7 @@ defmodule HalC2.Service do
     |> then(&(<<0xFF, 0xFE>> <> :unicode.characters_to_binary(&1, :utf8, {:utf16, :little})))
   end
 
-  defp render(:launchd, home) do
+  defp render(:launchd, home, lan) do
     {argv, cwd} = program(home)
 
     x =
@@ -873,7 +998,7 @@ defmodule HalC2.Service do
     log = x.(log_path())
 
     env =
-      [{"PATH", System.get_env("PATH", "")}, {"HAL_C2_WAIT_FOR_HOME", "1"} | unit_home(home)]
+      [{"PATH", System.get_env("PATH", "")}, {"HAL_C2_WAIT_FOR_HOME", "1"} | unit_vars(home, lan)]
       |> Enum.map_join("\n", fn {k, v} ->
         "    <key>#{k}</key>\n    <string>#{x.(v)}</string>"
       end)

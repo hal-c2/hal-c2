@@ -90,13 +90,16 @@ Feature: The terminal client's agents panel
     When the user chooses "Stop the worker" in the question
     Then the client requests an interrupt of the run the user was asked about
 
+  # The MC still lists its task as working: a subagent that never got a run, or a task the
+  # client missed the end of. Stop asks the MC to end the task (delegation.feature).
   @tui
-  Scenario: A worker with no run to interrupt is not stopped
+  Scenario: A worker with no run to interrupt is stopped without one
     Given the agents panel is open
     And the worker "Fix the tests" has no run to interrupt
     When the user selects the worker "Fix the tests" and presses "c"
-    Then the status says "Fix the tests has no run to interrupt."
-    And nothing was stopped
+    And the user chooses "Stop the worker" in the question
+    Then the client asks the MC to stop the worker "Fix the tests" without a run
+    And the status says "Asked Fix the tests to stop."
 
   @tui
   Scenario: A run that started while the user was asked is not stopped

@@ -360,7 +360,7 @@ Feature: Pairing a client with an environment
     Then the link is listed without its secret
     And the user must create another link to share
 
-  @shared @backlog-mobile @backlog-tui
+  @shared @backlog-mobile
   Scenario: Pairing again with a fresh link replaces a lost session
     Given a device whose session was revoked
     When the user pairs it again with a fresh link
@@ -510,6 +510,7 @@ Feature: Pairing a client with an environment
     Then the suggested command selects the same home as one quoted argument
 
   # Upstream #35069: pairing codes typed in hyphen- or space-separated groups are accepted.
+  # The TUI takes no typed code: it pairs only from a pairing link passed with --url.
   @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: A pairing code accepts spaces and hyphens between groups
     Given the MC issued the code "K7QX2MRP9TWD"

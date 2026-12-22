@@ -324,6 +324,7 @@ export function makeClusterClient(
     setThreadAutoSettle: (threadId, enabled) =>
       clientForThread(threadId).setThreadAutoSettle(threadId, enabled),
     stopSession: (threadId) => clientForThread(threadId).stopSession(threadId),
+    retryWorktreeSetup: (threadId) => clientForThread(threadId).retryWorktreeSetup(threadId),
     revertCheckpoint: (threadId, turnCount, restoreFiles) =>
       restoreFiles === undefined
         ? clientForThread(threadId).revertCheckpoint(threadId, turnCount)
