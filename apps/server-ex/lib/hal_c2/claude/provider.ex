@@ -838,10 +838,19 @@ defmodule HalC2.Claude.Provider do
   def load_instance(id) when is_binary(id), do: load([id])
 
   defp read_models(id) do
-    case capabilities(id, executable(id), true) do
-      {:ok, %{"models" => [_ | _] = models}} -> {:ok, models}
-      {:ok, _reply} -> :none
-      :error -> :error
+    env = HalC2.Settings.instance_env(id)
+    read = capabilities(id, executable(id), true)
+
+    # Variables that changed during the read (a proxy's newer models) make it stale, and
+    # the read their change started may have ended first: ask again.
+    if HalC2.Settings.instance_env(id) != env do
+      read_models(id)
+    else
+      case read do
+        {:ok, %{"models" => [_ | _] = models}} -> {:ok, models}
+        {:ok, _reply} -> :none
+        :error -> :error
+      end
     end
   end
 
@@ -1042,8 +1051,15 @@ defmodule HalC2.Claude.Provider do
       end
   end
 
+  # An instance behind a plugin's proxy lists what the proxy serves beside what the CLI
+  # reports; behind another endpoint nobody can say, so the manifest fills in.
   defp models(id, path) do
+    served = served_models(id)
+
     case reported(id) do
+      nil when served != [] ->
+        List.update_at(served, 0, &Map.put(&1, "isDefault", true))
+
       nil ->
         manifest_models(version(path))
 
@@ -1054,15 +1070,30 @@ defmodule HalC2.Claude.Provider do
           for model <- cli_models(reported, custom_endpoint?: custom?),
               do: Map.delete(model, "adapter")
 
-        if custom? do
-          merge_manifest_models(from_cli, manifest_models(version(path)))
-        else
-          from_cli
+        cond do
+          served != [] -> merge_models(from_cli, served)
+          custom? -> merge_models(from_cli, manifest_models(version(path)))
+          true -> from_cli
         end
     end
   end
 
-  defp merge_manifest_models(from_cli, manifest) do
+  defp served_models(id) do
+    for %{"slug" => slug} = model <-
+          (HalC2.Plugins.ProviderRoutes.models(id) || %{})["models"] || [] do
+      %{
+        "slug" => slug,
+        "name" => model["name"],
+        "aliases" => [],
+        "isCustom" => false,
+        "isDefault" => false,
+        "isLegacy" => model["isLegacy"] == true,
+        "capabilities" => custom_model_capabilities(slug)
+      }
+    end
+  end
+
+  defp merge_models(from_cli, others) do
     covered =
       for model <- from_cli,
           key <- [model["slug"] | model["aliases"] || []],
@@ -1074,7 +1105,7 @@ defmodule HalC2.Claude.Provider do
     has_default? = Enum.any?(from_cli, &(&1["isDefault"] == true))
 
     extra =
-      for model <- manifest,
+      for model <- others,
           keys =
             for(
               k <- [model["slug"] | model["aliases"] || []],
@@ -1104,7 +1135,8 @@ defmodule HalC2.Claude.Provider do
 
     covering =
       default &&
-        Enum.find(rows, &(&1 != default and resolved(&1) == resolved(default)))
+        (Enum.find(rows, &(&1 != default and resolved(&1) == resolved(default))) ||
+           Enum.find(rows, &(&1 != default and same_claude_5?(&1, default))))
 
     rows = if covering, do: List.delete(rows, default), else: rows
     default_value = (covering || default || %{})["value"]
@@ -1138,6 +1170,13 @@ defmodule HalC2.Claude.Provider do
   end
 
   defp resolved(row), do: String.downcase(row["resolvedModel"] || row["value"])
+
+  # A Claude 5 model has one window, so Claude Code's `claude-opus-5-6[1m]` for its
+  # default and `claude-opus-5-6` for `opus` are one model.
+  defp same_claude_5?(row, other) do
+    [a, b] = for row <- [row, other], do: String.replace_suffix(resolved(row), "[1m]", "")
+    a == b and claude_5?(a)
+  end
 
   # Whether the row's value names its model by an alias rather than by the model's
   # own id: `opus` does, `claude-opus-5-5[1m]` resolving to itself does not.

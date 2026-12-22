@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 
 import type { ScheduledTask } from "@hal-c2/contracts";
 
-import { fakeClient } from "../../../features/support/fakeClient.ts";
+import { fakeClient, project, shell } from "../../../features/support/fakeClient.ts";
 import { createHost } from "../host.ts";
 import type { TuiSettingsSectionState } from "../settingsSections.ts";
 
@@ -319,5 +319,64 @@ describe("following the tasks of a machine of the cluster", () => {
     fake.emitCluster();
     await host.settled();
     expect(laptop()).toBe(1);
+  });
+});
+
+describe("the project a task on another machine names", () => {
+  // Both machines have a project "api"; the merged shell keys the laptop's `env-laptop:api`.
+  it("is the laptop's project in the task list and in the editor's Project row", async () => {
+    const fake = fakeClient();
+    const remoteTask = {
+      id: "t1",
+      title: "Check Sentry",
+      prompt: "Look at Sentry",
+      enabled: true,
+      schedule: { type: "fixed_time", timeOfDay: "09:00" },
+      projectId: "api",
+      threadId: null,
+      workspaceStrategy: { type: "root" },
+      modelSelection: { instanceId: "codex", model: "gpt-x" },
+      lastRunStatus: "never",
+      runCount: 0,
+      nextRunAt: "2099-01-01T09:00:00.000Z",
+    } as unknown as ScheduledTask;
+    fake.settings.on("scheduledTasks.list", (_payload, environmentId) => ({
+      tasks: environmentId === "env-laptop" ? [remoteTask] : [],
+    }));
+    fake.cluster.members = [
+      {
+        id: "env-laptop",
+        label: "Laptop",
+        addresses: ["env-laptop.example:47730"],
+        version: "1.4.0",
+        connected: true,
+      },
+    ];
+    const host = createHost({
+      client: fake.client,
+      size: { columns: 120, rows: 40 },
+      log: () => {},
+    });
+    fake.connect();
+    const projects = [
+      { ...project, id: "api", title: "This machine api" },
+      { ...project, id: "env-laptop:api", title: "Laptop api" },
+    ] as unknown as Parameters<typeof shell>[1];
+    fake.emitShell(shell([], projects));
+    const page = () =>
+      (host.state.get("settingsSection") as TuiSettingsSectionState).lines.join("\n");
+
+    host.dispatch("section.open", { id: "scheduledTasks" });
+    await host.settled();
+    host.dispatch("section.activate", { id: "machine" });
+    await host.settled();
+    expect(page()).toContain("Laptop api · Look at Sentry");
+    expect(page()).not.toContain("This machine api");
+
+    host.dispatch("section.activate", { id: "task-t1" });
+    await host.settled();
+    expect(page()).toMatch(/Project\s+Laptop api/);
+    expect(page()).not.toContain("This machine api");
+    host.destroy();
   });
 });

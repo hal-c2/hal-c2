@@ -422,6 +422,53 @@ defmodule HalC2.ClaudeProviderTest do
     refute "fastMode" in no_effort_ids
   end
 
+  test "behind a plugin's proxy, the models it serves stand in for the manifest's" do
+    start_supervised!(HalC2.Plugins.ProviderRoutes)
+    :ok = HalC2.Plugins.ProviderRoutes.mark_active("proxy")
+
+    row = fn slug, name, legacy? -> %{"slug" => slug, "name" => name, "isLegacy" => legacy?} end
+
+    served = [
+      row.("claude-opus-5-6", "Claude Opus 5.6", false),
+      row.("claude-opus-5-5-high", "Claude Opus 5.5 (High)", true)
+    ]
+
+    {:ok, _} =
+      HalC2.Plugins.ProviderRoutes.put_models("proxy", %{
+        "claudeAgent" => %{
+          "models" => served,
+          "env" => %{
+            "ANTHROPIC_DEFAULT_OPUS_MODEL" => "claude-opus-5-6",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME" => "Opus 5.6"
+          }
+        }
+      })
+
+    # Until the CLI answers, and when it cannot say, they are the list.
+    assert [
+             %{"slug" => "claude-opus-5-6", "isDefault" => true},
+             %{"slug" => "claude-opus-5-5-high", "isDefault" => false, "isLegacy" => true}
+           ] = models()
+
+    reports(@reported)
+    :ok = Provider.load()
+
+    # The CLI's rows, with "opus" the proxy's newest and its default (`[1m]`) the same
+    # model, then only what they do not name already.
+    assert Enum.map(models(), & &1["slug"]) == [
+             "opus",
+             "claude-fable-5-1[1m]",
+             "sonnet",
+             "claude-haiku-4-5-20251001",
+             "claude-opus-5-5-high"
+           ]
+
+    assert %{"name" => "Opus 5.6", "resolvedModel" => "claude-opus-5-6", "isDefault" => true} =
+             model("opus")
+
+    assert "effort" in descriptor_ids(model("claude-opus-5-5-high"))
+  end
+
   test "custom-endpoint instance merges missing manifest models and keeps effort/fastMode launch parity",
        %{tmp_dir: dir} do
     # Wrap the repo's fake_claude.py in an executable script so `binaryPath` can run it directly
