@@ -1505,6 +1505,30 @@ defmodule HalC2.OrchestrationTest do
       assert is_binary(pinned) and is_binary(archived)
     end
 
+    # A newer turn running does not hide the one that finished before it.
+    test "marking a thread unread while a newer turn runs reads back to the finished one" do
+      thread_id = launch("list the files")
+      state = await_run(thread_id, "completed")
+      [finished] = StreamState.list(state, "run")
+
+      running =
+        Map.merge(finished, %{
+          "id" => "run-newer-#{System.unique_integer([:positive])}",
+          "ordinal" => finished["ordinal"] + 1,
+          "status" => "running",
+          "completedAt" => nil
+        })
+
+      {:ok, _} =
+        HalC2.Streams.commit(thread_id, :thread, [{"run", running["id"], %{"s" => running}}])
+
+      assert {:ok, _} =
+               Orchestration.dispatch(%{"type" => "thread.mark-unread", "threadId" => thread_id})
+
+      assert thread(thread_id)["lastVisitedAt"] ==
+               HalC2.Projection.JS.iso(HalC2.Projection.JS.epoch_ms(finished["completedAt"]) - 1)
+    end
+
     test "an access change names the version of the rows that holds it" do
       thread_id = launch("list the files")
       _ = await_run(thread_id, "completed")

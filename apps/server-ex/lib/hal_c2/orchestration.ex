@@ -6164,12 +6164,18 @@ defmodule HalC2.Orchestration do
 
   defp refusal(_type, _command, _thread, _state), do: nil
 
-  # Marking a thread unread puts its read watermark just before the latest run finished,
-  # so the finished turn reads as unseen on every device; a thread with no finished run
-  # has nothing to be unread. A snooze that already ran out goes too, or its wake would
-  # still show over the turn the user wanted back.
+  # Marking a thread unread puts its read watermark just before the latest finished run
+  # finished, so that turn reads as unseen on every device, even while a newer one runs;
+  # a thread with no finished run has nothing to be unread. A snooze that already ran out
+  # goes too, or its wake would still show over the turn the user wanted back.
   defp unread_fields("thread.mark-unread", state, thread, at) do
-    completed = HalC2.Projection.Shell.latest_run(StreamState.list(state, "run"))["completedAt"]
+    completed =
+      state
+      |> StreamState.list("run")
+      |> Enum.map(& &1["completedAt"])
+      |> Enum.filter(&is_binary/1)
+      |> Enum.max_by(&JS.epoch_ms/1, fn -> nil end)
+
     until = JS.epoch_ms(thread["snoozedUntil"])
 
     cond do
