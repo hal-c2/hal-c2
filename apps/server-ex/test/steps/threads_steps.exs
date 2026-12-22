@@ -918,6 +918,121 @@ defmodule HalC2.Steps.Threads do
     context
   end
 
+  # The run sits in a `delegate_task` call in wait mode beside its task's own item, as
+  # `HalC2.Orchestration.Delegation` records them; the row's status words are the
+  # desktop's (`HalC2.Push.Alerts`, mirroring `sidebar::status`).
+  step "the agent of {string} is waiting on a task it delegated and doing nothing else",
+       %{args: [thread]} = context do
+    run = "run-#{System.unique_integer([:positive])}"
+
+    context
+    |> World.add_run(thread, "running", nil, %{"id" => run})
+    |> put_item(thread, run, "turn-item:subagent:task-1", %{"type" => "subagent"})
+    |> put_item(thread, run, "call-delegate", %{
+      "type" => "dynamic_tool",
+      "toolName" => "mcp__hal-c2__delegate_task",
+      "input" => %{"mode" => "wait", "title" => "Review the index"}
+    })
+    |> Map.merge(%{status_thread: thread, status_run: run})
+  end
+
+  step "{string} has an agent working that asked a question it does not wait on",
+       %{args: [thread]} = context do
+    run = "run-#{System.unique_integer([:positive])}"
+    context = World.add_run(context, thread, "running", nil, %{"id" => run})
+
+    context
+    |> put_item(thread, run, "call-search", %{"type" => "command_execution"})
+    |> ask(thread, run, "request-async", "user_input")
+    |> Map.merge(%{status_thread: thread, status_run: run})
+  end
+
+  step "the user looks at the thread list", context do
+    :ok = HalC2.Streams.flush_shell(World.thread_id(context, context.status_thread))
+    context
+  end
+
+  step "the row for {string} reads {string}", %{args: [thread, word]} = context do
+    assert sidebar_status(context, thread) == status_of(word)
+    context
+  end
+
+  step "it reads {string} again once the task ends and the turn carries on",
+       %{args: [word]} = context do
+    %{status_thread: thread, status_run: run} = context
+
+    context =
+      context
+      |> put_item(thread, run, "call-delegate", %{"status" => "completed"})
+      |> put_item(thread, run, "call-build", %{"type" => "command_execution"})
+
+    assert sidebar_status(context, thread) == status_of(word)
+    # The turn waits on the task once more for what follows.
+    context
+    |> put_item(thread, run, "call-build", %{"status" => "completed"})
+    |> put_item(thread, run, "call-wait", %{
+      "type" => "dynamic_tool",
+      "toolName" => "hal-c2.hal_c2_thread_wait",
+      "input" => %{"threadIds" => ["child"]}
+    })
+  end
+
+  step "an approval or a question still wins over Waiting", context do
+    %{status_thread: thread, status_run: run} = context
+    assert sidebar_status(context, thread) == "waiting"
+    context = ask(context, thread, run, "request-approval", "approval")
+    assert sidebar_status(context, thread) == "approval"
+
+    context =
+      context
+      |> World.put_entity(thread, "runtime-request", "request-approval", %{
+        "s" => %{"status" => "resolved", "resolvedAt" => World.iso_from_now(0)}
+      })
+      |> ask(thread, run, "request-question", "user_input")
+
+    assert sidebar_status(context, thread) == "input"
+    context
+  end
+
+  step "{string} is shown as waiting for an answer", %{args: [thread]} = context do
+    assert %{"kind" => "user_input"} = World.row(context, thread)["pendingRuntimeRequest"]
+    assert sidebar_status(context, thread) == "input"
+    context
+  end
+
+  # The Working section lists the rows whose status is working or waiting.
+  step "it is not in the Working section", context do
+    refute sidebar_status(context, context.status_thread) in ~w(working waiting)
+    context
+  end
+
+  defp put_item(context, thread, run, id, fields) do
+    item = Map.merge(%{"id" => id, "runId" => run, "status" => "running"}, fields)
+    World.put_entity(context, thread, "turn-item", id, %{"s" => item})
+  end
+
+  defp ask(context, thread, run, id, kind) do
+    World.put_entity(context, thread, "runtime-request", id, %{
+      "s" => %{
+        "id" => id,
+        "nodeId" => "node:#{id}",
+        "runId" => run,
+        "kind" => kind,
+        "status" => "pending",
+        # A question the agent does not wait on is answered by a message.
+        "responseCapability" => if(kind == "user_input", do: %{"type" => "message"}),
+        "createdAt" => World.iso_from_now(0),
+        "resolvedAt" => nil
+      }
+    })
+  end
+
+  defp sidebar_status(context, thread),
+    do: HalC2.Push.Alerts.thread("env", World.row(context, thread), "shop").status
+
+  defp status_of("Waiting"), do: "waiting"
+  defp status_of("Working"), do: "working"
+
   # Today at a wall-clock time, as the ISO text a client sends.
   defp clock(hour, minute),
     do:

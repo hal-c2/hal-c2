@@ -1245,8 +1245,9 @@ defmodule HalC2.Mcp.Tools do
     do: HalC2.Orchestration.Settlement.snoozed?(row, System.system_time(:millisecond))
 
   # A thread's status as lists and reads report it: its run's, or `waiting` while its turn
-  # ended and work it waits on still runs, as the sidebar's Waiting pill has it
-  # (`HalC2.Projection.BackgroundWork.holding/1`; upstream #34674, #33858).
+  # ended and work it waits on still runs, or its turn does nothing but wait on another
+  # thread, as the sidebar's Waiting pill has it (`HalC2.Projection.BackgroundWork`;
+  # upstream #34674, #33858, #21500).
   defp status(row) do
     if row["pendingBackgroundTasks"] not in [nil, []],
       do: "waiting",
