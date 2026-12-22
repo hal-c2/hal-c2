@@ -1503,9 +1503,14 @@ export function createComposer(options: ComposerOptions): Composer {
           emptyText: "nothing to choose",
           rows: [],
         };
-  /** The model picker is always searchable; a choice picker when its asker says so. */
+  /**
+   * The model picker is searchable once it has models to search (and while a search
+   * finds none); a choice picker when its asker says so.
+   */
   const isSearchable = (shown: Picker) =>
-    shown.kind === "model" || shown.request?.searchable === true;
+    shown.kind === "model"
+      ? shown.status === "ready" || (shown.query ?? "") !== ""
+      : shown.request?.searchable === true;
   const pickerRows = () =>
     picker ? Math.max(picker.options.length, 1) * 2 + 3 + (isSearchable(picker) ? 1 : 0) : 0;
   /** Narrow a searchable menu to the options whose label or description holds the query. */
