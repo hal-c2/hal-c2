@@ -533,10 +533,10 @@ defmodule HalC2.Service do
   defp no_update_pending do
     with target when target != nil <- HalC2.Upgrade.restarting_into(),
          {_manager, _name, _path} <- running_here() do
-      HalC2.Upgrade.keep_start(target)
-
-      {:error,
-       "A remote update to #{target} is still pending, so the service was left alone. Wait for it to finish, then retry."}
+      refuse(
+        target,
+        "A remote update to #{target} is still pending, so the service was left alone. Wait for it to finish, then retry."
+      )
     else
       _ -> :ok
     end
@@ -551,9 +551,6 @@ defmodule HalC2.Service do
          ran when ran != nil <- last_run(),
          {:ok, new} <- Version.parse(version),
          :lt <- Version.compare(new, ran) do
-      # The version it was to start on, which may be a newer one still.
-      HalC2.Upgrade.keep_start(version_in(restart_pending_path()) || ran)
-
       flags =
         if(opts[:lan], do: ["--lan"], else: []) ++
           if(opts[:start] == false, do: ["--no-start"], else: [])
@@ -564,10 +561,26 @@ defmodule HalC2.Service do
           " "
         )
 
-      {:error,
-       "The background service runs #{ran}, and this is the older #{version}, so it was left alone. Run `#{command}` to move it back to #{version}."}
+      # The version it was to start on may be a newer one still.
+      refuse(
+        version_in(restart_pending_path()) || ran,
+        "The background service runs #{ran}, and this is the older #{version}, so it was left alone. Run `#{command}` to move it back to #{version}."
+      )
     else
       _ -> :ok
+    end
+  end
+
+  # An install that is refused leaves the service's next start on `next`, and says so when
+  # it could not.
+  defp refuse(next, message) do
+    case HalC2.Upgrade.keep_start(next) do
+      :ok ->
+        {:error, message}
+
+      {:error, reason} ->
+        {:error,
+         "#{message} The service's next start may run #{HalC2.Upgrade.version()} all the same: #{reason}"}
     end
   end
 

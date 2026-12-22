@@ -784,8 +784,13 @@ defmodule HalC2.Upgrade do
 
   defp set_start_version(root, target) do
     path = start_data(root)
-    [erts | _] = path |> File.read!() |> String.split()
-    erts = (manifest_of(root, target) || %{})["erts"] || erts
+
+    erts =
+      case path |> File.read!() |> String.split() do
+        [erts | _] -> (manifest_of(root, target) || %{})["erts"] || erts
+        [] -> raise "#{path} is empty"
+      end
+
     File.write!(path <> ".new", "#{erts} #{target}\n")
     File.rename!(path <> ".new", path)
   end
@@ -794,7 +799,8 @@ defmodule HalC2.Upgrade do
   For an `install` of this version that was refused: the next start runs `version`, when
   this release root has it. A single-file MC (`rel/hal-c2-mc.sh`) unpacks itself and
   names its own version as the one to start before the command it was given runs; its
-  marker goes too, so running the file again does the same again.
+  marker goes too, so running the file again does the same again. `{:error, reason}` when
+  that could not be undone, and the next start may run this version.
   """
   # Paths under the MC's own release root, for a version its own files name.
   # sobelow_skip ["Traversal.FileModule"]
@@ -807,6 +813,8 @@ defmodule HalC2.Upgrade do
     end
 
     :ok
+  rescue
+    error -> {:error, Exception.message(error)}
   end
 
   defp start_data(root), do: Path.join([root, "releases", "start_erl.data"])

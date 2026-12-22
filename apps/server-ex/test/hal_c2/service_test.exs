@@ -285,6 +285,67 @@ defmodule HalC2.ServiceTest do
     assert {:ok, _} = Service.install()
   end
 
+  # The release root names this version as the next to start, and that cannot be undone.
+  describe "a refused install that cannot put the next start back" do
+    setup %{tmp_dir: dir} do
+      on_exit(fn ->
+        :persistent_term.erase({HalC2.Upgrade, :version})
+        System.delete_env("RELEASE_ROOT")
+      end)
+
+      version("1.4.0")
+      {:ok, _} = Service.install()
+      version("1.3.0")
+      root = Path.join(dir, "release")
+      release(root, ["1.3.0", "1.4.0", "9.9.9"])
+      System.put_env("RELEASE_ROOT", root)
+      %{start: Path.join(root, "releases/start_erl.data")}
+    end
+
+    for refusal <- [:downgrade, :update_pending], broken <- [:missing, :empty, :unwritable] do
+      test "still says #{refusal}, and what may start, with start_erl.data #{broken}",
+           %{log: log, start: start} do
+        refusal = refuse(unquote(refusal))
+        reason = break(unquote(broken), start)
+        calls = Storage.service_calls(log)
+
+        assert {:error, message} = Service.install()
+        assert message =~ refusal
+        assert message =~ " The service's next start may run 1.3.0 all the same: "
+        assert message =~ reason
+        assert Storage.service_calls(log) == calls
+        # The single-file MC unpacks again, and writes start_erl.data anew.
+        refute File.exists?(Path.join(Path.dirname(start), "1.3.0.installed"))
+      end
+    end
+  end
+
+  defp refuse(:downgrade), do: "runs 1.4.0, and this is the older 1.3.0, so it was left alone."
+
+  defp refuse(:update_pending) do
+    outcome = Path.join([HalC2.Paths.data_dir(), "upgrades", "outcome.json"])
+    File.mkdir_p!(Path.dirname(outcome))
+    File.write!(outcome, ~s({"status":"restarting","targetVersion":"9.9.9"}))
+    "A remote update to 9.9.9 is still pending, so the service was left alone."
+  end
+
+  # Breaks the file at `start`; what the refusal says of it.
+  defp break(:missing, start) do
+    File.rm!(start)
+    "could not read file #{inspect(start)}: no such file or directory"
+  end
+
+  defp break(:empty, start) do
+    File.write!(start, "")
+    "#{start} is empty"
+  end
+
+  # A directory where the new file goes, which stops root too.
+  defp break(:unwritable, start) do
+    File.mkdir!(start <> ".new")
+    "could not write to file #{inspect(start <> ".new")}: illegal operation on a directory"
+  end
+
   test "a service from before it kept its version runs the version before this one" do
     on_exit(fn -> :persistent_term.erase({HalC2.Upgrade, :version}) end)
     version("1.4.0")
