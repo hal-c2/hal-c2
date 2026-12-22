@@ -672,7 +672,7 @@ function presentActivity(
 
 /** What the adapter adds to the legacy thread shape for the terminal's timeline. */
 export interface TuiThreadExtras {
-  /** Codex's own goal for the thread (`/goal`), as its provider thread keeps it. */
+  /** The provider's own goal for the thread (`/goal`), as its provider thread keeps it. */
   readonly goal?: {
     readonly objective: string;
     readonly status:
@@ -682,6 +682,8 @@ export interface TuiThreadExtras {
       | "usage_limited"
       | "budget_limited"
       | "complete";
+    /** Claude: how often its Stop hook checked the goal. */
+    readonly checks?: number;
   };
   /** Work the provider still runs after the turn settled (monitors, background commands). */
   readonly pendingBackgroundTasks?: ReadonlyArray<{
@@ -1101,7 +1103,15 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     ],
     ...(pendingBackgroundTasks.length > 0 ? { pendingBackgroundTasks } : {}),
     ...(providerThread?.goal
-      ? { goal: { objective: providerThread.goal.objective, status: providerThread.goal.status } }
+      ? {
+          goal: {
+            objective: providerThread.goal.objective,
+            status: providerThread.goal.status,
+            ...(providerThread.goal.checks === undefined
+              ? {}
+              : { checks: providerThread.goal.checks }),
+          },
+        }
       : {}),
     ...(projection.subagents.length > 0
       ? {

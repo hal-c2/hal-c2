@@ -585,6 +585,20 @@ defmodule HalC2.ProviderUsageLimitsTest do
              })
   end
 
+  # Anthropic renamed Max 5x to Max and Max 20x to Ultra; the CLI still reports the old ids.
+  test "a Claude subscription is labelled by its current plan name" do
+    for {subscription, label} <- [
+          {"claude_max_5x_subscription", "Claude Max Subscription"},
+          {"max5", "Claude Max Subscription"},
+          {"claude_max_20x_subscription", "Claude Ultra Subscription"},
+          {"max20", "Claude Ultra Subscription"},
+          {"max", "Claude Max Subscription"}
+        ] do
+      assert Claude.account(%{"subscriptionType" => subscription}) ==
+               %{"type" => subscription, "label" => label}
+    end
+  end
+
   test "API key accounts are unsupported and ignore turn updates" do
     System.put_env("FAKE_CODEX_ACCOUNT", "apiKey")
     System.put_env("FAKE_CLAUDE_USAGE", "unsupported")

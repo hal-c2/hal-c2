@@ -510,7 +510,8 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
     );
   }
 
-  // Codex's own goal for the thread: what it works toward, and why it is not (paused, limited).
+  // The provider's own goal for the thread: what it works toward, why it is not (paused,
+  // limited), and whether it is done.
   const goal = (detail as OrchestrationThread & TuiThreadExtras).goal;
   if (showingLatest && goal) {
     items.push(
@@ -529,6 +530,13 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
                     : palette.warning,
               }),
               chunk(` · ${goal.objective}`, { fg: palette.dim }),
+              ...(goal.checks === undefined
+                ? []
+                : [
+                    chunk(` · ${`${goal.checks} check${goal.checks === 1 ? "" : "s"}`}`, {
+                      fg: palette.dim,
+                    }),
+                  ]),
             ),
           ),
         ],
