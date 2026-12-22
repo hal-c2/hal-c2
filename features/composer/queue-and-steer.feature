@@ -694,7 +694,7 @@ Feature: Follow-ups while the agent is working
     Then "/goal ship the fix" is queued behind the running turn
 
   # Upstream #25426: a goal on any other provider keeps the old behaviour.
-  @mc @shared @plugin-opencode @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @mc @shared @plugin-opencode @backlog-desktop @backlog-mobile @priority-low
   Scenario: A goal on another provider does not stop the turn
     Given the thread runs on OpenCode
     When the user sends "/goal ship the fix"
@@ -703,7 +703,7 @@ Feature: Follow-ups while the agent is working
   # Upstream #24138: a follow-up sent while the provider compacted its context on its own was
   # queued as a turn of its own the agent never saw; only a /compact the user sent is its own turn.
   # The MC decides: it refuses a steer only into a run a bare /compact or /logout started.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: A steer during a compaction the provider started on its own steers the turn
     Given follow-ups steer
     And the running turn is compacting its context on its own
