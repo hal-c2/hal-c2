@@ -66,6 +66,16 @@ pub fn approval_title(kind: &str) -> &'static str {
     }
 }
 
+/// Why a Full access thread still asked (an approval's `fullAccessOverride`),
+/// in apps/tui/src/approvals.ts's words; empty for any other approval.
+pub fn full_access_why(full_access_override: &str) -> &'static str {
+    match full_access_override {
+        "provider_check" => "Full access still asks: Claude's own safety check",
+        "ask_rule" => "Full access still asks: your ask rule",
+        _ => "",
+    }
+}
+
 /// Whether the user could answer a question: either it offers options, or it
 /// allows a custom answer (`allowCustomAnswer` defaults to `true`).
 pub fn question_answerable(question: &Obj) -> bool {
@@ -481,6 +491,19 @@ mod tests {
 
     fn obj(value: Json) -> Obj {
         value.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn only_a_full_access_override_says_why_it_asked() {
+        assert_eq!(
+            full_access_why("provider_check"),
+            "Full access still asks: Claude's own safety check"
+        );
+        assert_eq!(
+            full_access_why("ask_rule"),
+            "Full access still asks: your ask rule"
+        );
+        assert_eq!(full_access_why(""), "");
     }
 
     #[test]

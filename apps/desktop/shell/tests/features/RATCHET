@@ -2088,8 +2088,17 @@ preview/surfaces.feature: The user zooms a page through the preset steps [25%, o
 preview/surfaces.feature: The user zooms a page through the preset steps [500%, in, 500%]
 preview/surfaces.feature: Two configured addresses that differ only by their anchor are one suggestion
 preview/surfaces.feature: Zooming the app does not zoom the page in a browser tab
+providers/claude.feature: A Claude approval in Full access says why Claude asked [Claude's own safety check on a recursive delete, Claude's own safety check]
+providers/claude.feature: A Claude approval in Full access says why Claude asked [an ask rule in the user's Claude permissions, the user's ask rule]
+providers/claude.feature: A Claude approval in Supervised mode carries no Full access explanation
+providers/claude.feature: A Claude approval that may not be remembered offers no "always allow"
+providers/claude.feature: A Claude command approval shows the command, not Claude's description of it
 providers/claude.feature: A Claude monitor shows as background work, not as a command
 providers/claude.feature: A Claude monitor stays listed while the next turn runs
+providers/claude.feature: A Claude whose settings restrict bypass still asks the user in Full access
+providers/claude.feature: An MCP tool on Claude asks the user before it goes on
+providers/claude.feature: An approval Claude withdraws closes as cancelled
+providers/claude.feature: Claude reports its refusal to bypass permissions as root
 providers/codex.feature: A plan Codex marked finished can still be implemented
 providers/models.feature: A hidden model can be shown again
 providers/models.feature: Favourite, hidden and ordered models are remembered on the device
