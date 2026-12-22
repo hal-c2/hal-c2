@@ -490,6 +490,22 @@ defmodule HalC2.Steps.SourceControl.Maintenance do
     context
   end
 
+  step "its worktree has a changed submodule {string} that git is set to ignore",
+       %{args: [name]} = context do
+    path = await_worktree(context.thread)
+    submodule = Path.join(path, name)
+    File.mkdir_p!(submodule)
+    World.git!(submodule, ~w(init -q))
+    World.commit!(submodule, %{"a.txt" => "one\n"}, "one")
+    World.git!(path, ["-c", "advice.addEmbeddedRepo=false", "add", name])
+    World.git!(path, ["commit", "-q", "-m", "chore(deps): add #{name}"])
+    World.commit!(submodule, %{"a.txt" => "two\n"}, "two")
+    assert World.git!(path, ~w(status --porcelain)) =~ name
+    World.git!(path, ~w(config diff.ignoreSubmodules all))
+    assert World.git!(path, ~w(status --porcelain)) == ""
+    context
+  end
+
   step "its worktree has a file git ignores", context do
     path = await_worktree(context.thread)
     exclude = World.git!(path, ~w(rev-parse --path-format=absolute --git-path info/exclude))

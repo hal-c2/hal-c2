@@ -578,13 +578,14 @@ defmodule HalC2Plugins.Maintenance do
 
   # Nothing in the worktree at `path` is left out of its branch. A merge is asked
   # for apart from the files: one resolved to HEAD's tree changes none. What counts
-  # as changed is what Create PR counts: untracked files too, ignored ones never.
+  # as changed is what Create PR counts: untracked files too, a submodule whatever
+  # `diff.ignoreSubmodules` says, ignored files never.
   # sobelow_skip ["Traversal.FileModule"]
   defp committed(path) do
     with {:ok, git_dir} <- read_git(path, ["rev-parse", "--absolute-git-dir"]),
          {:ok, status} <-
            read_git(path, ~w(--no-optional-locks status --porcelain -z --no-renames
-                             --untracked-files=normal)) do
+                             --untracked-files=normal --ignore-submodules=none)) do
       files =
         for <<_::binary-size(3), file::binary>> <- :binary.split(status, <<0>>, [:global]),
             do: file

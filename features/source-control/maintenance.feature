@@ -208,6 +208,14 @@ Feature: Repository maintenance
       And nothing was pushed
 
     @mc
+    Scenario: A changed submodule keeps the pull request waiting even when git is set to ignore it
+      Given a maintenance run on "acme/api" waiting with a commit
+      And its worktree has a changed submodule "dep" that git is set to ignore
+      When the user opens its pull request
+      Then the run waits again, told "The worktree has uncommitted changes (dep)."
+      And nothing was pushed
+
+    @mc
     Scenario: A merge waiting on its commit keeps the pull request waiting
       Given a maintenance run on "acme/api" waiting with a commit
       And a merge with no changes against HEAD waits in its worktree
