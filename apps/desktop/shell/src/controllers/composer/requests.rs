@@ -17,7 +17,7 @@ use super::text::{
 };
 use super::{
     Composer, ModeKind, Recall, SettingMode, back, find_attachment, now_iso, publish_everywhere,
-    string, thread_of, toast, toast_error, unanswered, uuid,
+    same_selection, stale_selection, string, thread_of, toast, toast_error, unanswered, uuid,
 };
 use crate::composer_model as model;
 use crate::controller;
@@ -1200,7 +1200,13 @@ impl Composer {
                         // Only this save's pick goes: a newer one, made
                         // against its own base, speaks for itself, whether
                         // its save is still to come or a send carried it.
-                        if current && c.pick_generation.get(&target).copied() == generation {
+                        // A thread already on the pick (a send carried it,
+                        // or another client chose it too) holds it as a
+                        // saved pick: it stays, and nothing was refused.
+                        if current
+                            && c.pick_generation.get(&target).copied() == generation
+                            && !same_selection(&stale_selection(&error.detail), &pick)
+                        {
                             kept::edit_draft(engine, &target, kept::Draft::drop_picks);
                             kept::save(engine);
                             c.toast_stale(
