@@ -2122,6 +2122,10 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     %{lookup: {_ref, _again, pid}} = :sys.get_state(watcher(context))
     # Opening the gate to write waits until the lookup reads it: its counts are read.
     {:ok, gate} = File.open(gate, [:write, :raw])
+    # The reads this end and the client coming back started land before the merge: one
+    # still running would publish the merge's counts now, before the turn ends, and the
+    # turn's own read would then find nothing new to send.
+    HalC2.Test.VcsWatch.settle(watcher(context))
     git(context, ~w(merge -q --no-edit origin/feature/tax))
     Map.merge(context, %{late_lookup: pid, gate: gate})
   end
