@@ -1,13 +1,13 @@
 defmodule HalC2.ExileSpawnFailureTest do
   # hal-c2/hal-c2#1682: Exile's spawner handshake can fail after `start_link` returned
-  # (`startup failed during accept`), when its process ends before it ever ran the
-  # program. TMPDIR is process-wide, so the tests here run alone.
+  # (`startup failed during await_ready`, say), when its process ends before it ever ran
+  # the program. TMPDIR is process-wide, so the tests here run alone.
   use ExUnit.Case, async: false
 
   @moduletag :tmp_dir
 
   # A TMPDIR whose socket paths are past a unix socket's 108 bytes makes the handshake
-  # fail at its bind, every time, in the same place an accept fails under load.
+  # fail at its bind (reported as `listen`), every time, before the helper ever starts.
   setup %{tmp_dir: dir} do
     long = Path.join(dir, String.duplicate("d", 120))
     File.mkdir_p!(long)
@@ -33,7 +33,7 @@ defmodule HalC2.ExileSpawnFailureTest do
     end)
 
     assert_receive {:started, {:error, {:spawn_failed, message}}}, 10_000
-    assert message =~ "startup failed during bind"
+    assert message =~ "startup failed during listen"
   end
 
   # Codex's entry reads its version through Exile, in a task linked to the caller.
