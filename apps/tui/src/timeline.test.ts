@@ -169,6 +169,40 @@ describe("turn folds", () => {
   });
 });
 
+describe("an interrupted turn's fold label", () => {
+  const foldLabel = (extra: Record<string, unknown>) => {
+    const rows = deriveTimelineEntries(
+      [
+        message("u1", "user", "2026-06-19T00:00:00.000Z", { turnId: "t1" }),
+        message("c1", "assistant", "2026-06-19T00:00:02.000Z", { turnId: "t1" }),
+      ],
+      [toolActivity("a1", "2026-06-19T00:00:01.000Z", "t1")],
+      latestTurn({
+        turnId: "t1",
+        state: "interrupted",
+        startedAt: "2026-06-19T00:00:00.000Z",
+        completedAt: "2026-06-19T00:00:30.000Z",
+        ...extra,
+      }),
+    );
+    const fold = rows.find((r) => r.kind === "turn-fold");
+    if (fold?.kind !== "turn-fold") throw new Error("expected a turn-fold row");
+    return fold.label;
+  };
+
+  it("says the user stopped a run they stopped", () => {
+    expect(foldLabel({})).toBe("You stopped after 30s");
+  });
+
+  it("names the restart that cut a run off, not the user", () => {
+    expect(foldLabel({ cutOffBy: "restart" })).toBe("Server restarted");
+  });
+
+  it("names the clean shutdown that cut a run off, not the user", () => {
+    expect(foldLabel({ cutOffBy: "shutdown" })).toBe("Server shut down");
+  });
+});
+
 describe("formatDuration", () => {
   it("renders sub-minute and minute buckets like the web", () => {
     expect(formatDuration(5_000)).toBe("5s");

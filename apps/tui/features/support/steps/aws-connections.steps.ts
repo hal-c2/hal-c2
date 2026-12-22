@@ -9,7 +9,15 @@ import { expect } from "bun:test";
 import { step } from "../../steps.ts";
 import { pressKey, settle } from "../world.ts";
 import { runPaletteCommand } from "./controls.steps.ts";
-import { chooseRow, connected, fillField, mc, pageText, paneWords } from "../settingsWorld.ts";
+import {
+  chooseRow,
+  connected,
+  fillField,
+  mc,
+  pageText,
+  paneWords,
+  sectionState,
+} from "../settingsWorld.ts";
 import type { World } from "../world.ts";
 
 const ACCOUNT = "111111111111";
@@ -234,6 +242,11 @@ const inDetail = (ctx: World) => pageText(ctx).includes("Check who it signs in a
 
 /** Back to the list, from a connection's actions. */
 async function toList(ctx: World): Promise<void> {
+  aws(ctx);
+  await connected(ctx);
+  if (sectionState(ctx).id !== "aws") {
+    await runPaletteCommand(ctx, "AWS connections");
+  }
   await settle(ctx);
   if (inDetail(ctx)) {
     await pressKey(ctx, "Escape");
@@ -248,17 +261,6 @@ async function openConnection(ctx: World, name: string): Promise<void> {
   expect(inDetail(ctx), `the actions of ${name}:\n${pageText(ctx)}`).toBe(true);
   expect(pageText(ctx)).toContain(name);
 }
-
-async function openPage(ctx: World): Promise<void> {
-  aws(ctx);
-  await connected(ctx);
-  await runPaletteCommand(ctx, "AWS connections");
-  await settle(ctx);
-}
-
-step("the user has opened the Integrations settings", async (ctx: World) => {
-  await openPage(ctx);
-});
 
 step("the AWS config has the SSO profile {string}", async (ctx: World, profile: string) => {
   aws(ctx).profiles.push(profile);

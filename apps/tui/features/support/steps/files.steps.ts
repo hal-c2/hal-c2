@@ -345,6 +345,27 @@ step("the user can scroll through the file and go back to the tree", async (ctx:
   expect(files(ctx).viewer).toBeNull();
 });
 
+// Upstream #29409: the viewer reads the file again on every open, never a copy of an earlier read.
+const EDITED = "export const edited = 'by the agent';";
+step("the user closed a file and an agent edited it on the host", async (ctx: FilesWorld) => {
+  await openFile(ctx, "src/app.ts");
+  expect(files(ctx).viewer).toMatchObject({ path: "src/app.ts", status: "ready" });
+  expect(files(ctx).viewer!.text).toContain("export const line1: number = 1;");
+  await pressKey(ctx, "Esc");
+  await settle(ctx);
+  expect(files(ctx)).toMatchObject({ open: true, viewer: null });
+  ctx.files = { ...ctx.files, "src/app.ts": `${EDITED}\n` };
+});
+step("the user reopens the file", (ctx: FilesWorld) => openFile(ctx, "src/app.ts"));
+step("the viewer shows the new text", async (ctx: FilesWorld) => {
+  const frame = await settle(ctx);
+  expect(files(ctx).viewer).toMatchObject({ path: "src/app.ts", status: "ready", lineCount: 2 });
+  expect(files(ctx).viewer!.text).toContain(EDITED);
+  expect(files(ctx).viewer!.text).not.toContain("line1: number");
+  expect(frame).toContain(EDITED);
+  expect(frame).not.toContain("line1: number");
+});
+
 step("the tree is shown again", async (ctx: World) => {
   const frame = await settle(ctx);
   expect(files(ctx)).toMatchObject({ open: true, viewer: null });
