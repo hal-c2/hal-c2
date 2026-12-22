@@ -271,6 +271,8 @@ export interface TimelineInput {
   /** Why the thread's MC cannot be reached (it left the cluster); null while it can. */
   readonly unreachable?: string | null;
   readonly approvalCount: number;
+  readonly questionCount?: number;
+  readonly waitingOnBackground?: boolean;
   readonly view: TimelineView;
   /** Turns whose fold starts open: the ones the user stopped in this session. */
   readonly openTurns?: ReadonlySet<string>;
@@ -664,7 +666,7 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
     kind: "thread",
     emptyHint: input.emptyHint,
     width,
-    header: headerLine(detail, input.approvalCount, contentWidth, palette),
+    header: headerLine(detail, input, contentWidth, palette),
     context: contextWindow
       ? styled(
           chunk("context  ", { fg: palette.dim }),
@@ -759,36 +761,50 @@ function workingText(
   );
 }
 
-/** The header's word for the session, or for the approval it waits on. */
+/** What the open thread waits on, which its session does not say. */
+export interface HeaderWaits {
+  readonly approvalCount: number;
+  readonly questionCount?: number;
+  /** Only awaited background work is left, as the thread list reads it. */
+  readonly waitingOnBackground?: boolean;
+}
+
+/** The header's word for the thread and its colour, in the thread list's order. */
 export function headerState(
   detail: Pick<OrchestrationThread, "session"> & TuiThreadExtras,
-  approvalCount: number,
-) {
-  if (approvalCount > 0) return AGENT_STATES.approval.word;
-  switch (detail.session?.status) {
+  waits: HeaderWaits,
+): { readonly word: string; readonly color: string } {
+  if (waits.approvalCount > 0) return { word: AGENT_STATES.approval.word, color: "red" };
+  if (waits.questionCount) return { word: AGENT_STATES.input.word, color: "yellow" };
+  if (waits.waitingOnBackground) return { word: AGENT_STATES.waiting.word, color: "green" };
+  const status = detail.session?.status;
+  const color = sessionStatusColor(status);
+  switch (status) {
     case "running":
-      return AGENT_STATES.working.word;
+      return { word: AGENT_STATES.working.word, color };
     case "starting":
-      return AGENT_STATES[detail.startingAs ?? "starting"].word;
+      return { word: AGENT_STATES[detail.startingAs ?? "starting"].word, color };
     case "error":
-      return AGENT_STATES[detail.usageLimited ? "limited" : "failed"].word;
+      return detail.usageLimited
+        ? { word: AGENT_STATES.limited.word, color: "yellow" }
+        : { word: AGENT_STATES.failed.word, color };
     case "interrupted":
     case "stopped":
-      return AGENT_STATES.stopped.word;
+      return { word: AGENT_STATES.stopped.word, color };
     default:
-      return AGENT_STATES.idle.word;
+      return { word: AGENT_STATES.idle.word, color };
   }
 }
 
 function headerLine(
   detail: OrchestrationThread,
-  approvalCount: number,
+  waits: HeaderWaits,
   contentWidth: number,
   palette: Palette,
 ): TimelineLine {
-  const state = headerState(detail, approvalCount);
+  const state = headerState(detail, waits);
   const reserved =
-    contentWidth >= 64 ? 32 : contentWidth >= 40 ? state.length + 10 : state.length + 2;
+    contentWidth >= 64 ? 32 : contentWidth >= 40 ? state.word.length + 10 : state.word.length + 2;
   const plan = detail.interactionMode === "plan";
   return line(
     styled(
@@ -803,8 +819,8 @@ function headerLine(
       action: "",
       payload: null,
       text: styled(
-        chunk(state, {
-          fg: approvalCount > 0 ? palette.error : ansi(sessionStatusColor(detail.session?.status)),
+        chunk(state.word, {
+          fg: waits.approvalCount > 0 ? palette.error : ansi(state.color),
         }),
         contentWidth >= 40 &&
           chunk(` · ${plan ? "plan" : "build"}`, { fg: plan ? palette.accent : palette.dim }),

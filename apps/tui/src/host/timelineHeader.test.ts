@@ -18,10 +18,20 @@ describe("headerState", () => {
     [detail("ready"), "Idle"],
     [detail(null), "Idle"],
   ])("words the session %o", (given, word) => {
-    expect<string>(headerState(given, 0)).toBe(word);
+    expect(headerState(given, { approvalCount: 0 }).word).toBe(word);
   });
 
-  it("says an approval is needed over what the session does", () => {
-    expect(headerState(detail("running"), 1)).toBe("Needs approval");
+  it("says what the thread waits on over what the session does, an approval first", () => {
+    const all = { approvalCount: 1, questionCount: 1, waitingOnBackground: true };
+    const word = (waits: typeof all) => headerState(detail("running"), waits).word;
+    expect(word(all)).toBe("Needs approval");
+    expect(word({ ...all, approvalCount: 0 })).toBe("Needs answer");
+    expect(word({ ...all, approvalCount: 0, questionCount: 0 })).toBe("Waiting");
+  });
+
+  it("colours a usage limit apart from a failure", () => {
+    const color = (extras: Partial<Detail>) =>
+      headerState(detail("error", extras), { approvalCount: 0 }).color;
+    expect([color({}), color({ usageLimited: true })]).toEqual(["red", "yellow"]);
   });
 });
