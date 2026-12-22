@@ -1224,12 +1224,22 @@ defmodule HalC2.Claude.ThreadRuntime do
     {:noreply, state}
   end
 
-  # Claude asks before it continues a long, old conversation (`resume_return`).
-  def handle_info({:claude, _session, {:dialog, id, "resume_return", payload}}, state) do
-    question = resume_question(payload)
-    {state, request_id} = open_question(flush(state), id, [question])
-    request = {:dialog, id, question["id"]}
-    {:noreply, %{state | requests: Map.put(state.requests, request_id, request)}}
+  # Claude asks before it continues a long, old conversation (`resume_return`). An
+  # instance set never to compact idle threads continues without asking.
+  def handle_info({:claude, session, {:dialog, id, "resume_return", payload}}, state) do
+    if HalC2.Claude.IdleCompaction.mode(
+         HalC2.Settings.settings(),
+         Entities.instance(state.turn.ids)
+       ) ==
+         "off" do
+      Session.answer_dialog(session, id, {:completed, "continue"})
+      {:noreply, state}
+    else
+      question = resume_question(payload)
+      {state, request_id} = open_question(flush(state), id, [question])
+      request = {:dialog, id, question["id"]}
+      {:noreply, %{state | requests: Map.put(state.requests, request_id, request)}}
+    end
   end
 
   # A turn Claude has not ended ten seconds after it was stopped is settled as
@@ -4012,6 +4022,7 @@ defmodule HalC2.Claude.ThreadRuntime do
         "reasoningOutputTokens" => 0,
         "updatedAt" => Entities.now()
       }
+      |> Map.merge(cache_expiry(usage, state.turn[:requested_at]))
       |> Map.reject(fn {_, value} -> value == nil end)
 
     commit(state, fn stream ->
@@ -4026,6 +4037,28 @@ defmodule HalC2.Claude.ThreadRuntime do
     end)
 
     state
+  end
+
+  # How long the prompt cache the request wrote lasts, by the kind it wrote, and when it
+  # expires, counted from the request's start; nothing when either is unknown (a fully
+  # cached request writes nothing). `HalC2.Claude.IdleCompaction` compacts before then.
+  defp cache_expiry(usage, requested_at) do
+    written = usage["cache_creation"] || %{}
+
+    ttl =
+      cond do
+        (written["ephemeral_1h_input_tokens"] || 0) > 0 -> 3_600_000
+        (written["ephemeral_5m_input_tokens"] || 0) > 0 -> 300_000
+        true -> nil
+      end
+
+    if ttl && is_integer(requested_at),
+      do: %{
+        "promptCacheTtlMs" => ttl,
+        "promptCacheExpiresAt" =>
+          DateTime.to_iso8601(DateTime.from_unix!(requested_at + ttl, :millisecond))
+      },
+      else: %{}
   end
 
   # The turn's notices are kept: Claude repeats one that ended the prompt as its result.
@@ -4445,8 +4478,15 @@ defmodule HalC2.Claude.ThreadRuntime do
   # Partial messages: text and thinking stream into their items as they arrive.
   # The reply starting is a retry recovered: a long text block sends nothing else until
   # it ends (upstream #33152).
-  defp stream_event(%{"type" => "message_start", "message" => %{"id" => id}}, state),
-    do: %{recover_retry(state) | message_id: id, blocks: %{}}
+  # When the request began is when Claude's prompt cache was last written or read, which
+  # its lifetime counts from (`cache_expiry/2`).
+  defp stream_event(%{"type" => "message_start", "message" => %{"id" => id}}, state) do
+    state = %{recover_retry(state) | message_id: id, blocks: %{}}
+
+    if is_map(state.turn),
+      do: %{state | turn: Map.put(state.turn, :requested_at, System.system_time(:millisecond))},
+      else: state
+  end
 
   defp stream_event(
          %{

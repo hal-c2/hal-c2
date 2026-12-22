@@ -27,7 +27,7 @@ defmodule HalC2.Rpc do
   def handle("projects.mutate", mutation), do: HalC2.Projects.mutate_for_client(mutation)
 
   def handle("server.getSettings", _input),
-    do: {:ok, HalC2.SecretProviders.client_view(HalC2.Settings.settings())}
+    do: {:ok, client_settings(HalC2.Settings.settings())}
 
   # A client applies settings patches itself and writes the whole document back
   # with the version it read (see `HalC2.Settings`).
@@ -36,13 +36,15 @@ defmodule HalC2.Rpc do
 
     {:ok,
      %{
-       "settings" => HalC2.SecretProviders.client_view(settings),
+       "settings" => client_settings(settings),
        "version" => version,
        "shared" => HalC2.Settings.Shared.units()
      }}
   end
 
   def handle("hal-c2.writeSettings", %{"settings" => %{} = settings, "version" => version}) do
+    settings = HalC2.Claude.IdleCompaction.written(settings, HalC2.Settings.settings())
+
     with :ok <- HalC2.Settings.validate(settings),
          {:ok, version} <- HalC2.Settings.put(settings, version) do
       {:ok, %{"version" => version}}
@@ -692,6 +694,13 @@ defmodule HalC2.Rpc do
 
   def required_scopes(method, payload), do: [required_scope(method, payload)]
 
+  # The settings as clients read them.
+  defp client_settings(settings),
+    do:
+      settings
+      |> HalC2.SecretProviders.client_view()
+      |> HalC2.Claude.IdleCompaction.client_view()
+
   defp current_settings do
     HalC2.Settings.settings()
   catch
@@ -703,7 +712,8 @@ defmodule HalC2.Rpc do
   # where its credentials go (binaryPath, launchArgs, homePath, serverUrl,
   # apiEndpoint, an ACP agent or its distribution, ...), so a key added to the
   # schema needs the shell's scope until it is listed here.
-  @plain_provider_keys ~w(enabled customModels autoCompactWindow displayName accentColor)
+  @plain_provider_keys ~w(enabled customModels autoCompactWindow idleCompaction displayName
+                          accentColor)
 
   # The parts of the settings document that name code or credentials to run: every
   # provider key but the ones that only show, hide or label it. An entry left with
