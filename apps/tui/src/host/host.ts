@@ -367,6 +367,7 @@ export function createHost(options: HostOptions): Host {
     pluginTabs: NO_PLUGIN_TABS,
     pluginExtras: NO_PLUGIN_EXTRAS,
     plannerHeader: null,
+    reviewHeader: null,
     problems: { items: [] },
     connection: connectionState("connecting"),
     graphics: {
@@ -428,6 +429,12 @@ export function createHost(options: HostOptions): Host {
     },
     // A plugin started, stopped or changed its kinds: marks and what is listed follow.
     marksChanged: () => publishSidebar(),
+    openReview: (key, environmentId) =>
+      dispatch("section.open", {
+        id: "reviews",
+        review: key,
+        ...(environmentId === undefined ? {} : { environmentId }),
+      }),
   });
   const refreshPlugins = () => {
     if (plugins.port()) plugins.publish();
@@ -1657,6 +1664,10 @@ export function createHost(options: HostOptions): Host {
       }
       case "planner.applyRun":
         return pluginParts.applyRun();
+      case "review.publish":
+        return pluginParts.publishReview();
+      case "review.stop":
+        return pluginParts.stopReview();
       // Ctrl+PageDown / Ctrl+PageUp; with no plugin pages they are left to the view.
       case "pluginTabs.leave":
         pluginParts.select("");
