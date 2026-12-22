@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import HalC2.Shell
+import "js/settingsPages.js" as Pages
 
 // Settings → Connections → Secrets: the vaults (1Password first) a sensitive
 // provider setting can read its value from instead of holding one, as
@@ -17,6 +18,7 @@ SettingsPage {
     readonly property var providers: model?.providers ?? []
     readonly property bool canManage: model?.canManage ?? false
     readonly property bool busy: model?.busy ?? false
+    readonly property string busyReason: qsTr("Wait for the last change to finish")
     readonly property color muted: Theme.palette.color("inkTertiary", "#a1a1aa")
     readonly property color errorColor: Theme.palette.color("errorForeground", "#ef4444")
     // The provider being edited, "" while adding; null while the form is shut.
@@ -84,14 +86,16 @@ SettingsPage {
     Repeater {
         model: secrets.providers
 
-        delegate: RowLayout {
+        delegate: GridLayout {
             id: row
 
             required property var modelData
 
             objectName: "secretProvider_" + modelData.id
             Layout.fillWidth: true
-            spacing: Theme.space.sm
+            columns: Pages.stacks(width, controls.lineWidth, Theme.type.body.size) ? 1 : 2
+            columnSpacing: Theme.space.sm
+            rowSpacing: Theme.space.xs
 
             ColumnLayout {
                 Layout.fillWidth: true
@@ -104,7 +108,7 @@ SettingsPage {
                     color: secrets.foreground
                     font.pixelSize: Theme.type.body.size
                     font.weight: Font.Medium
-                    elide: Text.ElideRight
+                    wrapMode: Text.Wrap
                 }
 
                 Label {
@@ -112,38 +116,47 @@ SettingsPage {
                     text: row.modelData.kindLabel
                     color: secrets.muted
                     font.pixelSize: Theme.type.meta.size
-                    elide: Text.ElideRight
+                    wrapMode: Text.Wrap
                 }
             }
 
-            // The account, shown once clicked and hidden again by another click.
-            ShellButton {
-                objectName: "secretAccount_" + row.modelData.id
-                subtle: true
-                iconName: "eye"
-                text: row.modelData.revealed ? row.modelData.account : qsTr("Show account")
-                Accessible.name: row.modelData.revealed ? qsTr("Hide the account of %1").arg(row.modelData.label) : qsTr("Show the account of %1").arg(row.modelData.label)
-                onClicked: Shell.dispatch("secretSettings.reveal", { id: row.modelData.id })
-            }
+            SettingsControls {
+                id: controls
 
-            ShellButton {
-                objectName: "editSecretProvider_" + row.modelData.id
-                visible: secrets.canManage
-                enabled: !secrets.busy
-                subtle: true
-                text: qsTr("Edit")
-                Accessible.name: qsTr("Edit %1").arg(row.modelData.label)
-                onClicked: secrets.openForm(row.modelData)
-            }
+                Layout.fillWidth: row.columns === 1
+                Layout.preferredWidth: lineWidth
 
-            ShellButton {
-                objectName: "removeSecretProvider_" + row.modelData.id
-                visible: secrets.canManage
-                enabled: !secrets.busy
-                subtle: true
-                iconName: "trash"
-                Accessible.name: qsTr("Remove %1").arg(row.modelData.label)
-                onClicked: Shell.dispatch("secretSettings.remove", { id: row.modelData.id })
+                // The account, shown once clicked and hidden again by another click.
+                ShellButton {
+                    objectName: "secretAccount_" + row.modelData.id
+                    subtle: true
+                    iconName: "eye"
+                    text: row.modelData.revealed ? row.modelData.account : qsTr("Show account")
+                    Accessible.name: row.modelData.revealed ? qsTr("Hide the account of %1").arg(row.modelData.label) : qsTr("Show the account of %1").arg(row.modelData.label)
+                    onClicked: Shell.dispatch("secretSettings.reveal", { id: row.modelData.id })
+                }
+
+                ShellButton {
+                    objectName: "editSecretProvider_" + row.modelData.id
+                    visible: secrets.canManage
+                    enabled: !secrets.busy
+                    disabledReason: secrets.busyReason
+                    subtle: true
+                    text: qsTr("Edit")
+                    Accessible.name: qsTr("Edit %1").arg(row.modelData.label)
+                    onClicked: secrets.openForm(row.modelData)
+                }
+
+                ShellButton {
+                    objectName: "removeSecretProvider_" + row.modelData.id
+                    visible: secrets.canManage
+                    enabled: !secrets.busy
+                    disabledReason: secrets.busyReason
+                    subtle: true
+                    iconName: "trash"
+                    Accessible.name: qsTr("Remove %1").arg(row.modelData.label)
+                    onClicked: Shell.dispatch("secretSettings.remove", { id: row.modelData.id })
+                }
             }
         }
     }
@@ -152,6 +165,7 @@ SettingsPage {
         objectName: "addSecretProvider"
         visible: secrets.canManage && secrets.editing === null && (secrets.model?.supported ?? false)
         enabled: (secrets.model?.ready ?? false) && !secrets.busy
+        disabledReason: secrets.busy ? secrets.busyReason : qsTr("Still reading the secret providers")
         iconName: "plus"
         text: qsTr("Add secret provider")
         onClicked: secrets.openForm(null)
@@ -227,6 +241,7 @@ SettingsPage {
                 objectName: "saveSecretProvider"
                 primary: true
                 enabled: formLabel.text.trim().length > 0 && formAccount.text.trim().length > 0
+                disabledReason: qsTr("Fill in the name and the account first")
                 text: secrets.editing === "" ? qsTr("Add") : qsTr("Save")
                 onClicked: secrets.save()
             }
