@@ -1,4 +1,6 @@
 import { clip } from "../../format.ts";
+import { parseThreadLink } from "../../threadLinks.ts";
+import { threadKey } from "../sidebarState.ts";
 import { payloadField, type Feature, type FeatureKit } from "./kit.ts";
 
 /** `src/cart.ts:42`, `./lib/a.test.tsx:7:3`: a path with an extension, then a line. */
@@ -42,7 +44,8 @@ export function filePaths(text: string): string[] {
 /**
  * What the user takes out of the conversation: a message's text to the
  * clipboard, a link (copied, since a terminal client cannot open a browser on
- * the user's machine) and a file location, opened in their editor.
+ * the user's machine), a thread link (opened here) and a file location, opened
+ * in their editor.
  */
 export function createConversationFeature(kit: FeatureKit): Feature {
   const messages = () => kit.store.getState().detail?.messages ?? [];
@@ -75,7 +78,33 @@ export function createConversationFeature(kit: FeatureKit): Feature {
     });
   };
 
+  /**
+   * Opens the thread a link names wherever it lives now: the list is the whole
+   * cluster's, and a thread that moved is listed under its new machine only
+   * (clusterClient.ts), so its id is all a link needs. Like the desktop's
+   * `located`, the machine the link names is where it lived, not where to look.
+   */
+  const openThreadLink = (url: string): boolean => {
+    const link = parseThreadLink(url);
+    if (!link) return false;
+    const listed = kit.store.getState().shell?.threads.some((row) => row.id === link.threadId);
+    if (listed) kit.dispatch("thread.open", { key: threadKey(link.threadId) });
+    else kit.status("Thread no longer available.", "warning");
+    return true;
+  };
+
+  const askForThreadLink = () =>
+    kit.ask({
+      label: "thread link",
+      placeholder: "hal-c2://thread/…",
+      onSubmit: (text) => {
+        if (text !== "" && !openThreadLink(text))
+          kit.status("That is not a thread link.", "warning");
+      },
+    });
+
   const openLink = (url: string) => {
+    if (openThreadLink(url)) return;
     if (kit.copy(url)) kit.status("Link copied: open it in your browser.", "success");
     // No clipboard either: the status line shows the link to copy by hand.
     else kit.status(url, "info");
@@ -133,8 +162,14 @@ export function createConversationFeature(kit: FeatureKit): Feature {
   };
 
   return {
-    commands: () =>
-      kit.store.getState().detail
+    commands: () => [
+      {
+        id: "threadLink.open",
+        title: "Open a thread link…",
+        keywords: "hal-c2 url paste follow go to",
+        action: "threadLink.open",
+      },
+      ...(kit.store.getState().detail
         ? [
             {
               id: "message.copy",
@@ -162,7 +197,8 @@ export function createConversationFeature(kit: FeatureKit): Feature {
                   },
                 ]),
           ]
-        : [],
+        : []),
+    ],
     dispatch: (action, payload) => {
       switch (action) {
         case "message.copy":
@@ -170,6 +206,9 @@ export function createConversationFeature(kit: FeatureKit): Feature {
           return true;
         case "reference.open":
           openReference();
+          return true;
+        case "threadLink.open":
+          askForThreadLink();
           return true;
         case "reference.space":
           openInSpace();
