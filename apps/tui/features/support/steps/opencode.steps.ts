@@ -142,7 +142,7 @@ step("the reasoning label reads Default rather than blank", async (ctx: World) =
   await pressKey(ctx, "Esc");
 });
 
-// --- A resumed call (upstream #36430) ---------------------------------------------------------
+// --- A resumed call (upstream #36386) ---------------------------------------------------------
 
 const CALLS = [
   { id: "call-1", ref: "call-1", result: "First answer." },
