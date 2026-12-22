@@ -185,6 +185,54 @@ step(
   },
 );
 
+// The agent carried on, so the worker's result waits as a queued run (delegation.ex).
+step("the agent delegated a task and chose to carry on", async (ctx: TurnWorld) => {
+  await listChildThread(ctx);
+});
+
+step("the subagent finishes with {string}", async (ctx: TurnWorld, result: string) => {
+  const run = await startRun(ctx, 0, "queued");
+  const fixture = await turns(ctx);
+  const message = fixture.messages.at(-1)!;
+  Object.assign(message, {
+    text: `<delegated_task_result taskId="task-1">\n${result}\n</delegated_task_result>`,
+    createdBy: "system",
+    creationSource: "server",
+    notification: {
+      source: { kind: "delegated_task", taskIds: ["task-1"] },
+      outcome: "completed",
+      summary: `${CHILD.title} finished`,
+      workerThreadId: CHILD.id,
+      workerTitle: CHILD.title,
+      detail: result,
+    },
+  });
+  Object.assign(
+    fixture.runs.find((candidate) => candidate.id === run)!,
+    { queuePosition: 1 },
+  );
+  await sync(ctx);
+});
+
+step("the user looks at the result waiting to wake the parent", async (ctx: TurnWorld) => {
+  await settle();
+  expect(await snapshot(ctx)).toContain("waiting to wake the agent");
+});
+
+step("it names the worker", async (ctx: TurnWorld) => {
+  const row = shownItems(ctx)
+    .flatMap(linesOf)
+    .find((line) => line.includes("waiting to wake the agent"));
+  expect(row).toContain(`${CHILD.title} finished`);
+  expect(await snapshot(ctx)).toContain(`${CHILD.title} finished`);
+});
+
+step("the user can open the worker's thread from it", async (ctx: TurnWorld) => {
+  await clickText(ctx, `${CHILD.title} finished`);
+  await settle();
+  expect(openThreadId(ctx)).toBe(CHILD.id);
+});
+
 step("the worker's notification reads {string}", async (ctx: TurnWorld, text: string) => {
   expect(
     shownItems(ctx)
