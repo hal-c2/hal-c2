@@ -42,6 +42,10 @@ defmodule HalC2.VcsWatchPropTest do
     watcher still answers a client that opens the checkout meanwhile, with what it held,
     and once the read has run past its time limit it holds and shows what it did before,
     pull request and counts included (hal-c2#3312); the next read shows the checkout.
+  - a merge begun or concluded in the checkout (`MERGE_HEAD`) shows as `mergeInProgress`
+    once a full read lands, so a clean tree mid-merge can still be committed (hal-c2#3548):
+    a read refused for the index lock, or waiting behind a held fetch, leaves the one
+    shown standing, and a published read shows the merge as it was when it began.
   """
 
   use ExUnit.Case, async: false
@@ -144,9 +148,13 @@ defmodule HalC2.VcsWatchPropTest do
       rank: 0,
       pr: nil,
       pr_branch: "main",
-      fetching: false
+      fetching: false,
+      merging: false,
+      merge_shown: false,
+      read_merges: %{}
     }
 
+  # A checkout ends a merge (git drops `MERGE_HEAD`), so none runs during one.
   def command(s) do
     frequency(
       [
@@ -161,9 +169,10 @@ defmodule HalC2.VcsWatchPropTest do
         ),
         {1, {:call, __MODULE__, :lock, []}},
         {1, {:call, __MODULE__, :unlock, []}},
+        {1, {:call, __MODULE__, if(s.merging, do: :merge_end, else: :merge_begin), []}},
         {if(s.branch == s.pr_branch, do: 2, else: 6), {:call, __MODULE__, :begin_read, [s.next]}}
       ] ++
-        if(s.locked,
+        if(s.locked or s.merging,
           do: [],
           else: [
             {3, {:call, __MODULE__, :checkout, [oneof(@branches)]}},
@@ -191,8 +200,10 @@ defmodule HalC2.VcsWatchPropTest do
     ]
   end
 
-  def precondition(s, {:call, _, :checkout, _}), do: not s.locked
-  def precondition(s, {:call, _, :switched, _}), do: not s.locked
+  def precondition(s, {:call, _, :checkout, _}), do: not (s.locked or s.merging)
+  def precondition(s, {:call, _, :switched, _}), do: not (s.locked or s.merging)
+  def precondition(s, {:call, _, :merge_begin, _}), do: not s.merging
+  def precondition(s, {:call, _, :merge_end, _}), do: s.merging
   def precondition(s, {:call, _, :lock, _}), do: not s.locked
   def precondition(s, {:call, _, :unlock, _}), do: s.locked
   def precondition(s, {:call, _, :begin_read, [i]}), do: i == s.next
@@ -207,6 +218,8 @@ defmodule HalC2.VcsWatchPropTest do
   def next_state(s, res, {:call, mod, :switched, [branch]}),
     do: next_state(%{s | branch: branch}, res, {:call, mod, :refresh, []})
 
+  def next_state(s, _res, {:call, _, :merge_begin, _}), do: %{s | merging: true}
+  def next_state(s, _res, {:call, _, :merge_end, _}), do: %{s | merging: false}
   def next_state(s, _res, {:call, _, :lock, _}), do: %{s | locked: true}
   def next_state(s, _res, {:call, _, :unlock, _}), do: %{s | locked: false}
   def next_state(s, _res, {:call, _, :search_branch_list, _}), do: s
@@ -230,12 +243,18 @@ defmodule HalC2.VcsWatchPropTest do
         counts_rank: newest,
         rank: newest,
         pr: nil,
-        fetching: false
+        fetching: false,
+        merge_shown: if(s.locked, do: s.merge_shown, else: s.merging)
     }
   end
 
   def next_state(s, _res, {:call, _, :begin_read, [i]}),
-    do: %{s | next: i + 1, reads: Map.put(s.reads, i, {s.pr_branch, s.branch})}
+    do: %{
+      s
+      | next: i + 1,
+        reads: Map.put(s.reads, i, {s.pr_branch, s.branch}),
+        read_merges: Map.put(s.read_merges, i, s.merging)
+    }
 
   # A published read newer than the status held replaces it and moves the watcher to its
   # branch, and its pull request lands when newer than the one held; one held from a newer
@@ -262,7 +281,8 @@ defmodule HalC2.VcsWatchPropTest do
             counts_rank: at,
             pr_branch: branch,
             rank: max(at, s.rank),
-            pr: pr
+            pr: pr,
+            merge_shown: s.read_merges[i]
         }
 
       at > s.rank and
@@ -284,6 +304,7 @@ defmodule HalC2.VcsWatchPropTest do
       when read in [:refresh, :turn_ended, :open_branch_list] do
     s = %{s | shown: s.branch, read_rank: 2 * s.next}
     s = if(s.fetching, do: s, else: %{s | counts_rank: 2 * s.next})
+    s = if(s.fetching or s.locked, do: s, else: %{s | merge_shown: s.merging})
 
     s =
       if s.branch == s.pr_branch,
@@ -297,9 +318,16 @@ defmodule HalC2.VcsWatchPropTest do
 
   # The branch shown changing, and only that, tells the checkout's threads to follow it.
   def postcondition(s, call, result) do
-    shown = next_state(s, nil, call).shown
-    follows() == if(shown == s.shown, do: [], else: [shown]) and holds?(s, call, result)
+    after_call = next_state(s, nil, call)
+    shown = after_call.shown
+
+    follows() == if(shown == s.shown, do: [], else: [shown]) and holds?(s, call, result) and
+      merge_held() == after_call.merge_shown
   end
+
+  # Whether the status the watcher holds says a merge is in progress.
+  defp merge_held,
+    do: Map.get(:sys.get_state(watcher()).local, "mergeInProgress", false)
 
   defp holds?(s, {:call, _, :switched, [branch]} = call, {early, result}),
     do: early == branch and holds?(%{s | branch: branch}, put_elem(call, 2, :refresh), result)
@@ -359,6 +387,16 @@ defmodule HalC2.VcsWatchPropTest do
 
   def checkout(branch), do: git(Process.get(:cwd), ["checkout", "-q", "-B", branch])
   def lock, do: File.write!(Path.join(Process.get(:cwd), ".git/index.lock"), "")
+
+  # A merge stopped before its commit, as `git merge --no-commit` leaves one: MERGE_HEAD
+  # names the commit merged in. Concluding or aborting it removes MERGE_HEAD.
+  def merge_begin do
+    cwd = Process.get(:cwd)
+    {head, 0} = System.cmd("git", ~w(rev-parse HEAD), cd: cwd)
+    File.write!(Path.join(cwd, ".git/MERGE_HEAD"), head)
+  end
+
+  def merge_end, do: File.rm!(Path.join(Process.get(:cwd), ".git/MERGE_HEAD"))
   def unlock, do: File.rm!(Path.join(Process.get(:cwd), ".git/index.lock"))
   def refresh, do: read(&HalC2.Vcs.Watch.refresh/1)
 

@@ -257,6 +257,8 @@ pub fn register(steps: &mut Steps) {
             // As main.rs opens the launch's own links.
             hal_c2_shell::open_links(&engine, vec![link]);
             world.pump()?;
+            // Only now does the MC answer.
+            world.connect()?;
             world.wait_for("the MC's first snapshot", |w| {
                 hal_c2_shell::active(w.engine())
             })?;

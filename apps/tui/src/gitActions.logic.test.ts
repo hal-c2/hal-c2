@@ -48,6 +48,19 @@ describe("resolveGitQuickAction", () => {
     });
   });
 
+  // Every conflict resolved toward the current branch: the tree is clean, the merge is not
+  // concluded until a commit records its second parent (hal-c2#3548).
+  it("Given a merge in progress on a clean tree, then it offers Commit and holds the PR back", () => {
+    const merging = status({ mergeInProgress: true, aheadCount: 1, aheadOfDefaultCount: 1 });
+    expect(resolveGitQuickAction(merging, false)).toMatchObject({
+      kind: "run_action",
+      action: "commit_push_pr",
+    });
+    const items = buildGitMenuItems(merging, false);
+    expect(items.find((item) => item.id === "commit")).toMatchObject({ disabled: false });
+    expect(items.find((item) => item.id === "pr")).toMatchObject({ disabled: true });
+  });
+
   it("Given ahead of upstream with no PR, then it offers Push & create PR", () => {
     const action = resolveGitQuickAction(status({ aheadCount: 2 }), false);
     expect(action).toMatchObject({
@@ -187,6 +200,18 @@ describe("featureBranchUnavailableReason", () => {
   it("refuses with nothing to commit", () => {
     expect(reason("commit_push", false)).toStartWith("There are no changes to commit");
     expect(reason("push", false)).toEndWith("continue on main.");
+  });
+
+  it("does not call a clean-tree merge nothing to commit", () => {
+    const merging = (action: Parameters<typeof reason>[0]) =>
+      featureBranchUnavailableReason({
+        action,
+        branchName: "main",
+        hasWorkingTreeChanges: false,
+        mergeInProgress: true,
+      });
+    expect(merging("commit_push")).toStartWith("This merge changed no files");
+    expect(merging("push")).toStartWith("This action doesn't commit your changes");
   });
 
   it("refuses for an action that commits nothing", () => {

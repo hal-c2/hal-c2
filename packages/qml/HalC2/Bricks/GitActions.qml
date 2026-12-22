@@ -188,6 +188,8 @@ Item {
 
             property var excluded: ({})
             readonly property bool hasSelectedFiles: git.ready && git.model.files.some(file => !excluded[file.path])
+            // A merge resolved to HEAD's tree lists no files, and its commit concludes it.
+            readonly property bool concludesMerge: git.ready && git.model.mergeInProgress === true && git.model.files.length === 0
 
             function reset() {
                 message.text = "";
@@ -257,6 +259,16 @@ Item {
                         text: qsTr("Warning: committing on the default branch %1").arg(git.ready ? (git.model.branch ?? "") : "")
                         color: Theme.palette.color("warningForeground", "#e0af68")
                         font.pixelSize: Theme.type.meta.size
+                    }
+
+                    Text {
+                        objectName: "commitConcludesMerge"
+                        Layout.fillWidth: true
+                        visible: commitDialog.concludesMerge
+                        text: qsTr("No changed files: this commit concludes the merge in progress.")
+                        color: git.muted
+                        font.pixelSize: Theme.type.meta.size
+                        wrapMode: Text.Wrap
                     }
 
                     ListView {
@@ -379,7 +391,7 @@ Item {
                             objectName: "commitSelected"
                             primary: true
                             text: qsTr("Commit")
-                            enabled: commitDialog.hasSelectedFiles
+                            enabled: commitDialog.hasSelectedFiles || commitDialog.concludesMerge
                             onClicked: commitDialog.submit(false)
                         }
                     }
