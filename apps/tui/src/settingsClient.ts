@@ -35,6 +35,8 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
+import { readSession, SessionRefused } from "./sessionRead.ts";
+
 /** What the limits page pools: this machine's providers and the hubs it reads. */
 export interface UsageLimitsSnapshot {
   readonly providers: ReadonlyArray<ServerProvider>;
@@ -56,7 +58,9 @@ export interface TuiSettingsClient {
   readonly uploadToMc: (relativeUrl: string, bytes: Uint8Array, mimeType: string) => Promise<void>;
   /**
    * The scopes granted to this client's session from `/api/auth/session`, or
-   * null when the MC lists no scopes or is not reachable yet.
+   * null when the MC lists no scopes or is not reachable yet. A slow MC is
+   * asked again with longer waits (`readSession`); one that refuses, or is
+   * still silent after the last, rejects with the reason to show.
    */
   readonly getSessionScopes?: () => Promise<ReadonlyArray<string> | null>;
   /**
@@ -235,20 +239,24 @@ export function makeTuiSettingsClient(
       if (auth?._tag === "Bearer" && auth.token.length > 0) {
         headers.authorization = `Bearer ${auth.token}`;
       }
-      try {
-        const response = await fetch(new URL("/api/auth/session", baseUrl), { headers });
-        if (!response.ok) return null;
-        const body = (await response.json()) as {
+      return readSession(async (signal) => {
+        // A request that fails without an answer is asked again by `readSession`.
+        const response = await fetch(new URL("/api/auth/session", baseUrl), { headers, signal });
+        const body = (await response.json().catch(() => null)) as {
           authenticated?: unknown;
           scopes?: unknown;
+          message?: unknown;
+          error?: unknown;
         } | null;
+        if (!response.ok) {
+          const reason = body?.message ?? body?.error;
+          throw new SessionRefused(typeof reason === "string" ? reason : response.statusText);
+        }
         if (!body || typeof body !== "object") return null;
         if (body.authenticated === false) return [];
         if (!Array.isArray(body.scopes)) return null;
         return body.scopes.filter((scope): scope is string => typeof scope === "string");
-      } catch {
-        return null;
-      }
+      });
     },
     // The signed address is its own authorization, like the MC's other upload clients use it.
     uploadToMc: async (relativeUrl, bytes, mimeType) => {
