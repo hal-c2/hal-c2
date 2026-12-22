@@ -429,6 +429,12 @@ defmodule HalC2.CodeReviewPropTest do
     replay([{:hold, [true]}, {:start, ["acme/api#2"]}, {:end_start, ["acme/api#2", :exit]}])
   end
 
+  # From hal-c2/hal-c2#3494: GitHub never wrote refs/pull/N/head, so the run fetches the
+  # head by its commit and reviews it instead of failing.
+  test "a head GitHub wrote no pull ref for is fetched by its commit and reviewed" do
+    replay([{:break, ["acme/api#1"]}, {:start, ["acme/api#1"]}, {:refresh, []}])
+  end
+
   # #2584 (#2333's fix): a review handed over to be sandboxed while it runs here
   # outside one is refused, the run going on, and its next run is sandboxed. Found by
   # this property: the refusal kept that mark unsaved, and a restart lost it.
