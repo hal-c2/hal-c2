@@ -330,3 +330,22 @@ proptest! {
         }
     }
 }
+
+/// Typed into an answer already on its way, with nothing held before it was
+/// sent: the question ending meanwhile gives nothing back to the draft yet,
+/// and a refused reply gives it back (found by the property above).
+#[test]
+fn typing_after_sending_waits_for_the_reply() {
+    let mut world = World::new();
+    let ops = [
+        Op::Ask,
+        Op::Answer,
+        Op::Type(Some(0)),
+        Op::End("cancelled"),
+        Op::Reply(false),
+    ];
+    for op in ops {
+        world.step(op);
+        world.check();
+    }
+}

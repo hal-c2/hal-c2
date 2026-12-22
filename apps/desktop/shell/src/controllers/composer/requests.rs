@@ -691,12 +691,10 @@ impl Composer {
         command.insert("requestId".into(), json!(request_id));
         command.extend(fields);
         self.responding.insert(request_id.to_owned());
-        // Not the user's to get back while it is on its way, in any window.
-        kept::write(engine, |d| {
-            if let Some(answer) = d.answers.get_mut(request_id) {
-                answer.sending = true;
-            }
-        });
+        // Not the user's to get back while it is on its way, in any window,
+        // nor is what they type into it meanwhile.
+        let target = self.thread.clone();
+        kept::write(engine, |d| d.answering(request_id, &target).sending = true);
         self.publish(engine);
         let request_id = request_id.to_owned();
         let failure = failure.to_owned();
