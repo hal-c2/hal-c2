@@ -2807,6 +2807,24 @@ defmodule HalC2.OrchestrationTest do
       assert %{"text" => "hello"} = StreamState.get(current(thread_id), "message")[message_id]
     end
 
+    # A claimed document carries its text beside it (`<id>.docx.txt`), which goes with it.
+    test "an edit of a run that is no longer queued gives a document's copy and its text back" do
+      thread_id = launch("hello")
+      state = await_run(thread_id, "completed")
+      [%{"id" => run_id}] = runs(state)
+      upload = pending_document_upload()
+      before = attachment_files()
+
+      {:ok, _} =
+        queue_command("queued-run.edit", thread_id, run_id, %{
+          "text" => "too late",
+          "attachments" => [upload]
+        })
+
+      assert attachment_files() -- before == []
+      assert File.regular?(HalC2.Attachments.path(upload) <> ".txt")
+    end
+
     test "a queued message edited past 120,000 characters is folded, its file joining the others" do
       thread_id = launch("wait for it")
       _ = await_run(thread_id, "running")
@@ -7092,6 +7110,22 @@ defmodule HalC2.OrchestrationTest do
       "mimeType" => "image/png",
       "sizeBytes" => byte_size(png)
     }
+  end
+
+  # An uploaded, not yet sent, document, its text read as it was stored.
+  defp pending_document_upload do
+    bytes = HalC2.Test.Documents.docx(HalC2.Test.Documents.docx_paragraph("Launch on Friday"))
+
+    {:ok, %{"attachmentId" => id, "relativeUrl" => "/api/attachments/upload/" <> token}} =
+      HalC2.Attachments.create_upload_url(%{
+        "type" => "file",
+        "name" => "plan.docx",
+        "mimeType" => "application/octet-stream",
+        "sizeBytes" => byte_size(bytes)
+      })
+
+    :ok = HalC2.Attachments.store(token, bytes)
+    %{"type" => "file", "id" => id, "name" => "plan.docx", "sizeBytes" => byte_size(bytes)}
   end
 
   # A pasted text a client folded and uploaded, as the desktop does with a long paste.
