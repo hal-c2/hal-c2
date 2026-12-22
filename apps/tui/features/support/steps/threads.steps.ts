@@ -1503,13 +1503,13 @@ async function sidebarInner(ctx: World): Promise<string[]> {
   return rows.slice(1, -1).map((row) => [...row].slice(1, -1).join(""));
 }
 
-/** The region of `title`'s row on screen: a card's three lines, or one line. */
+/** The region of `title`'s row on screen: a card's two lines, or one line. */
 function rowRegion(ctx: World, title: string, lines?: number): Rect {
   const ys = rowLineYs(ctx, title);
   if (ys.length === 0) throw new Error(`"${title}" is not on screen in the thread list`);
   const list = rectOf(ctx, "sidebarList");
   const card = listedRow(ctx, title)?.thread.section === "active";
-  return { x: list.x, y: ys[0]!, width: list.width, height: lines ?? (card ? 3 : 1) };
+  return { x: list.x, y: ys[0]!, width: list.width, height: lines ?? (card ? 2 : 1) };
 }
 
 step("the top of the thread list reads:", async (ctx: World, expected: string) => {
@@ -1637,7 +1637,7 @@ step("the card for {string} reads:", async (ctx: World, title: string, expected:
 step("a blank line follows the card for {string}", async (ctx: World, title: string) => {
   const [line] = await regionRows(ctx, {
     ...rowRegion(ctx, title),
-    y: rowRegion(ctx, title).y + 3,
+    y: rowRegion(ctx, title).y + 2,
     height: 1,
   });
   expect(line!.trim()).toBe("");
@@ -1764,8 +1764,8 @@ step("a thread titled {string}", (ctx: ThreadsWorld, title: string) => {
 
 step("its card shows {string}", async (ctx: ThreadsWorld, text: string) => {
   await ui(ctx);
-  const [, titleLine] = await regionRows(ctx, rowRegion(ctx, ctx.subject!));
-  expect(titleLine!.trim()).toBe(text);
+  const [titleLine] = await regionRows(ctx, rowRegion(ctx, ctx.subject!));
+  expect(titleLine).toContain(` ${text} `);
 });
 
 step("the list reads {string} in the dim colour", async (ctx: World, text: string) => {
@@ -1773,4 +1773,56 @@ step("the list reads {string} in the dim colour", async (ctx: World, text: strin
   expect(sidebar(ctx).rows).toHaveLength(0);
   const at = await textWithin(ctx, rectOf(ctx, "sidebar"), text);
   expectColour(at.span.fg, THEME.dim);
+});
+
+// --- A row's two lines and its status word (threads/sidebar-list.feature) ----
+
+step(
+  "the thread {string} in {string} works on the branch {string}",
+  (ctx: ThreadsWorld, title: string, project: string, branch: string) => {
+    addThread(ctx, title, { project, branch });
+    ctx.subject = title;
+  },
+);
+
+step("the user looks at its row in the thread list", async (ctx: ThreadsWorld) => {
+  await ui(ctx);
+});
+
+/** The row's screen lines without the selection bar, the dot's column and the trailing word. */
+async function cardLines(ctx: World, title: string): Promise<string[]> {
+  const rows = await regionRows(ctx, rowRegion(ctx, title));
+  return rows.map((row) => row.trim());
+}
+
+step("the row's first line reads {string}", async (ctx: ThreadsWorld, text: string) => {
+  const [first] = await cardLines(ctx, ctx.subject!);
+  // "<selection bar> <dot> <title> <age or status>": the title comes first, the project is not on it.
+  const afterDot = first!.replace(/^[▌\s]*\S\s+/, "");
+  expect(afterDot.startsWith(text)).toBe(true);
+  expect(afterDot).not.toContain("shop");
+});
+
+step("its second line reads {string}", async (ctx: ThreadsWorld, text: string) => {
+  const [, second] = await cardLines(ctx, ctx.subject!);
+  expect(second).toBe(text);
+});
+
+const STATUS_WORDS: Record<string, Partial<EnvThread>> = {
+  Working: { session: { status: "running" } as never },
+  "Awaiting input": { hasPendingUserInput: true },
+  "Pending approval": { hasPendingApprovals: true },
+};
+
+step("a screen reader reaches a thread's status marker", async (ctx: ThreadsWorld) => {
+  for (const [word, fields] of Object.entries(STATUS_WORDS)) addThread(ctx, `Is ${word}`, fields);
+  await ui(ctx);
+});
+
+step("it announces Working, Awaiting input or Pending approval", async (ctx: ThreadsWorld) => {
+  // A terminal screen reader reads the text on screen, so each word must sit on the row itself.
+  for (const word of Object.keys(STATUS_WORDS)) {
+    const [first] = await cardLines(ctx, `Is ${word}`);
+    expect(first!.endsWith(word)).toBe(true);
+  }
 });
