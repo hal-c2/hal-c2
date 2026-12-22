@@ -44,6 +44,9 @@ navigation/windows.feature:The settings shortcut opens settings
 navigation/windows.feature:Zooming the app*
 navigation/windows.feature:Actual size undoes the zoom
 navigation/windows.feature:Every window follows the app's zoom
+navigation/windows.feature:The window controls act on the window*
+navigation/windows.feature:Maximize restores a maximized window
+navigation/windows.feature:A theme can make the window translucent
 navigation/windows.feature:Holding the quit shortcut quits
 navigation/windows.feature:Pressing the quit shortcut twice quits
 navigation/windows.feature:A single quick press does not quit

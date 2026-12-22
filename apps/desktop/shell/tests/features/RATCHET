@@ -1571,6 +1571,7 @@ navigation/windows.feature: A restart skips a saved window that names another fo
 navigation/windows.feature: A second window works on its own
 navigation/windows.feature: A setting that fails to save says so in the window that changed it
 navigation/windows.feature: A single quick press does not quit
+navigation/windows.feature: A theme can make the window translucent
 navigation/windows.feature: A window keeps its files in its own folder
 navigation/windows.feature: A window restores its drafts and panels after a restart
 navigation/windows.feature: Actual size undoes the zoom
@@ -1584,9 +1585,13 @@ navigation/windows.feature: Double press mode asks for a second press
 navigation/windows.feature: Every window follows the app's zoom
 navigation/windows.feature: Every window shows a backend failure
 navigation/windows.feature: Holding the quit shortcut quits
+navigation/windows.feature: Maximize restores a maximized window
 navigation/windows.feature: Pressing the quit shortcut twice quits
 navigation/windows.feature: Quit from the command palette is immediate
 navigation/windows.feature: The settings shortcut opens settings
+navigation/windows.feature: The window controls act on the window [Close, closes]
+navigation/windows.feature: The window controls act on the window [Maximize, is maximized]
+navigation/windows.feature: The window controls act on the window [Minimize, is minimized]
 navigation/windows.feature: The window title follows the thread's title
 navigation/windows.feature: Windows share the sign-in but not the navigation
 navigation/windows.feature: Zooming the app [mod++, larger]
