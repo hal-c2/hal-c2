@@ -233,7 +233,7 @@ Feature: Threads stopped by a usage limit
 
   # The way back out of the scenario above: the scheduled line is the control that cancels it.
   # The MC side is "Cancelling a scheduled resume" above, so this one is not tagged @mc.
-  @shared @backlog-mobile
+  @shared
   Scenario: A stopped limited thread's scheduled resume can be cancelled
     Given the user stopped "Port tests" after it stopped on a usage limit that resets at 14:00
     And the user chose to resume at the reset
