@@ -16,7 +16,7 @@ ScrollView {
         heightBefore = -1
         if (scrollRequest.to === "top") scroller.scrollToTop()
         else if (scrollRequest.to === "bottom") scroller.scrollToBottom()
-        else scroller.scrollBy(scrollRequest.by)
+        else scroller.scrollBy(scrollRequest.by + scrollRequest.page * Math.max(1, layoutHeight - 2))
     }
 
     // Where the user is, for the "Scroll to end" offer under the timeline.

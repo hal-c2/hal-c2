@@ -5,7 +5,7 @@ import { expect } from "bun:test";
 import type { OrchestrationThread } from "@hal-c2/contracts";
 
 import { step } from "../../steps.ts";
-import { shell, thread } from "../fakeClient.ts";
+import { thread } from "../fakeClient.ts";
 import { threadKey } from "../../../src/host/sidebarState.ts";
 import {
   hostState,
@@ -19,7 +19,8 @@ import {
   updateThread,
   type ThreadWorld,
 } from "../threadWorld.ts";
-import { findObject, pressKey, snapshot } from "../world.ts";
+import { findObject, pressKey, snapshot, typeText } from "../world.ts";
+import { KEYMAP_LAYERS } from "../../../src/keymap.ts";
 import { synced, type SyncWorld } from "../streamSyncWorld.ts";
 import { addCommand, startRun } from "../turnWorld.ts";
 
@@ -501,3 +502,111 @@ step(
     expect(atEnd(ctx)).toBe(true);
   },
 );
+
+// --- the keyboard ----------------------------------------------------------------------
+// The terminal's keyboard is on the conversation while the prompt has it (Page Up and
+// Page Down reach the timeline from there), so Home and End, which the prompt keeps for
+// its cursor, are Ctrl+Home and Ctrl+End here.
+
+interface KeyWorld extends ScrollWorld {
+  /** The offset after each key of the walk. */
+  walk?: { pageUp: number; pageDown: number; up: number; top: number; down: number };
+  /** The rows a page was at the key press (the end button takes a row once away). */
+  pageHeight?: number;
+  typed?: string;
+}
+
+/** The rows a page moves: the view's height, less two rows of overlap. */
+const pageRows = (ctx: ScrollWorld) => Number(timelineView(ctx).get("layoutHeight")) - 2;
+
+/** The Background has the long thread open and read to its end. */
+function openLong(ctx: ScrollWorld) {
+  expect(atEnd(ctx)).toBe(true);
+}
+
+async function press(ctx: ScrollWorld, key: string) {
+  await pressKey(ctx, key);
+  await snapshot(ctx);
+  return offset(ctx);
+}
+
+step("a long thread with the keyboard on it", async (ctx: KeyWorld) => {
+  openLong(ctx);
+  expect(KEYMAP_LAYERS.compose).not.toHaveProperty("home");
+  expect(KEYMAP_LAYERS.compose).not.toHaveProperty("end");
+});
+
+step("the user presses Page Up, Home, Page Down and End", async (ctx: KeyWorld) => {
+  const start = offset(ctx);
+  const pageUp = pageRows(ctx);
+  const up = await press(ctx, "PgUp");
+  const top = await press(ctx, "Ctrl+Home");
+  const pageDown = pageRows(ctx);
+  const down = await press(ctx, "PgDn");
+  await press(ctx, "Ctrl+End");
+  ctx.walk = { pageUp, pageDown, up: up - start, top, down: down - top };
+});
+
+step("the view scrolls a page up, to the start, a page down and to the end", (ctx: KeyWorld) => {
+  const { pageUp, pageDown, up, top, down } = ctx.walk!;
+  expect(pageUp).toBeGreaterThan(3);
+  expect(up).toBe(-pageUp);
+  expect(top).toBe(0);
+  expect(down).toBe(pageDown);
+  expect(atEnd(ctx)).toBe(true);
+});
+
+step("the view follows new output again once it is at the end", async (ctx: KeyWorld) => {
+  await writeReply(ctx, "Tax is computed per line.");
+  expect(await snapshot(ctx)).toContain("Tax is computed per line.");
+  expect(atEnd(ctx)).toBe(true);
+});
+
+step("the user is typing a short message in the composer", async (ctx: KeyWorld) => {
+  openLong(ctx);
+  ctx.typed = "Please check the tax";
+  await typeText(ctx, ctx.typed);
+  await snapshot(ctx);
+  expect(hostState(ctx, "composer").text).toBe(ctx.typed);
+});
+
+step("the user presses Page Up", async (ctx: KeyWorld) => {
+  ctx.offset = offset(ctx);
+  ctx.pageHeight = pageRows(ctx);
+  await press(ctx, "PgUp");
+});
+
+step("the conversation scrolls a page up", (ctx: KeyWorld) => {
+  expect(ctx.pageHeight).toBeGreaterThan(3);
+  expect(offset(ctx)).toBe(ctx.offset! - ctx.pageHeight!);
+});
+
+step("the composer keeps the keyboard", async (ctx: KeyWorld) => {
+  expect(hostState(ctx, "composer").text).toBe(ctx.typed!);
+  await typeText(ctx, "!");
+  await snapshot(ctx);
+  expect(hostState(ctx, "composer").text).toBe(`${ctx.typed}!`);
+});
+
+step("the user has scrolled away from the end", async (ctx: KeyWorld) => {
+  openLong(ctx);
+  await scrollUp(ctx, 2);
+});
+
+step("{string} is a raised button the keyboard reaches", async (ctx: KeyWorld, label: string) => {
+  const screen = await snapshot(ctx);
+  const button = findObject(ctx, "scrollToEnd");
+  const drawn = String(button.get("text"));
+  // Drawn in brackets and the accent colour, like the terminal's other buttons,
+  // and it names the key that presses it.
+  expect(drawn).toMatch(new RegExp(`^\\[ .*${label}.* \\]$`));
+  expect(screen).toContain(drawn);
+  expect(drawn).toContain("^End");
+  expect(KEYMAP_LAYERS.compose["ctrl+end"]).toBe("timeline.showEnd");
+});
+
+step("pressing it with the keyboard returns to the end", async (ctx: KeyWorld) => {
+  await press(ctx, "Ctrl+End");
+  expect(atEnd(ctx)).toBe(true);
+  expect(await snapshot(ctx)).not.toContain("Scroll to end");
+});

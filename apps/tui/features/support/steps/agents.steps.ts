@@ -517,3 +517,11 @@ step(
     await sync(ctx);
   },
 );
+
+step(
+  "the client asks the MC to stop the worker {string} without a run",
+  (ctx: TurnWorld, title: string) => {
+    expect(recorded(ctx, "stopWithoutRun")).toEqual([[childOf(title)]]);
+    expect(recorded(ctx, "interrupt")).toEqual([]);
+  },
+);

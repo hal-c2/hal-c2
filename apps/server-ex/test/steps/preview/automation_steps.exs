@@ -1222,7 +1222,7 @@ defmodule HalC2.Steps.Preview.Automation do
   end
 
   step "the tab stays open and the agent is told it did not open it", context do
-    assert {:error, "preview_tab_not_opened_by_agent", message} = context.result
+    assert {:error, "preview_tab_unclaimed", message} = context.result
     assert message =~ "You did not open that preview tab"
     {:ok, listed} = HalC2.Preview.list(%{"threadId" => caller(context).thread_id})
     assert Enum.map(listed["sessions"], & &1["tabId"]) == [context.tab]
@@ -1692,6 +1692,157 @@ defmodule HalC2.Steps.Preview.Automation do
              }
            }
 
+    context
+  end
+
+  # --- tabs nobody claimed, shown tabs, and time limits ---------------------------------------
+
+  step "a server browser tab has no agent owner", context do
+    context |> connect_desktop("desktop-1") |> user_tab(@page)
+  end
+
+  step "an agent calls {string} on that tab", %{args: [name]} = context do
+    Map.put(
+      context,
+      :result,
+      HalC2.Mcp.Tools.call(name, %{"tabId" => context.tab}, caller(context))
+    )
+  end
+
+  step "the call is refused with an unclaimed-tab reason saying no agent owns the tab and to ask the user to close it in the browser panel",
+       context do
+    assert {:error, "preview_tab_unclaimed", message} = context.result
+    assert message =~ "no agent owns it"
+    assert message =~ "ask the user to close it in the browser panel"
+    assert all_tabs(context) == [context.tab]
+    context
+  end
+
+  # Both tabs are the user's, opened on the agent's thread.
+  step "the thread has the preview tabs {string} and {string}", %{args: names} = context do
+    context = connect_desktop(context, "desktop-1")
+
+    Enum.reduce(names, context, fn name, context ->
+      context = user_tab(context, @page)
+      Map.update(context, :named_tabs, %{name => context.tab}, &Map.put(&1, name, context.tab))
+    end)
+  end
+
+  step "the desktop shows {string} beside the thread", %{args: [name]} = context do
+    report_tabs(context, "desktop-1", %{"visibleTabIds" => [context.named_tabs[name]]})
+  end
+
+  step "the agent reads the preview status", context do
+    tool(context, "preview_status", %{})
+  end
+
+  # Tab names are one word, so a bare `"<name>" is not` claims no other domain's line.
+  step ~r/^"(?<name>[\w-]+)" is (?<shown>visible|not)$/, %{args: [name, shown]} = context do
+    assert {:ok, %{"tabs" => tabs}} = context.result
+    tab = context.named_tabs[name]
+    assert [%{"shown" => listed}] = Enum.filter(tabs, &(&1["tabId"] == tab))
+    assert listed == (shown == "visible")
+    context
+  end
+
+  step "the agent clicks without naming a tab", context do
+    act(context, "click a button")
+  end
+
+  step "the click goes to {string}", %{args: [name]} = context do
+    tab = context.named_tabs[name]
+    assert {:ok, %{"done" => "click"}} = context.result
+    assert [{"desktop-1", %{"tabId" => ^tab}}] = requests(context, "click")
+    context
+  end
+
+  # One desktop's browser holds both threads' tabs, as the MC's shared browser would.
+  step "two threads have open tabs on the shared headless server browser", context do
+    context =
+      context
+      |> connect_desktop("desktop-1")
+      |> Map.put(:agent_thread, "th-first")
+      |> current_tab(@page)
+      |> Map.put(:agent_thread, "th-second")
+
+    context = tool(context, "preview_navigate", %{"url" => @page, "tabId" => "tab-2"})
+    assert {:ok, %{"tabId" => "tab-2"}} = context.result
+    Map.put(context, :agent_thread, "th-first")
+  end
+
+  step "a preview command on the first thread's tab times out", context do
+    context
+    |> answer("click", fn _request, _context -> :timeout end)
+    |> act("click a button")
+    |> Map.update!(:answers, &Map.delete(&1, "click"))
+  end
+
+  step "only that command fails and the shared server browser stays alive for the other thread's tab",
+       context do
+    assert {:error, "PreviewAutomationTimeoutError", message} = context.result
+    assert message =~ "The desktop is still answering"
+    assert Map.has_key?(broker().clients, "desktop-1")
+
+    context = context |> Map.put(:agent_thread, "th-second") |> act("click a button")
+    assert {:ok, %{"tabId" => "tab-2", "done" => "click"}} = context.result
+
+    assert [{"desktop-1", %{"tabId" => "tab-1"}}, {"desktop-1", %{"tabId" => "tab-2"}}] =
+             requests(context, "click")
+
+    context
+  end
+
+  # The page's checks never answer: the MC's own timer for the request runs
+  # out (sent now rather than after the time limit) while the desktop still
+  # answers its status check.
+  step "the page in the agent's tab stops answering", context do
+    context
+    |> connect_desktop("desktop-1")
+    |> current_tab(@page)
+    |> answer("waitFor", fn _request, _context -> :timeout end)
+  end
+
+  step "the agent waits up to {int} seconds for the text {string}",
+       %{args: [seconds, text]} = context do
+    tool(context, "preview_wait_for", %{"text" => text, "timeoutMs" => seconds * 1_000})
+  end
+
+  step "the wait fails after {int} seconds", %{args: [seconds]} = context do
+    ms = seconds * 1_000
+    assert {:error, "PreviewAutomationTimeoutError", message} = context.result
+    assert message =~ "Preview automation waitFor timed out after #{ms}ms."
+    assert [{"desktop-1", %{"timeoutMs" => ^ms}}] = requests(context, "waitFor")
+    context |> Map.update!(:answers, &Map.delete(&1, "waitFor"))
+  end
+
+  step "the agent's next action on the tab is run", context do
+    context = act(context, "click a button")
+    assert {:ok, %{"tabId" => "tab-1", "done" => "click"}} = context.result
+    assert [{"desktop-1", %{"tabId" => "tab-1"}}] = requests(context, "click")
+    context
+  end
+
+  # Typing with no target after a click by coordinates never comes back from the
+  # page; the MC's timer for it runs out now rather than after the time limit.
+  step "an agent clicked by coordinates and the preview cannot identify the focused field",
+       context do
+    context = context |> connect_desktop("desktop-1") |> current_tab(@page)
+    context = tool(context, "preview_click", %{"x" => 120, "y" => 80})
+    assert {:ok, %{"tabId" => "tab-1"}} = context.result
+    answer(context, "type", fn _request, _context -> :timeout end)
+  end
+
+  step "the agent types without a target and the time limit expires", context do
+    tool(context, "preview_type", %{"text" => "sam@example.com", "timeoutMs" => 3_000})
+  end
+
+  step "the action times out and the tab accepts further actions", context do
+    assert {:error, "PreviewAutomationTimeoutError", message} = context.result
+    assert message =~ "Preview automation type timed out after 3000ms."
+    context = Map.update!(context, :answers, &Map.delete(&1, "type"))
+    context = tool(context, "preview_type", %{"text" => "sam@example.com"})
+    assert {:ok, %{"tabId" => "tab-1", "done" => "type"}} = context.result
+    assert [{_, %{"tabId" => "tab-1"}}, {_, %{"tabId" => "tab-1"}}] = requests(context, "type")
     context
   end
 

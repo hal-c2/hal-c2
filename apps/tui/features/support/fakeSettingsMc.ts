@@ -18,6 +18,7 @@ import type {
 import type { EntityStreamFrame } from "@hal-c2/client-runtime/state/stream-entities";
 
 import type { TuiSettingsClient, UsageLimitsSnapshot } from "../../src/settingsClient.ts";
+import { readSession, SessionRefused, type SessionTimers } from "../../src/sessionRead.ts";
 
 export interface FakeMcCall {
   readonly method: string;
@@ -46,6 +47,21 @@ export interface FakeSettingsMc {
   ) => { arrived: Promise<void>; release: (error?: Error) => void };
   /** Scopes `/api/auth/session` reports for this session (null: MC omits scopes). */
   sessionScopes: ReadonlyArray<string> | null;
+  /**
+   * How `/api/auth/session` answers, read through the client's own retries
+   * (`readSession`): at once by default. `hold` keeps each ask out until
+   * `answerSessions`; `refusal` is the MC's reason for refusing; `timers` is
+   * the clock the client waits on (the real one when null).
+   */
+  readonly session: {
+    hold: boolean;
+    refusal: string | null;
+    timers: SessionTimers | null;
+    /** How many times the client asked. */
+    asked: number;
+  };
+  /** Answer the asks `hold` kept out (the first `count`, else all), as the MC would now. */
+  readonly answerSessions: (count?: number) => void;
   /** Push a machine's scheduled tasks (this one's when no environment) to whoever watches them. */
   readonly emitScheduledTasks: (
     tasks: ReadonlyArray<ScheduledTask>,
@@ -163,6 +179,7 @@ export function fakeSettingsMc(): FakeSettingsMc {
     readonly key: string;
     readonly onValue: (value: unknown) => void;
   }>();
+  const heldSessions: Array<() => void> = [];
   const fake: FakeSettingsMc = {
     pluginsOf: () => null,
     emitPlugins: (environmentId) => {
@@ -220,6 +237,10 @@ export function fakeSettingsMc(): FakeSettingsMc {
       holds.push({ method, when, arrive, gate });
       return { arrived, release };
     },
+    session: { hold: false, refusal: null, timers: null, asked: 0 },
+    answerSessions: (count) => {
+      for (const answer of heldSessions.splice(0, count ?? heldSessions.length)) answer();
+    },
     sessionScopes: [
       "orchestration:read",
       "orchestration:operate",
@@ -260,7 +281,16 @@ export function fakeSettingsMc(): FakeSettingsMc {
         }
         return reply;
       },
-      getSessionScopes: async () => fake.sessionScopes,
+      getSessionScopes: () =>
+        readSession(() => {
+          fake.session.asked += 1;
+          const answer = () =>
+            fake.session.refusal === null
+              ? Promise.resolve(fake.sessionScopes)
+              : Promise.reject(new SessionRefused(fake.session.refusal));
+          if (!fake.session.hold) return answer();
+          return new Promise<void>((resolve) => heldSessions.push(resolve)).then(answer);
+        }, fake.session.timers ?? undefined),
       // An upload is a call as far as a fake MC goes; `upload` answers it if it keeps the bytes.
       uploadToMc: async (relativeUrl, bytes, mimeType) => {
         calls.push({

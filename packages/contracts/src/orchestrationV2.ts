@@ -858,6 +858,9 @@ export const OrchestrationV2ProviderTurnTokenUsage = Schema.Struct({
   cachedInputTokens: Schema.optional(NonNegativeInt),
   outputTokens: Schema.optional(NonNegativeInt),
   reasoningOutputTokens: Schema.optional(NonNegativeInt),
+  /** How long the prompt cache the request wrote lasts, and when it expires (Claude). */
+  promptCacheTtlMs: Schema.optional(PositiveInt),
+  promptCacheExpiresAt: Schema.optional(Schema.String),
   /** ISO timestamp of the provider's report; string so wire encoding is stable. */
   updatedAt: Schema.String,
 });
@@ -2797,7 +2800,8 @@ export const OrchestrationV2Command = Schema.Union([
     type: Schema.Literal("run.interrupt"),
     commandId: CommandId,
     threadId: ThreadId,
-    runId: RunId,
+    /** Without one, a Stop reaches the task this thread is a subagent of, and what it delegated. */
+    runId: Schema.optional(RunId),
     reason: Schema.optional(Schema.String),
     /** A user's Stop holds the queue behind the run (the default); cleanup sends false. */
     holdQueue: Schema.optional(Schema.Boolean),

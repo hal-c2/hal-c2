@@ -10,12 +10,14 @@ import type { MermaidDiagrams } from "../mermaidDiagrams.ts";
 import { projectSearchSection } from "./projectSearch.ts";
 import { plannerSection } from "./planner.ts";
 import { reviewsSection } from "./reviews.ts";
+import { mcpConnectorsSection } from "./mcpConnectors.ts";
 import { pluginsSection, type PluginsPageHost } from "./plugins.ts";
 import { projectsSection } from "./projects.ts";
 import { providersSection } from "./providers.ts";
 import { resourceMonitorSection } from "./resourceMonitor.ts";
 import { sandboxesSection } from "./sandboxes.ts";
 import { scheduledTasksSection } from "./scheduledTasks.ts";
+import { slackSection } from "./slack.ts";
 import { sourceControlSection } from "./sourceControl.ts";
 
 /** The settings pages the terminal has, in the order the palette lists them. */
@@ -68,6 +70,7 @@ export function registerSettingsSections(
   sections.register("subagents", subagentsSection);
   sections.register("pullRequestWakes", pullRequestWakesSection);
   sections.register("autoSettle", autoSettleSection);
+  sections.register("mcpConnectors", mcpConnectorsSection);
   sections.register("sandboxes", sandboxesSection);
   sections.register("diagnostics", diagnosticsSection);
   sections.register("resourceMonitor", resourceMonitorSection);
@@ -75,6 +78,7 @@ export function registerSettingsSections(
   sections.register("planner", plannerSection);
   sections.register("reviews", reviewsSection);
   sections.register("providers", providersSection);
+  sections.register("slack", slackSection);
   sections.register("usage", (host) => usageSection(host, options.usageView));
   sections.register("usageLimits", usageLimitsSection);
   sections.register("updates", (host) =>

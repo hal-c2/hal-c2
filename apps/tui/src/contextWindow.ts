@@ -12,6 +12,8 @@ export interface ContextWindowSnapshot {
   readonly remainingTokens: number | null;
   /** 0–100, or null when the max isn't known. */
   readonly usedPercentage: number | null;
+  /** What the latest run processed, when the provider counted it (Cursor's ACP usage). */
+  readonly totals: { input: number; cached: number; output: number } | null;
 }
 
 function asFiniteNumber(value: unknown): number | null {
@@ -36,7 +38,17 @@ export function deriveContextWindow(
       maxTokens !== null && maxTokens > 0 ? Math.min(100, (usedTokens / maxTokens) * 100) : null;
     const remainingTokens =
       maxTokens !== null ? Math.max(0, Math.round(maxTokens - usedTokens)) : null;
-    return { usedTokens, maxTokens, remainingTokens, usedPercentage };
+    const input = asFiniteNumber(payload?.inputTokens);
+    const output = asFiniteNumber(payload?.outputTokens);
+    const totals =
+      input === null && output === null
+        ? null
+        : {
+            input: input ?? 0,
+            cached: asFiniteNumber(payload?.cachedInputTokens) ?? 0,
+            output: output ?? 0,
+          };
+    return { usedTokens, maxTokens, remainingTokens, usedPercentage, totals };
   }
   return null;
 }
@@ -60,6 +72,14 @@ export function meterBar(percentage: number | null, cells = 10): string {
 
 /** "▓▓▓░░ 72% · 144k/200k" or "144k used" when the max is unknown. */
 export function formatContextWindow(snapshot: ContextWindowSnapshot): string {
+  const fill = formatFill(snapshot);
+  const totals = snapshot.totals;
+  return totals === null
+    ? fill
+    : `${fill} · in ${formatTokens(totals.input)} · cached ${formatTokens(totals.cached)} · out ${formatTokens(totals.output)}`;
+}
+
+function formatFill(snapshot: ContextWindowSnapshot): string {
   if (snapshot.maxTokens === null || snapshot.usedPercentage === null) {
     return `${formatTokens(snapshot.usedTokens)} used`;
   }
