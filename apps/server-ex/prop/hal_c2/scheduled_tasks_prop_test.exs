@@ -79,6 +79,12 @@ defmodule HalC2.ScheduledTasksPropTest do
   and due runs fire as before. Once it can be read again the file holds every task,
   with what each held before and what it ran meanwhile.
 
+  The file can stop taking writes (`unwritable_file/5`), while the service runs or as it
+  starts. The service lives on and the file keeps what it held. The change that finds it
+  out is made, saying why; those after it are refused and change nothing, every task
+  says why, and due runs fire as before. Once it can be written again it holds
+  everything, which a restart then reads back.
+
   A flow's own record that cannot be read (`garbled_record/2`) is replaced by the one
   its flow arms, which keeps the run count and last run where those can still be read.
 
@@ -377,6 +383,15 @@ defmodule HalC2.ScheduledTasksPropTest do
         {2,
          {:call, __MODULE__, :unreadable_file,
           [oneof([:running, :starting]), oneof(@unreadable_files), ids, delta(state)]}},
+        {3,
+         {:call, __MODULE__, :unwritable_file,
+          [
+            oneof([:running, :starting]),
+            oneof([:folder, :in_the_way]),
+            found_by(state, ids),
+            ids,
+            delta(state)
+          ]}},
         {2, {:call, __MODULE__, :set_auto, [boolean()]}},
         {1, {:call, __MODULE__, :list, []}},
         {1, {:call, __MODULE__, :migrate, []}},
@@ -403,6 +418,15 @@ defmodule HalC2.ScheduledTasksPropTest do
           ]
         )
     )
+  end
+
+  # The change a user makes as the file has just stopped taking writes.
+  defp found_by(state, ids) do
+    oneof([
+      {:upsert, [ids, schedule(state), boolean_enabled(), prompt(), existing()]},
+      {:set_enabled, [ids, boolean_enabled()]},
+      {:delete, [ids]}
+    ])
   end
 
   # Runs cut short as they begin, the clock moved to when the first task is due.
@@ -580,6 +604,13 @@ defmodule HalC2.ScheduledTasksPropTest do
   def next_state(state, _result, {:call, _, :unreadable_file, [_when, _garbage, _id, delta]}),
     do: %{state | now: state.now + delta} |> tick() |> elem(0)
 
+  # Only the change that finds the file unwritable is made: a service that starts with
+  # it has found out already.
+  def next_state(state, _result, {:call, _, :unwritable_file, [moment, _how, first, _id, delta]}) do
+    state = found(state, moment, first)
+    %{state | now: state.now + delta} |> tick() |> elem(0)
+  end
+
   # The task is armed afresh, from now, over a record nobody can read; its run count is
   # lost only when that is what cannot be read, and its log goes with the record.
   def next_state(state, _result, {:call, _, :garbled_record, [id, count]}) do
@@ -622,6 +653,11 @@ defmodule HalC2.ScheduledTasksPropTest do
   def next_state(state, _result, {:call, _, :cancel_queued, [thread]}), do: gone(state, thread)
 
   def next_state(state, _result, _call), do: state
+
+  defp found(state, :starting, _first), do: state
+
+  defp found(state, :running, {op, args}),
+    do: next_state(state, nil, {:call, __MODULE__, op, args})
 
   defp cut(state, how, delta, later) do
     {state, cut} = tick(%{state | now: state.now + delta}, "failed")
@@ -855,6 +891,9 @@ defmodule HalC2.ScheduledTasksPropTest do
   defp expected_fires(state, {:call, _, :unreadable_file, [_when, _garbage, _id, delta]}),
     do: expected_fires(state, {:call, __MODULE__, :advance, [delta]})
 
+  defp expected_fires(state, {:call, _, :unwritable_file, [moment, _how, first, _id, delta]}),
+    do: state |> found(moment, first) |> expected_fires({:call, __MODULE__, :advance, [delta]})
+
   defp expected_fires(state, {:call, _, :garbled_record, [id, _count]}) do
     others =
       if match?(%{enabled: true}, state.tasks[id]),
@@ -1001,6 +1040,20 @@ defmodule HalC2.ScheduledTasksPropTest do
       on -- elem(result, 5) == []
   end
 
+  # The first change was answered as it would have been, or refused if the service had
+  # found out; the rest as for a file that cannot be read.
+  defp ok?(state, {:call, _, :unwritable_file, [moment, _how, {op, args}, _id, _delta]}, result) do
+    {:unwritable_file, first, checks, ids} = result
+
+    first? =
+      if moment == :starting,
+        do: match?({:error, %{"_tag" => "ScheduledTaskError"}}, first),
+        else: ok?(state, {:call, __MODULE__, op, args}, first)
+
+    on = for {id, %{enabled: true}} <- found(state, moment, {op, args}).tasks, do: id
+    first? and Enum.all?(checks, &elem(&1, 1)) and on -- ids == []
+  end
+
   defp ok?(_state, _call, result), do: result == :ok
 
   # --- system under test --------------------------------------------------------
@@ -1068,8 +1121,17 @@ defmodule HalC2.ScheduledTasksPropTest do
 
   def upsert(id, schedule, enabled, prompt, require_existing) do
     flush()
+    change({:upsert, [id, schedule, enabled, prompt, require_existing]}) |> wrap() |> finish()
+  end
 
-    input = %{
+  # What a user asks to change, by itself.
+  defp change({:set_enabled, [id, enabled]}),
+    do: ScheduledTasks.set_enabled(%{"id" => id, "enabled" => enabled})
+
+  defp change({:delete, [id]}), do: ScheduledTasks.delete(%{"id" => id})
+
+  defp change({:upsert, [id, schedule, enabled, prompt, require_existing]}) do
+    ScheduledTasks.upsert(%{
       "id" => id,
       "title" => "Task #{id}",
       "prompt" => prompt,
@@ -1078,9 +1140,7 @@ defmodule HalC2.ScheduledTasksPropTest do
       "projectId" => "p1",
       "threadId" => nil,
       "requireExisting" => require_existing
-    }
-
-    input |> ScheduledTasks.upsert() |> wrap() |> finish()
+    })
   end
 
   # A save carrying none of the fields the model holds: a saved task
@@ -1115,12 +1175,12 @@ defmodule HalC2.ScheduledTasksPropTest do
 
   def set_enabled(id, enabled) do
     flush()
-    %{"id" => id, "enabled" => enabled} |> ScheduledTasks.set_enabled() |> wrap() |> finish()
+    change({:set_enabled, [id, enabled]}) |> wrap() |> finish()
   end
 
   def delete(id) do
     flush()
-    %{"id" => id} |> ScheduledTasks.delete() |> wrap() |> finish()
+    change({:delete, [id]}) |> wrap() |> finish()
   end
 
   # Replies once the run is recorded, so the fake has reported by the time it returns.
@@ -1734,6 +1794,92 @@ defmodule HalC2.ScheduledTasksPropTest do
 
     {{:unreadable_file, refused?, unchanged?, said?, kept?, ids}, tasks_after, elem(held, 2)}
   end
+
+  # The file stops taking writes, as the service runs or before it starts: its folder is
+  # read-only (`:folder`), or a directory is where the new file is written. `first` is
+  # the change that finds it out; then changes to task `id` are tried, the clock moves
+  # past `delta`, the file takes writes again, and the service restarts.
+  def unwritable_file(moment, how, first, id, delta) do
+    flush()
+    sup = Process.get({HalC2.Prop, :services})
+    path = Path.join(HalC2.Paths.data_dir(), "scheduled-tasks.json")
+    # There from the start, so what a failed write leaves can be compared.
+    :ok = ScheduledTasks.reconcile_pages("none")
+    if moment == :starting, do: :ok = Supervisor.terminate_child(sup, ScheduledTasks)
+    saved = File.read!(path)
+    block(how, path)
+
+    try do
+      if moment == :starting do
+        {:ok, _} = Supervisor.restart_child(sup, ScheduledTasks)
+        {:ok, _} = ScheduledTasks.subscribe(self())
+        await_rejoined()
+      end
+
+      scheduler = Process.whereis(ScheduledTasks)
+      answer = change(first)
+      # A first change that was refused, or changed nothing, wrote nothing.
+      :ok = ScheduledTasks.reconcile_pages("none")
+      before = ScheduledTasks.list()
+      {:ok, %{"tasks" => tasks}} = before
+      why = "could not write #{path}"
+
+      refused =
+        for later <- [
+              {:upsert, [id, {:interval, 60_000}, true, "ok", false]},
+              {:set_enabled, [id, false]},
+              {:delete, [id]}
+            ],
+            do: change(later)
+
+      known? = Enum.any?(tasks, &(&1["id"] == id))
+
+      refused? =
+        Enum.all?(refused, fn
+          {:error, %{"message" => message}} ->
+            message =~ why or (not known? and message =~ "not found")
+
+          _ ->
+            false
+        end)
+
+      unchanged? = ScheduledTasks.list() == before
+      said? = Enum.all?(tasks, &(is_binary(&1["triggerError"]) and &1["triggerError"] =~ why))
+
+      :persistent_term.put(@clock, :persistent_term.get(@clock) + delta)
+      {:ok, _, held} = tick_and_settle()
+      kept? = File.read!(path) == saved
+      lived? = Process.whereis(ScheduledTasks) == scheduler
+
+      unblock(how, path)
+      send(ScheduledTasks, :tick)
+      :sys.get_state(ScheduledTasks)
+      {:ok, %{"tasks" => tasks}} = ScheduledTasks.list()
+      cleared? = not Enum.any?(tasks, & &1["triggerError"])
+      ids = for %{"flow" => %{"flowId" => id}} <- JSON.decode!(File.read!(path)), do: id
+      # What was saved is all a restart has.
+      {:ok, tasks_after, []} = restart_after(0)
+
+      checks = [
+        refused: refused?,
+        unchanged: unchanged?,
+        said: said?,
+        kept: kept?,
+        lived: lived?,
+        cleared: cleared?
+      ]
+
+      {{:unwritable_file, answer, checks, ids}, tasks_after, held}
+    after
+      unblock(how, path)
+    end
+  end
+
+  defp block(:folder, path), do: path |> Path.dirname() |> File.chmod!(0o555)
+  defp block(:in_the_way, path), do: File.mkdir!(path <> ".tmp")
+
+  defp unblock(:folder, path), do: path |> Path.dirname() |> File.chmod!(0o755)
+  defp unblock(:in_the_way, path), do: File.rmdir(path <> ".tmp")
 
   # Waits until the processes the service started to arm its flows again have ended.
   defp await_rejoined do
