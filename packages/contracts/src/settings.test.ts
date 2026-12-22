@@ -7,6 +7,8 @@ import {
   ClientSettingsSchema,
   ClientSettingsPatch,
   DEFAULT_SERVER_SETTINGS,
+  DEFAULT_SNOOZE_OPTIONS,
+  MAX_SNOOZE_OPTIONS,
   McSettingsDocument,
   type ProjectSettingsOverrides,
   resolveProviderInstanceEnabled,
@@ -95,6 +97,33 @@ describe("ServerSettings native subagents", () => {
   it("rejects other values in snapshots and writes", () => {
     expect(() => decodeServerSettings({ nativeSubagents: "off" })).toThrow();
     expect(() => decodeServerSettingsPatch({ nativeSubagents: "off" })).toThrow();
+  });
+});
+
+describe("ServerSettings snooze options", () => {
+  it("starts with the five defaults and takes up to eight", () => {
+    expect(decodeServerSettings({}).snoozeOptions).toEqual(DEFAULT_SNOOZE_OPTIONS);
+    expect(DEFAULT_SNOOZE_OPTIONS).toHaveLength(5);
+    const eight = Array.from({ length: MAX_SNOOZE_OPTIONS }, (_, index) => ({
+      kind: "after" as const,
+      minutes: index + 1,
+    }));
+    expect(decodeServerSettingsPatch({ snoozeOptions: eight }).snoozeOptions).toEqual(eight);
+    expect(() =>
+      decodeServerSettingsPatch({ snoozeOptions: [...eight, { kind: "after", minutes: 9 }] }),
+    ).toThrow();
+  });
+
+  it("refuses options that are not a span or a time on a day", () => {
+    for (const option of [
+      { kind: "after", minutes: 0 },
+      { kind: "after", minutes: 30 * 24 * 60 + 1 },
+      { kind: "at", day: "someday", time: "09:00" },
+      { kind: "at", day: "today", time: "9:00" },
+      { kind: "at", day: "today", time: "24:00" },
+    ]) {
+      expect(() => decodeServerSettingsPatch({ snoozeOptions: [option] })).toThrow();
+    }
   });
 });
 

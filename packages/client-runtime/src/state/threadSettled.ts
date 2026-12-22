@@ -1,5 +1,10 @@
 // @effect-diagnostics globalDate:off -- UI snooze presets use local calendar boundaries and Intl labels.
-import type { OrchestrationThreadShell } from "@hal-c2/contracts";
+import {
+  DEFAULT_SNOOZE_OPTIONS,
+  MAX_SNOOZE_OPTION_MINUTES,
+  type SnoozeOption,
+  type SnoozeOptionDay,
+} from "@hal-c2/contracts";
 import * as DateTime from "effect/DateTime";
 
 interface SettlementRunLike {
@@ -28,14 +33,6 @@ interface QueuedThreadShell {
   readonly latestRun?: SettlementRunLike | null;
   readonly session?: SettlementRuntimeLike | null;
   readonly runtime?: SettlementRuntimeLike | null;
-}
-
-interface SettlementThreadShell extends QueuedThreadShell {
-  readonly createdAt: string;
-  readonly settledOverride: "settled" | "active" | null;
-  readonly settledAt: string | null;
-  readonly hasPendingApprovals: boolean;
-  readonly hasPendingUserInput: boolean;
 }
 
 /**
@@ -220,10 +217,19 @@ export function threadWokeAt(
 }
 
 const HOUR_MS = 60 * 60 * 1_000;
-const EVENING_HOUR = 18;
-const MORNING_HOUR = 9;
+const MINUTE_MS = 60 * 1_000;
+const WEEKDAYS = [
+  "sunday",
+  "monday",
+  "tuesday",
+  "wednesday",
+  "thursday",
+  "friday",
+  "saturday",
+] as const;
 
-export type SnoozePresetId = "hour" | "three-hours" | "evening" | "tomorrow" | "next-week";
+/** `after:<minutes>` or `at:<day>:<HH:MM>`: stable for one option across renders. */
+export type SnoozePresetId = string;
 
 export interface SnoozePreset {
   readonly id: SnoozePresetId;
@@ -239,12 +245,6 @@ function snoozeTimeOfDayLabel(date: Date): string {
   return date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 }
 
-function snoozeAtHour(base: Date, hour: number): Date {
-  const next = DateTime.toDate(DateTime.makeUnsafe(base));
-  next.setHours(hour, 0, 0, 0);
-  return next;
-}
-
 // Calendar-day advance instead of adding DAY_MS: fixed millisecond offsets
 // land on the wrong local day across DST transitions (a spring-forward day
 // is 23 hours, so 23:30 + 24h skips the whole next day).
@@ -254,61 +254,158 @@ function addSnoozeDays(base: Date, days: number): Date {
   return next;
 }
 
+function capitalize(word: string): string {
+  return word.charAt(0).toUpperCase() + word.slice(1);
+}
+
+function unitPhrase(count: number, unit: string): string {
+  return `${count} ${unit}${count === 1 ? "" : "s"}`;
+}
+
+/** How a span option reads: "In 1 hour", "In 90 minutes", "In 2 days". */
+function afterLabel(minutes: number): string {
+  if (minutes % (24 * 60) === 0) return `In ${unitPhrase(minutes / (24 * 60), "day")}`;
+  if (minutes % 60 === 0) return `In ${unitPhrase(minutes / 60, "hour")}`;
+  return `In ${unitPhrase(minutes, "minute")}`;
+}
+
+/** Days from today to the option's day: a weekday is its next one after today. */
+function daysAheadFor(day: SnoozeOptionDay, now: Date): number {
+  if (day === "today") return 0;
+  if (day === "tomorrow") return 1;
+  return (WEEKDAYS.indexOf(day) - now.getDay() + 7) % 7 || 7;
+}
+
+/** What a set-time option is called by the day it wakes on, not the day it names. */
+function atLabel(day: SnoozeOptionDay, daysAhead: number, wake: Date): string {
+  if (daysAhead === 0) {
+    const hour = wake.getHours();
+    return hour < 12 ? "This morning" : hour < 17 ? "This afternoon" : "This evening";
+  }
+  if (daysAhead === 1) return "Tomorrow";
+  if (day === "monday") return "Next week";
+  const weekday = capitalize(WEEKDAYS[wake.getDay()]!);
+  return daysAhead === 7 ? `Next ${weekday}` : weekday;
+}
+
+interface ResolvedOption extends SnoozePreset {
+  readonly wakeMs: number;
+  readonly namesDay: boolean;
+}
+
+function resolveOption(option: SnoozeOption, now: Date): ResolvedOption | null {
+  if (option.kind === "after") {
+    const wake = DateTime.toDate(DateTime.makeUnsafe(now.getTime() + option.minutes * MINUTE_MS));
+    return {
+      id: `after:${option.minutes}`,
+      label: afterLabel(option.minutes),
+      whenLabel: snoozeTimeOfDayLabel(wake),
+      snoozedUntil: wake.toISOString(),
+      wakeMs: wake.getTime(),
+      namesDay: false,
+    };
+  }
+  const [hours, minutes] = option.time.split(":").map(Number);
+  const daysAhead = daysAheadFor(option.day, now);
+  const wake = addSnoozeDays(now, daysAhead);
+  wake.setHours(hours!, minutes!, 0, 0);
+  // A time today is only worth offering while it is more than an hour away;
+  // "In 1 hour" covers anything sooner.
+  if (daysAhead === 0 && wake.getTime() - now.getTime() <= HOUR_MS) return null;
+  const label = atLabel(option.day, daysAhead, wake);
+  return {
+    id: `at:${option.day}:${option.time}`,
+    label,
+    whenLabel: snoozeTimeOfDayLabel(wake),
+    snoozedUntil: wake.toISOString(),
+    wakeMs: wake.getTime(),
+    namesDay: label !== "Next week",
+  };
+}
+
 /**
- * Shared "snooze until" choices for every client. "This evening" only
- * appears while it is meaningfully before evening; after that the calendar
- * choices start at "Tomorrow". Calendar presets that land on the same
- * instant collapse: on Sundays "Tomorrow" and "Next week" are both Monday
- * morning, so only "Tomorrow" is offered.
+ * The "snooze until" choices for the environment's snooze options (the
+ * defaults when it has none), soonest first. Options that land on the same
+ * minute collapse into the first one in the user's list: on Sundays
+ * "Tomorrow" and "Next week" are both Monday morning, so only "Tomorrow" is
+ * offered. A choice waking on another day whose label does not say so shows
+ * the weekday beside its time.
  */
-export function resolveSnoozePresets(now: Date): ReadonlyArray<SnoozePreset> {
-  const inAnHour = DateTime.toDate(DateTime.makeUnsafe(now.getTime() + HOUR_MS));
-  const inThreeHours = DateTime.toDate(DateTime.makeUnsafe(now.getTime() + 3 * HOUR_MS));
-  const presets: SnoozePreset[] = [
-    {
-      id: "hour",
-      label: "In 1 hour",
-      whenLabel: snoozeTimeOfDayLabel(inAnHour),
-      snoozedUntil: inAnHour.toISOString(),
-    },
-    {
-      id: "three-hours",
-      label: "In 3 hours",
-      whenLabel: snoozeTimeOfDayLabel(inThreeHours),
-      snoozedUntil: inThreeHours.toISOString(),
-    },
-  ];
-
-  const evening = snoozeAtHour(now, EVENING_HOUR);
-  if (evening.getTime() - now.getTime() > HOUR_MS) {
+export function resolveSnoozePresets(
+  now: Date,
+  snoozeOptions: ReadonlyArray<SnoozeOption> = DEFAULT_SNOOZE_OPTIONS,
+): ReadonlyArray<SnoozePreset> {
+  const resolved = snoozeOptions
+    .map((option) => resolveOption(option, now))
+    .filter((option): option is ResolvedOption => option !== null)
+    .toSorted((left, right) => left.wakeMs - right.wakeMs);
+  const presets: SnoozePreset[] = [];
+  let lastMinute: number | null = null;
+  for (const option of resolved) {
+    const minute = Math.floor(option.wakeMs / MINUTE_MS);
+    if (minute === lastMinute) continue;
+    lastMinute = minute;
+    const wake = new Date(option.wakeMs);
+    const sameDay = wake.toDateString() === now.toDateString();
     presets.push({
-      id: "evening",
-      label: "This evening",
-      whenLabel: snoozeTimeOfDayLabel(evening),
-      snoozedUntil: evening.toISOString(),
+      id: option.id,
+      label: option.label,
+      whenLabel:
+        sameDay || option.namesDay
+          ? option.whenLabel
+          : `${wake.toLocaleDateString(undefined, { weekday: "short" })} ${option.whenLabel}`,
+      snoozedUntil: option.snoozedUntil,
     });
   }
-
-  const tomorrow = snoozeAtHour(addSnoozeDays(now, 1), MORNING_HOUR);
-  presets.push({
-    id: "tomorrow",
-    label: "Tomorrow",
-    whenLabel: snoozeTimeOfDayLabel(tomorrow),
-    snoozedUntil: tomorrow.toISOString(),
-  });
-
-  const daysUntilMonday = (1 - now.getDay() + 7) % 7 || 7;
-  const nextWeek = snoozeAtHour(addSnoozeDays(now, daysUntilMonday), MORNING_HOUR);
-  if (nextWeek.getTime() !== tomorrow.getTime()) {
-    presets.push({
-      id: "next-week",
-      label: "Next week",
-      whenLabel: `${nextWeek.toLocaleDateString(undefined, { weekday: "short" })} ${snoozeTimeOfDayLabel(nextWeek)}`,
-      snoozedUntil: nextWeek.toISOString(),
-    });
-  }
-
   return presets;
+}
+
+/** How a snooze option reads in settings: "In 2 hours", "Monday at 18:00". */
+export function snoozeOptionLabel(option: SnoozeOption): string {
+  return option.kind === "after"
+    ? afterLabel(option.minutes)
+    : `${capitalize(option.day)} at ${option.time}`;
+}
+
+const SPAN_UNITS: Readonly<Record<string, number>> = {
+  m: 1,
+  min: 1,
+  mins: 1,
+  minute: 1,
+  minutes: 1,
+  h: 60,
+  hour: 60,
+  hours: 60,
+  d: 24 * 60,
+  day: 24 * 60,
+  days: 24 * 60,
+};
+
+/**
+ * Reads a snooze option as the user types it, the way `snoozeOptionLabel`
+ * writes it: "In 2 hours", "45m", "Tomorrow at 21:00", "monday 18:00".
+ * Null when it is not one, or past the longest span.
+ */
+export function parseSnoozeOption(text: string): SnoozeOption | null {
+  const input = text.trim().toLowerCase();
+  const span = /^(?:in\s+)?(\d+)\s*([a-z]+)$/.exec(input);
+  if (span) {
+    const unit = SPAN_UNITS[span[2]!];
+    if (unit === undefined) return null;
+    const minutes = Number(span[1]) * unit;
+    return minutes >= 1 && minutes <= MAX_SNOOZE_OPTION_MINUTES ? { kind: "after", minutes } : null;
+  }
+  const at = /^([a-z]+)\s+(?:at\s+)?(\d{1,2}):(\d{2})$/.exec(input);
+  if (!at) return null;
+  const day = at[1] as SnoozeOptionDay;
+  if (day !== "today" && day !== "tomorrow" && !(WEEKDAYS as ReadonlyArray<string>).includes(day)) {
+    return null;
+  }
+  const hours = Number(at[2]);
+  const minutes = Number(at[3]);
+  if (hours > 23 || minutes > 59) return null;
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return { kind: "at", day, time: `${pad(hours)}:${pad(minutes)}` };
 }
 
 /**

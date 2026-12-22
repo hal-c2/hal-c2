@@ -1,8 +1,10 @@
-import type {
-  GitActionFailureCta,
-  GitStackedAction,
-  OrchestrationThread,
-  VcsStatusResult,
+import {
+  DEFAULT_SNOOZE_OPTIONS,
+  type GitActionFailureCta,
+  type GitStackedAction,
+  type OrchestrationThread,
+  type SnoozeOption,
+  type VcsStatusResult,
 } from "@hal-c2/contracts";
 
 import type { OrchestrationShellSnapshot, TuiClient, TuiThreadPage } from "./connection.ts";
@@ -39,6 +41,8 @@ export interface StoreState {
   readonly settledShown: number;
   /** Whether Settled lists threads a plugin started (`sidebarShowSettledPluginThreads`). */
   readonly showSettledPluginThreads: boolean;
+  /** The snooze choices the user keeps (`snoozeOptions`), read when a snooze menu opens. */
+  readonly snoozeOptions: ReadonlyArray<SnoozeOption>;
   readonly selection: Selection | null;
   readonly detail: OrchestrationThread | null;
   /** Pagination state for the selected thread's bounded server snapshot. */
@@ -107,6 +111,8 @@ export interface Store {
   readonly setFilter: (filter: string) => void;
   /** Follow the MC's `sidebarShowSettledPluginThreads`. */
   readonly setShowSettledPluginThreads: (show: boolean) => void;
+  /** Follow the MC's `snoozeOptions` (the defaults when it holds none). */
+  readonly setSnoozeOptions: (options: ReadonlyArray<SnoozeOption>) => void;
   /** Run a git stacked action on the selected thread's worktree (commitMessage for commit-bearing actions). */
   readonly runGitAction: (
     action: GitStackedAction,
@@ -140,6 +146,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     expanded: new Set<string>([SIDEBAR_SETTLED_SECTION_ID]),
     settledShown: SIDEBAR_SETTLED_INITIAL_COUNT,
     showSettledPluginThreads: false,
+    snoozeOptions: DEFAULT_SNOOZE_OPTIONS,
     selection: null,
     detail: null,
     threadPage: null,
@@ -358,6 +365,10 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       state = { ...state, showSettledPluginThreads };
       ensureValidSelection(rowsNow());
       emit();
+    },
+    // Nothing on screen shows them until a snooze menu opens, so no emit.
+    setSnoozeOptions: (snoozeOptions) => {
+      state = { ...state, snoozeOptions };
     },
     runGitAction: (action, commitMessage, runOptions = {}) => {
       if (state.gitBusy) return;

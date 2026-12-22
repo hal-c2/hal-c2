@@ -29,7 +29,7 @@ defmodule HalC2.Settings.Shared do
   @document ~w(defaultRuntimeMode defaultThreadEnvMode newWorktreesStartFromOrigin
                worktreeSubmodules worktreeCleanup responseStreamingMode
                sidebarAutoSettleAfterDays sidebarAutoSettleOnMerge
-               sidebarAutoSettleKeepPullRequests snoozeLimitedThreads
+               sidebarAutoSettleKeepPullRequests snoozeOptions snoozeLimitedThreads
                autoResumeLimitedThreads sourceControlWritingStyle pullRequestMergeMethod
                usagePriceOverrides idleCompaction)
   @units ["keybindings" | @document]

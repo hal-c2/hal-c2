@@ -110,7 +110,7 @@ Feature: Snoozing threads
 
   # Upstream #26208: the snooze choices are the user's own, a setting of up to 8 options shared
   # by every client of the environment; the defaults are the five fixed choices.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: The user chooses their own snooze options
     When the user sets the snooze options to "In 2 hours", "Tomorrow at 21:00" and "Monday at 18:00"
     And the user opens the snooze choices for "Refactor cart" on any device
@@ -119,7 +119,7 @@ Feature: Snoozing threads
     Then the five default choices are offered again
 
   # Upstream #26208
-  @backlog @shared @priority-low
+  @shared @priority-low @backlog-desktop @backlog-mobile
   Scenario: No more than eight snooze options can be added
     Given the user has 8 snooze options
     When the user tries to add another snooze option
@@ -127,7 +127,7 @@ Feature: Snoozing threads
 
   # Upstream #26208: labels follow the real day gap; a choice for later today is hidden once its time
   # has passed, and choices that wake at the same minute are offered once.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: Snooze options are named for when they wake
     Given the local time is <now>
     And the snooze options include "<option>"

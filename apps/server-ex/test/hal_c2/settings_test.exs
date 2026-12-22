@@ -404,6 +404,35 @@ defmodule HalC2.SettingsTest do
     assert Settings.validate(Map.put(project.(["not a host"]), "other", true)) == :ok
   end
 
+  test "snooze options are kept to eight a client can read; a reset drops them" do
+    write = &HalC2.Rpc.handle("hal-c2.writeSettings", %{"settings" => &1, "version" => &2})
+    option = &%{"kind" => "after", "minutes" => &1}
+    eight = Enum.map(1..8, option)
+
+    assert {:ok, %{"version" => 1}} = write.(%{"snoozeOptions" => eight}, 0)
+    assert Settings.settings()["snoozeOptions"] == eight
+
+    for refused <- [
+          eight ++ [option.(9)],
+          [option.(0)],
+          [option.(30 * 24 * 60 + 1)],
+          [%{"kind" => "at", "day" => "someday", "time" => "09:00"}],
+          [%{"kind" => "at", "day" => "today", "time" => "9:00"}],
+          ["In 1 hour"],
+          "In 1 hour"
+        ] do
+      assert {:error, %{"_tag" => "ServerSettingsError", "message" => _}} =
+               write.(%{"snoozeOptions" => refused}, 1)
+    end
+
+    assert Settings.settings()["snoozeOptions"] == eight
+
+    at = %{"kind" => "at", "day" => "monday", "time" => "18:00", "id" => "kept"}
+    assert {:ok, %{"version" => 2}} = write.(%{"snoozeOptions" => [at]}, 1)
+    assert {:ok, %{"version" => 3}} = write.(%{}, 2)
+    refute Map.has_key?(Settings.settings(), "snoozeOptions")
+  end
+
   test "agents use the provider's own subagents until the setting says HAL-C2 workers" do
     refute Settings.hal_c2_subagents?()
 

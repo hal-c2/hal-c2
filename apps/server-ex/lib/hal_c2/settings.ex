@@ -385,7 +385,9 @@ defmodule HalC2.Settings do
   (`ProviderInstanceEnvironmentVariableName`), and a provider instance's
   settings it changes have to fit the fields its driver's plugin declares in its
   manifest (`HalC2.Plugins.ProviderSettings`). A key no manifest declares is kept as
-  written, so settings from another version never fail to save.
+  written, so settings from another version never fail to save. Snooze options it
+  changes have to be ones clients read, no more than eight
+  (`HalC2.Settings.SnoozeOptions`).
   """
   def validate(settings) do
     invalid =
@@ -402,6 +404,7 @@ defmodule HalC2.Settings do
              :ok <- validate_provider_settings(settings),
              :ok <- validate_secret_providers(settings),
              :ok <- validate_allowed_hosts(settings),
+             :ok <- validate_snooze_options(settings),
              do: validate_temporary_files_folder(settings)
 
       [{id, name} | _] ->
@@ -550,6 +553,25 @@ defmodule HalC2.Settings do
     for %{} = scope <- [settings | projects],
         entry <- List.wrap(scope["agentSandboxAllowedHosts"]),
         do: entry
+  end
+
+  # Snooze options every client reads are kept to their shape and cap when they change;
+  # a list the MC already holds is left for the user to fix.
+  defp validate_snooze_options(settings) do
+    options = settings["snoozeOptions"]
+    message = HalC2.Settings.SnoozeOptions.invalid(options)
+
+    if message == nil or options == settings()["snoozeOptions"] do
+      :ok
+    else
+      {:error,
+       %{
+         "_tag" => "ServerSettingsError",
+         "settingsPath" => path(),
+         "operation" => "normalize",
+         "message" => message
+       }}
+    end
   end
 
   # Only a folder being chosen is tried: a disk that is away now must not refuse every
