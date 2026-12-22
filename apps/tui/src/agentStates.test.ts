@@ -1,9 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import { readFileSync } from "node:fs";
+import * as NodeFS from "node:fs";
 
 import { AGENT_STATES } from "./agentStates.ts";
 
-const qml = readFileSync(
+const qml = NodeFS.readFileSync(
   new URL("../../../packages/qml/HalC2/Bricks/AgentState.qml", import.meta.url),
   "utf8",
 );
