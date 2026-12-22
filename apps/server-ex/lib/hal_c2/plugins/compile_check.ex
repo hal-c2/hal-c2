@@ -86,6 +86,12 @@ defmodule HalC2.Plugins.CompileCheck do
 
       {:DOWN, ^monitor, :process, ^pid, reason} ->
         build(rest, Map.put(built, key, {:error, stopped(reason)}))
+    after
+      # Past every deadline of the builder's: `start/0` has three, a compile one.
+      4 * @timeout ->
+        Process.demonitor(monitor, [:flush])
+        Process.exit(pid, :kill)
+        build(rest, Map.put(built, key, {:error, unfinished()}))
     end
   end
 
