@@ -3028,9 +3028,9 @@ fn the_dashboard_cat_says_who_needs_you_and_its_rail_which_project() {
     let mut names = Vec::new();
     accessible_names(&example.window.accessibility_tree(), &mut names);
     for says in [
-        "hal-c2, needs approval",
-        "garden-notes, needs an answer",
-        "weather-station, working",
+        "hal-c2, Needs approval",
+        "garden-notes, Needs answer",
+        "weather-station, Working",
     ] {
         assert!(names.iter().any(|n| n == says), "{says:?} in {names:?}");
     }
@@ -3062,5 +3062,5 @@ fn the_folders_example_starts_where_the_projects_lie_side_by_side() {
         .map(|item| text(&example.engine, item, "text"))
         .collect();
     states.sort();
-    assert_eq!(states, ["Needs an answer", "Needs approval", "Working"]);
+    assert_eq!(states, ["Needs answer", "Needs approval", "Working"]);
 }

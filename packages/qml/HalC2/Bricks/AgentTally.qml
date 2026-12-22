@@ -106,8 +106,8 @@ RowLayout {
     Count {
         objectName: "tallyWorking"
         count: tally.working
-        icon: "circle-dashed"
-        tone: Theme.palette.color("info", "#38bdf8")
+        icon: AgentState.icon("working")
+        tone: AgentState.color("working")
         words: qsTr("%1 working").arg(count)
         spoken: count === 1 ? qsTr("1 agent working") : qsTr("%1 agents working").arg(count)
     }
@@ -115,7 +115,7 @@ RowLayout {
     Count {
         objectName: "tallyNeedsYou"
         count: tally.needsYou
-        icon: "message-circle"
+        icon: AgentState.icon("input")
         tone: Theme.palette.color("warningForeground", "#f59e0b")
         words: count === 1 ? qsTr("1 needs you") : qsTr("%1 need you").arg(count)
         spoken: count === 1 ? qsTr("1 agent needs you") : qsTr("%1 agents need you").arg(count)
@@ -125,8 +125,8 @@ RowLayout {
     Count {
         objectName: "tallyFailed"
         count: tally.failed
-        icon: "circle-x"
-        tone: Theme.palette.color("errorForeground", "#f87171")
+        icon: AgentState.icon("failed")
+        tone: AgentState.color("failed")
         // Without its icon a failure still stands out.
         ink: tally.plain ? tone : tally.foreground
         words: qsTr("%1 failed").arg(count)

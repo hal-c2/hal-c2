@@ -99,7 +99,7 @@ Feature: The example shells behave as the built-in one does
       Given the window is drawn by the dashboard example shell
       And a thread of the project "hal-c2" needs an approval
       Then the project's button on the rail shows a shield
-      And a screen reader reads "hal-c2, needs approval"
+      And a screen reader reads "hal-c2, Needs approval"
 
     @desktop @backlog-desktop
     Scenario: The arrow keys go along the dashboard's rail

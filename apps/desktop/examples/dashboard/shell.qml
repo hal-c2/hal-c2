@@ -116,24 +116,6 @@ ShellWindow {
         return trimmed.length > 0 ? trimmed[0].toUpperCase() : "?";
     }
 
-    // What a project's threads are at, the most urgent of them, as the badge
-    // its rail button wears: an icon, its colour and the words for it.
-    function badgeOf(status) {
-        switch (status) {
-        case "approval":
-            return { icon: "shield", tone: honey, words: qsTr("needs approval") };
-        case "input":
-            return { icon: "message-circle", tone: accent, words: qsTr("needs an answer") };
-        case "working":
-            return { icon: "circle-dashed", tone: sky, words: qsTr("working") };
-        case "limited":
-            return { icon: "circle-alert", tone: honey, words: qsTr("limit reached") };
-        case "failed":
-            return { icon: "circle-x", tone: cherry, words: qsTr("failed") };
-        }
-        return null;
-    }
-
     // The arrow keys go along the rail, top to bottom, past what is disabled.
     function alongRail(from, by) {
         const found = [];
@@ -205,15 +187,16 @@ ShellWindow {
         property string kind
         property bool active: false
         property bool round: false
-        // What badgeOf gives, for a button that wears a state.
-        property var badge: null
+        // For a button that wears a state, a key of AgentState: what a project's
+        // threads are at, the most urgent of them.
+        property string badge: ""
 
         implicitWidth: Theme.control.xl
         implicitHeight: Theme.control.xl
         hoverEnabled: true
         activeFocusOnTab: true
         Accessible.role: Accessible.Button
-        Accessible.name: badge ? qsTr("%1, %2").arg(text).arg(badge.words) : text
+        Accessible.name: AgentState.word(badge).length > 0 ? qsTr("%1, %2").arg(text).arg(AgentState.spoken(badge)) : text
         Keys.onReturnPressed: clicked()
         Keys.onEnterPressed: clicked()
 
@@ -263,7 +246,7 @@ ShellWindow {
 
             Rectangle {
                 objectName: "railBadge"
-                visible: button.badge !== null
+                visible: AgentState.icon(button.badge).length > 0
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
                 anchors.margins: -button.padding - 2
@@ -274,9 +257,9 @@ ShellWindow {
 
                 ShellIcon {
                     anchors.centerIn: parent
-                    name: button.badge ? button.badge.icon : ""
+                    name: AgentState.icon(button.badge)
                     size: Theme.icon.sm
-                    color: button.badge ? button.badge.tone : root.muted
+                    color: AgentState.color(button.badge)
                 }
             }
         }
@@ -669,7 +652,7 @@ ShellWindow {
                                     anchors.horizontalCenter: parent.horizontalCenter
                                     round: true
                                     text: modelData.displayName
-                                    badge: root.badgeOf(modelData.status)
+                                    badge: modelData.status
                                     active: root.scopeKey === modelData.key
                                     onClicked: Shell.dispatch("sidebar.scope", {
                                         "projectKey": modelData.key
