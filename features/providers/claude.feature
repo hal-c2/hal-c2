@@ -2732,7 +2732,7 @@ Feature: Claude
     And a task change that failed leaves the list as it was
 
   # Upstream #21682: compact a long idle Claude thread before the prompt cache expires (beta).
-  @mc @shared @plugin-claude @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @plugin-claude @backlog-desktop @backlog-mobile
   Scenario: An idle Claude thread is compacted before its prompt cache expires
     Given idle Claude threads are set to compact "Before the cache expires"
     And a Claude thread finished a turn and Claude reported its prompt cache lasts an hour
@@ -2804,7 +2804,7 @@ Feature: Claude
     And the user is not asked
 
   # Upstream #23037: each Claude instance can override the default, or use it.
-  @mc @shared @plugin-claude @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @plugin-claude @backlog-desktop @backlog-mobile
   Scenario: A Claude instance overrides the idle compaction default
     Given idle Claude threads are set to compact "When you return"
     And the Claude instance "Work" is set to compact idle threads "Never"

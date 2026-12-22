@@ -17,6 +17,7 @@ interface WireField {
   readonly hidden?: boolean;
   readonly order?: number;
   readonly clearWhenEmpty?: string;
+  readonly default?: unknown;
   readonly options?: ReadonlyArray<{
     readonly value?: string;
     readonly label?: string;
@@ -50,6 +51,8 @@ export interface ProviderField {
   readonly options: ReadonlyArray<{ readonly value: string; readonly label: string }>;
   /** A cleared value is saved as an empty string instead of being dropped. */
   readonly keepEmpty: boolean;
+  /** What the MC reads while the field is unset, as text; "" when the manifest names none. */
+  readonly fallback: string;
 }
 
 /**
@@ -89,6 +92,7 @@ export function manifestFields(provider: {
           label: option.label ?? option.value ?? "",
         })),
       keepEmpty: field.clearWhenEmpty === "persist",
+      fallback: field.default === undefined || field.default === null ? "" : String(field.default),
     }));
 }
 
@@ -414,11 +418,18 @@ export function providersSection(host: SectionHost): SettingsSection {
   const fieldRow = (provider: WireProvider, field: ProviderField, config: Json): SectionItem => {
     const stored = config[field.key];
     const text = stored === undefined || stored === null ? "" : String(stored);
+    // A choice shows its option's label, and while unset the default the MC reads.
+    const chosen = field.kind === "choice" && text === "" ? field.fallback : text;
+    const option = field.options.find((candidate) => candidate.value === chosen);
     const shown =
-      field.kind === "secret" ? (text === "" ? "not set" : "set") : text === "" ? "not set" : text;
+      field.kind === "secret"
+        ? text === ""
+          ? "not set"
+          : "set"
+        : (option?.label ?? (text === "" ? "not set" : text));
     const run = () => {
       if (field.kind === "choice" && field.options.length > 0) {
-        const at = field.options.findIndex((option) => option.value === text);
+        const at = field.options.findIndex((candidate) => candidate.value === chosen);
         save(provider, field, field.options[(at + 1) % field.options.length]!.value);
       } else {
         host.ask(
