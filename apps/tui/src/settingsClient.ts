@@ -9,8 +9,11 @@
 // as it was sent. The pages read plain objects; nothing here is decoded.
 import {
   type AuthAccessStreamEvent,
+  type EnvironmentTheme,
   type OpenShellOperationState,
   type PluginEntry,
+  type ProviderInstanceId,
+  type ProviderAuthState,
   type ResourceTelemetrySnapshot,
   type ScheduledTask,
   type ServerProvider,
@@ -70,6 +73,13 @@ export interface TuiSettingsClient {
    * whenever any client changes them.
    */
   readonly subscribeServerSettings: (onSettings: (settings: ServerSettings) => void) => () => void;
+  /**
+   * The themes this machine publishes (its `themes` folder): the whole set on
+   * each (re)connection, then whenever a file is added, changed or removed.
+   */
+  readonly subscribeEnvironmentThemes: (
+    onThemes: (themes: ReadonlyArray<EnvironmentTheme>) => void,
+  ) => () => void;
   /**
    * This machine's providers and usage hubs, now and whenever either changes.
    * The MC reads its hubs only for clients that follow them, so unsubscribe on leaving.
@@ -142,6 +152,15 @@ export interface TuiSettingsClient {
     spaceId: SpaceId,
     pageId: SpacePageId,
     onViewers: (viewers: ReadonlyArray<SpacePresenceViewer>) => void,
+  ) => () => void;
+  /**
+   * Where a provider instance's sign-in stands (`provider.auth.start` began it): at once,
+   * then on every change. The MC says what the user is to do and, last, what signing in
+   * means for them (`message`).
+   */
+  readonly subscribeProviderAuth: (
+    instanceId: string,
+    onState: (state: ProviderAuthState) => void,
   ) => () => void;
 }
 
@@ -271,6 +290,35 @@ export function makeTuiSettingsClient(
           ),
         ),
       ),
+    subscribeEnvironmentThemes: (onThemes) =>
+      drain(
+        Stream.unwrap(
+          Effect.gen(function* () {
+            const supervisor = yield* EnvironmentSupervisor;
+            return SubscriptionRef.changes(supervisor.session);
+          }),
+        ).pipe(
+          // A new connection has a new session: its config stream sends the set again.
+          Stream.switchMap((session) =>
+            Option.isNone(session)
+              ? Stream.empty
+              : session.value
+                  .subscribeServerConfig({ environmentThemes: true })
+                  .pipe(Stream.catchCause(() => Stream.empty)),
+          ),
+          Stream.tap((event) =>
+            Effect.sync(() => {
+              if (event.type === "environmentThemesUpdated") onThemes(event.payload.themes);
+              // An MC from before published themes never sends them: it offers none.
+              if (
+                event.type === "snapshot" &&
+                !event.config.environment.capabilities.environmentThemes
+              )
+                onThemes([]);
+            }),
+          ),
+        ),
+      ),
     subscribeUsageLimits: (onSnapshot) => {
       let snapshot: UsageLimitsSnapshot = { providers: [], sources: [] };
       const emit = (next: Partial<UsageLimitsSnapshot>) =>
@@ -356,6 +404,14 @@ export function makeTuiSettingsClient(
             retryExpectedFailureAfter: "1 second",
           },
         ).pipe(Stream.tap((event) => Effect.sync(() => onViewers(event.viewers)))),
+      ),
+    subscribeProviderAuth: (instanceId, onState) =>
+      drain(
+        subscribe(
+          WS_METHODS.providerAuthSubscribe,
+          { instanceId: instanceId as ProviderInstanceId },
+          { onExpectedFailure: () => Effect.void },
+        ).pipe(Stream.tap((state) => Effect.sync(() => onState(state)))),
       ),
     subscribeMcStream: (stream, onFrame, onError, environmentId) =>
       drain(

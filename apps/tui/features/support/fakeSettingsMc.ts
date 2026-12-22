@@ -5,8 +5,10 @@
 // unsupported. Every call is kept in `calls` with the environment it addressed.
 import type {
   AuthAccessStreamEvent,
+  EnvironmentTheme,
   OpenShellOperationState,
   ResourceTelemetrySnapshot,
+  ProviderAuthState,
   ScheduledTask,
   ServerSettings,
   SpacePresenceViewer,
@@ -67,6 +69,10 @@ export interface FakeSettingsMc {
   readonly emitUsageLimits: () => void;
   /** How many clients follow limits right now. */
   readonly usageLimitWatchers: () => number;
+  /** The themes this machine publishes; set them, then `emitEnvironmentThemes`. */
+  environmentThemes: ReadonlyArray<EnvironmentTheme>;
+  /** Tell whoever follows the published themes what `environmentThemes` holds now. */
+  readonly emitEnvironmentThemes: () => void;
   /** Push the MC's settings to whoever follows them, as when another client changes them. */
   readonly emitServerSettings: (settings: ServerSettings) => void;
   /** Tell whoever follows the access list (pairing links, paired clients) what changed. */
@@ -101,6 +107,10 @@ export interface FakeSettingsMc {
   ) => void;
   /** The topics followed right now, one `environment/id/topic` per follower. */
   readonly topicWatchers: () => ReadonlyArray<string>;
+  /** Serves `subscribeProviderAuth`: returns the leaving of the sign-in. Unset, it never changes. */
+  providerAuth:
+    | ((instanceId: string, onState: (state: ProviderAuthState) => void) => () => void)
+    | null;
   /** Serves `subscribeSpacePresence`: returns the leaving of the page. Unset, nobody else is on it. */
   presence:
     | ((
@@ -139,6 +149,7 @@ export function fakeSettingsMc(): FakeSettingsMc {
   const limitWatchers = new Set<(snapshot: UsageLimitsSnapshot) => void>();
   const accessWatchers = new Set<(event: AuthAccessStreamEvent) => void>();
   const settingsWatchers = new Set<(settings: ServerSettings) => void>();
+  const themeWatchers = new Set<(themes: ReadonlyArray<EnvironmentTheme>) => void>();
   const openShellWatchers = new Set<(state: OpenShellOperationState) => void>();
   const storeWatchers = new Set<{
     readonly environmentId: string;
@@ -175,6 +186,10 @@ export function fakeSettingsMc(): FakeSettingsMc {
           watcher.onStatus(fake.storeSpace.get(environmentId) ?? null);
     },
     storeSpaceWatchers: () => [...storeWatchers].map((watcher) => watcher.environmentId),
+    environmentThemes: [],
+    emitEnvironmentThemes: () => {
+      for (const watcher of themeWatchers) watcher(fake.environmentThemes);
+    },
     emitServerSettings: (settings) => {
       for (const watcher of settingsWatchers) watcher(settings);
     },
@@ -229,6 +244,7 @@ export function fakeSettingsMc(): FakeSettingsMc {
       for (const watcher of openShellWatchers) watcher(fake.openShellOperation);
     },
     presence: null,
+    providerAuth: null,
     streams: null,
     client: {
       mcCall: async <T>(method: string, payload: unknown, environmentId?: string) => {
@@ -269,6 +285,14 @@ export function fakeSettingsMc(): FakeSettingsMc {
         settingsWatchers.add(onSettings);
         return () => {
           settingsWatchers.delete(onSettings);
+        };
+      },
+      // Like the config stream, a subscriber gets the published set at once.
+      subscribeEnvironmentThemes: (onThemes) => {
+        themeWatchers.add(onThemes);
+        onThemes(fake.environmentThemes);
+        return () => {
+          themeWatchers.delete(onThemes);
         };
       },
       // Like the config stream, a subscriber gets the current state at once.
@@ -330,6 +354,8 @@ export function fakeSettingsMc(): FakeSettingsMc {
           topicWatchers.delete(watcher);
         };
       },
+      subscribeProviderAuth: (instanceId, onState) =>
+        fake.providerAuth?.(instanceId, onState) ?? (() => {}),
       subscribeSpacePresence: (_spaceId, pageId, onViewers) =>
         fake.presence?.(pageId, onViewers) ?? (() => {}),
     },

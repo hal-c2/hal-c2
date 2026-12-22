@@ -186,10 +186,12 @@ const UNRECORDED = new Set([
   "subscribeResourceTelemetry",
   "subscribeUsageLimits",
   "subscribeServerSettings",
+  "subscribeEnvironmentThemes",
   "subscribeAuthAccess",
   "subscribeOpenShellOperation",
   "subscribeMcStream",
   "subscribeSpacePresence",
+  "subscribeProviderAuth",
   "subscribePlugins",
   "readSettings",
 ]);

@@ -34,6 +34,7 @@ import {
   workingElapsedSeconds,
   workingStartedAt,
 } from "../timeline.ts";
+import { parseThreadLink } from "../threadLinks.ts";
 import { linkifyTimelineUrls } from "../timelineLinks.ts";
 import { commandDisplayText, summarizeToolCalls, workspaceRelative } from "../toolSummary.ts";
 import {
@@ -280,6 +281,12 @@ const line = (
   payload: unknown = null,
   right: TimelineLine["right"] = null,
 ): TimelineLine => ({ text, action, payload, right, image: null, parts: null });
+
+/** A line of a message's text; one holding a thread link opens that thread when clicked. */
+const textLine = (text: StyledText): TimelineLine => {
+  const url = text.chunks.find((part) => part.link && parseThreadLink(part.link.url))?.link?.url;
+  return url ? line(text, "link.open", { url }) : line(text);
+};
 
 /** A waiting message's status and its controls: Send now, Edit and Remove (no reordering). The status is a part too, since parts replace the line's text when drawn. */
 const SEND_NOW = "⏩ Send now";
@@ -765,6 +772,9 @@ function intentMarker(intent: TuiMessageIntent | undefined): string | null {
 
 /** `▣ name · 12 KB`: what an image attachment is called everywhere. */
 export function attachmentLabel(attachment: Pick<ImageAttachment, "name" | "sizeBytes">): string {
+  // An attachment with no size to tell shows just its name: a tool call's image, whose id is
+  // all the MC lists, and any other that arrives without one (it used to claim 1 KB).
+  if (attachment.sizeBytes <= 0) return `${TOOL_ICONS.imageView.glyph} ${attachment.name}`;
   return `${TOOL_ICONS.imageView.glyph} ${attachment.name} · ${attachmentSize(Math.max(1024, attachment.sizeBytes))}`;
 }
 
@@ -967,7 +977,7 @@ function pushFoldable(
         bubbleWidth,
         [
           ...head,
-          ...shown.map((text) => line(text)),
+          ...shown.map(textLine),
           ...(canCollapse
             ? [
                 line(styled(chunk(toggle, { fg: palette.dim })), "timeline.message.toggle", {
@@ -1151,7 +1161,7 @@ function replyLines(
       lines.push(line(text, "timeline.copy", { key, text: block.code.source, label }, toggle));
       return;
     }
-    lines.push(line(block.text));
+    lines.push(textLine(block.text));
     const table = block.table;
     if (!table || blocks[position + 1]?.table?.index === table.index) return;
     const key = tableKey(table.index);
@@ -1298,6 +1308,8 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
   }
   if (entry.diff) return [line(text, "diff.item", { id: entry.id })];
   const item = entry.item;
+  const images = toolImages(item);
+  if (images.length > 0) return toolImageLines(String(item?.id), text, images, ctx);
   if (item?.type !== "command_execution" || typeof item.id !== "string") return [line(text)];
   const id = item.id;
   const open = ctx.view.openCommands.has(id);
@@ -1318,6 +1330,41 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
       line(styled(chunk(`    ${clip(row, Math.max(8, ctx.width - 6))}`, { fg: ctx.palette.dim }))),
     ),
   ];
+}
+
+/**
+ * The images a tool call returned: the MC saves each as an attachment of the thread
+ * and lists it in the call's output as `{ type: "image", id, mimeType }`.
+ */
+function toolImages(item: Readonly<Record<string, unknown>> | undefined): ImageAttachment[] {
+  if (item?.type !== "dynamic_tool" || !Array.isArray(item.output)) return [];
+  const images: ImageAttachment[] = [];
+  for (const part of item.output as unknown[]) {
+    const { type, id, mimeType } = (part ?? {}) as Record<string, unknown>;
+    if (type !== "image" || typeof id !== "string") continue;
+    const extension = typeof mimeType === "string" ? mimeType.split("/")[1] : undefined;
+    images.push({
+      type: "image",
+      id,
+      name: `image-${images.length + 1}.${extension ?? "png"}`,
+      sizeBytes: 0,
+    });
+  }
+  return images;
+}
+
+// A tool call that returned images opens into them, under the call (a click toggles).
+function toolImageLines(
+  id: string,
+  text: StyledText,
+  images: ImageAttachment[],
+  ctx: RowContext,
+): TimelineLine[] {
+  const key = `tool-images:${id}`;
+  const open = ctx.view.expandedGroups.has(key);
+  const head = line(text, "timeline.workGroup.toggle", { id: key });
+  if (!open) return [head];
+  return [head, ...images.flatMap((image) => attachmentLines(image, ctx.width - 4, ctx))];
 }
 
 /** Most rows an error's detail takes; a longer one ends in a line saying the rest is cut. */

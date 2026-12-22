@@ -220,6 +220,8 @@ composer/model-and-mode.feature: A machine is named the way its owner would know
 composer/model-and-mode.feature: A machine is named the way its owner would know it [the one being used, , , This device]
 composer/model-and-mode.feature: A machine is named the way its owner would know it [the one being used, laptop, Work Mac, laptop]
 composer/model-and-mode.feature: A machine is named the way its owner would know it [the one being used, local, Work Mac, Work Mac]
+composer/model-and-mode.feature: A model picked in the composer runs the next turn however it starts [another agent sends a message to the thread]
+composer/model-and-mode.feature: A model picked in the composer runs the next turn however it starts [the user answers the agent's question]
 composer/model-and-mode.feature: A model that cannot be used says why and cannot be chosen
 composer/model-and-mode.feature: A model the provider has just added is marked as new
 composer/model-and-mode.feature: A new thread can run on a machine that has other projects
@@ -2974,6 +2976,24 @@ source-control/git-actions.feature: The recommended action is withheld with a re
 source-control/git-actions.feature: Uncommitted changes on a branch behind its upstream recommend only a commit [a branch with an open pull request]
 source-control/git-actions.feature: Uncommitted changes on a branch behind its upstream recommend only a commit [a feature branch with a remote]
 source-control/git-actions.feature: Uncommitted changes on a branch behind its upstream recommend only a commit [the default branch]
+source-control/issue-tracker.feature: A proposal the user dismisses reaches nothing
+source-control/issue-tracker.feature: A repository GitHub cannot be read for says so, and the rest still list
+source-control/issue-tracker.feature: An Apply another caller took over is applied only once the run says so
+source-control/issue-tracker.feature: An issue opens with its body and where it stands
+source-control/issue-tracker.feature: Applying a follow-up proposal posts its comment
+source-control/issue-tracker.feature: Applying a prioritising proposal sets the priority labels
+source-control/issue-tracker.feature: Implementing starts the implementing agent on the issue
+source-control/issue-tracker.feature: Looking again is the user's to ask for
+source-control/issue-tracker.feature: Searching narrows the queue
+source-control/issue-tracker.feature: Settings that name nothing to follow or no agent are refused [an empty follow-up prompt, followUpPrompt: the prompt cannot be empty.]
+source-control/issue-tracker.feature: The follow-up agent drafts a question for an issue's reporter
+source-control/issue-tracker.feature: The last implementing thread of an issue shows beside it
+source-control/issue-tracker.feature: The open issues of a followed repository are listed
+source-control/issue-tracker.feature: The prioritising agent ranks a repository's queue
+source-control/issue-tracker.feature: The queue can be ordered by activity or by when issues were opened
+source-control/issue-tracker.feature: The queue lists the highest priority first
+source-control/issue-tracker.feature: The queue shows every triage run and how it stands
+source-control/issue-tracker.feature: The summarising agent summarises an issue and names its duplicates
 source-control/pull-request-actions.feature: Merging from the review
 source-control/pull-request-list.feature: A list the MC cannot read can be retried
 source-control/pull-request-list.feature: A pull request list beside the thread

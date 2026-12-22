@@ -9,7 +9,8 @@ defmodule HalC2.Acp.Antigravity.Auth do
   key methods authenticate from the instance's settings.
 
   A sign-in succeeds only once a session opens and lists the account's models; a
-  callback page that says "success" is not enough.
+  callback page that says "success" is not enough. A runtime that dies signing in says
+  how it ended and what it printed (`HalC2.Acp.Auth.last_words/2`).
   """
 
   alias HalC2.Acp.Antigravity
@@ -41,6 +42,9 @@ defmodule HalC2.Acp.Antigravity.Auth do
 
     cwd = Path.join(Antigravity.profile(instance), "sign-in")
     File.mkdir_p!(cwd)
+    # A runtime that dies stops its connection with how it ended and what it printed;
+    # trapped, that fails the sign-in in those words rather than ending it.
+    Process.flag(:trap_exit, true)
 
     with {:ok, command, env} <- Antigravity.command(instance),
          {:ok, conn} <-
@@ -50,25 +54,47 @@ defmodule HalC2.Acp.Antigravity.Auth do
              cd: cwd,
              env: env,
              dialect: :v2,
-             stderr_prefix: Antigravity.auth_prefix()
+             stderr_prefix: Antigravity.auth_prefix(),
+             program: HalC2.Acp.program(instance),
+             stderr_tail: true
            ),
-         {:ok, _init} <-
-           Connection.call(conn, "initialize", HalC2.Acp.initialize_params(), 60_000) do
+         {:ok, _init} <- call(conn, "initialize", HalC2.Acp.initialize_params(), 60_000) do
       Process.put(:antigravity_login_tmp, Antigravity.runtime_tmp(env))
 
       task =
         Task.async(fn ->
-          Connection.call(conn, "authenticate", %{"methodId" => method}, @login_timeout)
+          call(conn, "authenticate", %{"methodId" => method}, @login_timeout)
         end)
 
       case await(conn, task, server, flow_id) do
-        {:ok, _} -> verify(conn, cwd, instance, server, flow_id)
-        {:error, reason} -> fail(failure(reason, Antigravity.browser?(method)))
+        {:ok, _} ->
+          verify(conn, cwd, instance, server, flow_id)
+
+        {:error, %{"ended" => true} = ended} ->
+          fail(HalC2.Acp.Auth.last_words("Antigravity sign-in failed.", ended))
+
+        {:error, reason} ->
+          fail(failure(reason, Antigravity.browser?(method)))
       end
     else
-      {:error, detail} when is_binary(detail) -> fail(detail)
-      {:error, _} -> fail("Could not start Antigravity. Check its installation.")
+      {:error, detail} when is_binary(detail) ->
+        fail(detail)
+
+      {:error, reason} ->
+        fail(
+          HalC2.Acp.Auth.last_words(
+            "Could not start Antigravity. Check its installation.",
+            reason
+          )
+        )
     end
+  end
+
+  # A runtime that dies as a call is sent stops its connection before the call reaches it.
+  defp call(conn, method, params, timeout) do
+    Connection.call(conn, method, params, timeout)
+  catch
+    :exit, reason -> Connection.gone(conn, reason)
   end
 
   defp await(conn, task, server, flow_id) do
@@ -108,6 +134,14 @@ defmodule HalC2.Acp.Antigravity.Auth do
 
       {:json_rpc, ^conn, _other} ->
         await(conn, task, server, flow_id)
+
+      # This worker traps exits (`login/4`): a call that timed out, or any exit but the
+      # runtime's (which its call answers), still ends it as it would have.
+      {:DOWN, ref, :process, _pid, reason} when ref == task.ref ->
+        exit(reason)
+
+      {:EXIT, from, reason} when from != conn and reason != :normal ->
+        exit(reason)
     end
   end
 
@@ -115,7 +149,7 @@ defmodule HalC2.Acp.Antigravity.Auth do
   defp verify(conn, cwd, instance, server, flow_id) do
     send(server, {:auth_verifying, flow_id})
 
-    case Connection.call(conn, "session/new", %{"cwd" => cwd, "mcpServers" => []}, 120_000) do
+    case call(conn, "session/new", %{"cwd" => cwd, "mcpServers" => []}, 120_000) do
       {:ok, %{} = session} ->
         Connection.stop(conn)
 
@@ -134,8 +168,15 @@ defmodule HalC2.Acp.Antigravity.Auth do
         Antigravity.put_account(instance, HalC2.Acp.session_models(session))
         :ok
 
-      _ ->
-        fail("Antigravity authenticated, but could not initialize a session or load models.")
+      other ->
+        reason = with {:error, reason} <- other, do: reason
+
+        fail(
+          HalC2.Acp.Auth.last_words(
+            "Antigravity authenticated, but could not initialize a session or load models.",
+            reason
+          )
+        )
     end
   end
 

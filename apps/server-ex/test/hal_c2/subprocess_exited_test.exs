@@ -30,6 +30,23 @@ defmodule HalC2.SubprocessExitedTest do
     assert Subprocess.stop(sub) == :exited
   end
 
+  # hal-c2/hal-c2#3444: with its output not yet taken, the reader holds stdout and
+  # Exile's process stays, so the stop waited out its timeout for a status already taken.
+  # Tests run no systemd scopes (`:scope_runner` is disabled), so the scoped stop runs
+  # here on a handle that names one.
+  for scope <- [nil, "halc2-agent-test.scope"] do
+    test "a program whose exit its owner took stops at once while its output waits (scope: #{inspect(scope)})" do
+      {:ok, sub} = Subprocess.start(["sh", "-c", "echo said"], scope: false)
+      reader = sub.reader
+      assert_receive {:subprocess_lines, ^reader, ["said"]}, 5_000
+      assert {:ok, 0} = Subprocess.exited(sub, 5_000)
+
+      started = System.monotonic_time(:millisecond)
+      assert Subprocess.stop(%{sub | scope: unquote(scope)}, 30_000) == :exited
+      assert System.monotonic_time(:millisecond) - started < 1_000
+    end
+  end
+
   # A program the MC keeps across its own stop reports its status in its folder, which
   # the Claude turn names when the program dies (Upstream #26086).
   @tag :tmp_dir

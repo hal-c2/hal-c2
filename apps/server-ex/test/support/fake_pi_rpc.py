@@ -41,7 +41,11 @@
 #                    what is left in it once it settles (each logged as `delivered`); a
 #                    steer saying "slow to queue" joins the queue (and is answered) only
 #                    once Pi handled the next command it reads, or after half a second, as
-#                    Pi's input handlers can still be at it while a `clear_queue` runs
+#                    Pi's input handlers can still be at it while a `clear_queue` runs;
+#                    one saying "late to queue" joins it (and is answered) only once the
+#                    abort reached Pi, as an input handler slower than the Stop's wait,
+#                    and the aborted run then ends once Pi handled the next command it
+#                    reads, or after two seconds, as Pi's agent loop winds down
 #   stuck            Pi reads commands but answers none until an abort reaches it,
 #                    then answers them in order (each held one logged as `stuck`); once
 #                    per value it is set to
@@ -297,6 +301,8 @@ steer_queue = []
 # "slow to queue" steers Pi has read but not yet queued, and the lock that queues each once.
 slow_steers = []
 SLOW_LOCK = threading.Lock()
+# "late to queue" steers Pi has read but queues only once the abort reached it.
+late_steers = []
 # The `stuck` values Pi was already stuck for.
 was_stuck = []
 woken = set()
@@ -370,6 +376,24 @@ def queue_slow_steers():
             respond(msg)
 
 
+def queue_late_steers():
+    """Queues and answers the "late to queue" steers once the abort reached Pi; the
+    aborted run winds down until Pi handled the next command it reads, or two seconds."""
+    if not late_steers:
+        return
+    while late_steers:
+        msg = late_steers.pop(0)
+        log({"queued": msg.get("message"), "steer": True})
+        steer_queue.append(msg.get("message", ""))
+        respond(msg)
+    if backlog or select.select([sys.stdin], [], [], 2)[0]:
+        msg = read()
+        if msg.get("type") == "prompt":
+            backlog.insert(0, msg)
+        else:
+            command(msg)
+
+
 def stuck_until_abort(msg):
     """Holds `msg` and every command after it unanswered until an abort reaches Pi
     (`stuck`), then answers them."""
@@ -401,6 +425,7 @@ def wait_for(pred):
             continue
         if kind == "abort":
             aborted[0] = True
+            queue_late_steers()
         elif kind == "extension_ui_response":
             ui_answers[msg.get("id")] = msg
         elif rejected(msg):
@@ -413,6 +438,9 @@ def wait_for(pred):
         elif steer(msg) and "slow to queue" in msg.get("message", ""):
             slow_steers.append(msg)
             threading.Timer(0.5, queue_slow_steers).start()
+            continue
+        elif steer(msg) and "late to queue" in msg.get("message", ""):
+            late_steers.append(msg)
             continue
         elif steer(msg) and "refuse" in msg.get("message", ""):
             # A steer saying "refuse" is rejected before Pi accepts it.

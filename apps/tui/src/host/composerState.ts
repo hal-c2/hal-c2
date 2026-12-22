@@ -71,6 +71,8 @@ import {
   effortReadout,
   fallbackModelSlug,
   modelOptionStates,
+  isModelFavorite,
+  isModelHidden,
   modelPickerRows,
   modelSelectionForOption,
   nextPick,
@@ -105,6 +107,7 @@ import {
 } from "../promptEditor.ts";
 import type { Selection } from "../sidebar.logic.ts";
 import type { Store } from "../store.ts";
+import { fitHint } from "../keymap.ts";
 import { THEME, type Palette } from "../theme.ts";
 import { isWorking } from "../timeline.ts";
 import { derivePendingUserInputs } from "../userInput.ts";
@@ -155,6 +158,8 @@ export interface ComposerOptions {
   readonly offline?: () => boolean;
   /** The popover's inner width and content rows; an open picker windows to them. */
   readonly popover?: () => { readonly width: number; readonly maxRows: number };
+  /** How the picker's hint spells the chord that runs `action` there (keymap.json included); null when none does. */
+  readonly selectKey?: (action: string) => string | null;
   /** The agent's open question (not set aside), which the composer answers. */
   readonly question?: () => { readonly visibleOptions: number } | null;
   /** Attachment chips carry an 8×3 preview (the terminal draws inline images). */
@@ -340,6 +345,8 @@ export interface TuiSelectState {
   readonly open: boolean;
   readonly kind: TuiSelectKind | null;
   readonly title: string;
+  /** The keys after the title, as many as fit its row. */
+  readonly hint: string;
   readonly status: "loading" | "ready" | "empty" | "error";
   readonly options: ReadonlyArray<{
     readonly label: string;
@@ -1433,12 +1440,34 @@ export function createComposer(options: ComposerOptions): Composer {
     };
   };
 
-  /** SelectOverlay's window: as many options as the popover holds, around the highlighted one. */
+  /**
+   * The keys on SelectOverlay's title row, after "<title> ▸ ": the model picker's
+   * favourite and hide chords too. The least needed go first when the row is narrow.
+   */
+  const pickerHint = (shown: Picker) => {
+    const room = (options.popover?.() ?? { width: 80 }).width - [...`${shown.title} ▸ `].length;
+    const key = (action: string, what: string, rank: number) => {
+      const chord = options.selectKey?.(action);
+      return chord ? [{ text: `${chord} ${what}`, rank }] : [];
+    };
+    return fitHint(
+      [
+        { text: "↑/↓ or click", rank: 0 },
+        { text: "Enter apply", rank: 2 },
+        ...(shown.kind === "model"
+          ? [...key("select.favorite", "favourite", 4), ...key("select.hide", "hide/show", 3)]
+          : []),
+        { text: "Esc cancel", rank: 1 },
+      ],
+      room,
+    );
+  };
   /** An option with a description of its own takes two rows; a list without any, one each. */
   const rowsPerOption = (current: Picker) =>
     current.options.some((option) => option.description && option.description !== option.label)
       ? 2
       : 1;
+  /** SelectOverlay's window: as many options as the popover holds, around the highlighted one. */
   const selectRows = (current: Picker): TuiSelectState["rows"] => {
     if (current.status !== "ready") return [];
     const viewport = options.popover?.() ?? { width: 80, maxRows: 10 };
@@ -1481,6 +1510,7 @@ export function createComposer(options: ComposerOptions): Composer {
           open: true,
           kind: picker.kind,
           title: picker.title,
+          hint: pickerHint(picker),
           status: picker.status,
           options: picker.options.map(({ label, description, disabled }) => ({
             label,
@@ -1500,6 +1530,7 @@ export function createComposer(options: ComposerOptions): Composer {
           open: false,
           kind: null,
           title: "",
+          hint: "",
           status: "empty",
           options: [],
           index: 0,
@@ -1657,33 +1688,95 @@ export function createComposer(options: ComposerOptions): Composer {
       }),
     );
 
-  // The providers whose older models the open model picker lists.
+  // The providers whose older models the open model picker lists, and whether it lists the hidden ones.
   let legacyShown = new Set<string>();
+  let hiddenShown = false;
   const modelPickerOptions = (models: ReadonlyArray<ModelOption>): SelectOption[] =>
-    modelPickerRows(models, legacyShown).map((row) =>
-      row.kind === "model"
-        ? {
-            label: row.option.label,
-            description: row.option.providerLabel,
-            value: JSON.stringify({ instanceId: row.option.instanceId, model: row.option.model }),
-          }
-        : {
-            label: row.shown ? "Show less" : "Show more",
-            description: `${row.providerLabel} · ${row.count} older model${row.count === 1 ? "" : "s"}`,
-            value: JSON.stringify({ legacy: row.instanceId }),
-          },
-    );
+    modelPickerRows(models, legacyShown, settings, hiddenShown).map((row) => {
+      if (row.kind === "model") {
+        return {
+          label: row.favorite ? `★ ${row.option.label}` : row.option.label,
+          description: row.hidden
+            ? `${row.option.providerLabel} · hidden`
+            : row.option.providerLabel,
+          value: JSON.stringify({ instanceId: row.option.instanceId, model: row.option.model }),
+        };
+      }
+      if (row.kind === "hiddenModels") {
+        return {
+          label: row.shown ? "Hide hidden models" : "Show hidden models",
+          description: `${row.count} hidden model${row.count === 1 ? "" : "s"}`,
+          value: JSON.stringify({ hiddenModels: true }),
+        };
+      }
+      return {
+        label: row.shown ? "Show less" : "Show more",
+        description: `${row.providerLabel} · ${row.count} older model${row.count === 1 ? "" : "s"}`,
+        value: JSON.stringify({ legacy: row.instanceId }),
+      };
+    });
+  /** Rebuild the open model picker's rows, the highlight staying on the same row when it is still listed. */
+  const refreshModelPicker = (focus?: string) => {
+    updatePicker("model", (current) => {
+      const at = focus ?? current.options[current.index]?.value;
+      const options = modelPickerOptions(modelOptions);
+      const row = options.findIndex((option) => option.value === at);
+      return {
+        ...current,
+        options,
+        status: options.length > 0 ? "ready" : "empty",
+        index: row >= 0 ? row : Math.min(current.index, Math.max(0, options.length - 1)),
+      };
+    });
+  };
   /** "Show more" lists a provider's older models in place; "Show less" folds them again. */
   const toggleLegacyModels = (instanceId: string) => {
     if (legacyShown.has(instanceId)) legacyShown.delete(instanceId);
     else legacyShown.add(instanceId);
-    updatePicker("model", (current) => {
-      const options = modelPickerOptions(modelOptions);
-      const row = options.findIndex(
-        (option) => option.value === JSON.stringify({ legacy: instanceId }),
-      );
-      return { ...current, options, index: Math.max(0, row) };
-    });
+    refreshModelPicker(JSON.stringify({ legacy: instanceId }));
+  };
+  const toggleHiddenModels = () => {
+    hiddenShown = !hiddenShown;
+    refreshModelPicker(JSON.stringify({ hiddenModels: true }));
+  };
+  /**
+   * Favourite or hide the highlighted model of the open picker, or bring a hidden one
+   * back, on the environment (`hal-c2.updateModelPreferences`): every client follows
+   * through the settings the MC pushes, this picker included.
+   */
+  const changeModelPreference = (what: "favorite" | "hidden"): boolean => {
+    if (picker?.kind !== "model") return false;
+    const parsed = JSON.parse(picker.options[picker.index]?.value ?? "null") as {
+      instanceId?: string;
+      model?: string;
+    } | null;
+    if (!parsed?.instanceId || !parsed.model) return false;
+    const { instanceId, model } = parsed;
+    const change =
+      what === "favorite"
+        ? {
+            type: "favorite",
+            provider: instanceId,
+            model,
+            favorite: !isModelFavorite(settings, instanceId, model),
+          }
+        : {
+            type: "hidden",
+            provider: instanceId,
+            model,
+            hidden: !isModelHidden(settings, instanceId, model),
+          };
+    void track(
+      client.mcCall("hal-c2.updateModelPreferences", { changes: [change] }).then(
+        () => {},
+        (error) =>
+          store.setStatus(
+            `could not save model preferences: ${error instanceof Error ? error.message : String(error)}`,
+            "error",
+          ),
+      ),
+    );
+    return true;
   };
 
   const openModelPicker = () => {
@@ -1705,6 +1798,7 @@ export function createComposer(options: ComposerOptions): Composer {
           (model) => model.instanceId === selection?.instanceId && model.model === selection.model,
         );
         legacyShown = new Set(chosen?.isLegacy === true ? [chosen.instanceId] : []);
+        hiddenShown = false;
         const options = modelPickerOptions(models);
         const at = selection
           ? options.findIndex(
@@ -2154,7 +2248,11 @@ export function createComposer(options: ComposerOptions): Composer {
         }
         pick({
           title: trait.label.toLowerCase(),
-          options: trait.choices.map((choice) => ({ label: choice.label, value: choice.id })),
+          options: trait.choices.map((choice) => ({
+            label: choice.label,
+            ...(choice.description ? { description: choice.description } : {}),
+            value: choice.id,
+          })),
           index: Math.max(
             0,
             trait.choices.findIndex((choice) => choice.id === trait.value),
@@ -3448,9 +3546,16 @@ export function createComposer(options: ComposerOptions): Composer {
     }
     // The model picker's "Show more" row stays open on itself.
     if (current.kind === "model") {
-      const { legacy } = JSON.parse(value) as { legacy?: string };
+      const { legacy, hiddenModels } = JSON.parse(value) as {
+        legacy?: string;
+        hiddenModels?: boolean;
+      };
       if (legacy !== undefined) {
         toggleLegacyModels(legacy);
+        return;
+      }
+      if (hiddenModels === true) {
+        toggleHiddenModels();
         return;
       }
     }
@@ -3691,6 +3796,7 @@ export function createComposer(options: ComposerOptions): Composer {
               settings = config.settings;
               providers = config.providers ?? [];
               usageSources = config.usageLimitSources ?? [];
+              refreshModelPicker();
               publish();
             },
             () => {},
@@ -3701,6 +3807,7 @@ export function createComposer(options: ComposerOptions): Composer {
       case "composer.settings.changed":
         if (payload && typeof payload === "object") {
           settings = payload as ServerSettings;
+          refreshModelPicker();
           publish();
         }
         return true;
@@ -3762,6 +3869,11 @@ export function createComposer(options: ComposerOptions): Composer {
       case "select.close":
         closePicker();
         return true;
+      // Declined off a model row, so the chord reaches the focused field.
+      case "select.favorite":
+        return changeModelPreference("favorite");
+      case "select.hide":
+        return changeModelPreference("hidden");
       case "select.query.set": {
         const query = field(payload, "query");
         if (typeof query === "string") searchMenu(query);

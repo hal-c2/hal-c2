@@ -239,6 +239,7 @@ composer/model-and-mode.feature:The user's own access change keeps their unsent 
 composer/model-and-mode.feature:In a cluster, each machine's answers decide only its own threads' picks
 composer/model-and-mode.feature:A thread whose account is off keeps it rather than move to another
 composer/model-and-mode.feature:A new thread on another machine shows that machine's defaults
+composer/model-and-mode.feature:A model picked in the composer runs the next turn however it starts*
 composer/model-and-mode.feature:A thread saved under a model alias keeps its effort
 composer/model-and-mode.feature:At the default chat width*
 composer/model-and-mode.feature:A project that is not a Git repository*
