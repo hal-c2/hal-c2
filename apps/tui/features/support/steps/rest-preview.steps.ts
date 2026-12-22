@@ -6,7 +6,7 @@ import type { PreviewSessionSnapshot } from "@hal-c2/contracts";
 
 import type { TuiSelectState } from "../../../src/host/composerState.ts";
 import { step } from "../../steps.ts";
-import { objectRows } from "../design.ts";
+import { objectRows, rectOf, textWithin } from "../design.ts";
 import { pressKey, settle, typeText, type World } from "../world.ts";
 import { ensureOpen, type FilesWorld } from "./files.steps.ts";
 import { command, script, setScripts, terminalPrints } from "./slice-projects.steps.ts";
@@ -195,8 +195,17 @@ step("the user opens the tab", async (ctx: World) => {
 
 step("the page opens in the system's browser, not inside the app", async (ctx: World) => {
   // The terminal hands the link over, as for the pull request; it draws no page itself.
-  expect(ctx.clipboard).toEqual(["http://localhost:5173"]);
-  expect(status(ctx)).toEqual({ kind: "success", text: "Link copied. Open it in your browser." });
+  const url = "http://localhost:5173";
+  expect(ctx.clipboard).toEqual([url]);
+  expect(status(ctx)).toEqual({
+    kind: "success",
+    text: "Link copied. Ctrl-click the link to open it in your browser.",
+  });
+  // The address stays on screen as an OSC 8 hyperlink to exactly the tab's URL; the user's
+  // terminal opens it on Ctrl-click. The TUI starts no browser and draws no page itself.
+  const where = await textWithin(ctx, rectOf(ctx, "selectOverlay"), url);
+  expect(ctx.app!.renderer.getLinkAt(where.x, where.y)).toBe(url);
+  expect(ctx.app!.renderer.getLinkAt(where.x + url.length - 1, where.y)).toBe(url);
   expect(callsTo(ctx, "openPreview")).toEqual([]);
   expect(ctx.host!.state.get("page")).toMatchObject({ kind: "thread" });
 });

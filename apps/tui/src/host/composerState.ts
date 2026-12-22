@@ -412,6 +412,8 @@ interface SelectOption {
   readonly description: string;
   readonly value: string;
   readonly disabled?: boolean;
+  /** The label is a hyperlink (OSC 8) to this address: the terminal opens it on Ctrl-click. */
+  readonly href?: string;
 }
 
 interface Picker {
@@ -1455,6 +1457,7 @@ export function createComposer(options: ComposerOptions): Composer {
           chunk(active ? "▸ " : "  ", { fg: active ? palette.accent : palette.dim }),
           chunk(clip(option.label, labelRoom), {
             fg: active && !option.disabled ? palette.text : palette.dim,
+            ...(option.href ? { link: option.href, underline: true } : {}),
           }),
         ),
         description: description

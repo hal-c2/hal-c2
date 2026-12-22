@@ -238,12 +238,23 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
           return;
         }
         if (choice === "browser") {
-          // As "View PR": the terminal hands the link over (clipboard, then Ctrl-click).
+          // As "View PR": the terminal hands the link over. The address stays on screen as an
+          // OSC 8 hyperlink that the user's own terminal opens on Ctrl-click, also over ssh;
+          // the TUI starts no browser, since it may run on another machine than the screen.
           const copied = kit.copy(url);
           kit.status(
-            copied ? "Link copied. Open it in your browser." : `Open in your browser: ${url}`,
+            copied
+              ? "Link copied. Ctrl-click the link to open it in your browser."
+              : "Ctrl-click the link to open it in your browser.",
             copied ? "success" : "info",
           );
+          kit.menu({
+            title: "open in your browser",
+            options: [
+              { label: url, description: "Ctrl-click, or Esc to leave.", value: "link", href: url },
+            ],
+            onChoose: () => {},
+          });
           return;
         }
         if (choice === "refresh") {
