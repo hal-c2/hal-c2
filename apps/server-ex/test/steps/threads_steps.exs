@@ -1160,21 +1160,6 @@ defmodule HalC2.Steps.Threads do
     context
   end
 
-  # Done is a finished turn the user has not seen, with no snooze left to show Woke for.
-  step ~r/^the row for "(?<thread>[^"]+)" reads "Done"$/, %{args: [thread]} = context do
-    Enum.reduce(["desktop", "phone"], context, fn device, context ->
-      {_, context} =
-        World.await_shell_row(
-          context,
-          device,
-          thread,
-          &(unread?(&1) and &1["snoozedUntil"] == nil)
-        )
-
-      context
-    end)
-  end
-
   step "it does not show Woke again until it is snoozed and wakes once more", context do
     row = World.fresh_shell(context)[World.thread_id(context, "Build search")]
     assert row["snoozedUntil"] == nil and row["snoozedAt"] == nil
@@ -1236,9 +1221,25 @@ defmodule HalC2.Steps.Threads do
     context
   end
 
+  # Done is a finished turn the user has not seen, with no snooze left to show Woke for, on
+  # every device. Any other word is the status the MC publishes for the row.
   step "the row for {string} reads {string}", %{args: [thread, word]} = context do
-    assert sidebar_status(context, thread) == status_of(word)
-    context
+    if word == "Done" do
+      Enum.reduce(["desktop", "phone"], context, fn device, context ->
+        {_, context} =
+          World.await_shell_row(
+            context,
+            device,
+            thread,
+            &(unread?(&1) and &1["snoozedUntil"] == nil)
+          )
+
+        context
+      end)
+    else
+      assert sidebar_status(context, thread) == status_of(word)
+      context
+    end
   end
 
   step "it reads {string} again once the task ends and the turn carries on",
