@@ -267,7 +267,7 @@ Feature: Reading a thread in the terminal
   @tui
   Scenario: A diff that fails to load says so in one line
     Given the diff is failed to load
-    Then the diff viewer reads "failed to load diff" in the error colour
+    Then the diff viewer reads "failed to load diff: checkpoint ref is missing" in the error colour
 
   @tui
   Scenario: The user reverts the thread to a checkpoint
