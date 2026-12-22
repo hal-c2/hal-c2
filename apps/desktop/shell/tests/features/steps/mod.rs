@@ -125,6 +125,7 @@ pub mod settings_scope;
 pub mod settings_scoped_rows;
 pub mod settings_search;
 pub mod settings_text_generation;
+pub mod shell_host;
 pub mod shortcut;
 pub mod side_streams;
 pub mod sidebar;
@@ -315,6 +316,7 @@ pub fn register(steps: &mut Steps) {
     settings_scoped_rows::register(steps);
     settings_search::register(steps);
     settings_text_generation::register(steps);
+    shell_host::register(steps);
     shortcut::register(steps);
     side_streams::register(steps);
     sidebar::register(steps);

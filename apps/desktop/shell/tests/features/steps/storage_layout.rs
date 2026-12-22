@@ -243,6 +243,8 @@ pub fn register(steps: &mut Steps) {
             Platform::Unix
         };
         state.started = vec![paths_in(None, &state.env, platform, Profile::Installed)];
+        // The host is started by the shell host's steps that look at it.
+        crate::steps::shell_host::requested(world);
         Ok(())
     });
     steps.step(&format!("its control socket is in {Q}"), |world, c, _| {
