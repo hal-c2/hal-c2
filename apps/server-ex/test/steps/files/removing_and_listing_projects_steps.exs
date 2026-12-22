@@ -146,13 +146,13 @@ defmodule HalC2.Steps.Files.RemovingAndListingProjects do
     root = World.project(context, project).root
     refute head(root) == context.upstream_head
     # 1 when HEAD does not contain it, 128 when the commit was never even fetched.
-    assert {_, status} =
-             System.cmd("git", ["merge-base", "--is-ancestor", context.upstream_head, "HEAD"],
-               cd: root,
-               stderr_to_stdout: true
-             )
+    {out, status} =
+      System.cmd("git", ["merge-base", "--is-ancestor", context.upstream_head, "HEAD"],
+        cd: root,
+        stderr_to_stdout: true
+      )
 
-    assert status in [1, 128]
+    assert status in [1, 128], "git merge-base exited #{status}: #{out}"
     context
   end
 

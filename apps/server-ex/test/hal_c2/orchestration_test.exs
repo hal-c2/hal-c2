@@ -2,6 +2,7 @@ defmodule HalC2.OrchestrationTest do
   use ExUnit.Case, async: false
 
   alias HalC2.{Orchestration, StreamState}
+  alias HalC2.Orchestration.TurnWatch
 
   @moduletag :tmp_dir
   @fake_codex Path.expand("../support/fake_codex.py", __DIR__)
@@ -532,27 +533,111 @@ defmodule HalC2.OrchestrationTest do
 
   # hal-c2#3636: the time a Stop has to be answered was kept on the VM's own timer, which
   # outlives the MC's services: it asked for the thread once they were gone, or asked the
-  # next test's MC.
-  test "the watch on a Stop goes with the streams it would mark" do
-    Application.put_env(:hal_c2, :stop_unanswered_ms, 1_000)
+  # next test's MC. Traced from before the Stop, so a deadline that passes early is seen.
+  test "the watch on a Stop goes with the MC" do
+    watch = start_supervised!(TurnWatch)
+    Application.put_env(:hal_c2, :stop_unanswered_ms, 3_000)
     on_exit(fn -> Application.delete_env(:hal_c2, :stop_unanswered_ms) end)
     thread_id = launch("wait for me")
-    _ = await_run(thread_id, "running")
+    await_provider_turn(thread_id)
+
+    :erlang.trace_pattern({Orchestration, :stop_unanswered, 2}, true, [])
+    :erlang.trace(:processes, true, [:call])
+    :erlang.trace(watch, true, [:receive])
 
     assert {:ok, _} =
              Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => thread_id})
 
-    _ = await_run(thread_id, "interrupted")
+    # As the MC stops: the runtimes, then the watch, then the streams.
     :ok = stop_supervised(HalC2.Codex.Supervisor)
+    :ok = stop_supervised(TurnWatch)
     :ok = stop_supervised(HalC2.Streams)
 
-    :erlang.trace_pattern({Orchestration, :stop_unanswered, 2}, true, [])
-    :erlang.trace(:processes, true, [:call])
-    refute_receive {:trace, _, :call, {Orchestration, :stop_unanswered, _}}, 1_500
+    refute_received {:trace, _, :call, {Orchestration, :stop_unanswered, _}},
+                    "the Stop's time was up before the MC went, so this shows nothing"
+
+    # The next MC, in the same VM.
+    start_supervised!(HalC2.Streams)
+    start_supervised!(TurnWatch)
+    refute_receive {:trace, _, :call, {Orchestration, :stop_unanswered, _}}, 3_500
+
+    # The first MC was watching the Stop.
+    assert_received {:trace, ^watch, :receive,
+                     {:"$gen_call", _, {:watch_stop, ^thread_id, _, 3_000}}}
   after
-    :erlang.trace(:processes, false, [:call])
+    :erlang.trace(:processes, false, [:call, :receive])
     :erlang.trace_pattern({Orchestration, :stop_unanswered, 2}, false, [])
   end
+
+  # The streams are a child of the MC's supervisor of their own: they can restart while
+  # the agent goes on, and its Stop still comes to offer Force stop.
+  test "a Stop is marked unanswered though the streams restarted meanwhile" do
+    start_supervised!(TurnWatch)
+    thread_id = ignored_stop(2_000)
+
+    :ok = stop_supervised(HalC2.Streams)
+    start_supervised!(HalC2.Streams)
+    :ok = HalC2.Streams.subscribe(thread_id, self(), nil)
+
+    state = await_state(thread_id, &unanswered?/1)
+    assert [%{"status" => "running"}] = StreamState.list(state, "run")
+  end
+
+  test "a Stop whose time is up while the streams are down is marked once they are back" do
+    watch = start_supervised!(TurnWatch)
+    thread_id = ignored_stop(600_000)
+    [%{"id" => run_id}] = StreamState.list(current(thread_id), "run")
+
+    :ok = stop_supervised(HalC2.Streams)
+    :erlang.trace(watch, true, [:receive])
+    :ok = TurnWatch.watch_stop(thread_id, run_id, 0)
+    assert_receive {:trace, ^watch, :receive, {:stop_due, ^thread_id, ^run_id, 0}}, 5_000
+    # Handled, with no streams to mark it in.
+    _ = :sys.get_state(watch)
+    :erlang.trace(watch, false, [:receive])
+
+    start_supervised!(HalC2.Streams)
+    :ok = HalC2.Streams.subscribe(thread_id, self(), nil)
+    await_state(thread_id, &unanswered?/1)
+  end
+
+  test "a Stop that nothing can watch still stops the turn, and says so in the log" do
+    thread_id = launch("wait for me")
+    await_provider_turn(thread_id)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:ok, _} =
+                 Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => thread_id})
+      end)
+
+    assert log =~ "is not watched"
+    _ = await_run(thread_id, "interrupted")
+  end
+
+  # A turn whose agent goes on past its Stop, the Stop given `after_ms` to be answered.
+  defp ignored_stop(after_ms) do
+    Application.put_env(:hal_c2, :stop_unanswered_ms, after_ms)
+    on_exit(fn -> Application.delete_env(:hal_c2, :stop_unanswered_ms) end)
+    thread_id = launch("wait for it, it ignores the stop", "opencode")
+    await_item(thread_id, "command_execution")
+
+    assert {:ok, _} =
+             Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => thread_id})
+
+    [request] = thread_id |> current() |> stop_requests()
+    refute request["unresponsiveAt"], "the Stop's time was up before the test went on"
+    thread_id
+  end
+
+  defp unanswered?(state), do: Enum.any?(stop_requests(state), & &1["unresponsiveAt"])
+
+  defp stop_requests(state),
+    do:
+      for(
+        %{"type" => "run_interrupt_request"} = item <- StreamState.list(state, "turn-item"),
+        do: item
+      )
 
   # An MC runs its providers as bundled plugins: the run's runtime is then the plugin's
   # module, not the built-in runtime it delegates to, and the stop still reaches it.

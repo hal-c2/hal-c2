@@ -557,7 +557,7 @@ defmodule HalC2.OpencodeSteerPropTest do
     restart(ending)
   end
 
-  # The MC goes down, its streams too, once the program has saved where its turn is, and
+  # The MC goes down, its watch and streams too, once the program has saved where its turn is, and
   # the next one settles what it left and adopts the program (`Recovery.run/0`,
   # `Recovery.continue/0`). It shows a stop still unanswered once that stop's time is up,
   # and the runs in `ending` ended.
@@ -576,10 +576,13 @@ defmodule HalC2.OpencodeSteerPropTest do
       @wait_ms -> raise "the connection outlived its runtime"
     end
 
+    # In the MC's order, down and up: the watch holds the time of the turn's stop.
+    :ok = HalC2.Prop.stop_service(HalC2.Orchestration.TurnWatch)
     :ok = HalC2.Prop.restart_service(HalC2.Streams)
     :ok = HalC2.Streams.subscribe(@tid, self(), nil)
     Recovery.leaving(false)
     Recovery.run()
+    :ok = HalC2.Prop.start_service(HalC2.Orchestration.TurnWatch)
     :ok = Recovery.continue()
 
     stopped =
