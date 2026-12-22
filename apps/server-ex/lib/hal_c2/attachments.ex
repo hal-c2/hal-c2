@@ -13,6 +13,8 @@ defmodule HalC2.Attachments do
   and only the issuing MC checks the signature, with its own key.
   """
 
+  alias HalC2.Attachments.DocumentText
+
   @upload_ttl_ms 10 * 60_000
   @asset_ttl_ms 60 * 60_000
   @max_image_bytes 10 * 1024 * 1024
@@ -106,6 +108,10 @@ defmodule HalC2.Attachments do
       part = path <> ".part"
       File.write!(part, body)
       File.rename!(part, path)
+      # A document's text is read here, in the upload's request, so a provider runtime
+      # building the prompt (`prompt_text/2`) finds it read and a stop sent to the
+      # runtime meanwhile does not wait on it.
+      DocumentText.sidecar(path)
       :ok
     else
       {:ok, _other} -> {:error, 403, "Not an upload URL."}
@@ -142,8 +148,9 @@ defmodule HalC2.Attachments do
         if legacy_candidates != [] do
           named = thread_entity_attachment_ids(thread_id)
 
+          # An id has no dot, so a document's text (`<id>.docx.txt`) goes with it.
           for name <- legacy_candidates,
-              MapSet.member?(named, Path.rootname(name)),
+              MapSet.member?(named, name |> String.split(".", parts: 2) |> hd()),
               do: File.rm(Path.join(dir(), name))
         end
 
@@ -210,9 +217,13 @@ defmodule HalC2.Attachments do
 
   def release(_attachments, _claimed), do: :ok
 
+  # The upload comes from `path/1` and its copy is named by a checked thread segment and
+  # id, both inside `dir()`.
+  # sobelow_skip ["Traversal.FileModule"]
   defp claim_one(thread_id, %{"id" => "pending-" <> rest = id} = attachment) do
     with true <- safe_id?(id) || {:error, "Attachment '#{attachment["name"]}' has a bad id."},
-         [source] <- Path.wildcard(Path.join(dir(), id <> ".*")),
+         # The upload's own file, not its document's text beside it (`path/1`).
+         source when is_binary(source) <- path(attachment) || :not_uploaded,
          {:ok, %File.Stat{size: size}} <- File.stat(source),
          true <-
            size == attachment["sizeBytes"] ||
@@ -220,10 +231,12 @@ defmodule HalC2.Attachments do
       # Each claim stores a copy of its own, so `release/2` of a message the MC refused
       # can never take a file another message names (proof/models/asset_stream.maude).
       claimed_id = "#{thread_segment(thread_id)}-#{copy_tag()}-#{rest}"
-      File.cp!(source, Path.join(dir(), claimed_id <> Path.extname(source)))
+      target = Path.join(dir(), claimed_id <> Path.extname(source))
+      File.cp!(source, target)
+      copy_text(source, target)
       {:ok, attachment |> unmarked() |> Map.put("id", claimed_id)}
     else
-      [] -> {:error, "Attachment '#{attachment["name"]}' was not uploaded."}
+      :not_uploaded -> {:error, "Attachment '#{attachment["name"]}' was not uploaded."}
       {:error, message} when is_binary(message) -> {:error, message}
       _ -> {:error, "Attachment '#{attachment["name"]}' cannot be sent."}
     end
@@ -250,7 +263,9 @@ defmodule HalC2.Attachments do
   def copy(thread_id, id) do
     with source when is_binary(source) <- path(%{"id" => id}),
          new_id = copy_id(thread_id, id),
-         :ok <- File.cp(source, Path.join(dir(), new_id <> Path.extname(source))) do
+         target = Path.join(dir(), new_id <> Path.extname(source)),
+         :ok <- File.cp(source, target) do
+      copy_text(source, target)
       {:ok, new_id}
     else
       _ -> :error
@@ -484,7 +499,10 @@ defmodule HalC2.Attachments do
           {:cont, {:ok, [copy | copies]}}
 
         {:error, reason} ->
-          for copy <- copies, copy not in attachments, path = path(copy), do: File.rm(path)
+          for copy <- copies, copy not in attachments, path = path(copy) do
+            File.rm(path)
+            File.rm(path <> ".txt")
+          end
 
           {:halt, {:error, reason}}
       end
@@ -505,6 +523,7 @@ defmodule HalC2.Attachments do
       # it, which a link would carry into the other thread's file.
       case File.cp(source, target) do
         :ok ->
+          copy_text(source, target)
           {:ok, Map.put(attachment, "id", id)}
 
         {:error, reason} ->
@@ -514,6 +533,16 @@ defmodule HalC2.Attachments do
     else
       _ -> {:ok, attachment}
     end
+  end
+
+  # Copies a document's text (`DocumentText.sidecar/1`) along with its attachment's copy:
+  # it was read once, as the attachment was stored. A copy whose text did not come along
+  # still reaches the agent, with no text.
+  # Both are attachment files named by checked ids inside `dir()`.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp copy_text(source, target) do
+    if File.regular?(source <> ".txt"), do: File.cp(source <> ".txt", target <> ".txt")
+    :ok
   end
 
   @doc "The file of an attachment on this MC, or `nil`."
@@ -538,17 +567,25 @@ defmodule HalC2.Attachments do
 
   @doc """
   A turn's text with where each attachment is saved, so agents can open files (and
-  images they cannot take natively), then what each Snap Shot read from its window, as
-  untrusted data (`with_window_notes/2`). Where a file is saved always goes in, since
+  images they cannot take natively), and where a document's text is kept
+  (`HalC2.Attachments.DocumentText`, read as it was stored: only a file that came
+  without its text, from a thread moved or imported here, is read now), then what each
+  Snap Shot read from its window, as untrusted data (`with_window_notes/2`). Where a file is saved always goes in, since
   the agent cannot open it otherwise.
   """
   def prompt_text(text, attachments) do
     saved =
       Enum.reduce(attachments, text || "", fn
         %{path: path} = attachment, text when is_binary(path) ->
+          extracted =
+            case attachment.type == "file" && DocumentText.sidecar(path) do
+              sidecar when is_binary(sidecar) -> " (text extracted to: #{sidecar})"
+              _ -> ""
+            end
+
           join_note(
             text,
-            ~s([Attached #{attachment.type} "#{attachment.name}" is saved at: #{path}])
+            ~s([Attached #{attachment.type} "#{attachment.name}" is saved at: #{path}#{extracted}])
           )
 
         _attachment, text ->

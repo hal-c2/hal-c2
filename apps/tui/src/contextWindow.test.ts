@@ -34,6 +34,7 @@ describe("deriveContextWindow", () => {
       maxTokens: 200_000,
       remainingTokens: 56_000,
       usedPercentage: 72,
+      totals: null,
     });
   });
 
@@ -60,6 +61,24 @@ describe("formatting", () => {
     expect(formatTokens(1_200_000)).toBe("1.2m");
   });
 
+  it("shows a run's token totals beside the fill, as separate numbers", () => {
+    const [activity] = [
+      {
+        ...ctxActivity(9150, 200_000, "2026-06-19T00:00:00.000Z"),
+        payload: {
+          usedTokens: 9150,
+          maxTokens: 200_000,
+          inputTokens: 1200,
+          cachedInputTokens: 7900,
+          outputTokens: 340,
+        },
+      } as OrchestrationThreadActivity,
+    ];
+    const text = formatContextWindow(deriveContextWindow([activity!])!);
+    expect(text).toContain("5% · 9.2k/200k");
+    expect(text).toContain("in 1.2k · cached 7.9k · out 340");
+  });
+
   it("renders a proportional bar", () => {
     expect(meterBar(50, 10)).toBe("▓▓▓▓▓░░░░░");
     expect(meterBar(null, 4)).toBe("░░░░");
@@ -72,6 +91,7 @@ describe("formatting", () => {
         maxTokens: 200_000,
         remainingTokens: 56_000,
         usedPercentage: 72,
+        totals: null,
       }),
     ).toContain("72% · 144k/200k");
     expect(
@@ -80,6 +100,7 @@ describe("formatting", () => {
         maxTokens: null,
         remainingTokens: null,
         usedPercentage: null,
+        totals: null,
       }),
     ).toBe("1.2k used");
   });

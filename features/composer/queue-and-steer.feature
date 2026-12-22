@@ -663,6 +663,28 @@ Feature: Follow-ups while the agent is working
     When the user resumes the queue from the command palette
     Then the MC is asked to resume the queue
 
+  # Sources: apps/tui/src/keymap.ts (^X g, m and d), apps/tui/src/host/paletteState.ts.
+  # The desktop reaches a queued message by its row; the terminal has no pointer on every
+  # path, so the palette and the leader keys ask which one when several wait.
+  @tui
+  Scenario Outline: Any queued message is reached from the keyboard
+    Given "check the logs" and "update the docs" are queued
+    When the user chooses "<entry>" by "<route>" and picks "update the docs" from the list
+    Then the MC is asked to "<effect>" only the queued run of "update the docs"
+
+    Examples:
+      | entry                     | route               | effect |
+      | Remove a queued message   | the command palette | remove |
+      | Remove a queued message   | the leader key      | remove |
+      | Send a queued message now | the command palette | send   |
+      | Send a queued message now | the leader key      | send   |
+
+  @tui
+  Scenario: Editing any queued message from the keyboard loads that one
+    Given "check the logs" and "update the docs" are queued
+    When the user chooses "Edit a queued message" by "the leader key" and picks "update the docs" from the list
+    Then the composer holds "update the docs"
+
   # Upstream #14725: steers keep the newest next-turn selection
   @mc @priority-high
   Scenario: Steers keep the newest next-turn selection
@@ -688,13 +710,13 @@ Feature: Follow-ups while the agent is working
     Then the queued message is cancelled
 
   # Upstream #25426: an explicit queue still queues a goal.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A goal the user queues on purpose waits its turn
     When the user queues "/goal ship the fix"
     Then "/goal ship the fix" is queued behind the running turn
 
   # Upstream #25426: a goal on any other provider keeps the old behaviour.
-  @mc @shared @plugin-opencode @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @mc @shared @plugin-opencode @backlog-desktop @backlog-mobile @priority-low
   Scenario: A goal on another provider does not stop the turn
     Given the thread runs on OpenCode
     When the user sends "/goal ship the fix"
@@ -703,7 +725,7 @@ Feature: Follow-ups while the agent is working
   # Upstream #24138: a follow-up sent while the provider compacted its context on its own was
   # queued as a turn of its own the agent never saw; only a /compact the user sent is its own turn.
   # The MC decides: it refuses a steer only into a run a bare /compact or /logout started.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: A steer during a compaction the provider started on its own steers the turn
     Given follow-ups steer
     And the running turn is compacting its context on its own
@@ -757,7 +779,7 @@ Feature: Follow-ups while the agent is working
 
 
   # Upstream #23420: requeued steers no longer look delivered.
-  @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: A steer returned to the queue no longer looks delivered
     Given a steer is waiting in the queue again
     When the user opens the thread or forks its history

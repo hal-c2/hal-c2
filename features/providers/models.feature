@@ -320,7 +320,7 @@ Feature: Models
 
   # Upstream #16816 moves favourites and hidden models from each device onto the environment;
   # the per-device scenario above stays true for the desktop until it reads the environment's.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Favourite and hidden models follow the environment to every client
     Given the desktop and the phone are connected to the same environment
     When the user favourites "Opus" and hides "Haiku" on the desktop

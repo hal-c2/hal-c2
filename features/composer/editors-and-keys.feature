@@ -1180,7 +1180,7 @@ Feature: Editing the draft
     And nothing in it is italic
 
   # Upstream #18786: a bare marker without a space was taken for an empty list item and deleted.
-  @shared @backlog-mobile @backlog-tui @priority-low
+  @shared @backlog-mobile @priority-low
   Scenario: Enter after a number with no space keeps it
     Given the draft's last line is "2."
     When the user starts a new line

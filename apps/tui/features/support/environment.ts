@@ -39,6 +39,8 @@ export interface EnvProject {
   /** The machine it is on, in a cluster. */
   machine?: string;
   workspaceRoot: string;
+  /** What makes checkouts on several machines one project. */
+  repositoryIdentity?: { canonicalKey: string } | null;
   defaultModelSelection: { instanceId: string; model: string };
   createdAt: string;
   updatedAt: string;
@@ -78,6 +80,9 @@ export interface EnvThread {
   /** The plugin that started it, such as a code review. */
   plugin?: { id: string; kind: string; listed: boolean } | null;
 }
+
+/** The id the fake environment's server config reports for itself. */
+export const ENVIRONMENT_ID = "env-local";
 
 export interface Environment {
   readonly projects: EnvProject[];
@@ -299,6 +304,7 @@ function installClient(ctx: World): void {
           defaultThreadEnvMode: environment.defaultThreadEnvMode ?? undefined,
         },
         environment: {
+          environmentId: ENVIRONMENT_ID,
           capabilities: {
             threadSettlement: environment.settlement,
             threadAutoSettleOptOut: environment.autoSettleOptOut,

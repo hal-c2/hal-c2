@@ -51,6 +51,7 @@ import {
   revertThreadCheckpoint,
   settleThread,
   startThreadTurn,
+  stopThreadWithoutRun,
   unsettleThread,
   updateProject,
   updateThreadMetadata,
@@ -1096,6 +1097,33 @@ describe("V2 environment commands", () => {
           commandId: "direct-interrupt",
           threadId: v2ThreadId,
           runId: "active-run",
+          stopDelegated: true,
+        },
+      ]);
+    }).pipe(Effect.provide(TEST_CRYPTO_LAYER)),
+  );
+
+  it.effect("stops a thread with no run by sending the user's Stop without a run", () =>
+    Effect.gen(function* () {
+      const commands: OrchestrationV2Command[] = [];
+      const projectionRequests: ThreadId[] = [];
+      const supervisor = yield* makeSupervisor({
+        commands,
+        projects: [],
+        projectionRequests,
+      });
+
+      yield* stopThreadWithoutRun({
+        commandId: CommandId.make("stop-without-run"),
+        threadId: v2ThreadId,
+      }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+
+      expect(projectionRequests).toEqual([]);
+      expect(commands).toEqual([
+        {
+          type: "run.interrupt",
+          commandId: "stop-without-run",
+          threadId: v2ThreadId,
           stopDelegated: true,
         },
       ]);

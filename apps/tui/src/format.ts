@@ -27,6 +27,21 @@ export function clip(text: string, width: number): string {
   return `${clipCells(text, width - 1)}…`;
 }
 
+/** Truncate to `width` display columns, losing the middle to an ellipsis (a branch keeps both ends). */
+export function clipMiddle(text: string, width: number): string {
+  if (width <= 0) return "";
+  if (Bun.stringWidth(text) <= width) return text;
+  if (width === 1) return "…";
+  const tail = Math.floor((width - 1) / 2);
+  const head = width - 1 - tail;
+  const chars = [...graphemes.segment(text)].map((part) => part.segment);
+  let end = "";
+  for (let i = chars.length - 1; i >= 0 && Bun.stringWidth(chars[i]! + end) <= tail; i -= 1) {
+    end = chars[i]! + end;
+  }
+  return `${clipCells(text, head)}…${end}`;
+}
+
 /**
  * `text` broken into rows of at most `width` columns: at its own newlines, then at spaces,
  * and inside a word only when the word alone is wider than a row. With `maxRows`, wrapping

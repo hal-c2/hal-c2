@@ -344,6 +344,7 @@ export function createHost(options: HostOptions): Host {
   let popoverRows = 0;
   let settlementSupported = false;
   let autoSettleOptOutSupported = false;
+  let environmentId: string | null = null;
   let scrollTop = 0;
   // PgUp / PgDn on a pane that scrolls itself (settings, the diff): the brick
   // named by `pane` scrolls by `by` rows each time `seq` changes.
@@ -366,6 +367,7 @@ export function createHost(options: HostOptions): Host {
     pluginTabs: NO_PLUGIN_TABS,
     pluginExtras: NO_PLUGIN_EXTRAS,
     plannerHeader: null,
+    reviewHeader: null,
     problems: { items: [] },
     connection: connectionState("connecting"),
     graphics: {
@@ -427,6 +429,12 @@ export function createHost(options: HostOptions): Host {
     },
     // A plugin started, stopped or changed its kinds: marks and what is listed follow.
     marksChanged: () => publishSidebar(),
+    openReview: (key, environmentId) =>
+      dispatch("section.open", {
+        id: "reviews",
+        review: key,
+        ...(environmentId === undefined ? {} : { environmentId }),
+      }),
   });
   const refreshPlugins = () => {
     if (plugins.port()) plugins.publish();
@@ -679,8 +687,10 @@ export function createHost(options: HostOptions): Host {
       prev.shell !== next.shell
     ) {
       publishPage();
+      // A header goes with the conversation: not before the thread's detail has loaded, when the
+      // pane still shows the "Select a thread" hint.
       const open =
-        next.selection?.kind === "thread"
+        next.selection?.kind === "thread" && next.detail?.id === next.selection.id
           ? next.shell?.threads.find((thread) => thread.id === next.selection!.id)
           : undefined;
       pluginParts.showThread(
@@ -815,6 +825,7 @@ export function createHost(options: HostOptions): Host {
     },
     interrupt: (threadId, runId) => client.interrupt(ThreadId.make(threadId), runId),
     interruptibleRun: (threadId) => client.interruptibleRun(ThreadId.make(threadId)),
+    stopWithoutRun: (threadId) => client.stopWithoutRun(ThreadId.make(threadId)),
     track: (request) => {
       const done = () => void requests.delete(request);
       requests.add(request);
@@ -1156,6 +1167,11 @@ export function createHost(options: HostOptions): Host {
     chatWidth: () => layout.chatWidth,
     addProject: () => void addProject.dispatch("project.add", {}),
     popover: () => popoverViewport(),
+    selectKey: (action) => {
+      const layers = (state.get("keybindings") as { layers: Record<string, KeymapLayer> }).layers;
+      const chord = effectiveChord(layers, options.keymapOverrides, "select", action);
+      return chord === null ? null : chordHint(chord);
+    },
     question: () => threadView.question(),
     inlineImages: (options.inlineImages ?? null) !== null,
     env: options.env ?? { VISUAL: process.env.VISUAL, EDITOR: process.env.EDITOR },
@@ -1297,9 +1313,9 @@ export function createHost(options: HostOptions): Host {
       case "flows.open":
         return handle("section.open", { id: "flows" });
       case "timeline.pageUp":
-        return handle("timeline.scroll", { by: -10 });
+        return handle("timeline.scroll", { page: -1 });
       case "timeline.pageDown":
-        return handle("timeline.scroll", { by: 10 });
+        return handle("timeline.scroll", { page: 1 });
       case "terminal.focus":
         // Ctrl+P in the prompt reaches the terminal only while it is open.
         if (!terminal.visible()) return false;
@@ -1649,6 +1665,10 @@ export function createHost(options: HostOptions): Host {
       }
       case "planner.applyRun":
         return pluginParts.applyRun();
+      case "review.publish":
+        return pluginParts.publishReview();
+      case "review.stop":
+        return pluginParts.stopReview();
       // Ctrl+PageDown / Ctrl+PageUp; with no plugin pages they are left to the view.
       case "pluginTabs.leave":
         pluginParts.select("");
@@ -1748,6 +1768,10 @@ export function createHost(options: HostOptions): Host {
         repaint();
         return true;
       }
+      // The palette was switched to an environment's theme (`features/appearance.ts`).
+      case "theme.repaint":
+        repaint();
+        return true;
       case "quit":
       case "app.quit":
         options.onQuit?.();
@@ -1791,6 +1815,7 @@ export function createHost(options: HostOptions): Host {
     restingMode,
     settlementSupported: () => settlementSupported,
     autoSettleOptOutSupported: () => autoSettleOptOutSupported,
+    environmentId: () => environmentId,
     copyToClipboard: options.copyToClipboard,
     offline: () => offline(),
     now,
@@ -1829,6 +1854,9 @@ export function createHost(options: HostOptions): Host {
       nowMs: () => Date.parse(now()),
       showDiff: (review) => threadView.showReview(review),
       addContext: (record) => composer!.addContext(record),
+      addCitation: (citation) => composer!.addCitation(citation),
+      citations: () => composer!.citations(),
+      commentCitation: (id, comment) => composer!.commentCitation(id, comment),
       terminalText: () => terminal.viewportText(),
       dispatch: (action, payload) => dispatch(action, payload),
       commandsChanged: () => palette.sync(),
@@ -1844,6 +1872,7 @@ export function createHost(options: HostOptions): Host {
   // The composer loads the new-thread defaults itself; this is the settlement flag.
   const ready = client.getServerConfig().then(
     (config) => {
+      environmentId = config.environment?.environmentId ?? null;
       settlementSupported = config.environment?.capabilities?.threadSettlement === true;
       autoSettleOptOutSupported = config.environment?.capabilities?.threadAutoSettleOptOut === true;
       publishSidebar();

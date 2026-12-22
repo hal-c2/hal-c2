@@ -1320,10 +1320,7 @@ impl Composer {
     /// refused for a choice made against a selection the thread has since
     /// left (`selection-stale`): says what the thread is on now.
     pub(super) fn toast_stale(&self, engine: &Engine, detail: &Json, title: &str, ask: &str) {
-        let mut now = as_object(&detail["modelSelection"]).clone();
-        if now.is_empty() {
-            now = as_object(&detail["selection"]["modelSelection"]).clone();
-        }
+        let now = stale_selection(detail);
         let instance_id = field(&now, "instanceId");
         let chosen = field(&now, "model");
         let mut model_name = chosen.to_owned();
@@ -1594,6 +1591,35 @@ impl MissingLog {
         self.logged = Some(thread.to_owned());
         true
     }
+}
+
+/// The model a `selection-stale` refusal says the thread runs now.
+pub(super) fn stale_selection(detail: &Json) -> Obj {
+    let now = as_object(&detail["modelSelection"]);
+    if now.is_empty() {
+        as_object(&detail["selection"]["modelSelection"]).clone()
+    } else {
+        now.clone()
+    }
+}
+
+/// Whether two model selections run the same: instance, model and options,
+/// whatever order the options come in (the MC's `same_selection?`).
+pub(super) fn same_selection(a: &Obj, b: &Obj) -> bool {
+    fn normal(selection: &Obj) -> (&str, &str, Vec<&Json>) {
+        let instance = match field(selection, "instanceId") {
+            "" => field(selection, "provider"),
+            instance => instance,
+        };
+        let mut options: Vec<&Json> = match selection.get("options") {
+            Some(Json::Array(options)) => options.iter().collect(),
+            Some(Json::Null) | None => Vec::new(),
+            Some(option) => vec![option],
+        };
+        options.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+        (instance, field(selection, "model"), options)
+    }
+    normal(a) == normal(b)
 }
 
 #[cfg(test)]

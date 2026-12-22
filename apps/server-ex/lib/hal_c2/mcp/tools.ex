@@ -811,7 +811,7 @@ defmodule HalC2.Mcp.Tools do
   end
 
   # Only the agent session that opened a tab can close it; a tab no agent
-  # opened is the user's, and another session's is that session's.
+  # opened is unclaimed, the user's to close, and another session's is that session's.
   def run("hal_c2_preview_close", %{"tabId" => tab}, %{row: me} = caller) do
     scope = %{thread_id: me["id"], instance: caller.instance}
 
@@ -826,8 +826,8 @@ defmodule HalC2.Mcp.Tools do
          "That preview tab belongs to another agent session; only the session that opened it can close it."}
 
       :not_agent ->
-        {:error, "preview_tab_not_opened_by_agent",
-         "You did not open that preview tab; only the agent session that opened a tab can close it."}
+        {:error, "preview_tab_unclaimed",
+         "You did not open that preview tab and no agent owns it; ask the user to close it in the browser panel."}
     end
   end
 
