@@ -94,7 +94,9 @@ while kill -0 "$pid" 2>/dev/null; do
   if ((now != size)); then
     size=$now
     changed=$SECONDS
-  elif ((SECONDS - changed >= stall)) && plain | grep -qE '^running [0-9]+ tests?$'; then
+  # Not `plain | grep -q`: grep leaves at its first match, and under pipefail the
+  # SIGPIPE that gives `plain` on a long log reads as no match.
+  elif ((SECONDS - changed >= stall)) && grep -qE '^running [0-9]+ tests?$' <(plain); then
     mapfile -t found < <(running)
     names="${found[*]:1}"
     said="The tests stalled: no output for ${stall}s. Still running: ${names:-no test had said it was slow}. In: ${found[0]:-an unnamed test binary}"
