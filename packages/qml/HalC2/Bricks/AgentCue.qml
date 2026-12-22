@@ -7,7 +7,7 @@ import HalC2.Shell
 // PreviewAutomation.activity; `pageScale` maps the page's CSS pixels onto
 // this item, whose origin is the page's.
 //
-//   AgentCue { x: webView.x; y: webView.y; entry: PreviewAutomation.activity[tabId]; pageScale: zoom * webView.scale }
+//   AgentCue { x: webView.x; y: webView.y; entry: PreviewAutomation.activity[page.tabId] ?? null; pageScale: zoom * webView.scale }
 Item {
     id: root
 
@@ -18,15 +18,21 @@ Item {
     readonly property bool acting: !!entry && !!entry.label
     readonly property var pointer: entry && entry.pointer ? entry.pointer : null
     readonly property color accent: Theme.palette.color("accent", "#3b82f6")
+    // The entry's `clicks` when last seen, -1 while the tab has no entry.
+    property int clicksSeen: -1
 
     objectName: "agentCue"
 
-    // Rings once at a click's point: one short animation, none with reduced motion.
-    onPointerChanged: {
-        if (!pointer || reduceMotion || !entry || entry.operation !== "click")
+    // Rings once where a click landed, as `clicks` grows: one short animation,
+    // none with reduced motion, nor for a click made before the tab showed.
+    onEntryChanged: {
+        const clicks = entry ? (entry.clicks ?? 0) : -1;
+        const landed = clicksSeen >= 0 && clicks > clicksSeen;
+        clicksSeen = clicks;
+        if (!landed || !visible || reduceMotion || !entry.pointer)
             return;
-        ripple.x = pointer.x * pageScale - ripple.width / 2;
-        ripple.y = pointer.y * pageScale - ripple.height / 2;
+        ripple.x = entry.pointer.x * pageScale - ripple.width / 2;
+        ripple.y = entry.pointer.y * pageScale - ripple.height / 2;
         rippling.restart();
     }
     onReduceMotionChanged: {

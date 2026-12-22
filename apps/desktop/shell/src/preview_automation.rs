@@ -457,7 +457,8 @@ impl PreviewAutomationHost {
     }
 
     /// What the agent is doing in each tab, by tab id: {label, operation,
-    /// pointer: {x, y}?, actingSince, userInControl}.
+    /// pointer: {x, y}?, clicks?, actingSince, userInControl}. `clicks`
+    /// grows by one as each click lands, and goes when the entry fades.
     pub fn activity(&self) -> Json {
         Json::Object(self.0.borrow().activity.clone())
     }
@@ -2045,12 +2046,16 @@ impl PreviewAutomationHost {
             args.clone(),
             move |engine, request, target| {
                 host.set_pointer(engine, request, &target);
+                // The page took the real click, so the script's is not
+                // another one to show.
+                let given = Rc::new(Cell::new(false));
                 let point = (
                     target["x"].as_f64().unwrap_or(0.0),
                     target["y"].as_f64().unwrap_or(0.0),
                 );
                 let by_script: Then = {
                     let (host, request) = (host.clone(), request.clone());
+                    let given = given.clone();
                     Box::new(move |engine| {
                         let done = host.clone();
                         host.runtime(
@@ -2059,6 +2064,9 @@ impl PreviewAutomationHost {
                             "clickScript",
                             args,
                             move |engine, request, _| {
+                                if !given.get() {
+                                    done.count_click(engine, request);
+                                }
                                 let status = done.tab_status(engine, request);
                                 done.succeed(engine, request, status);
                             },
@@ -2084,6 +2092,8 @@ impl PreviewAutomationHost {
                     if !page.on_screen(engine) || !page.click(engine, point.0, point.1) {
                         return by_script(engine);
                     }
+                    given.set(true);
+                    clicking.count_click(engine, &r);
                     let wait_ms = clicking.remaining_ms(engine, &r).min(1000);
                     let done = (clicking.clone(), r.clone());
                     clicking.watch(
@@ -2617,6 +2627,18 @@ impl PreviewAutomationHost {
                 "x": at["x"].as_f64().unwrap_or(0.0),
                 "y": at["y"].as_f64().unwrap_or(0.0),
             });
+        }
+        self.activity_changed(engine);
+    }
+
+    /// Says in its tab's entry that the request's click landed.
+    fn count_click(&self, engine: &Engine, request: &RequestRef) {
+        let tab = request.borrow().tab_id.clone();
+        {
+            let mut state = self.0.borrow_mut();
+            let entry = state.activity.entry(tab).or_insert_with(|| json!({}));
+            let clicks = entry["clicks"].as_u64().unwrap_or(0) + 1;
+            entry["clicks"] = json!(clicks);
         }
         self.activity_changed(engine);
     }

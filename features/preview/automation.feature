@@ -1310,12 +1310,18 @@ Feature: Agents drive the preview browser
       Given an agent is clicking through a page in the thread's browser
       Then the user sees the agent's pointer move to each element it acts on
 
-    # Proved by tst_AgentCue.qml, not yet by a step (hal-c2/hal-c2#213).
     @desktop @backlog-desktop
     Scenario: The user sees which tab an agent is using
       Given an agent is acting in one of the thread's browser tabs
       Then that tab shows that the agent is using it
       And the mark goes once the agent's action ends
+
+    # Proved by tst_AgentCue.qml, not yet by a step (hal-c2/hal-c2#213).
+    @desktop @backlog-desktop
+    Scenario: The user sees each of the agent's clicks as it lands
+      Given an agent is clicking through a page in the thread's browser
+      Then a ring shows once where each click lands
+      And no ring shows for a click the user interrupted before it landed
 
     # Proved by tst_AgentCue.qml, not yet by a step (hal-c2/hal-c2#213).
     @desktop @backlog-desktop

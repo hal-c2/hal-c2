@@ -736,7 +736,7 @@ Rectangle {
                     y: webView.y
                     width: webView.width * webView.scale
                     height: webView.height * webView.scale
-                    entry: PreviewAutomation.activity[root.tabId] ?? null
+                    entry: PreviewAutomation.activity[page.tabId] ?? null
                     pageScale: page.zoom * webView.scale
                 }
 

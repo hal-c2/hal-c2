@@ -7,8 +7,9 @@ import HalC2.Bricks
 import HalC2.Shell
 
 // What the user sees of an agent in a browser tab: a badge while it acts, its
-// pointer at the page point it acted on, and a click's one ring, only when
-// motion is allowed (features/preview/automation.feature).
+// pointer at the page point it acted on, and one ring as each click lands and
+// for nothing else, only when motion is allowed
+// (features/preview/automation.feature).
 Item {
     width: 800
     height: 600
@@ -19,6 +20,22 @@ Item {
         anchors.fill: parent
     }
 
+    // The host's activity by tab, and a cue bound to one tab of it, as
+    // BrowserPanel binds its own.
+    QtObject {
+        id: host
+
+        property var activity: ({})
+    }
+
+    Component {
+        id: boundCue
+
+        AgentCue {
+            entry: host.activity["tab-1"] ?? null
+        }
+    }
+
     TestCase {
         name: "AgentCue"
         when: windowShown
@@ -27,8 +44,37 @@ Item {
             return findChild(cue, name);
         }
 
+        // An agent's click as the host publishes it: the action starts with
+        // the pointer where it was, moves it, and then the click lands.
         function click(x, y) {
-            cue.entry = { label: "Agent is using this tab", operation: "click", pointer: { x: x, y: y } };
+            const clicks = cue.entry?.clicks ?? 0;
+            change({ label: "Agent is using this tab", operation: "click" });
+            change({ pointer: { x: x, y: y } });
+            change({ clicks: clicks + 1 });
+        }
+
+        // Publishes the entry with `fields` changed: a new object, its
+        // pointer too, as each of the host's is.
+        function change(fields) {
+            cue.entry = JSON.parse(JSON.stringify(Object.assign({}, cue.entry, fields)));
+        }
+
+        // How many rings show in the next `ms`.
+        function ringsWithin(ripple, ms) {
+            let rings = 0;
+            let last = 0;
+            for (let waited = 0; waited < ms; waited += 20) {
+                if (last === 0 && ripple.opacity > 0)
+                    rings++;
+                last = ripple.opacity;
+                wait(20);
+            }
+            return rings;
+        }
+
+        // What the host publishes next, every entry a new object.
+        function publish(activity) {
+            host.activity = JSON.parse(JSON.stringify(activity));
         }
 
         function init() {
@@ -37,6 +83,7 @@ Item {
             Terminals.reduceMotion = false;
             cue.entry = null;
             cue.pageScale = 1;
+            host.activity = {};
         }
 
         function test_quietWithoutAnAgent() {
@@ -74,16 +121,81 @@ Item {
             click(50, 60);
             compare(ripple.x + ripple.width / 2, 100);
             compare(ripple.y + ripple.height / 2, 120);
-            let rings = 0;
-            let last = 0;
-            for (let waited = 0; waited < 1200; waited += 20) {
-                if (last === 0 && ripple.opacity > 0)
-                    rings++;
-                last = ripple.opacity;
+            compare(ringsWithin(ripple, 1200), 1);
+            compare(ripple.opacity, 0);
+        }
+
+        function test_twoClicksAtOnePointRingTwice() {
+            const ripple = find("agentCueRipple");
+            click(50, 60);
+            compare(ringsWithin(ripple, 600), 1);
+            click(50, 60);
+            compare(ringsWithin(ripple, 600), 1);
+            // The mark faded, and the count with it.
+            cue.entry = { pointer: { x: 50, y: 60 }, userInControl: false };
+            compare(ringsWithin(ripple, 100), 0);
+            click(50, 60);
+            compare(ringsWithin(ripple, 600), 1);
+        }
+
+        // The entry still holds where the last action was (hal-c2/hal-c2#3766).
+        function test_aClickThatHasNotLandedDoesNotRing() {
+            const ripple = find("agentCueRipple");
+            cue.entry = { pointer: { x: 10, y: 10 }, userInControl: false };
+            cue.entry = { label: "Agent is using this tab", operation: "click", pointer: { x: 10, y: 10 } };
+            compare(ringsWithin(ripple, 100), 0);
+            cue.entry = { label: "Agent is using this tab", operation: "click", pointer: { x: 90, y: 90 } };
+            compare(ringsWithin(ripple, 100), 0);
+        }
+
+        function test_theUserTakingOverDoesNotRing() {
+            const ripple = find("agentCueRipple");
+            click(50, 60);
+            compare(ringsWithin(ripple, 600), 1);
+            change({ userInControl: true });
+            compare(ringsWithin(ripple, 100), 0);
+            change({ userInControl: false });
+            compare(ringsWithin(ripple, 100), 0);
+        }
+
+        function test_anotherTabsClickDoesNotRingHere() {
+            const bound = createTemporaryObject(boundCue, cue.parent);
+            const ripple = findChild(bound, "agentCueRipple");
+            const here = { label: "Agent is using this tab", operation: "click", pointer: { x: 5, y: 5 } };
+            publish({ "tab-1": here });
+            here.clicks = 1;
+            publish({ "tab-1": here });
+            compare(ringsWithin(ripple, 600), 1);
+            publish({ "tab-1": here, "tab-2": here });
+            publish({ "tab-1": here, "tab-2": Object.assign({}, here, { clicks: 2 }) });
+            compare(ringsWithin(ripple, 100), 0);
+        }
+
+        function test_aTabShownAfterItsClickDoesNotRingForIt_data() {
+            return [{ tag: "made after it", hidden: false }, { tag: "hidden during it", hidden: true }];
+        }
+
+        function test_aTabShownAfterItsClickDoesNotRingForIt(data) {
+            const here = { label: "Agent is using this tab", operation: "click", pointer: { x: 5, y: 5 } };
+            let bound = null;
+            if (data.hidden) {
+                publish({ "tab-1": here });
+                bound = createTemporaryObject(boundCue, cue.parent, { visible: false });
                 wait(20);
             }
-            compare(rings, 1);
-            compare(ripple.opacity, 0);
+            here.clicks = 1;
+            publish({ "tab-1": here });
+            if (data.hidden)
+                bound.visible = true;
+            else
+                bound = createTemporaryObject(boundCue, cue.parent);
+            const ripple = findChild(bound, "agentCueRipple");
+            compare(ringsWithin(ripple, 100), 0);
+            verify(findChild(bound, "agentCuePointer").visible);
+            // The next one is the user's to see.
+            here.clicks = 2;
+            publish({ "tab-1": here });
+            compare(ringsWithin(ripple, 600), 1);
         }
 
         function test_onlyAClickRings() {

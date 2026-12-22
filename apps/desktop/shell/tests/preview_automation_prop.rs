@@ -2,7 +2,9 @@
 //! any order: pages answer their scripts when the run says, and time passes
 //! in steps. One page does one action at a time, in the order asked; an
 //! action whose caller gave up is never started; every action is answered
-//! once, before the MC's own deadline.
+//! once, before the MC's own deadline. A tab's count of clicks, which the
+//! user's cue rings on, grows once for each click that landed there and for
+//! nothing else, the user taking over included.
 
 mod common;
 
@@ -17,7 +19,7 @@ use ljos::App;
 use ljos::prelude::Engine;
 use ljos::testing::TestWindow;
 use proptest::prelude::*;
-use serde_json::json;
+use serde_json::{Value as Json, json};
 
 const TABS: [&str; 2] = ["tab-a", "tab-b"];
 /// How finely time passes, and so how late an answer may seem to come.
@@ -27,6 +29,10 @@ const STEP_MS: u64 = 25;
 enum Act {
     /// An agent evaluates in tab `0`, giving up after `1` ms.
     Ask(usize, i64),
+    /// An agent clicks in tab `0`, giving up after `1` ms.
+    Click(usize, i64),
+    /// The user clicks or types in tab `0` themselves.
+    TakeOver(usize),
     /// Tab `0`'s oldest unanswered script answers.
     Answer(usize),
     /// Time passes.
@@ -37,15 +43,49 @@ fn act() -> impl Strategy<Value = Act> {
     prop_oneof![
         3 => (0..TABS.len(), prop_oneof![Just(400i64), Just(1_000), Just(5_000)])
             .prop_map(|(tab, timeout)| Act::Ask(tab, timeout)),
-        3 => (0..TABS.len()).prop_map(Act::Answer),
+        3 => (0..TABS.len(), prop_oneof![Just(400i64), Just(1_000), Just(5_000)])
+            .prop_map(|(tab, timeout)| Act::Click(tab, timeout)),
+        1 => (0..TABS.len()).prop_map(Act::TakeOver),
+        5 => (0..TABS.len()).prop_map(Act::Answer),
         2 => (50u64..2_000).prop_map(Act::Wait),
     ]
 }
 
-/// A script a page was given: the request it is for, and its answer.
+/// A script a page was given: the request it is for, what it does, and its
+/// answer.
 struct Script {
     request: usize,
+    does: Does,
     done: Option<ScriptDone>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Does {
+    Evaluate,
+    /// Finds where to click.
+    Aim,
+    /// Clicks there, on the page that takes no real click.
+    Click,
+}
+
+impl Does {
+    /// What `script` does: the runtime operation it calls comes last.
+    fn of(script: &str) -> Does {
+        let last = |op: &str| script.rfind(&format!("(\"{op}\", "));
+        match (last("clickTarget"), last("clickScript")) {
+            (None, None) => Does::Evaluate,
+            (aim, click) if aim > click => Does::Aim,
+            _ => Does::Click,
+        }
+    }
+
+    fn answer(self) -> &'static str {
+        match self {
+            Does::Evaluate => r#"{"done":true,"value":"1"}"#,
+            Does::Aim => r#"{"ok":true,"value":{"x":10,"y":20}}"#,
+            Does::Click => r#"{"ok":true,"value":{}}"#,
+        }
+    }
 }
 
 /// What every page saw, and what was wrong when it saw it.
@@ -53,7 +93,26 @@ struct Script {
 struct Seen {
     /// Each tab's scripts, in the order they were run.
     scripts: Vec<Vec<Script>>,
+    /// The clicks that landed in each tab.
+    landed: [u64; TABS.len()],
     broken: Vec<String>,
+}
+
+/// Each tab's count of clicks as last published, and how much it grew in all.
+#[derive(Default)]
+struct Rings {
+    count: [u64; TABS.len()],
+    grew: [u64; TABS.len()],
+}
+
+impl Rings {
+    fn publish(&mut self, activity: &Json) {
+        for (tab, id) in TABS.iter().enumerate() {
+            let count = activity[*id]["clicks"].as_u64().unwrap_or(0);
+            self.grew[tab] += count.saturating_sub(self.count[tab]);
+            self.count[tab] = count;
+        }
+    }
 }
 
 struct Page {
@@ -94,14 +153,17 @@ impl AutomationPage for Page {
                 ));
             }
         }
+        // A click by script is its request's second script.
+        let does = Does::of(script);
         if let Some(last) = seen.scripts[self.tab].last().map(|s| s.request)
-            && last >= request
+            && (last > request || (last == request && does != Does::Click))
         {
             seen.broken
                 .push(format!("request {request} ran after {last}"));
         }
         seen.scripts[self.tab].push(Script {
             request,
+            does,
             done: Some(done),
         });
     }
@@ -124,6 +186,22 @@ impl AutomationPage for Page {
     fn viewport(&self, _: &Engine) -> (i32, i32) {
         (1280, 800)
     }
+    /// The first tab takes real clicks, each on a link: the load it starts
+    /// is the page seeing it. The other tab is clicked by script.
+    fn click(&self, _: &Engine, _: f64, _: f64) -> bool {
+        if self.tab != 0 {
+            return false;
+        }
+        self.seen.borrow_mut().landed[self.tab] += 1;
+        true
+    }
+    fn loads_started(&self, _: &Engine) -> u64 {
+        if self.tab == 0 {
+            self.seen.borrow().landed[self.tab]
+        } else {
+            0
+        }
+    }
 }
 
 struct Sut {
@@ -138,7 +216,8 @@ struct Sut {
     /// When each request's first answer came, to the step it came in.
     answered_at: Vec<Option<u64>>,
     now_ms: u64,
-    _host: PreviewAutomationHost,
+    rings: Rc<RefCell<Rings>>,
+    host: PreviewAutomationHost,
 }
 
 impl Sut {
@@ -165,8 +244,12 @@ impl Sut {
         );
         let seen = Rc::new(RefCell::new(Seen {
             scripts: TABS.iter().map(|_| Vec::new()).collect(),
+            landed: [0; TABS.len()],
             broken: Vec::new(),
         }));
+        let rings = Rc::new(RefCell::new(Rings::default()));
+        let published = rings.clone();
+        host.set_on_activity(move |_, activity| published.borrow_mut().publish(activity));
         let asked = Rc::new(RefCell::new(Vec::new()));
         for (tab, id) in TABS.iter().enumerate() {
             let page = Rc::new(Page {
@@ -187,39 +270,57 @@ impl Sut {
             sent: Vec::new(),
             answered_at: Vec::new(),
             now_ms: 0,
-            _host: host,
+            rings,
+            host,
         }
+    }
+
+    /// An agent asks for `operation` in `tab`; `input` is made with the
+    /// text its scripts are known by.
+    fn ask(&mut self, tab: usize, operation: &str, timeout: i64, input: impl Fn(&str) -> Json) {
+        let n = self.asked.borrow().len();
+        self.asked.borrow_mut().push(tab);
+        self.sent.push((self.now_ms, timeout));
+        self.answered_at.push(None);
+        let request = json!({
+            "requestId": format!("request-{n}"), "threadId": "thread-1",
+            "tabId": TABS[tab], "tabIdExplicit": true, "operation": operation,
+            "input": input(&format!("'req-{n}'")), "timeoutMs": timeout,
+        });
+        self.mc.frame_to(
+            &self.engine,
+            self.subscription,
+            json!({"t": "previewAutomation",
+                   "event": {"type": "request", "connectionId": "c1",
+                             "request": request}}),
+        );
     }
 
     fn apply(&mut self, act: &Act) {
         match *act {
             Act::Ask(tab, timeout) => {
-                let n = self.asked.borrow().len();
-                self.asked.borrow_mut().push(tab);
-                self.sent.push((self.now_ms, timeout));
-                self.answered_at.push(None);
-                let request = json!({
-                    "requestId": format!("request-{n}"), "threadId": "thread-1",
-                    "tabId": TABS[tab], "tabIdExplicit": true, "operation": "evaluate",
-                    "input": {"expression": format!("'req-{n}'")}, "timeoutMs": timeout,
-                });
-                self.mc.frame_to(
-                    &self.engine,
-                    self.subscription,
-                    json!({"t": "previewAutomation",
-                           "event": {"type": "request", "connectionId": "c1",
-                                     "request": request}}),
+                self.ask(tab, "evaluate", timeout, |id| json!({"expression": id}));
+            }
+            Act::Click(tab, timeout) => {
+                self.ask(
+                    tab,
+                    "click",
+                    timeout,
+                    |id| json!({"selector": format!("[id={id}]")}),
                 );
             }
+            Act::TakeOver(tab) => self.host.human_input(&self.engine, TABS[tab]),
             Act::Answer(tab) => {
-                let done = self.seen.borrow_mut().scripts[tab]
+                let next = self.seen.borrow_mut().scripts[tab]
                     .iter_mut()
-                    .find_map(|s| s.done.take());
-                if let Some(done) = done {
-                    done(
-                        &self.engine,
-                        Some(r#"{"done":true,"value":"1"}"#.to_owned()),
-                    );
+                    .find_map(|s| s.done.take().map(|done| (s.request, s.does, done)));
+                if let Some((request, does, done)) = next {
+                    // One the agent gave up on, or the user interrupted, is
+                    // no longer the agent clicking.
+                    if does == Does::Click && answered(&self.mc, request) == 0 {
+                        self.seen.borrow_mut().landed[tab] += 1;
+                    }
+                    done(&self.engine, Some(does.answer().to_owned()));
                 }
             }
             Act::Wait(ms) => {
@@ -250,6 +351,11 @@ impl Sut {
     fn check(&self) -> Result<(), TestCaseError> {
         let broken = self.seen.borrow().broken.clone();
         prop_assert!(broken.is_empty(), "{broken:?}");
+        prop_assert_eq!(
+            self.rings.borrow().grew,
+            self.seen.borrow().landed,
+            "the counts grew other than once for each click that landed"
+        );
         for (n, (sent, timeout)) in self.sent.iter().enumerate() {
             let times = answered(&self.mc, n);
             prop_assert!(times <= 1, "request {n} was answered {times} times");
