@@ -7,13 +7,17 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   it is archived, settled or deleted, and unarchived or unsettled again; the recovery
   sweep runs now or just after the reset; the MC stops after a sweep sent the resume
   and before the agent started it (its start held at the provider turn's start
-  effect, as the MC records the run in that moment); and the MC restarts.
+  effect, as the MC records the run in that moment); the user cancels the resume at
+  the reset after a sweep decided on it and before it dispatched it; and the MC
+  restarts.
 
   The promise: the settings never arm the subagent while its caller is archived,
   settled or deleted (upstream #30363, #27951), and otherwise arm it as they say; a
   resume armed before the caller was put away still goes out. Each automatic resume
   reaches the agent exactly once, across restarts too: one cut off by a restart is
   sent again once on start-up, and one the agent had started is not (upstream #31292).
+  A resume cancelled before it was dispatched is refused and never reaches the agent
+  (#3609).
   """
 
   use ExUnit.Case, async: false
@@ -38,7 +42,7 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   end
 
   property "a limited subagent is armed only for a caller still in use, and each resume reaches its agent once",
-    numtests: HalC2.Prop.numtests(30),
+    numtests: HalC2.Prop.numtests(100),
     max_size: 14 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
@@ -131,13 +135,21 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   def initial_state,
     do: %{caller: :live, auto: false, snooze: false, limited: false, armed: nil, sent: 0}
 
-  # Weighted by what the state allows, so a resume due at the reset is often cut off.
+  # Weighted toward the states that matter: a resume due at the reset is the only place
+  # `cut_off` and `cancel_between` apply, and getting there takes a limit, auto-resume
+  # on, and a sweep that arms it. So an unlimited subagent is limited soon, a limited
+  # one gets auto-resume turned on and swept at `:now` to arm it, and once armed to
+  # resume the reset sweep's interruptions (`cancel_between`, `cut_off`) dominate. The
+  # rest stay reachable at a lower weight, and a put-away caller is still brought back.
   def command(state) do
     frequency(
       [
-        {2, {:call, __MODULE__, :limit, []}},
-        {2, {:call, __MODULE__, :settings, [boolean(), boolean()]}},
-        {4, {:call, __MODULE__, :sweep, [oneof([:now, :reset])]}},
+        {if(state.limited, do: 1, else: 8), {:call, __MODULE__, :limit, []}},
+        {if(state.limited and not (state.auto and state.caller == :live), do: 8, else: 1),
+         {:call, __MODULE__, :settings, [frequency([{4, true}, {1, false}]), boolean()]}},
+        {if(armable?(state), do: 10, else: 2), {:call, __MODULE__, :sweep, [:now]}},
+        {if(expect(state, :reset) == :resume, do: 2, else: 1),
+         {:call, __MODULE__, :sweep, [:reset]}},
         {1, {:call, __MODULE__, :restart, []}}
       ] ++
         if(state.caller == :live,
@@ -149,15 +161,26 @@ defmodule HalC2.LimitedThreadsResumePropTest do
           else: []
         ) ++
         if(expect(state, :reset) == :resume,
-          do: [{4, {:call, __MODULE__, :cut_off, []}}],
+          do: [
+            {8, {:call, __MODULE__, :cancel_between, []}},
+            {4, {:call, __MODULE__, :cut_off, []}}
+          ],
           else: []
         )
     )
   end
 
+  # A limited, unarmed subagent that the settings would arm on a sweep now.
+  defp armable?(state),
+    do: state.limited and state.armed == nil and state.auto and state.caller == :live
+
   def precondition(state, {:call, _, :put_away, [_]}), do: state.caller == :live
   def precondition(state, {:call, _, :bring_back, []}), do: state.caller in [:archived, :settled]
   def precondition(state, {:call, _, :cut_off, []}), do: expect(state, :reset) == :resume
+
+  def precondition(state, {:call, _, :cancel_between, []}),
+    do: expect(state, :reset) == :resume
+
   def precondition(_state, _call), do: true
 
   def next_state(state, _result, {:call, _, :limit, []}),
@@ -180,6 +203,10 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   end
 
   def next_state(state, _result, {:call, _, :cut_off, []}), do: resumed(state)
+
+  def next_state(state, _result, {:call, _, :cancel_between, []}),
+    do: %{state | armed: %{auto: false}}
+
   def next_state(state, _result, {:call, _, :restart, []}), do: state
 
   defp resumed(state), do: %{state | limited: false, sent: state.sent + 1}
@@ -204,6 +231,12 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   def postcondition(state, {:call, _, :sweep, [at]} = call, seen) do
     expected = expect(state, at)
     seen.commands == List.wrap(expected) and sent?(next_state(state, nil, call), seen)
+  end
+
+  # The cancel that committed after the sweep decided wins: its resume is refused.
+  def postcondition(state, {:call, _, :cancel_between, []} = call, seen) do
+    seen.decided == :resume and seen.answer == {:error, "limit-resume-withdrawn"} and
+      sent?(next_state(state, nil, call), seen)
   end
 
   def postcondition(state, call, seen), do: sent?(next_state(state, nil, call), seen)
@@ -287,6 +320,33 @@ defmodule HalC2.LimitedThreadsResumePropTest do
 
     HalC2.Prop.put_env(:effects_hook, nil)
     boot()
+  end
+
+  # A sweep past the reset decides on the resume (`LimitRecovery.decide/3`); the user
+  # cancels the resume at the reset; then the sweep dispatches what it decided.
+  def cancel_between do
+    decided = LimitRecovery.decide(@sub, clock(:reset))
+    shell = HalC2.Projection.Shell.thread_shell(current(@sub))
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.metadata.update",
+        "threadId" => @sub,
+        "limitRecovery" => %{
+          "runId" => shell["latestRunId"],
+          "resetAt" => shell["usageLimitResetAt"],
+          "autoResume" => false
+        }
+      })
+
+    answer =
+      case decided && Orchestration.dispatch(decided) do
+        {:error, %{"code" => code}} -> {:error, code}
+        other -> other
+      end
+
+    settled()
+    Map.merge(observed(), %{decided: decided && summary(decided), answer: answer})
   end
 
   def restart do

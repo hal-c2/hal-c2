@@ -312,6 +312,70 @@ defmodule HalC2.PullRequests.WakesTest do
     refute text =~ "gh "
   end
 
+  # Review of hal-c2#3475: a GitLab merge request woke with `gh` commands, which cannot
+  # read it.
+  test "a GitLab merge request wakes with glab reads of its own host" do
+    link = %{
+      "host" => "gitlab.com",
+      "repository" => "acme/app",
+      "number" => 12,
+      "url" => "https://gitlab.com/acme/app/-/merge_requests/12",
+      "snapshot" => %{
+        "failedChecks" => [
+          %{"name" => "test / lint", "url" => "https://gitlab.com/acme/app/-/jobs/2"}
+        ]
+      }
+    }
+
+    text = Wakes.wake("t1", [{link, [:checks_failing, :closed]}])["text"]
+
+    assert text =~ "Merge request acme/app#12 https://gitlab.com/acme/app/-/merge_requests/12"
+
+    assert text =~
+             "Checks are failing. Failing checks: test / lint (https://gitlab.com/acme/app/-/jobs/2)."
+
+    assert text =~ "- It was closed without merging."
+    assert text =~ "`glab mr view 12 -R acme/app`"
+    assert text =~ "`glab api projects/acme%2Fapp/merge_requests/12/discussions`"
+    assert text =~ "`glab api projects/acme%2Fapp/merge_requests/12/notes`"
+    assert text =~ "`glab api projects/acme%2Fapp/merge_requests/12/pipelines`"
+    refute text =~ "gh "
+
+    # A self-managed GitLab, known by its link, is named to glab.
+    link = %{
+      link
+      | "host" => "git.corp.example",
+        "repository" => "team/sub/app",
+        "url" => "https://git.corp.example/team/sub/app/-/merge_requests/12"
+    }
+
+    text = Wakes.wake("t1", [{link, [:merged]}])["text"]
+    assert text =~ "`GITLAB_HOST=git.corp.example glab mr view 12 -R team/sub/app`"
+
+    assert text =~
+             "`GITLAB_HOST=git.corp.example glab api projects/team%2Fsub%2Fapp/merge_requests/12/discussions`"
+
+    refute text =~ "gh "
+  end
+
+  test "a Bitbucket pull request wakes with reads of Bitbucket's API" do
+    link = %{
+      "host" => "bitbucket.org",
+      "repository" => "acme/shop",
+      "number" => 5,
+      "url" => "https://bitbucket.org/acme/shop/pull-requests/5"
+    }
+
+    text = Wakes.wake("t1", [{link, [:merged]}])["text"]
+    pull = "https://api.bitbucket.org/2.0/repositories/acme/shop/pullrequests/5"
+
+    assert text =~ "- It was merged."
+    assert text =~ "Its page https://bitbucket.org/acme/shop/pull-requests/5 shows them."
+    assert text =~ "`#{pull}/comments`"
+    assert text =~ "`#{pull}/statuses`"
+    refute text =~ "gh "
+  end
+
   # Upstream #29633: a snippet cut by UTF-16 units split an emoji's surrogate pair, and
   # the provider's JSON parser refused the wake. The cut counts graphemes.
   describe "excerpt/1" do

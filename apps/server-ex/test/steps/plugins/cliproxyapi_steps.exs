@@ -27,7 +27,7 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
   @id "cliproxyapi"
   @package Path.expand("../../../../../plugins/cliproxyapi", __DIR__)
   @binary Path.expand("../../support/fake_cli_proxy_api.sh", __DIR__)
-  @version "8.1.29"
+  @version "8.1.35"
 
   # --- background ------------------------------------------------------------------------
 
@@ -319,13 +319,108 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
     context
   end
 
-  step "the CLIProxyAPI 8.1.29 release for this machine, with its checksums", context do
-    release(context, :match)
+  step "the CLIProxyAPI 8.1.35 release for this machine, with its checksums", context do
+    release(context, :match, @version)
   end
 
-  step "the CLIProxyAPI 8.1.29 release for this machine, with a checksum that does not match it",
+  step "the CLIProxyAPI 8.1.35 release for this machine, with a checksum that does not match it",
        context do
-    release(context, :mismatch)
+    release(context, :mismatch, @version)
+  end
+
+  step "the CLIProxyAPI 8.2.0 release for this machine, with its checksums", context do
+    release(context, :match, "8.2.0")
+  end
+
+  step "the CLIProxyAPI 8.2.0 release for this machine, with a checksum that does not match it",
+       context do
+    release(context, :mismatch, "8.2.0")
+  end
+
+  step "the CLIProxyAPI plugin runs without a binary", context do
+    context
+    |> save(run_settings(context, ""))
+    |> turn_on()
+    |> await_status(&(&1["state"] == "running"))
+  end
+
+  step "the user updates CLIProxyAPI to 8.2.0 on the page", context do
+    use_release(context, "8.2.0")
+  end
+
+  step "the user goes back to CLIProxyAPI 8.1.35 on the page", context do
+    use_release(context, @version)
+  end
+
+  step "the user tries to go back to CLIProxyAPI 8.1.35 on the page", context do
+    {reply, context} = call(context, "useRelease", %{"version" => @version})
+    Map.put(context, :reply, reply)
+  end
+
+  step "the page refuses, saying {string}", %{args: [text]} = context do
+    assert {:error, message, _} = context.reply
+    assert message =~ text
+    context
+  end
+
+  step "the user sets the CLIProxyAPI plugin to run the fake binary", context do
+    context
+    |> save(%{"binaryPath" => @binary})
+    |> await_status(&(&1["source"] == "setting" and &1["state"] == "running"))
+  end
+
+  step "the user clears the CLIProxyAPI plugin's binary", context do
+    context
+    |> save(%{"binaryPath" => ""})
+    |> await_status(&(&1["source"] == "download" and &1["state"] == "running"))
+  end
+
+  step "the proxy runs the binary it was set to", context do
+    assert %{"state" => "running", "source" => "setting", "binary" => @binary, "version" => nil} =
+             status(context)
+
+    context
+  end
+
+  step "the page says CLIProxyAPI 8.2.0 was not installed, saying {string}",
+       %{args: [text]} = context do
+    context = await_status(context, &match?(%{"state" => "failed"}, &1["update"]))
+
+    assert %{"update" => %{"version" => "8.2.0", "message" => message}, "state" => "running"} =
+             status(context)
+
+    assert message =~ text
+    context
+  end
+
+  step "the same proxy still runs from {string} in the plugin's data folder",
+       %{args: [path]} = context do
+    status = status(context)
+    assert status["pid"] == context.pid
+    assert status["binary"] == Path.join(dir(), path)
+    assert length(runs()) == 1
+    context
+  end
+
+  step "the page offers no update", context do
+    assert status(context)["latest"] == nil
+    context
+  end
+
+  step "CLIProxyAPI 8.1.35 was downloaded once", context do
+    archives =
+      for %{"path" => "/releases/v" <> rest} <- Fake.requests(context.fake),
+          String.starts_with?(rest, @version <> "/CLIProxyAPI_"),
+          do: rest
+
+    assert length(archives) == 1
+    context
+  end
+
+  step "nothing of CLIProxyAPI 8.2.0 is left in the plugin's data folder", context do
+    refute File.exists?(Path.join([dir(), "bin", "8.2.0"]))
+    refute File.exists?(Path.join(dir(), "download"))
+    context
   end
 
   step "the proxy has the {string} account {string}", %{args: [provider, email]} = context do
@@ -1260,9 +1355,26 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
     context
   end
 
-  step "the page shows the proxy running CLIProxyAPI 8.1.29", context do
-    assert %{"state" => "running", "version" => @version, "source" => "download"} =
-             status(context)
+  step "the page shows the proxy running CLIProxyAPI 8.1.35, the tested release", context do
+    assert %{
+             "state" => "running",
+             "version" => @version,
+             "pinned" => @version,
+             "source" => "download",
+             "update" => nil
+           } = status(context)
+
+    context
+  end
+
+  step "the page shows the proxy running CLIProxyAPI 8.2.0, not the tested 8.1.35", context do
+    assert %{
+             "state" => "running",
+             "version" => "8.2.0",
+             "pinned" => @version,
+             "source" => "download",
+             "update" => nil
+           } = status(context)
 
     context
   end
@@ -1450,7 +1562,7 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
   # hands, and the `refresh` after it answers once that drain has read it. A line
   # already there is read by the first drain.
   step "the page shows the proxy's own output in place of the log", context do
-    line = "CLIProxyAPI Version: 8.1.29 (fake)"
+    line = "CLIProxyAPI Version: 8.1.35 (fake)"
     proxy = Process.whereis(HalC2Plugins.CliProxyApi.Proxy)
     :erlang.trace(proxy, true, [:receive])
 
@@ -1731,7 +1843,7 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
 
   # The archive under every name a unix machine could ask for, so the scenario needs
   # nothing of the plugin's to know which one this machine is.
-  defp release(context, checksum) do
+  defp release(context, checksum, version) do
     archive = Path.join(context.mc.home, "cli-proxy-api.tar.gz")
 
     :ok =
@@ -1746,12 +1858,29 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
     names =
       for os <- ~w(linux darwin freebsd),
           arch <- ~w(amd64 aarch64 aarch64_no-plugin),
-          do: "CLIProxyAPI_#{@version}_#{os}_#{arch}.tar.gz"
+          do: "CLIProxyAPI_#{version}_#{os}_#{arch}.tar.gz"
 
     sums = Enum.map_join(names, fn name -> "#{hex}  #{name}\n" end)
-    files = Map.new(names, &{&1, bytes}) |> Map.put("checksums.txt", sums)
-    Fake.update(context.fake, &%{&1 | release: files})
+
+    files =
+      Map.new(names, &{"v#{version}/#{&1}", bytes})
+      |> Map.put("v#{version}/checksums.txt", sums)
+
+    Fake.update(context.fake, &%{&1 | release: Map.merge(&1.release, files)})
     context
+  end
+
+  # The page's update: it answers at once, and the proxy runs `version` once it is
+  # downloaded and checked, or the update says why it was not.
+  defp use_release(context, version) do
+    context = Map.put(context, :pid, status(context)["pid"])
+    {_, context} = call!(context, "useRelease", %{"version" => version})
+
+    await_status(
+      context,
+      &((&1["version"] == version and &1["state"] == "running" and &1["update"] == nil) or
+          match?(%{"state" => "failed"}, &1["update"]))
+    )
   end
 
   defp maps(table) do

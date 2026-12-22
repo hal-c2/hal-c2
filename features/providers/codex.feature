@@ -5,6 +5,7 @@
 #   https://github.com/pingdotgg/t3code/pull/26555
 #   https://github.com/hal-c2/hal-c2/issues/3367 (a kept app-server that died at a write lost how it ended)
 #   https://github.com/hal-c2/hal-c2/issues/3437 (a failed turn dropped the steers Codex never read)
+#   https://github.com/hal-c2/hal-c2/issues/3562 (a ChatGPT sign-in cancelled while Codex checked it kept the login Codex wrote)
 #   https://github.com/pingdotgg/t3code/pull/36526
 #   https://github.com/pingdotgg/t3code/pull/36331
 #   https://github.com/pingdotgg/t3code/pull/30019
@@ -872,6 +873,23 @@ Feature: Codex
     Then the ChatGPT sign-in ends as cancelled
     And no ChatGPT account was connected to the instance
     And the instance uses the Codex CLI's own login from then on
+
+  # #3562: a ChatGPT sign-in cancelled from a client, or expired, while Codex checked the
+  # account kept the login Codex had already written, so the user was signed in although
+  # they cancelled. The MC notes whether the instance had a login before the sign-in.
+  @mc
+  Scenario Outline: A ChatGPT sign-in that ends unfinished keeps only the login the user already had
+    Given <before>
+    And Codex is checking a ChatGPT account the user approved with OpenAI
+    When <ending>
+    Then the ChatGPT sign-in ends saying "<message>"
+    And <after>
+
+    Examples:
+      | before                                                                     | ending                               | message                                       | after                                            |
+      | the user has a ChatGPT plan and Codex is not signed in on the environment | the user cancels the ChatGPT sign-in | ChatGPT sign-in was cancelled.                | no ChatGPT account was connected to the instance |
+      | the user has a ChatGPT plan and Codex is not signed in on the environment | the ChatGPT sign-in expires          | ChatGPT sign-in expired. Start sign-in again. | no ChatGPT account was connected to the instance |
+      | Codex is connected with a ChatGPT account                                  | the user cancels the ChatGPT sign-in | ChatGPT sign-in was cancelled.                | Codex is still signed in with the account it had |
 
   # The MC carries the email apart from every text a client shows as is (the account's
   # `email`, the sign-in method's `accountEmail`), so the clients can hide it.

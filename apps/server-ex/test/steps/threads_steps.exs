@@ -2662,6 +2662,19 @@ defmodule HalC2.Steps.Threads do
     context
   end
 
+  # What the recovery sweep at `time` decides on for the thread, before it sends it.
+  step ~r/^the sweep at (?<time>\d{1,2}:\d{2}) decides to resume "(?<thread>[^"]+)"$/,
+       %{args: [time, thread]} = context do
+    decided = LimitRecovery.decide(World.thread_id(context, thread), next_clock(time))
+    assert %{"usageLimitContinuationOfRunId" => run_id} = decided
+    assert run_id == World.row(context, thread)["latestRunId"]
+    Map.put(context, :decided, decided)
+  end
+
+  step "the sweep sends the resume it decided on", context do
+    Map.put(context, :reply, HalC2.Orchestration.dispatch(context.decided))
+  end
+
   # --- limited-threads.feature: stops, rejections and refusals -----------------------
 
   step "the provider rejects the automatic resume", context do

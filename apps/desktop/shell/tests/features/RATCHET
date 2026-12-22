@@ -637,6 +637,8 @@ desktop/native-sidebar.feature: An environment that does not track visits is sen
 desktop/native-toasts.feature: A refused settle shows the shell's own toast
 desktop/shell-host.feature: A configured MC release is the MC the desktop app runs
 desktop/shell-host.feature: A development shell does not start an MC release without a home of its own
+desktop/shell-host.feature: A prompt link opened from another app reaches the running desktop
+desktop/shell-host.feature: A prompt link that starts the desktop waits for the MC's projects
 desktop/shell-host.feature: A running MC whose access token cannot be read stops the start
 desktop/shell-host.feature: A screenshot of a desktop app that fails to start shows why and quits
 desktop/shell-host.feature: A screenshot taken without a display shows the app's window
@@ -2099,6 +2101,8 @@ providers/claude.feature: A Claude command approval shows the command, not Claud
 providers/claude.feature: A Claude monitor shows as background work, not as a command
 providers/claude.feature: A Claude monitor stays listed while the next turn runs
 providers/claude.feature: A Claude whose settings restrict bypass still asks the user in Full access
+providers/claude.feature: A nested proxy error cannot set the pool's cooldown
+providers/claude.feature: A proxy cooldown uses the outer reset
 providers/claude.feature: An MCP tool on Claude asks the user before it goes on
 providers/claude.feature: An approval Claude withdraws closes as cancelled
 providers/claude.feature: Claude reports its refusal to bypass permissions as root
