@@ -61,7 +61,7 @@ defmodule HalC2.Orchestration do
   # parent a thread's turns inherit a flow origin from.
   @internal_command_fields ~w(flowId flowIds fromFlow originRunId originRunIds scheduledTaskId
                               delegatedCompletion providerWake notification resumedRunId
-                              usageLimitContinuationOfRunId lineage)
+                              usageLimitContinuationOfRunId idleCompactionOfRunId lineage)
   # Message ids only the MC mints: a flow step's and a restart's continuation, whose
   # runs flows also read their origin from.
   @internal_message_ids [
@@ -1241,7 +1241,14 @@ defmodule HalC2.Orchestration do
               release_answers(command, response)
               refused
 
+            # The user is back in the thread: answering ends its snooze, as a message
+            # does (`woken/3`). A token refresh is a client's answer, not the user's,
+            # and leaves a snoozed thread parked (`Settlement.snoozed?/2`).
             sent ->
+              if request["kind"] != "auth_refresh" and
+                   HalC2.Streams.get(thread_id, "thread", thread_id)["snoozedUntil"] != nil,
+                 do: dispatch(%{"type" => "thread.unsnooze", "threadId" => thread_id})
+
               sent
           end
         end
@@ -1692,10 +1699,11 @@ defmodule HalC2.Orchestration do
 
   # A pending request a provider waits on. A question answered with a message holds
   # nothing up.
-  defp blocking_request?(state) do
+  defp blocking_request?(state, which \\ fn _ -> true end) do
     Enum.any?(
       StreamState.list(state, "runtime-request"),
-      &(&1["status"] == "pending" and not HalC2.Orchestration.TurnWriter.message_request?(&1))
+      &(&1["status"] == "pending" and not HalC2.Orchestration.TurnWriter.message_request?(&1) and
+          which.(&1))
     )
   end
 
@@ -2006,7 +2014,8 @@ defmodule HalC2.Orchestration do
   @doc """
   Stops an idle thread's provider processes and marks its sessions stopped; the
   next run starts them again and resumes the provider's thread. Refused while a
-  run is active, and by a runtime that took a turn since.
+  run is active, and by a runtime that took a turn since. The background work the
+  stopped sessions left running ends with them (`end_left_work/1`).
   """
   def release_session(thread_id, reason \\ nil) do
     released =
@@ -2035,14 +2044,77 @@ defmodule HalC2.Orchestration do
         end
       end)
 
-    if released == :ok, do: stop_session(thread_id), else: released
+    with :ok <- released, :ok <- stop_session(thread_id), do: end_left_work(thread_id)
   end
 
   # Settled means done with the thread: its live session stops, ending the background
   # work it left (a monitor, a dev server, subagents), as archiving's does. A thread
-  # with no runtime left has nothing to stop.
+  # with no runtime left has nothing to stop, only work a dead one left listed.
   defp release_settled(thread_id) do
-    if runtime_pids(thread_id) != [], do: release_session(thread_id, "Thread settled.")
+    if runtime_pids(thread_id) != [],
+      do: release_session(thread_id, "Thread settled."),
+      else: end_left_work(thread_id)
+  end
+
+  # A runtime ends its session's background work as it stops, but one that died
+  # without its terminate/2 (killed, out of memory) never did, and the thread would
+  # read Waiting on it for good (hal-c2#3504). Once no runtime is left, what is still
+  # marked running is that work, whichever turn started it; a replacement session
+  # started since is live, and its work its own. The sidebar row says whether there
+  # is any, without loading the thread. While the MC stops, the work is the next
+  # boot's to continue (`Recovery.stopping?/0`), as the runtimes leave it.
+  defp end_left_work(thread_id) do
+    with false <- HalC2.Orchestration.Recovery.stopping?(),
+         false <- session_running?(thread_id),
+         {"thread", row} <- HalC2.Shell.row(node(), thread_id),
+         [_ | _] <- row["runningBackgroundTasks"] || row["pendingBackgroundTasks"] || [],
+         [_ | _] <-
+           HalC2.Streams.transact(thread_id, :thread, fn state ->
+             changes = left_work(state)
+             {changes, changes}
+           end) do
+      HalC2.Orchestration.NativeSubagent.settle_children(thread_id, "interrupted")
+    end
+
+    :ok
+  end
+
+  @left "Cancelled because the provider's process stopped before the work completed."
+
+  # The background items and provider subagents a stopped session left running, ended
+  # as interrupted; none while a run is active, its process up and the work its own.
+  # A task the thread delegated runs on in its own thread, and a monitor that runs for
+  # the life of a session (`persistent`) is not listed.
+  defp left_work(state) do
+    at = Entities.now()
+    ended = %{"status" => "interrupted", "completedAt" => at, "updatedAt" => at}
+
+    delegated =
+      for {id, %{"origin" => "app_owned"}} <- StreamState.get(state, "subagent"), do: id
+
+    subagents =
+      for %{"origin" => "provider_native"} = subagent <- StreamState.list(state, "subagent"),
+          subagent["status"] in ~w(pending running waiting),
+          kind <- ~w(subagent node),
+          do: upsert(state, kind, subagent["id"], &(&1 && Map.merge(&1, ended)))
+
+    items =
+      for %{"type" => type} = item <- StreamState.list(state, "turn-item"),
+          type in ~w(command_execution dynamic_tool subagent),
+          item["status"] in ~w(pending running waiting),
+          item["nodeId"] not in delegated,
+          not match?(%{"persistent" => true}, item["input"]),
+          do:
+            upsert(
+              state,
+              "turn-item",
+              item["id"],
+              &Map.merge(&1, Map.merge(ended, %{"streaming" => false, "statusDetail" => @left}))
+            )
+
+    if Enum.any?(StreamState.list(state, "run"), &(&1["status"] in @active_statuses)),
+      do: [],
+      else: Enum.reject(subagents ++ items, &is_nil/1)
   end
 
   # A runtime runs under its provider plugin's sessions supervisor (`HalC2.Plugins`).
@@ -4618,6 +4690,15 @@ defmodule HalC2.Orchestration do
   that records the message together with its own changes; `dispatched/3` finishes it
   once the transaction has committed.
   """
+  # The MC's compaction of an idle Claude thread goes out only while the run it was for
+  # still rests there: a message, or a delegated result's turn, that started in the
+  # meantime ends it (upstream #33863).
+  def decide_dispatch(state, thread_id, %{"idleCompactionOfRunId" => run_id} = command) do
+    if HalC2.Claude.IdleCompaction.still_idle?(state, run_id),
+      do: decide_dispatch(state, thread_id, Map.delete(command, "idleCompactionOfRunId")),
+      else: {[], {:error, "Thread #{thread_id} is no longer idle since run #{run_id}."}}
+  end
+
   def decide_dispatch(state, thread_id, command) do
     case decide_message(state, thread_id, command) do
       {[], {:ok, :sent}} = sent ->
@@ -4804,11 +4885,23 @@ defmodule HalC2.Orchestration do
         do: %{"settleRequest" => nil},
         else: %{}
 
+    # A thread nobody has opened has no read watermark, and so never reads unread. Its
+    # first real message starts one just before it, so the turn it starts is unseen
+    # until the user opens the thread (a /compact or /logout starts no conversation).
+    watermark =
+      if thread["lastVisitedAt"] == nil and maintenance(command) == nil,
+        do: %{"lastVisitedAt" => JS.iso(System.os_time(:millisecond) - 1)},
+        else: %{}
+
     upsert(
       state,
       "thread",
       thread_id,
-      &(&1 |> Map.merge(unsettled) |> Map.merge(unsnoozed) |> Map.merge(request))
+      &(&1
+        |> Map.merge(unsettled)
+        |> Map.merge(unsnoozed)
+        |> Map.merge(request)
+        |> Map.merge(watermark))
     )
   end
 
@@ -5198,8 +5291,11 @@ defmodule HalC2.Orchestration do
         is_binary(id),
         not String.starts_with?(id, "pending-"),
         id not in named,
-        path = HalC2.Attachments.path(file),
-        do: File.rm(path)
+        path = HalC2.Attachments.path(file) do
+      File.rm(path)
+      # A document's text, read as it was uploaded, goes with it.
+      File.rm(path <> ".txt")
+    end
 
     :ok
   end
@@ -5719,7 +5815,7 @@ defmodule HalC2.Orchestration do
       else: %{"lastVisitedAt" => visited}
   end
 
-  defp thread_fields("thread.mark-unread", _, _, _), do: %{"lastVisitedAt" => nil}
+  defp thread_fields("thread.mark-unread", _, _, _), do: %{}
 
   defp thread_fields("thread.runtime-mode.set", command, _, at),
     do: %{"runtimeMode" => command["runtimeMode"], "updatedAt" => at}
@@ -6057,8 +6153,9 @@ defmodule HalC2.Orchestration do
       do: {:error, unsettleable(command["threadId"], blocker)}
   end
 
-  # A snoozed thread rests until its wake time, so it must be able to: nothing may be
-  # waiting on the user and no queued run may be about to start.
+  # A snoozed thread rests until its wake time, so it must be able to: no approval may be
+  # waiting on the user and no queued run may be about to start. A question waits in the
+  # snoozed thread for its answer (upstream #20058, `Settlement.snoozed?/2`).
   defp refusal("thread.snooze", command, _thread, state) do
     id = command["threadId"]
     until = command["snoozedUntil"]
@@ -6067,9 +6164,8 @@ defmodule HalC2.Orchestration do
       not future?(until) ->
         {:error, "Thread #{id} snooze wake time #{until} is not in the future."}
 
-      blocking_request?(state) ->
-        {:error,
-         "Thread #{id} has a pending approval or user-input request and cannot be snoozed."}
+      blocking_request?(state, &(&1["kind"] != "user_input")) ->
+        {:error, "Thread #{id} has a pending approval and cannot be snoozed."}
 
       Enum.any?(
         StreamState.list(state, "run"),
@@ -6156,6 +6252,46 @@ defmodule HalC2.Orchestration do
 
   defp refusal(_type, _command, _thread, _state), do: nil
 
+  # Marking a thread unread puts its read watermark just before the latest run finished
+  # (`latest_finished/1`), so that turn reads as unseen on every device; a thread with no
+  # finished run has nothing to be unread. A snooze that already ran out goes too, or its
+  # wake would still show over the turn the user wanted back.
+  defp unread_fields("thread.mark-unread", state, thread, at) do
+    completed = latest_finished(StreamState.list(state, "run"))
+
+    until = JS.epoch_ms(thread["snoozedUntil"])
+
+    cond do
+      JS.epoch_ms(completed) == nil ->
+        {:error, "Thread #{thread["id"]} has no completed run to mark unread."}
+
+      until != nil and until <= JS.epoch_ms(at) ->
+        %{
+          "lastVisitedAt" => JS.iso(JS.epoch_ms(completed) - 1),
+          "snoozedUntil" => nil,
+          "snoozedAt" => nil
+        }
+
+      true ->
+        %{"lastVisitedAt" => JS.iso(JS.epoch_ms(completed) - 1)}
+    end
+  end
+
+  defp unread_fields(_type, _state, _thread, _at), do: %{}
+
+  # When the run the thread's row shows finished (`latestRunCompletedAt`), or, while a
+  # newer one runs, the newest run before it that finished. Runs held and never started
+  # are passed over, as the row passes over them: a cancelled one has a `completedAt` no
+  # client shows.
+  defp latest_finished(runs) do
+    HalC2.Projection.Shell.latest_run(runs)["completedAt"] ||
+      runs
+      |> Enum.reject(&HalC2.Projection.Shell.held_never_started?/1)
+      |> Enum.map(& &1["completedAt"])
+      |> Enum.filter(&is_binary/1)
+      |> Enum.max_by(&JS.epoch_ms/1, fn -> nil end)
+  end
+
   # What `command`, one of `@thread_updates`, changes in `state`, the thread's stream, and
   # its reply: the transaction `dispatch/1` runs, and the one a settle the agent asked
   # for during its turn runs once the turn ends (`requested_settle/5`).
@@ -6187,8 +6323,9 @@ defmodule HalC2.Orchestration do
                refusal(type, command, thread, state) ||
                with(
                  %{} = fields <- thread_fields(type, command, thread, at),
+                 %{} = unread <- unread_fields(type, state, thread, at),
                  %{} = recovery <- limit_recovery(state, command, thread, at),
-                 do: Map.merge(fields, recovery)
+                 do: fields |> Map.merge(unread) |> Map.merge(recovery)
                ) do
           {:error, _} = error ->
             {[], error}

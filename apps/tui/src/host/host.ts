@@ -367,6 +367,7 @@ export function createHost(options: HostOptions): Host {
     pluginTabs: NO_PLUGIN_TABS,
     pluginExtras: NO_PLUGIN_EXTRAS,
     plannerHeader: null,
+    reviewHeader: null,
     problems: { items: [] },
     connection: connectionState("connecting"),
     graphics: {
@@ -428,6 +429,12 @@ export function createHost(options: HostOptions): Host {
     },
     // A plugin started, stopped or changed its kinds: marks and what is listed follow.
     marksChanged: () => publishSidebar(),
+    openReview: (key, environmentId) =>
+      dispatch("section.open", {
+        id: "reviews",
+        review: key,
+        ...(environmentId === undefined ? {} : { environmentId }),
+      }),
   });
   const refreshPlugins = () => {
     if (plugins.port()) plugins.publish();
@@ -818,6 +825,7 @@ export function createHost(options: HostOptions): Host {
     },
     interrupt: (threadId, runId) => client.interrupt(ThreadId.make(threadId), runId),
     interruptibleRun: (threadId) => client.interruptibleRun(ThreadId.make(threadId)),
+    stopWithoutRun: (threadId) => client.stopWithoutRun(ThreadId.make(threadId)),
     track: (request) => {
       const done = () => void requests.delete(request);
       requests.add(request);
@@ -1305,9 +1313,9 @@ export function createHost(options: HostOptions): Host {
       case "flows.open":
         return handle("section.open", { id: "flows" });
       case "timeline.pageUp":
-        return handle("timeline.scroll", { by: -10 });
+        return handle("timeline.scroll", { page: -1 });
       case "timeline.pageDown":
-        return handle("timeline.scroll", { by: 10 });
+        return handle("timeline.scroll", { page: 1 });
       case "terminal.focus":
         // Ctrl+P in the prompt reaches the terminal only while it is open.
         if (!terminal.visible()) return false;
@@ -1657,6 +1665,10 @@ export function createHost(options: HostOptions): Host {
       }
       case "planner.applyRun":
         return pluginParts.applyRun();
+      case "review.publish":
+        return pluginParts.publishReview();
+      case "review.stop":
+        return pluginParts.stopReview();
       // Ctrl+PageDown / Ctrl+PageUp; with no plugin pages they are left to the view.
       case "pluginTabs.leave":
         pluginParts.select("");
@@ -1842,6 +1854,9 @@ export function createHost(options: HostOptions): Host {
       nowMs: () => Date.parse(now()),
       showDiff: (review) => threadView.showReview(review),
       addContext: (record) => composer!.addContext(record),
+      addCitation: (citation) => composer!.addCitation(citation),
+      citations: () => composer!.citations(),
+      commentCitation: (id, comment) => composer!.commentCitation(id, comment),
       terminalText: () => terminal.viewportText(),
       dispatch: (action, payload) => dispatch(action, payload),
       commandsChanged: () => palette.sync(),

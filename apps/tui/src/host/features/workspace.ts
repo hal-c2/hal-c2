@@ -1,7 +1,10 @@
 import type { PreviewSessionSnapshot, ProjectScript, ThreadId } from "@hal-c2/contracts";
+import { normalizePreviewUrl } from "@hal-c2/shared/preview";
 import { createComputed, createRoot } from "opentui-qml";
 
+import { checkoutsOf, removeCheckouts, renameCheckouts } from "../projectCheckouts.ts";
 import { plainText, type StyledText } from "../styledText.ts";
+import { previewAddressProblem } from "./previewAddress.ts";
 import { errorText, payloadField, type Feature, type FeatureKit } from "./kit.ts";
 
 const URL_IN_OUTPUT = /https?:\/\/[^\s"'<>)\]]+/g;
@@ -45,61 +48,53 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
 
   // --- project ---------------------------------------------------------------
 
-  const rename = () => {
-    const current = project();
+  const rename = (projectId?: string) => {
+    const current = projectId === undefined ? project() : projectById(projectId);
     if (!current) return;
+    const checkouts = checkoutsOf(store.getState().shell?.projects ?? [], current);
     kit.ask({
       label: "project name",
       value: current.title,
       onSubmit: (title) => {
-        if (title === "" || title === current.title) return;
-        void kit.track(
-          client.updateProject(current.id, { title }).then(
-            () => kit.status(`Project renamed to ${title}.`, "success"),
-            (error: unknown) => kit.status(`Rename failed: ${errorText(error)}`, "error"),
-          ),
-        );
+        if (title !== "" && title === current.title) return;
+        void kit.track(renameCheckouts(kit, checkouts, title, errorText));
       },
     });
   };
 
-  /** Ask, then remove `projectId` (the current project without one). */
+  const projectById = (id: string) =>
+    store.getState().shell?.projects.find((candidate) => candidate.id === id) ?? null;
+
+  /** Ask, then remove `projectId` (the current project without one) from every machine. */
   const remove = (projectId?: string) => {
-    const current =
-      projectId === undefined
-        ? project()
-        : (store.getState().shell?.projects.find((candidate) => candidate.id === projectId) ??
-          null);
+    const current = projectId === undefined ? project() : projectById(projectId);
     if (!current) return;
-    const threads = (store.getState().shell?.threads ?? []).filter(
-      (thread) => thread.projectId === current.id,
+    const state = store.getState();
+    const checkouts = checkoutsOf(state.shell?.projects ?? [], current);
+    const ids = new Set(checkouts.map((checkout) => checkout.id));
+    const threads = (state.shell?.threads ?? []).filter((thread) =>
+      ids.has(thread.projectId),
     ).length;
+    const several = checkouts.length > 1;
+    const clears =
+      threads === 0
+        ? "It has no threads."
+        : `Clears its ${threads} thread${threads === 1 ? " and its" : "s and their"} conversation history.`;
     kit.menu({
-      title: `remove ${current.title}? its files on disk are kept`,
+      title: `remove ${current.title}${several ? " everywhere" : ""}? its files on disk are kept`,
       options: [
         { label: `Keep ${current.title}`, description: "Change nothing.", value: "keep" },
         {
-          label: `Remove ${current.title}`,
-          description:
-            threads === 0
-              ? "It has no threads."
-              : `Clears its ${threads} thread${threads === 1 ? " and its" : "s and their"} conversation history.`,
+          label: `Remove ${current.title}${several ? " everywhere" : ""}`,
+          description: several
+            ? `Removes its ${checkouts.length} checkouts on ${checkouts.map((checkout) => checkout.machine ?? "this machine").join(" and ")}. ${clears}`
+            : clears,
           value: "remove",
         },
       ],
       onChoose: (choice) => {
         if (choice !== "remove") return;
-        void kit.track(
-          client.deleteProject(current.id).then(
-            () =>
-              kit.status(
-                `Removed ${current.title}; ${current.workspaceRoot} is untouched.`,
-                "success",
-              ),
-            (error: unknown) =>
-              kit.status(`Failed to remove project: ${errorText(error)}`, "error"),
-          ),
-        );
+        void kit.track(removeCheckouts(kit, checkouts, current.title, errorText));
       },
     });
   };
@@ -217,6 +212,11 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
         { label: "Copy link", description: "To open in your own browser.", value: "copy" },
         ...(tabId !== null
           ? [
+              {
+                label: "Open in browser",
+                description: "The page opens in your own browser, never in the terminal.",
+                value: "browser",
+              },
               { label: "Refresh", description: "Load the page again.", value: "refresh" },
               { label: "Close preview", description: "Remove it from the list.", value: "close" },
             ]
@@ -229,6 +229,26 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
             copied ? "Link copied." : "This terminal has no clipboard access.",
             copied ? "success" : "warning",
           );
+          return;
+        }
+        if (choice === "browser") {
+          // As "View PR": the terminal hands the link over. The address stays on screen as an
+          // OSC 8 hyperlink that the user's own terminal opens on Ctrl-click, also over ssh;
+          // the TUI starts no browser, since it may run on another machine than the screen.
+          const copied = kit.copy(url);
+          kit.status(
+            copied
+              ? "Link copied. Ctrl-click the link to open it in your browser."
+              : "Ctrl-click the link to open it in your browser.",
+            copied ? "success" : "info",
+          );
+          kit.menu({
+            title: "open in your browser",
+            options: [
+              { label: url, description: "Ctrl-click, or Esc to leave.", value: "link", href: url },
+            ],
+            onChoose: () => {},
+          });
           return;
         }
         if (choice === "refresh") {
@@ -255,6 +275,32 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
         void kit.track(
           request.then(
             (message) => kit.status(message, "success"),
+            (error: unknown) => kit.status(`Preview failed: ${errorText(error)}`, "error"),
+          ),
+        );
+      },
+    });
+  };
+
+  /** Ask for an address and open it as a tab on the MC, with the scheme the host calls for. */
+  const openBrowserTab = () => {
+    const workspace = kit.workspace();
+    if (!workspace) return;
+    const threadId = workspace.threadId as ThreadId;
+    kit.ask({
+      label: "browser tab address",
+      placeholder: "localhost:5173",
+      onSubmit: (typed) => {
+        if (typed === "") return;
+        const problem = previewAddressProblem(typed);
+        if (problem) {
+          kit.status(problem, "error");
+          return;
+        }
+        const url = normalizePreviewUrl(typed);
+        void kit.track(
+          client.openPreview(threadId, url).then(
+            () => kit.status(`Preview opened: ${url}`, "success"),
             (error: unknown) => kit.status(`Preview failed: ${errorText(error)}`, "error"),
           ),
         );
@@ -390,6 +436,12 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
                 keywords: "url dev server browser link localhost",
                 action: "previews.open",
               },
+              {
+                id: "previews.openTab",
+                title: "Open browser tab…",
+                keywords: "url address page localhost web",
+                action: "previews.openTab",
+              },
             ]
           : []),
         {
@@ -449,6 +501,9 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
         }
         case "previews.open":
           openPreviews();
+          return true;
+        case "previews.openTab":
+          openBrowserTab();
           return true;
         default:
           return false;

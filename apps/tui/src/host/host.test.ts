@@ -10,6 +10,7 @@ import {
   thread,
 } from "../../features/support/fakeClient.ts";
 import type { OrchestrationShellSnapshot } from "../connection.ts";
+import { LEADER_ACTIONS } from "../keymap.ts";
 import { createHost } from "./host.ts";
 
 const NOW = "2026-07-14T00:00:00.000Z";
@@ -66,6 +67,16 @@ describe("createHost", () => {
     host.dispatch("sidebar.filter.cancel");
     expect(get("sidebar").active).toHaveLength(2);
     expect(get("sidebar").filter).toBe("");
+  });
+
+  it("gives options without descriptions one row each, so every leader chord shows", () => {
+    const { host, connect, get } = boot();
+    connect();
+    host.dispatch("leader.open");
+    expect(get("mode")).toBe("leader");
+    // Two rows an option would window the leader's chords to half the overlay on 40 rows.
+    expect(get("select").rows).toHaveLength(LEADER_ACTIONS.length);
+    host.destroy();
   });
 
   it("collapses the docked list and follows resizes", () => {
@@ -427,6 +438,63 @@ describe("command palette titles", () => {
     expect((get("palette").commands as Array<{ title: string }>).map((c) => c.title)).toContain(
       "Change theme",
     );
+    host.destroy();
+  });
+});
+
+// features/timeline/scrolling-and-links.feature, "The user cites part of a reply": a quote
+// is a chip on the prompt that can be taken off, and its comment cleared.
+describe("quotes in the prompt", () => {
+  const quoted = async () => {
+    const booted = boot();
+    booted.connect();
+    booted.emitThread({
+      ...thread(),
+      messages: [
+        { id: "m1", role: "assistant", text: "First. Second.", turnId: null, streaming: false },
+      ],
+    } as never);
+    await booted.host.idle();
+    booted.host.dispatch("reply.cite");
+    booted.host.dispatch("select.choose", { index: 0 });
+    booted.host.dispatch("select.choose", { index: 0 });
+    await booted.host.settled();
+    return booted;
+  };
+  const chips = (get: (key: string) => any) => get("composer").citations;
+
+  it("takes a chip off by its id and leaves the others", async () => {
+    const { host, get } = await quoted();
+    host.dispatch("reply.cite");
+    host.dispatch("select.choose", { index: 0 });
+    host.dispatch("select.choose", { index: 1 });
+    await host.settled();
+    const [first, second] = chips(get);
+    expect(chips(get)).toHaveLength(2);
+    host.dispatch("composer.citation.remove", { id: first.id });
+    expect(chips(get).map((chip: { id: string }) => chip.id)).toEqual([second.id]);
+    host.destroy();
+  });
+
+  it("comments on and removes the last quote from the palette, with no id", async () => {
+    const { host, get } = await quoted();
+    host.dispatch("citation.comment");
+    host.dispatch("ask.submit", { text: "Why?" });
+    expect(chips(get)[0]).toMatchObject({ commented: true });
+    host.dispatch("composer.citation.remove");
+    expect(chips(get)).toHaveLength(0);
+    host.destroy();
+  });
+
+  it("clears the comment of a quote with an empty one", async () => {
+    const { host, get } = await quoted();
+    const [chip] = chips(get);
+    host.dispatch("citation.comment", { id: chip.id });
+    host.dispatch("ask.submit", { text: "Is this rounded?" });
+    expect(chips(get)[0]).toMatchObject({ id: chip.id, commented: true });
+    host.dispatch("citation.comment", { id: chip.id });
+    host.dispatch("ask.submit", { text: "" });
+    expect(chips(get)[0]).toMatchObject({ id: chip.id, commented: false });
     host.destroy();
   });
 });

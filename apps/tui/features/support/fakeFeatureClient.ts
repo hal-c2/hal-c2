@@ -367,6 +367,13 @@ export function fakeFeatureClient(shell: FakeShellPort): {
     listPreviews: async (threadId) =>
       server.previews.filter((preview) => preview.threadId === threadId),
     openPreview: async (threadId, url) => {
+      // The MC's own rule (`HalC2.Preview.validate_scheme`): an absolute http(s) address with a host.
+      const match = /^([A-Za-z][A-Za-z\d+.-]*):\/\/([^/?#]*)/.exec(url.trim());
+      const scheme = match?.[1]?.toLowerCase();
+      if (scheme !== "http" && scheme !== "https") {
+        throw new Error(`Invalid preview URL (unsupported-protocol: ${scheme ?? "none"}:)`);
+      }
+      if (!match?.[2]) throw new Error("Invalid preview URL (parse)");
       previewCount += 1;
       const preview = {
         threadId,

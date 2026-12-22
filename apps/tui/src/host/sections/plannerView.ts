@@ -14,6 +14,8 @@ export interface PlanItem {
   readonly derivedProgress?: number | null;
   /** Days its due date moved past its baseline's: negative when it ends before. */
   readonly slip?: number | null | undefined;
+  /** The dates it was saved with, to compare against. */
+  readonly baseline?: { readonly start?: string | null; readonly due?: string | null } | null;
   readonly parent?: string | null;
   /** A milestone's: the tasks it waits for. */
   readonly after?: ReadonlyArray<string>;
@@ -50,6 +52,8 @@ export interface PlanView {
 
 /** What the plugin publishes on its `plan` topic, as far as the terminal reads it. */
 export interface Plan {
+  /** The MC's today, `YYYY-MM-DD`. */
+  readonly today?: string;
   readonly items?: ReadonlyArray<PlanItem>;
   readonly views?: ReadonlyArray<Partial<PlanView> & { readonly id: string }>;
   readonly projects?: ReadonlyArray<{ readonly id: string; readonly title?: string }>;
@@ -412,4 +416,37 @@ export function slipText(item: PlanItem): string | null {
   if (typeof slip !== "number" || slip === 0) return null;
   const days = Math.abs(slip);
   return `Ends ${days === 1 ? "1 day" : `${days} days`} ${slip > 0 ? "after" : "before"} its baseline`;
+}
+
+/**
+ * The pull request a link names, as `owner/name#12` or by its web address, or null when
+ * it is none. An address the MC would not keep as it is (an issue's, a number with a
+ * leading zero, a port past 65535, a host that is no name) is no pull request here:
+ * linking it would quietly link the one on github.com instead. Mirrors `pullRequestRef`
+ * in `plugins/planner/ui/PlannerPage.qml`.
+ */
+export function pullRequestRef(
+  text: string,
+): { repository: string; number: number; url?: string } | null {
+  const given = text.trim();
+  // A `.` or `..` owner or name is no repository; the MC would refuse the link.
+  const repository = (name: string) =>
+    name.split("/").every((part) => part !== "." && part !== "..");
+  const named = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(given);
+  if (named)
+    return Number.isSafeInteger(Number(named[2])) && repository(named[1]!)
+      ? { repository: named[1]!, number: Number(named[2]) }
+      : null;
+  const address =
+    /^https?:\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.?(?::(\d+))?\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)(?:[/?#]\S*)?$/i.exec(
+      given,
+    );
+  if (
+    !address ||
+    !Number.isSafeInteger(Number(address[3])) ||
+    !repository(address[2]!) ||
+    (address[1] !== undefined && (Number(address[1]) < 1 || Number(address[1]) > 65535))
+  )
+    return null;
+  return { repository: address[2]!, number: Number(address[3]), url: given };
 }

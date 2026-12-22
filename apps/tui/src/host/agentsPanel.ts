@@ -45,6 +45,8 @@ export function createAgentsPanel(deps: {
   readonly openThread: (threadId: string, options?: { readonly keepFocus?: boolean }) => void;
   /** Interrupt one run of a thread and what it delegated (`run.interrupt`, `stopDelegated`). */
   readonly interrupt: (threadId: string, runId: string) => Promise<void>;
+  /** Stop a worker's thread that has no run: its parent's task still lists it as working. */
+  readonly stopWithoutRun: (threadId: string) => Promise<void>;
   /** The run of a thread an interrupt would stop now, or null when it has none. */
   readonly interruptibleRun: (threadId: string) => Promise<string | null>;
   /** Count a request in `Host.idle()` until it settles. */
@@ -162,10 +164,6 @@ export function createAgentsPanel(deps: {
     deps.track(
       deps.interruptibleRun(childThreadId).then((runId) => {
         if (!current()) return;
-        if (runId === null) {
-          store.setStatus(`${title} has no run to interrupt.`);
-          return;
-        }
         deps.menu({
           title: `Stop ${title}?`,
           returnMode,
@@ -173,7 +171,9 @@ export function createAgentsPanel(deps: {
             {
               label: "Stop the worker",
               description:
-                "Its run is interrupted, with what it delegated; the thread that started it is told.",
+                runId === null
+                  ? "Its task is ended, with what it delegated; the thread that started it is told."
+                  : "Its run is interrupted, with what it delegated; the thread that started it is told.",
               value: "stop",
             },
             { label: "Keep it running", description: "Nothing is stopped.", value: "keep" },
@@ -191,9 +191,13 @@ export function createAgentsPanel(deps: {
                   );
                   return;
                 }
-                return deps
-                  .interrupt(childThreadId, runId)
-                  .then(() => store.setStatus(`Asked ${title} to stop.`), failed);
+                // No run at all: the MC still lists its task as working (a subagent that was
+                // never given a run, or a client that missed the task's end), and ends it.
+                return (
+                  runId === null
+                    ? deps.stopWithoutRun(childThreadId)
+                    : deps.interrupt(childThreadId, runId)
+                ).then(() => store.setStatus(`Asked ${title} to stop.`), failed);
               }, failed),
             );
           },

@@ -39,7 +39,7 @@ Feature: Windows, zoom and quitting
 
   Rule: Window controls
 
-    @desktop @backlog-desktop
+    @desktop
     Scenario Outline: The window controls act on the window
       When the user chooses <control> in the window controls
       Then the window <result>
@@ -50,7 +50,7 @@ Feature: Windows, zoom and quitting
         | Maximize | is maximized                           |
         | Close    | closes                                 |
 
-    @desktop @backlog-desktop
+    @desktop
     Scenario: Maximize restores a maximized window
       Given the window is maximized
       When the user chooses Maximize in the window controls
@@ -153,7 +153,7 @@ Feature: Windows, zoom and quitting
       When the app starts
       Then the window has the system's own frame
 
-    @desktop @backlog-desktop
+    @desktop
     Scenario: A theme can make the window translucent
       Given the shell theme sets the window opacity to 0.9
       Then the window is drawn at that opacity

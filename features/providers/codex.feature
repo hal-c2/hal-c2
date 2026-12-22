@@ -706,7 +706,7 @@ Feature: Codex
 
   # Upstream #25341: Codex reports a used-up ChatGPT sharing allowance as a stream disconnect,
   # which failed the thread with no way to recover.
-  @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: A sharing limit reported as a disconnect leaves the thread limited, not failed
     Given Codex is signed in with a personal ChatGPT plan
     When a turn stops with "stream disconnected before completion: The ChatGPT user has reached their Subscription Sharing usage limit."
@@ -861,6 +861,17 @@ Feature: Codex
     And its account is remembered but no longer signed in
     When the user chooses to use the existing Codex CLI in its provider settings
     Then the instance uses the Codex CLI's own login from then on
+
+  # #3491: a switch saved while a ChatGPT sign-in was open let the sign-in finish under the
+  # old mode, keep the account and report success. The TUI cancels the sign-in before it
+  # switches (#3477); the MC ends it for any client that saves the mode directly.
+  @mc
+  Scenario: Switching Codex to the CLI's login cancels an open ChatGPT sign-in
+    Given the user is connecting ChatGPT to Codex
+    When the user chooses to use the existing Codex CLI in its provider settings
+    Then the ChatGPT sign-in ends as cancelled
+    And no ChatGPT account was connected to the instance
+    And the instance uses the Codex CLI's own login from then on
 
   # The MC carries the email apart from every text a client shows as is (the account's
   # `email`, the sign-in method's `accountEmail`), so the clients can hide it.
@@ -1810,7 +1821,7 @@ Feature: Codex
     And the turn stays completed
     And a late completion for that command does not bring it back
 
-  @mc @shared @plugin-codex @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @plugin-codex @backlog-desktop @backlog-mobile
   Scenario Outline: /goal drives Codex's own goal
     When the user sends "<input>" in a Codex thread
     Then the thread uses Codex's goal for it
@@ -1825,7 +1836,7 @@ Feature: Codex
       | /goal                |
 
   # Upstream #25426: a Codex goal that Codex does not continue within its window is paused as the run ends.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A Codex goal Codex does not continue is paused when the run ends
     Given a Codex thread is working toward a goal
     When the run ends and Codex does not continue the goal within five seconds
@@ -1841,7 +1852,7 @@ Feature: Codex
 
   # Upstream #23033: an oversized objective reached Codex as a generic start failure, and retrying it
   # could clear the previous goal first.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A goal over Codex's 4,000-character limit is refused before Codex is asked
     Given a Codex thread is working toward "ship the fix"
     When the user sends "/goal" with an objective of 4,100 characters
@@ -2014,7 +2025,7 @@ Feature: Codex
 
   # Upstream #34871: a Codex turn refused by an org-managed requirements policy showed a generic
   # "retry" error instead of naming the rejected setting and advising a different access mode.
-  @mc @shared @plugin-codex @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @plugin-codex @backlog-desktop @backlog-mobile @priority-high
   Scenario Outline: A Codex turn refused by a managed access policy explains why instead of saying retry
     Given a managed Codex policy forbids the thread's approval policy or sandbox mode
     When Codex refuses to <step> with a constraint error for that setting
@@ -2143,7 +2154,7 @@ Feature: Codex
       | is stopped by the user | interrupted |
 
   # Upstream #32188: proxied Codex usage limits keep their reset time.
-  @shared @plugin-cliproxyapi @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @plugin-cliproxyapi @priority-high @backlog-desktop @backlog-mobile
   Scenario: A proxied Codex limit can use the reset time in the failure
     Given the proxy omits the reset from its limits but Codex reports a local retry time
     When the thread reaches that limit

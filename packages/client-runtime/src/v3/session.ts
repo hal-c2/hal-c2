@@ -91,6 +91,7 @@ import {
   type McSettingsDocument,
   type OrchestrationV2ShellStreamItem,
   type PluginEntry,
+  type AwsStatus,
   type StoreSpaceStatus,
 } from "@hal-c2/contracts";
 import {
@@ -593,6 +594,12 @@ export function makeV3Session(input: {
     const subscribeStoreSpace = () =>
       shapeStream(socket, { type: "storeSpace", mc }, (frame) =>
         frame.t === "storeSpace" ? [(frame.status ?? null) as StoreSpaceStatus | null] : [],
+      );
+
+    // The MC's AWS connections (Settings → Integrations → AWS).
+    const subscribeAws = () =>
+      shapeStream(socket, { type: "aws", mc }, (frame) =>
+        frame.t === "aws" ? [frame.status as AwsStatus] : [],
       );
 
     // The MC's plugins, and what one publishes on a topic (a plugin's UI parts).
@@ -1736,6 +1743,7 @@ export function makeV3Session(input: {
       mcMembers,
       subscribeStream,
       subscribeStoreSpace,
+      subscribeAws,
       subscribePlugins,
       subscribePluginTopic,
     } satisfies RpcSession;

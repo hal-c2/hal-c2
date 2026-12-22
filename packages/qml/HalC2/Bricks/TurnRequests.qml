@@ -64,6 +64,9 @@ Item {
     // what the user typed instead.
     property var picks: ({})
     property var typed: ({})
+    // A pick asks the question's answer field to let go of what was typed
+    // itself, as an edit Undo can take back.
+    signal letGoOfTyped(string questionId)
     property string answering: ""
     property string answeringThread: ""
     // What the user answered to requests still pending on other threads, by
@@ -183,7 +186,10 @@ Item {
             next[item.id] = chosen ? label : undefined;
         }
         picks = next;
-        if ((typed[item.id] ?? "").length > 0) type(item, "");
+        if ((typed[item.id] ?? "").length > 0) {
+            letGoOfTyped(item.id);
+            type(item, "");
+        }
         if (chosen && item.id === current?.id) advance.restart();
         else advance.stop();
     }
@@ -440,6 +446,7 @@ Item {
                 }
 
                 Text {
+                    objectName: "approvalDetail"
                     Layout.fillWidth: true
                     visible: text.length > 0 && text !== requests.approval?.title
                     text: requests.approval?.detail ?? ""
@@ -449,6 +456,29 @@ Item {
                     wrapMode: Text.WrapAnywhere
                     maximumLineCount: 6
                     elide: Text.ElideRight
+                }
+
+                // The provider's own reason for asking, and why Full access still asked.
+                Text {
+                    objectName: "approvalReason"
+                    Layout.fillWidth: true
+                    visible: text.length > 0 && text !== requests.approval?.detail
+                    text: requests.approval?.reason ?? ""
+                    color: requests.foreground
+                    font.family: requests.uiFont
+                    font.pixelSize: Theme.type.meta.size
+                    wrapMode: Text.Wrap
+                }
+
+                Text {
+                    objectName: "approvalWhy"
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    text: requests.approval?.why ?? ""
+                    color: requests.muted
+                    font.family: requests.uiFont
+                    font.pixelSize: Theme.type.meta.size
+                    wrapMode: Text.Wrap
                 }
 
                 Text {
@@ -657,6 +687,8 @@ Item {
                                 spacing: Theme.space.sm
 
                                 ShellTextField {
+                                    id: answerField
+
                                     objectName: "questionAnswer-" + questionItem.modelData.id
                                     Layout.fillWidth: true
                                     placeholderText: qsTr("Or type your own answer")
@@ -666,6 +698,13 @@ Item {
                                     onTextEdited: requests.type(questionItem.modelData, text)
                                     // Enter does what the answer button does.
                                     onAccepted: if (requests.canMoveOn) requests.moveOn()
+
+                                    Connections {
+                                        target: requests
+                                        function onLetGoOfTyped(questionId) {
+                                            if (questionId === questionItem.modelData.id) answerField.clear();
+                                        }
+                                    }
                                 }
 
                                 ShellButton {
@@ -691,7 +730,7 @@ Item {
                                 id: answerFilesFlow
 
                                 Layout.fillWidth: true
-                                visible: (questionItem.modelData.attachments ?? []).length > 0
+                                visible: (questionItem.modelData.attachments ?? []).length > 0 || (questionItem.modelData.reviewComments ?? []).length > 0
                                 spacing: Theme.space.sm
 
                                 Repeater {
@@ -708,6 +747,29 @@ Item {
                                             id: modelData.id
                                         })
                                         onRetryRequested: Shell.dispatch("composer.attachment.retry", {
+                                            id: modelData.id
+                                        })
+                                    }
+                                }
+
+                                // Notes on a diff's lines the answer carries; a click takes one off.
+                                Repeater {
+                                    model: questionItem.modelData.reviewComments ?? []
+
+                                    delegate: ShellButton {
+                                        required property var modelData
+
+                                        objectName: "reviewComment-" + modelData.id
+                                        implicitHeight: Theme.control.sm
+                                        width: Math.min(implicitWidth, answerFilesFlow.width > 0 ? answerFilesFlow.width : Infinity)
+                                        iconName: "message-square"
+                                        text: modelData.label
+                                        font.pixelSize: Theme.type.meta.size
+                                        enabled: !(requests.question?.responding ?? false)
+                                        Accessible.name: qsTr("Remove the comment on %1").arg(text)
+                                        ToolTip.visible: hovered
+                                        ToolTip.text: modelData.text
+                                        onClicked: Shell.dispatch("composer.reviewComment.remove", {
                                             id: modelData.id
                                         })
                                     }
