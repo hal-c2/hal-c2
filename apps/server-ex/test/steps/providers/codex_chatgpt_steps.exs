@@ -177,6 +177,56 @@ defmodule HalC2.Steps.Providers.CodexChatGpt do
     context
   end
 
+  # --- a sign-in that ends unfinished (#3562) ---------------------------------------
+
+  # Codex wrote the login and reads the account, which it never answers: the sign-in
+  # stays verifying. Codex reads the hang when it starts, so later probes answer.
+  step "Codex is checking a ChatGPT account the user approved with OpenAI", context do
+    context = chatgpt(context)
+    World.put_env("FAKE_CODEX_ACCOUNT_READ_HANG", "1")
+    context = connect(context)
+    System.delete_env("FAKE_CODEX_ACCOUNT_READ_HANG")
+    assert browser(context, %{"code" => "openai-code"}) =~ "Signed in"
+    context = await_auth(context, "verifying")
+    assert File.regular?(Path.join(ChatGpt.home(@instance), "auth.json"))
+    context
+  end
+
+  # The subscription's cancelled frame can come before the reply, which `call!` skips
+  # past, so the reply's state is what the client was told.
+  step "the user cancels the ChatGPT sign-in", context do
+    {state, context} =
+      World.call!(context, "provider.auth.cancel", %{
+        "instanceId" => @instance,
+        "flowId" => context.flow.id
+      })
+
+    assert state["phase"] == "cancelled"
+    Map.put(context, :auth, state)
+  end
+
+  # The sign-in's five minutes are up.
+  step "the ChatGPT sign-in expires", context do
+    [{server, _}] = Registry.lookup(HalC2.ProviderAuth.Registry, @instance)
+    send(server, {:expire, context.flow.id})
+    await_auth(context, "failed")
+  end
+
+  step "the ChatGPT sign-in ends saying {string}", %{args: [message]} = context do
+    assert %{"flowId" => flow, "message" => ^message, "phase" => phase} = context.auth
+    assert flow == context.flow.id
+    assert phase in ["cancelled", "failed"]
+    refute HalC2.ProviderAuth.signing_in?(@instance)
+    context
+  end
+
+  step "Codex is still signed in with the account it had", context do
+    assert File.regular?(Path.join(ChatGpt.home(@instance), "auth.json"))
+    assert %{"email" => @email, "signedIn" => true} = ChatGpt.record(@instance)
+    assert_signed_in(context, @email)
+    context
+  end
+
   # --- the email -------------------------------------------------------------------
 
   step "the account's email is not shown", context do

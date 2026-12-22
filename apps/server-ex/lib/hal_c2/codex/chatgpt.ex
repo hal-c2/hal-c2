@@ -146,7 +146,7 @@ defmodule HalC2.Codex.ChatGpt do
   Runs one sign-in (see `HalC2.ProviderAuth`): Codex's link goes to the clients,
   and the sign-in ends when Codex reports it complete and reads the account. The
   account is `HalC2.ProviderAuth`'s to save (`signed_in/2`), or to drop when the
-  instance stopped being managed meanwhile (`discard/2`).
+  sign-in is not kept (`discard/3`).
   """
   def login(instance, _method_id, server, flow_id) do
     first? = record(instance) == nil
@@ -193,16 +193,33 @@ defmodule HalC2.Codex.ChatGpt do
   end
 
   @doc """
-  Drops the login a sign-in (`login/4`) left in the instance's home, which Codex
-  wrote before the instance stopped being managed: nothing of it is kept, and a
-  remembered account is signed out, its login gone. `result` is nil for a sign-in
-  from before a release upgrade, which remembered its account itself.
+  What a sign-in starting now finds, noted by `HalC2.ProviderAuth` for `discard/3`:
+  whether the instance has a login (`login?`), and the account remembered.
   """
   # The path is under the MC's secrets (`home/1`).
   # sobelow_skip ["Traversal.FileModule"]
-  def discard(instance, _result) do
+  def before(instance),
+    do: %{login?: File.regular?(login_path(instance)), record: record(instance)}
+
+  @doc """
+  Drops the login a sign-in (`login/4`) left in the instance's home, which Codex
+  wrote before the sign-in was cancelled or the instance stopped being managed:
+  nothing of it is kept. The remembered account is put back as the sign-in found
+  it (`before/1`), signed out, its login gone; with no note of that (`before` nil, a
+  sign-in from before a release upgrade, which remembered its account itself), the
+  remembered account is signed out.
+  """
+  # The path is under the MC's secrets (`home/1`).
+  # sobelow_skip ["Traversal.FileModule"]
+  def discard(instance, _result, before) do
     _ = File.rm(login_path(instance))
-    seen(instance, nil)
+
+    case before do
+      %{record: nil} -> HalC2.Secrets.delete(secret(instance))
+      %{record: record} -> put_record(instance, Map.put(record, "signedIn", false))
+      nil -> seen(instance, nil)
+    end
+
     :ok
   end
 

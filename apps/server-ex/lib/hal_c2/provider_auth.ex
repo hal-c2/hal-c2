@@ -19,11 +19,12 @@ defmodule HalC2.ProviderAuth do
   A flow keeps the way it signs in (`kind/1`) from its start. A settings change
   that signs the instance in another way, such as a Codex instance switched to the
   Codex CLI's own login, cancels it and drops whatever login it may have written
-  (the module's `discard/2`, when it has one), whatever step it had reached; a flow
+  (the module's `discard/3`, when it has one), whatever step it had reached; a flow
   that finishes after such a change saves nothing either and ends cancelled, not
-  succeeded. A flow cancelled any other way after its sign-in already finished
-  keeps nothing of it. The idle state then names the new way's credential owner
-  and methods.
+  succeeded. A flow cancelled any other way, or that expires, keeps nothing it
+  wrote, even once its sign-in finished, and leaves a login the instance already had
+  when it started (noted by the module's `before/1`, whose `login?` says so). The
+  idle state then names the new way's credential owner and methods.
 
   A flow belongs to the client that started it (its `owner/2`; `nil` is the MC
   itself, which may act on any flow). Only the owner answers or cancels it, and while it runs no one else starts
@@ -516,7 +517,7 @@ defmodule HalC2.ProviderAuth do
         # A sign-in that outlived the way it signs in saves nothing and does not
         # succeed, even if it ended before this process heard of the change.
         _ when outlived? ->
-          if left_login?(flow, reason), do: discard(state.instance, flow, reason)
+          if drop_login?(flow, reason, true), do: discard(state.instance, flow, reason)
           finish(state, "cancelled", text(state, :mode_changed))
 
         :normal ->
@@ -549,6 +550,15 @@ defmodule HalC2.ProviderAuth do
 
   # --- helpers ---------------------------------------------------------------------
 
+  # Whether a flow that is not kept drops a login. One its instance stopped signing
+  # in by (`outlived?`) drops whatever it left. Any other drops only a login it
+  # wrote, so one the instance had when it started stays; with no note of that (an
+  # ACP agent's, or a flow from before a release upgrade), it drops what its worker
+  # ended having written.
+  defp drop_login?(flow, reason, true), do: left_login?(flow, reason)
+  defp drop_login?(%{before: %{login?: had?}}, _reason, false), do: not had?
+  defp drop_login?(flow, reason, false), do: left_login?(flow, reason)
+
   # Whether a flow's worker ended having written a login: an account to save, or a
   # ChatGPT sign-in from before a release upgrade, which saved its account itself.
   defp left_login?(_flow, {:shutdown, {:signed_in, _result}}), do: true
@@ -559,20 +569,28 @@ defmodule HalC2.ProviderAuth do
   defp saved?({:shutdown, {:succeeded, _message}}), do: true
   defp saved?(_reason), do: false
 
-  # Drops what a flow that is not kept may have written (`discard/2`, for the modules
-  # whose sign-in writes something HAL-C2 keeps). It removes a file and a record of
-  # the MC's own, never calling the agent, so it runs on this process.
+  # Drops what a flow that is not kept may have written (`discard/3`, for the modules
+  # whose sign-in writes something HAL-C2 keeps), given what the flow found
+  # (`before/1`). It removes a file and a record of the MC's own, never calling the
+  # agent, so it runs on this process.
   defp discard(instance, flow, reason) do
     module = auth_module(flow.kind)
     result = with {:shutdown, {:signed_in, result}} <- reason, do: result, else: (_ -> nil)
 
-    if Code.ensure_loaded?(module) and function_exported?(module, :discard, 2),
-      do: module.discard(instance, result)
+    if exports?(module, :discard, 3), do: module.discard(instance, result, flow[:before])
   end
 
+  # What the instance has before a flow starts (`before/1` of the modules whose
+  # sign-in writes a login HAL-C2 keeps), else nil.
+  defp before(module, instance),
+    do: if(exports?(module, :before, 1), do: module.before(instance))
+
+  defp exports?(module, function, arity),
+    do: Code.ensure_loaded?(module) and function_exported?(module, function, arity)
+
   # The sign-in may have written its login before the switch reached this process
-  # (Codex writes it before it reports the sign-in complete), and it can no longer
-  # be told from one written before: it goes.
+  # (Codex writes it before it reports the sign-in complete), maybe over one the
+  # instance had: it goes either way.
   defp end_outlived(%{flow: %{kind: kind}} = state, kind), do: state
   defp end_outlived(%{flow: nil} = state, _kind), do: state
 
@@ -632,6 +650,7 @@ defmodule HalC2.ProviderAuth do
 
       kind = kind(instance)
       module = auth_module(kind)
+      before = before(module, instance)
       worker = spawn_link(fn -> module.login(instance, method_id, server, flow_id) end)
 
       Process.send_after(self(), {:expire, flow_id}, timeout)
@@ -642,7 +661,8 @@ defmodule HalC2.ProviderAuth do
         responder: nil,
         owner: owner,
         expires: expires,
-        kind: kind
+        kind: kind,
+        before: before
       }
 
       state =
@@ -685,7 +705,8 @@ defmodule HalC2.ProviderAuth do
   end
 
   # Ends a flow that is not kept. Its worker may already have exited, its EXIT queued
-  # before the unlink: a login it left is dropped, as is any when `drop?`.
+  # before the unlink: a login it wrote is dropped (`drop_login?/3`), as is any when
+  # `drop?`.
   defp end_flow(%{flow: flow} = state, phase, message, drop? \\ false) do
     Process.unlink(flow.worker)
     Process.exit(flow.worker, :kill)
@@ -697,7 +718,7 @@ defmodule HalC2.ProviderAuth do
         0 -> nil
       end
 
-    if drop? or left_login?(flow, reason), do: discard(state.instance, flow, reason)
+    if drop? or drop_login?(flow, reason, false), do: discard(state.instance, flow, reason)
     finish(%{state | flow: nil}, phase, message)
   end
 
