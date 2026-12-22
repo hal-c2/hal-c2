@@ -24,22 +24,35 @@ defmodule HalC2.Review do
 
   @doc "`review.getDiffPreview` (`ReviewDiffPreviewInput` to `ReviewDiffPreviewResult`)."
   def diff_preview(%{"cwd" => cwd} = input) do
-    with :ok <- within_projects(cwd, "getDiffPreview") do
-      case vcs(cwd) do
-        {:git, root} ->
-          {:ok, preview(root, input)}
+    with :ok <- within_projects(cwd, "getDiffPreview"),
+         do: bounded(input, "getDiffPreview", fn -> do_diff_preview(cwd, input) end)
+  end
 
-        nil ->
-          {:ok, %{"cwd" => cwd, "generatedAt" => now(), "sources" => []}}
+  # Runs `fun` with every git in it that names no limit of its own given a checkout's
+  # (`HalC2.Vcs.worktree_timeout/0`: a review diffs the whole work tree); one that
+  # hangs fails the request with a `GitCommandError` naming it.
+  defp bounded(input, operation, fun) do
+    case Git.bounded(HalC2.Vcs.worktree_timeout(), fun) do
+      {:ok, reply} -> reply
+      {:error, reason} -> {:error, git_error(input, reason, operation)}
+    end
+  end
 
-        kind ->
-          {:error,
-           unsupported(
-             "getDiffPreview",
-             kind,
-             "The #{kind} VCS driver does not support review diff previews."
-           )}
-      end
+  defp do_diff_preview(cwd, input) do
+    case vcs(cwd) do
+      {:git, root} ->
+        {:ok, preview(root, input)}
+
+      nil ->
+        {:ok, %{"cwd" => cwd, "generatedAt" => now(), "sources" => []}}
+
+      kind ->
+        {:error,
+         unsupported(
+           "getDiffPreview",
+           kind,
+           "The #{kind} VCS driver does not support review diff previews."
+         )}
     end
   end
 
@@ -140,7 +153,11 @@ defmodule HalC2.Review do
   defp untracked(root, paths, file) do
     max = Application.get_env(:hal_c2, :review_untracked_listing_max, @metadata_max)
 
-    case Git.run(root, ~w(ls-files --others --exclude-standard -z --) ++ paths, max_bytes: max) do
+    # A listing past git status's limit is one that failed: tracked changes still show.
+    case Git.run(root, ~w(ls-files --others --exclude-standard -z --) ++ paths,
+           max_bytes: max,
+           timeout: HalC2.Vcs.status_timeout()
+         ) do
       {:ok, %{status: 0, truncated: false, out: out}} ->
         out
         |> String.split(<<0>>, trim: true)
@@ -308,22 +325,25 @@ defmodule HalC2.Review do
 
   @doc "`review.getDiffFileContents`: both sides of one file, for expanding its diff."
   def file_contents(%{"cwd" => cwd, "sourceKind" => kind} = input) do
-    with :ok <- within_projects(cwd, "getDiffFileContents") do
-      case vcs(cwd) do
-        {:git, _root} when kind == "working-tree" ->
-          working_tree_contents(input)
+    with :ok <- within_projects(cwd, "getDiffFileContents"),
+         do: bounded(input, "getDiffFileContents", fn -> do_file_contents(cwd, kind, input) end)
+  end
 
-        {:git, _root} ->
-          branch_contents(input)
+  defp do_file_contents(cwd, kind, input) do
+    case vcs(cwd) do
+      {:git, _root} when kind == "working-tree" ->
+        working_tree_contents(input)
 
-        other ->
-          {:error,
-           unsupported(
-             "getDiffFileContents",
-             other || "unknown",
-             "Unchanged diff expansion currently requires a Git repository."
-           )}
-      end
+      {:git, _root} ->
+        branch_contents(input)
+
+      other ->
+        {:error,
+         unsupported(
+           "getDiffFileContents",
+           other || "unknown",
+           "Unchanged diff expansion currently requires a Git repository."
+         )}
     end
   end
 
@@ -413,10 +433,10 @@ defmodule HalC2.Review do
   defp or_error({:ok, _} = ok, _input, _detail), do: ok
   defp or_error(_, input, detail), do: {:error, git_error(input, detail)}
 
-  defp git_error(input, detail),
+  defp git_error(input, detail, operation \\ "getDiffFileContents"),
     do: %{
       "_tag" => "GitCommandError",
-      "operation" => "review.getDiffFileContents",
+      "operation" => "review.#{operation}",
       "command" => "git",
       "cwd" => input["cwd"],
       "detail" => detail,
