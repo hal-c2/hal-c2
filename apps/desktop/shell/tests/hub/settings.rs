@@ -189,6 +189,33 @@ fn a_change_is_saved_at_the_version_read_and_a_default_is_stored_as_absence() {
     assert_eq!(count(&hub, WRITE), 1);
 }
 
+// The MC keeps its stored idle compaction choice for a document that leaves
+// it out (a client from before the choice), so its default is written.
+#[test]
+fn the_idle_compaction_default_is_written_not_left_out() {
+    let hub = Hub::new();
+    let settings = Settings::of(&hub.engine);
+    load(
+        &hub,
+        json!({"idleCompaction": "beforeCacheExpires", "compactIdleThreads": true}),
+        3,
+    );
+    settings.set(&hub.engine, "idleCompaction", json!("onReturn"));
+    assert_eq!(
+        last(&hub, "env-1", WRITE)["settings"]["idleCompaction"],
+        json!("onReturn")
+    );
+    answer_on(&hub, "env-1", WRITE, Ok(json!({"version": 4})));
+    assert!(settings.is_default(&hub.engine, "idleCompaction"));
+    settings.set(&hub.engine, "idleCompaction", json!("off"));
+    answer_on(&hub, "env-1", WRITE, Ok(json!({"version": 5})));
+    settings.reset_all(&hub.engine, &["idleCompaction".into()]);
+    assert_eq!(
+        last(&hub, "env-1", WRITE)["settings"]["idleCompaction"],
+        json!("onReturn")
+    );
+}
+
 #[test]
 fn a_stale_save_is_edited_again_over_what_the_other_editor_saved() {
     let hub = Hub::new();
@@ -962,6 +989,8 @@ enum Op {
     AnswerWrite,
     /// A device preference.
     Device(u8),
+    /// This shell picks when idle Claude threads compact, its default too.
+    SetIdle(u8),
     /// The connection drops and comes back.
     Reconnect,
 }
@@ -973,9 +1002,13 @@ fn op() -> impl Strategy<Value = Op> {
         4 => Just(Op::AnswerRead),
         4 => Just(Op::AnswerWrite),
         1 => (0u8..3).prop_map(Op::Device),
+        2 => (0u8..3).prop_map(Op::SetIdle),
         1 => Just(Op::Reconnect),
     ]
 }
+
+/// `idleCompaction`'s choices; the first is its default.
+const IDLE_MODES: [&str; 3] = ["onReturn", "beforeCacheExpires", "off"];
 
 /// The MC as the model has it: one document and its version; a write at
 /// another version is stale.
@@ -991,6 +1024,8 @@ struct World {
     /// Each change's outcomes so far, by change.
     done: Rc<RefCell<Vec<u32>>>,
     device: Map,
+    /// A write left out the idle compaction choice the MC held.
+    idle_dropped: bool,
 }
 
 impl World {
@@ -1007,6 +1042,7 @@ impl World {
             },
             done: Rc::default(),
             device: Map::new(),
+            idle_dropped: false,
         };
         world.snapshot();
         world
@@ -1029,7 +1065,10 @@ impl World {
         let result = if method == READ {
             Ok(json!({"settings": self.server.document, "version": self.server.version}))
         } else if payload["version"] == json!(self.server.version) {
-            self.server.document = map(payload["settings"].clone());
+            let next = map(payload["settings"].clone());
+            self.idle_dropped |= self.server.document.contains_key("idleCompaction")
+                && !next.contains_key("idleCompaction");
+            self.server.document = next;
             self.server.version += 1;
             Ok(json!({"version": self.server.version}))
         } else {
@@ -1079,6 +1118,10 @@ impl World {
                     self.device.insert("deviceKey".into(), value);
                 }
             }
+            Op::SetIdle(v) => {
+                let mode = IDLE_MODES[v as usize];
+                Settings::of(engine).set(engine, "idleCompaction", json!(mode));
+            }
             Op::Reconnect => {
                 self.hub.mc.set_ready(engine, false);
                 assert!(!Settings::of(engine).ready());
@@ -1118,6 +1161,9 @@ proptest! {
         // Every change was told how it went, once.
         prop_assert!(world.done.borrow().iter().all(|n| *n == 1), "{:?}", world.done.borrow());
         prop_assert_eq!(settings.device(), world.device.clone());
+        // The idle compaction choice is written, its default too: the MC would keep
+        // the one it has for a document that leaves it out.
+        prop_assert!(!world.idle_dropped);
         if !world.device.is_empty() {
             let file: Json = serde_json::from_slice(
                 &std::fs::read(world.dir.join("preferences.json")).unwrap(),

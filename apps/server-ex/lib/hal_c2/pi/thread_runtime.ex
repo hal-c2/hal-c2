@@ -2654,19 +2654,17 @@ defmodule HalC2.Pi.ThreadRuntime do
   # --- extension dialogs ---------------------------------------------------------
 
   # A notice from an extension shows as a notice in the thread, not folded
-  # into the tool calls.
+  # into the tool calls: its `origin` tells clients it stands on its own,
+  # apart from the progress notices they count in an activity group.
   defp dialog("notify", ui_id, request, state) do
     native = "#{state.turn.ids.run}:ui:#{ui_id}"
     message = request["message"] || request["title"] || ""
+    fields = %{"title" => message, "message" => message, "origin" => "extension"}
 
     state
     |> flush()
-    |> ensure_item(native, :notice, %{"title" => message, "message" => message})
-    |> finish_item(
-      native,
-      "completed",
-      &Map.merge(&1, %{"title" => message, "message" => message})
-    )
+    |> ensure_item(native, :notice, fields)
+    |> finish_item(native, "completed", &Map.merge(&1, fields))
   end
 
   # HAL-C2's extension asks before a tool the access mode does not allow.

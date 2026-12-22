@@ -961,6 +961,10 @@ function attachmentLines(
 }
 
 function pushRow(items: TimelineItem[], row: TimelineRow, ctx: RowContext): void {
+  if (row.kind === "notice") {
+    items.push(item(row.id, "notice", ctx.width, noticeLines(row.entry, ctx), { marginBottom: 1 }));
+    return;
+  }
   if (row.kind !== "turn-fold") {
     pushFoldable(items, row, ctx);
     return;
@@ -984,6 +988,14 @@ function pushRow(items: TimelineItem[], row: TimelineRow, ctx: RowContext): void
   // The work of a turn that starts open starts open too: it shows where the turn stopped.
   const settled = { startsOpen: ctx.openTurns.has(row.turnId) };
   if (expanded) for (const hidden of row.hiddenRows) pushFoldable(items, hidden, ctx, settled);
+}
+
+/** An extension's notification on its own: every line of it, wrapped under its mark. */
+function noticeLines(entry: WorkLogEntry, ctx: RowContext): TimelineLine[] {
+  const message = typeof entry.item?.message === "string" ? entry.item.message : entry.label;
+  return wrapCells(message, Math.max(1, ctx.width - 2)).map((text, index) =>
+    line(styled(chunk(index === 0 ? "• " : "  ", { fg: ctx.palette.dim }), chunk(text))),
+  );
 }
 
 /**
@@ -1045,6 +1057,8 @@ function pushFoldable(
     const sender = senderThreadId
       ? `↩ from ${ctx.threadTitle(senderThreadId) ?? "another agent"}`
       : null;
+    // A message HAL-C2 sent the agent itself says so.
+    const byHalC2 = (message as { sentByHalC2?: boolean }).sentByHalC2 ? "↩ from HAL-C2" : null;
     // A message waiting for its turn says so, and where it stands in line.
     const queued = (message as { queued?: TuiQueuedMessage }).queued;
     const waiting = queued ? `⏸ queued${queued.held ? " · held" : ""}` : null;
@@ -1061,6 +1075,7 @@ function pushFoldable(
         Math.max(
           longest,
           sender ? Bun.stringWidth(sender) : 0,
+          byHalC2 ? Bun.stringWidth(byHalC2) : 0,
           waiting ? Bun.stringWidth(waiting) + queuedControlsWidth(queued!) : 0,
           marker && !waiting ? Bun.stringWidth(marker) : 0,
         ) + 4,
@@ -1081,6 +1096,7 @@ function pushFoldable(
             }),
           ]
         : []),
+      ...(byHalC2 ? [line(styled(chunk(byHalC2, { fg: palette.dim })))] : []),
       ...(imageLines.length > 0 ? [...imageLines, line(styled(chunk("")))] : []),
     ];
     const collapsed = canCollapse && !expanded;
@@ -1180,13 +1196,18 @@ function stampLine(sentAt: string, ctx: RowContext): TimelineLine {
   );
 }
 
-/** Under a turn's last reply: copy it, and when it was written. */
+/**
+ * Under a turn's last reply: copy it, the model that answered when the provider named
+ * one other than the pick (the adapter marks it), and when it was written.
+ */
 function replyMetaLine(
   message: OrchestrationThread["messages"][number],
   ctx: RowContext,
 ): TimelineLine {
   const key = `${message.id}:reply`;
   const copied = ctx.copied === key;
+  const served = (message as { servedModel?: string }).servedModel;
+  const dot = { text: styled(chunk(" · ", { fg: ctx.palette.dim })), action: "", payload: null };
   return {
     ...line(styled(chunk(""))),
     parts: [
@@ -1199,7 +1220,10 @@ function replyMetaLine(
         action: "timeline.copy",
         payload: { key, text: message.text, label: "Reply" },
       },
-      { text: styled(chunk(" · ", { fg: ctx.palette.dim })), action: "", payload: null },
+      dot,
+      ...(served
+        ? [{ text: styled(chunk(served, { fg: ctx.palette.dim })), action: "", payload: null }, dot]
+        : []),
       {
         text: styled(
           chunk(formatDayAwareTimestamp(message.updatedAt, ctx.timestampFormat, ctx.nowMs), {

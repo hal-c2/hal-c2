@@ -20,6 +20,7 @@ import {
 } from "@hal-c2/client-runtime/state/thread-execution";
 import { derivePendingBackgroundWork } from "@hal-c2/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
+import { servedModelName } from "./modelNames.ts";
 import { thoughtPreview } from "./thoughtPreview.ts";
 
 import { callFailed, halC2ToolOf, type TurnItemRecord } from "./toolSummary.ts";
@@ -54,10 +55,17 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     readonly limitRecovery?: OrchestrationV2ThreadShell["limitRecovery"];
     /** ChatGPT's code for a plan limit: which recovery the thread offers. */
     readonly lastErrorCode?: string | null;
+    /**
+     * The last message the user typed, not an agent's, a wake's or a delegated result
+     * (the Working section's order). Absent from older MCs.
+     */
+    readonly latestUserAuthoredMessageAt?: string | null;
     /** The machine an MC is moving the thread to, until it arrives. */
     readonly moving?: OrchestrationV2ThreadMoveTarget | null;
     /** Set on the row a machine keeps for a thread that left (clusterClient.ts: `movedAway`). */
     readonly movedTo?: OrchestrationV2ThreadMoveTarget | null;
+    /** Only awaited background work is left: the thread reads Waiting, not Working. */
+    readonly waitingOnBackground?: boolean;
     /** The plugin that started it, such as a code review. */
     readonly plugin?: ThreadPluginMark | null;
     /** The label of the machine it lives on, when the shell spans several. */
@@ -172,6 +180,18 @@ function shellSession(thread: OrchestrationV2ThreadShell): OrchestrationThreadSh
   };
 }
 
+/**
+ * Whether the thread is held by background work: any task the MC lists as holding it
+ * (`pendingBackgroundTasks`), whatever else runs beside it, as the desktop reads it
+ * (sidebar_model.rs). A usage limit is what needs the user, so it never reads Waiting.
+ */
+export function waitsOnBackground(
+  thread: Pick<OrchestrationV2ThreadShell, "pendingBackgroundTasks" | "status" | "lastErrorClass">,
+): boolean {
+  if ((thread.pendingBackgroundTasks ?? []).length === 0) return false;
+  return !(thread.status === "failed" && thread.lastErrorClass === "usage_limit");
+}
+
 export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiThreadShell {
   return {
     id: thread.id,
@@ -211,6 +231,9 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
     ...(thread.limitRecovery ? { limitRecovery: thread.limitRecovery } : {}),
     ...(thread.lastErrorCode ? { lastErrorCode: thread.lastErrorCode } : {}),
     latestUserMessageAt: nullableIso(thread.latestUserMessageAt),
+    ...(thread.latestUserAuthoredMessageAt === undefined
+      ? {}
+      : { latestUserAuthoredMessageAt: nullableIso(thread.latestUserAuthoredMessageAt) }),
     hasPendingApprovals:
       thread.pendingRuntimeRequest !== null &&
       thread.pendingRuntimeRequest.kind !== "user_input" &&
@@ -218,6 +241,7 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
     hasPendingUserInput: thread.pendingRuntimeRequest?.kind === "user_input",
     hasActionableProposedPlan: thread.hasActionableProposedPlan,
     backgroundLiveness: (thread.pendingBackgroundTasks?.length ?? 0) > 0 ? "working" : null,
+    ...(waitsOnBackground(thread) ? { waitingOnBackground: true } : {}),
     ...(thread.moving ? { moving: thread.moving } : {}),
     ...(thread.movedTo ? { movedTo: thread.movedTo } : {}),
     ...(thread.plugin ? { plugin: thread.plugin } : {}),
@@ -409,7 +433,9 @@ const SUBAGENT_PLACEHOLDER = /^Child task ended with status\b/i;
 const NOTICE_RUN_WORKING = new Set(["preparing", "starting", "running", "waiting"]);
 
 /** Esc stops the thread's turn (composerState `interrupt`), the same `run.interrupt` the desktop's Stop sends. */
-const NOTICE_ACTION_HINTS: Record<string, string> = { interrupt: "Esc stops this turn" };
+const NOTICE_ACTION_HINTS: Record<string, string> = {
+  interrupt: "Esc stops this turn",
+};
 
 type SystemNotice = Extract<OrchestrationV2TurnItem, { type: "system_notice" }>;
 
@@ -464,7 +490,9 @@ function itemPayload(
         detail: item.output,
         itemType: item.type,
         status,
-        data: { item: { command: item.input, result: { output: item.output } } },
+        data: {
+          item: { command: item.input, result: { output: item.output } },
+        },
       };
     case "file_change": {
       const diff = fileChangeDiff(item);
@@ -597,7 +625,12 @@ function itemPayload(
       ]
         .filter((part) => part !== "")
         .join(" · ");
-      return { title: itemSummary(item), ...(detail ? { detail } : {}), status, data: item };
+      return {
+        title: itemSummary(item),
+        ...(detail ? { detail } : {}),
+        status,
+        data: item,
+      };
     }
     // The MC titles a run's end "Interrupted" and its message says who stopped it, or why
     // a hook did (turn_writer.ex `stopped_by`). The row leads with the message: it clips its tail.
@@ -739,7 +772,10 @@ export function runStopOf(
   );
   return request === undefined
     ? null
-    : { runId: request.runId!, unresponsive: request.unresponsiveAt !== undefined };
+    : {
+        runId: request.runId!,
+        unresponsive: request.unresponsiveAt !== undefined,
+      };
 }
 
 function allowableHostExtras(projection: Pick<OrchestrationV2ThreadProjection, "turnItems">) {
@@ -970,6 +1006,14 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
         : [],
     ),
   );
+  // The model each run's provider answered on, where it says more than the pick.
+  const served = new Map(
+    projection.runs.flatMap((run) => {
+      if (run.appliedModel === undefined) return [];
+      const name = servedModelName(run.modelSelection.model, run.appliedModel);
+      return name === null ? [] : [[run.id as string, name] as const];
+    }),
+  );
   // The provider thread carries the context it has used; a model change keeps the thread.
   const providerThread =
     projection.providerThreads.find((entry) => entry.id === thread.activeProviderThreadId) ??
@@ -1120,8 +1164,13 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       updatedAt: iso(message.updatedAt),
       // Another agent's thread sent this message (a subagent reporting to its parent).
       ...(message.senderThreadId ? { senderThreadId: message.senderThreadId } : {}),
+      // HAL-C2 sent this itself (the /compact of an idle Claude thread).
+      ...(message.role === "user" && message.createdBy === "system" ? { sentByHalC2: true } : {}),
       ...(intents.has(message.id) ? { intent: intents.get(message.id)! } : {}),
       ...(cutOff.has(message.id) ? { cutOff: true } : {}),
+      ...(message.role === "assistant" && message.runId !== null && served.has(message.runId)
+        ? { servedModel: served.get(message.runId)! }
+        : {}),
       // Still waiting for its turn.
       ...(message.runId !== null && queuedRuns.has(message.runId)
         ? {

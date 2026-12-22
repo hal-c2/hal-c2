@@ -5,7 +5,7 @@ import type { TuiClient } from "../../connection.ts";
 import type { StatusKind, Store } from "../../store.ts";
 import type { MachineList } from "../sections/shared.ts";
 import type { AskSpec } from "../askState.ts";
-import type { DraftCitation, PickRequest } from "../composerState.ts";
+import type { DraftCitation, PickRequest, PickUpdate } from "../composerState.ts";
 import type { TuiMode } from "../layoutState.ts";
 import type { PaletteCommand } from "../paletteState.ts";
 import type { TuiSettingsExtraGroup } from "../settingsState.ts";
@@ -35,7 +35,8 @@ export interface FeatureKit {
   readonly state: PropertyMap;
   readonly mode: () => TuiMode;
   readonly setMode: (mode: TuiMode) => void;
-  readonly menu: (spec: PickRequest) => void;
+  /** Open a picker; the returned function replaces its options while it is still open. */
+  readonly menu: (spec: PickRequest) => PickUpdate;
   readonly closeMenu: (title?: string) => void;
   /** The cells a `menu` option's label holds before it is clipped. */
   readonly textWidth: () => number;

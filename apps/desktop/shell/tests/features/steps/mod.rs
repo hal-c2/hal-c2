@@ -86,6 +86,7 @@ pub mod orchestration_view;
 pub mod other_machine;
 pub mod palette;
 pub mod panel;
+pub mod pi;
 pub mod plan;
 pub mod planner;
 pub mod plugin;
@@ -277,6 +278,7 @@ pub fn register(steps: &mut Steps) {
     other_machine::register(steps);
     palette::register(steps);
     panel::register(steps);
+    pi::register(steps);
     plan::register(steps);
     planner::register(steps);
     plugin::register(steps);

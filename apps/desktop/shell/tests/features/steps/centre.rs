@@ -77,6 +77,20 @@ fn copy_button(world: &World, brick: Brick, row_id: &str) -> Option<ObjectId> {
     })
 }
 
+/// The models the timeline's shown replies say answered them.
+fn served_models(world: &World, brick: Brick) -> Vec<String> {
+    let Some(root) = brick.root(world) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    collect(world.engine(), root, "servedModel", &mut found);
+    found
+        .into_iter()
+        .filter(|&item| world.engine().read_by_name(item, "visible") == Qml::Bool(true))
+        .map(|item| str_of(world, item, "text"))
+        .collect()
+}
+
 /// What the first reply's copy button says beside itself: empty while it
 /// says nothing.
 fn copy_notice(world: &World, brick: Brick, row_id: &str) -> Vec<String> {
@@ -210,6 +224,59 @@ pub fn register(steps: &mut Steps) {
         world.mc.part::<FakeTurns>().replies.push(reply);
         settle_run(world, "completed", 30)
     });
+    // The model that answered.
+    steps.step(
+        &format!("the agent answered a turn picked as {Q} that ran on {Q}"),
+        |world, c, _| {
+            let run = start_run(world, 30, "running")?;
+            set(
+                world,
+                "run",
+                &run,
+                json!({"modelSelection": {"instanceId": "claudeAgent", "model": c[0]},
+                       "appliedModel": c[1]}),
+            )?;
+            let reply = add_item(
+                world,
+                "assistant_message",
+                json!({"text": "The cart adds **tax** now."}),
+            )?;
+            world.mc.part::<FakeTurns>().replies.push(reply);
+            settle_run(world, "completed", 30)
+        },
+    );
+    steps.step(&format!("the reply says {Q} answered it"), |world, c, _| {
+        let brick = timeline_brick(world)?;
+        let wanted = c[0].clone();
+        world.wait_for_with(
+            move |w| served_models(w, brick) == [wanted.clone()],
+            |w| {
+                format!(
+                    "the reply's meta names [{}]",
+                    served_models(w, brick).join(", ")
+                )
+            },
+        )
+    });
+    steps.step(
+        "the reply names no model that answered it",
+        |world, _, _| {
+            let reply = first_reply(world);
+            let brick = timeline_brick(world)?;
+            let wanted = reply.clone();
+            world.wait_for_with(
+                move |w| copy_button(w, brick, &wanted).is_some(),
+                |w| format!("the reply's meta; {}", describe(w)),
+            )?;
+            let named = served_models(world, brick);
+            expect!(
+                named.is_empty(),
+                "the reply's meta names [{}]",
+                named.join(", ")
+            );
+            Ok(())
+        },
+    );
     steps.step("the user copies the reply", |world, _, _| {
         world.set_clipboard("");
         let reply = first_reply(world);

@@ -45,6 +45,7 @@ import {
   memoryEffortDisplay,
   type EffortDisplayStore,
 } from "./effortDisplaySetting.ts";
+import { memoryWorkingSection, type WorkingSectionStore } from "./workingSectionSetting.ts";
 import { TIMESTAMP_FORMAT_LABELS, TIMESTAMP_FORMATS } from "../timestampFormat.ts";
 import { createFilesController, type TuiFilesState } from "./filesState.ts";
 import { createCodeColours } from "./codeColours.ts";
@@ -186,6 +187,8 @@ export interface HostOptions {
   readonly timestampFormat?: TimestampFormatStore;
   /** Where this device keeps how the composer names the effort (default: this run only). */
   readonly effortDisplay?: EffortDisplayStore;
+  /** Where this device keeps whether busy threads fold into the Working section (default: this run only). */
+  readonly workingSection?: WorkingSectionStore;
   /** Where this device keeps the view the usage page was last set to (default: this run only). */
   readonly usageView?: UsageViewStore;
   /** Where this device keeps the Space pane's expanded project sections (default: this run only). */
@@ -328,6 +331,8 @@ export function createHost(options: HostOptions): Host {
   const { client, log } = options;
   const now = options.now ?? (() => new Date().toISOString());
   const store = createStore(client, { now });
+  const workingSections = options.workingSection ?? memoryWorkingSection();
+  store.setWorkingShelf(workingSections.load());
 
   let mode: TuiMode = "compose";
   let size = options.size;
@@ -468,6 +473,7 @@ export function createHost(options: HostOptions): Host {
       now(),
       next.showSettledPluginThreads,
       pluginParts.listed,
+      next.workingShelf,
     );
 
   // Republish a key only when what it is derived from changed, so bindings
@@ -1471,7 +1477,9 @@ export function createHost(options: HostOptions): Host {
       }
       case "sidebar.section.toggle": {
         const section = payloadField(payload, "section");
-        if (section === "snoozed" || section === "settled") store.toggleSection(section);
+        if (section === "working" || section === "snoozed" || section === "settled") {
+          store.toggleSection(section);
+        }
         return true;
       }
       case "sidebar.more":
@@ -1751,6 +1759,16 @@ export function createHost(options: HostOptions): Host {
         timestampFormats.save(format);
         threadView.dispatch("timeline.tick", null);
         store.setStatus(`Times → ${TIMESTAMP_FORMAT_LABELS[format]}`, "success");
+        return true;
+      }
+      case "workingSection.toggle": {
+        const on = !store.getState().workingShelf;
+        workingSections.save(on);
+        store.setWorkingShelf(on);
+        store.setStatus(
+          on ? "Busy threads fold into the Working section." : "Busy threads list with the rest.",
+          "success",
+        );
         return true;
       }
       case "effortDisplay.pick":

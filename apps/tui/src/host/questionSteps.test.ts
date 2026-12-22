@@ -49,3 +49,36 @@ describe("stepping between questions", () => {
     expect(get("userInput").question).toBe("Which database?");
   });
 });
+
+describe("a text edit", () => {
+  it("sends an emptied editor back as an empty answer", async () => {
+    const fake = fakeClient({
+      detail: {
+        ...thread(),
+        session: { status: "running" },
+        latestTurn: latestTurn("turn-1", 0),
+        activities: [
+          questionRequest(
+            "req-1",
+            [{ id: "edit-1", question: "Edit it", options: [], initialAnswer: "old text" }],
+            1,
+          ),
+        ],
+      } as unknown as OrchestrationThread,
+    });
+    const host = createHost({
+      client: fake.client,
+      size: { columns: 140, rows: 40 },
+      log: () => {},
+      now: () => "2026-07-14T00:00:00.000Z",
+    });
+    fake.connect();
+
+    host.dispatch("userInput.answer.set", { text: "" });
+    host.dispatch("userInput.submit");
+    await Promise.resolve();
+    await Promise.resolve();
+    const sent = fake.calls.filter((call) => call.method === "respondUserInput");
+    expect(sent.map((call) => [...call.args])).toEqual([["t1", "req-1", { "edit-1": "" }]]);
+  });
+});

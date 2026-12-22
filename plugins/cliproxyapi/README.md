@@ -34,9 +34,9 @@ API: copy the folder into an MC's `plugins` folder to install it.
   - `proxy.ex` runs `cli-proxy-api` through a Port: restarts it after a backoff
     (but not on a port another program holds), stops it by the OS pid it started
     (and one a dead MC left behind, by its pidfile), never by name.
-  - `release.ex` is the pinned release, 8.1.29: its download for this machine,
-    checked against the release's checksums. A newer release is announced on the
-    page, never installed.
+  - `release.ex` is the tested release, 8.1.35, and the newer one the user chose
+    on the page (kept in the data folder's `release` file): each downloaded for
+    this machine once, checked against the release's checksums.
   - `instances.ex` defines the 7 provider families' standalone instances and
     ephemeral takeover routes (`env` / `prependLaunchArgs`), and reconciles
     their creation, suspension, and restoration.

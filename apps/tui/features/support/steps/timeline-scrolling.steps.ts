@@ -20,6 +20,7 @@ import {
   type ThreadWorld,
 } from "../threadWorld.ts";
 import { findObject, pressKey, snapshot, typeText } from "../world.ts";
+import { statusText } from "../threadUi.ts";
 import { KEYMAP_LAYERS } from "../../../src/keymap.ts";
 import { synced, type SyncWorld } from "../streamSyncWorld.ts";
 import { addCommand, startRun } from "../turnWorld.ts";
@@ -560,6 +561,120 @@ step("the view follows new output again once it is at the end", async (ctx: KeyW
   await writeReply(ctx, "Tax is computed per line.");
   expect(await snapshot(ctx)).toContain("Tax is computed per line.");
   expect(atEnd(ctx)).toBe(true);
+});
+
+// Ctrl+Home on a thread whose older turns the MC still holds: they are asked for, and the
+// view lands on the first message once they are here.
+step("a long thread with earlier turns not loaded yet", async (ctx: KeyWorld) => {
+  openLong(ctx);
+  ctx.page = { hasMore: true, loadingOlder: false };
+  await updateThread(ctx, () => ({}));
+  await render(ctx);
+});
+
+step("the user presses Home", async (ctx: KeyWorld) => {
+  await press(ctx, "Ctrl+Home");
+});
+
+// Two pages: the first leaves more behind (and outgrows the window), so Home asks again
+// before it lands.
+step("the earlier turns are loaded", async (ctx: KeyWorld) => {
+  expect(recorded(ctx, "loadOlderThreadTurns")).toEqual([[ctx.thread!.id]]);
+  ctx.page = { hasMore: true, loadingOlder: true };
+  await updateThread(ctx, () => ({}));
+  ctx.page = { hasMore: true, loadingOlder: false };
+  await updateThread(ctx, (detail) => ({
+    messages: [...replies(45, "Middle"), ...detail.messages],
+  }));
+  await settle();
+  expect(recorded(ctx, "loadOlderThreadTurns")).toEqual([[ctx.thread!.id], [ctx.thread!.id]]);
+  ctx.page = { hasMore: true, loadingOlder: true };
+  await updateThread(ctx, () => ({}));
+  ctx.page = { hasMore: false, loadingOlder: false };
+  await updateThread(ctx, (detail) => ({
+    messages: [...replies(6, "Older"), ...detail.messages],
+  }));
+  await render(ctx);
+});
+
+step(
+  "the user asks for earlier turns and presses Home before they arrive",
+  async (ctx: KeyWorld) => {
+    ctx.host!.dispatch("timeline.showOlder");
+    await settle();
+    expect(recorded(ctx, "loadOlderThreadTurns")).toEqual([[ctx.thread!.id]]);
+    ctx.page = { hasMore: true, loadingOlder: true };
+    await updateThread(ctx, () => ({}));
+    await press(ctx, "Ctrl+Home");
+    // That request is still out: Home waits on it rather than asking again.
+    expect(recorded(ctx, "loadOlderThreadTurns")).toHaveLength(1);
+  },
+);
+
+step("the thread's first message is in view", async (ctx: KeyWorld) => {
+  await settle();
+  const screen = await snapshot(ctx);
+  expect(offset(ctx)).toBe(0);
+  expect(screen).toContain("Older 0");
+});
+
+step("End still returns to the end", async (ctx: KeyWorld) => {
+  await press(ctx, "Ctrl+End");
+  expect(atEnd(ctx)).toBe(true);
+  expect(offset(ctx)).toBeGreaterThan(0);
+});
+
+const REFUSED = "Environment is not connected.";
+
+step("the user presses Home and the MC refuses the earlier turns", async (ctx: KeyWorld) => {
+  ctx.offset = offset(ctx);
+  await press(ctx, "Ctrl+Home");
+  // The request ends at once with the history error and hasMore still set; every update
+  // after it must leave the request alone.
+  ctx.page = { hasMore: true, loadingOlder: true };
+  await updateThread(ctx, () => ({}));
+  for (let i = 0; i < 3; i += 1) {
+    ctx.page = { hasMore: true, loadingOlder: false, error: REFUSED };
+    await updateThread(ctx, () => ({}));
+  }
+  await render(ctx);
+});
+
+step("the earlier turns were asked for once", (ctx: KeyWorld) => {
+  expect(recorded(ctx, "loadOlderThreadTurns")).toEqual([[ctx.thread!.id]]);
+});
+
+step("the user is told why they could not be loaded", (ctx: KeyWorld) => {
+  expect(statusText(ctx)).toContain(REFUSED);
+  expect(statusText(ctx)).toContain("earlier turns");
+});
+
+step("the view has not moved", (ctx: KeyWorld) => {
+  expect(offset(ctx)).toBe(ctx.offset!);
+  expect(atEnd(ctx)).toBe(true);
+});
+
+step(
+  "the user presses Home and then End before the earlier turns arrive",
+  async (ctx: KeyWorld) => {
+    await press(ctx, "Ctrl+Home");
+    expect(recorded(ctx, "loadOlderThreadTurns")).toHaveLength(1);
+    ctx.page = { hasMore: true, loadingOlder: true };
+    await updateThread(ctx, () => ({}));
+    await press(ctx, "Ctrl+End");
+  },
+);
+
+step("the view stays at the end once the earlier turns arrive", async (ctx: KeyWorld) => {
+  ctx.page = { hasMore: false, loadingOlder: false };
+  await updateThread(ctx, (detail) => ({
+    messages: [...replies(6, "Older"), ...detail.messages],
+  }));
+  await render(ctx);
+  await settle();
+  await snapshot(ctx);
+  expect(atEnd(ctx)).toBe(true);
+  expect(offset(ctx)).toBeGreaterThan(0);
 });
 
 step("the user is typing a short message in the composer", async (ctx: KeyWorld) => {

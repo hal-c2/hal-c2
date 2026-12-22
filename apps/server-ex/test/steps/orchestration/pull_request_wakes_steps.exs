@@ -22,7 +22,9 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
   # The pull requests a scenario watches on hosts other than GitHub: the host's name,
   # its address and the pull request's URL.
   @azure "https://dev.azure.com/acme/shop/_git/shop"
+  @gitlab_mr "projects/acme%2Fapp/merge_requests/12"
   @away %{
+    "acme/app!12" => {"GitLab", "gitlab.com", "https://gitlab.com/acme/app/-/merge_requests/12"},
     "acme/forge#7" => {"Forgejo", "codeberg.org", "https://codeberg.org/acme/forge/pulls/7"},
     "acme/shop#5" =>
       {"Bitbucket", "bitbucket.org", "https://bitbucket.org/acme/shop/pull-requests/5"},
@@ -264,9 +266,10 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
 
   # A watch of `pr` on another host (`@away`), linked to `thread` and read once, which
   # wakes nothing: Forgejo's on codeberg.org (the "forge" checkout's fake server),
-  # Bitbucket's (its fake API, read with no checkout) or Azure DevOps' (the "shop"
-  # checkout's fake `az`). On GitHub it is the watch above.
-  step ~r/^"(?<thread>[^"]+)" watches "(?<pr>[^"]+)" on (?<host>GitHub|Forgejo|Bitbucket|Azure DevOps)$/,
+  # Bitbucket's (its fake API, read with no checkout), Azure DevOps' (the "shop"
+  # checkout's fake `az`) or GitLab's (the "lab" checkout's fake `glab`). On GitHub it
+  # is the watch above.
+  step ~r/^"(?<thread>[^"]+)" watches "(?<pr>[^"]+)" on (?<host>GitHub|Forgejo|Bitbucket|Azure DevOps|GitLab)$/,
        %{args: [thread, pr, host]} = context do
     if host == "GitHub" do
       watch_failing(context, thread, pr)
@@ -1310,7 +1313,10 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     assert context.wake["text"] =~
              "call subscribe_pull_request on it again only if it is still open"
 
-    assert context.wake["notification"]["summary"] == "#{pr}: stopped watching, access refused"
+    # A wake names every pull request `repository#number`, a GitLab merge request too.
+    assert context.wake["notification"]["summary"] ==
+             "#{String.replace(pr, "!", "#")}: stopped watching, access refused"
+
     context
   end
 
@@ -1513,6 +1519,9 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
 
       {"Azure DevOps", _, _} ->
         azure_answers(context, if(refused?, do: :refused, else: "Retitled"))
+
+      {"GitLab", _, _} ->
+        gitlab_answers(context, if(refused?, do: :refused, else: "Retitled"))
     end
   end
 
@@ -1531,7 +1540,50 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
         context = World.create_project(context, "shop")
         World.git!(World.project(context, "shop").root, ["remote", "add", "origin", @azure])
         context |> World.fake_cli(["az"]) |> azure_answers("PR 42")
+
+      {"GitLab", _, _} ->
+        context = World.create_project(context, "lab")
+
+        World.git!(World.project(context, "lab").root, [
+          "remote",
+          "add",
+          "origin",
+          "https://gitlab.com/acme/app.git"
+        ])
+
+        context |> World.fake_cli(["glab"]) |> gitlab_answers("MR 12")
     end
+  end
+
+  # The fake `glab`'s answer for merge request 12 of the "lab" checkout: open under
+  # `title` with no pipeline, or GitLab's 403 for a project this account may not read.
+  defp gitlab_answers(context, :refused) do
+    put_watch_rules(context, "glab", [
+      %{
+        "args" => ["api", @gitlab_mr],
+        "exit" => 1,
+        "stderr" => "glab: 403 Forbidden (HTTP 403)\n"
+      }
+    ])
+  end
+
+  defp gitlab_answers(context, title) do
+    mr = %{
+      "iid" => 12,
+      "title" => title,
+      "description" => "",
+      "state" => "opened",
+      "draft" => false,
+      "source_branch" => "feature/12",
+      "target_branch" => "main",
+      "sha" => "head-12",
+      "updated_at" => World.iso_from_now(0),
+      "web_url" => "https://gitlab.com/acme/app/-/merge_requests/12",
+      "author" => %{"username" => "ann"},
+      "head_pipeline" => nil
+    }
+
+    put_watch_rules(context, "glab", [%{"args" => ["api", @gitlab_mr], "stdout" => mr}])
   end
 
   defp bitbucket_answers(answer),
@@ -1553,7 +1605,7 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
   # `title` with no policies, or refused as Azure DevOps refuses a repository this
   # account may not read.
   defp azure_answers(context, :refused) do
-    put_azure_rules(context, [
+    put_watch_rules(context, "az", [
       %{
         "cmd" => "az",
         "args" => ["repos pr show", "--id 42"],
@@ -1586,18 +1638,18 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
       "_links" => %{"web" => %{"href" => "#{@azure}/pullrequest/42"}}
     }
 
-    put_azure_rules(context, [
+    put_watch_rules(context, "az", [
       %{"cmd" => "az", "args" => ["repos pr show", "--id 42"], "stdout" => pr},
       %{"cmd" => "az", "args" => ["repos pr policy list", "--id 42"], "stdout" => []}
     ])
   end
 
-  # Replaces the fake's earlier Azure answers, ahead of every other rule.
-  defp put_azure_rules(context, rules) do
+  # Replaces the fake's earlier watch answers from `cmd`, ahead of every other rule.
+  defp put_watch_rules(context, cmd, rules) do
     existing =
-      context.cli.rules |> File.read!() |> JSON.decode!() |> Enum.reject(& &1["azure-watch"])
+      context.cli.rules |> File.read!() |> JSON.decode!() |> Enum.reject(&(&1["watch"] == cmd))
 
-    rules = Enum.map(rules, &Map.put(&1, "azure-watch", true))
+    rules = Enum.map(rules, &Map.merge(&1, %{"cmd" => cmd, "watch" => cmd}))
     File.write!(context.cli.rules, JSON.encode!(rules ++ existing))
     context
   end
@@ -2033,10 +2085,12 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
   defp links(context, thread),
     do: HalC2.Projection.PullRequests.of(World.thread(context, thread))
 
+  # A GitLab merge request is named as GitLab writes it, `acme/app!12`.
+  defp name(%{"host" => "gitlab.com"} = link), do: "#{link["repository"]}!#{link["number"]}"
   defp name(link), do: "#{link["repository"]}##{link["number"]}"
 
   defp parse(pr) do
-    [repository, number] = String.split(pr, "#")
+    [repository, number] = String.split(pr, ["#", "!"])
     {repository, String.to_integer(number)}
   end
 end

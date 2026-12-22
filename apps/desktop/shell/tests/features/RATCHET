@@ -301,6 +301,7 @@ composer/model-and-mode.feature: The model button shows the name the user would 
 composer/model-and-mode.feature: The model cannot be changed while a message is on its way
 composer/model-and-mode.feature: The model control stays open until the user leaves it
 composer/model-and-mode.feature: The model picker opens on the favourites when there are any
+composer/model-and-mode.feature: The model picker says which version an alias runs
 composer/model-and-mode.feature: The model picker shortcut opens and closes the model picker
 composer/model-and-mode.feature: The model picker waits for the provider list before it can be used
 composer/model-and-mode.feature: The only connected machine is still shown when it is a remote one
@@ -637,6 +638,8 @@ desktop/native-sidebar.feature: An environment that does not track visits is sen
 desktop/native-toasts.feature: A refused settle shows the shell's own toast
 desktop/shell-host.feature: A configured MC release is the MC the desktop app runs
 desktop/shell-host.feature: A development shell does not start an MC release without a home of its own
+desktop/shell-host.feature: A prompt link opened from another app reaches the running desktop
+desktop/shell-host.feature: A prompt link that starts the desktop waits for the MC's projects
 desktop/shell-host.feature: A running MC whose access token cannot be read stops the start
 desktop/shell-host.feature: A screenshot of a desktop app that fails to start shows why and quits
 desktop/shell-host.feature: A screenshot taken without a display shows the app's window
@@ -2108,6 +2111,7 @@ providers/codex.feature: A plan Codex marked finished can still be implemented
 providers/models.feature: A hidden model can be shown again
 providers/models.feature: Favourite, hidden and ordered models are remembered on the device
 providers/permission-modes.feature: The permission mode can be changed from the desktop and mobile composers
+providers/pi.feature: A Pi extension notification shows as a notice in the thread
 providers/provider-instances.feature: A clashing instance id gets a number
 providers/provider-instances.feature: A disabled provider says so once [, ]
 providers/provider-instances.feature: A disabled provider says so once [Codex Work is disabled in HAL-C2 settings. A server URL is configured., A server URL is configured.]
@@ -3736,6 +3740,7 @@ terminal/tabs.feature: The user splits the terminal [vertically, stacked]
 threads/archive-delete.feature: A worktree that cannot be removed is reported
 threads/archive-delete.feature: An archived thread action that fails says why [delete, Failed to delete thread]
 threads/archive-delete.feature: An archived thread action that fails says why [unarchive, Failed to unarchive thread]
+threads/archive-delete.feature: An open archive follows changes from another device
 threads/archive-delete.feature: An unarchived thread leaves the archived threads at once
 threads/archive-delete.feature: Archived threads are grouped by project
 threads/archive-delete.feature: Archived threads for one project show only that project's threads
@@ -3743,7 +3748,9 @@ threads/archive-delete.feature: Archiving and unarchiving from the desktop and p
 threads/archive-delete.feature: Archiving asks first when the user wants confirmation
 threads/archive-delete.feature: Archiving the open thread opens a new thread in its project
 threads/archive-delete.feature: Archiving the open thread when the next thread cannot be opened
+threads/archive-delete.feature: Archiving waits for delegated work
 threads/archive-delete.feature: Archiving waits for the agent on the desktop and phone
+threads/archive-delete.feature: Deleting an archived thread elsewhere removes it from the open archive
 threads/archive-delete.feature: Deleting an archived thread takes it out of the archive
 threads/archive-delete.feature: Deleting from the desktop and phone asks when the user wants confirmation
 threads/archive-delete.feature: Deleting several threads at once
@@ -4429,11 +4436,13 @@ timeline/streaming.feature: A reply that cannot be copied says why beside its co
 timeline/streaming.feature: A reply that finished with no text says so
 timeline/streaming.feature: A reply that finishes while the connection is down is caught up
 timeline/streaming.feature: A running turn shows how long the agent has been working
+timeline/streaming.feature: A settled turn names the model that answered it
 timeline/streaming.feature: A stopped turn says who stopped it [after 40 seconds, You stopped after 40s]
 timeline/streaming.feature: A stopped turn says who stopped it [before it did any work, You stopped this response]
 timeline/streaming.feature: A thread that falls behind is caught up from the MC
 timeline/streaming.feature: A thread whose MC leaves the cluster says so until the MC returns
 timeline/streaming.feature: A turn interrupted in this session stays open
+timeline/streaming.feature: A turn that ran on the model picked names no other
 timeline/streaming.feature: Finished reasoning is labelled by what was thought
 timeline/streaming.feature: Only a turn's last reply carries its time and actions
 timeline/streaming.feature: Reasoning shows while it is written
