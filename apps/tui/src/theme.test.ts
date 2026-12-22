@@ -1,5 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import { getBaseAttributes, MarkdownRenderable, TextAttributes } from "@opentui/core";
+import {
+  getBaseAttributes,
+  MarkdownRenderable,
+  TextAttributes,
+} from "@opentui/core";
 import { createTestRenderer } from "@opentui/core/testing";
 
 import type { TuiThreadShell as OrchestrationThreadShell } from "./orchestrationV2Adapter.ts";
@@ -13,7 +17,9 @@ import {
 } from "./theme.ts";
 
 /** Minimal thread-shell fixture — only the fields the status resolvers read. */
-const tshell = (over: Partial<OrchestrationThreadShell>): OrchestrationThreadShell =>
+const tshell = (
+  over: Partial<OrchestrationThreadShell>,
+): OrchestrationThreadShell =>
   ({
     hasPendingApprovals: false,
     hasPendingUserInput: false,
@@ -25,19 +31,27 @@ const tshell = (over: Partial<OrchestrationThreadShell>): OrchestrationThreadShe
 describe("resolveThreadStatus", () => {
   it("Given a pending approval, then it outranks a running session", () => {
     const status = resolveThreadStatus(
-      tshell({ hasPendingApprovals: true, session: { status: "running" } as never }),
+      tshell({
+        hasPendingApprovals: true,
+        session: { status: "running" } as never,
+      }),
     );
     expect(status.key).toBe("pending-approval");
     expect(status.color).toBe("red");
   });
 
   it("Given awaiting input (no approval), then it resolves to awaiting-input", () => {
-    expect(resolveThreadStatus(tshell({ hasPendingUserInput: true })).key).toBe("awaiting-input");
+    expect(resolveThreadStatus(tshell({ hasPendingUserInput: true })).key).toBe(
+      "awaiting-input",
+    );
   });
 
   it("Given only awaited background work, then it reads Waiting, not Working", () => {
     const status = resolveThreadStatus(
-      tshell({ waitingOnBackground: true, session: { status: "running" } as never }),
+      tshell({
+        waitingOnBackground: true,
+        session: { status: "running" } as never,
+      }),
     );
     expect(status.key).toBe("waiting");
     expect(status.label).toBe("Waiting");
@@ -45,14 +59,17 @@ describe("resolveThreadStatus", () => {
 
   it("Given a pending approval and awaited work, then the approval wins", () => {
     expect(
-      resolveThreadStatus(tshell({ hasPendingApprovals: true, waitingOnBackground: true })).key,
+      resolveThreadStatus(
+        tshell({ hasPendingApprovals: true, waitingOnBackground: true }),
+      ).key,
     ).toBe("pending-approval");
   });
 
   it("Given a running session and no flags, then it resolves to working", () => {
-    expect(resolveThreadStatus(tshell({ session: { status: "running" } as never })).key).toBe(
-      "working",
-    );
+    expect(
+      resolveThreadStatus(tshell({ session: { status: "running" } as never }))
+        .key,
+    ).toBe("working");
   });
 
   it("Given no session, then it falls back to idle", () => {
@@ -72,17 +89,31 @@ describe("resolveProjectStatus", () => {
     ]);
     expect(status?.key).toBe("pending-approval");
   });
+
+  it("Given a waiting thread before a working one, then the project reads Working", () => {
+    const status = resolveProjectStatus([
+      tshell({ waitingOnBackground: true }),
+      tshell({ session: { status: "running" } as never }),
+    ]);
+    expect(status?.key).toBe("working");
+  });
 });
 
 describe("relativeTime", () => {
   const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
 
-  it("Given < 60s, then 'now'", () => expect(relativeTime(ago(5_000))).toBe("now"));
-  it("Given 90s, then '1m'", () => expect(relativeTime(ago(90_000))).toBe("1m"));
-  it("Given ~3h, then '3h'", () => expect(relativeTime(ago(3 * 3_600_000))).toBe("3h"));
-  it("Given ~2d, then '2d'", () => expect(relativeTime(ago(2 * 86_400_000))).toBe("2d"));
+  it("Given < 60s, then 'now'", () =>
+    expect(relativeTime(ago(5_000))).toBe("now"));
+  it("Given 90s, then '1m'", () =>
+    expect(relativeTime(ago(90_000))).toBe("1m"));
+  it("Given ~3h, then '3h'", () =>
+    expect(relativeTime(ago(3 * 3_600_000))).toBe("3h"));
+  it("Given ~2d, then '2d'", () =>
+    expect(relativeTime(ago(2 * 86_400_000))).toBe("2d"));
   it("Given a future timestamp, then 'now'", () =>
-    expect(relativeTime(new Date(Date.now() + 60_000).toISOString())).toBe("now"));
+    expect(relativeTime(new Date(Date.now() + 60_000).toISOString())).toBe(
+      "now",
+    ));
 });
 
 describe("ansi", () => {
@@ -145,7 +176,8 @@ describe("createTuiSyntaxStyle", () => {
       expect(
         Array.from(attributes).every(
           (attribute) =>
-            (getBaseAttributes(attribute) & TextAttributes.BOLD) === TextAttributes.BOLD,
+            (getBaseAttributes(attribute) & TextAttributes.BOLD) ===
+            TextAttributes.BOLD,
         ),
       ).toBe(true);
     } finally {

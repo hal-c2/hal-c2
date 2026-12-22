@@ -37,7 +37,9 @@ const project: OrchestrationProjectShell = {
   updatedAt: "2026-08-11T09:00:00.000Z",
 };
 
-function shell(overrides: Partial<OrchestrationV2ThreadShell> = {}): OrchestrationV2ThreadShell {
+function shell(
+  overrides: Partial<OrchestrationV2ThreadShell> = {},
+): OrchestrationV2ThreadShell {
   return {
     id: threadId,
     projectId,
@@ -49,7 +51,11 @@ function shell(overrides: Partial<OrchestrationV2ThreadShell> = {}): Orchestrati
     branch: null,
     worktreePath: null,
     activeProviderThreadId: null,
-    lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
+    lineage: {
+      rootThreadId: threadId,
+      parentThreadId: null,
+      relationshipToParent: null,
+    },
     forkedFrom: null,
     createdBy: "user",
     creationSource: "web",
@@ -158,7 +164,11 @@ describe("orchestration V2 TUI presentation", () => {
     });
     const fork = shell({
       id: ThreadId.make("fork"),
-      lineage: { rootThreadId: threadId, parentThreadId: threadId, relationshipToParent: "fork" },
+      lineage: {
+        rootThreadId: threadId,
+        parentThreadId: threadId,
+        relationshipToParent: "fork",
+      },
     });
     const result = presentTuiShell({
       schemaVersion: 1,
@@ -221,7 +231,9 @@ describe("orchestration V2 TUI presentation", () => {
       return presentTuiThread({
         ...base,
         turnItems: [item],
-        visibleTurnItems: [{ ...base.visibleTurnItems[0]!, item, sourceItemId: item.id }],
+        visibleTurnItems: [
+          { ...base.visibleTurnItems[0]!, item, sourceItemId: item.id },
+        ],
       } as never).activities[0];
     };
 
@@ -240,10 +252,14 @@ describe("orchestration V2 TUI presentation", () => {
         status: "completed",
       },
     });
-    expect(notice({ workerThreadId: "thread:child", outcome: "failed" })).toMatchObject({
+    expect(
+      notice({ workerThreadId: "thread:child", outcome: "failed" }),
+    ).toMatchObject({
       payload: { status: "failed", childThreadId: "thread:child" },
     });
-    expect(notice({ workerThreadId: "thread:child", outcome: "cancelled" })).toMatchObject({
+    expect(
+      notice({ workerThreadId: "thread:child", outcome: "cancelled" }),
+    ).toMatchObject({
       payload: { status: "stopped", childThreadId: "thread:child" },
     });
     // One recorded before the MC named the worker has no link.
@@ -290,7 +306,8 @@ describe("orchestration V2 TUI presentation", () => {
       turnItems: [subagentItem],
       visibleTurnItems: [{ ...base.visibleTurnItems[0]!, item: subagentItem }],
     });
-    const detail = (result.activities[0]?.payload as { detail?: string }).detail;
+    const detail = (result.activities[0]?.payload as { detail?: string })
+      .detail;
     expect(detail).toBe("Reading the tax code");
   });
 
@@ -315,9 +332,12 @@ describe("orchestration V2 TUI presentation", () => {
       const result = presentTuiThread({
         ...base,
         turnItems: [subagentItem],
-        visibleTurnItems: [{ ...base.visibleTurnItems[0]!, item: subagentItem }],
+        visibleTurnItems: [
+          { ...base.visibleTurnItems[0]!, item: subagentItem },
+        ],
       });
-      return (result.activities[0]?.payload as { statusLabel?: string }).statusLabel;
+      return (result.activities[0]?.payload as { statusLabel?: string })
+        .statusLabel;
     };
     expect(label({ waitingOn: "question" })).toBe("Needs answer");
     expect(label({ waitingOn: "approval" })).toBe("Needs approval");
@@ -350,10 +370,16 @@ describe("orchestration V2 TUI presentation", () => {
     const result = presentTuiThread({
       ...base,
       messages: [
-        message("typed", { createdBy: "user", creationSource: "web", text: "Add tax" }),
+        message("typed", {
+          createdBy: "user",
+          creationSource: "web",
+          text: "Add tax",
+        }),
         message("result", { notification }),
         // A thread stored before the MC put the notification on the message.
-        message("stored", { delegatedCompletion: { taskId: "task:1", status: "completed" } }),
+        message("stored", {
+          delegatedCompletion: { taskId: "task:1", status: "completed" },
+        }),
         // A wake-up stored before the MC put the notification on it.
         message("wake", {
           createdBy: "agent",
@@ -377,12 +403,20 @@ describe("orchestration V2 TUI presentation", () => {
       ],
     } as never);
 
-    expect(result.messages.map((entry) => entry.id as string)).toEqual(["typed", "reply", "sent"]);
+    expect(result.messages.map((entry) => entry.id as string)).toEqual([
+      "typed",
+      "reply",
+      "sent",
+    ]);
   });
 
   it("keeps the background work of a run a held queued message waits behind", () => {
     const base = projection();
-    const run = (id: string, ordinal: number, fields: Record<string, unknown>) => ({
+    const run = (
+      id: string,
+      ordinal: number,
+      fields: Record<string, unknown>,
+    ) => ({
       id: RunId.make(id),
       threadId,
       ordinal,
@@ -395,11 +429,20 @@ describe("orchestration V2 TUI presentation", () => {
     const result = presentTuiThread({
       ...base,
       runs: [
-        run("run-a", 3, { status: "queued", queueHeld: true, queuePosition: 1 }),
+        run("run-a", 3, {
+          status: "queued",
+          queueHeld: true,
+          queuePosition: 1,
+        }),
         run("run-b", 2, { status: "completed", queuePosition: null }),
       ],
       providerThreads: [
-        { id: "pt-1", pendingBackgroundTasks: [{ taskId: "bg-1", description: "dev server" }] },
+        {
+          id: "pt-1",
+          pendingBackgroundTasks: [
+            { taskId: "bg-1", description: "dev server" },
+          ],
+        },
       ],
     } as never);
 
@@ -446,12 +489,14 @@ describe("orchestration V2 TUI presentation", () => {
           message("m-run-active", "run-active", activeText),
           message("m-run-q", "run-q", "a"),
         ],
-      } as never).messages.find((entry) => (entry.id as string) === "m-run-q") as
-        | { queued?: TuiQueuedMessage }
-        | undefined;
+      } as never).messages.find(
+        (entry) => (entry.id as string) === "m-run-q",
+      ) as { queued?: TuiQueuedMessage } | undefined;
 
     expect(queuedOf("/compact")?.queued?.compacting).toBe(true);
-    expect(queuedOf("/compact keep the tests")?.queued?.compacting).toBeUndefined();
+    expect(
+      queuedOf("/compact keep the tests")?.queued?.compacting,
+    ).toBeUndefined();
     expect(queuedOf("fix the bug")?.queued?.compacting).toBeUndefined();
   });
 
@@ -469,7 +514,10 @@ describe("orchestration V2 TUI presentation", () => {
       queueHeld,
     });
     const held = presentTuiThread({ ...base, runs: [queued(true)] } as never);
-    const flowing = presentTuiThread({ ...base, runs: [queued(false)] } as never);
+    const flowing = presentTuiThread({
+      ...base,
+      runs: [queued(false)],
+    } as never);
 
     expect((held as TuiThreadExtras).queueHeld).toBe(true);
     expect((flowing as TuiThreadExtras).queueHeld).toBeUndefined();
@@ -496,7 +544,9 @@ describe("orchestration V2 TUI presentation", () => {
           turnItems: [
             {
               ...base.turnItems[0]!,
-              id: TurnItemId.make("turn-item:run:run-1:signal:interrupt-request"),
+              id: TurnItemId.make(
+                "turn-item:run:run-1:signal:interrupt-request",
+              ),
               runId: RunId.make("run-1"),
               type: "run_interrupt_request",
               message: "Interrupt requested",
@@ -551,7 +601,9 @@ describe("orchestration V2 TUI presentation", () => {
           },
         ],
       } as unknown as OrchestrationV2ThreadProjection;
-      return presentTuiThread(projected).activities[0]?.payload as { detail?: string };
+      return presentTuiThread(projected).activities[0]?.payload as {
+        detail?: string;
+      };
     };
 
     it("names the key that stops the turn while the notice's run works", () => {
@@ -563,11 +615,15 @@ describe("orchestration V2 TUI presentation", () => {
 
     it("offers nothing once the notice's run has ended", () => {
       expect(stopNotice("completed").detail).toBeUndefined();
-      expect(stopNotice("interrupted", "Loop").detail).toBe("The agent is repeating itself.");
+      expect(stopNotice("interrupted", "Loop").detail).toBe(
+        "The agent is repeating itself.",
+      );
     });
 
     describe("a refused host's Allow", () => {
-      const refusals = (...notices: Array<{ id: string; host: string; allowed?: true }>) => {
+      const refusals = (
+        ...notices: Array<{ id: string; host: string; allowed?: true }>
+      ) => {
         const base = projection();
         const turnItems = notices.map(
           (notice) =>
@@ -596,12 +652,17 @@ describe("orchestration V2 TUI presentation", () => {
         const thread = presentTuiThread(projected);
         return {
           allowable: (thread as { allowableHost?: unknown }).allowableHost,
-          details: thread.activities.map((a) => (a.payload as { detail?: string }).detail),
+          details: thread.activities.map(
+            (a) => (a.payload as { detail?: string }).detail,
+          ),
         };
       };
 
       it("offers the latest refusal and names the key on that notice only", () => {
-        const shown = refusals({ id: "a", host: "a.test" }, { id: "b", host: "b.test" });
+        const shown = refusals(
+          { id: "a", host: "a.test" },
+          { id: "b", host: "b.test" },
+        );
         expect(shown.allowable).toEqual({ itemId: "b", host: "b.test" });
         expect(shown.details).toEqual([undefined, "^X w allows it"]);
       });
@@ -655,18 +716,23 @@ describe("waitsOnBackground", () => {
   it("reads Waiting when only awaited work is left", () => {
     const wait = task("wait");
     expect(
-      waitsOnBackground(row({ pendingBackgroundTasks: [wait], runningBackgroundTasks: [wait] })),
+      waitsOnBackground(
+        row({ pendingBackgroundTasks: [wait], runningBackgroundTasks: [wait] }),
+      ),
     ).toBe(true);
   });
 
-  it("stays Working while a command that is not awaited runs too", () => {
+  it("reads Waiting while a command that is not awaited runs too, as the desktop does", () => {
     const wait = task("wait");
     const command = { taskId: "cmd", taskType: "command_execution" };
     expect(
       waitsOnBackground(
-        row({ pendingBackgroundTasks: [wait], runningBackgroundTasks: [wait, command] }),
+        row({
+          pendingBackgroundTasks: [wait],
+          runningBackgroundTasks: [wait, command],
+        }),
       ),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it("is false with no pending work, and for a usage limit", () => {

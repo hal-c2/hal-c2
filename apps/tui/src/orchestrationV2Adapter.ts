@@ -40,7 +40,10 @@ export interface TuiMachine {
   readonly online: boolean;
 }
 
-export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "snoozedAt"> &
+export type TuiThreadShell = Omit<
+  OrchestrationThreadShell,
+  "snoozedUntil" | "snoozedAt"
+> &
   Pick<OrchestrationV2ThreadShell, "lineage"> & {
     // Always present (null when unset) so client-runtime's snooze helpers accept it.
     readonly snoozedUntil: string | null;
@@ -72,10 +75,15 @@ export type TuiProjectShell = OrchestrationShellSnapshot["projects"][number] & {
   readonly machineId?: string;
 };
 /** A project as lists name it: with its machine when the shell spans several. */
-export const projectLabel = (project: Pick<TuiProjectShell, "title" | "machine">): string =>
+export const projectLabel = (
+  project: Pick<TuiProjectShell, "title" | "machine">,
+): string =>
   project.machine ? `${project.title} · ${project.machine}` : project.title;
 
-export type TuiShellSnapshot = Omit<OrchestrationShellSnapshot, "threads" | "projects"> & {
+export type TuiShellSnapshot = Omit<
+  OrchestrationShellSnapshot,
+  "threads" | "projects"
+> & {
   readonly projects: ReadonlyArray<TuiProjectShell>;
   readonly threads: ReadonlyArray<TuiThreadShell>;
   /** The cluster's machines, this one first; absent while this machine is alone. */
@@ -145,15 +153,19 @@ function shellLatestTurn(
       OrchestrationThreadShell["latestTurn"]
     >["turnId"],
     state: legacyRunState(status),
-    requestedAt: nullableIso(thread.latestRunRequestedAt ?? null) ?? iso(thread.createdAt),
+    requestedAt:
+      nullableIso(thread.latestRunRequestedAt ?? null) ?? iso(thread.createdAt),
     startedAt: nullableIso(thread.latestRunStartedAt ?? null),
     completedAt: nullableIso(thread.latestRunCompletedAt ?? null),
     assistantMessageId: null,
   };
 }
 
-function shellSession(thread: OrchestrationV2ThreadShell): OrchestrationThreadShell["session"] {
-  if (thread.latestRunId === null && thread.activeProviderThreadId === null) return null;
+function shellSession(
+  thread: OrchestrationV2ThreadShell,
+): OrchestrationThreadShell["session"] {
+  if (thread.latestRunId === null && thread.activeProviderThreadId === null)
+    return null;
   const status = thread.activityRunStatus ?? thread.status;
   return {
     threadId: thread.id,
@@ -175,24 +187,25 @@ function shellSession(thread: OrchestrationV2ThreadShell): OrchestrationThreadSh
 }
 
 /**
- * Whether the row's background work is all the thread has left: tasks the MC lists as
- * holding it (`pendingBackgroundTasks`) and nothing else running, as the desktop reads
- * it (sidebar_model.rs). A usage limit is what needs the user, so it never reads Waiting.
+ * Whether the thread is held by background work: any task the MC lists as holding it
+ * (`pendingBackgroundTasks`), whatever else runs beside it, as the desktop reads it
+ * (sidebar_model.rs). A usage limit is what needs the user, so it never reads Waiting.
  */
 export function waitsOnBackground(
   thread: Pick<
     OrchestrationV2ThreadShell,
-    "pendingBackgroundTasks" | "runningBackgroundTasks" | "status" | "lastErrorClass"
+    "pendingBackgroundTasks" | "status" | "lastErrorClass"
   >,
 ): boolean {
-  const pending = thread.pendingBackgroundTasks ?? [];
-  if (pending.length === 0) return false;
-  if (thread.status === "failed" && thread.lastErrorClass === "usage_limit") return false;
-  const held = new Set(pending.map((task) => task.taskId));
-  return (thread.runningBackgroundTasks ?? []).every((task) => held.has(task.taskId));
+  if ((thread.pendingBackgroundTasks ?? []).length === 0) return false;
+  return !(
+    thread.status === "failed" && thread.lastErrorClass === "usage_limit"
+  );
 }
 
-export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiThreadShell {
+export function presentTuiThreadShell(
+  thread: OrchestrationV2ThreadShell,
+): TuiThreadShell {
   return {
     id: thread.id,
     projectId: thread.projectId,
@@ -227,7 +240,9 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
           },
     session: shellSession(thread),
     ...(thread.lastErrorClass ? { lastErrorClass: thread.lastErrorClass } : {}),
-    ...(thread.usageLimitResetAt ? { usageLimitResetAt: thread.usageLimitResetAt } : {}),
+    ...(thread.usageLimitResetAt
+      ? { usageLimitResetAt: thread.usageLimitResetAt }
+      : {}),
     ...(thread.limitRecovery ? { limitRecovery: thread.limitRecovery } : {}),
     ...(thread.lastErrorCode ? { lastErrorCode: thread.lastErrorCode } : {}),
     latestUserMessageAt: nullableIso(thread.latestUserMessageAt),
@@ -237,7 +252,8 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
       thread.pendingRuntimeRequest.kind !== "auth_refresh",
     hasPendingUserInput: thread.pendingRuntimeRequest?.kind === "user_input",
     hasActionableProposedPlan: thread.hasActionableProposedPlan,
-    backgroundLiveness: (thread.pendingBackgroundTasks?.length ?? 0) > 0 ? "working" : null,
+    backgroundLiveness:
+      (thread.pendingBackgroundTasks?.length ?? 0) > 0 ? "working" : null,
     ...(waitsOnBackground(thread) ? { waitingOnBackground: true } : {}),
     ...(thread.moving ? { moving: thread.moving } : {}),
     ...(thread.movedTo ? { movedTo: thread.movedTo } : {}),
@@ -245,7 +261,9 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
   };
 }
 
-export function presentTuiShell(snapshot: OrchestrationV2ShellSnapshot): TuiShellSnapshot {
+export function presentTuiShell(
+  snapshot: OrchestrationV2ShellSnapshot,
+): TuiShellSnapshot {
   const sourceThreads = [...snapshot.threads, ...snapshot.archivedThreads];
   const updatedAt = sourceThreads.reduce(
     (latest, thread) => {
@@ -253,7 +271,8 @@ export function presentTuiShell(snapshot: OrchestrationV2ShellSnapshot): TuiShel
       return candidate > latest ? candidate : latest;
     },
     snapshot.projects.reduce(
-      (latest, project) => (project.updatedAt > latest ? project.updatedAt : latest),
+      (latest, project) =>
+        project.updatedAt > latest ? project.updatedAt : latest,
       "1970-01-01T00:00:00.000Z",
     ),
   );
@@ -283,12 +302,18 @@ function itemStatus(item: OrchestrationV2TurnItem): string {
 }
 
 /** The MC projects a read as a search for the one file it read (acp/thread_runtime.ex). */
-function isFileRead(item: Extract<OrchestrationV2TurnItem, { type: "file_search" }>): boolean {
-  return item.results?.length === 1 && item.results[0]?.fileName === item.pattern;
+function isFileRead(
+  item: Extract<OrchestrationV2TurnItem, { type: "file_search" }>,
+): boolean {
+  return (
+    item.results?.length === 1 && item.results[0]?.fileName === item.pattern
+  );
 }
 
 /** How a subagent stands, as the web's lifecycle row words it (V2LifecycleRow STATUS_VISUALS). */
-function subagentStatusLabel(item: Extract<OrchestrationV2TurnItem, { type: "subagent" }>): string {
+function subagentStatusLabel(
+  item: Extract<OrchestrationV2TurnItem, { type: "subagent" }>,
+): string {
   switch (item.status) {
     case "idle":
       return "Idle · resumable";
@@ -308,24 +333,31 @@ function subagentStatusLabel(item: Extract<OrchestrationV2TurnItem, { type: "sub
   }
 }
 
-const isThinking = (item: Extract<OrchestrationV2TurnItem, { type: "reasoning" }>) =>
-  item.streaming || item.status === "running";
+const isThinking = (
+  item: Extract<OrchestrationV2TurnItem, { type: "reasoning" }>,
+) => item.streaming || item.status === "running";
 
 /**
  * Reasoning reads "Thinking" while it is written; once it is done, what was
  * thought ("Thought" when there are no words).
  */
-function reasoningLabel(item: Extract<OrchestrationV2TurnItem, { type: "reasoning" }>): string {
-  return isThinking(item) ? "Thinking" : thoughtPreview(item.text ?? "", "Thought");
+function reasoningLabel(
+  item: Extract<OrchestrationV2TurnItem, { type: "reasoning" }>,
+): string {
+  return isThinking(item)
+    ? "Thinking"
+    : thoughtPreview(item.text ?? "", "Thought");
 }
 
 /** How an answered approval ended, as its row's status (a pending one carries none). */
 function approvalOutcome(
-  request: OrchestrationV2ThreadProjection["runtimeRequests"][number] | undefined,
+  request:
+    OrchestrationV2ThreadProjection["runtimeRequests"][number] | undefined,
 ): { status?: string } {
   if (!request || request.status === "pending") return {};
   if (request.decision === "decline") return { status: "declined" };
-  if (request.decision === "cancel" || request.status !== "resolved") return { status: "stopped" };
+  if (request.decision === "cancel" || request.status !== "resolved")
+    return { status: "stopped" };
   return { status: "completed" };
 }
 
@@ -336,10 +368,13 @@ function approvalOutcome(
 function fileChangeDiff(
   item: Extract<OrchestrationV2TurnItem, { type: "file_change" }>,
 ): string | null {
-  if (item.diffStr !== undefined && item.diffStr.trim().length > 0) return item.diffStr;
+  if (item.diffStr !== undefined && item.diffStr.trim().length > 0)
+    return item.diffStr;
   if (item.oldStr === undefined && item.newStr === undefined) return null;
   const lines = (text: string | undefined) =>
-    text === undefined || text.length === 0 ? [] : text.replace(/\n$/, "").split("\n");
+    text === undefined || text.length === 0
+      ? []
+      : text.replace(/\n$/, "").split("\n");
   const removed = lines(item.oldStr);
   const added = lines(item.newStr);
   if (removed.length + added.length === 0) return null;
@@ -365,7 +400,9 @@ function diffStatLabel(diff: string): string {
 
 /** "attempt 2 of 5", as far as the provider says. */
 function retryLabel(
-  retry: NonNullable<Extract<OrchestrationV2TurnItem, { type: "error" }>["retry"]>,
+  retry: NonNullable<
+    Extract<OrchestrationV2TurnItem, { type: "error" }>["retry"]
+  >,
 ) {
   return retry.maxAttempts === null
     ? `attempt ${retry.attempt}`
@@ -399,7 +436,11 @@ function itemSummary(item: OrchestrationV2TurnItem): string {
     case "subagent":
       return "Subagent";
     case "dynamic_tool":
-      return halC2ToolOf(item as TurnItemRecord)?.displayName ?? item.toolName ?? "Used tool";
+      return (
+        halC2ToolOf(item as TurnItemRecord)?.displayName ??
+        item.toolName ??
+        "Used tool"
+      );
     case "compaction":
       return "Context compacted";
     case "handoff":
@@ -427,16 +468,25 @@ function itemSummary(item: OrchestrationV2TurnItem): string {
 const SUBAGENT_PLACEHOLDER = /^Child task ended with status\b/i;
 
 /** The run states in which a notice's `interrupt` still stops something. */
-const NOTICE_RUN_WORKING = new Set(["preparing", "starting", "running", "waiting"]);
+const NOTICE_RUN_WORKING = new Set([
+  "preparing",
+  "starting",
+  "running",
+  "waiting",
+]);
 
 /** Esc stops the thread's turn (composerState `interrupt`), the same `run.interrupt` the desktop's Stop sends. */
-const NOTICE_ACTION_HINTS: Record<string, string> = { interrupt: "Esc stops this turn" };
+const NOTICE_ACTION_HINTS: Record<string, string> = {
+  interrupt: "Esc stops this turn",
+};
 
 type SystemNotice = Extract<OrchestrationV2TurnItem, { type: "system_notice" }>;
 
 /** A refused host the notice still offers to allow (`sandbox-host.allow`), until the MC marks it allowed. */
 const allowableHostOf = (item: SystemNotice) =>
-  item.sandboxHost !== undefined && item.allowed !== true && item.actions?.includes("allowHost")
+  item.sandboxHost !== undefined &&
+  item.allowed !== true &&
+  item.actions?.includes("allowHost")
     ? { itemId: item.id as string, host: item.sandboxHost }
     : null;
 
@@ -451,7 +501,9 @@ export function noticeActionHints(
   const run = projection.runs.find((candidate) => candidate.id === item.runId);
   const stop =
     run && NOTICE_RUN_WORKING.has(run.status)
-      ? (item.actions ?? []).flatMap((action) => NOTICE_ACTION_HINTS[action] ?? [])
+      ? (item.actions ?? []).flatMap(
+          (action) => NOTICE_ACTION_HINTS[action] ?? [],
+        )
       : [];
   // ^X w allows the thread's latest refusal, so only that notice names the key.
   // Only a notice that offers it scans for the latest: most notices never do.
@@ -470,7 +522,9 @@ function itemPayload(
   // A command whose exit or output says it failed, or HAL-C2's tool answering with
   // an error, failed though the provider finished it.
   const status =
-    item.status === "completed" && callFailed(item as TurnItemRecord) ? "failed" : itemStatus(item);
+    item.status === "completed" && callFailed(item as TurnItemRecord)
+      ? "failed"
+      : itemStatus(item);
   switch (item.type) {
     case "reasoning":
       // Finished reasoning's label is its text, so it is not previewed twice.
@@ -485,7 +539,9 @@ function itemPayload(
         detail: item.output,
         itemType: item.type,
         status,
-        data: { item: { command: item.input, result: { output: item.output } } },
+        data: {
+          item: { command: item.input, result: { output: item.output } },
+        },
       };
     case "file_change": {
       const diff = fileChangeDiff(item);
@@ -524,7 +580,9 @@ function itemPayload(
       };
     case "subagent": {
       // The model is the subagent's own, never the parent thread's.
-      const model = projection.subagents.find((entry) => entry.id === item.subagentId)?.model;
+      const model = projection.subagents.find(
+        (entry) => entry.id === item.subagentId,
+      )?.model;
       // A subagent that ended shows its answer; one at work, its latest word.
       const settled = !["pending", "running", "waiting"].includes(item.status);
       // The MC's "Child task ended with status …" stands in for no answer at all.
@@ -536,14 +594,20 @@ function itemPayload(
         ? words(item.result) || words(item.progress)
         : words(item.progress) || words(item.result);
       const detail = [model, said || item.prompt]
-        .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
+        .filter(
+          (part): part is string =>
+            typeof part === "string" && part.trim().length > 0,
+        )
         .join(" · ");
       return {
         title: itemSummary(item),
         detail,
         icon: "subagent",
         // An idle subagent waits to be resumed and a waiting one on the user: nothing is running.
-        status: item.status === "idle" || item.status === "waiting" ? "stopped" : status,
+        status:
+          item.status === "idle" || item.status === "waiting"
+            ? "stopped"
+            : status,
         statusLabel: subagentStatusLabel(item),
         childThreadId: item.childThreadId,
         ...(model ? { model } : {}),
@@ -564,15 +628,22 @@ function itemPayload(
         ...(item.appName ? { appName: item.appName } : {}),
         // Why the provider asked, and in Full access which check still did.
         ...(item.reason ? { reason: item.reason } : {}),
-        ...(item.fullAccessOverride ? { fullAccessOverride: item.fullAccessOverride } : {}),
+        ...(item.fullAccessOverride
+          ? { fullAccessOverride: item.fullAccessOverride }
+          : {}),
         // The provider process that asked is gone: nothing can take the answer.
-        ...(request?.responseCapability.type === "not_resumable" ? { notResumable: true } : {}),
+        ...(request?.responseCapability.type === "not_resumable"
+          ? { notResumable: true }
+          : {}),
       };
     }
     case "todo_list": {
-      const plan = projection.plans.find((candidate) => candidate.id === item.planId);
+      const plan = projection.plans.find(
+        (candidate) => candidate.id === item.planId,
+      );
       return {
-        explanation: plan?.kind === "todo_list" ? (plan.explanation ?? null) : null,
+        explanation:
+          plan?.kind === "todo_list" ? (plan.explanation ?? null) : null,
         plan:
           plan?.kind === "todo_list"
             ? plan.steps.map((step) => ({
@@ -614,11 +685,18 @@ function itemPayload(
       // The key leads: the row clips its tail.
       const detail = [
         ...hints,
-        item.title?.trim() && item.title.trim() !== item.message ? item.message : "",
+        item.title?.trim() && item.title.trim() !== item.message
+          ? item.message
+          : "",
       ]
         .filter((part) => part !== "")
         .join(" · ");
-      return { title: itemSummary(item), ...(detail ? { detail } : {}), status, data: item };
+      return {
+        title: itemSummary(item),
+        ...(detail ? { detail } : {}),
+        status,
+        data: item,
+      };
     }
     // The MC titles a run's end "Interrupted" and its message says who stopped it, or why
     // a hook did (turn_writer.ex `stopped_by`). The row leads with the message: it clips its tail.
@@ -649,7 +727,8 @@ function itemActivityKind(
   item: OrchestrationV2TurnItem,
   projection: OrchestrationV2ThreadProjection,
 ): string | null {
-  if (item.type === "user_message" || item.type === "assistant_message") return null;
+  if (item.type === "user_message" || item.type === "assistant_message")
+    return null;
   if (item.type === "checkpoint" || item.type === "proposed_plan") return null;
   // The agent's own step list, as the plan progress reads it (the work log skips it).
   if (item.type === "todo_list") return "turn.plan.updated";
@@ -657,7 +736,9 @@ function itemActivityKind(
     return item.status === "running" ? "task.progress" : "task.completed";
   }
   if (item.type === "approval_request" || item.type === "user_input_request") {
-    const request = projection.runtimeRequests.find((candidate) => candidate.id === item.requestId);
+    const request = projection.runtimeRequests.find(
+      (candidate) => candidate.id === item.requestId,
+    );
     const pending = request?.status === "pending";
     return item.type === "approval_request"
       ? pending
@@ -667,7 +748,9 @@ function itemActivityKind(
         ? "user-input.requested"
         : "user-input.resolved";
   }
-  return item.status === "running" || item.status === "waiting" ? "tool.updated" : "tool.completed";
+  return item.status === "running" || item.status === "waiting"
+    ? "tool.updated"
+    : "tool.completed";
 }
 
 function presentActivity(
@@ -678,7 +761,9 @@ function presentActivity(
   const kind = itemActivityKind(item, projection);
   if (kind === null) return null;
   const createdAt =
-    nullableIso(item.startedAt) ?? nullableIso(item.completedAt) ?? iso(item.updatedAt);
+    nullableIso(item.startedAt) ??
+    nullableIso(item.completedAt) ??
+    iso(item.updatedAt);
   return {
     id: item.id as unknown as OrchestrationThreadActivity["id"],
     tone:
@@ -753,19 +838,32 @@ export function runStopOf(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems">,
 ): TuiRunStop | null {
   const request = projection.turnItems.findLast(
-    (item): item is Extract<OrchestrationV2TurnItem, { type: "run_interrupt_request" }> =>
+    (
+      item,
+    ): item is Extract<
+      OrchestrationV2TurnItem,
+      { type: "run_interrupt_request" }
+    > =>
       item.type === "run_interrupt_request" &&
       item.runId !== null &&
-      projection.runs.some((run) => run.id === item.runId && NOTICE_RUN_WORKING.has(run.status)),
+      projection.runs.some(
+        (run) => run.id === item.runId && NOTICE_RUN_WORKING.has(run.status),
+      ),
   );
   return request === undefined
     ? null
-    : { runId: request.runId!, unresponsive: request.unresponsiveAt !== undefined };
+    : {
+        runId: request.runId!,
+        unresponsive: request.unresponsiveAt !== undefined,
+      };
 }
 
-function allowableHostExtras(projection: Pick<OrchestrationV2ThreadProjection, "turnItems">) {
+function allowableHostExtras(
+  projection: Pick<OrchestrationV2ThreadProjection, "turnItems">,
+) {
   const latest = projection.turnItems.findLast(
-    (item): item is SystemNotice => item.type === "system_notice" && allowableHostOf(item) !== null,
+    (item): item is SystemNotice =>
+      item.type === "system_notice" && allowableHostOf(item) !== null,
   );
   const allowable = latest ? allowableHostOf(latest) : null;
   return allowable ? { allowableHost: allowable } : {};
@@ -802,7 +900,8 @@ export interface TuiQueuedMessage {
 }
 
 /** How a user's message reached the agent: queued, steered, or queued then promoted. */
-export type TuiMessageIntent = "queued_turn" | "steer" | "promoted_queued_to_steer";
+export type TuiMessageIntent =
+  "queued_turn" | "steer" | "promoted_queued_to_steer";
 
 type ProjectedMessage = OrchestrationV2ThreadProjection["messages"][number];
 
@@ -821,11 +920,13 @@ function storedNotice(
   if (message.role !== "user") return null;
   if (message.createdBy === "agent") {
     // Another agent's message names its thread, or came in over MCP.
-    if (message.creationSource !== "provider" || message.senderThreadId) return null;
+    if (message.creationSource !== "provider" || message.senderThreadId)
+      return null;
     return {
       source: { kind: "background_task" },
       outcome: "updated",
-      summary: "Background activity updated" as OrchestrationV2Notification["summary"],
+      summary:
+        "Background activity updated" as OrchestrationV2Notification["summary"],
     };
   }
   if (message.createdBy !== "system") return null;
@@ -833,8 +934,14 @@ function storedNotice(
   if (!match) return null;
   const title = match[1]!.trim() || "Delegated task";
   const status = match[2]!;
-  const outcome = status === "completed" || status === "failed" ? status : "cancelled";
-  const ended = outcome === "completed" ? "finished" : outcome === "failed" ? "failed" : "stopped";
+  const outcome =
+    status === "completed" || status === "failed" ? status : "cancelled";
+  const ended =
+    outcome === "completed"
+      ? "finished"
+      : outcome === "failed"
+        ? "failed"
+        : "stopped";
   return {
     source: { kind: "delegated_task", taskIds: [] },
     outcome,
@@ -899,11 +1006,18 @@ function waitingNoticeActivities(
   projection: OrchestrationV2ThreadProjection,
 ): OrchestrationThreadActivity[] {
   const queued = new Set(
-    projection.runs.filter((run) => run.status === "queued").map((run) => run.id as string),
+    projection.runs
+      .filter((run) => run.status === "queued")
+      .map((run) => run.id as string),
   );
   return projection.messages.flatMap((message, index) => {
     const notification = message.notification;
-    if (notification == null || message.runId === null || !queued.has(message.runId)) return [];
+    if (
+      notification == null ||
+      message.runId === null ||
+      !queued.has(message.runId)
+    )
+      return [];
     const item = {
       id: `turn-item:waiting-notice:${message.id}`,
       threadId: message.threadId,
@@ -956,7 +1070,8 @@ export function compactsRun(
     readonly attachments?: ReadonlyArray<unknown>;
   }>,
 ): boolean {
-  const message = run && messages.find((candidate) => candidate.id === run.userMessageId);
+  const message =
+    run && messages.find((candidate) => candidate.id === run.userMessageId);
   return (
     message !== undefined &&
     (message.attachments?.length ?? 0) === 0 &&
@@ -964,7 +1079,9 @@ export function compactsRun(
   );
 }
 
-export function presentTuiThread(projection: OrchestrationV2ThreadProjection): OrchestrationThread {
+export function presentTuiThread(
+  projection: OrchestrationV2ThreadProjection,
+): OrchestrationThread {
   const thread = projection.thread;
   const queuedRuns = new Map(
     projection.runs
@@ -975,12 +1092,15 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
   for (const turnItem of projection.turnItems) {
     if (turnItem.type !== "user_message") continue;
     const intent = turnItem.inputIntent;
-    if (intent !== "turn_start") intents.set(turnItem.messageId as string, intent);
+    if (intent !== "turn_start")
+      intents.set(turnItem.messageId as string, intent);
   }
   // A reply a steer interrupted mid-way: the MC names the steer on the run it cut off
   // (a stop, a crash or a restart of the MC leaves no such mark).
   const steered = new Set(
-    projection.runs.flatMap((run) => (run.steeredByRunId ? [run.id as string] : [])),
+    projection.runs.flatMap((run) =>
+      run.steeredByRunId ? [run.id as string] : [],
+    ),
   );
   const cutOff = new Set(
     projection.turnItems.flatMap((item) =>
@@ -993,24 +1113,32 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
   );
   // The provider thread carries the context it has used; a model change keeps the thread.
   const providerThread =
-    projection.providerThreads.find((entry) => entry.id === thread.activeProviderThreadId) ??
-    projection.providerThreads.at(-1);
+    projection.providerThreads.find(
+      (entry) => entry.id === thread.activeProviderThreadId,
+    ) ?? projection.providerThreads.at(-1);
   // The latest run's token totals ride beside the fill: a run's total is not how full the
   // context is, so they stay separate numbers (Cursor reports both).
   const runTotals = providerThread
     ? projection.providerTurns
-        .filter((turn) => turn.providerThreadId === providerThread.id && turn.tokenUsage)
+        .filter(
+          (turn) =>
+            turn.providerThreadId === providerThread.id && turn.tokenUsage,
+        )
         .toSorted((a, b) => a.ordinal - b.ordinal)
         .at(-1)?.tokenUsage
     : undefined;
   const contextUsage = providerThread?.contextUsage
     ? {
         ...providerThread.contextUsage,
-        ...(runTotals?.inputTokens !== undefined ? { inputTokens: runTotals.inputTokens } : {}),
+        ...(runTotals?.inputTokens !== undefined
+          ? { inputTokens: runTotals.inputTokens }
+          : {}),
         ...(runTotals?.cachedInputTokens !== undefined
           ? { cachedInputTokens: runTotals.cachedInputTokens }
           : {}),
-        ...(runTotals?.outputTokens !== undefined ? { outputTokens: runTotals.outputTokens } : {}),
+        ...(runTotals?.outputTokens !== undefined
+          ? { outputTokens: runTotals.outputTokens }
+          : {}),
       }
     : null;
   // A queued message is not a turn yet: the latest turn is the newest run that began.
@@ -1040,18 +1168,25 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
   const proposedPlans = projection.plans.flatMap((plan) => {
     if (plan.kind !== "proposed_plan") return [];
     const item = projection.turnItems.findLast(
-      (candidate) => candidate.type === "proposed_plan" && candidate.planId === plan.id,
+      (candidate) =>
+        candidate.type === "proposed_plan" && candidate.planId === plan.id,
     );
     const updatedAt = item ? iso(item.updatedAt) : iso(projection.updatedAt);
     return [
       {
         id: plan.id as unknown as OrchestrationThread["proposedPlans"][number]["id"],
-        turnId: plan.runId as unknown as OrchestrationThread["proposedPlans"][number]["turnId"],
-        planMarkdown: plan.markdown as OrchestrationThread["proposedPlans"][number]["planMarkdown"],
+        turnId:
+          plan.runId as unknown as OrchestrationThread["proposedPlans"][number]["turnId"],
+        planMarkdown:
+          plan.markdown as OrchestrationThread["proposedPlans"][number]["planMarkdown"],
         implementedAt:
-          plan.status === "completed" || plan.status === "superseded" ? updatedAt : null,
+          plan.status === "completed" || plan.status === "superseded"
+            ? updatedAt
+            : null,
         implementationThreadId: null,
-        createdAt: item ? (nullableIso(item.startedAt) ?? updatedAt) : updatedAt,
+        createdAt: item
+          ? (nullableIso(item.startedAt) ?? updatedAt)
+          : updatedAt,
         updatedAt,
       },
     ];
@@ -1070,7 +1205,9 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
           activeTurnId: runtime.activeRunId as unknown as NonNullable<
             OrchestrationThread["session"]
           >["activeTurnId"],
-          lastError: runtime.lastError as NonNullable<OrchestrationThread["session"]>["lastError"],
+          lastError: runtime.lastError as NonNullable<
+            OrchestrationThread["session"]
+          >["lastError"],
           updatedAt: runtime.updatedAt,
         };
   return {
@@ -1099,14 +1236,19 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
             completedAt: latestRun.completedAt,
             assistantMessageId: latestRun.assistantMessageId,
             // A run the MC cut off says which (the timeline names it, not the user).
-            ...(latestRun.cutOffBy === undefined ? {} : { cutOffBy: latestRun.cutOffBy }),
+            ...(latestRun.cutOffBy === undefined
+              ? {}
+              : { cutOffBy: latestRun.cutOffBy }),
             ...(latestRun.sourcePlanRef === undefined
               ? {}
               : {
                   sourceProposedPlan: {
                     threadId: latestRun.sourcePlanRef.threadId,
-                    planId: latestRun.sourcePlanRef.planId as unknown as NonNullable<
-                      NonNullable<OrchestrationThread["latestTurn"]>["sourceProposedPlan"]
+                    planId: latestRun.sourcePlanRef
+                      .planId as unknown as NonNullable<
+                      NonNullable<
+                        OrchestrationThread["latestTurn"]
+                      >["sourceProposedPlan"]
                     >["planId"],
                   },
                 }),
@@ -1135,12 +1277,15 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       role: message.role,
       text: message.text,
       attachments: message.attachments,
-      turnId: message.runId as unknown as OrchestrationThread["messages"][number]["turnId"],
+      turnId:
+        message.runId as unknown as OrchestrationThread["messages"][number]["turnId"],
       streaming: message.streaming,
       createdAt: iso(message.createdAt),
       updatedAt: iso(message.updatedAt),
       // Another agent's thread sent this message (a subagent reporting to its parent).
-      ...(message.senderThreadId ? { senderThreadId: message.senderThreadId } : {}),
+      ...(message.senderThreadId
+        ? { senderThreadId: message.senderThreadId }
+        : {}),
       ...(intents.has(message.id) ? { intent: intents.get(message.id)! } : {}),
       ...(cutOff.has(message.id) ? { cutOff: true } : {}),
       // Still waiting for its turn.
@@ -1213,25 +1358,27 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       ? { queueHeld: true as const }
       : {}),
     ...(runStop === null ? {} : { runStop }),
-    ...(latestRun?.status === "interrupted" && !projection.runs.some(isActiveRun)
+    ...(latestRun?.status === "interrupted" &&
+    !projection.runs.some(isActiveRun)
       ? { resumableRunId: latestRun.runId as string }
       : {}),
     ...allowableHostExtras(projection),
-    checkpoints: deriveThreadCheckpointSummaries(projection).flatMap((checkpoint) =>
-      checkpoint.status === "stale"
-        ? []
-        : [
-            {
-              turnId:
-                checkpoint.runId as unknown as OrchestrationThread["checkpoints"][number]["turnId"],
-              checkpointTurnCount: checkpoint.checkpointTurnCount,
-              checkpointRef: checkpoint.checkpointRef,
-              status: checkpoint.status,
-              files: checkpoint.files,
-              assistantMessageId: checkpoint.assistantMessageId,
-              completedAt: checkpoint.completedAt,
-            },
-          ],
+    checkpoints: deriveThreadCheckpointSummaries(projection).flatMap(
+      (checkpoint) =>
+        checkpoint.status === "stale"
+          ? []
+          : [
+              {
+                turnId:
+                  checkpoint.runId as unknown as OrchestrationThread["checkpoints"][number]["turnId"],
+                checkpointTurnCount: checkpoint.checkpointTurnCount,
+                checkpointRef: checkpoint.checkpointRef,
+                status: checkpoint.status,
+                files: checkpoint.files,
+                assistantMessageId: checkpoint.assistantMessageId,
+                completedAt: checkpoint.completedAt,
+              },
+            ],
     ),
     session,
   };

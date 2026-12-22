@@ -59,7 +59,7 @@ const WAITING: ThreadStatus = {
   color: "green",
   bold: false,
   label: "Waiting",
-  rank: 3,
+  rank: 4,
 };
 const CONNECTING: ThreadStatus = {
   key: "connecting",
@@ -67,7 +67,7 @@ const CONNECTING: ThreadStatus = {
   color: "cyan",
   bold: false,
   label: "Connecting",
-  rank: 4,
+  rank: 5,
 };
 const ERRORED: ThreadStatus = {
   key: "error",
@@ -75,7 +75,7 @@ const ERRORED: ThreadStatus = {
   color: "red",
   bold: true,
   label: "Error",
-  rank: 5,
+  rank: 6,
 };
 const READY: ThreadStatus = {
   key: "ready",
@@ -83,7 +83,7 @@ const READY: ThreadStatus = {
   color: "cyan",
   bold: false,
   label: "Ready",
-  rank: 6,
+  rank: 7,
 };
 const COMPLETED: ThreadStatus = {
   key: "completed",
@@ -91,7 +91,7 @@ const COMPLETED: ThreadStatus = {
   color: "green",
   bold: false,
   label: "Completed",
-  rank: 7,
+  rank: 8,
 };
 const IDLE: ThreadStatus = {
   key: "idle",
@@ -99,7 +99,7 @@ const IDLE: ThreadStatus = {
   color: "gray",
   bold: false,
   label: "Idle",
-  rank: 8,
+  rank: 9,
 };
 
 /** Every thread-status dot glyph, for the single-column width guard in tests. */
@@ -120,10 +120,16 @@ export const THREAD_STATUS_GLYPHS: ReadonlyArray<string> = [
  * Resolve a thread's status to a dot, in the same priority order the web sidebar
  * uses. Always returns a status (idle is the fallback) so list rows show a dot.
  */
-export function resolveThreadStatus(thread: OrchestrationThreadShell): ThreadStatus {
+export function resolveThreadStatus(
+  thread: OrchestrationThreadShell,
+): ThreadStatus {
   // On its way to another machine: nothing else can happen to it until it arrives.
   if (thread.moving) {
-    return { ...CONNECTING, key: "moving", label: `Moving to ${thread.moving.label}` };
+    return {
+      ...CONNECTING,
+      key: "moving",
+      label: `Moving to ${thread.moving.label}`,
+    };
   }
   if (thread.hasPendingApprovals) return PENDING_APPROVAL;
   if (thread.hasPendingUserInput) return AWAITING_INPUT;
@@ -364,18 +370,25 @@ const COLOUR_THEMES = {
 export type ColourThemeId = keyof typeof COLOUR_THEMES;
 
 /** The themes the user can pick, in the picker's order (NO_COLOR is not one of them). */
-export const COLOUR_THEME_CHOICES: ReadonlyArray<{ id: ColourThemeId; label: string }> = (
-  ["terminal", "solarized", "gruvbox"] as const
-).map((id) => ({ id, label: COLOUR_THEMES[id].label }));
+export const COLOUR_THEME_CHOICES: ReadonlyArray<{
+  id: ColourThemeId;
+  label: string;
+}> = (["terminal", "solarized", "gruvbox"] as const).map((id) => ({
+  id,
+  label: COLOUR_THEMES[id].label,
+}));
 
 /** `NO_COLOR` (https://no-color.org): set to anything but the empty string. */
-export const noColorRequested = (env: Readonly<Record<string, string | undefined>>): boolean =>
-  env.NO_COLOR !== undefined && env.NO_COLOR !== "";
+export const noColorRequested = (
+  env: Readonly<Record<string, string | undefined>>,
+): boolean => env.NO_COLOR !== undefined && env.NO_COLOR !== "";
 
 /** A theme an environment publishes, by its id, as the picker and `theme` state name it. */
 export const environmentThemeKey = (id: string) => `environment:${id}`;
 
-const startingTheme: ColourThemeId = noColorRequested(process.env) ? "none" : "terminal";
+const startingTheme: ColourThemeId = noColorRequested(process.env)
+  ? "none"
+  : "terminal";
 
 /** A built-in theme's id, or `environmentThemeKey` of a published one. */
 let colourTheme: string = startingTheme;
@@ -391,7 +404,10 @@ export const THEME: Palette = COLOUR_THEMES[startingTheme].palette();
 
 function paintWith(id: string, palette: Palette): void {
   colourTheme = id;
-  Object.assign(THEME as { -readonly [K in keyof Palette]: Palette[K] }, palette);
+  Object.assign(
+    THEME as { -readonly [K in keyof Palette]: Palette[K] },
+    palette,
+  );
 }
 
 /** Switch the palette; the host repaints what it already drew (`theme.set`). */
@@ -403,7 +419,8 @@ export function setColourTheme(id: ColourThemeId): void {
 export function setEnvironmentTheme(theme: EnvironmentTheme): void {
   const roles = environmentThemePalette(theme);
   const palette = { ...roles } as Record<keyof Palette, string | RGBA>;
-  for (const role of Object.keys(roles) as Array<keyof Palette>) palette[role] = rgb(roles[role]);
+  for (const role of Object.keys(roles) as Array<keyof Palette>)
+    palette[role] = rgb(roles[role]);
   paintWith(environmentThemeKey(theme.id), palette as Palette);
 }
 
