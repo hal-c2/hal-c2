@@ -16,6 +16,7 @@ import {
   presentTuiShell,
   compactsRun,
   presentTuiThread,
+  waitsOnBackground,
   type TuiQueuedMessage,
   type TuiThreadExtras,
 } from "./orchestrationV2Adapter.ts";
@@ -633,5 +634,51 @@ describe("compactsRun", () => {
   it("is false without a run or before its message is read", () => {
     expect(compactsRun(undefined, [{ id: "m", text: "/compact" }])).toBe(false);
     expect(compactsRun(run, [])).toBe(false);
+  });
+});
+
+describe("waitsOnBackground", () => {
+  const task = (taskId: string, awaited = true) => ({
+    taskId,
+    taskType: "dynamic_tool",
+    ...(awaited ? { awaited: true as const } : {}),
+  });
+  const row = (over: Record<string, unknown>) =>
+    ({
+      status: "running",
+      lastErrorClass: null,
+      pendingBackgroundTasks: [],
+      runningBackgroundTasks: [],
+      ...over,
+    }) as never;
+
+  it("reads Waiting when only awaited work is left", () => {
+    const wait = task("wait");
+    expect(
+      waitsOnBackground(row({ pendingBackgroundTasks: [wait], runningBackgroundTasks: [wait] })),
+    ).toBe(true);
+  });
+
+  it("stays Working while a command that is not awaited runs too", () => {
+    const wait = task("wait");
+    const command = { taskId: "cmd", taskType: "command_execution" };
+    expect(
+      waitsOnBackground(
+        row({ pendingBackgroundTasks: [wait], runningBackgroundTasks: [wait, command] }),
+      ),
+    ).toBe(false);
+  });
+
+  it("is false with no pending work, and for a usage limit", () => {
+    expect(waitsOnBackground(row({}))).toBe(false);
+    expect(
+      waitsOnBackground(
+        row({
+          status: "failed",
+          lastErrorClass: "usage_limit",
+          pendingBackgroundTasks: [task("wait")],
+        }),
+      ),
+    ).toBe(false);
   });
 });

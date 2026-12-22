@@ -53,6 +53,14 @@ const WORKING: ThreadStatus = {
   label: "Working",
   rank: 3,
 };
+const WAITING: ThreadStatus = {
+  key: "waiting",
+  glyph: "◐",
+  color: "green",
+  bold: false,
+  label: "Waiting",
+  rank: 3,
+};
 const CONNECTING: ThreadStatus = {
   key: "connecting",
   glyph: "◌",
@@ -100,6 +108,7 @@ export const THREAD_STATUS_GLYPHS: ReadonlyArray<string> = [
   AWAITING_INPUT,
   PLAN_READY,
   WORKING,
+  WAITING,
   CONNECTING,
   ERRORED,
   READY,
@@ -119,6 +128,7 @@ export function resolveThreadStatus(thread: OrchestrationThreadShell): ThreadSta
   if (thread.hasPendingApprovals) return PENDING_APPROVAL;
   if (thread.hasPendingUserInput) return AWAITING_INPUT;
   if (thread.hasActionableProposedPlan) return PLAN_READY;
+  if (thread.waitingOnBackground) return WAITING;
   switch (thread.session?.status) {
     case "running":
       return WORKING;

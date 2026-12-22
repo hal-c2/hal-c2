@@ -1258,6 +1258,64 @@ step(
   },
 );
 
+// The MC lists the call a turn is blocked on as awaited work and nothing else runs
+// (`BackgroundWork.thread_waits/2`), which the adapter turns into `waitingOnBackground`.
+step(
+  "the agent of {string} is waiting on a task it delegated and doing nothing else",
+  (ctx: ThreadsWorld, title: string) => {
+    Object.assign(threadNamed(ctx, title), {
+      session: { status: "running" },
+      waitingOnBackground: true,
+    });
+    ctx.subject = title;
+  },
+);
+
+step(
+  "it reads {string} again once the task ends and the turn carries on",
+  async (ctx: ThreadsWorld, label: string) => {
+    const title = ctx.subject!;
+    change(ctx, () => {
+      threadNamed(ctx, title).waitingOnBackground = false;
+    });
+    await flush(ctx);
+    await expectRowReads(ctx, title, label);
+    // The turn waits on a task once more for what follows.
+    change(ctx, () => {
+      threadNamed(ctx, title).waitingOnBackground = true;
+    });
+    await flush(ctx);
+  },
+);
+
+step("an approval or a question still wins over Waiting", async (ctx: ThreadsWorld) => {
+  const title = ctx.subject!;
+  await expectRowReads(ctx, title, "Waiting");
+  const thread = threadNamed(ctx, title);
+  for (const [flag, label] of [
+    ["hasPendingApprovals", "Pending approval"],
+    ["hasPendingUserInput", "Awaiting input"],
+  ] as const) {
+    change(ctx, () => {
+      thread.hasPendingApprovals = false;
+      thread.hasPendingUserInput = false;
+      thread[flag] = true;
+    });
+    await flush(ctx);
+    await expectRowReads(ctx, title, label);
+  }
+});
+
+async function expectRowReads(ctx: World, title: string, label: string): Promise<void> {
+  expect(listedRow(ctx, title)?.thread.statusLabel).toBe(label);
+  const lines = (await snapshot(ctx)).split("\n");
+  expect(
+    rowLineYs(ctx, title)
+      .map((y) => lines[y])
+      .join("\n"),
+  ).toContain(label);
+}
+
 step("{string} is shown as waiting for an answer", async (ctx: World, title: string) => {
   expect(listedRow(ctx, title)?.thread.statusLabel).toBe("Awaiting input");
   const lines = (await snapshot(ctx)).split("\n");

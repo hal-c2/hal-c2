@@ -58,6 +58,8 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     readonly moving?: OrchestrationV2ThreadMoveTarget | null;
     /** Set on the row a machine keeps for a thread that left (clusterClient.ts: `movedAway`). */
     readonly movedTo?: OrchestrationV2ThreadMoveTarget | null;
+    /** Only awaited background work is left: the thread reads Waiting, not Working. */
+    readonly waitingOnBackground?: boolean;
     /** The plugin that started it, such as a code review. */
     readonly plugin?: ThreadPluginMark | null;
     /** The label of the machine it lives on, when the shell spans several. */
@@ -172,6 +174,24 @@ function shellSession(thread: OrchestrationV2ThreadShell): OrchestrationThreadSh
   };
 }
 
+/**
+ * Whether the row's background work is all the thread has left: tasks the MC lists as
+ * holding it (`pendingBackgroundTasks`) and nothing else running, as the desktop reads
+ * it (sidebar_model.rs). A usage limit is what needs the user, so it never reads Waiting.
+ */
+export function waitsOnBackground(
+  thread: Pick<
+    OrchestrationV2ThreadShell,
+    "pendingBackgroundTasks" | "runningBackgroundTasks" | "status" | "lastErrorClass"
+  >,
+): boolean {
+  const pending = thread.pendingBackgroundTasks ?? [];
+  if (pending.length === 0) return false;
+  if (thread.status === "failed" && thread.lastErrorClass === "usage_limit") return false;
+  const held = new Set(pending.map((task) => task.taskId));
+  return (thread.runningBackgroundTasks ?? []).every((task) => held.has(task.taskId));
+}
+
 export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiThreadShell {
   return {
     id: thread.id,
@@ -218,6 +238,7 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
     hasPendingUserInput: thread.pendingRuntimeRequest?.kind === "user_input",
     hasActionableProposedPlan: thread.hasActionableProposedPlan,
     backgroundLiveness: (thread.pendingBackgroundTasks?.length ?? 0) > 0 ? "working" : null,
+    ...(waitsOnBackground(thread) ? { waitingOnBackground: true } : {}),
     ...(thread.moving ? { moving: thread.moving } : {}),
     ...(thread.movedTo ? { movedTo: thread.movedTo } : {}),
     ...(thread.plugin ? { plugin: thread.plugin } : {}),

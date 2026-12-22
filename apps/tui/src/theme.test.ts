@@ -35,6 +35,20 @@ describe("resolveThreadStatus", () => {
     expect(resolveThreadStatus(tshell({ hasPendingUserInput: true })).key).toBe("awaiting-input");
   });
 
+  it("Given only awaited background work, then it reads Waiting, not Working", () => {
+    const status = resolveThreadStatus(
+      tshell({ waitingOnBackground: true, session: { status: "running" } as never }),
+    );
+    expect(status.key).toBe("waiting");
+    expect(status.label).toBe("Waiting");
+  });
+
+  it("Given a pending approval and awaited work, then the approval wins", () => {
+    expect(
+      resolveThreadStatus(tshell({ hasPendingApprovals: true, waitingOnBackground: true })).key,
+    ).toBe("pending-approval");
+  });
+
   it("Given a running session and no flags, then it resolves to working", () => {
     expect(resolveThreadStatus(tshell({ session: { status: "running" } as never })).key).toBe(
       "working",
