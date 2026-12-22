@@ -116,9 +116,11 @@ Item {
     readonly property bool hasDetail: detailProject.length > 0 || branchName.length > 0
     // DIRECTION's 44px slot: two 20px actions and the gap between them.
     readonly property int slotWidth: Theme.icon.lg * 2 + Theme.space.xs
-    // The slot holding only the age or the state: 28px for either, so the
-    // title and the marks stay put when a thread starts or stops.
-    readonly property int restingSlotWidth: Theme.icon.lg + Theme.space.sm
+    // The slot holding only the age or the state: 28px, or the age's own
+    // width where that is more (large text, "11mo"). It is measured while the
+    // state shows too, so the title and the marks stay put when a thread
+    // starts or stops.
+    readonly property int restingSlotWidth: Math.max(Theme.icon.lg + Theme.space.sm, Math.ceil(ageText.implicitWidth))
 
     function relativeAge(iso, now) {
         if (!iso) {
@@ -157,9 +159,10 @@ Item {
         row.snoozeRequested(p.x, p.y);
     }
 
-    // Two lines and their padding (52 at the default type), or one sidebar row's height.
+    // Two lines and their padding (52 at the default type), or one sidebar
+    // row's height, which large text outgrows.
     // TODO(hal-c2/ljos-ui#1303): follow macOS NSTableViewDefaultSizeMode (24 / 28 / 32) once exposed.
-    implicitHeight: slim ? Theme.control.md : Theme.space.sm * 2 + Theme.type.body.lineHeight + Theme.space.xxs + Theme.type.meta.lineHeight
+    implicitHeight: slim ? Math.max(Theme.control.md, Theme.type.body.lineHeight + Theme.space.xs) : Theme.space.sm * 2 + Theme.type.body.lineHeight + Theme.space.xxs + Theme.type.meta.lineHeight
     Accessible.role: Accessible.ListItem
     Accessible.name: item.title
     Accessible.description: [statusWord, unsentDraft ? qsTr("Unsent draft") : "", projectName, branchName].filter(part => part.length > 0).join(", ")
@@ -356,6 +359,8 @@ Item {
             spacing: Theme.space.xxs
 
             Text {
+                id: cardTitle
+
                 objectName: "cardTitle"
                 Layout.fillWidth: true
                 text: row.oneLineTitle
@@ -434,9 +439,14 @@ Item {
 
         // The status slot: one thing at a time. It takes DIRECTION's 44px
         // for the actions and the jump key, which the pointer or a key
-        // brings; the age and the state share 28px, so a thread changing
-        // state moves nothing, and the title gets the rest.
+        // brings; the age and the state share one width, so a thread changing
+        // state moves nothing, and the title gets the rest. Both sit on the
+        // title's line, as the project's mark does.
         Item {
+            id: statusSlot
+
+            readonly property real titleCenter: lines.y + cardTitle.y + cardTitle.height / 2
+
             objectName: "statusSlot"
             // The discard action takes a third place beside the two.
             implicitWidth: row.slot === "age" || row.slot === "status" ? row.restingSlotWidth
@@ -538,7 +548,7 @@ Item {
             ShellButton {
                 objectName: "wokeDismiss"
                 anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
+                y: Math.round(statusSlot.titleCenter - height / 2)
                 visible: row.slot === "status" && row.threadState === "woke"
                 subtle: true
                 focusPolicy: Qt.NoFocus
@@ -559,19 +569,18 @@ Item {
                 Accessible.name: row.spokenStatus
                 anchors.right: parent.right
                 anchors.rightMargin: (Theme.icon.lg - size) / 2
-                anchors.verticalCenter: parent.verticalCenter
+                y: Math.round(statusSlot.titleCenter - height / 2)
                 visible: row.slot === "status" && row.threadState !== "woke"
                 agentState: row.threadState
                 color: row.emphasized ? row.selectedForeground : AgentState.color(row.threadState)
             }
 
-            // Never elided: an age wider than the resting slot ("11mo")
-            // reaches into the gap before the title instead.
+            // Never elided: the title gives way to it.
             Text {
                 id: ageText
                 objectName: "rowAge"
                 anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
+                y: lines.y + cardTitle.y + cardTitle.baselineOffset - baselineOffset
                 visible: row.slot === "age"
                 text: row.ageLabel
                 color: row.emphasized ? row.selectedForeground : row.tertiaryColor

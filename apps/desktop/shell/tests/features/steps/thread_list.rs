@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 use chrono::{DateTime, Datelike, Duration, NaiveTime, TimeZone, Utc};
 use hal_c2_shell::controllers::navigation::{Navigation, Route};
+use hal_c2_shell::controllers::settings::Settings;
 use serde_json::{Map, Value, json};
 
 use super::settings_rows::turn_row;
@@ -1532,6 +1533,31 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
+    steps.step(
+        "the interface text is as large as it goes",
+        |world, _, _| {
+            // MAX_INTERFACE_FONT_SIZE in packages/contracts/src/settings.ts.
+            const LARGEST: i64 = 20;
+            let engine = world.engine().clone();
+            Settings::of(&engine).set(&engine, "fontSizeInterface", json!(LARGEST));
+            world.pump()?;
+            world.wait_for("the interface's text to grow", |w| {
+                w.state("theme")["fontSizes"]["interface"] == json!(LARGEST)
+            })
+        },
+    );
+    steps.step(
+        &format!("the thread {Q} in {Q} was last worked on (\\d+) months ago"),
+        |world, c, _| {
+            let months: i64 = c[2].parse().unwrap_or(0);
+            let worked = world.now() - Duration::days(months * 30 + 1);
+            world.part::<RowItem>().0 = json!({
+                "title": c[0], "branch": "main", "status": "ready",
+                "updatedAt": iso(worked), "_project": c[1],
+            });
+            Ok(())
+        },
+    );
     steps.step("the user looks at its row in the thread list", |world, _, _| {
         let item = world.part::<RowItem>().0.clone();
         let project = text(&item["_project"]);
@@ -1555,6 +1581,45 @@ pub fn register(steps: &mut Steps) {
         let title = brick.item(world, "cardTitle")?;
         let read = brick.text_of(world, title, "text");
         expect!(read == c[0], "the first line reads {read}");
+        Ok(())
+    });
+    steps.step(
+        &format!("the title is cut short before the time {Q}"),
+        |world, c, _| {
+            let Some(brick) = world.part::<Shown>().0 else {
+                fail!("no row is shown");
+            };
+            let (title, age) = (
+                brick.item(world, "cardTitle")?,
+                brick.item(world, "rowAge")?,
+            );
+            let read = brick.text_of(world, age, "text");
+            let (title_end, _) = brick.at(world, title, 1.0, 0.0)?;
+            let (age_start, _) = brick.at(world, age, 0.0, 0.0)?;
+            expect!(
+                read == c[0]
+                    && brick.flag(world, title, "truncated")
+                    && age_start - title_end >= 8.0,
+                "the time reads {read}, {} px after the title",
+                age_start - title_end
+            );
+            Ok(())
+        },
+    );
+    steps.step("the title and the time stand on one line", |world, _, _| {
+        let Some(brick) = world.part::<Shown>().0 else {
+            fail!("no row is shown");
+        };
+        let mut baselines = Vec::new();
+        for name in ["cardTitle", "rowAge"] {
+            let item = brick.item(world, name)?;
+            let offset = brick.read(world, item, "baselineOffset").to_number();
+            baselines.push(brick.at_px(world, item, 0.0, offset)?.1);
+        }
+        expect!(
+            (baselines[0] - baselines[1]).abs() < 0.5,
+            "their baselines are at {baselines:?}"
+        );
         Ok(())
     });
     steps.step(&format!("its second line reads {Q}"), |world, c, _| {

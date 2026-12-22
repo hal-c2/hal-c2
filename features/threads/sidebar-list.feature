@@ -918,6 +918,15 @@ Feature: The thread list
     Then the row's first line reads "Fix the cart"
     And its second line reads "shop · feature/cart"
 
+  # #3715: at large text the time covered the end of the title.
+  @desktop @mobile @backlog-mobile
+  Scenario: A thread row's time keeps clear of a long title at large text
+    Given the interface text is as large as it goes
+    And the thread "Keep the terminal's scrollback when it reopens" in "shop" was last worked on 11 months ago
+    When the user looks at its row in the thread list
+    Then the title is cut short before the time "11mo"
+    And the title and the time stand on one line
+
   # Upstream #25415: phone rows lead with the title beside the project icon and drop the branch;
   # the line under it names the machine, pull request and provider.
   @backlog @mobile

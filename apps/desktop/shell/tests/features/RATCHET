@@ -3952,6 +3952,7 @@ threads/sidebar-list.feature: A project rename the environment refuses is report
 threads/sidebar-list.feature: A remembered project filter waits until every environment has reported
 threads/sidebar-list.feature: A settled thread's age counts from when it settled
 threads/sidebar-list.feature: A thread row reads its title first, then its project and branch
+threads/sidebar-list.feature: A thread row's time keeps clear of a long title at large text
 threads/sidebar-list.feature: A thread that stops working waits briefly before it leaves Working [it asks for approval, moves to the inbox at once]
 threads/sidebar-list.feature: A thread that stops working waits briefly before it leaves Working [its next run starts, never leaves the Working section]
 threads/sidebar-list.feature: A thread that stops working waits briefly before it leaves Working [nothing else happens, moves to the inbox once the two seconds are up]
