@@ -213,6 +213,7 @@ composer/model-and-mode.feature:The user chooses a model with the keyboard
 composer/model-and-mode.feature:The user moves between providers*
 composer/model-and-mode.feature:The user jumps to a model*
 composer/model-and-mode.feature:The model picker shortcut*
+composer/model-and-mode.feature:The model picker says which version an alias runs
 composer/model-and-mode.feature:The user switches the model*
 composer/model-and-mode.feature:Models from unavailable providers*
 composer/model-and-mode.feature:Models are grouped by provider

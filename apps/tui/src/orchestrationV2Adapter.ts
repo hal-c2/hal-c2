@@ -20,6 +20,7 @@ import {
 } from "@hal-c2/client-runtime/state/thread-execution";
 import { derivePendingBackgroundWork } from "@hal-c2/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
+import { servedModelName } from "./modelNames.ts";
 import { thoughtPreview } from "./thoughtPreview.ts";
 
 import { callFailed, halC2ToolOf, type TurnItemRecord } from "./toolSummary.ts";
@@ -978,6 +979,14 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
         : [],
     ),
   );
+  // The model each run's provider answered on, where it says more than the pick.
+  const served = new Map(
+    projection.runs.flatMap((run) => {
+      if (run.appliedModel === undefined) return [];
+      const name = servedModelName(run.modelSelection.model, run.appliedModel);
+      return name === null ? [] : [[run.id as string, name] as const];
+    }),
+  );
   // The provider thread carries the context it has used; a model change keeps the thread.
   const providerThread =
     projection.providerThreads.find((entry) => entry.id === thread.activeProviderThreadId) ??
@@ -1132,6 +1141,9 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       ...(message.role === "user" && message.createdBy === "system" ? { sentByHalC2: true } : {}),
       ...(intents.has(message.id) ? { intent: intents.get(message.id)! } : {}),
       ...(cutOff.has(message.id) ? { cutOff: true } : {}),
+      ...(message.role === "assistant" && message.runId !== null && served.has(message.runId)
+        ? { servedModel: served.get(message.runId)! }
+        : {}),
       // Still waiting for its turn.
       ...(message.runId !== null && queuedRuns.has(message.runId)
         ? {

@@ -301,6 +301,7 @@ composer/model-and-mode.feature: The model button shows the name the user would 
 composer/model-and-mode.feature: The model cannot be changed while a message is on its way
 composer/model-and-mode.feature: The model control stays open until the user leaves it
 composer/model-and-mode.feature: The model picker opens on the favourites when there are any
+composer/model-and-mode.feature: The model picker says which version an alias runs
 composer/model-and-mode.feature: The model picker shortcut opens and closes the model picker
 composer/model-and-mode.feature: The model picker waits for the provider list before it can be used
 composer/model-and-mode.feature: The only connected machine is still shown when it is a remote one
@@ -4431,11 +4432,13 @@ timeline/streaming.feature: A reply that cannot be copied says why beside its co
 timeline/streaming.feature: A reply that finished with no text says so
 timeline/streaming.feature: A reply that finishes while the connection is down is caught up
 timeline/streaming.feature: A running turn shows how long the agent has been working
+timeline/streaming.feature: A settled turn names the model that answered it
 timeline/streaming.feature: A stopped turn says who stopped it [after 40 seconds, You stopped after 40s]
 timeline/streaming.feature: A stopped turn says who stopped it [before it did any work, You stopped this response]
 timeline/streaming.feature: A thread that falls behind is caught up from the MC
 timeline/streaming.feature: A thread whose MC leaves the cluster says so until the MC returns
 timeline/streaming.feature: A turn interrupted in this session stays open
+timeline/streaming.feature: A turn that ran on the model picked names no other
 timeline/streaming.feature: Finished reasoning is labelled by what was thought
 timeline/streaming.feature: Only a turn's last reply carries its time and actions
 timeline/streaming.feature: Reasoning shows while it is written

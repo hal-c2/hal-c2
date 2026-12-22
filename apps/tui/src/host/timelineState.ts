@@ -1184,13 +1184,18 @@ function stampLine(sentAt: string, ctx: RowContext): TimelineLine {
   );
 }
 
-/** Under a turn's last reply: copy it, and when it was written. */
+/**
+ * Under a turn's last reply: copy it, the model that answered when the provider named
+ * one other than the pick (the adapter marks it), and when it was written.
+ */
 function replyMetaLine(
   message: OrchestrationThread["messages"][number],
   ctx: RowContext,
 ): TimelineLine {
   const key = `${message.id}:reply`;
   const copied = ctx.copied === key;
+  const served = (message as { servedModel?: string }).servedModel;
+  const dot = { text: styled(chunk(" · ", { fg: ctx.palette.dim })), action: "", payload: null };
   return {
     ...line(styled(chunk(""))),
     parts: [
@@ -1203,7 +1208,10 @@ function replyMetaLine(
         action: "timeline.copy",
         payload: { key, text: message.text, label: "Reply" },
       },
-      { text: styled(chunk(" · ", { fg: ctx.palette.dim })), action: "", payload: null },
+      dot,
+      ...(served
+        ? [{ text: styled(chunk(served, { fg: ctx.palette.dim })), action: "", payload: null }, dot]
+        : []),
       {
         text: styled(
           chunk(formatDayAwareTimestamp(message.updatedAt, ctx.timestampFormat, ctx.nowMs), {

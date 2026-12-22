@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { modelButtonName, modelFullName, modelShortName } from "./modelNames.ts";
+import { modelButtonName, modelFullName, modelShortName, servedModelName } from "./modelNames.ts";
 
 describe("modelShortName", () => {
   it("drops the family prefix its own provider already says", () => {
@@ -31,5 +31,21 @@ describe("modelButtonName", () => {
       modelButtonName({ name: "Moonshot / Kimi K3", subProvider: "Moonshot" }, "opencode"),
     ).toBe("Kimi K3");
     expect(modelFullName({ name: "Moonshot / Kimi K3", subProvider: "Moonshot" })).toBe("Kimi K3");
+  });
+});
+
+describe("servedModelName", () => {
+  it("names the model that answered when it says more than the pick", () => {
+    expect(servedModelName("opus", "claude-opus-5-5[1m]")).toBe("claude-opus-5-5");
+    expect(servedModelName("auto", "gpt-5.5")).toBe("gpt-5.5");
+    expect(servedModelName("gpt-5.5", "gpt-5.4-mini")).toBe("gpt-5.4-mini");
+  });
+
+  it("says nothing for no report or the model picked, dated or suffixed", () => {
+    expect(servedModelName("opus", undefined)).toBeNull();
+    expect(servedModelName("gpt-5.5", "gpt-5.5")).toBeNull();
+    expect(servedModelName("claude-opus-5-5[1m]", "claude-opus-5-5")).toBeNull();
+    expect(servedModelName("claude-haiku-4-5", "claude-haiku-4-5-20251001")).toBeNull();
+    expect(servedModelName("Claude-Opus-5-5", "claude-opus-5-5")).toBeNull();
   });
 });
