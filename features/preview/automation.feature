@@ -1213,11 +1213,12 @@ Feature: Agents drive the preview browser
 
     # Upstream #24130: preview_snapshot timed out at 10 seconds while reporting a misleading 5-second
     # timeout message and hiding which capture stage stalled.
+    # Here the deadline is the call's timeoutMs, or the MC's 15-second default (preview_automation.ex @default_timeout).
     @backlog @mc @desktop
-    Scenario: A preview snapshot timeout reports the actual 10-second deadline and stalled stage
+    Scenario: A preview snapshot timeout reports the deadline it used and the stalled stage
       Given taking a preview snapshot stalls until the capture deadline passes
       When an agent calls "preview_snapshot"
-      Then the timeout error reports the actual 10-second deadline and names the capture stage that was still pending
+      Then the timeout error reports the deadline the snapshot actually used and names the capture stage that was still pending
 
     # Upstream #33550: preview hover and drag passed the full timeoutMs to each Playwright step,
     # allowing an obstructed target to run up to 3x past the requested timeout.
