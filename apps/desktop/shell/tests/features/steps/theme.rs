@@ -344,6 +344,36 @@ pub fn register(steps: &mut Steps) {
         &format!("the theme choice (?:is|becomes) {Q}"),
         |world, c, _| choose(world, &c[0]),
     );
+    steps.step(
+        &format!("the theme choice is {Q} for both appearances"),
+        |world, c, _| choose(world, &c[0]),
+    );
+    steps.step(
+        &format!("the theme choice is {Q} and {Q} is chosen for dark"),
+        |world, c, _| {
+            choose(world, &c[0])?;
+            ensure_theme(world, &c[1], BOTH)?;
+            choose_half(world, "dark", &c[1])
+        },
+    );
+    steps.step(
+        &format!("{Q} only has a dark palette and is the theme choice"),
+        |world, c, _| {
+            ensure_theme(world, &c[0], &["dark"])?;
+            choose(world, &c[0])
+        },
+    );
+    steps.step(
+        &format!("{Q} is no longer installed or published"),
+        |world, c, _| {
+            let mut kept = custom_themes(world);
+            kept.retain(|theme| text(&theme["id"]) != c[0]);
+            let saved =
+                settings(world).write_device(world.engine(), "customThemes", Value::Array(kept));
+            expect!(saved, "{}", device_error(world));
+            world.pump()
+        },
+    );
     steps.step("the theme choice is cleared", |world, _, _| {
         choose(world, "")
     });
@@ -400,6 +430,20 @@ pub fn register(steps: &mut Steps) {
         expect!(drawn_canvas(world) == standard, "{}", describe(world));
         Ok(())
     });
+    steps.step(
+        "the app uses the standard theme in (light|dark)",
+        |world, c, _| {
+            set_mode(world, &c[0])?;
+            uses_theme(world, "hal-c2")
+        },
+    );
+    steps.step(
+        &format!("the app still uses {Q} in (light|dark)"),
+        |world, c, _| {
+            set_mode(world, &c[1])?;
+            uses_theme(world, &c[0])
+        },
+    );
     steps.step(&format!("the app uses {Q}"), |world, c, _| {
         uses_theme(world, &c[0])
     });

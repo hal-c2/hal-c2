@@ -1,9 +1,10 @@
 # Appearance and themes
 
 On desktop, open **Settings → Appearance** to choose a theme and follow the system
-appearance or stay in light or dark mode. To use different themes for light and dark mode, select
-the corresponding preview within each theme. Appearance preferences are saved separately on each
-device.
+appearance or stay in light or dark mode. Each theme is shown as small pictures of the app, one
+for each appearance it has. Select a theme's name to use it for both. To use different themes for
+light and dark mode, select the light picture of one and the dark picture of another. Appearance
+preferences are saved separately on each device.
 
 On desktop, use **Change theme** in the command palette to select a theme without leaving chat.
 Press **Cmd+Option+A** on macOS or **Ctrl+Alt+A** on Windows/Linux to open the theme picker directly.

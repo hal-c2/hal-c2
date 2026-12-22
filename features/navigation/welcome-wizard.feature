@@ -232,7 +232,7 @@ Feature: Welcome wizard
       Given a saved computer "laptop" that is switched off
       Then "laptop" is not selected
 
-    @backlog @desktop
+    @desktop
     Scenario: Continuing needs at least one computer
       Given no computer is selected
       Then the user cannot continue
@@ -250,7 +250,7 @@ Feature: Welcome wizard
       When another computer connects
       Then "laptop" is still not selected
 
-    @backlog @desktop
+    @desktop
     Scenario: Each computer says whether it is connected or still connecting
       Given a connected computer "studio" and a computer "laptop" that is still connecting
       Then "studio" reads "Connected"
@@ -300,7 +300,7 @@ Feature: Welcome wizard
       Then the computer is paired once
       And the field cannot be edited while pairing
 
-    @backlog @desktop
+    @desktop
     Scenario: An empty pairing link cannot be submitted
       Given the pairing link field is empty
       Then the user cannot pair
@@ -435,7 +435,7 @@ Feature: Welcome wizard
       Then Claude Code's terminal replaces the Codex one
       And the button for the agent whose terminal is open is unavailable
 
-    @backlog @desktop
+    @desktop
     Scenario: Setup cannot start before the computer's configuration is known
       Given "studio" has connected but its configuration has not arrived
       Then the agents on "studio" cannot be installed or signed in yet
@@ -514,7 +514,7 @@ Feature: Welcome wizard
         | Select none | no project is selected          |
 
     # Upstream #14584: "Choose your projects" read as projects HAL-C2 already had.
-    @backlog @desktop
+    @desktop
     Scenario: The projects step names where it imports from
       When the user reaches the wizard's projects step
       Then it is titled "Import your projects"
@@ -607,7 +607,7 @@ Feature: Welcome wizard
       When the user imports a project
       Then the user is told "Could not import thread history."
 
-    @backlog @desktop
+    @desktop
     Scenario: The wizard says it is looking while the projects are scanned
       Given the first computer has not answered the project scan
       Then the wizard says "Looking for projects from Claude Code and Codex…"
@@ -651,24 +651,24 @@ Feature: Welcome wizard
       When the wizard lists projects
       Then its busy recent folders are selected by default like repositories
 
-    @backlog @desktop
+    @desktop
     Scenario: The wizard counts the selected projects
       Given 5 projects are offered and 2 are selected
       Then the wizard shows "2 of 5 selected"
       And the import action reads "Import 2 projects"
 
-    @backlog @desktop
+    @desktop
     Scenario: Importing a single project reads in the singular
       Given exactly 1 project is selected
       Then the import action reads "Import 1 project"
 
-    @backlog @desktop
+    @desktop
     Scenario: Nothing can be imported with nothing selected
       Given no project is selected
       Then the import action is unavailable
       And the user can still choose "Do not import projects"
 
-    @backlog @desktop
+    @desktop
     Scenario: Select all and Select none are unavailable when they would change nothing
       Given every project is selected
       Then "Select all" is unavailable
@@ -779,6 +779,31 @@ Feature: Welcome wizard
       When the user returns to the connect step from the progress bar
       Then the connect step is shown with the earlier choices
 
+    # A step taller than the window scrolls, and its actions stay under it
+    # (hal-c2#568). 640 by 400 is the smallest window there is.
+    @desktop
+    Scenario Outline: A step's actions stay in reach in a small window
+      Given the import step is open in a window <width> by <height>, with the interface text at <size>
+      Then the step's title and its actions are all inside the window
+      And the projects scroll between them to the last one
+      And the user can start the import
+
+      Examples:
+        | width | height | size |
+        | 640   | 400    | 16   |
+        | 640   | 480    | 32   |
+
+    @desktop
+    Scenario Outline: The wizard says why it cannot go on
+      Given <situation>
+      Then the wizard gives the reason "<reason>"
+
+      Examples:
+        | situation                               | reason                                                         |
+        | no computer is selected                 | Choose at least one computer.                                  |
+        | a selected computer is still connecting | Waiting for laptop to connect. Uncheck it to go on without it. |
+        | no project is selected                  | Choose at least one project to import.                         |
+
     @desktop
     Scenario: Navigation pauses while an import runs
       Given an import is running
@@ -791,7 +816,7 @@ Feature: Welcome wizard
       Then the wizard stays open
       And it has no close action
 
-    @backlog @desktop
+    @desktop
     Scenario: The progress bar only goes back
       Given the user is on the agents step
       Then the connect step can be chosen from the progress bar

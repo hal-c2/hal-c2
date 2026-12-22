@@ -798,7 +798,9 @@ impl Onboarding {
     }
 
     /// `server.refreshProviders` on `id`; its providers replace the ones the
-    /// cards read.
+    /// cards read. An answer ahead of the computer's configuration is dropped:
+    /// the configuration brings the providers itself, and until it is here
+    /// nothing says where a terminal would open.
     fn refresh_providers(&self, id: &str) {
         let me = self.me.clone();
         let environment_id = id.to_owned();
@@ -812,7 +814,11 @@ impl Onboarding {
                     let Some(providers) = result.get("providers").filter(|p| p.is_array()) else {
                         return;
                     };
-                    let Some(config) = c.configs.get_mut(&environment_id) else {
+                    let Some(config) = c
+                        .configs
+                        .get_mut(&environment_id)
+                        .filter(|c| !c.config.is_empty())
+                    else {
                         return;
                     };
                     config.config.insert("providers".into(), providers.clone());

@@ -25,9 +25,10 @@ const COLORS: [&str; 4] = ["#102030", "#203040", "#304050", "#405060"];
 const LABELS: [&str; 4] = ["Dusk", "Dawn", "Grove", "HAL-C2"];
 /// `ember` is a built-in's id, which the MC's theme does not get.
 const PUBLISHED: [(&str, bool); 3] = [("dusk", false), ("aurora", true), ("ember", true)];
-/// Built-ins, saved and published ones, and one that is nowhere.
-const CHOICES: [&str; 9] = [
-    "", "grove", "iris", "dusk", "dawn", "aurora", "ember", "dusk-2", "gone",
+/// Built-ins, saved and published ones, one that is nowhere, and the standard
+/// look's id, which a half takes over a theme for both.
+const CHOICES: [&str; 10] = [
+    "", "grove", "iris", "dusk", "dawn", "aurora", "ember", "dusk-2", "gone", "hal-c2",
 ];
 const MODES: [Mode; 3] = [Mode::System, Mode::Light, Mode::Dark];
 /// Accents the user may pick for the system, light and dark (macOS's
@@ -189,10 +190,14 @@ impl Model {
             })
     }
 
-    fn half(&self, dark: bool) -> Option<String> {
+    /// The half's theme, while it is there and has the appearance.
+    fn half(&self, builtins: &[String], dark: bool) -> Option<String> {
         self.halves
             .get(side(dark))
             .and_then(Json::as_str)
+            .filter(|id| {
+                *id == "hal-c2" || self.find(builtins, id).is_some_and(|found| found.has(dark))
+            })
             .map(str::to_owned)
     }
 
@@ -203,15 +208,20 @@ impl Model {
             Mode::Light => false,
             Mode::Dark => true,
         };
+        self.look(builtins, target)
+    }
+
+    /// The same, were `target` the appearance asked for.
+    fn look(&self, builtins: &[String], target: bool) -> (String, bool, Option<&'static str>) {
         let theme = self.theme.clone().unwrap_or_default();
         let mut dark = target;
-        if self.half(target).is_none()
+        if self.half(builtins, target).is_none()
             && let Some(base) = self.find(builtins, &theme)
             && !base.has(target)
         {
             dark = !target;
         }
-        let id = self.half(dark).unwrap_or(theme);
+        let id = self.half(builtins, dark).unwrap_or(theme);
         match self.find(builtins, &id) {
             Some(found) if found.has(dark) => (id, dark, found.canvas),
             _ => ("hal-c2".to_owned(), dark, None),
@@ -493,6 +503,11 @@ impl World {
         assert_eq!(themes(hub, |t, _| t.resolved_id()), id);
         assert_eq!(drawn["id"], id);
         assert_eq!(drawn["appearance"], side(dark));
+        // What Appearance marks, each side whatever is drawn now.
+        let chosen = themes(hub, |t, e| t.chosen(e));
+        for dark in [false, true] {
+            assert_eq!(chosen[side(dark)], m.look(&self.builtins, dark).0);
+        }
         assert_eq!(themes(hub, |t, _| t.appearance()), side(dark));
         if let Some(canvas) = canvas {
             assert_eq!(drawn["colors"]["canvas"], canvas, "{id}");

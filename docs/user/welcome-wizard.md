@@ -19,7 +19,8 @@ You can add more computers before continuing:
   `pair http://<address>:<port>` the same way.
 
 Saved computers and computers in your cluster are selected by default. Uncheck any you do not want to set up; this does not disconnect them.
-Continue when your selected computers are connected. Setup checks
+Continue when your selected computers are connected: the wizard names the ones it is
+waiting for, and you can uncheck them to go on without them. Setup checks
 agents across the selected computers, then offers project import grouped by computer.
 
 If HAL-C2 cannot confirm the workspace during startup, the setup flow shows

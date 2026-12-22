@@ -376,18 +376,22 @@ fn appearance_list(world: &mut World) -> Outcome<Brick> {
     )
 }
 
-/// The colours of the items named `swatch` at or under `item`.
-fn swatches(world: &World, item: ObjectId, found: &mut Vec<Qml>) {
-    if text_of(world, item, "objectName") == "swatch" {
-        found.push(read(world, item, "color"));
-    }
-    if let Qml::List(children) = read(world, item, "children") {
-        for child in children.iter() {
-            if let Qml::Object(child) = child {
-                swatches(world, *child, found);
-            }
+/// Which theme the list marks as drawn in `appearance`.
+fn marked_half(world: &World, list: Brick, appearance: &str) -> Outcome<Vec<String>> {
+    let mut offered = vec!["hal-c2".to_owned()];
+    for theme in themes(world, |t, _| t.available())? {
+        if !theme["pictures"][appearance].is_null() {
+            offered.push(text(&theme["id"]));
         }
     }
+    let mut ids = Vec::new();
+    for id in offered {
+        let half = list.item(world, &format!("{appearance}:{id}"))?;
+        if is_true(world, half, "checked") {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
 }
 
 fn keyboard_qml() -> String {
@@ -743,34 +747,62 @@ pub fn register(steps: &mut Steps) {
         |world, _, _| appearance_list(world).map(|_| ()),
     );
     steps.step(
-        &format!("only {Q} is marked as the theme in use, with its colors beside its name"),
+        &format!(
+            "only {Q} is marked as the theme in use, with a picture of the app in its colors for each appearance"
+        ),
         |world, c, _| {
             let list = appearance_list(world)?;
             let ids = marked(world, list)?;
             expect!(ids == [c[0].clone()], "marked: {}", ids.join(", "));
-            let swatch: Vec<String> = themes(world, |t, _| t.available())?
+            let pictures = themes(world, |t, _| t.available())?
                 .iter()
                 .find(|theme| text(&theme["id"]) == c[0])
-                .and_then(|theme| theme["swatch"].as_array().cloned())
-                .unwrap_or_default()
-                .iter()
-                .map(text)
-                .collect();
-            let list = appearance_list(world)?;
-            let row = list.item(world, &format!("use:{}", c[0]))?;
-            let mut drawn = Vec::new();
-            swatches(world, row, &mut drawn);
-            let wanted: Vec<Qml> = swatch
-                .iter()
-                .filter_map(|css| theme::parse_css_color(css).map(Qml::Color))
-                .collect();
-            expect!(
-                swatch.len() == 3 && drawn == wanted,
-                "the theme's colors are {} and {} are drawn",
-                swatch.join(", "),
-                drawn.len()
-            );
+                .map(|theme| theme["pictures"].clone())
+                .unwrap_or_default();
+            for appearance in ["light", "dark"] {
+                let canvas = theme::parse_css_color(&text(&pictures[appearance]["canvas"]));
+                let half = list.item(world, &format!("{appearance}:{}", c[0]))?;
+                let Some(picture) = list.find_in(world, half, "picture")? else {
+                    fail!("{} has no {appearance} picture", c[0]);
+                };
+                let (drawn, wanted) = (read(world, picture, "color"), canvas.map(Qml::Color));
+                expect!(
+                    wanted.as_ref() == Some(&drawn),
+                    "the {appearance} picture is drawn on {drawn:?}, not {wanted:?}"
+                );
+            }
             Ok(())
+        },
+    );
+    steps.step("the user has never chosen a theme", |world, _, _| {
+        let (id, halves) = themes(world, |t, _| (t.theme_id(), t.halves()))?;
+        expect!(
+            id.is_empty() && halves.is_empty(),
+            "the theme choice is {id}, the halves {}",
+            show(&Value::Object(halves))
+        );
+        Ok(())
+    });
+    steps.step("the user opens Settings → Appearance", |world, _, _| {
+        appearance_list(world).map(|_| ())
+    });
+    steps.step(
+        "the standard theme is marked as the light theme and as the dark theme",
+        |world, _, _| {
+            let list = appearance_list(world)?;
+            for appearance in ["light", "dark"] {
+                let ids = marked_half(world, list, appearance)?;
+                expect!(ids == ["hal-c2"], "{appearance} is {}", ids.join(", "));
+            }
+            Ok(())
+        },
+    );
+    steps.step(
+        "the user picks the standard theme for (light|dark)",
+        |world, c, _| {
+            let list = appearance_list(world)?;
+            list.click(world, &format!("{}:hal-c2", c[0]))?;
+            world.sync()
         },
     );
     steps.step("the user picks the standard theme there", |world, _, _| {

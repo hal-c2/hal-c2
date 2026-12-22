@@ -86,12 +86,8 @@ fn offered_by_label(hub: &Hub, label: &str) -> Option<Json> {
     offered(hub).into_iter().find(|t| t["label"] == label)
 }
 
-fn swatch_of(hub: &Hub, id: &str) -> Vec<Json> {
-    offered(hub)
-        .into_iter()
-        .find(|t| t["id"] == id)
-        .and_then(|t| t["swatch"].as_array().cloned())
-        .unwrap_or_default()
+fn chosen(hub: &Hub) -> Json {
+    themes(hub, |t, e| t.chosen(e))
 }
 
 fn device(hub: &Hub) -> Map<String, Json> {
@@ -325,34 +321,64 @@ fn the_interface_font_reaches_what_is_on_screen() {
     assert_eq!(family("plain"), desktop);
 }
 
-#[test]
-fn every_theme_offered_carries_its_swatch() {
-    let (hub, _dir) = hub();
-    let standard = |hub: &Hub| themes(hub, |t, _| t.available()).len();
-    assert!(standard(&hub) > 3);
-    let light = swatch_of(&hub, "grove");
-    for theme in offered(&hub) {
-        let swatch = theme["swatch"].as_array().unwrap();
-        assert_eq!(swatch.len(), 3, "{theme}");
-        for color in swatch {
-            assert!(
-                canonical_color(color.as_str().unwrap()).is_some(),
-                "{theme}"
-            );
-        }
+/// The roles ThemePicture.qml asks its colours for.
+fn picture_roles() -> Vec<String> {
+    let picture = include_str!("../../../../../packages/qml/HalC2/Bricks/ThemePicture.qml");
+    let mut roles: Vec<String> = Vec::new();
+    for call in picture.split("role(").skip(1) {
+        // `role("a")`, or `role(selected ? "a" : "b")`.
+        let call = call.split(')').next().unwrap();
+        roles.extend(call.split('"').skip(1).step_by(2).map(str::to_owned));
     }
+    roles.sort();
+    roles.dedup();
+    roles
+}
+
+#[test]
+fn every_theme_offered_carries_a_picture_of_each_appearance() {
+    let (hub, _dir) = hub();
+    let roles = picture_roles();
+    assert!(roles.contains(&"canvas".to_owned()) && roles.len() > 10);
+    let complete = |pictures: &Json, whose: &str| {
+        for (appearance, picture) in pictures.as_object().unwrap() {
+            for role in &roles {
+                let color = picture[role].as_str().unwrap_or_default();
+                assert!(
+                    canonical_color(color).is_some(),
+                    "{whose} has {color:?} for {role} in {appearance}"
+                );
+            }
+        }
+    };
+    assert!(offered(&hub).len() > 3);
+    for theme in offered(&hub) {
+        let pictures = theme["pictures"].as_object().unwrap();
+        let drawn: Vec<&String> = pictures.keys().collect();
+        let mut has: Vec<&str> = theme["appearances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap())
+            .collect();
+        has.sort_unstable();
+        assert_eq!(drawn, has, "{theme}");
+        complete(&theme["pictures"], theme["id"].as_str().unwrap());
+    }
+    let grove = offered_by_label(&hub, "Grove").unwrap();
+    assert_ne!(grove["pictures"]["light"], grove["pictures"]["dark"]);
+    // The same whichever appearance is drawn.
     system_dark(&hub, true);
-    assert_ne!(swatch_of(&hub, "grove"), light);
-    // A theme without the appearance drawn shows the one it has.
+    assert_eq!(offered_by_label(&hub, "Grove").unwrap(), grove);
+    complete(&shown(&hub, "standardPictures"), "the standard look");
+    // What a theme leaves out is what the bricks would draw it in.
     save(
         &hub,
         json!({"customThemes": [theme("mine", "light", "#010101")]}),
     );
-    assert_eq!(swatch_of(&hub, "mine")[0], "#010101");
-    let mine = offered(&hub)
-        .into_iter()
-        .find(|t| t["id"] == "mine")
-        .unwrap();
+    let mine = offered_by_label(&hub, "mine").unwrap();
+    assert_eq!(mine["pictures"]["light"]["canvas"], "#010101");
+    complete(&mine["pictures"], "mine");
     assert_eq!(mine["appearances"], json!(["light"]));
     assert_eq!(mine["source"], "custom");
 }
@@ -455,6 +481,46 @@ fn halves_over_the_chosen_theme() {
     // The standard look again.
     themes(&hub, |t, e| assert!(t.choose(e, "")));
     assert!(!device(&hub).contains_key("theme"));
+    assert_eq!(resolved(&hub), "hal-c2");
+}
+
+#[test]
+fn each_appearance_says_which_theme_it_draws() {
+    let (hub, _dir) = hub();
+    assert_eq!(chosen(&hub), json!({"light": "hal-c2", "dark": "hal-c2"}));
+    save(
+        &hub,
+        json!({"theme": "iris", "themeHalves": {"dark": "ocean"}}),
+    );
+    assert_eq!(chosen(&hub), json!({"light": "iris", "dark": "ocean"}));
+    // Drawn dark or light, it is the same choice.
+    system_dark(&hub, true);
+    assert_eq!(chosen(&hub), json!({"light": "iris", "dark": "ocean"}));
+}
+
+#[test]
+fn a_half_that_names_a_theme_that_is_gone_is_no_choice() {
+    let (hub, _dir) = hub();
+    save(
+        &hub,
+        json!({"customThemes": [theme("dawn", "light", "#fefefe")],
+            "theme": "iris", "themeHalves": {"light": "nightfall", "dark": "dawn"}}),
+    );
+    assert_eq!(resolved(&hub), "iris");
+    // Nor is one without the appearance.
+    system_dark(&hub, true);
+    assert_eq!(resolved(&hub), "iris");
+    assert_eq!(chosen(&hub), json!({"light": "iris", "dark": "iris"}));
+}
+
+#[test]
+fn the_standard_look_is_a_half_over_a_theme_for_both() {
+    let (hub, _dir) = hub();
+    save(&hub, json!({"theme": "iris"}));
+    themes(&hub, |t, e| assert!(t.choose_half(e, "dark", "hal-c2")));
+    assert_eq!(chosen(&hub), json!({"light": "iris", "dark": "hal-c2"}));
+    assert_eq!(resolved(&hub), "iris");
+    system_dark(&hub, true);
     assert_eq!(resolved(&hub), "hal-c2");
 }
 
@@ -1104,7 +1170,14 @@ fn the_themes_singleton_shows_and_changes_the_choice() {
     assert_eq!(shown(&hub, "mode"), "system");
     assert_eq!(shown(&hub, "appearance"), "light");
     assert_eq!(shown(&hub, "resolvedId"), "hal-c2");
-    assert_eq!(shown(&hub, "standardSwatch")[0], "#f7f7f5");
+    assert_eq!(
+        shown(&hub, "standardPictures")["light"]["canvas"],
+        "#f7f7f5"
+    );
+    assert_eq!(
+        shown(&hub, "chosen"),
+        json!({"light": "hal-c2", "dark": "hal-c2"})
+    );
     assert!(
         shown(&hub, "roles")
             .as_array()

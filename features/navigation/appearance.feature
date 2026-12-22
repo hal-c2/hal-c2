@@ -119,7 +119,7 @@ Feature: Appearance
     Scenario: Settings → Appearance marks the theme in use, the standard theme included
       Given the theme choice is "grove"
       When the user looks at the themes in Settings → Appearance
-      Then only "grove" is marked as the theme in use, with its colors beside its name
+      Then only "grove" is marked as the theme in use, with a picture of the app in its colors for each appearance
       When the user picks the standard theme there
       Then the app uses the standard theme
       And only the standard theme is marked as the theme in use
@@ -166,14 +166,14 @@ Feature: Appearance
       Then the app uses "iris"
 
     # Legacy: apps/web/src/components/settings/ThemeSettings.tsx (pickedModesFor, assignHalf)
-    @backlog @desktop
+    @desktop
     Scenario: A fresh install shows the standard theme as chosen for both appearances
       Given the user has never chosen a theme
       When the user opens Settings → Appearance
       Then the standard theme is marked as the light theme and as the dark theme
 
     # Legacy: apps/web/src/components/settings/ThemeSettings.tsx (assignHalf with a null card)
-    @backlog @desktop
+    @desktop
     Scenario: Putting the standard theme on one appearance keeps the other appearance's theme
       Given the theme choice is "iris" for both appearances
       When the user picks the standard theme for dark
@@ -181,7 +181,7 @@ Feature: Appearance
       And the app still uses "iris" in light
 
     # Legacy: apps/web/src/themePalette.ts (resolveThemeAppearance, resolveDesktopTheme)
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario Outline: A theme that has only one appearance is drawn in that appearance
       Given "Midnight" only has a dark palette and is the theme choice
       And the appearance is <mode>
@@ -194,7 +194,7 @@ Feature: Appearance
         | Light  |
 
     # Legacy: apps/web/src/themePalette.ts (parseThemeHalves)
-    @backlog @desktop
+    @desktop
     Scenario: A light or dark theme choice that names a theme that is gone is ignored
       Given the theme choice is "iris" and "nightfall" is chosen for dark
       When "nightfall" is no longer installed or published

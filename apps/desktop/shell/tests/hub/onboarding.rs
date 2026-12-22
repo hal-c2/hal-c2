@@ -721,6 +721,36 @@ fn each_agent_card_tells_how_far_its_provider_is() {
 }
 
 #[test]
+fn a_refresh_that_beats_the_configuration_offers_no_setup() {
+    let rig = Rig::new(Some("early-refresh"));
+    terminals::set_supported(&rig.engine, true);
+    rig.to_agents();
+    rig.answer(
+        "server.refreshProviders",
+        Ok(json!({"providers": [provider("codex", "codex", "not installed")]})),
+    );
+    let codex = |rig: &Rig| rig.state()["agents"][0]["cards"][1].clone();
+    assert_eq!(
+        (
+            codex(&rig)["state"].clone(),
+            codex(&rig)["terminalAvailable"].clone()
+        ),
+        (json!("checking"), json!(false))
+    );
+    rig.config(
+        json!([provider("codex", "codex", "not installed")]),
+        json!({}),
+    );
+    assert_eq!(
+        (
+            codex(&rig)["state"].clone(),
+            codex(&rig)["terminalAvailable"].clone()
+        ),
+        (json!("install"), json!(true))
+    );
+}
+
+#[test]
 fn installing_an_agent_types_its_installer_in_a_terminal() {
     let rig = Rig::new(Some("install"));
     terminals::set_supported(&rig.engine, true);
