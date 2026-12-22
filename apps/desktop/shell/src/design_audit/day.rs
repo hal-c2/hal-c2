@@ -361,9 +361,7 @@ impl Day {
                    "threadCount": threads, "lastActiveAt": self.ago(days * 86_400),
                    "sources": sources})
         };
-        let git = |repository: &str| {
-            json!({"remoteKey": format!("github.com/{repository}"), "repository": repository})
-        };
+        let git = |repository: &str| json!({"remoteKey": format!("github.com/{repository}"), "repository": repository});
         json!({"truncated": false, "candidates": [
             candidate("api", git("acme/api"), 14, 1, json!(["codex", "claudeAgent"])),
             candidate("web", git("acme/web"), 9, 3, json!(["claudeAgent"])),
@@ -585,15 +583,20 @@ impl Day {
     fn office(&self) -> Json {
         let people: Vec<Json> = [
             (AGENTS, "working", json!("typing"), Json::Null),
-            (BACKGROUND, "working", json!("reading"), json!(format!("t{AGENTS}"))),
+            (
+                BACKGROUND,
+                "working",
+                json!("reading"),
+                json!(format!("t{AGENTS}")),
+            ),
             (APPROVAL, "asking", Json::Null, Json::Null),
             (FAILED, "failed", Json::Null, Json::Null),
             (CHANGED, "idle", Json::Null, Json::Null),
         ]
         .into_iter()
         .map(|(t, state, activity, parent)| {
-            let question = (state == "asking")
-                .then(|| json!({"kind": "approval", "since": self.ago(120)}));
+            let question =
+                (state == "asking").then(|| json!({"kind": "approval", "since": self.ago(120)}));
             json!({"id": format!("t{t}"), "title": format!("Work on part {t}"),
                    "projectId": project_of(t), "project": format!("Project {}", t % PROJECTS),
                    "parentId": parent, "provider": "claudeAgent", "model": "claude-opus",
