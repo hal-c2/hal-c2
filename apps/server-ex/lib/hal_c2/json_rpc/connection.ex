@@ -26,7 +26,10 @@ defmodule HalC2.JsonRpc.Connection do
   with its state (`HalC2.Subprocess.Durable.save/3`), and `:adopt` starts a connection
   on a program an earlier MC saved so. A call that was out when that MC went has no
   caller any more: its reply reaches the handler as
-  `{:json_rpc, conn, {:response_after_restart, method, reply}}`.
+  `{:json_rpc, conn, {:response_after_restart, method, reply}}`. A caller that has to
+  know which call that was sends its method as `{method, tag}` (to `call/4`,
+  `request/5` or `ask/4`): the wire carries `method`, and the reply after a restart
+  names `{method, tag}`.
 
   The state is versioned so a hot upgrade can migrate it in `code_change/3`.
   """
@@ -40,6 +43,9 @@ defmodule HalC2.JsonRpc.Connection do
   # How long a program's exit has to arrive once its output ended or a write to it
   # failed, before its calls fail without it.
   @grace_ms 250
+
+  @typedoc "A call's method, or `{method, tag}` (see above)."
+  @type method :: String.t() | {String.t(), term}
 
   @type option ::
           {:cmd, [String.t()]}
@@ -58,7 +64,7 @@ defmodule HalC2.JsonRpc.Connection do
   @spec start_link([option]) :: GenServer.on_start()
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, hibernate_after: 15_000)
 
-  @spec call(GenServer.server(), String.t(), term, timeout) :: {:ok, term} | {:error, term}
+  @spec call(GenServer.server(), method, term, timeout) :: {:ok, term} | {:error, term}
   # A tail call, so a caller waiting on a reply (for minutes, in a turn) runs no
   # `Connection` code meanwhile: a `try` here kept every caller on the old version
   # across an upgrade, and the next one killed them. A call that reaches a
@@ -111,7 +117,7 @@ defmodule HalC2.JsonRpc.Connection do
   gets it after every notification the subprocess sent before it (both come from this
   process); any other caller has no such order.
   """
-  @spec request(GenServer.server(), String.t(), term, term, :gen_server.request_id_collection()) ::
+  @spec request(GenServer.server(), method, term, term, :gen_server.request_id_collection()) ::
           :gen_server.request_id_collection()
   def request(conn, method, params, label, reqids),
     do: :gen_server.send_request(conn, {:call, method, params}, label, reqids)
@@ -122,7 +128,7 @@ defmodule HalC2.JsonRpc.Connection do
   subprocess sent before the reply, and before any it sent after. A connection that
   closes first replies as `call/4` would.
   """
-  @spec ask(GenServer.server(), String.t(), term, term) :: :ok
+  @spec ask(GenServer.server(), method, term, term) :: :ok
   def ask(conn, method, params, tag), do: GenServer.cast(conn, {:ask, method, params, tag})
 
   @spec notify(GenServer.server(), String.t(), term) :: :ok
@@ -220,7 +226,9 @@ defmodule HalC2.JsonRpc.Connection do
   def handle_call({:call, method, params}, from, state) do
     id = state.next_id
 
-    case Subprocess.write_line(state.sub, JsonRpc.request(state.dialect, id, method, params)) do
+    line = JsonRpc.request(state.dialect, id, method_name(method), params)
+
+    case Subprocess.write_line(state.sub, line) do
       :ok ->
         {:noreply,
          checkpoint(%{
@@ -509,6 +517,9 @@ defmodule HalC2.JsonRpc.Connection do
   end
 
   defp checkpoint(state, _wrote), do: state
+
+  defp method_name({method, _tag}), do: method
+  defp method_name(method), do: method
 
   defp handle_line(line, state) do
     # The running tools the log has seen, so it keeps a tool's start and end only.
