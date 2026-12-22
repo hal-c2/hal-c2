@@ -767,7 +767,7 @@ Feature: Queueing, steering and restarting
     Then the Codex messages stay queued and held
   # Upstream #34581: a steer sent while the thread's worktree was still being set up waited for
   # the turn to end, as a queued message.
-  @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: A steer sent while the worktree is set up joins the turn when it starts
     Given thread "t1" is still setting up its worktree for its first turn
     When the user steers "t1" with "use pnpm"
@@ -775,7 +775,7 @@ Feature: Queueing, steering and restarting
     And it does not wait for the turn to end
 
   # Upstream #36677: Resume keeps unaccepted replacement images.
-  @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: Resume sends an unaccepted replacement with its images
     Given the user restarted a turn with replacement text and an image and stopped it before acceptance
     When the user resumes the turn
@@ -783,14 +783,14 @@ Feature: Queueing, steering and restarting
     And later resumes do not resend accepted input
 
   # Upstream #33857: a send to an idle thread with a queue now waits behind it.
-  @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: A new send waits behind work already queued on an idle thread
     Given a run just ended and an earlier queued message is ready
     When the user sends another message before the queue advances
     Then the earlier message runs first and the new message waits its turn
 
   # Upstream #36855: a steer that missed its turn used to appear under the previous run.
-  @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: A steer that misses its turn appears in the run it starts
     Given the provider finished the turn before accepting a steer
     When the steer starts the next run

@@ -80,14 +80,14 @@ defmodule HalC2.TurnWatchPropTest do
     m = __MODULE__
 
     cmds = [
-      {:set, {:var, 1}, {:call, m, :start_run, []}},
+      {:set, {:var, 1}, {:call, m, :start_run, [false]}},
       {:set, {:var, 2}, {:call, m, :add_work, [:native]}},
       {:set, {:var, 3}, {:call, m, :complete, []}},
-      {:set, {:var, 4}, {:call, m, :start_run, []}},
+      {:set, {:var, 4}, {:call, m, :start_run, [false]}},
       {:set, {:var, 5}, {:call, m, :stop_crashed, []}},
-      {:set, {:var, 6}, {:call, m, :start_run, []}},
+      {:set, {:var, 6}, {:call, m, :start_run, [false]}},
       {:set, {:var, 7}, {:call, m, :complete, []}},
-      {:set, {:var, 8}, {:call, m, :start_run, []}},
+      {:set, {:var, 8}, {:call, m, :start_run, [false]}},
       {:set, {:var, 9}, {:call, m, :refuse, []}},
       {:set, {:var, 10}, {:call, m, :fail_unrecorded, [[]]}},
       {:set, {:var, 11}, {:call, m, :recover, [:after_answer, :mid, [1]]}},
@@ -160,7 +160,7 @@ defmodule HalC2.TurnWatchPropTest do
          {:call, __MODULE__, if(state.refusing, do: :accept, else: :refuse), []}}
       ] ++
         if(active(state) == nil and not state.refusing,
-          do: [{3, {:call, __MODULE__, :start_run, []}}],
+          do: [{3, {:call, __MODULE__, :start_run, [boolean()]}}],
           else: []
         ) ++
         if(active(state) == nil, do: [{1, {:call, __MODULE__, :fail_start, []}}], else: []) ++
@@ -236,7 +236,7 @@ defmodule HalC2.TurnWatchPropTest do
     end
   end
 
-  def precondition(state, {:call, _, :start_run, []}),
+  def precondition(state, {:call, _, :start_run, [_delayed]}),
     do: active(state) == nil and not state.refusing
 
   def precondition(state, {:call, _, :fail_start, []}), do: active(state) == nil
@@ -273,7 +273,7 @@ defmodule HalC2.TurnWatchPropTest do
     Enum.reduce(held, %{state | refusing: false}, &recorded(&2, &1))
   end
 
-  def next_state(state, _result, {:call, _, :start_run, []}) do
+  def next_state(state, _result, {:call, _, :start_run, [_delayed]}) do
     {runtime, runtimes} =
       if state.runtime,
         do: {state.runtime, state.runtimes},
@@ -354,7 +354,7 @@ defmodule HalC2.TurnWatchPropTest do
     state = recorded(%{state | refusing: false, runtime: nil}, ordinal)
 
     if next? != false do
-      state = next_state(state, nil, {:call, __MODULE__, :start_run, []})
+      state = next_state(state, nil, {:call, __MODULE__, :start_run, [false]})
 
       state =
         Enum.reduce(@kinds, state, fn kind, state ->
@@ -504,9 +504,24 @@ defmodule HalC2.TurnWatchPropTest do
   end
 
   # The live runtime starts the next run and claims it, a new runtime if none lives.
-  def start_run do
+  # `delayed` holds the watch until the claim waits in its queue: the claim returns only
+  # once the watch has it (#3526).
+  def start_run(delayed) do
     ordinal = new_run()
-    :ok = runtime() |> ask(fn -> TurnWatch.claim(@tid, run_id(ordinal)) end) |> answer()
+    watch = Process.whereis(TurnWatch)
+    if delayed, do: :sys.suspend(watch)
+    claim = runtime() |> ask(fn -> TurnWatch.claim(@tid, run_id(ordinal)) end)
+
+    if delayed do
+      await_trace(watch, &match?({:"$gen_call", _, {:claim, _, @tid, _}}, &1))
+
+      receive do: ({^claim, _} -> raise("the claim returned before the watch had it")),
+              after: (0 -> :ok)
+
+      :sys.resume(watch)
+    end
+
+    :ok = answer(claim)
     observe()
   end
 

@@ -8,7 +8,9 @@ import type { TimelineState } from "../../../src/host/timelineState.ts";
 import { message, shownText } from "../threadWorld.ts";
 import type { World } from "../world.ts";
 import { settle } from "../world.ts";
+import { pressKey } from "../world.ts";
 import { callsTo, updateThread } from "./composer.steps.ts";
+import { chooseInPicker, runPaletteCommand } from "./controls.steps.ts";
 
 const timeline = (ctx: World) => ctx.host!.state.get("timeline") as TimelineState;
 
@@ -227,6 +229,40 @@ step("the queued message still reads {string}", async (ctx: World, text: string)
   expect(callsTo(ctx, "editQueued")).toHaveLength(0);
   expect(labels(ctx, text)).toContain("✎ Edit");
 });
+
+// --- Reaching any queued message from the keyboard ----------------------------------------
+
+const LEADER_KEYS: Record<string, string> = {
+  "Send a queued message now": "g",
+  "Edit a queued message": "m",
+  "Remove a queued message": "d",
+};
+
+step(
+  "the user chooses {string} by {string} and picks {string} from the list",
+  async (ctx: World, entry: string, route: string, text: string) => {
+    if (route === "the leader key") {
+      await pressKey(ctx, "Ctrl+X");
+      await pressKey(ctx, LEADER_KEYS[entry]!);
+      await settle(ctx);
+    } else {
+      await runPaletteCommand(ctx, entry);
+    }
+    const options = (ctx.host!.state.get("select") as { options: { label: string }[] }).options;
+    const label = options.find((option) => option.label.endsWith(text))?.label;
+    expect(label, `no "${text}" in the list`).toBeDefined();
+    await chooseInPicker(ctx, label!);
+  },
+);
+
+step(
+  "the MC is asked to {string} only the queued run of {string}",
+  async (ctx: World, effect: string, text: string) => {
+    const method = effect === "send" ? "sendQueuedNow" : "removeQueued";
+    expect(callsTo(ctx, method).map((call) => call.args[1])).toEqual([runOf(text)]);
+    expect(callsTo(ctx, effect === "send" ? "removeQueued" : "sendQueuedNow")).toHaveLength(0);
+  },
+);
 
 // --- Send now during a compaction ----------------------------------------------------------
 

@@ -361,24 +361,10 @@ impl Composer {
         else {
             return true;
         };
-        let mut question_id = question_id.to_owned();
-        let mut accepts = false;
-        for question in request["questions"].as_array().into_iter().flatten() {
-            if !question["allowCustomAnswer"].as_bool().unwrap_or(false) {
-                continue;
-            }
-            let id = question["id"].as_str().unwrap_or_default();
-            if question_id.is_empty() {
-                question_id = id.to_owned();
-            }
-            if question_id == id {
-                accepts = true;
-            }
-        }
-        if !accepts {
+        let Some(question_id) = typed_question(request, question_id) else {
             toast_error(engine, "This question cannot accept attachments.", "");
             return true;
-        }
+        };
         let environment_id = self.environment_of(engine, &self.thread.clone());
         let mut added = Vec::new();
         let mut attached = Vec::new();
@@ -719,25 +705,56 @@ impl Composer {
             "diff": left(&string(comment, "diff"), 32000),
             "fenceLanguage": or("fenceLanguage", &fence_language(&file_path)),
         });
-        kept::edit_draft(engine, &target, |kept| {
-            kept.excerpts.push(Excerpt {
-                id: uuid(),
-                line_start: first,
-                line_end: last,
-                text: note,
-                review: as_object(&review).clone(),
-                ..Excerpt::default()
+        let excerpt = Excerpt {
+            id: uuid(),
+            line_start: first,
+            line_end: last,
+            text: note,
+            review: as_object(&review).clone(),
+            ..Excerpt::default()
+        };
+        // While the agent waits on an answer that takes text, the comment is
+        // the answer's, as files are; once the answer is on its way, the
+        // prompt's.
+        let turn = self.turn_state(engine);
+        let waiting = turn["questions"]
+            .as_array()
+            .and_then(|q| q.first())
+            .filter(|r| !r["responding"].as_bool().unwrap_or(false));
+        let label = text::review_label(&file_path, first, last);
+        if let Some(request) = waiting
+            && let Some(question_id) = typed_question(request, "")
+        {
+            let request_id = string(request, "requestId");
+            kept::write(engine, |d| {
+                d.answer_excerpts
+                    .entry(request_id)
+                    .or_default()
+                    .entry(question_id)
+                    .or_default()
+                    .push(excerpt);
             });
-        });
+            self.publish(engine);
+            toast(engine, "success", "Comment added to the answer", &label);
+            return true;
+        }
+        kept::edit_draft(engine, &target, |kept| kept.excerpts.push(excerpt));
         self.publish(engine);
-        toast(
-            engine,
-            "success",
-            "Comment added to the prompt",
-            &text::review_label(&file_path, first, last),
-        );
+        toast(engine, "success", "Comment added to the prompt", &label);
         true
     }
+}
+
+/// The question of a waiting `request` that takes a typed answer:
+/// `question_id`, else the first that does; none for fixed choices.
+fn typed_question(request: &Json, question_id: &str) -> Option<String> {
+    request["questions"]
+        .as_array()?
+        .iter()
+        .filter(|q| q["allowCustomAnswer"].as_bool().unwrap_or(false))
+        .map(|q| q["id"].as_str().unwrap_or_default())
+        .find(|id| question_id.is_empty() || question_id == *id)
+        .map(str::to_owned)
 }
 
 /// A file on its way to the MC.

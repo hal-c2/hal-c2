@@ -704,6 +704,16 @@ step("the user links {string} from {string}", async (ctx: SpaceWorld, child: str
   await choose(ctx, child);
 });
 
+step(
+  "the user makes the subpage {string} from a link on {string}",
+  async (ctx: SpaceWorld, child: string, page: string) => {
+    await openPage(ctx, page);
+    await press(ctx, "l");
+    await choose(ctx, "New subpage…");
+    await answer(ctx, child);
+  },
+);
+
 step("{string} links to {string}", async (ctx: SpaceWorld, page: string, child: string) => {
   const rows = await blockRows(ctx, page);
   const link = rows.find((row) => row.blockKind === "subpage_link");

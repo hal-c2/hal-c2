@@ -8,7 +8,7 @@
 # Not run here: plugins/office/ljos-play (a submodule, tested by its own
 # repository: its mise task is `mise run test` there) and
 # native/kde-snap-shot/tests/qml (needs KWin's QML module, so it is a Qt
-# qmltestrunner file the Ljós runner cannot load).
+# qmltestrunner file the Ljós runner cannot load: `mise run qml:kde-feedback`).
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"

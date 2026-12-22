@@ -187,9 +187,22 @@ describe("discarding", () => {
     h.choose("#13 ");
     h.choose("Discard");
     h.confirm();
-    expect(h.pending("discard").map((call) => call.input)).toEqual([{ key: "r13" }]);
+    expect(h.pending("discard").map((call) => call.input)).toEqual([
+      { key: "r13", threadId: "t1" },
+    ]);
     await h.answer("discard", {});
     expect(h.section.page().title).toBe("Reviews");
+  });
+
+  test("a review not started yet is discarded as having no run", () => {
+    const h = harness();
+    h.publish([review({ status: "ready", verdict: null, version: null })]);
+    h.choose("#13 ");
+    h.choose("Discard");
+    h.confirm();
+    expect(h.pending("discard").map((call) => call.input)).toEqual([
+      { key: "r13", threadId: null },
+    ]);
   });
 
   test("a discard that finishes after another review was opened leaves that one open", async () => {

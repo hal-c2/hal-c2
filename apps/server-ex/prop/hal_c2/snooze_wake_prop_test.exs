@@ -11,9 +11,11 @@ defmodule HalC2.SnoozeWakePropTest do
   it ended in. After every command the test compares the real thread with it:
 
   - snoozing is refused exactly while a queued run carries the user's own message or the
-    agent waits on the user; a queued wake of the agent's does not stop it;
+    agent waits on an approval; a question waits in the snoozed thread (upstream
+    #20058), and a queued wake of the agent's does not stop it either;
   - a snoozed thread is still parked (`Settlement.snoozed?/2`) exactly while nothing
-    needs the user: it wakes while the agent waits on an approval or a question, and
+    needs the user: it wakes while the agent waits on an approval or on a question asked
+    during this snooze (not one it was snoozed over, or asked in an earlier one), and
     when its latest run both began and ended after the snooze and failed; a run that
     began before it and fails or finishes later (a late failure) leaves the snooze
     alone, and so do a run that finished, was interrupted or cancelled, and a wake the
@@ -78,7 +80,8 @@ defmodule HalC2.SnoozeWakePropTest do
   #   :running | :completed | :failed | :interrupted | :cancelled, began, ended} where
   #   began and ended are the epoch whose snooze the run was in when it began and ended,
   #   nil when it was not snoozed.
-  # asking: the kind of request the agent waits on the user for, nil when none.
+  # asking: {id, kind, asked} for the request the agent waits on the user for, nil when
+  #   none; asked is the epoch of the snooze it was asked in, nil when not snoozed.
   def initial_state, do: %{snoozed: false, epoch: 0, runs: [], next: 1, asking: nil}
 
   def command(state) do
@@ -148,7 +151,7 @@ defmodule HalC2.SnoozeWakePropTest do
   end
 
   def next_state(state, _result, {:call, _, :ask, [id, kind]}),
-    do: %{state | asking: {id, kind}, next: state.next + 1}
+    do: %{state | asking: {id, kind, if(state.snoozed, do: state.epoch)}, next: state.next + 1}
 
   def next_state(state, _result, {:call, _, :answer, []}), do: %{state | asking: nil}
 
@@ -182,11 +185,12 @@ defmodule HalC2.SnoozeWakePropTest do
     do: %{state | runs: Enum.map(state.runs, &if(&1.id == id, do: fun.(&1), else: &1))}
 
   # Snoozing is refused while a queued run carries the user's own message, or the agent
-  # waits on the user.
+  # waits on an approval.
   defp expected_snooze(state) do
-    if state.asking != nil or Enum.any?(state.runs, &(&1.status == :queued and &1.kind == :user)),
-      do: :error,
-      else: :ok
+    if match?({_, :approval, _}, state.asking) or
+         Enum.any?(state.runs, &(&1.status == :queued and &1.kind == :user)),
+       do: :error,
+       else: :ok
   end
 
   # The latest run made, a queued one included: it has not ended, so it hides the end
@@ -197,7 +201,8 @@ defmodule HalC2.SnoozeWakePropTest do
   # user, or its latest run failed and both its start and its end fall after this
   # snooze. A run that finishes is not news, a wake the MC sent for the agent included;
   # its failure is.
-  defp awake?(%{asking: {_, _}}), do: true
+  defp awake?(%{asking: {_, :approval, _}}), do: true
+  defp awake?(%{asking: {_, :question, asked}, epoch: epoch}) when asked == epoch, do: true
 
   defp awake?(state) do
     case latest(state) do
@@ -290,10 +295,13 @@ defmodule HalC2.SnoozeWakePropTest do
     {:queue, :ok}
   end
 
-  # The agent stops for the user: a pending approval, or a question it asks them.
+  # The agent stops for the user: a pending approval, or a question it asks them, asked
+  # after the snooze in force, or before any snooze to come.
   def ask(id, kind) do
     kind = if kind == :approval, do: "command_execution_approval", else: "user_input"
     Process.put(:asking, id)
+    at = stamp(1, 0)
+    track(at)
 
     commit([
       {"runtime-request", id,
@@ -302,7 +310,7 @@ defmodule HalC2.SnoozeWakePropTest do
          "threadId" => @thread,
          "status" => "pending",
          "kind" => kind,
-         "createdAt" => iso(System.system_time(:millisecond))
+         "createdAt" => iso(at)
        }}
     ])
 

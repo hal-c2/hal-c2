@@ -1,7 +1,9 @@
 // tui/appearance.feature: nerd font icons, the client's own colour themes,
 // NO_COLOR, and the colours the client paints with at any colour depth.
+// files/project-identity.feature: the themes an environment publishes.
 import { expect } from "bun:test";
 import type { CapturedSpan } from "@opentui/core";
+import type { EnvironmentTheme } from "@hal-c2/contracts";
 
 import type { TuiSelectState } from "../../../src/host/composerState.ts";
 import { setNerdFont, TOOL_ICONS } from "../../../src/icons.ts";
@@ -20,6 +22,8 @@ import {
 import { pressKey, settle, type World } from "../world.ts";
 
 interface LookWorld extends ThreadWorld {
+  /** The themes the connected environment publishes. */
+  offered?: EnvironmentTheme[];
   env?: Record<string, string>;
   depth?: string;
   plainLines?: string[];
@@ -145,6 +149,62 @@ step("choosing the terminal default again borrows the terminal's colours", async
   expect(
     all.some((span) => inked(span) && span.fg.intent === "indexed" && span.fg.slot === 6),
   ).toBe(true);
+});
+
+// --- Environment themes -----------------------------------------------------------------
+
+// The terminal client is connected to "laptop": what it publishes is what the client is offered.
+step("{string} offers the theme {string}", (ctx: LookWorld, _machine: string, id: string) => {
+  // A dark canvas and an amber accent: a palette the client grows from its seeds.
+  ctx.offered = [
+    ...(ctx.offered ?? []),
+    {
+      id,
+      name: id[0]!.toUpperCase() + id.slice(1),
+      appearance: "dark",
+      canvas: "#1e1b2e",
+      accent: "#f59e0b",
+    } as EnvironmentTheme,
+  ];
+});
+
+step("the user picks the theme {string}", async (ctx: LookWorld, id: string) => {
+  await openWorkedThread(ctx);
+  const server = ctx.fake!.settings;
+  server.environmentThemes = ctx.offered ?? [];
+  server.emitEnvironmentThemes();
+  await chooseCommand(ctx, "Change theme");
+  const labels = select(ctx).options.map((option) => option.label);
+  const name = ctx.offered!.find((theme) => theme.id === id)!.name;
+  // Offered beside the client's own themes.
+  expect(labels).toEqual(["Terminal default", "Solarized dark", "Gruvbox dark", name]);
+  for (let at = 0; at < labels.indexOf(name); at++) await pressKey(ctx, "Down");
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+});
+
+step("the app uses the colours of {string}", async (ctx: LookWorld, id: string) => {
+  const name = ctx.offered!.find((theme) => theme.id === id)!.name;
+  expect(status(ctx)).toEqual({ kind: "success", text: `Theme → ${name}` });
+  expect((ctx.host!.state.get("theme") as { id: string }).id).toBe(`environment:${id}`);
+  await settle(ctx);
+  const all = spans(ctx);
+  // The palette the desktop grows from the seeds (color.rs `derive`): the canvas behind
+  // everything, and its text, muted text, border and accent on it.
+  const backgrounds = new Set(
+    all.filter((span) => span.bg.intent === "rgb").map((span) => hex(span.bg)),
+  );
+  expect(backgrounds.has("#1e1b2e")).toBe(true);
+  const foregrounds = new Set(
+    all.filter((span) => inked(span) && span.fg.intent === "rgb").map((span) => hex(span.fg)),
+  );
+  for (const colour of ["#feebd6", "#b0a29b", "#5a4122", "#f59e0b"]) {
+    expect(foregrounds.has(colour), `no cell in ${colour}`).toBe(true);
+  }
+  // Nothing is left in the terminal's default foreground.
+  expect(
+    all.filter((span) => inked(span) && span.fg.intent === "default").map((s) => s.text),
+  ).toEqual([]);
 });
 
 // --- NO_COLOR ---------------------------------------------------------------------------------

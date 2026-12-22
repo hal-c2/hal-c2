@@ -164,7 +164,7 @@ Feature: Pages in a Space
       When the user links "Q3" from "Roadmap"
       Then "Roadmap" links to "Q3"
 
-    @backlog-mobile @backlog-tui
+    @backlog-mobile
     Scenario: A subpage made from a link is linked straight away
       Given the page "Roadmap"
       When the user makes the subpage "Q3" from a link on "Roadmap"
