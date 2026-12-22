@@ -2897,15 +2897,26 @@ defmodule HalC2.Claude.ThreadRuntime do
   # The result of a turn that a notice's turn follows (`"turnOwed"`), marked as it
   # arrives since a wake's waits for its run. The run it would end is held open for that
   # turn, so a thread with an answer still to give is never seen idle between the two.
-  defp owing(
-         %{"type" => "result", "subtype" => "success"} = result,
-         %{activity: %{notice_due: true}}
-       ),
-       do: if(result["is_error"] == true, do: result, else: Map.put(result, "turnOwed", true))
+  # A turn that failed or was cut short ends its run whatever is due: that is how the
+  # work ended, and a turn Claude still gives the notice is a wake of its own.
+  defp owing(%{"type" => "result"} = result, %{activity: %{notice_due: true}}) do
+    if failed_result?(result) or aborted_result?(result),
+      do: result,
+      else: Map.put(result, "turnOwed", true)
+  end
 
   defp owing(message, _state), do: message
 
   defp owed?(message), do: message["turnOwed"] == true
+
+  defp failed_result?(result) do
+    result["is_error"] == true or result["subtype"] != "success" or
+      Map.has_key?(@terminal_errors, result["terminal_reason"]) or
+      result["api_error_status"] in [429, 529]
+  end
+
+  defp aborted_result?(result),
+    do: result["terminal_reason"] in ["aborted_streaming", "aborted_tools"]
 
   # A result keeps when it reached the MC (`"arrivedAt"`, epoch seconds): a wake's waits
   # for its run, and a cooldown it names counts from its arrival, not its replay (#1849).
@@ -3604,12 +3615,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp claude_message(%{"type" => "result"} = result, state) do
     state = %{state | steered: false}
     reason = result["terminal_reason"]
-    aborted = reason in ["aborted_streaming", "aborted_tools"]
-
-    failed? =
-      result["is_error"] == true or result["subtype"] != "success" or
-        Map.has_key?(@terminal_errors, reason) or result["api_error_status"] in [429, 529]
-
+    failed? = failed_result?(result)
     limit = if failed?, do: failure(result, state.turn)
 
     status =
@@ -3618,7 +3624,7 @@ defmodule HalC2.Claude.ThreadRuntime do
         # for the user to resume; `TurnWriter` keeps it from resuming on its own. A stop
         # that cut the run short is only a stop, whatever limit came before it.
         state.interrupted and limit["class"] == "usage_limit" -> "failed"
-        state.interrupted or aborted -> "interrupted"
+        state.interrupted or aborted_result?(result) -> "interrupted"
         failed? -> "failed"
         true -> "completed"
       end

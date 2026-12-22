@@ -158,6 +158,32 @@ defmodule HalC2.ClaudeChildTaskTest do
     end
   end
 
+  describe "a turn that ends with its command's notice due" do
+    setup %{context: context} do
+      context = delegate(context, "start and wait")
+      World.await_value(context, "child", fn _ -> prompt_started?(context) end)
+      says(context, [activity("running"), requesting()] ++ launch("build"))
+      says(context, [requesting(), notice("build")])
+      {:ok, context: context}
+    end
+
+    # Claude calls these a success (`subtype`, `is_error`), as the turn's own end does not.
+    for {how, extra, status} <- [
+          {"out of its token budget", %{"terminal_reason" => "budget_exhausted"}, "failed"},
+          {"rate limited", %{"api_error_status" => 429}, "failed"},
+          {"overloaded", %{"api_error_status" => 529}, "failed"},
+          {"cut off", %{"terminal_reason" => "aborted_streaming"}, "interrupted"}
+        ] do
+      test "ends as #{status} when it was #{how}", %{context: context} do
+        ended = Map.merge(own_result(context, "Stopped"), unquote(Macro.escape(extra)))
+        says(context, [text("The build is running"), ended, activity("idle")])
+        World.await_value(context, "parent", fn _ -> task(context)["status"] != "running" end)
+        assert task(context)["status"] == unquote(status)
+        World.await_runs(context, "child", [unquote(status)])
+      end
+    end
+  end
+
   # The task ends once, with `answer`, and its parent is told once.
   defp assert_one_answer(context, answer) do
     World.await_value(context, "parent", fn state ->
