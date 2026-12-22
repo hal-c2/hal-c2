@@ -401,6 +401,19 @@ Feature: Pairing a phone with environments
     When the user asks to reconnect it
     Then the phone tries to connect again straight away
 
+  # #2473: the notice had a strip of its own above the list, which moved everything down.
+  @mobile
+  Scenario Outline: A lost connection is said in the screen's own bar
+    Given the user is looking at <screen>
+    When the environment loses its connection
+    Then the bar says so under its title
+    And the status takes no room of its own: <screen> is as large as before
+
+    Examples:
+      | screen          |
+      | the thread list |
+      | a thread        |
+
   @mobile
   Scenario: The user removes an environment from the phone
     Given the phone is paired with "My MacBook"

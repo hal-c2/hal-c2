@@ -36,6 +36,7 @@ Rectangle {
         MobileBar {
             Layout.fillWidth: true
             canGoBack: true
+            saysConnection: false
             title: qsTr("Scan QR code")
             onBackRequested: Shell.dispatch("scanner.close")
         }

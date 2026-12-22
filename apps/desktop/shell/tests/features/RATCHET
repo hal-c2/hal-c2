@@ -4077,11 +4077,11 @@ threads/unread-and-status.feature: A project shows the most urgent state of its 
 threads/unread-and-status.feature: A question the agent does not wait on still shows the thread waiting for an answer
 threads/unread-and-status.feature: A thread row names its state [finished work the user has not seen, Done]
 threads/unread-and-status.feature: A thread row names its state [had its last run fail, Failed]
-threads/unread-and-status.feature: A thread row names its state [has a queued turn waiting to start, Waiting]
+threads/unread-and-status.feature: A thread row names its state [has a queued turn waiting to start, Queued]
 threads/unread-and-status.feature: A thread row names its state [has an agent working, Working]
 threads/unread-and-status.feature: A thread row names its state [has hit a usage limit, Limited]
-threads/unread-and-status.feature: A thread row names its state [is waiting for an answer to a question, Input]
-threads/unread-and-status.feature: A thread row names its state [is waiting for an approval, Approval]
+threads/unread-and-status.feature: A thread row names its state [is waiting for an answer to a question, Needs answer]
+threads/unread-and-status.feature: A thread row names its state [is waiting for an approval, Needs approval]
 threads/unread-and-status.feature: A thread row names its state [woke early from a snooze, Woke]
 threads/unread-and-status.feature: A turn waiting only on another thread reads Waiting
 threads/unread-and-status.feature: A working thread shows how long it has been working
@@ -4229,10 +4229,10 @@ timeline/plans-and-subagents.feature: A finished task's result is kept apart fro
 timeline/plans-and-subagents.feature: A fork learns where it came from after its history loaded
 timeline/plans-and-subagents.feature: A fork marker leads to the other end of the fork [another thread was forked from this one, Conversation fork, Open fork]
 timeline/plans-and-subagents.feature: A fork marker leads to the other end of the fork [this thread was forked from another, Forked from conversation, Open source conversation]
-timeline/plans-and-subagents.feature: A group of subagents counts what is still working first and then the outcomes [one is waiting for the user and one is not started yet, 2 working]
-timeline/plans-and-subagents.feature: A group of subagents counts what is still working first and then the outcomes [one is working, one is done, one failed, one stopped, one idle, 1 working · 1 done · 1 failed · 1 stopped · 1 idle]
-timeline/plans-and-subagents.feature: A group of subagents counts what is still working first and then the outcomes [two are done, one failed and one was stopped, 2 done · 1 failed · 1 stopped]
-timeline/plans-and-subagents.feature: A group of subagents counts what is still working first and then the outcomes [two are working and one is done, 2 working · 1 done]
+timeline/plans-and-subagents.feature: A group of subagents counts who needs the user, then what is still working and then the outcomes [one is waiting for the user and one is not started yet, 1 needs you · 1 queued]
+timeline/plans-and-subagents.feature: A group of subagents counts who needs the user, then what is still working and then the outcomes [one is working, one is done, one failed, one stopped, one idle, 1 working · 1 done · 1 failed · 1 stopped · 1 idle]
+timeline/plans-and-subagents.feature: A group of subagents counts who needs the user, then what is still working and then the outcomes [two are done, one failed and one was stopped, 2 done · 1 failed · 1 stopped]
+timeline/plans-and-subagents.feature: A group of subagents counts who needs the user, then what is still working and then the outcomes [two are working and one is done, 2 working · 1 done]
 timeline/plans-and-subagents.feature: A group of subagents shows one span from the first launch to the last finish
 timeline/plans-and-subagents.feature: A group of subagents shows three avatars and how many more
 timeline/plans-and-subagents.feature: A group's span is withheld while a finished subagent has no end time
@@ -4266,6 +4266,7 @@ timeline/plans-and-subagents.feature: A result waiting to wake the parent names 
 timeline/plans-and-subagents.feature: A subagent row shows its latest word while it works and its answer when it ends
 timeline/plans-and-subagents.feature: A subagent shows the model it runs on
 timeline/plans-and-subagents.feature: A subagent that only ended is not given a note instead of an answer
+timeline/plans-and-subagents.feature: A subagent waiting on a request is shown as needing approval
 timeline/plans-and-subagents.feature: A subagent without a summary still shows its status
 timeline/plans-and-subagents.feature: A subagent without a thread cannot be opened
 timeline/plans-and-subagents.feature: A subagent's approval request shows up in the parent thread
@@ -4288,13 +4289,14 @@ timeline/plans-and-subagents.feature: A subagent's status is shown in the parent
 timeline/plans-and-subagents.feature: A subagent's status is shown in the parent [failed, Failed]
 timeline/plans-and-subagents.feature: A subagent's status is shown in the parent [idle and resumable, Idle · resumable]
 timeline/plans-and-subagents.feature: A subagent's status is shown in the parent [running, Working]
-timeline/plans-and-subagents.feature: A subagent's status is shown in the parent [waiting on a request, Working]
 timeline/plans-and-subagents.feature: A subagent's thread opens from the Agents tab
 timeline/plans-and-subagents.feature: A subagent's title is shown without its provider's prefix or task path [/root/baz_qux, Baz Qux]
 timeline/plans-and-subagents.feature: A subagent's title is shown without its provider's prefix or task path [/root/team/review_docs/, Review Docs]
 timeline/plans-and-subagents.feature: A subagent's title is shown without its provider's prefix or task path [Review the docs, Review the docs]
 timeline/plans-and-subagents.feature: A subagent's title is shown without its provider's prefix or task path [Subagent: Fix the cart, Fix the cart]
 timeline/plans-and-subagents.feature: A thread created without a title is still named
+timeline/plans-and-subagents.feature: A waiting subagent says whether it waits on an approval or a question [a question, Needs answer]
+timeline/plans-and-subagents.feature: A waiting subagent says whether it waits on an approval or a question [an approval, Needs approval]
 timeline/plans-and-subagents.feature: A wake-up a thread stored as a user message is not from another agent either
 timeline/plans-and-subagents.feature: A working group's span keeps counting until the group is done
 timeline/plans-and-subagents.feature: A working subagent shows its latest progress

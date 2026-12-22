@@ -7,9 +7,9 @@ import HalC2.Shell
 // active (working subagents, running commands, background work such as a
 // Claude monitor) on top, finished subagents
 // below with when they ended. Rows update and move in place, so the list
-// keeps its scroll. A subagent opens its own thread. Status dots are static;
-// the elapsed times move once a second, and only while the tab shows (the
-// model's timer).
+// keeps its scroll. A subagent opens its own thread. Each row leads with its
+// state's icon (AgentState), which turns while it works; the elapsed times move
+// once a second, and only while the tab shows (the model's timer).
 //
 //   AgentsPanel { anchors.fill: parent; source: Panel.agents }
 Rectangle {
@@ -22,16 +22,6 @@ Rectangle {
     readonly property color errorColor: Theme.palette.color("errorForeground", "#ef4444")
     // A command's own text; the rest is in the system font.
     readonly property string mono: Theme.fontMono.length > 0 ? Theme.fontMono : "monospace"
-
-    function dotColor(status) {
-        if (status === "pending" || status === "running" || status === "waiting")
-            return Theme.palette.color("info", "#38bdf8");
-        if (status === "completed")
-            return Theme.palette.color("success", "#22c55e");
-        if (status === "failed")
-            return root.errorColor;
-        return root.muted;
-    }
 
     objectName: "agentsPanel"
     color: Theme.palette.color("surface", "#0f0f11")
@@ -79,6 +69,8 @@ Rectangle {
             required property string title
             required property string status
             required property string statusLabel
+            // A key of AgentState.
+            required property string agentState
             required property string elapsed
             required property string detail
             required property string modelName
@@ -109,8 +101,8 @@ Rectangle {
             Column {
                 id: lines
 
-                anchors.left: dot.right
-                anchors.leftMargin: 8
+                anchors.left: mark.right
+                anchors.leftMargin: Theme.space.sm
                 anchors.right: parent.right
                 anchors.rightMargin: 8
                 y: 6
@@ -153,15 +145,15 @@ Rectangle {
                 }
             }
 
-            Rectangle {
-                id: dot
+            // The row's name says the state.
+            StatusIcon {
+                id: mark
 
-                x: 8
+                objectName: "agentMark"
+                x: Theme.space.sm
                 y: lines.y + Math.round((titleText.height - height) / 2)
-                width: 6
-                height: 6
-                radius: Theme.radiusPill
-                color: root.dotColor(row.status)
+                size: Theme.icon.sm
+                agentState: row.agentState
             }
 
             Text {

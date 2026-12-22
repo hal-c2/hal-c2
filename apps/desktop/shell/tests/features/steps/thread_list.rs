@@ -210,28 +210,27 @@ fn shown_row(world: &World, key: &str) -> String {
     show(&row_of(world, key).unwrap_or(Value::Null))
 }
 
-/// The word SidebarThreadRow shows for a row's state (its status first, then
-/// woke, then unread).
+/// The word AgentState.qml has for a row's state, which SidebarThreadRow
+/// shows.
 pub fn word_of(row: &Value) -> &'static str {
-    if row["offline"].as_bool() == Some(true) {
-        return "Offline";
+    match text(&row["state"]).as_str() {
+        "offline" => "Offline",
+        "moving" => "Moving",
+        "preparing" => "Setting up",
+        "queued" => "Queued",
+        "starting" => "Starting",
+        "working" => "Working",
+        "waiting" => "Waiting",
+        "approval" => "Needs approval",
+        "input" => "Needs answer",
+        "plan" => "Plan ready",
+        "limited" => "Limited",
+        "failed" => "Failed",
+        "stopped" => "Stopped",
+        "woke" => "Woke",
+        "done" => "Done",
+        _ => "",
     }
-    match text(&row["status"]).as_str() {
-        "working" => return "Working",
-        "waiting" => return "Waiting",
-        "approval" => return "Approval",
-        "input" => return "Input",
-        "limited" => return "Limited",
-        "failed" => return "Failed",
-        _ => {}
-    }
-    if !row["wokeAt"].is_null() {
-        return "Woke";
-    }
-    if row["unread"].as_bool() == Some(true) {
-        return "Done";
-    }
-    ""
 }
 
 pub fn wait_for_section(world: &mut World, thread: &str, section: &str) -> Outcome {
@@ -345,9 +344,10 @@ fn set_state(row: &mut Map<String, Value>, now: DateTime<Utc>, state: &str) {
         run(row, "running");
         row.insert("activeRunId".into(), json!("r1"));
     } else if state == "has a queued turn waiting to start" {
-        // The session is up and idle; the queued turn has not started a run.
+        // The latest run is queued and nothing of it has started.
+        run(row, "queued");
+        row.remove("latestRunStartedAt");
         row.insert("activeProviderThreadId".into(), json!("p1"));
-        row.insert("status".into(), json!("idle"));
     } else if state.starts_with("is waiting for an") {
         run(row, "running");
         let kind = if state.ends_with("question") {
@@ -1127,7 +1127,10 @@ pub fn register(steps: &mut Steps) {
         |world, _, _| {
             let key = world.part::<StatusSubject>().0.clone();
             expect_word(world, &key, "Waiting")?;
-            for (kind, word) in [("command_approval", "Approval"), ("user_input", "Input")] {
+            for (kind, word) in [
+                ("command_approval", "Needs approval"),
+                ("user_input", "Needs answer"),
+            ] {
                 update_row(world, id_in(&key), |row| {
                     row.insert(
                         "pendingRuntimeRequest".into(),
@@ -1143,7 +1146,7 @@ pub fn register(steps: &mut Steps) {
         &format!("{Q} is shown as waiting for an answer"),
         |world, c, _| {
             let key = key_of(world, &c[0])?;
-            expect_word(world, &key, "Input")
+            expect_word(world, &key, "Needs answer")
         },
     );
     steps.step("it is not in the Working section", |world, _, _| {

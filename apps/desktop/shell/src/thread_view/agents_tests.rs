@@ -449,11 +449,60 @@ fn a_subagent_reads_its_status_and_what_it_came_to() {
     assert_eq!(w.of("Subagent", "ended"), "Failed at 9:59 AM");
     assert_eq!(w.of("C", "statusLabel"), "Stopped");
     assert_eq!(w.of("C", "detail"), "");
-    assert_eq!(w.of("D", "statusLabel"), "Working");
+    // Its MC does not say what it waits on.
+    assert_eq!(w.of("D", "statusLabel"), "Needs approval");
+    assert_eq!(w.of("D", "agentState"), "approval");
     assert_eq!(w.of("D", "detail"), "reading files");
     assert_eq!(w.of("D", "section"), "active");
     assert_eq!(w.agents.index_of(&d), Some(0));
     assert_eq!(w.agents.index_of("nope"), None);
+}
+
+// plans-and-subagents.feature: "A waiting subagent says whether it waits on an
+// approval or a question". The MC marks the parent's turn item, never the
+// subagent's entity.
+#[test]
+fn a_subagent_waiting_on_the_user_says_what_it_needs() {
+    let mut w = World::new();
+    let tax = w.start("Tax tests", 90);
+    w.start("Docs", 80);
+    w.open();
+    assert_eq!(w.of("Tax tests", "agentState"), "working");
+    assert_eq!(w.agents.blocked_agent_count(), 0);
+    let item = |status: &str, waiting_on: Json| {
+        obj(
+            json!({"id": "turn-item:subagent:task-tax-tests", "type": "subagent",
+                   "subagentId": "task-tax-tests", "status": status, "waitingOn": waiting_on}),
+        )
+    };
+    for (waiting_on, label, state) in [
+        (json!("approval"), "Needs approval", "approval"),
+        (json!("question"), "Needs answer", "input"),
+        (json!(null), "Needs approval", "approval"),
+    ] {
+        w.notes.clear();
+        w.items.insert("wait".into(), item("waiting", waiting_on));
+        w.read();
+        assert_eq!(w.of("Tax tests", "statusLabel"), label);
+        assert_eq!(w.of("Tax tests", "agentState"), state);
+        assert_eq!(w.of("Tax tests", "section"), "active");
+        assert_eq!(w.of("Docs", "agentState"), "working");
+        assert_eq!(w.agents.blocked_agent_count(), 1);
+        assert_eq!(w.agents.live_agent_count(), 2);
+    }
+    // Answered, it works again, and the banner's counts are told.
+    w.items.insert("wait".into(), item("running", json!(null)));
+    w.read();
+    assert_eq!(w.of("Tax tests", "statusLabel"), "Working");
+    assert_eq!(w.agents.blocked_agent_count(), 0);
+    assert!(w.notes.contains(&Note::Count));
+    // Ended, a wait left on its item says nothing.
+    w.items
+        .insert("wait".into(), item("waiting", json!("approval")));
+    w.finish_after(&tax, 75);
+    w.read();
+    assert_eq!(w.of("Tax tests", "statusLabel"), "Completed");
+    assert_eq!(w.of("Tax tests", "agentState"), "done");
 }
 
 #[test]

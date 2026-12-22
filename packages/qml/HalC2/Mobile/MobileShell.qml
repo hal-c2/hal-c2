@@ -166,6 +166,36 @@ ShellWindow {
     }
     Component.onCompleted: Shell.dispatch("layout.desktop", { shown: layout === "desktop" })
 
+    // How the connection is doing shows in the screen's bar (MobileBar), or in
+    // the desktop layout's own places, and never in room of its own. Settings
+    // need the connection, so the way out of an environment that does not come
+    // back is in its popover too.
+    connectionActions: Row {
+        readonly property var connection: Shell.state.connection ?? null
+        readonly property bool down: connection !== null && connection.phase !== "connected"
+
+        spacing: Theme.space.sm
+
+        MobileButton {
+            objectName: "connectionForget"
+            visible: parent.down
+            subtle: true
+            tint: Theme.palette.color("error", "#ef4444")
+            text: qsTr("Forget this environment")
+            onClicked: Shell.dispatch("pairing.askToForget")
+        }
+
+        // A server behind this app is offered its update where the user is.
+        MobileButton {
+            readonly property var machines: Shell.state.maintenance ? Shell.state.maintenance.machines : []
+
+            objectName: "connectionUpdate"
+            visible: !parent.down && (parent.connection?.versionWarning ?? null) !== null
+            text: machines.length > 0 ? qsTr("Update %1").arg(machines[0].label) : qsTr("Update")
+            onClicked: Shell.dispatch("settings.navigate", { to: "/settings/maintenance" })
+        }
+    }
+
     // The client's own controls are Material's, in the Theme's colours. This
     // is the one place that names the style's attached properties; popups
     // take them from the window, and the controls from their parents.
@@ -191,41 +221,6 @@ ShellWindow {
         anchors.rightMargin: root.insetRight
         anchors.bottomMargin: root.insetBottom
         spacing: 0
-
-        // How the connection is doing, while it is not live: above the layout
-        // rather than over it. Settings need the connection, so the way out
-        // of an environment that does not come back is in its panel too.
-        Item {
-            Layout.fillWidth: true
-            Layout.preferredHeight: !notice.visible ? 0 : notice.height + 24
-            visible: root.layout !== "pairing"
-
-            ConnectionNotice {
-                id: notice
-
-                anchors.horizontalCenter: parent.horizontalCenter
-                y: 12
-
-                MobileButton {
-                    objectName: "connectionForget"
-                    visible: notice.troubled
-                    subtle: true
-                    tint: Theme.palette.color("error", "#ef4444")
-                    text: qsTr("Forget this environment")
-                    onClicked: Shell.dispatch("pairing.askToForget")
-                }
-
-                // A server behind this app is offered its update where the user is.
-                MobileButton {
-                    readonly property var machines: Shell.state.maintenance ? Shell.state.maintenance.machines : []
-
-                    objectName: "connectionUpdate"
-                    visible: !notice.troubled && notice.warning !== null
-                    text: machines.length > 0 ? qsTr("Update %1").arg(machines[0].label) : qsTr("Update")
-                    onClicked: Shell.dispatch("settings.navigate", { to: "/settings/maintenance" })
-                }
-            }
-        }
 
         Item {
             Layout.fillWidth: true

@@ -21,7 +21,8 @@ import HalC2.Shell
 // shell sets through `font`.
 //
 // The bricks carry one in each area they already have, each with a `rank`:
-// 0 the thread's header; 1 a title band (the layout's, the tabs, a TitleBar,
+// 0 the thread's header, the phone's bar, and home while it has only the
+// connection to wait for; 1 a title band (the layout's, the tabs, a TitleBar,
 // a Space's); 2 a page's own header (home's message, the pull requests',
 // usage's, flows'); 3 the sidebar's footer; 4 Settings' header. The window
 // shows the first-ranked one on screen with room for the chip (`fits`), and
@@ -55,6 +56,9 @@ Item {
     // (the icon and a letter or two) shows no chip, and the window's
     // connection goes to the next place on screen.
     property real maximumWidth: Infinity
+    // How far above it a tap still opens it: a finger's reach in a place whose
+    // line is thinner than a finger.
+    property real reach: 0
     // For a place that is the window's only one in reach (a sheet over the
     // rest): with no room for the word the chip is its icon alone, whose
     // tooltip and accessible name still say it all.
@@ -72,7 +76,8 @@ Item {
     // page. Other items that fill count at their least, the rest at their
     // preferred width, as the layout gives them.
     function besideTitle(row, title, room) {
-        const others = Array.from(row.children).filter(item => item.visible && item !== notice && item !== title);
+        // Never read its own `visible`, which follows from this width.
+        const others = Array.from(row.children).filter(item => item !== notice && item !== title && item.visible);
         const need = others.reduce((sum, item) => sum + (item.Layout.fillWidth ? item.Layout.minimumWidth : item.Layout.preferredWidth >= 0 ? item.Layout.preferredWidth : Math.ceil(item.implicitWidth)), 0) + (others.length + 1) * row.spacing;
         return Math.max(room - need - Math.ceil(title.implicitWidth), Math.min(room, minimumWidth));
     }
@@ -87,7 +92,7 @@ Item {
         }
         return true;
     }
-    readonly property ShellWindow shellWindow: Window.window as ShellWindow
+    readonly property ShellWindow shellWindow: Window.window instanceof ShellWindow ? Window.window : null
     // The shell's own notice on screen, which the bricks stand down for.
     readonly property bool shells: rank < 0 && onScreen && fits
     property bool counted: false
@@ -100,6 +105,12 @@ Item {
     onShellsChanged: claim()
     onWantedChanged: claim()
     onShellWindowChanged: claim()
+    // A place ranked anew is given up, so every place is asked again.
+    onRankChanged: {
+        if (shellWindow !== null && shellWindow.connectionPlace === notice)
+            shellWindow.connectionPlace = null;
+        claim();
+    }
     // Set once it is going: a place going away tells the others to claim, and
     // one already gone must not take it back.
     property bool dying: false
@@ -178,14 +189,14 @@ Item {
             return "circle-arrow-up";
         }
     }
-    // Spinning while it tries again, breathing while it waits; still when the
-    // user has to act.
+    // Breathing while it waits on a connection or an answer that should come
+    // by itself; still when nothing is under way or the user has to act.
     readonly property string motion: {
         switch (source) {
         case "connection":
-            return model.state === "connecting" || model.state === "retrying" ? "spin" : model.state === "offline" ? "pulse" : "none";
+            return model.state === "connecting" || model.state === "retrying" ? "pulse" : "none";
         case "computer":
-            return computer.kind === "offline" ? "none" : "spin";
+            return computer.kind === "offline" ? "none" : "pulse";
         case "slow":
             return "pulse";
         default:
@@ -270,6 +281,9 @@ Item {
 
         objectName: "connectionNoticeButton"
         anchors.fill: parent
+        anchors.topMargin: -notice.reach
+        topPadding: notice.reach
+        topInset: notice.reach
         // The icon alone sits in a circle.
         implicitWidth: chipRow.implicitWidth + (notice.bare ? (notice.flat ? 4 : 10) : notice.flat ? 8 : 20)
         implicitHeight: chipRow.implicitHeight + (notice.flat ? 4 : 10)
@@ -313,6 +327,9 @@ Item {
                     // accessible name keep all of it.
                     Layout.maximumWidth: Math.max(0, Math.min(240, notice.maximumWidth - (notice.flat ? 8 : 20) - Theme.icon.md - chipRow.spacing))
                     text: notice.word
+                    // Read out as it changes.
+                    Accessible.role: Accessible.StatusBar
+                    Accessible.name: text
                     elide: Text.ElideRight
                     font.pixelSize: Theme.type.meta.size
                     color: notice.flat ? notice.tint : Theme.palette.color("text", "#e4e4e7")
@@ -535,6 +552,13 @@ Item {
                     visible: notice.source === "version"
                     text: qsTr("Dismiss")
                     onClicked: Shell.dispatch("connection.dismissVersionWarning")
+                }
+
+                // What this window adds, wherever its notice is.
+                Loader {
+                    active: notice.placed && notice.shown
+                    visible: item !== null
+                    sourceComponent: notice.shellWindow?.connectionActions ?? null
                 }
             }
         }

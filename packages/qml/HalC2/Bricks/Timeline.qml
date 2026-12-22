@@ -2287,8 +2287,9 @@ Item {
                         switch (row.status) {
                         case "pending":
                         case "running":
-                        case "waiting":
                             return root.infoColor;
+                        case "waiting":
+                            return AgentState.color(row.model.agentState);
                         case "completed":
                             return root.successColor;
                         case "failed":

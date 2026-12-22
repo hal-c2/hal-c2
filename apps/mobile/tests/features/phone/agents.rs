@@ -216,6 +216,16 @@ pub fn register(steps: &mut Steps) {
     steps.step("two of them are still working", |world, _, _| {
         finish(world, "Lint")
     });
+    // As the MC marks it: the item waits, the entity goes on as it was.
+    steps.step("one of them waits on the user", |world, _, _| {
+        set(
+            world,
+            "turn-item",
+            &format!("turn-item:subagent:{}", id_of("Lint")),
+            json!({"status": "waiting", "waitingOn": "question"}),
+        )?;
+        world.sync()
+    });
     steps.step("all three have finished", |world, _, _| {
         for title in THREE {
             finish(world, title)?;
@@ -254,6 +264,7 @@ pub fn register(steps: &mut Steps) {
             expect!(
                 !texts.iter().any(|t| {
                     t.contains("agents working")
+                        || t.contains("agents need")
                         || t.contains("agents done")
                         || t.contains("agent done")
                 }),

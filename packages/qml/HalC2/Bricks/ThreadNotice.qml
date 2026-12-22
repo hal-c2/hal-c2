@@ -24,7 +24,7 @@ Rectangle {
 
     objectName: "threadNotice"
     visible: current !== null && inFront
-    implicitHeight: visible ? row.implicitHeight + 16 : 0
+    implicitHeight: visible ? row.implicitHeight + 2 * Theme.space.sm : 0
     color: Qt.alpha(info, 0.1)
 
     RowLayout {
@@ -33,14 +33,16 @@ Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.margins: 8
-        anchors.leftMargin: 16
-        anchors.rightMargin: 16
-        spacing: 8
+        anchors.margins: Theme.space.sm
+        anchors.leftMargin: Theme.space.lg
+        anchors.rightMargin: Theme.space.lg
+        spacing: Theme.space.sm
 
-        ShellIcon {
+        // Work left running turns; the rest waits on the user, or is over.
+        StatusIcon {
             name: notice.unanswered ? "triangle-alert" : notice.stop ? "square" : notice.background ? "circle-dashed" : "circle-check"
-            size: 14
+            motion: notice.background ? "spin" : "none"
+            size: Theme.icon.sm
             color: notice.info
         }
         Label {

@@ -2,14 +2,19 @@ import QtQuick
 import QtQuick.Controls.Material
 import QtQuick.Layouts
 import HalC2.Shell
+import HalC2.Bricks
 
 // A screen's bar: the way back when there is one, its title, then its
-// actions (the children).
+// actions (the children). While the connection is not live it says so on a
+// line of its own under the title, in the bar's own height.
 ToolBar {
     id: bar
 
     property string title: ""
     property bool canGoBack: false
+    // Off where the environment is not what the screen is about: the scanner,
+    // looking for another.
+    property bool saysConnection: true
     default property alias actions: actions.data
 
     signal backRequested
@@ -44,15 +49,43 @@ ToolBar {
             onClicked: bar.backRequested()
         }
 
-        Label {
-            objectName: "title"
+        Item {
+            id: heading
+
             Layout.fillWidth: true
             Layout.leftMargin: bar.canGoBack ? 4 : 12
-            text: bar.title
-            elide: Text.ElideRight
-            font.pixelSize: Math.round(17 * Theme.fontScale)
-            font.weight: Font.DemiBold
-            Accessible.role: Accessible.Heading
+            // However many actions there are, room for the status's icon.
+            Layout.minimumWidth: bar.saysConnection && status.shown ? status.minimumWidth : 0
+            implicitWidth: titleLabel.implicitWidth
+            implicitHeight: titleLabel.height + (status.visible ? status.height : 0)
+
+            Label {
+                id: titleLabel
+
+                objectName: "title"
+                anchors.left: parent.left
+                anchors.right: parent.right
+                text: bar.title
+                elide: Text.ElideRight
+                font.pixelSize: Math.round(17 * Theme.fontScale)
+                font.weight: Font.DemiBold
+                Accessible.role: Accessible.Heading
+            }
+
+            // A tap on the title opens it too: the line alone is thinner
+            // than a finger.
+            ConnectionNotice {
+                id: status
+
+                rank: 0
+                anchors.top: titleLabel.bottom
+                anchors.left: parent.left
+                anchors.leftMargin: -Theme.space.xs
+                flat: true
+                compact: true
+                maximumWidth: bar.saysConnection ? heading.width : 0
+                reach: titleLabel.height
+            }
         }
 
         RowLayout {

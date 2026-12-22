@@ -1285,23 +1285,35 @@ pub fn register(steps: &mut Steps) {
         },
     );
 
-    steps.step("the agent has a subagent that is (running|waiting on a request|idle and resumable|completed|failed|cancelled)", |world, c, _| {
+    steps.step("the agent has a subagent that is (running|waiting on a request|waiting on an approval|waiting on a question|idle and resumable|completed|failed|cancelled)", |world, c, _| {
         let status = match c[0].as_str() {
             "running" => "running",
-            "waiting on a request" => "waiting",
+            waiting if waiting.starts_with("waiting on ") => "waiting",
             "idle and resumable" => "idle",
             "completed" => "completed",
             "failed" => "failed",
             "cancelled" => "cancelled",
             other => fail!("unknown subagent status: {other}"),
         };
+        let mut item = json!({"status": status, "title": "Tax tests",
+                              "prompt": "write the tax tests", "childThreadId": "thread-child"});
+        if let Some(what) = c[0].strip_prefix("waiting on an ").or_else(|| c[0].strip_prefix("waiting on a "))
+            && what != "request"
+        {
+            item["waitingOn"] = json!(what);
+        }
         start_run(world, 0, "running")?;
-        add_item(
-            world,
-            "subagent",
-            json!({"status": status, "title": "Tax tests", "prompt": "write the tax tests",
-                   "childThreadId": "thread-child"}),
-        )?;
+        add_item(world, "subagent", item)?;
+        Ok(())
+    });
+    // What the row's mark, its icon and its dot are drawn from.
+    steps.step("the subagent's row has no spinner", |world, _, _| {
+        let row = last_row_of(world, "subagent")?;
+        let state = text(&role(world, row, "agentState"));
+        expect!(
+            state == "approval" || state == "input",
+            "the subagent's row is drawn as \"{state}\""
+        );
         Ok(())
     });
     steps.step(&format!("the subagent is shown as {Q}"), |world, c, _| {

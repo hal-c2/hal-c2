@@ -756,10 +756,11 @@ Item {
                         Title {
                             text: qsTr("Your projects")
                         }
-                        BusyIndicator {
+                        StatusIcon {
                             Layout.alignment: Qt.AlignHCenter
                             Layout.topMargin: 24
-                            running: parent.visible
+                            agentState: "working"
+                            size: Theme.icon.xl
                         }
                         Detail {
                             Layout.bottomMargin: 24
@@ -855,10 +856,8 @@ Item {
                                     RowLayout {
                                         visible: scan.modelData.pending
                                         spacing: 8
-                                        BusyIndicator {
-                                            implicitWidth: 16
-                                            implicitHeight: 16
-                                            running: parent.visible
+                                        StatusIcon {
+                                            agentState: "working"
                                         }
                                         Detail {
                                             text: qsTr("Looking for projects…")

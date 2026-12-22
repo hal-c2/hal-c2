@@ -647,6 +647,12 @@ fn open_thread() -> Json {
 
 /// The window's connection live, as ConnectionHealthController publishes it.
 fn connected(engine: &Engine) {
+    // Its first snapshot is in: until then home has only the connection to show.
+    Bridge::of(engine).publish(
+        engine,
+        "sidebar",
+        serde_json::json!({"projects": [], "scopeProjectKey": ""}),
+    );
     Bridge::of(engine).publish(
         engine,
         "connection",
@@ -829,6 +835,56 @@ fn the_connection_chip_sits_in_each_shells_status_area() {
             Bridge::of(&engine).publish(&engine, "workspace", open_thread());
             chip_shows_in(&mut example, &format!("{name} at {width}"), width, area);
         }
+    }
+}
+
+/// Before the MC's first word the window says it is connecting once, in the
+/// middle of home where its message will be: not in the title band too, and
+/// home and the thread list say nothing of their own about waiting.
+#[test]
+fn home_says_once_that_it_waits_for_the_connection() {
+    for width in [900.0, 1360.0] {
+        let mut example = Example::install(DEFAULT, width);
+        let engine = example.engine.clone();
+        let bridge = Bridge::of(&engine);
+        bridge.publish(&engine, "route", serde_json::json!({"kind": "home"}));
+        bridge.publish(&engine, "sidebar", Json::Null);
+        bridge.publish(
+            &engine,
+            "connection",
+            serde_json::json!({
+                "phase": "connecting", "state": "connecting", "status": "Connecting",
+                "title": "Connecting to leftbook", "detail": "", "settling": false,
+                "traceId": "", "canRetry": false, "needsPairing": false, "pairing": null,
+                "pairingError": null, "versionWarning": null,
+            }),
+        );
+        example.advance(1000);
+        let shown = notices(&example);
+        assert_eq!(shown.len(), 1, "one chip at {width}");
+        let (cx, cy) = example.at(shown[0]);
+        let waits: Vec<String> = example
+            .texts(example.root)
+            .into_iter()
+            .filter(|said| {
+                let said = said.to_lowercase();
+                ["connecting", "waiting", "loading"]
+                    .iter()
+                    .any(|word| said.contains(word))
+            })
+            .collect();
+        assert_eq!(waits, ["Connecting"], "what the window says at {width}");
+
+        connected(&engine);
+        example.advance(1000);
+        assert!(notices(&example).is_empty(), "no chip once connected");
+        let home = example.item("homeState");
+        assert!(example.shown(home), "home asks what to work on");
+        let ((hx, hy), hw) = (example.at(home), example.width(home));
+        assert!(
+            (cy - hy).abs() < 1.0 && hx <= cx && cx <= hx + hw,
+            "the chip was at ({cx}, {cy}) and home's message is at ({hx}, {hy}), {hw} wide"
+        );
     }
 }
 

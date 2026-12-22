@@ -75,7 +75,6 @@ Item {
     // selectedText; inactive windows step down to the neutral fill and keep
     // normal sidebar text colours.
     readonly property bool emphasized: row.highlighted && row.windowActive
-    readonly property bool woke: item.wokeAt !== null && item.wokeAt !== undefined
     readonly property bool parked: section === "snoozed" || section === "settled"
     // The thread's environment is unreachable: the row stays, says so, and
     // recedes until the environment comes back.
@@ -95,110 +94,18 @@ Item {
     readonly property string jumpLabel: item.jumpLabel ?? ""
     readonly property bool showActions: hasActions && (hover.hovered || focused)
     // What the status slot shows: "actions", "jump", "status" or "age".
-    readonly property string slot: showActions ? "actions" : jumpLabel.length > 0 ? "jump" : statusIcon.length > 0 ? "status" : "age"
-    // The status word for each state; empty when the
-    // row is at rest, then the slot shows the age (or the wake time).
-    readonly property string statusWord: {
-        if (row.offline) {
-            return qsTr("Offline");
-        }
-        if (row.movingTo.length > 0) {
-            return qsTr("Moving to %1").arg(row.movingTo);
-        }
-        switch (item.status) {
-        case "working":
-            return item.workingLabel ? qsTr("Working %1").arg(item.workingLabel) : qsTr("Working");
-        case "waiting":
-            return qsTr("Waiting");
-        case "approval":
-            return qsTr("Approval");
-        case "input":
-            return qsTr("Input");
-        case "limited":
-            return qsTr("Limited");
-        case "failed":
-            return qsTr("Failed");
-        }
-        if (row.woke) {
-            return qsTr("Woke");
-        }
-        if (item.unread === true) {
-            return qsTr("Done");
-        }
-        return "";
-    }
-    // What a screen reader says for the status marker: the short word
-    // spelled out where it would not stand on its own.
-    readonly property string spokenStatus: {
-        switch (item.status) {
-        case "working":
-            return row.offline || row.movingTo.length > 0 ? statusWord : qsTr("Working");
-        case "approval":
-            return qsTr("Pending approval");
-        case "input":
-            return qsTr("Awaiting input");
-        }
-        return statusWord;
-    }
-    readonly property string statusIcon: {
-        if (row.offline) {
-            return "cloud";
-        }
-        if (row.movingTo.length > 0) {
-            return "arrow-right-left";
-        }
-        switch (item.status) {
-        case "working":
-            return "circle-dashed";
-        case "waiting":
-            return "pause";
-        case "approval":
-            return "shield";
-        case "input":
-            return "message-circle";
-        case "limited":
-            return "circle-alert";
-        case "failed":
-            return "circle-x";
-        }
-        if (row.woke) {
-            return "alarm-clock";
-        }
-        if (item.unread === true) {
-            return "circle-check";
-        }
-        return "";
-    }
-    readonly property color statusColor: {
-        if (row.offline || row.movingTo.length > 0) {
-            return row.tertiaryColor;
-        }
-        switch (item.status) {
-        case "approval":
-            return Theme.palette.color("warningForeground", "#f59e0b");
-        case "input":
-            return Theme.palette.color("accent", "#818cf8");
-        case "working":
-            return Theme.palette.color("info", "#38bdf8");
-        case "waiting":
-            return row.tertiaryColor;
-        case "limited":
-            return Theme.palette.color("warningForeground", "#f59e0b");
-        case "failed":
-            return Theme.palette.color("errorForeground", "#f87171");
-        }
-        if (row.woke) {
-            return Theme.palette.color("warningForeground", "#f59e0b");
-        }
-        if (item.unread === true) {
-            return Theme.palette.color("success", "#34d399");
-        }
-        return row.tertiaryColor;
-    }
-    readonly property bool showStatus: statusWord.length > 0
-    // In-flight and read-ready rows recede: prominence is for rows that need
-    // a human (done, failed, woke) and the one that is open.
-    readonly property bool recedes: offline || !active && !woke && item.unread !== true && item.status !== "failed" && item.status !== "limited"
+    readonly property string slot: showActions ? "actions" : jumpLabel.length > 0 ? "jump" : AgentState.icon(threadState).length > 0 ? "status" : "age"
+    // The row's state, a key of AgentState; empty when the row is at rest,
+    // then the slot shows the age (or the wake time).
+    readonly property string threadState: item.state ?? ""
+    // The state's word, with where a thread is moving to and how long a
+    // working one has been at it.
+    readonly property string statusWord: threadState === "moving" ? qsTr("Moving to %1").arg(movingTo) : threadState === "working" && item.workingLabel ? qsTr("Working %1").arg(item.workingLabel) : AgentState.word(threadState)
+    // What a screen reader says for the status marker.
+    readonly property string spokenStatus: threadState === "moving" ? statusWord : AgentState.spoken(threadState)
+    // Rows at work and at rest recede: prominence is for the ones that need
+    // the user and the one that is open.
+    readonly property bool recedes: offline || !active && ["", "preparing", "queued", "starting", "working", "waiting", "moving"].includes(threadState)
     // Titles keep the prompt's line breaks; the row shows them on one line,
     // so a multi-line title never overflows the card.
     readonly property string oneLineTitle: (item.title ?? "").replace(/\s+/g, " ").trim()
@@ -209,8 +116,8 @@ Item {
     readonly property bool hasDetail: detailProject.length > 0 || branchName.length > 0
     // DIRECTION's 44px slot: two 20px actions and the gap between them.
     readonly property int slotWidth: Theme.icon.lg * 2 + Theme.space.xs
-    // The slot at rest, holding only the age: 28px, or the age's own width
-    // when that is less, so the title gets the rest.
+    // The slot holding only the age or the state: 28px for either, so the
+    // title and the marks stay put when a thread starts or stops.
     readonly property int restingSlotWidth: Theme.icon.lg + Theme.space.sm
 
     function relativeAge(iso, now) {
@@ -239,11 +146,11 @@ Item {
 
         interval: 60000
         repeat: true
+        // A pooled row shown again has another thread, or an old clock.
+        triggeredOnStart: true
         running: row.visible && !row.item.wakeLabel
         onTriggered: row.ageNow = Date.now()
     }
-
-    onItemChanged: ageNow = Date.now()
 
     function requestSnooze(button) {
         const p = button.mapToItem(null, 0, button.height);
@@ -525,14 +432,14 @@ Item {
             Accessible.name: qsTr("Unsent draft")
         }
 
-        // The status slot: one thing at a time. It holds DIRECTION's 44px
-        // only while something occupies it (the actions, the jump key, a
-        // status); a row at rest with just its age keeps 28px or the age's
-        // width, whichever is less, and gives the title the rest.
+        // The status slot: one thing at a time. It takes DIRECTION's 44px
+        // for the actions and the jump key, which the pointer or a key
+        // brings; the age and the state share 28px, so a thread changing
+        // state moves nothing, and the title gets the rest.
         Item {
             objectName: "statusSlot"
             // The discard action takes a third place beside the two.
-            implicitWidth: row.slot === "age" ? Math.min(Math.ceil(ageText.implicitWidth), row.restingSlotWidth)
+            implicitWidth: row.slot === "age" || row.slot === "status" ? row.restingSlotWidth
                 : row.slot === "actions" && row.unsentDraft ? row.slotWidth + Theme.icon.lg + Theme.space.xs : row.slotWidth
             Layout.fillHeight: true
 
@@ -632,7 +539,7 @@ Item {
                 objectName: "wokeDismiss"
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                visible: row.slot === "status" && row.woke
+                visible: row.slot === "status" && row.threadState === "woke"
                 subtle: true
                 focusPolicy: Qt.NoFocus
                 implicitWidth: Theme.icon.lg
@@ -645,17 +552,17 @@ Item {
                 onClicked: row.wokeDismissed()
             }
 
-            ShellIcon {
+            StatusIcon {
                 objectName: "statusIcon"
+                Accessible.ignored: false
                 Accessible.role: Accessible.Indicator
                 Accessible.name: row.spokenStatus
                 anchors.right: parent.right
                 anchors.rightMargin: (Theme.icon.lg - size) / 2
                 anchors.verticalCenter: parent.verticalCenter
-                visible: row.slot === "status" && !row.woke
-                name: row.statusIcon
-                size: Theme.icon.md
-                color: row.emphasized ? row.selectedForeground : row.statusColor
+                visible: row.slot === "status" && row.threadState !== "woke"
+                agentState: row.threadState
+                color: row.emphasized ? row.selectedForeground : AgentState.color(row.threadState)
             }
 
             // Never elided: an age wider than the resting slot ("11mo")

@@ -41,7 +41,7 @@ Rectangle {
         if (state === "closed")
             return "circle-x";
         if (state === "unknown")
-            return "circle-dashed";
+            return "circle";
         return "git-pull-request";
     }
     function stateColor(state) {

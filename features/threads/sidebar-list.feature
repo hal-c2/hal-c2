@@ -336,10 +336,20 @@ Feature: The thread list
     And Tab passes over the thread list
 
     Examples:
-      | state                                 | message              |
-      | the environment has not published yet | Waiting for the app… |
-      | the environment has no projects       | No projects yet      |
-      | no project has threads                | No threads yet       |
+      | state                           | message         |
+      | the environment has no projects | No projects yet |
+      | no project has threads          | No threads yet  |
+
+  # Home, the thread list and the window's status each said it was waiting. Proved by
+  # shell_examples.rs's home_says_once_that_it_waits_for_the_connection, not yet by a step.
+  @backlog @desktop
+  Scenario: Waiting for the environment is said once
+    Given the environment has not published yet
+    When the user looks at the home page
+    Then the window says it is connecting once, in the middle of the page
+    And the thread list is empty and says nothing
+    When the environment publishes
+    Then the page asks what to work on where that status was
 
   @desktop @mobile @backlog-mobile
   Scenario: Projects are ordered by recent use unless arranged by hand
@@ -925,7 +935,6 @@ Feature: The thread list
     Then each slim and card row shows the icon of its project
     And a project without an icon shows its monogram
 
-  # Proved by tst_SidebarThreadRow.qml (test_restingRowGivesTheTitleTheSlot).
   @desktop @backlog-desktop @priority-low
   Scenario: A resting row gives its title the status slot's room
     Given a thread with a long title that was last active a minute ago
@@ -1104,8 +1113,13 @@ Feature: The thread list
     Then releasing applies the action to every row swept in that section
     And Escape or losing focus cancels it, and a plain click keeps its single-row action
 
-  @shared @backlog-mobile
+  @desktop @mobile @backlog-mobile
   Scenario: A thread's status has a spoken name
+    When a screen reader reaches a thread's status marker
+    Then it announces Working, Needs answer or Needs approval
+
+  @tui
+  Scenario: A thread's status has a spoken name in the terminal
     When a screen reader reaches a thread's status marker
     Then it announces Working, Awaiting input or Pending approval
 

@@ -469,17 +469,10 @@ Feature: Plans and subagents
       | failed               | Failed           |
       | cancelled            | Stopped          |
 
-    # The TUI words a subagent held on the user "Needs approval" (below, #3010).
-    @backlog-tui
-    Examples:
-      | status               | label            |
-      | waiting on a request | Working          |
-
-  # Sources: #3010
-  # The timeline row of a subagent held on the user says so and does not spin; the desktop and the
-  # phone still word it "Working". An MC that does not say what it waits on is taken to wait on an
-  # approval.
-  @tui @backlog-desktop @backlog-mobile
+  # Sources: #3010, #3038
+  # The timeline row of a subagent held on the user says so and does not spin. An MC that does not
+  # say what it waits on is taken to wait on an approval.
+  @shared
   Scenario: A subagent waiting on a request is shown as needing approval
     Given the agent has a subagent that is waiting on a request
     Then the subagent is shown as "Needs approval"
@@ -501,9 +494,9 @@ Feature: Plans and subagents
       | for approval        | approval |
       | the user a question | question |
 
-  # Sources: #3039
-  # Worded as the Agents panel words a blocked agent; the desktop and the phone wait on #3038.
-  @tui @backlog-desktop @backlog-mobile
+  # Sources: #3039, #3038
+  # Worded as the Agents panel words a blocked agent.
+  @shared
   Scenario Outline: A waiting subagent says whether it waits on an approval or a question
     Given the agent has a subagent that is waiting on <request>
     Then the subagent is shown as "<label>"
@@ -1003,14 +996,14 @@ Feature: Plans and subagents
 
   # Legacy: packages/client-runtime/src/state/subagentDisplay.ts (summarizeSubagentStatuses)
   @desktop @mobile
-  Scenario Outline: A group of subagents counts what is still working first and then the outcomes
+  Scenario Outline: A group of subagents counts who needs the user, then what is still working and then the outcomes
     Given the agent started a group of subagents of which <states>
     Then the group reads "<summary>"
 
     Examples:
       | states                                                       | summary                                  |
       | two are working and one is done                              | 2 working · 1 done                       |
-      | one is waiting for the user and one is not started yet       | 2 working                                |
+      | one is waiting for the user and one is not started yet       | 1 needs you · 1 queued                   |
       | two are done, one failed and one was stopped                 | 2 done · 1 failed · 1 stopped            |
       | one is working, one is done, one failed, one stopped, one idle | 1 working · 1 done · 1 failed · 1 stopped · 1 idle |
 
@@ -1084,6 +1077,7 @@ Feature: Plans and subagents
     Examples:
       | state                           | status                |
       | two of them are still working   | 2 of 3 agents working |
+      | one of them waits on the user   | 1 of 3 agents needs you |
       | all three have finished         | 3 agents done         |
 
   @mobile
