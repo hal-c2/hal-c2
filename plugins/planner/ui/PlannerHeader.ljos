@@ -148,6 +148,15 @@ Rectangle {
             Layout.fillWidth: true
             spacing: 8
 
+            // Turns while the agent runs or an apply is under way, and breathes while
+            // the run waits for a free agent.
+            StatusIcon {
+                Layout.alignment: Align.VCenter
+                visible: header.status === "queued" || header.status === "running" || header.applying
+                agentState: header.status === "queued" ? "queued" : "working"
+                size: Theme.icon.sm
+            }
+
             Text {
                 Layout.alignment: Align.VCenter
                 objectName: "plannerHeaderTitle"

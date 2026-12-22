@@ -23,6 +23,8 @@ Item {
     property var projects: []
     property string projectId: ""
     property var overview: null
+    // The machine's projects are being asked for, until they or a refusal come.
+    property bool opening: false
     property bool loading: false
     property string busy: ""
     property string refusal: ""
@@ -66,10 +68,13 @@ Item {
         page.refusal = "";
         page.notice = "";
         page.busy = "";
-        if (page.environment.length === 0)
+        page.loading = false;
+        page.opening = page.environment.length > 0;
+        if (!page.opening)
             return;
         page.ask("status", {}, (result, error) => page.status = error ? null : result);
         page.ask("projects", {}, (result, error) => {
+            page.opening = false;
             if (error) {
                 page.refusal = error;
                 return;
@@ -86,6 +91,7 @@ Item {
         page.refusal = "";
         if (page.projectId.length === 0) {
             page.overview = null;
+            page.loading = false;
             return;
         }
         page.loading = true;
@@ -215,7 +221,6 @@ Item {
 
     // What the project and its pins say is shown as written, never read as markup.
     component Note: Text {
-        Layout.fillWidth: true
         visible: text.length > 0
         color: page.muted
         wrapMode: Text.Wrap
@@ -280,6 +285,14 @@ Item {
                     onActivated: index => page.projectId = page.projects[index].id
                 }
 
+                StatusIcon {
+                    visible: page.opening || page.loading || page.busy.length > 0
+                    name: "circle-dashed"
+                    motion: "spin"
+                    size: Theme.icon.sm
+                    color: page.muted
+                }
+
                 ShellButton {
                     objectName: "studioRefresh"
                     subtle: true
@@ -291,42 +304,47 @@ Item {
 
             Note {
                 objectName: "studioNoProjects"
+                Layout.fillWidth: true
                 text: page.status !== null && page.projects.length === 0 ? qsTr("This machine has no projects yet.") : ""
             }
 
             Note {
                 objectName: "studioInstall"
+                Layout.fillWidth: true
                 color: page.warningColor
                 text: page.status !== null && !page.installed ? qsTr("Ljós Studio is not installed on %1. %2").arg(page.host).arg(page.status.install ?? "") : (page.status?.install ?? "")
             }
 
             Note {
                 objectName: "studioProblem"
+                Layout.fillWidth: true
                 color: page.warningColor
                 text: page.installed ? (page.overview?.problem ?? "") : ""
             }
 
             Note {
                 objectName: "studioRefusal"
+                Layout.fillWidth: true
                 color: page.warningColor
                 text: page.refusal
             }
 
             Note {
                 objectName: "studioNotice"
+                Layout.fillWidth: true
                 color: page.successColor
                 text: page.notice
             }
 
             // --- what to do with the project ---
-            ColumnLayout {
+            Column {
                 objectName: "studioActions"
                 Layout.fillWidth: true
                 visible: page.installed && page.overview !== null
                 spacing: 8
 
                 Flow {
-                    Layout.fillWidth: true
+                    width: parent.width
                     spacing: 8
 
                     ShellButton {
@@ -346,7 +364,8 @@ Item {
                 }
 
                 RowLayout {
-                    Layout.fillWidth: true
+                    // Wide enough for a 320 px picker, and never wider than the page.
+                    width: Math.min(parent.width, 320 + formatPicker.implicitWidth + exportButton.implicitWidth + 2 * spacing)
                     visible: page.documents.length > 0
                     spacing: 8
 
@@ -354,7 +373,6 @@ Item {
                         objectName: "studioDeckEntry"
                         outline: true
                         Layout.fillWidth: true
-                        Layout.maximumWidth: 320
                         model: page.documents
                         currentIndex: page.entryIndex
                         Accessible.name: qsTr("Deck from")
@@ -362,6 +380,8 @@ Item {
                     }
 
                     ShellComboBox {
+                        id: formatPicker
+
                         objectName: "studioDeckFormat"
                         outline: true
                         implicitWidth: 100
@@ -372,6 +392,8 @@ Item {
                     }
 
                     ShellButton {
+                        id: exportButton
+
                         objectName: "studioExportDeck"
                         enabled: page.busy.length === 0
                         text: page.busy === "exportDeck" ? qsTr("Exporting…") : qsTr("Export deck")
@@ -380,6 +402,7 @@ Item {
                 }
 
                 Note {
+                    width: parent.width
                     text: qsTr("Studio's window and exported decks are on %1.").arg(page.host)
                 }
             }
@@ -398,7 +421,7 @@ Item {
             Repeater {
                 model: page.installed ? page.pins : []
 
-                delegate: ColumnLayout {
+                delegate: Column {
                     id: pin
 
                     required property var modelData
@@ -410,7 +433,7 @@ Item {
 
                     Text {
                         objectName: "studioPinText:" + pin.modelData.id
-                        Layout.fillWidth: true
+                        width: parent.width
                         text: pin.modelData.text ?? ""
                         color: page.foreground
                         wrapMode: Text.Wrap
@@ -420,11 +443,13 @@ Item {
 
                     Note {
                         objectName: "studioPinWhere:" + pin.modelData.id
+                        width: parent.width
                         text: page.where(pin.modelData)
                     }
 
                     Note {
                         objectName: "studioPinState:" + pin.modelData.id
+                        width: parent.width
                         text: page.pinState(pin.modelData)
                     }
                 }
@@ -439,6 +464,7 @@ Item {
             }
 
             Note {
+                Layout.fillWidth: true
                 visible: !!page.overview?.tokens?.more
                 text: qsTr("DESIGN.md lists more tokens than are shown here.")
             }
@@ -446,7 +472,7 @@ Item {
             Repeater {
                 model: page.tokenGroups
 
-                delegate: ColumnLayout {
+                delegate: Column {
                     id: group
 
                     required property var modelData
@@ -455,8 +481,8 @@ Item {
                     spacing: 4
 
                     Text {
-                        Layout.fillWidth: true
-                        Layout.topMargin: 4
+                        width: parent.width
+                        topPadding: 4
                         text: group.modelData.group
                         color: page.muted
                         font.pixelSize: Theme.type.meta.size
@@ -474,7 +500,7 @@ Item {
                             readonly property string swatch: page.colour(modelData)
 
                             objectName: "studioToken:" + modelData.name
-                            Layout.fillWidth: true
+                            width: parent.width
                             spacing: 8
 
                             Rectangle {
@@ -520,7 +546,7 @@ Item {
             Repeater {
                 model: page.exports
 
-                delegate: ColumnLayout {
+                delegate: Column {
                     id: item
 
                     required property var modelData
@@ -531,7 +557,7 @@ Item {
 
                     Text {
                         objectName: "studioExportLine:" + item.modelData.path
-                        Layout.fillWidth: true
+                        width: parent.width
                         text: page.exportLine(item.modelData)
                         color: page.foreground
                         elide: Text.ElideRight
@@ -540,6 +566,7 @@ Item {
                     }
 
                     Note {
+                        width: parent.width
                         text: item.modelData.deck ? item.modelData.path + "/" + item.modelData.deck : item.modelData.path
                     }
                 }

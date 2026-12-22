@@ -33,7 +33,7 @@ step("the MC reports instance settings for Grok from its manifest", (ctx: Settin
   ];
 });
 
-step("the user opens Settings → Providers in the terminal", async (ctx: SettingsWorld) => {
+step("the user opens Settings › Providers in the terminal", async (ctx: SettingsWorld) => {
   await connected(ctx);
   await runPaletteCommand(ctx, "Providers");
   expect(sectionState(ctx).id).toBe("providers");
@@ -47,4 +47,35 @@ step("Grok's form shows the fields the manifest declares, in their order", (ctx:
   expect(binary, text).toBeGreaterThanOrEqual(0);
   expect(key, text).toBeGreaterThan(binary);
   expect(text).not.toContain("enabled  ");
+});
+
+// --- providers/installed-clis.feature: the CLI a provider runs ------------------------------------
+
+interface BinaryWorld extends SettingsWorld {
+  binary?: { path: string; skipped: string };
+}
+
+step("Codex runs {string} because {string}", (ctx: BinaryWorld, path: string, skipped: string) => {
+  ctx.binary = { path, skipped };
+  fixture(ctx).local.providers = [
+    {
+      instanceId: "codex",
+      driver: "codex",
+      displayName: "Codex",
+      enabled: true,
+      binary: ctx.binary,
+    },
+  ];
+});
+
+step("the user looks at Codex in the provider settings", async (ctx: SettingsWorld) => {
+  await connected(ctx);
+  await runPaletteCommand(ctx, "Providers");
+  await chooseRow(ctx, "Codex");
+});
+
+step("it names the CLI it runs and why the other was skipped", (ctx: BinaryWorld) => {
+  const text = pageText(ctx).replace(/\s+/g, " ");
+  expect(text).toContain(`Runs ${ctx.binary?.path}`);
+  expect(text).toContain(`${ctx.binary?.skipped}`);
 });

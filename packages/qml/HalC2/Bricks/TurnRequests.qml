@@ -194,10 +194,18 @@ Item {
         else advance.stop();
     }
 
+    // The shell holds what was typed too: should the question end without
+    // the answer, it goes back to the thread's draft.
     function type(item, text) {
         typed = Object.assign({}, typed, {
             [item.id]: text
         });
+        if (question !== null)
+            Shell.dispatch("composer.question.type", {
+                requestId: question.requestId,
+                questionId: item.id,
+                text: text
+            });
         if (text.trim().length > 0 && picks[item.id] !== undefined) {
             const next = Object.assign({}, picks);
             delete next[item.id];
@@ -800,7 +808,7 @@ Item {
                                         width: Math.min(implicitWidth, answerFilesFlow.width > 0 ? answerFilesFlow.width : Infinity)
                                         iconName: "message-square"
                                         text: modelData.label
-                                        font.pixelSize: Theme.type.meta.size
+                                        fontPixelSize: Theme.type.meta.size
                                         enabled: !(requests.question?.responding ?? false)
                                         Accessible.name: qsTr("Remove the comment on %1").arg(text)
                                         ToolTip.visible: hovered

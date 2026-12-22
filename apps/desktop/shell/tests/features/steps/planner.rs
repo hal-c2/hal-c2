@@ -1671,6 +1671,39 @@ fn register_list(steps: &mut Steps) {
             world.wait_for_with(|w| listed(w), |_| format!("{} to be listed again", c[0]))
         },
     );
+    steps.step(
+        &format!("the user focuses the heading {Q} on {Q} and presses Enter"),
+        |world, c, _| {
+            let brick = shell(world)?;
+            show_planner(world, &c[1])?;
+            let heading = shown_named(world, &format!("plannerColumn:{}", c[0]))?;
+            expect!(
+                brick.flag(world, heading, "activeFocusOnTab"),
+                "the heading {} cannot be reached with Tab",
+                c[0]
+            );
+            let _ = invoke(world, heading, "forceActiveFocus", &[]);
+            press(world, "return")?;
+            world.sync()
+        },
+    );
+    steps.step(
+        &format!("the list is sorted by {Q} until the user presses Enter again"),
+        |world, c, _| {
+            let brick = shell(world)?;
+            let page = shown_named(world, "plannerPage")?;
+            let sorting = |w: &World| text(&property_json(w, brick, page, "working")["sortBy"]);
+            world.wait_for_with(
+                |w| sorting(w) == c[0],
+                |w| format!("the list to be sorted by {}, not {}", c[0], sorting(w)),
+            )?;
+            press(world, "return")?;
+            world.wait_for_with(
+                |w| sorting(w) == "manual",
+                |w| format!("the list to be in its own order, not by {}", sorting(w)),
+            )
+        },
+    );
     steps.step(&format!("the view {Q} shows every field"), |world, c, _| {
         seed_when_empty(&mut world.mc);
         set_views(&mut world.mc, &c[0], |shown| {

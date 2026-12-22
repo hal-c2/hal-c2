@@ -3,7 +3,7 @@
   "name": "Muse Code",
   "version": "0.1.0",
   "apiVersion": 1,
-  "description": "Runs the Muse Code you install yourself over its own session protocol: sign in with `muse login` on the machine that runs it. Muse Code is off until you enable it in Settings → Providers, and turning this plugin off takes Muse Code out without touching any other provider.",
+  "description": "Runs the Muse Code you install yourself over its own session protocol: sign in with `muse login` on the machine that runs it. Muse Code is off until you enable it in Settings › Providers, and turning this plugin off takes Muse Code out without touching any other provider.",
   "author": {
     "name": "HAL-C2",
     "url": "https://github.com/hal-c2/hal-c2"

@@ -670,6 +670,20 @@ defmodule HalC2.CheckpointTest do
       refute Checkpoint.exists?(sub, "refs/hal-c2/test/unstaged")
     end
 
+    # The submodule is captured first, so its ref was there with none in the workspace
+    # around it to find it by.
+    test "deleting a capture that failed after it deletes its ref", %{dir: dir, sub: sub} do
+      # A file where the ref needs a folder.
+      File.mkdir_p!(Path.join(dir, ".git/refs/hal-c2"))
+      File.write!(Path.join(dir, ".git/refs/hal-c2/test"), "")
+
+      assert {:error, _} = Checkpoint.capture(dir, "refs/hal-c2/test/half")
+      assert Checkpoint.exists?(sub, "refs/hal-c2/test/half")
+
+      Checkpoint.delete_ref(dir, "refs/hal-c2/test/half")
+      refute Checkpoint.exists?(sub, "refs/hal-c2/test/half")
+    end
+
     # A listing that failed read as no submodules: the capture recorded each one at its
     # HEAD, without its edits, and said it was ready.
     test "a capture that cannot list them fails saying so", %{dir: dir, sub: sub} do

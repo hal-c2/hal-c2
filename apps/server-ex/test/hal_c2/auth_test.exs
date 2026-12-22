@@ -866,7 +866,7 @@ defmodule HalC2.AuthTest do
 
   test "a pairing link opened in a browser explains where to paste it", %{port: port} do
     {:ok, {{_, 200, _}, _, body}} = :httpc.request(~c"http://127.0.0.1:#{port}/?token=abc")
-    assert :binary.list_to_bin(body) =~ "Settings → Connections"
+    assert :binary.list_to_bin(body) =~ "Settings › Connections"
   end
 
   test "rotating or removing the dev credential revokes its sessions, tickets and sockets" do

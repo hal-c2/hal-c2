@@ -559,4 +559,93 @@ defmodule HalC2.ClaudeProviderTest do
     assert thinking_launch.model == "claude-haiku-4-5-proxy"
     assert thinking_launch.settings["alwaysThinkingEnabled"] == true
   end
+
+  # The account's own config directory is set by the dispatcher, so asked of the CLI
+  # behind it, the sign-in would be the default account's.
+  test "the sign-in is read through the Omarchy dispatcher, as its account", %{tmp_dir: dir} do
+    dispatcher = Path.join(dir, "omarchy/agent-accounts/bin/claude")
+    File.mkdir_p!(Path.dirname(dispatcher))
+    target = Path.join(dir, "claude")
+
+    File.write!(dispatcher, """
+    #!/bin/sh
+    export FAKE_CLAUDE_AUTH_STATUS='{"loggedIn": false}'
+    exec '#{target}' "$@"
+    """)
+
+    File.chmod!(dispatcher, 0o755)
+    on_path([Path.dirname(dispatcher), dir])
+    assert HalC2.ProviderCli.target("claudeAgent", dispatcher) == target
+
+    key = {"claudeAgent", target, 7}
+    on_exit(fn -> Provider.forget_auth(["claudeAgent"]) end)
+    assert Provider.auth_claim(key, 1)
+    Provider.land_auth_read(key, "claudeAgent", target, 1)
+    assert {:signed_out, _at} = Provider.auth_lookup(key)
+  end
+
+  test "a sign-in read of a copy passed over since still asks that copy, as the dispatcher's account",
+       %{tmp_dir: dir} do
+    dispatcher = HalC2.Test.Dispatcher.write(dir, "claude", "export ACCOUNT=work")
+    [first, second] = for name <- ["first", "second"], do: Path.join([dir, name, "claude"])
+
+    script(first, """
+    [ "$1" = --version ] && { echo "2.1.0 (Claude Code)"; exit 0; }
+    [ "$ACCOUNT" = work ] && echo '{"loggedIn": false}'
+    """)
+
+    script(second, """
+    [ "$1" = --version ] && { echo "2.1.0 (Claude Code)"; exit 0; }
+    echo '{"loggedIn": true}'
+    """)
+
+    on_path([Path.dirname(dispatcher), Path.dirname(first), Path.dirname(second)])
+    key = {"claudeAgent", first, 7}
+    on_exit(fn -> Provider.forget_auth(["claudeAgent"]) end)
+    assert Provider.auth_claim(key, 1)
+
+    died = {:shutdown, {:exited, 1, "Error: Cannot find module"}}
+    started = HalC2.ProviderCli.starting("claudeAgent", [dispatcher])
+    assert started.cli == first
+    assert HalC2.ProviderCli.failover(started, died) == :next
+
+    Provider.land_auth_read(key, "claudeAgent", first, 1)
+    assert {:signed_out, _at} = Provider.auth_lookup(key)
+  end
+
+  test "models read from the next copy, after the first died, are listed", %{tmp_dir: dir} do
+    first = Path.join(dir, "first/claude")
+    File.mkdir_p!(Path.dirname(first))
+
+    File.write!(first, """
+    #!/bin/sh
+    [ "$1" = --version ] && { echo "2.1.0 (Claude Code)"; exit 0; }
+    echo "Error: Cannot find module" >&2
+    exit 1
+    """)
+
+    File.chmod!(first, 0o755)
+    on_path([Path.dirname(first), dir])
+    reports(@reported)
+    HalC2.Test.Env.put_system("FAKE_CLAUDE_COMMANDS", ~s(["demo"]))
+
+    Provider.load()
+    assert HalC2.ProviderCli.failure(first) =~ "Cannot find module"
+    assert model("claude-fable-5-1[1m]")["name"] == "Fable 5.1"
+    # The slash commands come from the same answer, kept apart from the models.
+    assert "demo" in for(command <- Provider.entry()["slashCommands"], do: command["name"])
+  end
+
+  defp script(path, body) do
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, "#!/bin/sh\n" <> body)
+    File.chmod!(path, 0o755)
+  end
+
+  # `claude` by name, found in `dirs` first.
+  defp on_path(dirs) do
+    HalC2.Test.Env.put_app(:claude_command, ["claude"])
+    HalC2.Test.Env.put_system("PATH", Enum.join(dirs ++ [System.get_env("PATH")], ":"))
+    HalC2.ProviderCli.forget()
+  end
 end

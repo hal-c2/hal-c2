@@ -8,7 +8,12 @@ defmodule HalC2.PluginsPropTest do
   Commands write packages (good ones, ones of two kinds, new versions, ones whose manifest is broken or
   whose code does not compile, updates that ask for more or fewer permissions), rescan,
   install one while a process is parked in the code now loaded (an update the host
-  refuses must leave that version loaded), install one the cache cannot copy (a later
+  refuses must leave that version loaded), install one and hold its compile once its
+  plugin module is made (`install_watched/3`: the two versions hold their state in
+  different shapes, and until the update stops it the process of the version before
+  answers from its own code and state, whether or not the update then loads; meanwhile
+  another version is installed, the plugin is turned off or the host starts again, and
+  what the last of these asks for is what runs), install one the cache cannot copy (a later
   scan must load it), install one from an uploaded zip (`plugins.install`: a zip of one
   package is the same install, and one with an entry outside its folder (in its central
   directory or only in an entry's local header), a link, two folders, no manifest or a
@@ -191,6 +196,7 @@ defmodule HalC2.PluginsPropTest do
         {2, {:call, __MODULE__, :install_busy, [id(), desc()]}},
         {3, {:call, __MODULE__, :install_zip, [id(), desc(), zip_how()]}},
         {1, {:call, __MODULE__, :install_mid_call, [id(), desc()]}},
+        {1, {:call, __MODULE__, :install_watched, [id(), desc(), meanwhile()]}},
         {1, {:call, __MODULE__, :remove, [id()]}},
         {4, {:call, __MODULE__, :rescan, []}},
         {6, let(id <- held, do: {:call, __MODULE__, :enable, [id, consent(state, id)]})},
@@ -239,6 +245,10 @@ defmodule HalC2.PluginsPropTest do
             {1, {:call, __MODULE__, :fill_settings, [oneof(workers), accepted_settings()]}},
             {3, {:call, __MODULE__, :call_plugin, [oneof(workers)]}},
             {3, {:call, __MODULE__, :install_mid_call, [oneof(workers), desc()]}},
+            {10,
+             let id <- oneof(workers) do
+               {:call, __MODULE__, :install_watched, [id, update(state.held[id]), meanwhile()]}
+             end},
             {2, {:call, __MODULE__, :kill_feed, [oneof(workers)]}},
             # A plugin's process, or a Task it starts, asks the host naming itself or another.
             {3, {:call, __MODULE__, :host_call, [oneof(workers), id(), oneof([:own, :task])]}}
@@ -324,6 +334,17 @@ defmodule HalC2.PluginsPropTest do
     ] do
       {variant, version, permissions}
     end
+  end
+
+  # What happens while an update compiles (`install_watched/3`).
+  defp meanwhile,
+    do: frequency([{3, :nothing}, {2, {:install, desc()}}, {1, :disable}, {1, :kill_plugins}])
+
+  # An update of the version held to one that keeps its state in another shape and asks
+  # for no more, so that it compiles at once.
+  defp update(held) do
+    let variant <- frequency([{4, :ok}, {1, :two_kinds}, {2, :second_broken}, {1, :throws}]),
+        do: {variant, if(version(held) == "2", do: "1", else: "2"), perms(held)}
   end
 
   # What a client sends as `acceptPermissions`; nil sends none.
@@ -622,6 +643,44 @@ defmodule HalC2.PluginsPropTest do
   # The same: a process in the loaded version's code only changes how the host loads.
   defp act(s, {:call, _, :install_busy, [id, desc]}),
     do: act(s, {:call, nil, :install, [id, desc]})
+
+  # The same, held as it compiles. A process of the version before answers meanwhile as
+  # that version, with the settings it runs with, and lives on where the update leaves
+  # that version running. What comes meanwhile is as if it came first: the directory is
+  # read again, and what is enabled asked again, once the compile ends.
+  defp act(s, {:call, _, :install_watched, [id, desc, meanwhile]}) do
+    held = s.held[id]
+    compiles = compile_held?(s, id, desc)
+
+    old =
+      if match?(%{running: true, st: :compiled, desc: {v, _, _}} when v in @working, held),
+        do: {version(held), effective(conf(s, id))}
+
+    installed = put_in(s.disk[id], desc)
+
+    next =
+      case if(compiles and old != nil, do: meanwhile, else: :nothing) do
+        :nothing ->
+          scan(installed)
+
+        {:install, second} ->
+          scan(put_in(s.disk[id], second))
+
+        # It was enabled as it began to compile.
+        :disable ->
+          {s, _} = act(installed, {:call, nil, :disable, [id]})
+          %{scan(s) | refused: id}
+
+        :kill_plugins ->
+          scan(%{installed | held: %{}})
+      end
+
+    kept =
+      old != nil and match?(%{running: true}, next.held[id]) and next.held[id].run == held.run
+
+    {next,
+     {:exactly, {:watched, %{compiled: compiles, old: old && {if(compiles, do: old), kept}}}}}
+  end
 
   # A zip of one package the host can read installs as writing it and scanning does;
   # any other zip is refused before the plugins directory changes.
@@ -992,6 +1051,14 @@ defmodule HalC2.PluginsPropTest do
       true ->
         keep(held, entry(desc, :error_manifest))
     end
+  end
+
+  # Whether a scan compiles `desc` up to where `install_watched/3` holds it.
+  defp compile_held?(s, id, {variant, _, _} = desc) do
+    held = s.held[id]
+
+    valid?(id, desc) and code?(desc) and variant != :compile_error and
+      (held == nil or held.desc != desc) and runnable?(s, id, entry(desc, :uncompiled))
   end
 
   # A version that does not load leaves the one that did as it was.
@@ -1401,6 +1468,145 @@ defmodule HalC2.PluginsPropTest do
     end
 
     result
+  end
+
+  # An install whose compile is held once the package's plugin module is made, until the
+  # process of the version before has answered and `meanwhile` is done. The reply says
+  # whether it compiled that far, and of a process that ran before what it answered
+  # meanwhile and whether it lives on; one that does not must have been stopped, not have
+  # crashed.
+  def install_watched(id, desc, meanwhile) do
+    old = Process.whereis(plugin_module(id))
+    monitor = old && Process.monitor(old)
+    gate = open_gate(id)
+    put_package(id, desc)
+    rescan = rescan_task()
+
+    {compiled, answer, tasks} =
+      receive do
+        {:compiling, ^gate} ->
+          answer = old && answer(old, id)
+          tasks = if old, do: meanwhile(meanwhile, id), else: []
+          send(gate, :go)
+          {true, answer, tasks}
+
+        {ref, _reply} when ref == rescan.ref ->
+          Process.demonitor(ref, [:flush])
+          {false, nil, []}
+      end
+
+    if compiled, do: Task.await(rescan, :infinity)
+    for %Task{} = task <- tasks, do: Task.await(task, :infinity)
+
+    for ref <- tasks, is_reference(ref) do
+      receive do
+        {:DOWN, ^ref, _, _, _} -> :ok
+      end
+    end
+
+    observed = observe()
+    close_gate(id, gate)
+
+    {{:watched, %{compiled: compiled, old: old && {answer, lives_on(old, monitor)}}}, observed}
+  end
+
+  defp lives_on(old, monitor) do
+    receive do
+      {:DOWN, ^monitor, _, _, :shutdown} -> false
+      {:DOWN, ^monitor, _, _, reason} -> {:crashed, reason}
+    after
+      0 ->
+        Process.demonitor(monitor, [:flush])
+        Process.alive?(old)
+    end
+  end
+
+  # The version and settings the process at `old` answers with; the plugin's calls answer
+  # through the host the same meanwhile.
+  defp answer(old, id) do
+    {version, settings} = GenServer.call(old, :state)
+
+    case Plugins.handle("call", %{"id" => id, "method" => "about"}) do
+      {:ok, %{"version" => ^version, "worker" => ^settings}} -> {version, settings}
+      other -> {:served, other}
+    end
+  catch
+    :exit, reason -> {:exit, reason}
+  end
+
+  # What is to be waited for once the compile goes on.
+  defp meanwhile(:nothing, _id), do: []
+
+  defp meanwhile({:install, desc}, id) do
+    put_package(id, desc)
+    [rescan_task()]
+  end
+
+  defp meanwhile(:disable, id) do
+    Plugins.handle("disable", %{"id" => id})
+    []
+  end
+
+  # The compile the host began outlives it, to no effect.
+  defp meanwhile(:kill_plugins, _id) do
+    compiles = for pid <- Task.Supervisor.children(Plugins.Shapes), do: Process.monitor(pid)
+    kill_host()
+    compiles
+  end
+
+  # A host that stops answers nobody.
+  defp rescan_task do
+    Task.async(fn ->
+      try do
+        Plugins.handle("rescan", %{})
+      catch
+        :exit, _ -> :stopped
+      end
+    end)
+  end
+
+  # Where the package `id` stops as it compiles (`Packages.gate/2`), in whichever VM: the
+  # first compile until it is sent `:go`, those after it not at all.
+  defp open_gate(id) do
+    me = self()
+
+    gate =
+      spawn_link(fn ->
+        {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+        {:ok, port} = :inet.port(listener)
+        send(me, {:gate, self(), port})
+        {:ok, socket} = :gen_tcp.accept(listener)
+        send(me, {:compiling, self()})
+
+        receive do
+          :go -> :ok = :gen_tcp.send(socket, "go")
+        end
+
+        pass(listener)
+      end)
+
+    receive do
+      {:gate, ^gate, port} -> File.write!(gate_file(id), "#{port}")
+    end
+
+    gate
+  end
+
+  defp pass(listener) do
+    {:ok, socket} = :gen_tcp.accept(listener)
+    :ok = :gen_tcp.send(socket, "go")
+    pass(listener)
+  end
+
+  defp close_gate(id, gate) do
+    File.rm!(gate_file(id))
+    Process.unlink(gate)
+    Process.exit(gate, :kill)
+  end
+
+  defp gate_file(id) do
+    {marks, _seen} = Process.get({__MODULE__, :marks})
+    Packages.gate_file(id, marks)
   end
 
   defp put_package(id, desc) do
@@ -1817,10 +2023,16 @@ defmodule HalC2.PluginsPropTest do
   # says whether what the scan found read the same while the host was down.
   def kill_plugins do
     before = scanned()
+    down = kill_host()
+    {{:scanned_kept, down == before}, observe()}
+  end
+
+  # What the host's last scan found, as read while it is down.
+  defp kill_host do
     :ok = Supervisor.terminate_child(HalC2.Plugins.Supervisor, Plugins)
     down = scanned()
     {:ok, _} = Supervisor.restart_child(HalC2.Plugins.Supervisor, Plugins)
-    {{:scanned_kept, down == before}, observe()}
+    down
   end
 
   defp scanned,
@@ -2182,8 +2394,8 @@ defmodule HalC2.PluginsPropTest do
 
     # Where a plugin's `handle_event` waits to be released, by a tail call: a process
     # waiting in the plugin's own code keeps that code in use, and the host stops it when
-    # it reloads the last good version after a refused update (`install_busy/2` covers
-    # that), which would end the held event the model keeps.
+    # it loads over that code (`install_busy/2` covers that), which would end the held
+    # event the model keeps.
     def hold do
       receive do
         :go -> :ok
@@ -2266,8 +2478,8 @@ defmodule HalC2.PluginsPropTest do
 
     # Its module body throws as it compiles: a package that does not load, and
     # the host lives to say so (hal-c2/hal-c2#656).
-    defp sources(id, :throws, _version, _marks),
-      do: [{"a.ex", throwing(plugin_module(id))}]
+    defp sources(id, :throws, _version, marks),
+      do: [{"a.ex", gate(id, marks) <> throwing(plugin_module(id))}]
 
     defp sources(id, :two_modules, version, marks),
       do: [{"a.ex", plugin(id, version, marks) <> extra(Module.concat(plugin_module(id), Extra))}]
@@ -2298,7 +2510,30 @@ defmodule HalC2.PluginsPropTest do
 
     defp sources(id, _variant, version, marks), do: [{"a.ex", plugin(id, version, marks)}]
 
+    def gate_file(id, marks), do: "#{marks}.#{id}"
+
+    # Waits as it compiles while `install_watched/3` holds it: the modules before it in
+    # its file are made, and loaded in the VM that compiles.
+    defp gate(id, marks) do
+      """
+      with {:ok, port} <- File.read(#{inspect(gate_file(id, marks))}) do
+        {:ok, socket} =
+          :gen_tcp.connect({127, 0, 0, 1}, String.to_integer(port), [:binary, active: false])
+
+        {:ok, "go"} = :gen_tcp.recv(socket, 2)
+      end
+
+      """
+    end
+
+    # Version 2's process holds its settings in another shape than version 1's, and
+    # neither takes the other's.
     defp plugin(id, version, marks) do
+      {state, held} =
+        if version == "2",
+          do: {"{:two, settings}", "{:two, settings} = state"},
+          else: {"settings", "%{} = settings = state"}
+
       """
       defmodule #{inspect(plugin_module(id))} do
         @moduledoc false
@@ -2322,16 +2557,17 @@ defmodule HalC2.PluginsPropTest do
 
         def start_link(settings), do: GenServer.start_link(__MODULE__, settings, name: __MODULE__)
 
-        def init(settings), do: {:ok, settings}
+        def init(settings), do: {:ok, #{state}}
 
-        def handle_call(:settings, _from, settings), do: {:reply, settings, settings}
-        def handle_call({:settings, settings}, _from, _old), do: {:reply, :ok, settings}
+        def handle_call(:settings, _from, #{held}), do: {:reply, settings, state}
+        def handle_call(:state, _from, #{held}), do: {:reply, {version(), settings}, state}
+        def handle_call({:settings, settings}, _from, _old), do: {:reply, :ok, #{state}}
 
-        def handle_call({:host, as, :own}, _from, settings),
-          do: {:reply, HalC2.Plugins.Host.projects(as), settings}
+        def handle_call({:host, as, :own}, _from, state),
+          do: {:reply, HalC2.Plugins.Host.projects(as), state}
 
-        def handle_call({:host, as, :task}, _from, settings),
-          do: {:reply, Task.await(Task.async(fn -> HalC2.Plugins.Host.projects(as) end)), settings}
+        def handle_call({:host, as, :task}, _from, state),
+          do: {:reply, Task.await(Task.async(fn -> HalC2.Plugins.Host.projects(as) end)), state}
 
         #{if version == "2", do: "def settings_changed(pid, settings, _old), do: GenServer.call(pid, {:settings, settings})"}
 
@@ -2363,6 +2599,8 @@ defmodule HalC2.PluginsPropTest do
           #{inspect(__MODULE__)}.hold()
         end
       end
+
+      #{gate(id, marks)}
       """
     end
 

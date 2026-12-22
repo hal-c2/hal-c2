@@ -389,14 +389,30 @@ defmodule HalC2.Checkpoint do
     with {:ok, restored} <- bounded(:worktree, fn -> restore_ref(cwd, ref) end), do: restored
   end
 
+  @doc """
+  Whether `restore/2` would start on the checkpoint at `ref`, or the error it would give
+  before touching a file: no repository, no such checkpoint, or another git process
+  holding the index.
+  """
+  def restorable(cwd, ref) do
+    with {:ok, found} <- bounded(:worktree, fn -> start(cwd, resolved(cwd, ref)) end),
+         {:ok, _commit, _index} <- found,
+         do: :ok
+  end
+
+  # The commit of a checkpoint about to be restored, and the user's index.
+  defp start(cwd, ref) do
+    with {:ok, commit} <- git(cwd, ["rev-parse", "--verify", "--quiet", "#{ref}^{commit}"]),
+         {:ok, real} <- git(cwd, ~w(rev-parse --path-format=absolute --git-path index)),
+         real = String.trim(real),
+         :ok <- index_unlocked(real),
+         do: {:ok, String.trim(commit), real}
+  end
+
   defp restore_ref(cwd, ref) do
     ref = resolved(cwd, ref)
 
-    with {:ok, commit} <- git(cwd, ["rev-parse", "--verify", "--quiet", "#{ref}^{commit}"]),
-         commit = String.trim(commit),
-         {:ok, real} <- git(cwd, ~w(rev-parse --path-format=absolute --git-path index)),
-         real = String.trim(real),
-         :ok <- index_unlocked(real) do
+    with {:ok, commit, real} <- start(cwd, ref) do
       index = Path.join(Path.dirname(real), "hal-c2-restore-index-#{Entities.new_id("i")}")
 
       # A turn starting in this checkout waits while the files change, and while the
@@ -412,9 +428,6 @@ defmodule HalC2.Checkpoint do
           guard
         )
       end)
-    else
-      {:error, _} = error -> error
-      _ -> {:error, "checkpoint #{ref} is missing"}
     end
   end
 
@@ -683,11 +696,15 @@ defmodule HalC2.Checkpoint do
   end
 
   defp delete_refs(cwd, ref) do
-    # The submodules the checkpoint recorded, read before it goes. One that cannot
-    # be read keeps its refs until storage cleanup prunes them (`prune/2`).
+    # The submodules the checkpoint recorded, read before it goes; for a capture that
+    # failed after its submodules' own (`capture_submodules/2`), those it would have
+    # recorded. One that cannot be read keeps its refs until storage cleanup prunes them
+    # (`prune/2`).
+    found = existing(cwd, ref)
+
     subs =
-      with found when found != nil <- existing(cwd, ref),
-           {:ok, subs} <- recorded_submodules(cwd, [found]),
+      with {:ok, subs} <-
+             if(found, do: recorded_submodules(cwd, [found]), else: captured_submodules(cwd)),
            do: subs,
            else: (_ -> [])
 

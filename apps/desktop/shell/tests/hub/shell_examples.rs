@@ -97,7 +97,11 @@ impl Example {
             r#"{"onboardingCompletedAt":"2026-01-01T00:00:00.000Z"}"#,
         )
         .unwrap();
-        let roots = Roots::checkout().with_user(config.clone());
+        // Compiled from a copy that stays, for what the files name beside
+        // themselves (the dashboard's cat) is found from where they were
+        // compiled, and `compile_roots` shares one compile between the
+        // installs of the same files.
+        let roots = Roots::checkout().with_user(kept_copy(&config));
         let compiled = compile_roots(&roots);
         let errors: Vec<String> = compiled
             .diagnostics
@@ -290,6 +294,48 @@ impl Example {
         Bridge::of(&self.engine).dispatch(&self.engine, "sidebar.toggle", Json::Null);
         self.window.settle().unwrap();
     }
+}
+
+/// `config`'s files copied to a directory named by what they hold, kept
+/// for the rest of the run: the same files, whichever test installs them,
+/// are the same directory.
+fn kept_copy(config: &Path) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    use std::sync::Mutex;
+    static COPYING: Mutex<()> = Mutex::new(());
+
+    let mut files: Vec<(std::ffi::OsString, Vec<u8>)> = std::fs::read_dir(config)
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            (
+                path.file_name().unwrap().to_owned(),
+                std::fs::read(&path).unwrap(),
+            )
+        })
+        .collect();
+    files.sort();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    files.hash(&mut hasher);
+    let kept = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("example-shells")
+        .join(format!("{:016x}", hasher.finish()));
+    let _copying = COPYING.lock().unwrap_or_else(|e| e.into_inner());
+    if !kept.exists() {
+        // Write beside it and rename into place, so an interrupted run
+        // never leaves a partial directory that later runs would trust.
+        let partial = kept.with_extension(format!("partial-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&partial);
+        std::fs::create_dir_all(&partial).unwrap();
+        for (name, bytes) in &files {
+            std::fs::write(partial.join(name), bytes).unwrap();
+        }
+        if std::fs::rename(&partial, &kept).is_err() {
+            // Another process won the race; its copy is complete.
+            let _ = std::fs::remove_dir_all(&partial);
+        }
+    }
+    kept
 }
 
 fn examples() -> PathBuf {

@@ -520,8 +520,8 @@ defmodule HalC2.OpencodeSteerPropTest do
   end
 
   # Stops the turn, which ignores it, just before the MC goes down (`restart/0`): the
-  # watch on the stop goes with the MC. Here the VM, and its timer, outlive the MC, so
-  # the stop is watched for longer than the case runs; `restart/0` puts the time back.
+  # watch on the stop goes with the MC. That MC watches for longer than the case runs, so
+  # only the next one can mark the stop; `restart/0` puts the time back.
   def stop_before_restart do
     Application.put_env(:hal_c2, :stop_unanswered_ms, 600_000)
     result = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @tid})
@@ -570,10 +570,10 @@ defmodule HalC2.OpencodeSteerPropTest do
     restart(ending)
   end
 
-  # The MC goes down once the program has saved where its turn is, and the next one
-  # settles what it left and adopts the program (`Recovery.run/0`, `Recovery.continue/0`).
-  # It shows a stop still unanswered once that stop's time is up, and the runs in
-  # `ending` ended.
+  # The MC goes down, its watch and streams too, once the program has saved where its turn is, and
+  # the next one settles what it left and adopts the program (`Recovery.run/0`,
+  # `Recovery.continue/0`). It shows a stop still unanswered once that stop's time is up,
+  # and the runs in `ending` ended.
   def restart(ending \\ []) do
     Application.put_env(:hal_c2, :stop_unanswered_ms, @stop_ms)
     [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, @tid)
@@ -589,8 +589,13 @@ defmodule HalC2.OpencodeSteerPropTest do
       @wait_ms -> raise "the connection outlived its runtime"
     end
 
+    # In the MC's order, down and up: the watch holds the time of the turn's stop.
+    :ok = HalC2.Prop.stop_service(HalC2.Orchestration.TurnWatch)
+    :ok = HalC2.Prop.restart_service(HalC2.Streams)
+    :ok = HalC2.Streams.subscribe(@tid, self(), nil)
     Recovery.leaving(false)
     Recovery.run()
+    :ok = HalC2.Prop.start_service(HalC2.Orchestration.TurnWatch)
     :ok = Recovery.continue()
 
     stopped =

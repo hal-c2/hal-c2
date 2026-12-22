@@ -1610,7 +1610,12 @@ defmodule HalC2.Steps.Providers.Opencode do
     Map.put(context, :npm_prefix, prefix)
   end
 
+  # The card the user updates from shows this install, not one found on the machine's
+  # PATH before the scenario installed it.
   step "the user updates OpenCode from HAL-C2", context do
+    {_, context} =
+      World.call!(context, "server.refreshProviders", %{"instanceId" => "opencode"})
+
     {reply, context} =
       World.call_keeping(context, "server.updateProvider", %{"provider" => "opencode"})
 

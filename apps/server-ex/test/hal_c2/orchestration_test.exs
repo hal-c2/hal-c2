@@ -2,6 +2,7 @@ defmodule HalC2.OrchestrationTest do
   use ExUnit.Case, async: false
 
   alias HalC2.{Orchestration, StreamState}
+  alias HalC2.Orchestration.TurnWatch
 
   @moduletag :tmp_dir
   @fake_codex Path.expand("../support/fake_codex.py", __DIR__)
@@ -529,6 +530,114 @@ defmodule HalC2.OrchestrationTest do
     state = await_run(thread_id, "interrupted")
     assert [%{"status" => "interrupted"}] = StreamState.list(state, "run-attempt")
   end
+
+  # hal-c2#3636: the time a Stop has to be answered was kept on the VM's own timer, which
+  # outlives the MC's services: it asked for the thread once they were gone, or asked the
+  # next test's MC. Traced from before the Stop, so a deadline that passes early is seen.
+  test "the watch on a Stop goes with the MC" do
+    watch = start_supervised!(TurnWatch)
+    Application.put_env(:hal_c2, :stop_unanswered_ms, 3_000)
+    on_exit(fn -> Application.delete_env(:hal_c2, :stop_unanswered_ms) end)
+    thread_id = launch("wait for me")
+    await_provider_turn(thread_id)
+
+    :erlang.trace_pattern({Orchestration, :stop_unanswered, 2}, true, [])
+    :erlang.trace(:processes, true, [:call])
+    :erlang.trace(watch, true, [:receive])
+
+    assert {:ok, _} =
+             Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => thread_id})
+
+    # As the MC stops: the runtimes, then the watch, then the streams.
+    :ok = stop_supervised(HalC2.Codex.Supervisor)
+    :ok = stop_supervised(TurnWatch)
+    :ok = stop_supervised(HalC2.Streams)
+
+    refute_received {:trace, _, :call, {Orchestration, :stop_unanswered, _}},
+                    "the Stop's time was up before the MC went, so this shows nothing"
+
+    # The next MC, in the same VM.
+    start_supervised!(HalC2.Streams)
+    start_supervised!(TurnWatch)
+    refute_receive {:trace, _, :call, {Orchestration, :stop_unanswered, _}}, 3_500
+
+    # The first MC was watching the Stop.
+    assert_received {:trace, ^watch, :receive,
+                     {:"$gen_call", _, {:watch_stop, ^thread_id, _, 3_000}}}
+  after
+    :erlang.trace(:processes, false, [:call, :receive])
+    :erlang.trace_pattern({Orchestration, :stop_unanswered, 2}, false, [])
+  end
+
+  # The streams are a child of the MC's supervisor of their own: they can restart while
+  # the agent goes on, and its Stop still comes to offer Force stop.
+  test "a Stop is marked unanswered though the streams restarted meanwhile" do
+    start_supervised!(TurnWatch)
+    thread_id = ignored_stop(2_000)
+
+    :ok = stop_supervised(HalC2.Streams)
+    start_supervised!(HalC2.Streams)
+    :ok = HalC2.Streams.subscribe(thread_id, self(), nil)
+
+    state = await_state(thread_id, &unanswered?/1)
+    assert [%{"status" => "running"}] = StreamState.list(state, "run")
+  end
+
+  test "a Stop whose time is up while the streams are down is marked once they are back" do
+    watch = start_supervised!(TurnWatch)
+    thread_id = ignored_stop(600_000)
+    [%{"id" => run_id}] = StreamState.list(current(thread_id), "run")
+
+    :ok = stop_supervised(HalC2.Streams)
+    :erlang.trace(watch, true, [:receive])
+    :ok = TurnWatch.watch_stop(thread_id, run_id, 0)
+    assert_receive {:trace, ^watch, :receive, {:stop_due, ^thread_id, ^run_id, 0}}, 5_000
+    # Handled, with no streams to mark it in.
+    _ = :sys.get_state(watch)
+    :erlang.trace(watch, false, [:receive])
+
+    start_supervised!(HalC2.Streams)
+    :ok = HalC2.Streams.subscribe(thread_id, self(), nil)
+    await_state(thread_id, &unanswered?/1)
+  end
+
+  test "a Stop that nothing can watch still stops the turn, and says so in the log" do
+    thread_id = launch("wait for me")
+    await_provider_turn(thread_id)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:ok, _} =
+                 Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => thread_id})
+      end)
+
+    assert log =~ "is not watched"
+    _ = await_run(thread_id, "interrupted")
+  end
+
+  # A turn whose agent goes on past its Stop, the Stop given `after_ms` to be answered.
+  defp ignored_stop(after_ms) do
+    Application.put_env(:hal_c2, :stop_unanswered_ms, after_ms)
+    on_exit(fn -> Application.delete_env(:hal_c2, :stop_unanswered_ms) end)
+    thread_id = launch("wait for it, it ignores the stop", "opencode")
+    await_item(thread_id, "command_execution")
+
+    assert {:ok, _} =
+             Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => thread_id})
+
+    [request] = thread_id |> current() |> stop_requests()
+    refute request["unresponsiveAt"], "the Stop's time was up before the test went on"
+    thread_id
+  end
+
+  defp unanswered?(state), do: Enum.any?(stop_requests(state), & &1["unresponsiveAt"])
+
+  defp stop_requests(state),
+    do:
+      for(
+        %{"type" => "run_interrupt_request"} = item <- StreamState.list(state, "turn-item"),
+        do: item
+      )
 
   # An MC runs its providers as bundled plugins: the run's runtime is then the plugin's
   # module, not the built-in runtime it delegates to, and the stop still reaches it.
@@ -5865,6 +5974,162 @@ defmodule HalC2.OrchestrationTest do
       assert {:ok, _} = rollback(thread_id, 1, %{"restoreFiles" => false})
       assert ["completed", "rolled_back"] = Enum.map(runs(current(thread_id)), & &1["status"])
       assert File.exists?("b.txt")
+    end
+
+    # More untracked repositories with no commit than a capture looks through: git
+    # cannot stage the folder, for root too.
+    defp unsaveable(work) do
+      for i <- 1..65 do
+        nested = Path.join(work, "nested-#{i}")
+        for dir <- ~w(objects refs), do: File.mkdir_p!(Path.join([nested, ".git", dir]))
+        File.write!(Path.join(nested, ".git/HEAD"), "ref: refs/heads/main\n")
+        File.write!(Path.join(nested, "lib.txt"), "lib\n")
+      end
+    end
+
+    # A populated submodule at `lib` in the worktree.
+    defp submodule(work) do
+      source = work <> "-lib"
+      File.mkdir_p!(source)
+      File.write!(Path.join(source, "lib.txt"), "lib\n")
+
+      for {args, cwd} <- [
+            {~w(init -q -b main), source},
+            {~w(add lib.txt), source},
+            {~w(-c user.name=t -c user.email=t@t commit -q -m init), source},
+            {~w(-c protocol.file.allow=always submodule add -q) ++ [source, "lib"], work}
+          ],
+          do: {_, 0} = System.cmd("git", args, cd: cwd, stderr_to_stdout: true)
+
+      Path.join(work, "lib")
+    end
+
+    # Every file of the worktree with its contents, git's own apart.
+    defp files(work) do
+      for path <- Path.wildcard(Path.join(work, "**"), match_dot: true),
+          File.regular?(path),
+          relative = Path.relative_to(path, work),
+          not String.starts_with?(relative, ".git/"),
+          into: %{},
+          do: {relative, File.read!(path)}
+    end
+
+    defp undo_refs(work) do
+      {refs, 0} =
+        System.cmd("git", ~w(for-each-ref refs/hal-c2/orchestration-v2/rewind-undo), cd: work)
+
+      refs
+    end
+
+    # #3181: the files were restored anyway, and the user's uncommitted work was gone.
+    test "files that cannot be saved first are not restored, and nothing else changes",
+         %{work: work} do
+      # Saved before the worktree around it is, so its snapshot is there to clear away.
+      lib = submodule(work)
+      thread_id = launch_in(work, "write a.txt", "codex")
+      await_statuses(thread_id, ["completed"])
+      {:ok, _} = send_message(thread_id, "msg-user-2", "write b.txt")
+      await_statuses(thread_id, ["completed", "completed"])
+
+      {:ok, _} =
+        HalC2.Streams.commit(thread_id, :thread, [
+          {"run", "held",
+           %{
+             "s" => %{
+               "id" => "held",
+               "threadId" => thread_id,
+               "ordinal" => 3,
+               "status" => "queued",
+               "queuePosition" => 1,
+               "queueHeld" => true
+             }
+           }}
+        ])
+
+      File.write!(Path.join(work, "a.txt"), "the user's edit\n")
+      File.write!(Path.join(work, "notes.txt"), "the user's notes\n")
+      unsaveable(work)
+      files = files(work)
+      state = current(thread_id)
+
+      assert {:error, message} = rollback(thread_id, 1)
+
+      assert files(work) == files
+      assert current(thread_id) == state
+      assert undo_refs(work) == ""
+      assert undo_refs(lib) == ""
+      assert message =~ "The files were not restored"
+      assert message =~ "Nothing was changed."
+      assert message =~ "Rewind the conversation without restoring files instead."
+      assert message =~ "does not have a commit checked out"
+
+      # The conversation alone still rewinds, as the message says.
+      assert {:ok, _} = rollback(thread_id, 1, %{"restoreFiles" => false})
+      assert ["completed", "rolled_back" | _] = Enum.map(runs(current(thread_id)), & &1["status"])
+      assert files(work) == files
+    end
+
+    # The snapshot was deleted whether or not the files came back from it.
+    test "a rewind that can put back neither keeps the user's files in git", %{work: work} do
+      submodule(work)
+      thread_id = launch_in(work, "write a.txt", "codex")
+      await_statuses(thread_id, ["completed"])
+      {:ok, _} = send_message(thread_id, "msg-user-2", "write b.txt")
+      await_statuses(thread_id, ["completed", "completed"])
+      File.write!(Path.join(work, "a.txt"), "the user's edit\n")
+      # The submodule's files go back after the worktree's, and cannot.
+      File.write!(Path.join(work, ".git/modules/lib/index.lock"), "")
+
+      assert {:error, message} = rollback(thread_id, 1)
+      assert message =~ "Your files may not all be back as they were."
+
+      [_, ref] =
+        Regex.run(~r/`git restore --source=(\S+) -- \.` in #{Regex.escape(work)}/, message)
+
+      File.write!(Path.join(work, "a.txt"), "lost\n")
+      {_, 0} = System.cmd("git", ["restore", "--source=#{ref}", "--", "."], cd: work)
+      assert File.read!(Path.join(work, "a.txt")) == "the user's edit\n"
+      assert ["completed", "completed"] = Enum.map(runs(current(thread_id)), & &1["status"])
+    end
+
+    test "a rewind in a folder that is no longer a repository says so", %{work: work} do
+      thread_id = launch_in(work, "write a.txt", "codex")
+      await_statuses(thread_id, ["completed"])
+      {:ok, _} = send_message(thread_id, "msg-user-2", "write b.txt")
+      await_statuses(thread_id, ["completed", "completed"])
+      File.rm_rf!(Path.join(work, ".git"))
+      files = files(work)
+
+      assert {:error, "Could not restore the checkpoint: fatal: not a git repository" <> _} =
+               rollback(thread_id, 1)
+
+      assert files(work) == files
+      assert ["completed", "completed"] = Enum.map(runs(current(thread_id)), & &1["status"])
+    end
+
+    test "a rewind to a checkpoint git no longer has changes nothing", %{work: work} do
+      thread_id = launch_in(work, "write a.txt", "codex")
+      await_statuses(thread_id, ["completed"])
+      {:ok, _} = send_message(thread_id, "msg-user-2", "write b.txt")
+      await_statuses(thread_id, ["completed", "completed"])
+
+      HalC2.Checkpoint.delete_ref(
+        work,
+        HalC2.Checkpoint.ref(HalC2.Checkpoint.scope_id(thread_id), 1)
+      )
+
+      files = files(work)
+
+      assert {:error, "Could not restore the checkpoint: " <> _} = rollback(thread_id, 1)
+      assert files(work) == files
+      assert undo_refs(work) == ""
+
+      # Nor when the files cannot be saved either.
+      unsaveable(work)
+      files = files(work)
+      assert {:error, "Could not restore the checkpoint: " <> _} = rollback(thread_id, 1)
+      assert files(work) == files
+      assert ["completed", "completed"] = Enum.map(runs(current(thread_id)), & &1["status"])
     end
 
     test "Claude resumes the next turn at the last message of the kept turn", %{work: work} do

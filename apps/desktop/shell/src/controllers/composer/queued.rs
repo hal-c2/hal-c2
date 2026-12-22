@@ -374,7 +374,8 @@ impl Composer {
     }
 
     /// `thread`'s edit ends: its draft comes back, the set-aside attachments
-    /// ahead of any added since, unless `keep` leaves the edit as the draft.
+    /// and review comments ahead of any added since, unless `keep` leaves
+    /// the edit as the draft.
     pub(super) fn end_queued_edit(&mut self, engine: &Engine, thread: &str, keep: bool) {
         let edit = kept::write(engine, |d| {
             let edit = d.queued_edits.remove(thread)?;
@@ -382,6 +383,9 @@ impl Composer {
             let added = std::mem::take(&mut draft.attachments);
             draft.attachments = edit.saved_attachments.clone();
             draft.attachments.extend(added);
+            let added = std::mem::take(&mut draft.excerpts);
+            draft.excerpts = edit.saved_excerpts.clone();
+            draft.excerpts.extend(added);
             Some(edit)
         });
         let Some(edit) = edit else {

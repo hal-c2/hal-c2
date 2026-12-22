@@ -44,7 +44,7 @@ Item {
         { instanceId: "codex", name: "Codex", sandboxable: true, agentSandboxable: true, sandboxRefusal: null, models: [] },
         { instanceId: "antigravity", name: "Antigravity", sandboxable: false, agentSandboxable: true, sandboxRefusal: null, models: [] },
         { instanceId: "opencode", name: "OpenCode", sandboxable: false, agentSandboxable: true, sandboxRefusal: null, models: [] },
-        { instanceId: "claudeAgent", name: "Claude", sandboxable: true, agentSandboxable: true, sandboxRefusal: "A review sandbox needs ANTHROPIC_API_KEY for Claude. Pick Claude via CLIProxyAPI as the review agent in Settings → Code review.", models: [] },
+        { instanceId: "claudeAgent", name: "Claude", sandboxable: true, agentSandboxable: true, sandboxRefusal: "A review sandbox needs ANTHROPIC_API_KEY for Claude. Pick Claude via CLIProxyAPI as the review agent in Settings › Code review.", models: [] },
         { instanceId: "custom", name: "Custom", sandboxable: false, agentSandboxable: false, sandboxRefusal: null, models: [] }
     ]
 

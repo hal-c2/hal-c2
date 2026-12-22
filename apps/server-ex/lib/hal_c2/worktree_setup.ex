@@ -40,8 +40,8 @@ defmodule HalC2.WorktreeSetup do
   # Colours, cursor movement and titles, then whatever control characters are left.
   @terminal_control ~r/\e\[[0-9;?]*[ -\/]*[@-~]|\e\][^\a\e]*(?:\a|\e\\)|\e[()][A-Za-z0-9]|\e[=>]/
   @stray_control ~r/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/
-  @import_required "the checkout's setup script was not run; import or save the setup action under Settings → Project → Actions first"
-  @untrusted "the project is not trusted, so its setup script was not run; trust it under Settings → Project to allow repository commands"
+  @import_required "the checkout's setup script was not run; import or save the setup action under Settings › Project › Actions first"
+  @untrusted "the project is not trusted, so its setup script was not run; trust it under Settings › Project to allow repository commands"
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 

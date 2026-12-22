@@ -40,7 +40,7 @@ See [images and videos](#images-and-videos-in-messages) for previewing and savin
 
 A message sent while the agent is working steers the running turn: the agent
 reads it straight away and carries on with it in mind. On desktop, choose
-**Settings → General → Follow-up behavior** to queue new messages for a later turn
+**Settings › General › Follow-up behavior** to queue new messages for a later turn
 instead. The setting applies to this client; already queued messages keep their place. Queued messages
 are saved on the server and can be edited, reordered, or removed above the composer.
 `Cmd+Enter` on macOS or `Ctrl+Enter` on Windows and Linux uses the opposite action:
@@ -49,13 +49,13 @@ it steers when your default is Queue and queues when your default is Steer.
 Use `Cmd+Shift+Enter` on macOS or `Ctrl+Shift+Enter` on Windows and Linux to send
 the oldest queued message as a steer. This leaves the current draft intact and
 requires an active turn that supports steering. Change
-`thread.steerQueuedMessage` in **Settings → Keybindings** to use another shortcut.
+`thread.steerQueuedMessage` in **Settings › Keybindings** to use another shortcut.
 
 Press `Option+Up` on macOS or `Alt+Up` on Windows and Linux with the cursor at the
 start of the composer to edit the most recently queued message. Change
 `thread.editQueuedMessage` to use another shortcut.
 
-Mobile has the same choice under **Settings → Follow-ups**. While a turn is
+Mobile has the same choice under **Settings › Follow-ups**. While a turn is
 running the send button shows which action it will take. Long-press it to use the
 other action for a single message, or to stop the turn and start a new one with
 your message, or hold `Cmd` while sending from a hardware
@@ -69,7 +69,7 @@ messages survive app restarts.
 
 ## Custom models
 
-On desktop, use Settings → Providers → **Models** to add an unlisted model with a custom
+On desktop, use Settings › Providers › **Models** to add an unlisted model with a custom
 name and options. Only options supported by the provider integration affect turns. Antigravity
 uses its account catalog and does not support custom models.
 
@@ -120,8 +120,9 @@ the conversation to before that message. Choose **Revert and keep changes** to
 leave workspace files as they are, or **Revert files too** to restore them as well.
 File restore is only offered for threads running in a worktree, and it is
 refused when another thread or agent session also uses that directory, since
-restoring would erase their changes. A thread that works in the project directory
-rewinds the conversation only. The selected prompt and its attachments return to the composer for editing and
+restoring would erase their changes. It is also refused when HAL-C2 cannot save
+your current files first, since the restore could not be undone. A thread that
+works in the project directory rewinds the conversation only. The selected prompt and its attachments return to the composer for editing and
 resending. Any unsent draft stays above the restored prompt.
 
 This removes the selected message and later conversation from the active thread
@@ -147,7 +148,7 @@ and use **Attach again** or remove the missing file before sending.
 
 ## Vim keys
 
-On desktop, turn on **Vim keys in the composer** in Settings → General. `Esc` leaves insert
+On desktop, turn on **Vim keys in the composer** in Settings › General. `Esc` leaves insert
 mode; `h`, `j`, `k`, `l`, `w`, `b`, `0` and `$` move, `x` deletes, `u` undoes, and `i`, `a`, `I`
 and `A` insert again. `Enter` sends only in insert mode.
 
@@ -196,7 +197,7 @@ Type `/` for commands or `$` to add a skill from the selected environment and
 provider. On mobile, both are also available before starting a thread on
 **New task**.
 
-The slash menu also includes skills unless you turn off **Settings → General →
+The slash menu also includes skills unless you turn off **Settings › General ›
 Show skills in slash menu**. Only skills enabled for the provider are listed.
 They include the skills and commands of the folder the thread works in, its
 project or worktree, read when the composer first opens there and again after

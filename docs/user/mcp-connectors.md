@@ -5,7 +5,7 @@ agent session there gets, beside HAL-C2's own tools — a GitHub, Postgres or
 browser server, say, without configuring it separately inside each provider
 CLI.
 
-Add connectors in **Settings > MCP connectors** for the environment. A
+Add connectors in **Settings › MCP connectors** for the environment. A
 connector is either a command the provider runs (with arguments and
 environment variables; quote an argument that holds spaces, as in
 `--root "My Projects"`) or an HTTP address (with headers). Mark a value
@@ -40,6 +40,6 @@ from the project's environment (the project setting that loads mise, direnv or
 a `.env` file), never from the machine's secrets; a server whose variable is
 not set is left out. A connector of yours with the same name wins.
 
-**Settings > MCP connectors** lists each project's servers read-only, under
+**Settings › MCP connectors** lists each project's servers read-only, under
 **From projects**, with a project that is not trusted shown as not loaded and
 a file that does not parse shown with its error.

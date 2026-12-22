@@ -95,12 +95,12 @@ defmodule HalC2.Steps.Plugins.PluginProviders do
     Fixtures.rescan(context)
   end
 
-  step "the user deletes the instance {string} in Settings → Providers",
+  step "the user deletes the instance {string} in Settings › Providers",
        %{args: [id]} = context do
     delete(context, id)
   end
 
-  step "the user deleted the instance {string} in Settings → Providers",
+  step "the user deleted the instance {string} in Settings › Providers",
        %{args: [id]} = context do
     delete(context, id)
   end
@@ -150,13 +150,13 @@ defmodule HalC2.Steps.Plugins.PluginProviders do
 
   # --- checks ----------------------------------------------------------------------------
 
-  step "Settings → Providers has the instance {string} named {string}",
+  step "Settings › Providers has the instance {string} named {string}",
        %{args: [id, label]} = context do
     assert %{"driver" => "claudeAgent", "displayName" => ^label} = instance(id)
     context
   end
 
-  step "Settings → Providers has no instance {string}", %{args: [id]} = context do
+  step "Settings › Providers has no instance {string}", %{args: [id]} = context do
     refute instance(id)
     context
   end
@@ -218,7 +218,7 @@ defmodule HalC2.Steps.Plugins.PluginProviders do
   end
 
   step("the plugin {string} added the instance {string}", context, do: context)
-  step("the user opens Settings → Providers", context, do: context)
+  step("the user opens Settings › Providers", context, do: context)
   step("{string} is marked as added by the plugin {string}", context, do: context)
   step("the user can still rename, switch off or delete it", context, do: context)
 
