@@ -30,6 +30,7 @@
 #   https://github.com/pingdotgg/t3code/pull/34806
 #   https://github.com/pingdotgg/t3code/pull/34855
 #   https://github.com/pingdotgg/t3code/pull/33353
+#   https://github.com/hal-c2/hal-c2/issues/3511 (files and review comments held with an answer)
 
 Feature: Answering the agent's questions from the composer
   When the agent asks the user questions, the composer becomes the place to
@@ -190,7 +191,7 @@ Feature: Answering the agent's questions from the composer
     And when the agent asks a new question it starts from its suggested answer
 
   # Upstream #23617: pressing Stop discarded an edited custom answer to a pending question.
-  @backlog @shared
+  @shared @backlog-tui
   Scenario Outline: Stopping or expiring a question recovers an edited custom answer into the thread draft
     Given the thread's ordinary draft reads "also check caching"
     And the user typed "Use Postgres" as a custom answer to "Which database?" without submitting
@@ -202,6 +203,21 @@ Feature: Answering the agent's questions from the composer
       | ending                          |
       | the user stops the turn         |
       | the turn ends without an answer |
+
+  # #3511: the files and review comments held with an answer were dropped with it.
+  @shared @backlog-tui
+  Scenario Outline: A question that ends unanswered here returns its answer's files and review comments to the thread draft
+    Given the user typed "Use Postgres" as a custom answer to "Which database?" without submitting
+    And the user attached "schema.sql" and a review comment on "src/auth.ts" lines 10 to 14 to that answer
+    When <ending>
+    Then the thread's draft holds "Use Postgres", "schema.sql" and the review comment on "src/auth.ts" lines 10 to 14
+    And the question's answer no longer holds them
+
+    Examples:
+      | ending                              |
+      | the user stops the turn             |
+      | the turn ends without an answer     |
+      | another device answers the question |
 
   @backlog @mobile @priority-high
   Scenario: An answered question stays in the conversation with its answers and files
