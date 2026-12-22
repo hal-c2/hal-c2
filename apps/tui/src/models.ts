@@ -1,7 +1,9 @@
 import type {
   ModelCapabilities,
+  ModelFavorites,
   ModelSelection,
   ProviderOptionDescriptor,
+  ProviderModelPreferences,
   ProviderOptionSelection,
   ServerProvider,
 } from "@hal-c2/contracts";
@@ -326,30 +328,74 @@ export function reasoningChoicesForSelection(
   return reasoningChoicesFromDescriptors(descriptors);
 }
 
-/** One row of the model picker: a model, or a provider's "Show more" / "Show less" row. */
+/** The environment's model preferences, as `ServerSettings` carries them. */
+export interface ModelPreferenceView {
+  readonly favorites: ModelFavorites | null;
+  readonly providerModelPreferences: ProviderModelPreferences | null;
+}
+
+/** One row of the model picker: a model, or a "Show more" / "Hidden models" row. */
 export type ModelPickerRow =
-  | { readonly kind: "model"; readonly option: ModelOption }
+  | {
+      readonly kind: "model";
+      readonly option: ModelOption;
+      readonly favorite?: boolean;
+      /** Listed only because the user asked to see the hidden models. */
+      readonly hidden?: boolean;
+    }
   | {
       readonly kind: "legacy";
       readonly instanceId: string;
       readonly providerLabel: string;
       readonly shown: boolean;
       readonly count: number;
-    };
+    }
+  | { readonly kind: "hiddenModels"; readonly shown: boolean; readonly count: number };
+
+export const isModelFavorite = (
+  preferences: ModelPreferenceView | undefined,
+  instanceId: string,
+  model: string,
+) =>
+  preferences?.favorites?.some(
+    (entry) => entry.provider === instanceId && entry.model === model,
+  ) === true;
+
+export const isModelHidden = (
+  preferences: ModelPreferenceView | undefined,
+  instanceId: string,
+  model: string,
+) =>
+  (preferences?.providerModelPreferences as ProviderModelPreferences | null | undefined)?.[
+    instanceId as keyof ProviderModelPreferences
+  ]?.hiddenModels?.includes(model) === true;
 
 /**
- * The model picker's rows (upstream #28076): each provider's current models,
- * then a "Show more" row that lists its older ones in place, which then reads
- * "Show less". `shown` names the providers whose older models are listed.
+ * The model picker's rows (upstream #28076): the environment's favourites first,
+ * then each provider's current models and a "Show more" row that lists its older
+ * ones in place (it then reads "Show less"). `shown` names the providers whose
+ * older models are listed. A hidden model leaves the list; a last "Hidden models"
+ * row lists them again (`hiddenShown`) so one can be shown.
  */
 export function modelPickerRows(
   options: ReadonlyArray<ModelOption>,
   shown: ReadonlySet<string>,
+  preferences?: ModelPreferenceView,
+  hiddenShown = false,
 ): ModelPickerRow[] {
   const rows: ModelPickerRow[] = [];
-  const instances = [...new Set(options.map((option) => option.instanceId))];
+  const hiddenOptions = options.filter((option) =>
+    isModelHidden(preferences, option.instanceId, option.model),
+  );
+  const visible = options.filter((option) => !hiddenOptions.includes(option));
+  const favorites = visible.filter((option) =>
+    isModelFavorite(preferences, option.instanceId, option.model),
+  );
+  for (const option of favorites) rows.push({ kind: "model", option, favorite: true });
+  const rest = visible.filter((option) => !favorites.includes(option));
+  const instances = [...new Set(rest.map((option) => option.instanceId))];
   for (const instanceId of instances) {
-    const models = options.filter((option) => option.instanceId === instanceId);
+    const models = rest.filter((option) => option.instanceId === instanceId);
     const legacy = models.filter((option) => option.isLegacy === true);
     for (const option of models) {
       if (option.isLegacy !== true) rows.push({ kind: "model", option });
@@ -364,6 +410,12 @@ export function modelPickerRows(
       shown: open,
       count: legacy.length,
     });
+  }
+  if (hiddenOptions.length > 0) {
+    rows.push({ kind: "hiddenModels", shown: hiddenShown, count: hiddenOptions.length });
+    if (hiddenShown) {
+      for (const option of hiddenOptions) rows.push({ kind: "model", option, hidden: true });
+    }
   }
   return rows;
 }

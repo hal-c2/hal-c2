@@ -344,6 +344,7 @@ export function createHost(options: HostOptions): Host {
   let popoverRows = 0;
   let settlementSupported = false;
   let autoSettleOptOutSupported = false;
+  let environmentId: string | null = null;
   let scrollTop = 0;
   // PgUp / PgDn on a pane that scrolls itself (settings, the diff): the brick
   // named by `pane` scrolls by `by` rows each time `seq` changes.
@@ -679,8 +680,10 @@ export function createHost(options: HostOptions): Host {
       prev.shell !== next.shell
     ) {
       publishPage();
+      // A header goes with the conversation: not before the thread's detail has loaded, when the
+      // pane still shows the "Select a thread" hint.
       const open =
-        next.selection?.kind === "thread"
+        next.selection?.kind === "thread" && next.detail?.id === next.selection.id
           ? next.shell?.threads.find((thread) => thread.id === next.selection!.id)
           : undefined;
       pluginParts.showThread(
@@ -1156,6 +1159,11 @@ export function createHost(options: HostOptions): Host {
     chatWidth: () => layout.chatWidth,
     addProject: () => void addProject.dispatch("project.add", {}),
     popover: () => popoverViewport(),
+    selectKey: (action) => {
+      const layers = (state.get("keybindings") as { layers: Record<string, KeymapLayer> }).layers;
+      const chord = effectiveChord(layers, options.keymapOverrides, "select", action);
+      return chord === null ? null : chordHint(chord);
+    },
     question: () => threadView.question(),
     inlineImages: (options.inlineImages ?? null) !== null,
     env: options.env ?? { VISUAL: process.env.VISUAL, EDITOR: process.env.EDITOR },
@@ -1748,6 +1756,10 @@ export function createHost(options: HostOptions): Host {
         repaint();
         return true;
       }
+      // The palette was switched to an environment's theme (`features/appearance.ts`).
+      case "theme.repaint":
+        repaint();
+        return true;
       case "quit":
       case "app.quit":
         options.onQuit?.();
@@ -1791,6 +1803,7 @@ export function createHost(options: HostOptions): Host {
     restingMode,
     settlementSupported: () => settlementSupported,
     autoSettleOptOutSupported: () => autoSettleOptOutSupported,
+    environmentId: () => environmentId,
     copyToClipboard: options.copyToClipboard,
     offline: () => offline(),
     now,
@@ -1844,6 +1857,7 @@ export function createHost(options: HostOptions): Host {
   // The composer loads the new-thread defaults itself; this is the settlement flag.
   const ready = client.getServerConfig().then(
     (config) => {
+      environmentId = config.environment?.environmentId ?? null;
       settlementSupported = config.environment?.capabilities?.threadSettlement === true;
       autoSettleOptOutSupported = config.environment?.capabilities?.threadAutoSettleOptOut === true;
       publishSidebar();

@@ -1,4 +1,7 @@
 import { RGBA, SyntaxStyle } from "@opentui/core";
+import type { EnvironmentTheme } from "@hal-c2/contracts";
+
+import { environmentThemePalette } from "./environmentTheme.ts";
 import type { TuiThreadShell as OrchestrationThreadShell } from "./orchestrationV2Adapter.ts";
 import type { StatusKind } from "./store.ts";
 
@@ -359,24 +362,39 @@ export const COLOUR_THEME_CHOICES: ReadonlyArray<{ id: ColourThemeId; label: str
 export const noColorRequested = (env: Readonly<Record<string, string | undefined>>): boolean =>
   env.NO_COLOR !== undefined && env.NO_COLOR !== "";
 
-let colourTheme: ColourThemeId = noColorRequested(process.env) ? "none" : "terminal";
+/** A theme an environment publishes, by its id, as the picker and `theme` state name it. */
+export const environmentThemeKey = (id: string) => `environment:${id}`;
 
-export const currentColourTheme = (): ColourThemeId => colourTheme;
+const startingTheme: ColourThemeId = noColorRequested(process.env) ? "none" : "terminal";
+
+/** A built-in theme's id, or `environmentThemeKey` of a published one. */
+let colourTheme: string = startingTheme;
+
+export const currentColourTheme = (): string => colourTheme;
 
 /**
  * The palette every brick and styled line reads. It is one object for the
  * life of the process: `setColourTheme` rewrites its fields in place, so a
  * caller holding `THEME` (or a palette defaulting to it) follows the theme.
  */
-export const THEME: Palette = COLOUR_THEMES[colourTheme].palette();
+export const THEME: Palette = COLOUR_THEMES[startingTheme].palette();
+
+function paintWith(id: string, palette: Palette): void {
+  colourTheme = id;
+  Object.assign(THEME as { -readonly [K in keyof Palette]: Palette[K] }, palette);
+}
 
 /** Switch the palette; the host repaints what it already drew (`theme.set`). */
 export function setColourTheme(id: ColourThemeId): void {
-  colourTheme = id;
-  Object.assign(
-    THEME as { -readonly [K in keyof Palette]: Palette[K] },
-    COLOUR_THEMES[id].palette(),
-  );
+  paintWith(id, COLOUR_THEMES[id].palette());
+}
+
+/** Paint with a theme an environment publishes, grown from its seeds; the host repaints. */
+export function setEnvironmentTheme(theme: EnvironmentTheme): void {
+  const roles = environmentThemePalette(theme);
+  const palette = { ...roles } as Record<keyof Palette, string | RGBA>;
+  for (const role of Object.keys(roles) as Array<keyof Palette>) palette[role] = rgb(roles[role]);
+  paintWith(environmentThemeKey(theme.id), palette as Palette);
 }
 
 /**
