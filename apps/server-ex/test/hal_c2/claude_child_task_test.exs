@@ -88,6 +88,24 @@ defmodule HalC2.ClaudeChildTaskTest do
       end
     end
 
+    # Claude calls these a success, as in "a turn that ends with its command's notice due".
+    for {how, extra, status} <- [
+          {"out of its token budget", %{"terminal_reason" => "budget_exhausted"}, "failed"},
+          {"rate limited", %{"api_error_status" => 429}, "failed"},
+          {"cut off", %{"terminal_reason" => "aborted_streaming"}, "interrupted"}
+        ] do
+      test "end the task as #{status} when the turn that answers them asked nothing, #{how}",
+           %{context: context} do
+        says(context, [activity("running"), activity("idle")])
+        says(context, [notice("build"), notice("tests"), activity("running"), init()])
+        says(context, [Map.merge(empty_turn(), unquote(Macro.escape(extra))), activity("idle")])
+        World.await_value(context, "parent", fn _ -> task(context)["status"] != "running" end)
+        assert task(context)["status"] == unquote(status)
+        World.await_runs(context, "child", ["completed", unquote(status)])
+        assert commands(context) == %{"build" => "completed", "tests" => "completed"}
+      end
+    end
+
     test "end the task when Claude goes idle without answering", %{context: context} do
       says(context, [activity("running"), activity("idle")])
       says(context, [notice("build"), notice("tests"), activity("running"), init()])

@@ -2844,9 +2844,11 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp result?(message), do: match?(%{"type" => "result"}, message)
 
-  # A turn Claude ended without asking the model anything.
+  # A turn Claude ended without asking the model anything. One that failed or was cut
+  # short before it could ask is no such turn: how it ended is how the work did.
   defp empty_turn?(%{"type" => "result", "num_turns" => 0} = result),
-    do: result["is_error"] != true and result["result"] in [nil, ""]
+    do:
+      result["result"] in [nil, ""] and not failed_result?(result) and not aborted_result?(result)
 
   defp empty_turn?(_message), do: false
 
