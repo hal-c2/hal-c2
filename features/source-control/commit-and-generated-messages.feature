@@ -98,15 +98,46 @@ Feature: Committing with written or generated messages
     Then nothing is committed
     And the status line reads "Commit needs a message."
 
-  @mc @desktop
+  @mc @desktop @tui
   Scenario: Committing only the files the user picked
     When the user leaves "src/tax.ts" out of the commit and commits
     Then the commit holds only "src/cart.ts"
     And "src/tax.ts" is still changed in the working tree
 
+  # The terminal client lists the changed files in its picker, from the commit message prompt.
+  @tui
+  Scenario: A file left out of the commit can be put back
+    When the user leaves "src/tax.ts" out of the commit and puts it back
+    And the user finishes the commit
+    Then a commit "Add tax to the cart" holds both files
+
+  @tui
+  Scenario: With every file left out nothing is committed
+    When the user leaves every file out of the commit
+    And the user asks to commit anyway
+    Then nothing is committed
+    And the user is told every file is left out
+
+  @tui
+  Scenario Outline: The choice of files holds for one commit
+    When the user leaves "src/tax.ts" out of a commit and then <moves on>
+    Then the next commit holds every changed file
+
+    Examples:
+      | moves on                            |
+      | cancels it                          |
+      | commits it                          |
+      | switches to another thread and back |
+
+  @tui
+  Scenario: A file left out stays out while the list of changes moves
+    When the user leaves "src/tax.ts" out of the commit and "src/total.ts" changes
+    And the user finishes the commit
+    Then the commit holds "src/cart.ts" and "src/total.ts"
+
   # Upstream #28275: a failed index reset before committing picked files was ignored, so the commit
   # could hold files the user left out; the commit now stops with the reset's error.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Committing picked files stops when the index cannot be reset
     Given the index of "shop" cannot be rewritten
     When the user leaves "src/tax.ts" out of the commit and commits

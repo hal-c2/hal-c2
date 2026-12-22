@@ -462,6 +462,8 @@ export interface PickRequest {
   readonly options: ReadonlyArray<
     Omit<SelectOption, "description"> & { readonly description?: string }
   >;
+  /** What Enter and Esc do, for the hint ("apply" and "cancel" unless given). */
+  readonly verbs?: { readonly enter: string; readonly escape: string };
   /** The option the cursor starts on (the first that can be chosen unless given). */
   readonly index?: number;
   /** Runs with the chosen option's value after the picker closed. */
@@ -484,7 +486,9 @@ export interface PickRequest {
 }
 
 /** Replaces an open picker's status and options (`Composer.pick`). */
-export type PickUpdate = (next: Pick<PickRequest, "status" | "options">) => void;
+export type PickUpdate = (
+  next: Pick<PickRequest, "status" | "options"> & { readonly title?: string },
+) => void;
 
 let citationSeq = 0;
 
@@ -1524,11 +1528,11 @@ export function createComposer(options: ComposerOptions): Composer {
     return fitHint(
       [
         { text: "↑/↓ or click", rank: 0 },
-        { text: "Enter apply", rank: 2 },
+        { text: `Enter ${shown.request?.verbs?.enter ?? "apply"}`, rank: 2 },
         ...(shown.kind === "model"
           ? [...key("select.favorite", "favourite", 4), ...key("select.hide", "hide/show", 3)]
           : []),
-        { text: "Esc cancel", rank: 1 },
+        { text: `Esc ${shown.request?.verbs?.escape ?? "cancel"}`, rank: 1 },
       ],
       room,
     );
@@ -1769,6 +1773,7 @@ export function createComposer(options: ComposerOptions): Composer {
       picker = {
         ...picker,
         request: asked,
+        title: next.title ?? picker.title,
         status: next.status ?? (listed.length > 0 ? "ready" : "empty"),
         options: listed,
         index: kept >= 0 ? kept : firstChoosable(listed),

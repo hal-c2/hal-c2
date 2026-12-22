@@ -817,7 +817,15 @@ export function createHost(options: HostOptions): Host {
     }),
     width: () => (layout ? layout.rightPanel.width : 0),
     focusPanel: () => setRightPanel(SOURCE_CONTROL_PANEL, true),
+    mode: () => mode,
     menu: (spec) => composer!.pick(spec),
+    closeMenu: (title) => composer?.closeMenu(title),
+    composerWidth: () => (layout ? layout.chatWidth - 4 : 76),
+    commitKey: (action) => {
+      const layers = (state.get("keybindings") as { layers: Record<string, KeymapLayer> }).layers;
+      const chord = effectiveChord(layers, options.keymapOverrides, "commit", action);
+      return chord === null ? null : chordHint(chord);
+    },
     copyToClipboard: options.copyToClipboard,
   });
   const agents = createAgentsPanel({
