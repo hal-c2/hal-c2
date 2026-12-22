@@ -9,10 +9,13 @@ use std::rc::Rc;
 
 use chrono::{
     DateTime, Datelike, Duration, FixedOffset, Local, NaiveDate, NaiveDateTime, NaiveTime, Offset,
-    SecondsFormat, TimeZone, Utc,
+    SecondsFormat, TimeZone, Timelike, Utc,
 };
 use ljos::locale::{DateTime as LocalFields, FormatType, Locale};
 use serde_json::{Map, Value, json};
+
+pub mod snooze_options;
+pub use snooze_options::SnoozeOption;
 
 const MINUTE_MS: i64 = 60 * 1000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
@@ -2383,60 +2386,125 @@ fn local_at<Tz: TimeZone>(zone: &Tz, date: NaiveDate, hour: u32) -> Option<DateT
     })
 }
 
+/// `date` at `hour`:`minute` in `zone`; a time a daylight saving change
+/// skips lands as many hours on as it takes, as JavaScript's `setHours` and
+/// QDateTime move it.
+fn local_at_time<Tz: TimeZone>(
+    zone: &Tz,
+    date: NaiveDate,
+    hour: u32,
+    minute: u32,
+) -> Option<DateTime<Tz>> {
+    (hour..24).find_map(|h| {
+        zone.from_local_datetime(&date.and_hms_opt(h, minute, 0)?)
+            .earliest()
+    })
+}
+
+/// What a set-time option is called by the day it wakes on, not the day it
+/// names: "Monday" on a Sunday is "Tomorrow".
+fn at_label(day: &str, days_ahead: i64, hour: u32) -> String {
+    match days_ahead {
+        0 if hour < 12 => "This morning".into(),
+        0 if hour < 17 => "This afternoon".into(),
+        0 => "This evening".into(),
+        1 => "Tomorrow".into(),
+        _ if day == "monday" => "Next week".into(),
+        _ => {
+            let weekday = snooze_options::capitalize(day);
+            if days_ahead == 7 {
+                format!("Next {weekday}")
+            } else {
+                weekday
+            }
+        }
+    }
+}
+
+/// The snooze choices `options` offer at `now` (resolveSnoozePresets in
+/// client-runtime), soonest first. A time later today is offered only while
+/// it is more than an hour away, "In 1 hour" covering anything sooner.
+/// Options that wake at the same minute are offered once, as the first of
+/// them in the user's list: on Sundays "Tomorrow" and "Next week" are both
+/// Monday morning. A choice waking on another day whose label does not say
+/// so shows the weekday beside its time.
 pub fn snooze_presets<Tz: TimeZone>(
     now: &DateTime<Tz>,
+    options: &[SnoozeOption],
     timestamp_format: &str,
     locale: &Locale,
 ) -> Vec<SnoozePreset> {
     let zone = now.timezone();
-    let time = |at: &DateTime<Tz>| time_of_day(at, timestamp_format, locale);
-    let preset = |id: &str, label: &str, when: String, at: &DateTime<Tz>| SnoozePreset {
-        id: id.into(),
-        label: label.into(),
-        when_label: when,
-        snoozed_until: format_iso(at),
-    };
-    let in_an_hour = now.clone() + Duration::milliseconds(HOUR_MS);
-    let in_three_hours = now.clone() + Duration::milliseconds(3 * HOUR_MS);
-    let mut presets = vec![
-        preset("hour", "In 1 hour", time(&in_an_hour), &in_an_hour),
-        preset(
-            "three-hours",
-            "In 3 hours",
-            time(&in_three_hours),
-            &in_three_hours,
-        ),
-    ];
     let today = now.date_naive();
-    // "This evening" only while it is meaningfully ahead.
-    if let Some(evening) = local_at(&zone, today, 18)
-        && (evening.clone() - now.clone()).num_milliseconds() > HOUR_MS
-    {
-        presets.push(preset("evening", "This evening", time(&evening), &evening));
-    }
-    // Calendar-day steps, not 24h offsets, so DST days land on the right date.
-    let tomorrow = today.succ_opt().and_then(|d| local_at(&zone, d, 9));
-    if let Some(tomorrow) = &tomorrow {
-        presets.push(preset("tomorrow", "Tomorrow", time(tomorrow), tomorrow));
-    }
     let weekday = today.weekday().num_days_from_sunday() as i64; // Sunday = 0, as JavaScript counts
-    let until_monday = match (1 - weekday + 7) % 7 {
-        0 => 7,
-        days => days,
-    };
-    let next_week = today
-        .checked_add_signed(Duration::days(until_monday))
-        .and_then(|d| local_at(&zone, d, 9));
-    // On Sundays "Tomorrow" already is next week.
-    if let Some(next_week) = next_week
-        && Some(&next_week) != tomorrow.as_ref()
-    {
-        let when = format!(
-            "{} {}",
-            locale.format_pattern(&fields(&next_week), "ddd"),
-            time(&next_week)
-        );
-        presets.push(preset("next-week", "Next week", when, &next_week));
+    let mut resolved: Vec<(DateTime<Tz>, String, String, bool)> = options
+        .iter()
+        .filter_map(|option| match option {
+            SnoozeOption::After { minutes } => {
+                let wake = now.clone() + Duration::minutes(i64::from(*minutes));
+                Some((
+                    wake,
+                    snooze_options::id(option),
+                    snooze_options::after_label(*minutes),
+                    false,
+                ))
+            }
+            SnoozeOption::At { day, hour, minute } => {
+                let days_ahead = match day.as_str() {
+                    "today" => 0,
+                    "tomorrow" => 1,
+                    named => {
+                        let index = [
+                            "sunday",
+                            "monday",
+                            "tuesday",
+                            "wednesday",
+                            "thursday",
+                            "friday",
+                            "saturday",
+                        ]
+                        .iter()
+                        .position(|d| *d == named)? as i64;
+                        match (index - weekday + 7) % 7 {
+                            0 => 7,
+                            days => days,
+                        }
+                    }
+                };
+                // Calendar-day steps, not 24h offsets, so DST days land on the right date.
+                let date = today.checked_add_signed(Duration::days(days_ahead))?;
+                let wake = local_at_time(&zone, date, *hour, *minute)?;
+                if days_ahead == 0 && (wake.clone() - now.clone()).num_milliseconds() <= HOUR_MS {
+                    return None;
+                }
+                let label = at_label(day, days_ahead, wake.hour());
+                let names_day = label != "Next week";
+                Some((wake, snooze_options::id(option), label, names_day))
+            }
+        })
+        .collect();
+    // Stable, so the first in the user's list wins a tie.
+    resolved.sort_by_key(|(wake, ..)| wake.timestamp_millis());
+    let mut presets: Vec<SnoozePreset> = Vec::new();
+    let mut last_minute = None;
+    for (wake, id, label, names_day) in resolved {
+        let minute = wake.timestamp_millis().div_euclid(MINUTE_MS);
+        if last_minute == Some(minute) {
+            continue;
+        }
+        last_minute = Some(minute);
+        let time = time_of_day(&wake, timestamp_format, locale);
+        let when_label = if wake.date_naive() == today || names_day {
+            time
+        } else {
+            format!("{} {time}", locale.format_pattern(&fields(&wake), "ddd"))
+        };
+        presets.push(SnoozePreset {
+            id,
+            label,
+            when_label,
+            snoozed_until: format_iso(&wake),
+        });
     }
     presets
 }

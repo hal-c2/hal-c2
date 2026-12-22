@@ -118,6 +118,7 @@ export const SnoozeOption = Schema.Union([
 ]);
 export type SnoozeOption = typeof SnoozeOption.Type;
 export const SnoozeOptions = Schema.Array(SnoozeOption).check(
+  Schema.isMinLength(1),
   Schema.isMaxLength(MAX_SNOOZE_OPTIONS),
 );
 export type SnoozeOptions = typeof SnoozeOptions.Type;
@@ -129,6 +130,33 @@ export const DEFAULT_SNOOZE_OPTIONS: SnoozeOptions = [
   { kind: "at", day: "tomorrow", time: "09:00" },
   { kind: "at", day: "monday", time: "09:00" },
 ];
+const decodeSnoozeOption = Schema.decodeUnknownOption(SnoozeOption);
+/**
+ * The snooze options a stored `snoozeOptions` holds, read leniently so one bad entry, or a
+ * list a newer client wrote, never stops the rest of the settings reading: entries a client
+ * cannot read are dropped and at most eight kept; no list, an empty one (the MC refuses
+ * to save one, but a hand-edited file or an older MC can hold it), or one with nothing
+ * readable in it, is the defaults, so the snooze menu always offers a choice.
+ */
+export function readSnoozeOptions(stored: unknown): SnoozeOptions {
+  if (!Array.isArray(stored)) return DEFAULT_SNOOZE_OPTIONS;
+  const options = stored.flatMap((entry) => {
+    const decoded = decodeSnoozeOption(entry);
+    return decoded._tag === "Some" ? [decoded.value] : [];
+  });
+  if (options.length === 0) return DEFAULT_SNOOZE_OPTIONS;
+  return options.slice(0, MAX_SNOOZE_OPTIONS);
+}
+/** `snoozeOptions` as settings read it: never a decode failure ({@link readSnoozeOptions}). */
+const SnoozeOptionsSetting = Schema.Unknown.pipe(
+  Schema.decodeTo(
+    SnoozeOptions,
+    SchemaTransformation.transform<SnoozeOptions, unknown>({
+      decode: readSnoozeOptions,
+      encode: (options) => options,
+    }),
+  ),
+);
 export const MIN_GLASS_OPACITY = 40;
 export const MAX_GLASS_OPACITY = 100;
 export const GlassOpacity = Schema.Int.check(
@@ -1008,7 +1036,7 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_AUTO_SETTLE_AFTER_DAYS)),
   ),
   /** The snooze choices every client of the environment offers, soonest first once resolved. */
-  snoozeOptions: SnoozeOptions.pipe(
+  snoozeOptions: SnoozeOptionsSetting.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SNOOZE_OPTIONS)),
   ),
   snoozeLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),

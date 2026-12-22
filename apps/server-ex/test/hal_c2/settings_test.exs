@@ -404,7 +404,7 @@ defmodule HalC2.SettingsTest do
     assert Settings.validate(Map.put(project.(["not a host"]), "other", true)) == :ok
   end
 
-  test "snooze options are kept to eight a client can read; a reset drops them" do
+  test "snooze options are kept to one to eight a client can read; a reset drops them" do
     write = &HalC2.Rpc.handle("hal-c2.writeSettings", %{"settings" => &1, "version" => &2})
     option = &%{"kind" => "after", "minutes" => &1}
     eight = Enum.map(1..8, option)
@@ -414,6 +414,7 @@ defmodule HalC2.SettingsTest do
 
     for refused <- [
           eight ++ [option.(9)],
+          [],
           [option.(0)],
           [option.(30 * 24 * 60 + 1)],
           [%{"kind" => "at", "day" => "someday", "time" => "09:00"}],

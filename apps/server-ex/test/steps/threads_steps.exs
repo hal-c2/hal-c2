@@ -612,6 +612,38 @@ defmodule HalC2.Steps.Threads do
     context
   end
 
+  step ~r/^the only snooze option is "(?<option>[^"]+)"$/, %{args: [option]} = context do
+    write_snooze_options(context, &Map.put(&1, "snoozeOptions", [snooze_option(option)]))
+  end
+
+  # A client removing the last option writes the list without it; the MC refuses the write.
+  step ~r/^the user removes the snooze option "(?<option>[^"]+)"$/, %{args: [option]} = context do
+    {%{"settings" => settings, "version" => version}, context} =
+      World.call!(context, "hal-c2.readSettings")
+
+    rest = Enum.reject(settings["snoozeOptions"], &(&1 == snooze_option(option)))
+    settings = Map.put(settings, "snoozeOptions", rest)
+
+    {reply, context} =
+      World.call(context, "hal-c2.writeSettings", %{"settings" => settings, "version" => version})
+
+    Map.put(context, :snooze_options_reply, reply)
+  end
+
+  step "the user is told at least one snooze option must be kept", context do
+    assert {:error, error, _} = context.snooze_options_reply
+    assert inspect(error) =~ "At least one snooze option must be kept"
+    context
+  end
+
+  step ~r/^"(?<option>[^"]+)" is still the only snooze option$/, %{args: [option]} = context do
+    {%{"settings" => settings}, context} =
+      World.call!(context, "hal-c2.readSettings")
+
+    assert settings["snoozeOptions"] == [snooze_option(option)]
+    context
+  end
+
   step "{string} is snoozed until Wednesday {int}:{int}",
        %{args: [thread, hour, minute]} = context do
     until =

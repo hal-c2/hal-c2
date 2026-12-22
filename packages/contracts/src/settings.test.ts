@@ -11,6 +11,7 @@ import {
   MAX_SNOOZE_OPTIONS,
   McSettingsDocument,
   type ProjectSettingsOverrides,
+  readSnoozeOptions,
   resolveProviderInstanceEnabled,
   ServerSettings,
   ServerSettingsPatch,
@@ -101,7 +102,7 @@ describe("ServerSettings native subagents", () => {
 });
 
 describe("ServerSettings snooze options", () => {
-  it("starts with the five defaults and takes up to eight", () => {
+  it("starts with the five defaults and takes one to eight", () => {
     expect(decodeServerSettings({}).snoozeOptions).toEqual(DEFAULT_SNOOZE_OPTIONS);
     expect(DEFAULT_SNOOZE_OPTIONS).toHaveLength(5);
     const eight = Array.from({ length: MAX_SNOOZE_OPTIONS }, (_, index) => ({
@@ -112,6 +113,8 @@ describe("ServerSettings snooze options", () => {
     expect(() =>
       decodeServerSettingsPatch({ snoozeOptions: [...eight, { kind: "after", minutes: 9 }] }),
     ).toThrow();
+    // None would leave the snooze menu empty; a reset drops the key instead.
+    expect(() => decodeServerSettingsPatch({ snoozeOptions: [] })).toThrow();
   });
 
   it("refuses options that are not a span or a time on a day", () => {
@@ -124,6 +127,35 @@ describe("ServerSettings snooze options", () => {
     ]) {
       expect(() => decodeServerSettingsPatch({ snoozeOptions: [option] })).toThrow();
     }
+  });
+
+  it("reads a list it cannot read whole without losing the rest of the settings", () => {
+    const read = (snoozeOptions: unknown) =>
+      decodeServerSettings({ snoozeOptions, snoozeLimitedThreads: true });
+    // Not a list: the defaults, and the other settings still read.
+    const notAList = read("nope");
+    expect(notAList.snoozeOptions).toEqual(DEFAULT_SNOOZE_OPTIONS);
+    expect(notAList.snoozeLimitedThreads).toBe(true);
+    // Entries a client cannot read are dropped.
+    expect(
+      read([
+        { kind: "after", minutes: 90 },
+        { kind: "at", day: "someday", time: "09:00" },
+        7,
+        { kind: "at", day: "monday", time: "18:00" },
+      ]).snoozeOptions,
+    ).toEqual([
+      { kind: "after", minutes: 90 },
+      { kind: "at", day: "monday", time: "18:00" },
+    ]);
+    // Nothing readable is the defaults, and so is an empty list (a hand-edited file, an
+    // older MC): the snooze menu always has a choice.
+    expect(read([{ kind: "after", minutes: 0 }]).snoozeOptions).toEqual(DEFAULT_SNOOZE_OPTIONS);
+    expect(read([]).snoozeOptions).toEqual(DEFAULT_SNOOZE_OPTIONS);
+    // Past the cap, the first eight.
+    const ten = Array.from({ length: 10 }, (_, index) => ({ kind: "after", minutes: index + 1 }));
+    expect(read(ten).snoozeOptions).toEqual(ten.slice(0, MAX_SNOOZE_OPTIONS));
+    expect(readSnoozeOptions(undefined)).toEqual(DEFAULT_SNOOZE_OPTIONS);
   });
 });
 

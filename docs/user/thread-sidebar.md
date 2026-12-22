@@ -213,5 +213,7 @@ duration such as "In 2 hours" or a day and time such as "Tomorrow at 21:00" or
 "Monday at 18:00". A choice is named for the day it wakes on, so on Sunday
 "Monday at 18:00" reads **Tomorrow**; a time later today is left out once it is
 less than an hour away, and two choices that wake at the same minute are offered
-once. In the terminal client, open **Snooze options** from the command palette to
-change, add or remove them, or reset them to the five defaults.
+once. Open **Settings → Snooze options** on desktop or phone, or **Snooze
+options** from the terminal client's command palette, to change, add or remove
+them, or reset them to the five defaults. At least one option is always kept:
+to start over, reset them.

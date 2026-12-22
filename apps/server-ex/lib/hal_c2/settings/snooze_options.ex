@@ -4,8 +4,8 @@ defmodule HalC2.Settings.SnoozeOptions do
   settings, typed as `SnoozeOptions` in `packages/contracts`. Each is a span from
   now (`%{"kind" => "after", "minutes" => m}`) or a time on a day (`%{"kind" => "at",
   "day" => "tomorrow", "time" => "09:00"}`). The clients turn them into wake times;
-  the MC keeps the list to the shape and length they read. A document without the key
-  offers the five defaults, so resetting the options removes it.
+  the MC keeps the list to the shape and length they read, one to eight. A document
+  without the key offers the five defaults, so resetting the options removes it.
   """
 
   @max 8
@@ -17,6 +17,10 @@ defmodule HalC2.Settings.SnoozeOptions do
 
   @doc "Why `options` is not a list of snooze options a client can read, or nil."
   def invalid(nil), do: nil
+
+  # An empty list would leave the snooze menu with no choices; a reset removes the key.
+  def invalid([]),
+    do: "At least one snooze option must be kept; reset them to bring back the defaults."
 
   def invalid(options) when is_list(options) and length(options) > @max,
     do: "No more than #{@max} snooze options can be kept."

@@ -118,6 +118,16 @@ Feature: Snoozing threads
     When the user resets the snooze options
     Then the five default choices are offered again
 
+  # Review of hal-c2#3641: removing every option would leave the snooze menu with no choices, so
+  # the last one stays, and every client reads a held empty list as the defaults. A reset is the
+  # way back to the defaults.
+  @mc @shared @backlog-desktop @backlog-mobile
+  Scenario: The last snooze option cannot be removed
+    Given the only snooze option is "In 2 hours"
+    When the user removes the snooze option "In 2 hours"
+    Then the user is told at least one snooze option must be kept
+    And "In 2 hours" is still the only snooze option
+
   # Upstream #26208
   @shared @priority-low @backlog-desktop @backlog-mobile
   Scenario: No more than eight snooze options can be added

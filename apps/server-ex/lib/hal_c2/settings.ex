@@ -386,7 +386,7 @@ defmodule HalC2.Settings do
   settings it changes have to fit the fields its driver's plugin declares in its
   manifest (`HalC2.Plugins.ProviderSettings`). A key no manifest declares is kept as
   written, so settings from another version never fail to save. Snooze options it
-  changes have to be ones clients read, no more than eight
+  changes have to be ones clients read, at least one and no more than eight
   (`HalC2.Settings.SnoozeOptions`).
   """
   def validate(settings) do

@@ -1,34 +1,32 @@
 import {
   DEFAULT_SNOOZE_OPTIONS,
   MAX_SNOOZE_OPTIONS,
+  readSnoozeOptions as readStored,
   type SnoozeOption,
-  SnoozeOptions,
 } from "@hal-c2/contracts";
 import { parseSnoozeOption, snoozeOptionLabel } from "@hal-c2/client-runtime/state/thread-settled";
-import { Schema } from "effect";
 
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
 import { changeSettings, errorText, type Machine, readSettings } from "./shared.ts";
 
-const decodeOptions = Schema.decodeUnknownOption(SnoozeOptions);
-
-/** `settings.snoozeOptions` as stored: the defaults when it holds none or none a client can read. */
+/** `settings.snoozeOptions` as stored, read as every client reads it (`readSnoozeOptions` in contracts). */
 export function readSnoozeOptions(
   settings: Readonly<Record<string, unknown>>,
 ): ReadonlyArray<SnoozeOption> {
-  if (settings.snoozeOptions === undefined) return DEFAULT_SNOOZE_OPTIONS;
-  const decoded = decodeOptions(settings.snoozeOptions);
-  return decoded._tag === "Some" ? decoded.value : DEFAULT_SNOOZE_OPTIONS;
+  return readStored(settings.snoozeOptions);
 }
 
 const sameOption = (a: SnoozeOption, b: SnoozeOption) =>
   snoozeOptionLabel(a) === snoozeOptionLabel(b);
 
+/** Why the last option stays: a reset is the way back to the defaults (the MC refuses an empty list too). */
+const LAST = "At least one snooze option must be kept; reset them to bring back the defaults.";
+
 const FORMATS =
   'Write an option as a span ("In 2 hours", "45m", "In 3 days") or a day and time ("Tomorrow at 21:00", "Monday 18:00", "Today at 18:00").';
 
 /**
- * The snooze choices the user keeps (`settings.snoozeOptions`), up to eight,
+ * The snooze choices the user keeps (`settings.snoozeOptions`), one to eight,
  * shared by every client of the environment and its cluster. A reset drops the
  * key, so the five defaults are offered again.
  */
@@ -127,17 +125,26 @@ export function snoozeOptionsSection(host: SectionHost): SettingsSection {
   };
 
   const edit = (old: SnoozeOption) =>
-    askOption("snooze option (empty removes it)", snoozeOptionLabel(old), (option) =>
+    askOption("snooze option (empty removes it)", snoozeOptionLabel(old), (option) => {
+      // The last option is refused before anything is written.
+      if (option === null && (options ?? DEFAULT_SNOOZE_OPTIONS).length <= 1) {
+        host.status(LAST, "error");
+        return;
+      }
       write(
-        (held) =>
-          option === null
-            ? held.filter((kept) => !sameOption(kept, old))
-            : held.map((kept) => (sameOption(kept, old) ? option : kept)),
+        (held) => {
+          if (option !== null) return held.map((kept) => (sameOption(kept, old) ? option : kept));
+          const at = held.findIndex((kept) => sameOption(kept, old));
+          if (at === -1) return held;
+          // Another device removed the others first: the last one stays, and the save says why.
+          if (held.length <= 1) throw new Error(LAST);
+          return held.toSpliced(at, 1);
+        },
         option === null
           ? `Removed ${snoozeOptionLabel(old)}.`
           : `Changed to ${snoozeOptionLabel(option)}.`,
-      ),
-    );
+      );
+    });
 
   return {
     id: "snoozeOptions",
@@ -191,7 +198,7 @@ export function snoozeOptionsSection(host: SectionHost): SettingsSection {
       });
       items.push({
         kind: "note",
-        text: `Every device of this environment offers these when a thread is snoozed. ${FORMATS} An empty option removes it.`,
+        text: `Every device of this environment offers these when a thread is snoozed. ${FORMATS} An empty option removes it; the last one stays.`,
       });
       return { title: "snooze options", items };
     },

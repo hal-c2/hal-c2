@@ -176,6 +176,34 @@ step("the option is not added", (ctx: SnoozeWorld) => {
   expect(documentOf(ctx).settings.snoozeOptions).toHaveLength(8);
 });
 
+// --- The last option ------------------------------------------------------------------
+
+const LAST = "At least one snooze option must be kept; reset them to bring back the defaults.";
+
+step(/^the only snooze option is "([^"]+)"$/, async (ctx: SnoozeWorld, text: string) => {
+  fixture(ctx);
+  documentOf(ctx).settings.snoozeOptions = [option(text)];
+  await openPage(ctx);
+  expect(pageText(ctx)).toContain("1 of 8");
+});
+
+step(/^the user removes the snooze option "([^"]+)"$/, async (ctx: SnoozeWorld, text: string) => {
+  await chooseRow(ctx, snoozeOptionLabel(option(text)));
+  await fillField(ctx, "");
+});
+
+step("the user is told at least one snooze option must be kept", (ctx: SnoozeWorld) => {
+  expect(statusText(ctx)).toBe(LAST);
+});
+
+step(/^"([^"]+)" is still the only snooze option$/, (ctx: SnoozeWorld, text: string) => {
+  // Refused before anything is written.
+  expect(documentOf(ctx).writes).toEqual([]);
+  expect(documentOf(ctx).settings.snoozeOptions).toEqual([option(text)]);
+  expect(pageText(ctx)).toContain(snoozeOptionLabel(option(text)));
+  expect(pageText(ctx)).toContain("1 of 8");
+});
+
 // --- What each choice is called ------------------------------------------------------
 
 step(/^the snooze options include "([^"]+)"$/, async (ctx: SnoozeWorld, text: string) => {

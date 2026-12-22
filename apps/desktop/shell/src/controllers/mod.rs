@@ -58,6 +58,7 @@ pub mod sidebar;
 pub mod slack_settings;
 pub mod slow_requests;
 pub mod snap_shot;
+pub mod snooze_options;
 pub mod source_control_settings;
 pub mod space;
 pub mod stage;
@@ -267,6 +268,11 @@ pub fn registrations() -> Vec<Registration> {
             Scope::Window,
         ),
         Registration::new::<snap_shot::SnapShot>("snapShot", &["snapShot"], Scope::Shared),
+        Registration::new::<snooze_options::SnoozeOptions>(
+            "snoozeOptions",
+            &["snoozeOptions"],
+            Scope::Window,
+        ),
         Registration::new::<source_control_settings::SourceControlSettings>(
             "sourceControlSettings",
             &["sourceControlSettings"],

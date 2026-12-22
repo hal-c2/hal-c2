@@ -206,12 +206,15 @@ fn timestamp_format(engine: &Engine) -> String {
     }
 }
 
-/// The snooze choices now.
+/// The snooze choices now, from the options the environment keeps
+/// (`snoozeOptions`): every snooze menu, the thread's, the list's and the
+/// selection's, offers these.
 pub fn snooze_presets(engine: &Engine) -> Vec<SnoozePreset> {
     let format = timestamp_format(engine);
     let locale = Locale::of(engine);
+    let options = model::snooze_options::read(Settings::of(engine).value("snoozeOptions").as_ref());
     zoned!(engine, now_ms(engine), |now| model::snooze_presets(
-        &now, &format, &locale
+        &now, &options, &format, &locale
     ))
 }
 

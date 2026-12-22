@@ -7,7 +7,7 @@ defmodule HalC2.SettingsPropTest do
   `mix hal_c2.theme` does, edit it by hand just before a client saves the document it
   read (the save keeps every setting the client left alone, nested ones too), save
   over a provider value its manifest now refuses (held values are kept, a changed
-  one is refused), save snooze options (more than eight, or ones no client reads, are
+  one is refused), save snooze options (none, more than eight, or ones no client reads, are
   refused), break it,
   and restart the MC, which must keep the
   document but starts counting versions again. A crash of the server alone leaves its
@@ -215,12 +215,13 @@ defmodule HalC2.SettingsPropTest do
   defp shared_value, do: oneof(["x", "y", true])
 
   # A client's snooze options: a few, or at and past the cap of eight, sometimes with one that
-  # is not an option at all; or a reset, which drops the key.
+  # is not an option at all; none, which is refused; or a reset, which drops the key.
   defp snooze_options do
     oneof([
       :reset,
+      [],
       let {n, bad} <-
-            {frequency([{1, range(0, 3)}, {4, range(8, 10)}]),
+            {frequency([{1, range(1, 3)}, {4, range(8, 10)}]),
              frequency([{3, []}, {1, [bad_snooze_option()]}])} do
         let options <- vector(n, snooze_option()), do: options ++ bad
       end
@@ -248,11 +249,11 @@ defmodule HalC2.SettingsPropTest do
     ])
   end
 
-  # What a client may keep: eight options at most, each a span or a time on a day.
+  # What a client may keep: one to eight options, each a span or a time on a day.
   defp snooze_options_kept?(:reset), do: true
 
   defp snooze_options_kept?(options),
-    do: length(options) <= 8 and Enum.all?(options, &snooze_option?/1)
+    do: length(options) in 1..8 and Enum.all?(options, &snooze_option?/1)
 
   defp snooze_option?(%{"kind" => "after", "minutes" => minutes}),
     do: is_integer(minutes) and minutes in 1..43_200
