@@ -663,6 +663,28 @@ Feature: Follow-ups while the agent is working
     When the user resumes the queue from the command palette
     Then the MC is asked to resume the queue
 
+  # Sources: apps/tui/src/keymap.ts (^X g, m and d), apps/tui/src/host/paletteState.ts.
+  # The desktop reaches a queued message by its row; the terminal has no pointer on every
+  # path, so the palette and the leader keys ask which one when several wait.
+  @tui
+  Scenario Outline: Any queued message is reached from the keyboard
+    Given "check the logs" and "update the docs" are queued
+    When the user chooses "<entry>" by "<route>" and picks "update the docs" from the list
+    Then the MC is asked to "<effect>" only the queued run of "update the docs"
+
+    Examples:
+      | entry                     | route               | effect |
+      | Remove a queued message   | the command palette | remove |
+      | Remove a queued message   | the leader key      | remove |
+      | Send a queued message now | the command palette | send   |
+      | Send a queued message now | the leader key      | send   |
+
+  @tui
+  Scenario: Editing any queued message from the keyboard loads that one
+    Given "check the logs" and "update the docs" are queued
+    When the user chooses "Edit a queued message" by "the leader key" and picks "update the docs" from the list
+    Then the composer holds "update the docs"
+
   # Upstream #14725: steers keep the newest next-turn selection
   @mc @priority-high
   Scenario: Steers keep the newest next-turn selection

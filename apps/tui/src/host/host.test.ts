@@ -10,6 +10,7 @@ import {
   thread,
 } from "../../features/support/fakeClient.ts";
 import type { OrchestrationShellSnapshot } from "../connection.ts";
+import { LEADER_ACTIONS } from "../keymap.ts";
 import { createHost } from "./host.ts";
 
 const NOW = "2026-07-14T00:00:00.000Z";
@@ -66,6 +67,16 @@ describe("createHost", () => {
     host.dispatch("sidebar.filter.cancel");
     expect(get("sidebar").active).toHaveLength(2);
     expect(get("sidebar").filter).toBe("");
+  });
+
+  it("gives options without descriptions one row each, so every leader chord shows", () => {
+    const { host, connect, get } = boot();
+    connect();
+    host.dispatch("leader.open");
+    expect(get("mode")).toBe("leader");
+    // Two rows an option would window the leader's chords to half the overlay on 40 rows.
+    expect(get("select").rows).toHaveLength(LEADER_ACTIONS.length);
+    host.destroy();
   });
 
   it("collapses the docked list and follows resizes", () => {

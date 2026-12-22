@@ -2,12 +2,13 @@ import { describe, expect, it } from "bun:test";
 
 import type { OrchestrationThread } from "@hal-c2/contracts";
 
-import { fakeClient, thread } from "../../features/support/fakeClient.ts";
+import { fakeClient, project, shell, thread } from "../../features/support/fakeClient.ts";
 import { message } from "../../features/support/threadWorld.ts";
+import { LEADER_ACTIONS } from "../keymap.ts";
 import { createHost } from "./host.ts";
 import { buildPaletteCommands, type PaletteContext } from "./paletteState.ts";
 
-const withQueued = (queued: boolean): OrchestrationThread =>
+const withQueued = (queued: boolean, second = false): OrchestrationThread =>
   ({
     ...thread(),
     messages: [
@@ -15,11 +16,18 @@ const withQueued = (queued: boolean): OrchestrationThread =>
       message("queued-a", "user", "fix typo", 5, {
         ...(queued && { queued: { runId: "run-a", position: 1, held: false } }),
       } as never),
+      ...(second
+        ? [
+            message("queued-b", "user", "update the docs", 6, {
+              queued: { runId: "run-b", position: 2, held: false },
+            } as never),
+          ]
+        : []),
     ],
   }) as unknown as OrchestrationThread;
 
-function boot() {
-  const fake = fakeClient({ detail: withQueued(true) });
+function boot(second = false) {
+  const fake = fakeClient({ detail: withQueued(true, second) });
   const host = createHost({
     client: fake.client,
     size: { columns: 140, rows: 40 },
@@ -97,6 +105,29 @@ describe("a queued message's actions", () => {
     expect(calls(fake, "removeQueued")).toEqual([["t1", "run-a"]]);
   });
 
+  it("with several queued, the palette's entry asks which and acts on the one picked", async () => {
+    const { fake, host, get } = boot(true);
+    host.dispatch("composer.queue.remove");
+    expect(calls(fake, "removeQueued")).toEqual([]);
+    const select = get("select");
+    expect(select.options.map((option: { label: string }) => option.label)).toEqual([
+      "1. fix typo",
+      "2. update the docs",
+    ]);
+    host.dispatch("select.next");
+    host.dispatch("select.confirm");
+    await host.idle();
+    expect(calls(fake, "removeQueued")).toEqual([["t1", "run-b"]]);
+  });
+
+  it("with several queued, Edit picks too, and loads the picked text", () => {
+    const { host, get } = boot(true);
+    host.dispatch("composer.queue.edit");
+    host.dispatch("select.next");
+    host.dispatch("select.confirm");
+    expect(get("composer").text).toBe("update the docs");
+  });
+
   it("Edit loads the text, and sending saves it in place and gives the draft back", async () => {
     const { fake, host, get, type } = boot();
     type("unrelated draft");
@@ -135,6 +166,49 @@ describe("a queued message's actions", () => {
   });
 });
 
+describe("a queued edit while another prompt is open", () => {
+  it("is refused while a new-thread draft owns the prompt, so its send cannot start a thread", () => {
+    const { host, get, type } = boot();
+    host.dispatch("thread.new");
+    type("a new thread's first message");
+    host.dispatch("composer.queue.edit", { runId: "run-a" });
+    expect(get("composer").text).toBe("a new thread's first message");
+    expect(get("composer").noticeLines.join(" ")).not.toContain("Esc to cancel");
+  });
+});
+
+describe("a searchable picker", () => {
+  it("keeps its search field inside the rows it was given", () => {
+    // Labels that are their own description take one row each, as the queue picker's do.
+    const projects = Array.from({ length: 30 }, (_, at) => ({
+      ...project,
+      id: `p${at + 1}`,
+      title: `/workspace/project-${at + 1}`,
+      workspaceRoot: `/workspace/project-${at + 1}`,
+    }));
+    const fake = fakeClient({
+      detail: withQueued(false),
+      shellSnapshot: shell(undefined, projects as never),
+    });
+    const host = createHost({
+      client: fake.client,
+      size: { columns: 140, rows: 24 },
+      log: () => {},
+      now: () => "2026-07-14T00:00:00.000Z",
+    });
+    fake.connect();
+    const get = (key: string) => host.state.get(key) as any;
+    host.dispatch("thread.new");
+    host.dispatch("composer.projectPicker.toggle");
+    const select = get("select");
+    expect(select.searchable).toBe(true);
+    // Borders and title take three of the popover's rows, the search field one.
+    expect(select.rows.length).toBeGreaterThan(0);
+    expect(select.rows.length).toBeLessThanOrEqual(get("layout").popoverRows - 4);
+    host.destroy();
+  });
+});
+
 describe("the palette during a queued edit", () => {
   it("offers to cancel it only while one is open", () => {
     const titles = (editingQueued: boolean) =>
@@ -145,5 +219,38 @@ describe("the palette during a queued edit", () => {
       } as PaletteContext).map((command) => command.title);
     expect(titles(true)).toContain("Cancel editing the queued message");
     expect(titles(false)).not.toContain("Cancel editing the queued message");
+  });
+
+  it("offers send now, edit and remove for a queued message", () => {
+    const titles = buildPaletteCommands({
+      threadId: "t1",
+      hasQueued: true,
+    } as PaletteContext).map((command) => command.title);
+    expect(titles).toEqual(
+      expect.arrayContaining([
+        "Send a queued message now",
+        "Edit a queued message",
+        "Remove a queued message",
+      ]),
+    );
+  });
+
+  it("hints each leader command with the key that runs it", () => {
+    const commands = buildPaletteCommands({
+      threadId: "t1",
+      hasQueued: true,
+      queueHeld: true,
+      forceStoppable: true,
+      resumable: true,
+      allowableHost: "example.com",
+    } as PaletteContext).filter((command) => command.hint?.startsWith("^X "));
+    expect(commands.length).toBeGreaterThan(0);
+    for (const command of commands) {
+      const key = command.hint?.slice("^X ".length);
+      expect({ action: command.action, key }).toEqual({
+        action: command.action,
+        key: LEADER_ACTIONS.find((entry) => entry.action === command.action)?.key,
+      });
+    }
   });
 });

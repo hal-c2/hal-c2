@@ -1462,12 +1462,19 @@ export function createComposer(options: ComposerOptions): Composer {
       room,
     );
   };
-  /** SelectOverlay's window: as many two-row options as the popover holds, around the highlighted one. */
+  /** An option with a description of its own takes two rows; a list without any, one each. */
+  const rowsPerOption = (current: Picker) =>
+    current.options.some((option) => option.description && option.description !== option.label)
+      ? 2
+      : 1;
+  /** SelectOverlay's window: as many options as the popover holds, around the highlighted one. */
   const selectRows = (current: Picker): TuiSelectState["rows"] => {
     if (current.status !== "ready") return [];
     const viewport = options.popover?.() ?? { width: 80, maxRows: 10 };
     const labelRoom = Math.max(8, viewport.width - 6);
-    const window = Math.max(1, Math.floor(viewport.maxRows / 2));
+    // A searchable list's field takes a row of the budget too.
+    const searchRow = current.request?.searchable ? 1 : 0;
+    const window = Math.max(1, Math.floor((viewport.maxRows - searchRow) / rowsPerOption(current)));
     const start = Math.min(
       Math.max(0, current.index - Math.floor(window / 2)),
       Math.max(0, current.options.length - window),
@@ -1533,7 +1540,11 @@ export function createComposer(options: ComposerOptions): Composer {
           rows: [],
         };
   const pickerRows = () =>
-    picker ? Math.max(picker.options.length, 1) * 2 + 3 + (picker.request?.searchable ? 1 : 0) : 0;
+    picker
+      ? Math.max(picker.options.length, 1) * rowsPerOption(picker) +
+        3 +
+        (picker.request?.searchable ? 1 : 0)
+      : 0;
   /** Narrow a searchable menu to the options whose label or description holds the query. */
   const searchMenu = (query: string) => {
     const spec = picker?.request;
@@ -2914,7 +2925,8 @@ export function createComposer(options: ComposerOptions): Composer {
   };
 
   const queueBusy = new Set<string>();
-  // A queued message's row controls and the palette (the oldest queued one without a run).
+  // A queued message's row controls, the palette and the leader keys (g, m, d). Without a row
+  // named, the one queued message is the target and several are picked from a list.
   // Send now joins or replaces the running turn, or starts first on a stopped thread. Remove
   // drops it. Edit loads it into the prompt; sending then saves it in its place in line
   // (`queued-run.edit`) and gives back what was typed before. The MC answers a refusal in words.
@@ -2922,10 +2934,29 @@ export function createComposer(options: ComposerOptions): Composer {
     const detail = selectedDetail();
     if (!detail) return;
     const given = (payload as { runId?: unknown } | null)?.runId;
+    // A new-thread draft or a Space page owns the prompt, so an edit would load into it and
+    // its send would start a thread or ask the page instead of saving the queued message.
+    if (kind === "edit" && (newDraft || openPage())) {
+      store.setStatus("Close the new thread or the page to edit a queued message.", "info");
+      return;
+    }
     const queuedMessages = detail.messages.flatMap((m) => {
       const queued = (m as { queued?: TuiQueuedMessage }).queued;
       return queued ? [{ text: m.text, runId: queued.runId }] : [];
     });
+    // Without a row to act on (the palette, the leader keys) more than one queued message asks
+    // which; the row controls name theirs.
+    if (given === undefined && queuedMessages.length > 1) {
+      pick({
+        title: { now: "send now", remove: "remove", edit: "edit" }[kind] + " · queued message",
+        options: queuedMessages.map((m, at) => ({
+          label: `${at + 1}. ${m.text.split("\n", 1)[0]!.trim().slice(0, 80) || "(no text)"}`,
+          value: m.runId,
+        })),
+        onChoose: (runId) => queuedAction({ runId }, kind),
+      });
+      return;
+    }
     const picked = queuedMessages.find((m) => (given === undefined ? true : m.runId === given));
     if (!picked) {
       store.setStatus("Nothing is queued.", "info");
