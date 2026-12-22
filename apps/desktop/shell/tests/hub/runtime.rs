@@ -171,17 +171,20 @@ fn a_shell_ljos_is_the_one_the_loader_is_given_before_a_shell_qml() {
 }
 
 #[test]
-#[ignore = "the pinned Ljós compiles no .ljos file: hal-c2/hal-c2#2400"]
 fn the_users_shell_ljos_replaces_the_built_in_shell() {
     let (hub, dir) = hub();
     write(&dir.path().join("config/shell.ljos"), LJOS_SHELL);
     open(&hub, &dir);
+    assert_eq!(read(&hub, "lastError"), "");
     assert_eq!(shown(&hub), "mine in ljos");
     assert_eq!(read(&hub, "usingUserShell"), "true");
-    assert_eq!(read(&hub, "lastError"), "");
+}
 
-    // Written beside a `shell.qml` while the app runs, a reload shows it.
-    let (hub, dir) = self::hub();
+/// Written beside a `shell.qml` while the app runs, a reload shows it.
+#[test]
+#[ignore = "Ljós compiles neither of the two: hal-c2/ljos-ui#1651"]
+fn a_shell_ljos_written_beside_a_shell_qml_is_shown_after_a_reload() {
+    let (hub, dir) = hub();
     write(
         &dir.path().join("config/shell.qml"),
         "import QtQuick\nWindow { objectName: \"mine\" }\n",
@@ -191,6 +194,7 @@ fn the_users_shell_ljos_replaces_the_built_in_shell() {
     write(&dir.path().join("config/shell.ljos"), LJOS_SHELL);
     compile(&hub, &dir);
     runtime::reload(&hub.engine);
+    assert_eq!(read(&hub, "lastError"), "");
     assert_eq!(shown(&hub), "mine in ljos");
 }
 
