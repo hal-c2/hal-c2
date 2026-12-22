@@ -156,7 +156,7 @@ describe("the remembered usage view", () => {
 
 describe("the usage page's reads", () => {
   // One machine whose reads are counted; `track` collects them so a test can wait on them.
-  function harness(contractVersion = 6) {
+  function harness(contractVersion: number | null = 6) {
     let reads = 0;
     const pending: Promise<unknown>[] = [];
     const machine = {
@@ -172,7 +172,9 @@ describe("the usage page's reads", () => {
       client: {
         mcCall: async () => {
           reads += 1;
-          return { contractVersion, buckets: [], sources: [] };
+          return contractVersion === null
+            ? { buckets: [], sources: [] }
+            : { contractVersion, buckets: [], sources: [] };
         },
       },
       machines: async () => [machine],
@@ -216,5 +218,8 @@ describe("the usage page's reads", () => {
     const older = harness(3);
     await older.settle();
     expect(text(older)).toContain("older server version");
+    const unversioned = harness(null);
+    await unversioned.settle();
+    expect(text(unversioned)).toContain("older server version");
   });
 });

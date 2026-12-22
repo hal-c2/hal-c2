@@ -201,13 +201,16 @@ function windowInput(days: UsageView["days"], now: number, timeZone: string) {
   };
 }
 
-/** Whether a summary's figures add up with this client's: older than the contract's range, newer than it, or within. */
-const fit = (summary: UsageSummary): "older" | "newer" | "ok" =>
-  summary.contractVersion < USAGE_MERGE_COMPATIBLE_SINCE
-    ? "older"
-    : summary.contractVersion > USAGE_CONTRACT_VERSION
-      ? "newer"
-      : "ok";
+/**
+ * Whether a summary's figures add up with this client's: older than the
+ * contract's range, newer than it, or within. A summary without a numeric
+ * version comes from a server older than versioning, as on the desktop.
+ */
+const fit = (summary: UsageSummary): "older" | "newer" | "ok" => {
+  const version = Number(summary.contractVersion);
+  if (!Number.isFinite(version) || version < USAGE_MERGE_COMPATIBLE_SINCE) return "older";
+  return version > USAGE_CONTRACT_VERSION ? "newer" : "ok";
+};
 
 const next = <T>(choices: ReadonlyArray<T>, current: T): T =>
   choices[(choices.indexOf(current) + 1) % choices.length]!;
@@ -385,8 +388,7 @@ export function usageSection(host: SectionHost, views: UsageViewStore): Settings
       const reading = chosen.some((machine) => answers.get(machine.id)?.status === "scanning");
       const failed = chosen.some((machine) => answers.get(machine.id)?.status === "failed");
       if (ready.length === 0) {
-        if (reading && !spread) items.push({ kind: "note", text: "Reading usage…" });
-        else if (reading && !failed) items.push({ kind: "note", text: "Reading usage…" });
+        if (reading && (!spread || !failed)) items.push({ kind: "note", text: "Reading usage…" });
       } else {
         const merged = mergeUsage(ready);
         if (merged.duplicates.length > 0)
