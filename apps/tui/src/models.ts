@@ -353,7 +353,7 @@ export const isModelHidden = (
 ) =>
   (preferences?.providerModelPreferences as ProviderModelPreferences | null | undefined)?.[
     instanceId as keyof ProviderModelPreferences
-  ]?.hiddenModels.includes(model) === true;
+  ]?.hiddenModels?.includes(model) === true;
 
 /**
  * The model picker's rows (upstream #28076): the environment's favourites first,
