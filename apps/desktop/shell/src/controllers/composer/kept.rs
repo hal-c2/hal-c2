@@ -155,6 +155,18 @@ impl Draft {
         self.pick_own.clear();
     }
 
+    /// The MC said the thread runs the pick at `revision`, which its row may
+    /// not show yet (`Composer::next_pick`): the pick stands from there.
+    pub fn stand_at(&mut self, revision: i64) {
+        self.pick_base = Some(revision);
+        self.pick_own
+            .retain(|change| change.borrow().ahead(revision));
+        self.pick_own.push(Rc::new(RefCell::new(Own {
+            answered: true,
+            revision: Some(revision),
+        })));
+    }
+
     pub fn carries(&self) -> bool {
         !self.attachments.is_empty() || !self.excerpts.is_empty()
     }

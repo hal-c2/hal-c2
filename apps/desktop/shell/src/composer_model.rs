@@ -275,7 +275,13 @@ pub fn instances(providers: &[Json]) -> Vec<Instance> {
             },
             icon_url: registry_icon(&driver, text(provider, "iconUrl")),
             status: text(provider, "status").to_owned(),
-            message: text(provider, "message").to_owned(),
+            // An instance held back by its secrets says why ("Reading secrets…").
+            message: match text(provider, "unavailableReason") {
+                reason if !reason.is_empty() && text(provider, "availability") == "unavailable" => {
+                    reason.to_owned()
+                }
+                _ => text(provider, "message").to_owned(),
+            },
             enabled: flag(provider, "enabled"),
             is_default: instance_id == driver,
             available: text(provider, "availability") != "unavailable",

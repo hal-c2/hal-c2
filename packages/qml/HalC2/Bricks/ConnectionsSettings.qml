@@ -157,6 +157,16 @@ SettingsPage {
             environmentId: Shell.state.sidebar?.localEnvironmentId ?? ""
         }
 
+        EntryRow {
+            objectName: "connectionsSecrets"
+            visible: Shell.state.secretSettings?.supported ?? false
+            label: qsTr("Secrets")
+            detail: qsTr("Vaults sensitive settings read from")
+            action: qsTr("Open")
+            actionName: qsTr("Open the Secrets settings")
+            onActivated: Shell.dispatch("settings.navigate", { to: "/settings/secrets" })
+        }
+
         Heading {
             text: qsTr("Other machines")
         }

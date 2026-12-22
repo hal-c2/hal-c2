@@ -245,7 +245,7 @@ fn the_panel_says_when_providers_were_last_checked() {
     assert_eq!(page(&hub)["refreshing"], true);
     assert_eq!(
         last(&hub, "env-1", "server.refreshProviders"),
-        json!({"refreshModels": true})
+        json!({"refreshModels": true, "reloadSecrets": true})
     );
     answer(
         &hub,
