@@ -24,6 +24,8 @@ Item {
     property var summary: null
     property string openKey: ""
     property var opened: null
+    // The scope just opened is being read, until its contents or a refusal come.
+    property bool opening: false
     property string refusal: ""
     property string editing: ""
     property string forgetting: ""
@@ -55,6 +57,7 @@ Item {
         page.summary = null;
         page.openKey = "";
         page.opened = null;
+        page.opening = false;
         page.refusal = "";
         page.editing = "";
         page.forgetting = "";
@@ -79,6 +82,7 @@ Item {
         if (!page.scopes.some(scope => scope.key === page.openKey)) {
             page.openKey = "";
             page.opened = null;
+            page.opening = false;
             return;
         }
         const key = page.openKey;
@@ -88,6 +92,7 @@ Item {
         }, (result, error) => {
             if (page.environment !== environment || page.openKey !== key)
                 return;
+            page.opening = false;
             if (error)
                 page.refusal = error;
             else
@@ -103,10 +108,12 @@ Item {
         if (page.openKey === key) {
             page.openKey = "";
             page.opened = null;
+            page.opening = false;
             return;
         }
         page.openKey = key;
         page.opened = null;
+        page.opening = true;
         page.reopen();
     }
 
@@ -259,7 +266,7 @@ Item {
                 spacing: 8
 
                 StatusIcon {
-                    visible: page.summary === null
+                    visible: page.summary === null && page.environment.length > 0
                     name: "circle-dashed"
                     motion: "pulse"
                     size: Theme.icon.sm
@@ -444,18 +451,15 @@ Item {
                             onClicked: page.open(scope.modelData.key)
                         }
 
-                        Text {
+                        Note {
                             objectName: "memoryScopeSize:" + scope.modelData.key
                             Layout.fillWidth: true
-                            color: page.muted
-                            wrapMode: Text.Wrap
-                            font.pixelSize: Theme.type.meta.size
-                            textFormat: Text.PlainText
+                            visible: true
                             text: [page.kindLabel(scope.modelData.kind), page.count(scope.modelData.entities, qsTr("1 entity"), qsTr("%1 entities")), page.count(scope.modelData.observations, qsTr("1 fact"), qsTr("%1 facts"))].join(" · ")
                         }
 
                         StatusIcon {
-                            visible: scope.isOpen && page.opened === null
+                            visible: scope.isOpen && page.opening
                             name: "circle-dashed"
                             motion: "spin"
                             size: Theme.icon.sm
@@ -479,12 +483,10 @@ Item {
                         visible: scope.isOpen && page.forgetting === scope.modelData.key
                         spacing: 8
 
-                        Text {
+                        Note {
                             Layout.fillWidth: true
                             color: page.warningColor
-                            wrapMode: Text.Wrap
-                            font.pixelSize: Theme.type.meta.size
-                            textFormat: Text.PlainText
+                            visible: true
                             text: qsTr("Forget everything in %1? Agents will no longer find any of it.").arg(scope.modelData.title)
                         }
 
@@ -599,88 +601,88 @@ Item {
                                 width: parent.width - 12
                                 spacing: 2
 
-                            RowLayout {
-                                width: parent.width
-                                visible: !fact.isEditing
-                                spacing: 8
+                                RowLayout {
+                                    width: parent.width
+                                    visible: !fact.isEditing
+                                    spacing: 8
 
-                                Text {
-                                    objectName: "memoryFactText:" + fact.modelData.id
-                                    Layout.fillWidth: true
-                                    text: fact.modelData.content
-                                    color: page.foreground
-                                    wrapMode: Text.Wrap
-                                    font.pixelSize: Theme.type.meta.size
-                                    textFormat: Text.PlainText
-                                }
+                                    Text {
+                                        objectName: "memoryFactText:" + fact.modelData.id
+                                        Layout.fillWidth: true
+                                        text: fact.modelData.content
+                                        color: page.foreground
+                                        wrapMode: Text.Wrap
+                                        font.pixelSize: Theme.type.meta.size
+                                        textFormat: Text.PlainText
+                                    }
 
-                                ShellButton {
-                                    objectName: "memoryEdit:" + fact.modelData.id
-                                    subtle: true
-                                    text: qsTr("Edit")
-                                    onClicked: {
-                                        page.editDraft = fact.modelData.content;
-                                        page.editing = fact.modelData.id;
-                                        editor.text = fact.modelData.content;
+                                    ShellButton {
+                                        objectName: "memoryEdit:" + fact.modelData.id
+                                        subtle: true
+                                        text: qsTr("Edit")
+                                        onClicked: {
+                                            page.editDraft = fact.modelData.content;
+                                            page.editing = fact.modelData.id;
+                                            editor.text = fact.modelData.content;
+                                        }
+                                    }
+
+                                    ShellButton {
+                                        objectName: "memoryDeleteFact:" + fact.modelData.id
+                                        subtle: true
+                                        destructive: true
+                                        text: qsTr("Delete")
+                                        onClicked: page.start("delete", {
+                                            key: page.openKey,
+                                            observations: [fact.modelData.id]
+                                        })
                                     }
                                 }
 
-                                ShellButton {
-                                    objectName: "memoryDeleteFact:" + fact.modelData.id
-                                    subtle: true
-                                    destructive: true
-                                    text: qsTr("Delete")
-                                    onClicked: page.start("delete", {
-                                        key: page.openKey,
-                                        observations: [fact.modelData.id]
-                                    })
-                                }
-                            }
+                                RowLayout {
+                                    width: parent.width
+                                    visible: fact.isEditing
+                                    spacing: 8
 
-                            RowLayout {
-                                width: parent.width
-                                visible: fact.isEditing
-                                spacing: 8
+                                    ShellTextField {
+                                        id: editor
 
-                                ShellTextField {
-                                    id: editor
+                                        objectName: "memoryEditor:" + fact.modelData.id
+                                        Layout.fillWidth: true
+                                        text: fact.isEditing ? page.editDraft : ""
+                                        Accessible.name: qsTr("Fact")
+                                        onTextChanged: if (fact.isEditing)
+                                            page.editDraft = text
+                                        onAccepted: save.clicked()
+                                    }
 
-                                    objectName: "memoryEditor:" + fact.modelData.id
-                                    Layout.fillWidth: true
-                                    text: fact.isEditing ? page.editDraft : ""
-                                    Accessible.name: qsTr("Fact")
-                                    onTextChanged: if (fact.isEditing)
-                                        page.editDraft = text
-                                    onAccepted: save.clicked()
-                                }
+                                    ShellButton {
+                                        id: save
 
-                                ShellButton {
-                                    id: save
+                                        objectName: "memorySave:" + fact.modelData.id
+                                        primary: true
+                                        enabled: editor.text.trim().length > 0
+                                        text: qsTr("Save")
+                                        onClicked: page.start("edit", {
+                                            key: page.openKey,
+                                            id: fact.modelData.id,
+                                            content: editor.text
+                                        }, () => page.editing = "")
+                                    }
 
-                                    objectName: "memorySave:" + fact.modelData.id
-                                    primary: true
-                                    enabled: editor.text.trim().length > 0
-                                    text: qsTr("Save")
-                                    onClicked: page.start("edit", {
-                                        key: page.openKey,
-                                        id: fact.modelData.id,
-                                        content: editor.text
-                                    }, () => page.editing = "")
+                                    ShellButton {
+                                        objectName: "memoryCancelEdit:" + fact.modelData.id
+                                        subtle: true
+                                        text: qsTr("Cancel")
+                                        onClicked: page.editing = ""
+                                    }
                                 }
 
-                                ShellButton {
-                                    objectName: "memoryCancelEdit:" + fact.modelData.id
-                                    subtle: true
-                                    text: qsTr("Cancel")
-                                    onClicked: page.editing = ""
+                                Note {
+                                    objectName: "memoryFactFrom:" + fact.modelData.id
+                                    width: parent.width
+                                    text: page.provenance(fact.modelData, fact.modelData.editedAt ?? fact.modelData.at) + (fact.modelData.editedAt ? qsTr(" · edited") : "")
                                 }
-                            }
-
-                            Note {
-                                objectName: "memoryFactFrom:" + fact.modelData.id
-                                width: parent.width
-                                text: page.provenance(fact.modelData, fact.modelData.editedAt ?? fact.modelData.at) + (fact.modelData.editedAt ? qsTr(" · edited") : "")
-                            }
                             }
                         }
                     }
@@ -738,49 +740,49 @@ Item {
                     y: 4
                     width: parent.width
                     columns: page.narrow ? 1 : 3
-                columnSpacing: 8
-                rowSpacing: 6
+                    columnSpacing: 8
+                    rowSpacing: 6
 
-                ShellTextField {
-                    id: addEntity
+                    ShellTextField {
+                        id: addEntity
 
-                    objectName: "memoryAddEntity"
-                    Layout.preferredWidth: page.narrow ? -1 : 200
-                    Layout.fillWidth: page.narrow
-                    text: page.addEntityDraft
-                    placeholderText: qsTr("Entity, such as auth-service")
-                    Accessible.name: qsTr("Entity")
-                    onTextChanged: page.addEntityDraft = text
-                }
+                        objectName: "memoryAddEntity"
+                        Layout.preferredWidth: page.narrow ? -1 : 200
+                        Layout.fillWidth: page.narrow
+                        text: page.addEntityDraft
+                        placeholderText: qsTr("Entity, such as auth-service")
+                        Accessible.name: qsTr("Entity")
+                        onTextChanged: page.addEntityDraft = text
+                    }
 
-                ShellTextField {
-                    id: addFact
+                    ShellTextField {
+                        id: addFact
 
-                    objectName: "memoryAddFact"
-                    Layout.fillWidth: true
-                    text: page.addFactDraft
-                    placeholderText: qsTr("A fact to remember")
-                    Accessible.name: qsTr("Fact")
-                    onTextChanged: page.addFactDraft = text
-                    onAccepted: add.clicked()
-                }
+                        objectName: "memoryAddFact"
+                        Layout.fillWidth: true
+                        text: page.addFactDraft
+                        placeholderText: qsTr("A fact to remember")
+                        Accessible.name: qsTr("Fact")
+                        onTextChanged: page.addFactDraft = text
+                        onAccepted: add.clicked()
+                    }
 
-                ShellButton {
-                    id: add
+                    ShellButton {
+                        id: add
 
-                    objectName: "memoryAdd"
-                    enabled: addEntity.text.trim().length > 0 && addFact.text.trim().length > 0
-                    text: qsTr("Add")
-                    onClicked: page.start("add", {
-                        key: page.openKey,
-                        entity: addEntity.text.trim(),
-                        content: addFact.text
-                    }, () => {
-                        page.addFactDraft = "";
-                        if (addFact)
-                            addFact.clear();
-                    })
-                }
+                        objectName: "memoryAdd"
+                        enabled: addEntity.text.trim().length > 0 && addFact.text.trim().length > 0
+                        text: qsTr("Add")
+                        onClicked: page.start("add", {
+                            key: page.openKey,
+                            entity: addEntity.text.trim(),
+                            content: addFact.text
+                        }, () => {
+                            page.addFactDraft = "";
+                            if (addFact)
+                                addFact.clear();
+                        })
+                    }
                 }
             }
         }
