@@ -343,6 +343,7 @@ fn check(options: &Options) -> ExitCode {
 fn connect_to(options: &mut Options, home: PathBuf) -> Result<(), Vec<String>> {
     let home_config = start::set_home(&mut options.start.launch, home)?;
     let config_dir = options.config_dir.clone().unwrap_or(home_config);
+    options.audit.config_dir = Some(config_dir.clone());
     options.start.launch.config_dir = Some(config_dir.clone());
     // A `dev-qml` build compiles its `qml` and `shell.qml` with the rest;
     // otherwise the run lays them over the pack (run).

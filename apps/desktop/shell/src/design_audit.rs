@@ -25,6 +25,9 @@ pub struct Audit {
     act: bool,
     json: bool,
     allow: Option<PathBuf>,
+    /// The config dir: a finding in a file of it is reported by that file's
+    /// path. The shell loads it over the pack, as `file:///shell.qml`.
+    pub config_dir: Option<PathBuf>,
 }
 
 impl Default for Audit {
@@ -37,6 +40,7 @@ impl Default for Audit {
             act: true,
             json: false,
             allow: None,
+            config_dir: None,
         }
     }
 }
@@ -123,6 +127,12 @@ impl Audit {
             .map_err(|e| e.to_string())?;
         let options = ljos_audit::Options { before, ..options };
         let mut report = ljos_audit::audit(engine, &mut scene, picture.now(), &options);
+        if let Some(dir) = &self.config_dir {
+            for f in &mut report.findings {
+                f.place = f.place.take().map(|p| with_user_files(&p, dir));
+                f.message = with_user_files(&f.message, dir);
+            }
+        }
         // What `--allow` names is said apart, so the report shows what it hides.
         let (allowed, findings): (Vec<_>, Vec<_>) = std::mem::take(&mut report.findings)
             .into_iter()
@@ -211,6 +221,25 @@ pub fn user_files_failed(engine: &Engine) -> Option<String> {
         .map(|e| format!("the config dir's QML did not load: {e}"))
 }
 
+/// `text` with each `file:///NAME` of a file `dir` holds under its own path.
+fn with_user_files(text: &str, dir: &Path) -> String {
+    let mut parts = text.split("file:///");
+    let mut named = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let name = part.split(':').next().unwrap_or_default();
+        let file = dir.join(name);
+        named.push_str("file://");
+        if !name.is_empty() && file.is_file() {
+            named.push_str(&file.to_string_lossy());
+            named.push_str(&part[name.len()..]);
+        } else {
+            named.push('/');
+            named.push_str(part);
+        }
+    }
+    named
+}
+
 /// `--allow`'s lines: a rule and the end of a QML file's path, optionally
 /// with a line (`Bricks/DefaultLayout.qml:144`). Each error of that rule at
 /// that place, or whose message names it, is let through.
@@ -266,7 +295,7 @@ impl Allowed {
 
 #[cfg(test)]
 mod tests {
-    use super::Allowed;
+    use super::{Allowed, with_user_files};
 
     const LAYOUT: &str = "file:///ci/packages/qml/HalC2/Bricks/DefaultLayout.qml:144:21";
 
@@ -335,5 +364,26 @@ mod tests {
             allowed.lets_through("layout-occluded", Some(LAYOUT), &by(146)),
             None
         );
+    }
+
+    #[test]
+    fn a_finding_in_a_layout_of_the_user_names_its_file() {
+        let home = tempfile::tempdir().unwrap();
+        let glass = home.path().join("glass");
+        std::fs::create_dir(&glass).unwrap();
+        std::fs::write(glass.join("shell.qml"), "").unwrap();
+        let place = with_user_files("file:///shell.qml:423:21", &glass);
+        assert_eq!(
+            place,
+            format!("file://{}/shell.qml:423:21", glass.display())
+        );
+        let allowed = Allowed::parse("layout-occluded glass/shell.qml:423").unwrap();
+        assert_eq!(
+            allowed.lets_through("layout-occluded", Some(&place), ""),
+            Some(0)
+        );
+        // A brick of the pack stays as it is, in a message too.
+        let brick = "covered by the item (file:///HalC2/Bricks/Sidebar.qml:9:1)";
+        assert_eq!(with_user_files(brick, &glass), brick);
     }
 }

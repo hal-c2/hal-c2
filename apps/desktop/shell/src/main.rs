@@ -594,6 +594,7 @@ fn connect_to(options: &mut Options) -> Result<(), Vec<String>> {
     {
         options.roots = options.roots.clone().with_user(config_dir.clone());
     }
+    options.audit.config_dir = Some(config_dir.clone());
     options.launch.config_dir = Some(config_dir);
     // main.cpp's host arguments: the link to attach to, the development
     // profile (the host starts no MC release for one without a root), the

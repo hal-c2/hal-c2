@@ -94,6 +94,14 @@ design_audit() {
       *) failed+=("${places[i]} (did not run: exit $code)") ;;
     esac
   done
+  # A line of audit/allow that no place needed is done: say so, so the list
+  # gets shorter as the fixes land. Options can leave its rule or look out.
+  if (($# == 0)); then
+    while read -r line; do
+      grep -qxE "allowed: [0-9]+ ${line//./\\.}" "$audit_scratch"/*.log ||
+        echo "audit/allow no longer needs: $line"
+    done < <(sed -E 's/[[:space:]]*#.*//; /^[[:space:]]*$/d' audit/allow | tr -s '[:blank:]' ' ')
+  fi
   if ((${#failed[@]})); then
     printf '\n%s of %s places failed:\n' "${#failed[@]}" "${#places[@]}" >&2
     printf '  %s\n' "${failed[@]}" >&2
