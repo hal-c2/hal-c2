@@ -13,7 +13,7 @@ import {
   words,
   type McPluginWorld,
 } from "../mcPluginWorld.ts";
-import { shell } from "../fakeClient.ts";
+import { shell, thread } from "../fakeClient.ts";
 import { chooseRow, connected, fillField, mc, pageText, sectionState } from "../settingsWorld.ts";
 import { clickObject, findObject, pressKey, settle, snapshot } from "../world.ts";
 import { selectThread } from "../threadUi.ts";
@@ -795,6 +795,12 @@ async function openReviewThread(ctx: ReviewsWorld) {
   const open = world(ctx).reviews.find((each) => each.threadId);
   expect(open, "no review has a thread").toBeDefined();
   await selectThread(ctx, `Review of #${open!.number}`);
+  // The thread's detail arrives from the MC; the review header waits for it (host.ts).
+  ctx.fake!.emitThread({
+    ...thread(),
+    id: open!.threadId as never,
+    title: `Review of #${open!.number}`,
+  });
   await settle(ctx);
 }
 

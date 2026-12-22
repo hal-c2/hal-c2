@@ -135,16 +135,17 @@ step("the user selects that thread and its detail has not loaded", async (ctx: M
 });
 
 step("no plugin header is shown over the placeholder", async (ctx: MarksWorld) => {
+  // The terminal's own review header (Conversation.qml) is there, hidden, until the detail loads.
   expect(await snapshot(ctx)).toContain("Select a thread to view its conversation.");
-  expect(() => findObject(ctx, "reviewHeader")).toThrow();
-  expect(await snapshot(ctx)).not.toContain(`Reviewing ${THREAD.title}`);
+  expect(findObject(ctx, "reviewHeader").get("visible")).toBe(false);
+  expect(await snapshot(ctx)).not.toContain(REVIEW_TITLE);
 });
 
 step("the thread's detail loads", loadThread);
 
 step("the plugin's header is shown above the conversation", async (ctx: MarksWorld) => {
   expect(findObject(ctx, "reviewHeader").get("visible")).toBe(true);
-  expect(await snapshot(ctx)).toContain(`Reviewing ${THREAD.title}`);
+  expect(await snapshot(ctx)).toContain(REVIEW_TITLE);
   expect(await snapshot(ctx)).not.toContain("Select a thread to view its conversation.");
 });
 
