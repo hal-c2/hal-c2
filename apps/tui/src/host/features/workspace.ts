@@ -1,8 +1,9 @@
 import type { PreviewSessionSnapshot, ProjectScript, ThreadId } from "@hal-c2/contracts";
-import { isPreviewUrlNormalizationError, normalizePreviewUrl } from "@hal-c2/shared/preview";
+import { normalizePreviewUrl } from "@hal-c2/shared/preview";
 import { createComputed, createRoot } from "opentui-qml";
 
 import { plainText, type StyledText } from "../styledText.ts";
+import { previewAddressProblem } from "./previewAddress.ts";
 import { errorText, payloadField, type Feature, type FeatureKit } from "./kit.ts";
 
 const URL_IN_OUTPUT = /https?:\/\/[^\s"'<>)\]]+/g;
@@ -298,18 +299,12 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
       placeholder: "localhost:5173",
       onSubmit: (typed) => {
         if (typed === "") return;
-        let url: string;
-        try {
-          url = normalizePreviewUrl(typed);
-        } catch (error) {
-          kit.status(
-            isPreviewUrlNormalizationError(error)
-              ? "That address cannot be opened: only http and https pages open in a browser tab."
-              : `That address cannot be opened: ${errorText(error)}`,
-            "error",
-          );
+        const problem = previewAddressProblem(typed);
+        if (problem) {
+          kit.status(problem, "error");
           return;
         }
+        const url = normalizePreviewUrl(typed);
         void kit.track(
           client.openPreview(threadId, url).then(
             () => kit.status(`Preview opened: ${url}`, "success"),
