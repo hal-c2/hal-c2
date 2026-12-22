@@ -195,7 +195,15 @@ defmodule HalC2.ScheduledTasksFileTest do
     send(ScheduledTasks, :tick)
     :sys.get_state(ScheduledTasks)
     assert schedule.() == before
-    assert {:ok, _} = Schedule.remove(space["id"], page["id"])
+
+    # Moved away instead, the page's task is gone, and the page no longer shows one.
+    restart(ctx.path, &File.write!(&1, "{}"))
+    :sys.get_state(ScheduledTasks)
+    assert schedule.() == shown
+    File.rm!(ctx.path)
+    send(ScheduledTasks, :tick)
+    :sys.get_state(ScheduledTasks)
+    assert schedule.() == nil
   end
 
   describe "a flow's task armed afresh over a record that cannot be read" do
