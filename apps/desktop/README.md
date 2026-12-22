@@ -49,6 +49,9 @@ only name the Node the MC runs its JavaScript sidecars on). `--mc-origin URL --m
 `HAL_C2_MC_ORIGIN`/`HAL_C2_MC_TOKEN`) or `--pair LINK` connect without a host. `hal-c2-ljos FOLDER` opens the folder, in the window already running on this home when there is
 one. `--home-dir DIR` keeps the client cache under `DIR` instead of the XDG directories. A render waits for the MC's first snapshot, or shows
 what the cache kept; `--action` dispatches shell actions first to show a given place (`usage.open` by default).
+`--load` renders the shell busy, under an MC of its own with a day's threads, in a scratch home unless given one:
+`mise run desktop:render -- --load --action 'thread.open={"key":"env-audit:t0"}'`. `--config-dir DIR` renders the
+layout in `DIR` (`--config-dir examples/minimal`), and fails when it does not load.
 
 `qml/Main.ljos` is Ljós's `ShellLoader`: it shows the config dir's `shell.qml`, or the built-in shell when
 there is none or it does not load, with the error in its overlay: `HalC2/Bricks/GlassShell.qml` on macOS and

@@ -5,11 +5,12 @@
 //!               [--qml-dir DIR] [--node PATH]
 //!               [--allow-local-folder-import]
 //!               [--action NAME[=JSON]]... [--key CHORD]...
-//!               [--render PNG [--size WxH] [--settle MS]]
-//!               [--screenshot PNG [--size WxH]] [FOLDER | LINK | HOST-ARGUMENT]...
+//!               [--render PNG [--size WxH] [--settle MS] [--load]]
+//!               [--screenshot PNG [--size WxH] [--load]]
+//!               [FOLDER | LINK | HOST-ARGUMENT]...
 //!   hal-c2-ljos --check [--qml-dir DIR]
 //!   hal-c2-ljos --version
-//!   hal-c2-ljos --audit [--matrix M] [--rules A,B] [--touch] [--act BOOL] [--load]
+//!   hal-c2-ljos --audit [--matrix M] [--rules A,B] [--touch] [--act BOOL]
 //!               [--json] [--allow FILE] [--render options]...
 //!
 //! As desktop-qt's main.cpp, the shell runs the desktop host, which
@@ -54,21 +55,27 @@
 //! does not compile: the pack build.rs made, or with the `dev-qml` feature
 //! the directories.
 //!
+//! A picture, like an audit, is of the shell a window would show: the
+//! `<config>/shell.qml` (`--config-dir`) when there is one. When that does not
+//! load, the picture is the built-in shell with the error over it, as in the
+//! window, and the run fails and says why.
+//!
+//! `--load` has a picture or an audit show the shell busy (src/loaded.rs):
+//! under an MC of its own with a working day's threads and a plugin, whose
+//! news comes on the picture's clock. The shell keeps those threads as any
+//! MC's, so it takes a `--home-dir` of its own.
+//!
 //! `--audit` runs Ljós's design audit (`ljos audit`, which cannot load the
 //! bricks: they need HalC2.Shell's native types) on what `--render` would
 //! draw, at the points of `--matrix` (`current` by default; `full`, or
 //! points as `ljos audit` takes them), and prints the report by rule, or
-//! with `--json` as JSON. In a `dev-qml` build a `<config>/shell.qml`
-//! (`--config-dir`) is audited instead of the shell, which is how a brick
-//! is audited on its own (`mise run desktop:audit` builds so). It
+//! with `--json` as JSON. A `<config>/shell.qml` that shows one brick is how
+//! a brick is audited on its own. It
 //! exits 1 when an error is found that `--allow` does not name: a file of
 //! lines `RULE PATH  # why`, PATH the end of the path of the QML file the
 //! finding is in, or of one it names (what covers a control, for
 //! `layout-occluded`). `--act=false` keeps the checks that act (focus, Escape,
-//! toggles, popups) from running the shell's handlers. `--load` audits the
-//! shell busy (src/loaded.rs): under an MC of its own with a working day's
-//! threads and a plugin, whose news comes on the picture's clock while the
-//! health checks let time pass.
+//! toggles, popups) from running the shell's handlers.
 //!
 //! The shell runs the QML build.rs compiled into it (its pack), with the
 //! user's `<config>/qml` and `<config>/shell.qml` laid over it: Main.ljos is a
@@ -137,6 +144,9 @@ struct Options {
     render: Option<PathBuf>,
     screenshot: Option<PathBuf>,
     audit: Audit,
+    /// `--load`: a picture or an audit under an MC of its own ([`loaded`]),
+    /// busy as on a working day, rather than with none.
+    load: bool,
     size: (u32, u32),
     settle_ms: u64,
     home_dir: Option<PathBuf>,
@@ -164,10 +174,10 @@ fn usage() -> ExitCode {
          \x20                  [--home-dir DIR] [--dev] [--app-id ID] [--config-dir DIR]\n\
          \x20                  [--qml-dir DIR] [--node PATH] [--licenses MANIFEST]\n\
          \x20                  [--allow-local-folder-import] [--action NAME[=JSON]]... [--key CHORD]...\n\
-         \x20                  [--render PNG [--size WxH] [--settle MS]]\n\
-         \x20                  [--screenshot PNG [--size WxH]] [FOLDER | HOST-ARGUMENT]...\n\
+         \x20                  [--render PNG [--size WxH] [--settle MS] [--load]]\n\
+         \x20                  [--screenshot PNG [--size WxH] [--load]] [FOLDER | HOST-ARGUMENT]...\n\
          \x20      hal-c2-ljos --check [--qml-dir DIR]\n\
-         \x20      hal-c2-ljos --audit [--matrix M] [--rules A,B] [--touch] [--act BOOL] [--load]\n\
+         \x20      hal-c2-ljos --audit [--matrix M] [--rules A,B] [--touch] [--act BOOL]\n\
          \x20                  [--json] [--allow FILE] [--render options]..."
     );
     ExitCode::from(2)
@@ -194,6 +204,7 @@ fn parse() -> Result<Options, String> {
         render: None,
         screenshot: None,
         audit: Audit::default(),
+        load: false,
         size: (1280, 800),
         settle_ms: 1500,
         home_dir: None,
@@ -281,7 +292,7 @@ fn parse() -> Result<Options, String> {
                 }
             }
             "--json" => o.audit.json = true,
-            "--load" => o.audit.load = true,
+            "--load" => o.load = true,
             "--allow" => o.audit.allow = Some(value()?.into()),
             "--render" => o.render = Some(value()?.into()),
             "--screenshot" => o.screenshot = Some(value()?.into()),
@@ -347,12 +358,15 @@ fn parse() -> Result<Options, String> {
         return Err("--render and --screenshot are two ways to take a picture; use one".into());
     }
     if o.audit.on && (o.render.is_some() || o.screenshot.is_some()) {
-        return Err("--audit reads the scene --render would draw; it takes no picture".into());
+        return Err(
+            "--audit reads the scene --render would draw and takes no picture: run them one \
+             after the other, with the same options"
+                .into(),
+        );
     }
-    if o.audit.load
-        && (!o.audit.on || o.launch.mc_origin.is_some() || o.pair.is_some() || o.url.is_some())
-    {
-        return Err("--load is the audit's own MC: give it --audit and no other MC".into());
+    if o.load {
+        let elsewhere = o.launch.mc_origin.is_some() || o.pair.is_some() || o.url.is_some();
+        load_fits(o.picture(), elsewhere, o.home_dir.is_some())?;
     }
     // The checks that act run the shell's handlers, which write settings and
     // drafts: never into the user's own files.
@@ -363,6 +377,35 @@ fn parse() -> Result<Options, String> {
         return Err("--key needs the shell running: use --screenshot, not --render".into());
     }
     Ok(o)
+}
+
+impl Options {
+    /// Whether the run draws or audits the shell once and ends, with no window.
+    fn picture(&self) -> bool {
+        self.render.is_some() || self.screenshot.is_some() || self.audit.on
+    }
+}
+
+/// Whether `--load` goes with the rest of the command line: `picture`, that
+/// there is a picture or an audit to show it in; `elsewhere`, that another MC
+/// is named; `own_home`, that there is a `--home-dir`.
+fn load_fits(picture: bool, elsewhere: bool, own_home: bool) -> Result<(), String> {
+    if !picture {
+        return Err("--load is for a picture: give it --render, --screenshot or --audit".into());
+    }
+    if elsewhere {
+        return Err(
+            "--load brings an MC of its own: give it no --mc-origin (HAL_C2_MC_ORIGIN), --pair \
+             or --url"
+                .into(),
+        );
+    }
+    if !own_home {
+        return Err(
+            "--load has the shell keep its MC's threads: give it a --home-dir of its own".into(),
+        );
+    }
+    Ok(())
 }
 
 fn main() -> ExitCode {
@@ -397,7 +440,7 @@ fn main() -> ExitCode {
     // `--pair` link is left unspent (main.cpp pairs later, in the host).
     // A launch asked for a picture draws its own window instead, of the MC
     // as it is: it adds no projects and starts no threads.
-    let picture = options.screenshot.is_some() || options.render.is_some() || options.audit.on;
+    let picture = options.picture();
     let launched = [options.folders.as_slice(), options.links.as_slice()].concat();
     if picture && !launched.is_empty() {
         eprintln!(
@@ -436,50 +479,30 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if let Some(out) = &options.screenshot {
-        // ScriptedRun's codes: 0 for a picture, 2 for none, or for the
-        // picture of a start that failed.
-        let out = Output::Png(out);
-        return match render_to(app, &options, out, Capture::scripted(&options, failure)) {
+    if picture {
+        // An audit with errors is 1 and one that did not run 2; a screenshot
+        // has ScriptedRun's codes, 2 for no picture or for the picture of a
+        // start that failed; a render that failed is 1.
+        let (failed, broken) = match (&options.screenshot, options.audit.on) {
+            (Some(_), _) => (2, 2),
+            (None, true) => (1, 2),
+            (None, false) => (1, 1),
+        };
+        let capture = if options.screenshot.is_some() {
+            Capture::scripted(&options, failure)
+        } else {
+            Capture::render(&options)
+        };
+        return match render_headless(app, options, capture) {
             Ok(false) => ExitCode::SUCCESS,
-            Ok(true) => ExitCode::from(2),
+            Ok(true) => ExitCode::from(failed),
             Err(e) => {
                 eprintln!("hal-c2-ljos: {e}");
-                ExitCode::from(2)
+                ExitCode::from(broken)
             }
         };
     }
-    if options.audit.on {
-        // `--load` needs the plugin's QML compiled as it is fetched, which
-        // only a run lays over the pack (render_loaded).
-        #[cfg(not(feature = "dev-qml"))]
-        if options.audit.load {
-            return match render_loaded(app, options) {
-                Ok(false) => ExitCode::SUCCESS,
-                Ok(true) => ExitCode::FAILURE,
-                Err(e) => {
-                    eprintln!("hal-c2-ljos: {e}");
-                    ExitCode::from(2)
-                }
-            };
-        }
-        let out = Output::Audit(&options.audit);
-        return match render_to(app, &options, out, Capture::render(&options)) {
-            Ok(false) => ExitCode::SUCCESS,
-            Ok(true) => ExitCode::FAILURE,
-            Err(e) => {
-                eprintln!("hal-c2-ljos: {e}");
-                ExitCode::from(2)
-            }
-        };
-    }
-    let result = match &options.render {
-        Some(out) => {
-            render_to(app, &options, Output::Png(out), Capture::render(&options)).map(drop)
-        }
-        None => run(app, options),
-    };
-    match result {
+    match run(app, options) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("hal-c2-ljos: {e}");
@@ -489,38 +512,9 @@ fn main() -> ExitCode {
 }
 
 /// The QML the shell runs: the pack build.rs compiled, which the run lays
-/// the user's files over (run).
+/// the user's files over (with_user_files).
 #[cfg(not(feature = "dev-qml"))]
-fn with_qml(app: App, options: &Options) -> Result<App, String> {
-    // A picture is of the shell as built: only a run follows the user's
-    // files, and a picture taken here would pass as the user's shell.
-    let picture = options.screenshot.is_some() || options.render.is_some() || options.audit.on;
-    if let Some(shell) = options
-        .launch
-        .config_dir
-        .as_deref()
-        .filter(|_| picture)
-        .and_then(hal_c2_shell::runtime::user_shell)
-    {
-        if options.audit.on {
-            // The pinned Ljós compiles no `.ljos` (#2400), so a dev-qml
-            // build would not audit one either.
-            if shell.extension().is_some_and(|e| e == "ljos") {
-                return Err(format!(
-                    "auditing {} needs a Ljós that compiles .ljos files, which this build's does not (#2400)",
-                    shell.display()
-                ));
-            }
-            return Err(format!(
-                "auditing {} needs the QML compiled from files: build with --features dev-qml",
-                shell.display()
-            ));
-        }
-        eprintln!(
-            "hal-c2-ljos: the picture is of the built-in shell, not {}",
-            shell.display()
-        );
-    }
+fn with_qml(app: App, _: &Options) -> Result<App, String> {
     Ok(app.source(hal_c2_shell::pack()).root(ROOT))
 }
 
@@ -793,9 +787,6 @@ struct Audit {
     act: bool,
     json: bool,
     allow: Option<PathBuf>,
-    /// `--load`: the shell under the audit's own MC ([`loaded`]), busy as on
-    /// a working day, rather than with none.
-    load: bool,
 }
 
 impl Default for Audit {
@@ -808,42 +799,24 @@ impl Default for Audit {
             act: true,
             json: false,
             allow: None,
-            load: false,
         }
     }
 }
 
-/// What [`render_to`] makes of the scene once it settles.
+/// What [`settle_and_output`] makes of the scene once it settles.
 enum Output<'a> {
-    Png(&'a PathBuf),
+    Png(&'a Path),
     Audit(&'a Audit),
 }
 
-/// [`settle_and_output`] on an engine of the app's own: the built-in
-/// shell alone, which is what a picture and an audit but `--load`'s are of.
-fn render_to(
-    app: App,
-    options: &Options,
-    out: Output<'_>,
-    capture: Capture,
-) -> Result<bool, String> {
-    let engine = app.build_engine();
-    settle_and_output(engine, options, out, capture).map(|(failed, _)| failed)
-}
-
-/// `--audit --load` of a shell built without `dev-qml`: [`settle_and_output`]
-/// in Ljós's headless shell, the one run that lays the user's files over
-/// the pack (`App::user_qml`, as the window's does). An engine from
-/// `build_engine` applies none of them and has no compiler for the plugin
-/// QML McPlugin fetches into the cache, so the audit would show the shell
-/// without the plugin it advertises. The work is done in the setup, before
-/// the shell's first pass, and the run quits as that pass ends. What it
-/// lays over the pack is the audit home's config (`--home-dir`, as
-/// `--audit` requires; with_qml refuses a `shell.qml` there), never the
-/// user's own: the built-in shell stays the shell audited, with the
-/// plugin's files loaded beside it.
-#[cfg(not(feature = "dev-qml"))]
-fn render_loaded(app: App, options: Options) -> Result<bool, String> {
+/// [`settle_and_output`] in Ljós's headless shell, the one run without a
+/// window that lays the user's files over the pack (`App::user_qml`, as the
+/// window's does). An engine from `build_engine` applies none of them, so a
+/// picture of one would be of the built-in shell whatever `<config>` holds,
+/// and without the plugin pages McPlugin fetches into the cache. The work is
+/// done in the setup, before the shell's first pass, and the run quits as
+/// that pass ends.
+fn render_headless(app: App, options: Options, capture: Capture) -> Result<bool, String> {
     let config = ShellConfig::new("HAL-C2")
         .with_size(options.size.0 as f32, options.size.1 as f32)
         .with_color_space(ColorSpace::Untagged);
@@ -854,8 +827,11 @@ fn render_loaded(app: App, options: Options) -> Result<bool, String> {
     let kept = done.clone();
     let setup = move |setup: &mut ljos::Setup<'_, Message>| {
         let engine = Engine::clone(setup.engine());
-        let out = Output::Audit(&options.audit);
-        match settle_and_output(engine.clone(), &options, out, Capture::render(&options)) {
+        let out = match options.screenshot.as_ref().or(options.render.as_ref()) {
+            Some(png) => Output::Png(png),
+            None => Output::Audit(&options.audit),
+        };
+        match settle_and_output(engine.clone(), &options, out, capture) {
             Ok((failed, root)) => {
                 *kept.borrow_mut() = Some(Ok(failed));
                 engine.request_quit();
@@ -871,7 +847,7 @@ fn render_loaded(app: App, options: Options) -> Result<bool, String> {
         Ok(()) => done
             .borrow_mut()
             .take()
-            .unwrap_or_else(|| Err("the loaded audit did not run".into())),
+            .unwrap_or_else(|| Err("the shell did not run".into())),
         Err(e) => Err(done
             .borrow_mut()
             .take()
@@ -899,14 +875,10 @@ fn settle_and_output(
     // window of its own, where its popups find their overlay. Before it is
     // made: a `Window` made unhosted stays an item of the loader for good.
     ljos_controls::WindowSystem::of(&engine).set_host(|| {});
-    let load = match out {
-        Output::Audit(audit) => {
-            // What the turns do from the first one the shell's QML runs.
-            ljos_audit::watch(&engine);
-            audit.load
-        }
-        Output::Png(_) => false,
-    };
+    if matches!(out, Output::Audit(_)) {
+        // What the turns do from the first one the shell's QML runs.
+        ljos_audit::watch(&engine);
+    }
     let picture = Picture::new(options.size.0, options.size.1).settle(capture.settle_ms);
     picture.install(&engine);
     report_warnings(&engine);
@@ -990,8 +962,8 @@ fn settle_and_output(
             }
             (loader, root)
         }
-        None if load => {
-            // The audit's MC: the store waits on its snapshot as on any.
+        None if options.load => {
+            // `--load`'s MC: the store waits on its snapshot as on any.
             launch.mc_origin = Some(loaded::ORIGIN.into());
             let mc = loaded::Loaded::new()?;
             hal_c2_shell::start(&engine, &launch, mc.clone());
@@ -1046,8 +1018,8 @@ fn settle_and_output(
         Output::Png(out) => out,
         Output::Audit(audit) => {
             // A harness that does not load would pass as the built-in shell.
-            if let Some(e) = hal_c2_shell::runtime::user_shell_failed(&engine) {
-                return Err(format!("shell.qml did not load: {e}"));
+            if let Some(e) = user_files_failed(&engine) {
+                return Err(e);
             }
             let failed = audited(&engine, &picture, root, audit)?;
             store::flush(&engine);
@@ -1061,7 +1033,17 @@ fn settle_and_output(
     }
     std::fs::write(out, png).map_err(|e| format!("{}: {e}", out.display()))?;
     eprintln!("hal-c2-ljos: wrote {}", out.display());
+    // The picture shows the built-in shell saying so, as the window would.
+    if let Some(e) = user_files_failed(&engine) {
+        return Err(format!("{e} (the picture is of the built-in shell)"));
+    }
     Ok((capture.failure.is_some(), loader))
+}
+
+/// Why the config dir's QML is not what the shell shows, if it is not.
+fn user_files_failed(engine: &Engine) -> Option<String> {
+    hal_c2_shell::runtime::user_shell_failed(engine)
+        .map(|e| format!("the config dir's QML did not load: {e}"))
 }
 
 /// The loader Main.ljos made and the window a picture is of: what its
@@ -1490,7 +1472,7 @@ fn install_dev_desktop_entry() {
 
 #[cfg(test)]
 mod tests {
-    use super::{Allowed, offscreen};
+    use super::{Allowed, load_fits, offscreen};
 
     const LAYOUT: &str = "file:///ci/packages/qml/HalC2/Bricks/DefaultLayout.qml:144:21";
 
@@ -1559,6 +1541,17 @@ mod tests {
             allowed.lets_through("layout-occluded", Some(LAYOUT), &by(146)),
             None
         );
+    }
+
+    #[test]
+    fn load_goes_with_a_picture_on_a_home_and_an_mc_of_its_own() {
+        assert_eq!(load_fits(true, false, true), Ok(()));
+        let refused = |picture, elsewhere, own_home| {
+            load_fits(picture, elsewhere, own_home).expect_err("refused")
+        };
+        assert!(refused(false, false, true).contains("--render"));
+        assert!(refused(true, true, true).contains("--mc-origin"));
+        assert!(refused(true, false, false).contains("--home-dir"));
     }
 
     fn env<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {

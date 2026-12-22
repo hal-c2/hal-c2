@@ -743,6 +743,27 @@ Feature: The desktop app runs its own MC
       Then the screenshot shows the desktop app saying it cannot reach the MC
       And the desktop app quits with a failure code
 
+    @desktop
+    Scenario: A screenshot shows the user's own shell layout
+      Given the user's shell layout fills the window with one colour
+      When the user takes a screenshot of the desktop app from the command line
+      Then the screenshot is of the user's shell layout
+      And the desktop app quits without a failure
+
+    @desktop
+    Scenario: A screenshot with a shell layout that does not load fails and says why
+      Given the user's shell layout does not load
+      When the user takes a screenshot of the desktop app from the command line
+      Then the desktop app says the shell layout did not load
+      And the desktop app quits with a failure code
+
+    # main.rs's `--load`: how a design change is seen on an app at work.
+    @desktop
+    Scenario: A picture can be taken of a busy app that has no MC
+      When a picture is taken of the desktop app with a working day's threads
+      Then the picture shows more than one of the app with no MC does
+      And the desktop app quits without a failure
+
   Rule: What only a browser tab did has no replacement
 
     # Upstream #35806: "Try again" recovers from a failed page chunk load.
