@@ -138,7 +138,7 @@ defmodule HalC2.Codex.ChatGptTest do
 
   # #3491: a sign-in whose instance switched to the Codex CLI's login finished under
   # the old mode, kept the account and said it succeeded.
-  describe "a sign-in that ends after its Codex switched to the CLI's login" do
+  describe "a ChatGPT sign-in its Codex switched away from, or that is cancelled" do
     # Codex is stopped with its sign-in, which logs its connection's end.
     @describetag capture_log: true
     @fake_codex Path.expand("../support/fake_codex.py", __DIR__)
@@ -245,6 +245,82 @@ defmodule HalC2.Codex.ChatGptTest do
       assert_receive {:DOWN, ^ref, :process, _, :killed}, 5_000
       await_idle("provider", [])
       assert Process.alive?(server)
+    end
+
+    # #3533: Codex writes the login before it reports the sign-in complete, so the
+    # switch finds it written; the account remembered from before is signed out.
+    test "a switch while the sign-in verifies drops the login Codex wrote", %{port: port} do
+      HalC2.Test.Env.put_system("FAKE_CODEX_ACCOUNT_READ_HANG", "1")
+      remember_old_account()
+      {:ok, _} = HalC2.ProviderAuth.subscribe("codex", self())
+      {:ok, %{"flowId" => flow}} = HalC2.ProviderAuth.start(%{"instanceId" => "codex"})
+      %{"interaction" => %{"url" => url}} = await_phase(flow, "waiting")
+      sign_in(url, port)
+      await_phase(flow, "verifying")
+      assert File.exists?(login_file())
+
+      set_mode(%{"setupMode" => "existing"})
+
+      await_phase(flow, "cancelled")
+      refute File.exists?(login_file())
+      assert %{"email" => "old@example.com", "signedIn" => false} = ChatGpt.record("codex")
+    end
+
+    test "a switch heard before the sign-in's end drops its login", %{port: port} do
+      remember_old_account()
+      {:ok, _} = HalC2.ProviderAuth.subscribe("codex", self())
+      {:ok, %{"flowId" => flow}} = HalC2.ProviderAuth.start(%{"instanceId" => "codex"})
+      %{"interaction" => %{"url" => url}} = await_phase(flow, "waiting")
+      [{server, _}] = Registry.lookup(HalC2.ProviderAuth.Registry, "codex")
+      worker = :sys.get_state(server).flow.worker
+      ref = Process.monitor(worker)
+
+      # The switch reaches the held process first, then the sign-in's end.
+      :ok = :sys.suspend(server)
+      set_mode(%{"setupMode" => "existing"})
+      sign_in(url, port)
+      assert_receive {:DOWN, ^ref, :process, ^worker, {:shutdown, {:signed_in, _}}}, 15_000
+      :ok = :sys.resume(server)
+
+      await_phase(flow, "cancelled")
+      refute_received {:hal_c2_provider_auth, "codex", %{"phase" => "succeeded"}}
+      refute File.exists?(login_file())
+      assert %{"email" => "old@example.com", "signedIn" => false} = ChatGpt.record("codex")
+    end
+
+    test "a sign-in cancelled as it finishes keeps nothing of it", %{port: port} do
+      remember_old_account()
+      {:ok, _} = HalC2.ProviderAuth.subscribe("codex", self())
+      {:ok, %{"flowId" => flow}} = HalC2.ProviderAuth.start(%{"instanceId" => "codex"})
+      %{"interaction" => %{"url" => url}} = await_phase(flow, "waiting")
+      [{server, _}] = Registry.lookup(HalC2.ProviderAuth.Registry, "codex")
+      worker = :sys.get_state(server).flow.worker
+      ref = Process.monitor(worker)
+
+      # The cancel reaches the held process first, then the sign-in's end.
+      :ok = :sys.suspend(server)
+      cancel = :gen_server.send_request(server, {:cancel, flow, nil})
+      sign_in(url, port)
+      assert_receive {:DOWN, ^ref, :process, ^worker, {:shutdown, {:signed_in, _}}}, 15_000
+      :ok = :sys.resume(server)
+
+      assert {:reply, {:ok, %{"phase" => "cancelled"}}} =
+               :gen_server.receive_response(cancel, 5_000)
+
+      refute File.exists?(login_file())
+      assert %{"email" => "old@example.com", "signedIn" => false} = ChatGpt.record("codex")
+    end
+
+    defp remember_old_account,
+      do: ChatGpt.seen("codex", %{"type" => "chatgpt", "email" => "old@example.com"})
+
+    defp login_file, do: Path.join(ChatGpt.home("codex"), "auth.json")
+
+    # Answers the sign-in as OpenAI's page would, on Codex's login listener.
+    defp sign_in(url, port) do
+      {:ok, %{state: state}} = ChatGpt.authorization(url)
+      callback = ~c"http://127.0.0.1:#{port}/auth/callback?code=c1&state=#{state}"
+      {:ok, {{_, 200, _}, _, _}} = :httpc.request(:get, {callback, []}, [timeout: 10_000], [])
     end
 
     defp set_mode(config) do
