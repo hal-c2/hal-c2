@@ -375,8 +375,8 @@ pub fn register(steps: &mut Steps) {
                     "snooze:at:tomorrow:09:00",
                     "snooze:custom",
                 ]
-                    .iter()
-                    .all(|id| choices.iter().any(|c| c == id)),
+                .iter()
+                .all(|id| choices.iter().any(|c| c == id)),
                 "the snooze choices are {}",
                 choices.join(", ")
             );
