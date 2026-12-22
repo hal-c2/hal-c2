@@ -2194,9 +2194,8 @@ defmodule HalC2.Claude.ThreadRuntime do
   # The version `claude --version` reports here, as the turn would run it.
   defp claude_version(turn) do
     [command | args] = command(turn)
-    env = Enum.to_list(HalC2.Settings.instance_env(Entities.instance(turn.ids)))
-
-    env = HalC2.Subprocess.Env.overlay(env)
+    instance_env = HalC2.Settings.instance_env(Entities.instance(turn.ids))
+    env = instance_env |> Enum.to_list() |> HalC2.Subprocess.Env.overlay()
 
     case System.cmd(command, args ++ ["--version"], env: env, stderr_to_stdout: true) do
       {out, 0} -> out |> String.split() |> List.first() |> semver()
