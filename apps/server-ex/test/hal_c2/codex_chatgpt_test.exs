@@ -136,6 +136,90 @@ defmodule HalC2.Codex.ChatGptTest do
     end
   end
 
+  # #3491: a sign-in whose instance switched to the Codex CLI's login finished under
+  # the old mode, kept the account and said it succeeded.
+  describe "a sign-in that ends after its Codex switched to the CLI's login" do
+    # Codex is stopped with its sign-in, which logs its connection's end.
+    @describetag capture_log: true
+    @fake_codex Path.expand("../support/fake_codex.py", __DIR__)
+
+    setup %{tmp_dir: dir} do
+      {:ok, _} = Application.ensure_all_started(:inets)
+      {:ok, socket} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+      {:ok, port} = :inet.port(socket)
+      :gen_tcp.close(socket)
+      HalC2.Test.Env.put_system("FAKE_CODEX_CHATGPT", "1")
+      HalC2.Test.Env.put_system("FAKE_CODEX_LOGIN_PORT", Integer.to_string(port))
+      HalC2.Test.Env.put_app(:codex_command, ["python3", @fake_codex])
+      start_supervised!({Registry, keys: :unique, name: HalC2.ProviderAuth.Registry})
+
+      start_supervised!(
+        {DynamicSupervisor, name: HalC2.ProviderAuth.Supervisor, strategy: :one_for_one}
+      )
+
+      shared = Path.join(dir, "codex")
+      File.mkdir_p!(shared)
+      set_mode(%{"homePath" => shared, "setupMode" => "managed"})
+      %{port: port}
+    end
+
+    test "saves no account and does not succeed", %{port: port} do
+      {:ok, _} = HalC2.ProviderAuth.subscribe("codex", self())
+      {:ok, %{"flowId" => flow}} = HalC2.ProviderAuth.start(%{"instanceId" => "codex"})
+      %{"interaction" => %{"url" => url}} = await_phase(flow, "waiting")
+      {:ok, %{state: state}} = ChatGpt.authorization(url)
+
+      # The sign-in finishes before the MC hears of the switch: its worker is done
+      # and the switch is saved while the sign-in's process is held.
+      [{server, _}] = Registry.lookup(HalC2.ProviderAuth.Registry, "codex")
+      worker = :sys.get_state(server).flow.worker
+      ref = Process.monitor(worker)
+      :ok = :sys.suspend(server)
+      callback = ~c"http://127.0.0.1:#{port}/auth/callback?code=c1&state=#{state}"
+      {:ok, {{_, 200, _}, _, _}} = :httpc.request(:get, {callback, []}, [timeout: 10_000], [])
+      assert_receive {:DOWN, ^ref, :process, ^worker, _reason}, 15_000
+      set_mode(%{"setupMode" => "existing"})
+      :ok = :sys.resume(server)
+
+      assert %{"message" => message} = await_phase(flow, "cancelled")
+      assert message =~ "no longer signs in through HAL-C2"
+      refute_received {:hal_c2_provider_auth, "codex", %{"phase" => "succeeded"}}
+      assert ChatGpt.record("codex") == nil
+      refute File.exists?(Path.join(ChatGpt.home("codex"), "auth.json"))
+    end
+
+    test "is cancelled by the switch while it waits on OpenAI" do
+      {:ok, _} = HalC2.ProviderAuth.subscribe("codex", self())
+      {:ok, %{"flowId" => flow}} = HalC2.ProviderAuth.start(%{"instanceId" => "codex"})
+      await_phase(flow, "waiting")
+      [{server, _}] = Registry.lookup(HalC2.ProviderAuth.Registry, "codex")
+      ref = Process.monitor(:sys.get_state(server).flow.worker)
+
+      set_mode(%{"setupMode" => "existing"})
+
+      await_phase(flow, "cancelled")
+      assert_receive {:DOWN, ^ref, :process, _, :killed}, 5_000
+      assert ChatGpt.record("codex") == nil
+    end
+
+    defp set_mode(config) do
+      {:ok, _} =
+        Settings.update(fn settings ->
+          Map.update(settings, "providers", %{"codex" => config}, fn providers ->
+            Map.update(providers, "codex", config, &Map.merge(&1, config))
+          end)
+        end)
+    end
+
+    defp await_phase(flow, phase) do
+      assert_receive {:hal_c2_provider_auth, "codex",
+                      %{"flowId" => ^flow, "phase" => ^phase} = auth},
+                     15_000
+
+      auth
+    end
+  end
+
   describe "managed?/1" do
     test "is each instance's own mode, never the built-in instance's" do
       {:ok, _} =

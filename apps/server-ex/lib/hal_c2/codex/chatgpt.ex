@@ -145,7 +145,8 @@ defmodule HalC2.Codex.ChatGpt do
   @doc """
   Runs one sign-in (see `HalC2.ProviderAuth`): Codex's link goes to the clients,
   and the sign-in ends when Codex reports it complete and reads the account. The
-  first account ever connected to the instance says what that costs.
+  account is `HalC2.ProviderAuth`'s to save (`signed_in/2`), or to drop when the
+  instance stopped being managed meanwhile (`discard/2`).
   """
   def login(instance, _method_id, server, flow_id) do
     first? = record(instance) == nil
@@ -169,9 +170,7 @@ defmodule HalC2.Codex.ChatGpt do
       case call(conn, "account/read", %{"refreshToken" => false}, 30_000) do
         {:ok, %{"account" => %{"type" => "chatgpt"} = account}} ->
           stop(conn)
-          remember(instance, account)
-          Limits.remember_account(instance, Usage.account(account))
-          if first?, do: exit({:shutdown, {:succeeded, @first}})
+          exit({:shutdown, {:signed_in, %{account: account, first?: first?}}})
 
         _ ->
           fail("Codex finished the ChatGPT sign-in but cannot read the account. Start again.")
@@ -181,6 +180,27 @@ defmodule HalC2.Codex.ChatGpt do
       {:ok, _} -> fail("Codex did not offer a ChatGPT sign-in. Update Codex and try again.")
       _ -> fail("Codex could not start the ChatGPT sign-in. Update Codex and try again.")
     end
+  end
+
+  @doc """
+  Remembers the account a sign-in (`login/4`) connected. The first account ever
+  connected to the instance says what that costs: the message is returned, else nil.
+  """
+  def signed_in(instance, %{account: account, first?: first?}) do
+    remember(instance, account)
+    Limits.remember_account(instance, Usage.account(account))
+    if first?, do: @first
+  end
+
+  @doc """
+  Drops the login a sign-in (`login/4`) left in the instance's home, which Codex
+  wrote before the instance stopped being managed: nothing of it is kept.
+  """
+  # The path is under the MC's secrets (`home/1`).
+  # sobelow_skip ["Traversal.FileModule"]
+  def discard(instance, _result) do
+    _ = File.rm(login_path(instance))
+    :ok
   end
 
   defp checked({:ok, pending}), do: {:ok, pending}

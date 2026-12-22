@@ -862,6 +862,17 @@ Feature: Codex
     When the user chooses to use the existing Codex CLI in its provider settings
     Then the instance uses the Codex CLI's own login from then on
 
+  # #3491: a switch saved while a ChatGPT sign-in was open let the sign-in finish under the
+  # old mode, keep the account and report success. The TUI cancels the sign-in before it
+  # switches (#3477); the MC ends it for any client that saves the mode directly.
+  @mc
+  Scenario: Switching Codex to the CLI's login cancels an open ChatGPT sign-in
+    Given the user is connecting ChatGPT to Codex
+    When the user chooses to use the existing Codex CLI in its provider settings
+    Then the ChatGPT sign-in ends as cancelled
+    And no ChatGPT account was connected to the instance
+    And the instance uses the Codex CLI's own login from then on
+
   # The MC carries the email apart from every text a client shows as is (the account's
   # `email`, the sign-in method's `accountEmail`), so the clients can hide it.
   @mc @shared @backlog-desktop @backlog-mobile @priority-low

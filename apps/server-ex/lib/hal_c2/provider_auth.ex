@@ -11,7 +11,15 @@ defmodule HalC2.ProviderAuth do
   terminal's output) and `{:auth_verifying, flow}`, and exits `:normal` when the
   agent can open a session again (`{:shutdown, {:succeeded, message}}` when the
   success has something to say) or `{:shutdown, {:failed, message}}`; client
-  responses go to the responder as `{:auth_response, response}`.
+  responses go to the responder as `{:auth_response, response}`. A sign-in that
+  has something to save once it is done exits `{:shutdown, {:signed_in, result}}`
+  instead, and this process saves it (`signed_in/2` of the module) only if the
+  instance still signs in the way the flow started under.
+
+  A flow keeps the way it signs in (`kind/1`) from its start. A settings change
+  that signs the instance in another way, such as a Codex instance switched to the
+  Codex CLI's own login, cancels it; a flow that finishes after such a change
+  saves nothing (the module's `discard/2`) and ends cancelled, not succeeded.
 
   A flow belongs to the client that started it (its `owner/2`; `nil` is the MC
   itself, which may act on any flow). Only the owner answers or cancels it, and while it runs no one else starts
@@ -103,7 +111,7 @@ defmodule HalC2.ProviderAuth do
   """
   def login_key(instance) do
     if HalC2.Acp.agent?(instance) or codex?(instance),
-      do: auth_module(instance).login_key(instance)
+      do: auth_module(kind(instance)).login_key(instance)
   end
 
   # The instances with a sign-in process, and their processes.
@@ -215,6 +223,8 @@ defmodule HalC2.ProviderAuth do
   @impl true
   def init(instance) do
     Process.flag(:trap_exit, true)
+    # A change of how the instance signs in ends its flow.
+    :ok = HalC2.Settings.watch(self())
     read_methods(instance)
 
     {:ok,
@@ -230,7 +240,8 @@ defmodule HalC2.ProviderAuth do
 
   defp read_methods(instance) do
     server = self()
-    Task.start(fn -> send(server, {:methods, auth_module(instance).methods(instance)}) end)
+    module = auth_module(kind(instance))
+    Task.start(fn -> send(server, {:methods, module.methods(instance)}) end)
   end
 
   defp idle(instance, message) do
@@ -307,7 +318,7 @@ defmodule HalC2.ProviderAuth do
 
   def handle_call({:cancel, flow_id, owner}, _from, state) do
     if active?(state, flow_id, owner) do
-      state = end_flow(state, "cancelled", text(state.instance, :cancelled))
+      state = end_flow(state, "cancelled", text(state, :cancelled))
       {:reply, {:ok, view(state.auth, owner)}, state}
     else
       {:reply, error(state.instance, "cancel", @not_active), state}
@@ -323,17 +334,17 @@ defmodule HalC2.ProviderAuth do
           {:error, @not_active}
 
         not is_map(interaction) ->
-          {:error, text(state.instance, :no_link)}
+          {:error, text(state, :no_link)}
 
         state.flow[:callback] ->
-          {:error, text(state.instance, :sent)}
+          {:error, text(state, :sent)}
+
+        # The flow's own way of signing in, whatever the instance's is now.
+        state.flow.kind == :acp ->
+          {:error, "This provider does not accept a pasted redirect URL."}
 
         true ->
-          # `complete/2` lets only these two through.
-          auth =
-            if codex?(state.instance),
-              do: HalC2.Codex.ChatGpt,
-              else: HalC2.Acp.Antigravity.Auth
+          auth = auth_module(state.flow.kind)
 
           with {:ok, pending} <- authorization(auth, interaction["url"]),
                {:ok, uri} <- auth.validate_callback(pending, to_string(url || "")),
@@ -348,7 +359,7 @@ defmodule HalC2.ProviderAuth do
             "phase" => "verifying",
             "interaction" => nil,
             "authorizationUrl" => nil,
-            "message" => text(state.instance, :finishing)
+            "message" => text(state, :finishing)
           })
 
         {:reply, {:ok, view(state.auth, owner)}, state}
@@ -365,14 +376,14 @@ defmodule HalC2.ProviderAuth do
   # the caller is answered once it is done.
   def handle_call({:logout, session, owner}, from, state) do
     state =
-      if state.flow, do: end_flow(state, "idle", text(state.instance, :logout_ends)), else: state
+      if state.flow, do: end_flow(state, "idle", text(state, :logout_ends)), else: state
 
     instance = state.instance
     server = self()
 
     worker =
       spawn_link(fn ->
-        send(server, {:logged_out, self(), auth_module(instance).logout(instance, session)})
+        send(server, {:logged_out, self(), auth_module(kind(instance)).logout(instance, session)})
       end)
 
     {:noreply, %{state | stopping: %{from: from, worker: worker, owner: owner}}}
@@ -406,7 +417,7 @@ defmodule HalC2.ProviderAuth do
   def handle_info({:EXIT, worker, reason}, %{stopping: %{worker: worker}} = state)
       when reason != :normal do
     Logger.warning("#{state.instance} sign-out failed: #{inspect(reason)}")
-    logged_out(state, {:error, text(state.instance, :logout_failed)})
+    logged_out(state, {:error, text(state, :logout_failed)})
   end
 
   def handle_info(
@@ -422,7 +433,7 @@ defmodule HalC2.ProviderAuth do
        "phase" => "waiting",
        "interaction" => interaction,
        "authorizationUrl" => url,
-       "message" => text(state.instance, :waiting)
+       "message" => text(state, :waiting)
      })}
   end
 
@@ -434,20 +445,40 @@ defmodule HalC2.ProviderAuth do
        "phase" => "verifying",
        "interaction" => nil,
        "authorizationUrl" => nil,
-       "message" => text(state.instance, :verifying)
+       "message" => text(state, :verifying)
      })}
   end
 
   def handle_info({:expire, flow_id}, %{flow: %{id: flow_id}} = state),
-    do: {:noreply, end_flow(state, "failed", text(state.instance, :expired))}
+    do: {:noreply, end_flow(state, "failed", text(state, :expired))}
 
-  def handle_info({:EXIT, worker, reason}, %{flow: %{worker: worker}} = state) do
-    state = %{state | flow: nil}
+  # The instance signs in another way now: its flow is over.
+  def handle_info({:hal_c2_settings, _mc, _settings}, %{flow: %{kind: kind}} = state) do
+    if kind(state.instance) == kind,
+      do: {:noreply, state},
+      else: maybe_stop(end_flow(state, "cancelled", text(state, :mode_changed)))
+  end
+
+  def handle_info({:EXIT, worker, reason}, %{flow: %{worker: worker} = flow} = state) do
+    module = auth_module(flow.kind)
+    outlived? = flow.kind != kind(state.instance)
 
     state =
       case reason do
+        # A sign-in that outlived the way it signs in saves nothing and does not
+        # succeed, even if it ended before this process heard of the change.
+        {:shutdown, {:signed_in, result}} when outlived? ->
+          module.discard(state.instance, result)
+          finish(state, "cancelled", text(state, :mode_changed))
+
+        _ when outlived? ->
+          finish(state, "cancelled", text(state, :mode_changed))
+
         :normal ->
-          succeeded(state, text(state.instance, :succeeded))
+          succeeded(state, text(state, :succeeded))
+
+        {:shutdown, {:signed_in, result}} ->
+          succeeded(state, module.signed_in(state.instance, result) || text(state, :succeeded))
 
         {:shutdown, {:succeeded, message}} ->
           succeeded(state, message)
@@ -460,7 +491,7 @@ defmodule HalC2.ProviderAuth do
           finish(state, "failed", "Sign-in failed. Start again.")
       end
 
-    maybe_stop(state)
+    maybe_stop(%{state | flow: nil})
   end
 
   def handle_info({:EXIT, _pid, _reason}, state), do: {:noreply, state}
@@ -483,8 +514,8 @@ defmodule HalC2.ProviderAuth do
 
     {phase, message} =
       case result do
-        :ok -> {"idle", text(state.instance, :signed_out)}
-        {:error, _} -> {"failed", text(state.instance, :logout_failed)}
+        :ok -> {"idle", text(state, :signed_out)}
+        {:error, _} -> {"failed", text(state, :logout_failed)}
       end
 
     state = %{state | auth: Map.merge(idle(state.instance, message), methods(state))}
@@ -517,18 +548,27 @@ defmodule HalC2.ProviderAuth do
       server = self()
       instance = state.instance
 
-      worker =
-        spawn_link(fn -> auth_module(instance).login(instance, method_id, server, flow_id) end)
+      kind = kind(instance)
+      module = auth_module(kind)
+      worker = spawn_link(fn -> module.login(instance, method_id, server, flow_id) end)
 
       Process.send_after(self(), {:expire, flow_id}, timeout)
-      flow = %{id: flow_id, worker: worker, responder: nil, owner: owner, expires: expires}
+
+      flow = %{
+        id: flow_id,
+        worker: worker,
+        responder: nil,
+        owner: owner,
+        expires: expires,
+        kind: kind
+      }
 
       state =
         publish(%{state | flow: flow}, %{
           "phase" => "starting",
           "flowId" => flow_id,
           "expiresAt" => iso(expires),
-          "message" => text(state.instance, :starting),
+          "message" => text(state, :starting),
           "interaction" => nil,
           "authorizationUrl" => nil,
           "_owner" => owner
@@ -542,10 +582,11 @@ defmodule HalC2.ProviderAuth do
     end
   end
 
+  # Called with the flow that succeeded still in `state`.
   defp succeeded(state, message) do
     # The agent reads its new credentials when it is next started; a Codex
     # instance's sessions start Codex in its home each time.
-    if not codex?(state.instance), do: HalC2.Acp.forget(state.instance)
+    if state.flow.kind != :codex, do: HalC2.Acp.forget(state.instance)
     HalC2.Settings.notify_providers()
     # The account the sign-in connected is the methods' to name now.
     state = maybe_reload_methods(state)
@@ -553,8 +594,8 @@ defmodule HalC2.ProviderAuth do
   end
 
   defp maybe_reload_methods(state) do
-    if codex?(state.instance) do
-      {:ok, methods} = HalC2.Codex.ChatGpt.methods(state.instance)
+    if state.flow.kind == :codex do
+      {:ok, methods} = auth_module(:codex).methods(state.instance)
       %{state | methods: methods, auth: Map.put(state.auth, "methods", methods)}
     else
       state
@@ -610,13 +651,23 @@ defmodule HalC2.ProviderAuth do
 
   defp codex?(instance), do: HalC2.Codex.ChatGpt.managed?(instance)
 
+  # How `instance` signs in here now: through Google (Antigravity), with a ChatGPT
+  # account HAL-C2 connects (Codex), or as any other ACP agent does.
+  defp kind(instance) do
+    cond do
+      antigravity?(instance) -> :antigravity
+      codex?(instance) -> :codex
+      true -> :acp
+    end
+  end
+
   # `:provider_auth_module` stands in for all of them in the property tests.
-  defp auth_module(instance) do
+  defp auth_module(kind) do
     Application.get_env(:hal_c2, :provider_auth_module) ||
-      cond do
-        antigravity?(instance) -> HalC2.Acp.Antigravity.Auth
-        codex?(instance) -> HalC2.Codex.ChatGpt
-        true -> HalC2.Acp.Auth
+      case kind do
+        :antigravity -> HalC2.Acp.Antigravity.Auth
+        :codex -> HalC2.Codex.ChatGpt
+        :acp -> HalC2.Acp.Auth
       end
   end
 
@@ -631,14 +682,13 @@ defmodule HalC2.ProviderAuth do
     do: {:error, "This sign-in is no longer active in this client."}
 
   # What a flow says at each step: Antigravity names Google, a Codex ChatGPT
-  # sign-in OpenAI, others are generic.
-  defp text(instance, key) do
-    cond do
-      antigravity?(instance) -> antigravity_text(instance, key)
-      codex?(instance) -> codex_text(key)
-      true -> generic_text(key)
-    end
-  end
+  # sign-in OpenAI, others are generic. A running flow speaks as it started.
+  defp text(%{flow: %{kind: kind}, instance: instance}, key), do: text(kind, instance, key)
+  defp text(%{instance: instance}, key), do: text(kind(instance), instance, key)
+
+  defp text(:antigravity, instance, key), do: antigravity_text(instance, key)
+  defp text(:codex, _instance, key), do: codex_text(key)
+  defp text(:acp, _instance, key), do: generic_text(key)
 
   defp codex_text(key) do
     case key do
@@ -659,6 +709,9 @@ defmodule HalC2.ProviderAuth do
 
       :cancelled ->
         "ChatGPT sign-in was cancelled."
+
+      :mode_changed ->
+        "ChatGPT sign-in was cancelled: this Codex no longer signs in through HAL-C2."
 
       :no_link ->
         "Wait for the ChatGPT sign-in link before you paste a callback address."
@@ -688,6 +741,7 @@ defmodule HalC2.ProviderAuth do
       :succeeded -> "Sign-in complete."
       :expired -> "Sign-in expired. Start again."
       :cancelled -> "Sign-in cancelled."
+      :mode_changed -> "Sign-in cancelled: the provider's sign-in settings changed."
       :logout_ends -> nil
       :signed_out -> "Signed out."
       :logout_failed -> "Could not sign out. Try again."
@@ -707,6 +761,7 @@ defmodule HalC2.ProviderAuth do
       :succeeded -> "Connected to Antigravity."
       :expired -> "Google sign-in expired. Start sign-in again."
       :cancelled -> "Google sign-in was cancelled."
+      :mode_changed -> "Google sign-in was cancelled: the provider's sign-in settings changed."
       :no_link -> "Wait for the Google sign-in link before you send a redirect URL."
       :sent -> "The sign-in response was already sent. Wait for Google to finish."
       :finishing -> "Waiting for Google to finish sign-in."
