@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { clip, clipMiddle, padClip } from "./format.ts";
+import { clip, clipMiddle, padClip, wrapCells } from "./format.ts";
 
 describe("clip", () => {
   it("Given text shorter than the width, when clipped, then returns it unchanged", () => {
@@ -46,6 +46,39 @@ describe("padClip", () => {
     const result = padClip("12345678901234567890", 10);
     expect(result).toBe("123456789…");
     expect([...result]).toHaveLength(10);
+  });
+});
+
+describe("wrapCells", () => {
+  it("Given text with newlines and spaces, when wrapped, then breaks at newlines, then between words", () => {
+    expect(wrapCells("Lint finished\n3 warnings in cart and checkout", 12)).toEqual([
+      "Lint",
+      "finished",
+      "3 warnings",
+      "in cart and",
+      "checkout",
+    ]);
+  });
+
+  it("Given a word wider than a row, when wrapped, then cuts it into full rows and keeps every character", () => {
+    const word = "x".repeat(25);
+    expect(wrapCells(`ok ${word} done`, 10)).toEqual([
+      "ok",
+      "xxxxxxxxxx",
+      "xxxxxxxxxx",
+      "xxxxx done",
+    ]);
+  });
+
+  it("Given a long wide (CJK) word, when wrapped, then cuts by display width without splitting a character", () => {
+    const rows = wrapCells("你好世界你好世界", 5);
+    expect(rows).toEqual(["你好", "世界", "你好", "世界"]);
+  });
+
+  it("Given a row cap, when a huge word is wrapped, then stops soon after the cap", () => {
+    const rows = wrapCells("y".repeat(100_000), 10, 3);
+    expect(rows.length).toBeLessThanOrEqual(5);
+    expect(rows[0]).toBe("y".repeat(10));
   });
 });
 

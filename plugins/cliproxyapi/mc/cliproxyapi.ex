@@ -10,8 +10,11 @@ defmodule HalC2Plugins.CliProxyApi do
   This server reads the proxy's management API on one timer (`@drain_ms`): the usage
   queue (summed by `Usage` and sanitized into `Requests`), in-flight requests, OAuth
   providers, routing strategy, new log lines, accounts, a waiting sign-in and,
-  occasionally, the latest release. It publishes a topic only when what it holds
-  changed, so the page subscribes and never polls.
+  occasionally, the latest release. The models the proxy serves (`models/2`) it reads
+  when the proxy starts answering, when its accounts or upstream keys change, when the
+  user refreshes and once an hour, and hands them to the host for the pickers of the
+  Claude and Codex instances that go through the proxy (`Models`). It publishes a topic
+  only when what it holds changed, so the page subscribes and never polls.
 
   A management key the proxy refuses blocks every call until the settings change or
   the user asks to retry: the proxy bans an address after five refusals.
@@ -45,6 +48,7 @@ defmodule HalC2Plugins.CliProxyApi do
     Config,
     Hubs,
     Instances,
+    Models,
     OAuth,
     Proxy,
     Release,
@@ -56,6 +60,7 @@ defmodule HalC2Plugins.CliProxyApi do
   @id "cliproxyapi"
   @drain_ms 15_000
   @latest_ms 6 * 60 * 60 * 1000
+  @models_ms 60 * 60 * 1000
   @usage_days 7
   @log_lines 100
   @queue_batch 500
@@ -135,6 +140,13 @@ defmodule HalC2Plugins.CliProxyApi do
         :ok
     end
   end
+
+  # The user refreshed the providers' models: the proxy may serve others by now.
+  @impl HalC2.Plugins.Extension.Own
+  def handle_event(%{"type" => "provider.models"}, _context),
+    do: GenServer.cast(__MODULE__, :refresh_models)
+
+  def handle_event(_event, _context), do: :ok
 
   @impl HalC2.Plugins.Extension.Own
   def call("setTakeOver", input, _context) do
@@ -259,6 +271,12 @@ defmodule HalC2Plugins.CliProxyApi do
       unlisted: nil,
       latest: nil,
       latest_at: nil,
+      # The ids of the models the proxy serves, when they were read, what they were read
+      # from (`models_from/1`) and how many more reads are due.
+      models: [],
+      models_at: nil,
+      models_from: nil,
+      models_due: 0,
       accounts: [],
       sign_in: nil,
       callback: nil,
@@ -299,9 +317,24 @@ defmodule HalC2Plugins.CliProxyApi do
         else: next
 
     # A cursor and its lines are the proxy's at that address; another address starts
-    # its log over, where an unrelated edit leaves them alone.
-    next = if base(next) == base(state), do: next, else: %{next | cursor: nil, logs: []}
+    # its log over, where an unrelated edit leaves them alone. Its models go with it.
+    next =
+      if base(next) == base(state),
+        do: next,
+        else: %{next | cursor: nil, logs: [], models: []}
+
     {:noreply, apply_now(next)}
+  end
+
+  def handle_cast(:refresh_models, state) do
+    state = %{state | models_due: 2}
+
+    state =
+      if state.answering and state.blocked == nil and state.invalid == nil,
+        do: models(state, true),
+        else: state
+
+    {:noreply, publish(state)}
   end
 
   @impl GenServer
@@ -451,7 +484,7 @@ defmodule HalC2Plugins.CliProxyApi do
   defp handle("status", _input, state), do: {:ok, view(state), state}
 
   defp handle("refresh", _input, state) do
-    state = drain(state)
+    state = drain(%{state | models_due: 2})
     {:ok, view(state), state}
   end
 
@@ -1016,6 +1049,7 @@ defmodule HalC2Plugins.CliProxyApi do
               &routing_strategy(&1, conn),
               &logs(&1, conn),
               &accounts(&1, conn),
+              &models(&1, was),
               &check_sign_in(&1, conn),
               &latest(&1, conn)
             ],
@@ -1353,6 +1387,41 @@ defmodule HalC2Plugins.CliProxyApi do
           %{state | latest_at: now}
       end
     end
+  end
+
+  # The models the proxy serves. It registers those of a new account, or of one just
+  # started with, a moment after it lists the account, so a change is read at this drain
+  # and the next. A read that fails keeps the list and is tried again at the next drain;
+  # it is made with the client key, so a refusal does not block the management key.
+  defp models(state, was_answering) do
+    from = models_from(state)
+    now = System.monotonic_time(:millisecond)
+
+    state =
+      if was_answering and from == state.models_from,
+        do: state,
+        else: %{state | models_from: from, models_due: 2}
+
+    if state.models_due > 0 or now - state.models_at >= @models_ms do
+      case Api.models(base(state), state.client) do
+        {:ok, ids} ->
+          %{state | models: ids, models_at: now, models_due: max(state.models_due - 1, 0)}
+
+        {:error, _kind, _message} ->
+          %{state | models_due: max(state.models_due, 1)}
+      end
+    else
+      state
+    end
+  end
+
+  # What decides the proxy's models, without what a request changes in an account.
+  defp models_from(state) do
+    accounts =
+      for account <- state.accounts,
+          do: Map.take(account, ["id", "provider", "disabled", "unavailable"])
+
+    {base(state), state.client, Enum.sort(accounts), state.keys}
   end
 
   defp keys(state, conn) do
@@ -1796,6 +1865,7 @@ defmodule HalC2Plugins.CliProxyApi do
 
   defp publish(state) do
     state = state |> publish_proxy() |> publish_own_source()
+    publish_models(state)
 
     views = %{
       "status" => status(state),
@@ -1837,6 +1907,23 @@ defmodule HalC2Plugins.CliProxyApi do
         {:error, _} -> state
       end
     end
+  end
+
+  # The host tells clients only of a change, and forgets the models with the route or the
+  # run they came with, so they are given each time.
+  defp publish_models(state) do
+    routed =
+      for {name, %{"state" => "routed"} = row} <- state.routes, do: {name, row["instanceId"]}
+
+    standalone = for name <- Models.providers(), do: {name, "plugin_#{@id}_#{name}"}
+
+    models =
+      for {name, instance_id} <- standalone ++ routed,
+          name in Models.providers(),
+          into: %{},
+          do: {instance_id, Models.served(name, state.models)}
+
+    Host.provider_routes(@id, "putModels", %{"models" => models})
   end
 
   # Limits reads the proxy from `@own`, in its own process; it is told to read

@@ -213,6 +213,7 @@ composer/model-and-mode.feature:The user chooses a model with the keyboard
 composer/model-and-mode.feature:The user moves between providers*
 composer/model-and-mode.feature:The user jumps to a model*
 composer/model-and-mode.feature:The model picker shortcut*
+composer/model-and-mode.feature:The model picker says which version an alias runs
 composer/model-and-mode.feature:The user switches the model*
 composer/model-and-mode.feature:Models from unavailable providers*
 composer/model-and-mode.feature:Models are grouped by provider
@@ -372,6 +373,9 @@ providers/usage.feature:Environments still scanning*
 providers/usage-limits.feature:Automatic checks wait*
 providers/claude.feature
 providers/codex.feature
+providers/opencode.feature:A resumed OpenCode call gets its own completion report
+providers/opencode.feature:OpenCode keeps cached models through an empty startup probe
+providers/pi.feature:A Pi extension notification*
 providers/capabilities.feature
 providers/permission-modes.feature:The permission mode can be changed from the desktop*
 providers/usage-limits.feature:The /usage-limits command*
@@ -587,6 +591,8 @@ threads/archive-delete.feature:Archived threads are grouped*
 threads/archive-delete.feature:Archived threads for one project*
 threads/archive-delete.feature:An archived thread action that fails*
 threads/archive-delete.feature:Deleting an archived thread*
+threads/archive-delete.feature:Archiving waits for delegated work
+threads/archive-delete.feature:An open archive follows changes from another device
 threads/pinning-and-order.feature
 threads/creating.feature:A new worktree needs a base branch
 threads/creating.feature:A thread cannot start from an empty task

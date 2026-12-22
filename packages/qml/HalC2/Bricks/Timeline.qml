@@ -889,6 +889,8 @@ Item {
                         return subagentGroup;
                     case "error":
                         return error;
+                    case "notice":
+                        return notice;
                     case "thinking":
                         return thinking;
                     case "resource":
@@ -1549,6 +1551,26 @@ Item {
                         }
                         CopyButton {
                             rowId: row.rowId
+                        }
+                        // The model that answered, when the provider named one
+                        // other than the pick: the version "Opus" ran.
+                        Text {
+                            id: servedModel
+                            objectName: "servedModel"
+                            visible: text.length > 0
+                            height: Theme.control.sm
+                            verticalAlignment: Text.AlignVCenter
+                            text: row.model.servedModel ?? ""
+                            color: root.mutedColor
+                            font.family: root.uiFamily
+                            font.pixelSize: Theme.type.meta.size
+                            Accessible.name: qsTr("Answered by %1").arg(text)
+                            HoverHandler {
+                                id: servedHover
+                            }
+                            ToolTip.visible: servedHover.hovered
+                            ToolTip.delay: 500
+                            ToolTip.text: qsTr("Answered by %1").arg(servedModel.text)
                         }
                         Stamp {
                             height: Theme.control.sm
@@ -2422,6 +2444,39 @@ Item {
                         }
                     }
                     RowText {
+                        visible: text.length > 0
+                        x: root.workInset
+                        width: parent.width - root.workInset
+                        topPadding: Theme.space.xs
+                        bottomPadding: Theme.space.xs
+                        text: row.text ?? ""
+                        textFormat: Text.PlainText
+                        color: Theme.palette.color("inkSecondary", "#b8bdc7")
+                        font.pixelSize: Theme.type.prose.size
+                    }
+                }
+            }
+
+            Component {
+                id: notice
+                // What an agent's extension told the user: its first line,
+                // then the rest, every line of it.
+                Column {
+                    WorkLine {
+                        objectName: "noticeLine"
+                        width: parent.width
+                        iconName: row.icon || "info"
+                        label: row.title ?? ""
+                        copyText: [row.title ?? "", row.text ?? ""].filter(part => part.length > 0).join("\n")
+                        Stamp {
+                            anchors.verticalCenter: parent.verticalCenter
+                            visible: text.length > 0 && (row.showMeta || root.holdToCopy)
+                            rowId: row.rowId
+                            text: row.time ?? ""
+                        }
+                    }
+                    RowText {
+                        objectName: "noticeText"
                         visible: text.length > 0
                         x: root.workInset
                         width: parent.width - root.workInset

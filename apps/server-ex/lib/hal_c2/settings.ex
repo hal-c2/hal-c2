@@ -273,19 +273,36 @@ defmodule HalC2.Settings do
   @doc """
   The variables set on provider instance `instance` in settings, as a map, merged
   with any active ephemeral plugin route (`HalC2.Plugins.ProviderRoutes`). Route
-  overrides win over settings while active without touching `settings.json`.
+  overrides win over settings while active without touching `settings.json`. The
+  variables that point the provider's aliases at what a plugin's proxy serves
+  (`ProviderRoutes.put_models/2`) fill in only what neither says.
   """
   def instance_env(instance) do
     entry = (settings()["providerInstances"] || %{})[instance] || %{}
     base = Map.new(HalC2.ProviderSecrets.environment(instance, entry))
 
-    case HalC2.Plugins.ProviderRoutes.get(instance) do
-      %{route: %{"env" => %{} = env}} when map_size(env) > 0 ->
-        Map.merge(base, env)
+    env =
+      case HalC2.Plugins.ProviderRoutes.get(instance) do
+        %{route: %{"env" => %{} = env}} when map_size(env) > 0 -> Map.merge(base, env)
+        _ -> base
+      end
 
-      _ ->
-        base
+    case HalC2.Plugins.ProviderRoutes.models(instance) do
+      %{"env" => %{} = aliases} when map_size(aliases) > 0 -> under(aliases, env)
+      _ -> env
     end
+  end
+
+  # A variable set for the instance also keeps out its companions, whose names extend
+  # its own: a model the user chose does not get the name of the proxy's.
+  defp under(aliases, env) do
+    set = Map.keys(env)
+
+    aliases
+    |> Map.reject(fn {name, _value} ->
+      name in set or Enum.any?(set, &String.starts_with?(name, &1 <> "_"))
+    end)
+    |> Map.merge(env)
   end
 
   @doc """

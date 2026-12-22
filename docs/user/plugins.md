@@ -319,6 +319,13 @@ totals rather than in them ([why](usage.md#understand-your-usage)).
   `plugin_cliproxyapi_codex` stays yours, and the page says it was not added. Each
   machine runs its own proxy and instances: the plugin does not change instances on
   other machines of a cluster.
+- **The pickers list what the proxy serves.** Claude and Codex through the proxy
+  offer the models its accounts can run, beside those their own CLI lists. In
+  Claude, `opus`, `sonnet`, `haiku` and `fable` run the newest version the proxy
+  serves; to hold one back, set its variable on the instance, such as
+  `ANTHROPIC_DEFAULT_OPUS_MODEL`. The list follows the proxy's accounts; refresh
+  the providers' models to read it at once. A session already running keeps its
+  model until it next starts.
 - **Its port.** Leave **Port** empty and the plugin picks one no other program on
   the machine uses and keeps it, so several MCs on one machine each run their own
   proxy; if something takes it later, the plugin moves to another and the provider

@@ -29,6 +29,8 @@ export interface ModelOption {
   /** The name the user would say, as the composer's model control shows it. */
   readonly buttonLabel?: string;
   readonly providerLabel: string;
+  /** The model an alias slug runs (Claude's `opus` → `claude-opus-5-5`), as the provider reports it. */
+  readonly resolvedModel?: string;
   /**
    * Who the model is billed by, as the picker names it under the model: the provider,
    * with the upstream one an aggregator (OpenCode, Pi) lists it from.
@@ -60,6 +62,7 @@ export function flattenModelOptions(providers: ReadonlyArray<ServerProvider>): M
         label: modelFullName(model),
         buttonLabel: modelButtonName(model, provider.driver),
         providerLabel,
+        ...(model.resolvedModel ? { resolvedModel: model.resolvedModel } : {}),
         ...(model.subProvider?.trim()
           ? { sourceLabel: modelSourceLabel(providerLabel, model.subProvider) }
           : {}),

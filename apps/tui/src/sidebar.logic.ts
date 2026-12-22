@@ -60,10 +60,13 @@ function timestampMs(value: string | null | undefined): number {
   return Number.isNaN(parsed) ? 0 : parsed;
 }
 
-/** Whether the Working section holds the thread: its run is going or the MC says background work does. */
+/**
+ * Whether the Working section holds the thread: its run is going or the MC says background
+ * work does, including work that only waits on another thread (its dot reads Waiting).
+ */
 export function isWorking(thread: OrchestrationThreadShell): boolean {
   const key = resolveThreadStatus(thread).key;
-  return key === "working" || key === "connecting";
+  return key === "working" || key === "waiting" || key === "connecting";
 }
 
 /**

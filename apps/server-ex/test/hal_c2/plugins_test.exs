@@ -1339,6 +1339,21 @@ defmodule HalC2.PluginsTest do
     refute_received {:heard, "runner", _, _}
   end
 
+  # A plugin that adds provider instances hears that the user refreshed their models, and
+  # reads again what its proxy serves.
+  test "refreshing the providers' models reaches the plugins that configure providers" do
+    listener("slacker")
+    listener("router", "providers:configure")
+
+    Plugins.provider_models(["claudeAgent", "codex"])
+    assert_receive {:heard, "router", event, router}
+    assert event == %{"type" => "provider.models", "instanceIds" => ["claudeAgent", "codex"]}
+
+    :sys.get_state(Plugins)
+    await_down(router)
+    refute_received {:heard, "slacker", _, _}
+  end
+
   test "a Slack event waiting behind a slow handler is dropped when the plugin is turned off" do
     {first, waiting, _previous} = queued_behind_slow_handler()
 
