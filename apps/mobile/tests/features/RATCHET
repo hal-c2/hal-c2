@@ -7,6 +7,7 @@ composer/model-and-mode.feature: A model picked in the composer runs the next tu
 composer/model-and-mode.feature: A new thread says which permissions its first message uses
 composer/model-and-mode.feature: A newly chosen model starts with its own traits
 composer/model-and-mode.feature: A started thread always names its permissions
+composer/model-and-mode.feature: The model picker says which version an alias runs
 composer/model-and-mode.feature: The phone's back leaves the permissions menu before the model control
 composer/model-and-mode.feature: Typing after choosing a new thread's permissions writes the prompt
 composer/prompt-links.feature: A prompt link asks before replacing what the user already wrote
@@ -703,10 +704,15 @@ providers/claude.feature: A Claude approval in Supervised mode carries no Full a
 providers/claude.feature: A Claude approval that may not be remembered offers no "always allow"
 providers/claude.feature: A Claude command approval shows the command, not Claude's description of it
 providers/claude.feature: A Claude whose settings restrict bypass still asks the user in Full access
+providers/claude.feature: A nested proxy error cannot set the pool's cooldown
+providers/claude.feature: A proxy cooldown uses the outer reset
 providers/claude.feature: An MCP tool on Claude asks the user before it goes on
 providers/claude.feature: An approval Claude withdraws closes as cancelled
 providers/claude.feature: Claude reports its refusal to bypass permissions as root
 providers/codex.feature: A plan Codex marked finished can still be implemented
+providers/opencode.feature: A resumed OpenCode call gets its own completion report
+providers/opencode.feature: OpenCode keeps cached models through an empty startup probe
+providers/pi.feature: A Pi extension notification shows as a notice in the thread
 settings/licenses.feature: Each notice names its version, license and where it is used
 settings/licenses.feature: Opening an entry shows its full notice text
 settings/scheduled-tasks.feature: A link to a task that is gone says so
@@ -1103,6 +1109,8 @@ terminal/io.feature: The user types into a terminal from the phone
 terminal/reconnect.feature: The phone reattaches to a terminal after losing its connection
 terminal/sessions.feature: The user opens a thread's terminal on the phone
 terminal/tabs.feature: The user switches between a thread's terminals on the phone
+threads/archive-delete.feature: An open archive follows changes from another device
+threads/archive-delete.feature: Deleting an archived thread elsewhere removes it from the open archive
 threads/creating.feature: A failed thread creation is reported
 threads/creating.feature: A new thread cannot be created while the environment is offline
 threads/creating.feature: A new thread from another thread takes that thread's model and mode
@@ -1142,6 +1150,7 @@ timeline/approvals-and-questions.feature: An approval recorded by an older versi
 timeline/approvals-and-questions.feature: An approval recorded by an older version is shown as the kind of request it was [file_read_approval, read a file]
 timeline/approvals-and-questions.feature: An approval recorded by an older version is shown as the kind of request it was [mcp_elicitation_approval, answer an MCP request]
 timeline/approvals-and-questions.feature: Several pending approvals are answered one at a time
+timeline/approvals-and-questions.feature: Stopping a stalled run closes its unanswered requests
 timeline/approvals-and-questions.feature: The user answers an approval request [always allow it this session, the command runs and matching requests stop asking this session]
 timeline/approvals-and-questions.feature: The user answers an approval request [approve it, the command runs and the agent continues]
 timeline/approvals-and-questions.feature: The user answers an approval request [cancel the request, the command is not run and the turn stops waiting]
@@ -1276,6 +1285,7 @@ timeline/streaming.feature: A message says when it was sent, in the time format 
 timeline/streaming.feature: A message says when it was sent, in the time format the user chose [locale, 9:05 AM]
 timeline/streaming.feature: A reply that finishes while the connection is down is caught up
 timeline/streaming.feature: A running turn shows how long the agent has been working
+timeline/streaming.feature: A settled turn names the model that answered it
 timeline/streaming.feature: A stopped turn says who stopped it [after 40 seconds, You stopped after 40s]
 timeline/streaming.feature: A stopped turn says who stopped it [before it did any work, You stopped this response]
 timeline/streaming.feature: A thread that falls behind is caught up from the MC
@@ -1284,6 +1294,7 @@ timeline/streaming.feature: A thread with no conversation yet suggests what to a
 timeline/streaming.feature: A turn interrupted in this session stays open
 timeline/streaming.feature: A turn that is still streaming a reply is not folded
 timeline/streaming.feature: A turn that only compacted the context has nothing to fold
+timeline/streaming.feature: A turn that ran on the model picked names no other
 timeline/streaming.feature: Finished reasoning is labelled by what was thought
 timeline/streaming.feature: Only a turn's last reply carries its time and actions
 timeline/streaming.feature: Reasoning shows while it is written

@@ -113,6 +113,7 @@ static ROWS: &[Row] = rows![
     "sendShortcut", true, "enter";
     "followUpBehavior", true, "steer";
     "nativeSubagents", false, "provider";
+    "idleCompaction", false, "onReturn";
     "enableProviderUpdateChecks", false, true;
     "continueThreadsAfterServerUpdate", false, false;
     "newWorktreesStartFromOrigin", false, true;
@@ -167,6 +168,13 @@ static ROWS: &[Row] = rows![
 
 fn row_of(key: &str) -> Option<&'static Row> {
     ROWS.iter().find(|r| r.key == key)
+}
+
+/// MC rows written even at their default: the MC keeps the choice it has
+/// for a document that leaves `idleCompaction` out, as one from a client
+/// that predates it does (`HalC2.Claude.IdleCompaction.written/2`).
+fn kept_at_default(key: &str) -> bool {
+    key == "idleCompaction"
 }
 
 /// The MC's rows a project can override (packages/contracts
@@ -1186,7 +1194,7 @@ impl Settings {
     pub fn set(&self, engine: &Engine, key: &str, value: Json) {
         let Some(row) = row_of(key) else { return };
         let value = tidy(value);
-        let absent = same(&value, &(row.fallback)());
+        let absent = same(&value, &(row.fallback)()) && !kept_at_default(key);
         if row.device {
             let mut device = self.device();
             if absent {
@@ -1311,7 +1319,14 @@ impl Settings {
             move |settings| {
                 let mut settings = settings.clone();
                 for key in &mc {
-                    settings.remove(key);
+                    match row_of(key) {
+                        Some(row) if kept_at_default(key) => {
+                            settings.insert(key.clone(), (row.fallback)());
+                        }
+                        _ => {
+                            settings.remove(key);
+                        }
+                    }
                 }
                 settings
             },

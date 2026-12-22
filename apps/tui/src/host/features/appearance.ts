@@ -95,6 +95,14 @@ export function createAppearanceFeature(kit: FeatureKit): Feature {
         action: "timestampFormat.pick",
       },
       {
+        id: "workingSection.toggle",
+        title: kit.store.getState().workingShelf
+          ? "Hide the Working section"
+          : "Show the Working section",
+        keywords: "settings sidebar thread list busy threads fold",
+        action: "workingSection.toggle",
+      },
+      {
         id: "effortDisplay.pick",
         title: "Change effort display…",
         keywords: "reasoning bars word level",

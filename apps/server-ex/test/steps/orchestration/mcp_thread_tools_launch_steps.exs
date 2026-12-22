@@ -136,7 +136,7 @@ defmodule HalC2.Steps.Orchestration.McpThreadToolsLaunch do
 
   step "the agent of {string} launches a thread in {string} on a model its provider does not offer",
        %{args: [caller, project]} = context do
-    context = Map.put(context, :all_threads_before, all_threads())
+    context = Map.put(context, :all_threads_before, all_threads(Map.values(context.threads)))
 
     result =
       World.mcp_tool(context, caller, "hal_c2_thread_launch", %{
@@ -185,7 +185,11 @@ defmodule HalC2.Steps.Orchestration.McpThreadToolsLaunch do
   end
 
   step "if the initial message is refused, no empty thread is left behind", context do
-    before = all_threads()
+    # A stream puts its sidebar row after a debounce: flush each thread's before reading
+    # the sidebar, or the launches above may not be in it yet, nor a thread the refused
+    # launch left behind.
+    ids = Map.values(context.threads) ++ context.atomic
+    before = all_threads(ids)
 
     assert {:error, _, _} =
              World.mcp_tool(context, "caller", "hal_c2_thread_launch", %{
@@ -203,7 +207,8 @@ defmodule HalC2.Steps.Orchestration.McpThreadToolsLaunch do
                ]
              })
 
-    assert all_threads() == before
+    refused = "thread:mcp:#{World.thread_id(context, "caller")}:launch:refused"
+    assert all_threads([refused | ids]) == before
     context
   end
 
@@ -215,6 +220,11 @@ defmodule HalC2.Steps.Orchestration.McpThreadToolsLaunch do
     after
       5_000 -> flunk("#{id} was never committed")
     end
+  end
+
+  defp all_threads(flush) do
+    for id <- flush, do: :ok = HalC2.Streams.flush_shell(id)
+    all_threads()
   end
 
   defp all_threads do

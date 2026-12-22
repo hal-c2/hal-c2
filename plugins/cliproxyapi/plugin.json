@@ -30,7 +30,8 @@
     "removeHub",
     "toggleHub",
     "cancelSignIn",
-    "clearLogs"
+    "clearLogs",
+    "useRelease"
   ],
   "settings": [
     {
@@ -51,7 +52,7 @@
       "label": "cli-proxy-api binary",
       "type": "text",
       "default": "",
-      "description": "Left empty, the plugin uses cli-proxy-api from PATH, or else downloads CLIProxyAPI 8.1.29 for this machine from its GitHub release, checked against the release's checksums."
+      "description": "Left empty, the plugin uses cli-proxy-api from PATH, or else downloads CLIProxyAPI for this machine from its GitHub release, checked against the release's checksums: 8.1.35, the release it was tested with, or a newer one you choose on its page. A binary set here, or on PATH, is yours to update."
     },
     {
       "key": "port",

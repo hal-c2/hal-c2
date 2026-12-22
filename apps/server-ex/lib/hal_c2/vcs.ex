@@ -68,6 +68,15 @@ defmodule HalC2.Vcs do
   # ends the read, `{:error, "git <command> timed out after <ms> ms"}` (hal-c2#3394).
   defp bounded(fun), do: Git.bounded(status_timeout(), fun)
 
+  # `bounded/1` for a `vcs.*` call whose `fun` returns its reply: a git past its limit
+  # is the call's `GitCommandError`, naming the git.
+  defp bounded(cwd, operation, fun) do
+    case bounded(fun) do
+      {:ok, reply} -> reply
+      {:error, reason} -> {:error, git_error(cwd, operation, reason)}
+    end
+  end
+
   defp read_local_status(cwd, check_lock?) do
     with {:ok, read} <- bounded(fn -> read_local(cwd, check_lock?) end), do: read
   end
@@ -940,7 +949,9 @@ defmodule HalC2.Vcs do
   def switch_ref(%{"cwd" => cwd, "refName" => ref}) do
     with :ok <- check_ref(cwd, ref, "vcs.switchRef"),
          {:ok, _} = switched <-
-           CheckoutLock.run(cwd, "vcs.switchRef", fn -> do_switch_ref(cwd, ref) end) do
+           bounded(cwd, "vcs.switchRef", fn ->
+             CheckoutLock.run(cwd, "vcs.switchRef", fn -> do_switch_ref(cwd, ref) end)
+           end) do
       # Published before the reply, outside the lock a watcher's pull may wait on.
       HalC2.Vcs.Watch.switched(cwd)
       switched
@@ -963,8 +974,14 @@ defmodule HalC2.Vcs do
 
     created = if remote? and not local? and tracking == nil, do: new_branch(cwd, ref)
 
-    # A stale ref must not turn into a path checkout that discards local edits.
-    case run(cwd, args ++ ["--"], "vcs.switchRef", "git checkout failed") do
+    # A stale ref must not turn into a path checkout that discards local edits. The
+    # checkout writes the work tree (and its LFS smudge filters), so it gets a
+    # checkout's minutes (`worktree_timeout/0`) as a pull does, the reads around it
+    # git status's seconds; one stopped takes its filters and hooks with it.
+    case run(cwd, args ++ ["--"], "vcs.switchRef", "git checkout failed",
+           timeout: worktree_timeout(),
+           stop_children: {__MODULE__, :switch_ref, cwd}
+         ) do
       :ok ->
         {:ok, %{"refName" => Git.current_branch(cwd)}}
 
@@ -1019,27 +1036,37 @@ defmodule HalC2.Vcs do
   @doc "`vcs.createRef`: a branch at HEAD, switched to when asked."
   def create_ref(%{"cwd" => cwd, "refName" => ref} = input) do
     with :ok <- check_ref(cwd, ref, "vcs.createRef"),
-         :ok <-
-           if(match?({:ok, _}, Git.ok(cwd, ["check-ref-format", "--branch", ref])),
-             do: :ok,
-             else:
-               {:error, git_error(cwd, "vcs.createRef", "'#{ref}' is not a valid branch name")}
-           ),
-         :ok <- run(cwd, ["branch", "--", ref], "vcs.createRef", "git branch create failed"),
+         :ok <- bounded(cwd, "vcs.createRef", fn -> do_create_ref(cwd, ref) end),
          {:ok, _} <- if(input["switchRef"], do: switch_ref(input), else: {:ok, nil}) do
       changed(cwd)
       {:ok, %{"refName" => ref}}
     end
   end
 
-  @doc "`vcs.init`."
+  defp do_create_ref(cwd, ref) do
+    with :ok <-
+           if(match?({:ok, _}, Git.ok(cwd, ["check-ref-format", "--branch", ref])),
+             do: :ok,
+             else:
+               {:error, git_error(cwd, "vcs.createRef", "'#{ref}' is not a valid branch name")}
+           ),
+         do: run(cwd, ["branch", "--", ref], "vcs.createRef", "git branch create failed")
+  end
+
+  @doc "`vcs.init`, with git status's time limit."
   def init(%{"cwd" => cwd}) do
-    case Git.run(cwd, ["init"]) do
+    case Git.run(cwd, ["init"], timeout: status_timeout()) do
       {:ok, %{status: 0}} ->
         changed(cwd)
         {:ok, nil}
 
       result ->
+        detail =
+          case result do
+            {:error, reason} -> reason
+            _ -> "git init failed"
+          end
+
         {:error,
          %{
            "_tag" => "VcsProcessExitError",
@@ -1047,8 +1074,8 @@ defmodule HalC2.Vcs do
            "command" => "git init",
            "cwd" => cwd,
            "exitCode" => exit_code(result),
-           "detail" => "git init failed",
-           "message" => "git init failed in #{cwd}"
+           "detail" => detail,
+           "message" => "#{detail} in #{cwd}"
          }}
     end
   end

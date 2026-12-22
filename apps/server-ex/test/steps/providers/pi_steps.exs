@@ -1361,14 +1361,14 @@ defmodule HalC2.Steps.Providers.Pi do
     end
   end
 
-  defp steer(context, text) do
+  defp steer(context, text, attachments \\ []) do
     HalC2.Orchestration.dispatch(%{
       "type" => "message.dispatch",
       "commandId" => "cmd-#{System.unique_integer([:positive])}",
       "threadId" => World.thread_id(context, context.thread),
       "messageId" => "msg-#{System.unique_integer([:positive])}",
       "text" => text,
-      "attachments" => [],
+      "attachments" => attachments,
       "deliveryIntent" => "steer"
     })
   end
@@ -1618,21 +1618,180 @@ defmodule HalC2.Steps.Providers.Pi do
   # run, after the stopped turn ended, and runs it there unless a clear takes it first.
   step "the user steers the thread with a message Pi takes only after the stopped turn ended and stops the turn",
        context do
+    steer_and_stop(context, "after the turn: use the staging database")
+  end
+
+  # The fake answers a steer saying "after the stop" only once the aborted run settled,
+  # and, idle, runs it as a prompt of its own.
+  step "the user steers the thread with a message Pi takes only once it is idle and stops the turn",
+       context do
+    steer_and_stop(context, "after the stop: use the staging database")
+  end
+
+  # The steer's caller hears that it is held once the MC stops waiting for Pi's answer,
+  # which the fake gives only once the next prompt started a run.
+  step "the user steers the thread with a message Pi answers only after the MC stopped waiting and stops the turn",
+       context do
+    Application.put_env(:hal_c2, :pi_steer_answer_ms, 200)
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :pi_steer_answer_ms) end)
+    text = "after the turn: use the staging database"
+    assert {:ok, _} = steer(context, text)
+    interrupt(context)
+    Map.put(context, :steered, text)
+  end
+
+  # The fake queues a steer saying "after a steer" (and answers it) only once it queued
+  # the next steer, right behind that one.
+  step "the user steers the thread with a message Pi queues only behind the next steer and stops the turn",
+       context do
+    steer_and_stop(context, "after a steer: use the staging database")
+  end
+
+  step "the next turn steers Pi with an image while Pi's queue still holds the stopped turn's steer",
+       context do
+    World.await_stream(World.thread_id(context, context.thread), fn state ->
+      Enum.any?(StreamState.list(state, "run"), &(&1["status"] == "interrupted"))
+    end)
+
+    context = FakeAcp.send_message(context, "please do a steered task again")
+
+    World.await_stream(World.thread_id(context, context.thread), fn state ->
+      Enum.count(StreamState.list(state, "turn-item"), &(&1["type"] == "assistant_message")) ==
+        2
+    end)
+
+    png = <<137, 80, 78, 71, 13, 10, 26, 10>>
+
+    {:ok, %{"attachmentId" => id, "relativeUrl" => "/api/attachments/upload/" <> token}} =
+      HalC2.Attachments.create_upload_url(%{
+        "name" => "a.png",
+        "mimeType" => "image/png",
+        "sizeBytes" => byte_size(png)
+      })
+
+    :ok = HalC2.Attachments.store(token, png)
+
+    image = %{
+      "type" => "image",
+      "id" => id,
+      "name" => "a.png",
+      "mimeType" => "image/png",
+      "sizeBytes" => byte_size(png)
+    }
+
+    text = "look at this"
+    assert {:ok, _} = steer(context, text, [image])
+    Map.merge(context, %{image_steer: text, png: png})
+  end
+
+  # Once Pi took the stopped turn's steer, the clear took the image steer too, so it went
+  # back to Pi as a steer: both prompts carry the image. Stopping the turn finds it back in
+  # Pi's queue (its notice quotes Pi's text, which names where the image is saved next).
+  step "Pi is sent the next turn's steer again with its image", context do
+    thread_id = World.thread_id(context, context.thread)
+    interrupt(context)
+    quoted = ~s("#{context.image_steer}\n)
+
+    World.await_stream(thread_id, fn state ->
+      Enum.any?(
+        StreamState.list(state, "turn-item"),
+        &(&1["type"] == "system_notice" and (&1["message"] || "") =~ quoted)
+      )
+    end)
+
+    assert [sent, requeued] =
+             for(
+               prompt <- FakeAcp.received_type(context, "prompt"),
+               String.starts_with?(prompt["message"] || "", context.image_steer),
+               do: prompt
+             )
+
+    data = Base.encode64(context.png)
+    assert [%{"type" => "image", "mimeType" => "image/png", "data" => ^data}] = sent["images"]
+    assert requeued["images"] == sent["images"]
+    assert requeued["streamingBehavior"] == "steer"
+    context
+  end
+
+  # Pi took the steer as a prompt of its own once idle; the runtime aborts that run as it
+  # starts, and nothing of it shows: the thread has the stopped run alone, and no wake.
+  step "Pi's run of the message is stopped and shows in no turn", context do
+    thread_id = World.thread_id(context, context.thread)
+    quoted = ~s("#{context.steered}")
+
+    state =
+      World.await_stream(thread_id, fn state ->
+        if Enum.any?(
+             StreamState.list(state, "turn-item"),
+             &(&1["type"] == "system_notice" and &1["message"] =~ quoted and
+                 &1["status"] == "completed")
+           ),
+           do: state
+      end)
+
+    log = FakeAcp.log(context)
+    assert Enum.any?(log, &(&1["accepted"] == context.steered and &1["idle"]))
+    assert 2 == Enum.count(log, &match?(%{"recv" => %{"type" => "abort"}}, &1))
+    assert [%{"status" => "interrupted"}] = StreamState.list(state, "run")
+
+    # Pi's own reply to it ("Reply to …") shows nowhere; the user's steer stays in the
+    # stopped turn as sent.
+    refute Enum.any?(
+             StreamState.list(state, "turn-item"),
+             &(&1["type"] != "user_message" and (&1["text"] || "") =~ context.steered)
+           )
+
+    refute Enum.any?(StreamState.list(state, "message"), &(&1["text"] =~ "continued on its own"))
+    context
+  end
+
+  # Pi's program outlives the MC, as a durable program does across a restart.
+  step "a Pi 0.84.4 or newer turn that is still working, on a Pi that outlives the MC", context do
+    Application.put_env(:hal_c2, :durable_programs, true)
+    # Its watcher looks for its MC every second rather than every thirty.
+    Application.put_env(:hal_c2, :durable_look_seconds, 1)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      Application.put_env(:hal_c2, :durable_programs, false)
+      Application.delete_env(:hal_c2, :durable_look_seconds)
+      HalC2.Orchestration.Recovery.leaving(false)
+    end)
+
+    queueing_turn(context)
+  end
+
+  # The MC leaves, so Pi goes on, and the next one adopts it.
+  step "the MC restarts with Pi still running", context do
+    starts = length(thread_starts(context))
+    HalC2.Orchestration.Recovery.leaving(true)
+    context = %{context | mc: HalC2.Test.Mc.restart(context.mc), clients: %{}}
+
+    assert [{_runtime, _}] =
+             Registry.lookup(HalC2.Pi.Registry, World.thread_id(context, context.thread))
+
+    assert length(thread_starts(context)) == starts
+    context
+  end
+
+  # Steers `text` into the working turn and stops it once Pi has the steer, with the Stop's
+  # wait for the steer's answer kept short.
+  defp steer_and_stop(context, text) do
     Application.put_env(:hal_c2, :pi_stop_wait_ms, 200)
     ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :pi_stop_wait_ms) end)
-    text = "after the turn: use the staging database"
     steered = Task.async(fn -> steer(context, text) end)
     await_steer_sent(context, text)
+    interrupt(context)
+    assert {:ok, _} = Task.await(steered)
+    Map.put(context, :steered, text)
+  end
 
+  defp interrupt(context) do
     {:ok, _} =
       HalC2.Orchestration.dispatch(%{
         "type" => "run.interrupt",
         "commandId" => "cmd-#{System.unique_integer([:positive])}",
         "threadId" => World.thread_id(context, context.thread)
       })
-
-    assert {:ok, _} = Task.await(steered)
-    Map.put(context, :steered, text)
   end
 
   step "Pi's queue is cleared again once Pi takes the message", context do
@@ -3611,6 +3770,9 @@ defmodule HalC2.Steps.Providers.Pi do
       |> Enum.filter(&(&1["type"] in ["dynamic_tool", "command_execution", "file_change"]))
 
     refute Enum.any?(tool_items, &String.contains?(inspect(&1), "Lint finished"))
+    # Clients count a plain notice as progress in the activity group; the mark
+    # is what lets them show this one on its own.
+    assert [%{"origin" => "extension"}] = items(context, "system_notice")
     context
   end
 

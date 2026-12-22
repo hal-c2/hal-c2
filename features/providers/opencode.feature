@@ -136,7 +136,7 @@ Feature: OpenCode
 
   # Upstream #17424: OpenCode 2 lost the provider beside each model, so one model offered by
   # two subscriptions read the same twice.
-  @mc @shared @mobile @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @mc @shared @mobile @backlog-desktop @backlog-mobile @priority-low
   Scenario Outline: A model offered by two OpenCode providers says which one it bills
     Given OpenCode 2 is connected to <provider>, which names itself "<name>" and lists "Step 5 Preview Free"
     When the user opens the model picker
@@ -1292,7 +1292,7 @@ Feature: OpenCode
     When the MC starts an OpenCode server
     Then the MC uses http://127.0.0.1:4096 and does not time out waiting for it
 
-  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A blank reasoning label shows Default
     Given OpenCode reports a default variant its reasoning menu does not list
     When no explicit choice is saved
@@ -1614,7 +1614,7 @@ Feature: OpenCode
     Then only requests after the fork add tokens and cost to the original totals
 
   # Upstream #36386: a resumed OpenCode call gets its own completion report.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @shared @priority-high
   Scenario: A resumed OpenCode call gets its own completion report
     Given the completion report for an earlier call to the same child was lost
     When the resumed child reports its result
@@ -1645,7 +1645,7 @@ Feature: OpenCode
     Then the user is asked to approve the subagent's read in the parent thread
 
   # Upstream #33640: OpenCode keeps its cached models when a cold probe lists none.
-  @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @priority-high
   Scenario: OpenCode keeps cached models through an empty startup probe
     Given the MC restarts with a saved list of OpenCode models
     When OpenCode is running but reports no models yet

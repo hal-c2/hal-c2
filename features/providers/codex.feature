@@ -5,6 +5,7 @@
 #   https://github.com/pingdotgg/t3code/pull/26555
 #   https://github.com/hal-c2/hal-c2/issues/3367 (a kept app-server that died at a write lost how it ended)
 #   https://github.com/hal-c2/hal-c2/issues/3437 (a failed turn dropped the steers Codex never read)
+#   https://github.com/hal-c2/hal-c2/issues/3562 (a ChatGPT sign-in cancelled while Codex checked it kept the login Codex wrote)
 #   https://github.com/pingdotgg/t3code/pull/36526
 #   https://github.com/pingdotgg/t3code/pull/36331
 #   https://github.com/pingdotgg/t3code/pull/30019
@@ -140,6 +141,7 @@
 #   https://github.com/pingdotgg/t3code/pull/36223
 #   https://github.com/pingdotgg/t3code/pull/27928
 #   https://github.com/pingdotgg/t3code/pull/36501
+#   apps/server-ex/lib/hal_c2/orchestration/applied_model.ex (the model a run's provider ran)
 
 @plugin-codex @mc
 Feature: Codex
@@ -873,6 +875,23 @@ Feature: Codex
     And no ChatGPT account was connected to the instance
     And the instance uses the Codex CLI's own login from then on
 
+  # #3562: a ChatGPT sign-in cancelled from a client, or expired, while Codex checked the
+  # account kept the login Codex had already written, so the user was signed in although
+  # they cancelled. The MC notes whether the instance had a login before the sign-in.
+  @mc
+  Scenario Outline: A ChatGPT sign-in that ends unfinished keeps only the login the user already had
+    Given <before>
+    And Codex is checking a ChatGPT account the user approved with OpenAI
+    When <ending>
+    Then the ChatGPT sign-in ends saying "<message>"
+    And <after>
+
+    Examples:
+      | before                                                                     | ending                               | message                                       | after                                            |
+      | the user has a ChatGPT plan and Codex is not signed in on the environment | the user cancels the ChatGPT sign-in | ChatGPT sign-in was cancelled.                | no ChatGPT account was connected to the instance |
+      | the user has a ChatGPT plan and Codex is not signed in on the environment | the ChatGPT sign-in expires          | ChatGPT sign-in expired. Start sign-in again. | no ChatGPT account was connected to the instance |
+      | Codex is connected with a ChatGPT account                                  | the user cancels the ChatGPT sign-in | ChatGPT sign-in was cancelled.                | Codex is still signed in with the account it had |
+
   # The MC carries the email apart from every text a client shows as is (the account's
   # `email`, the sign-in method's `accountEmail`), so the clients can hide it.
   @mc @shared @backlog-desktop @backlog-mobile @priority-low
@@ -1248,6 +1267,14 @@ Feature: Codex
     When Codex reroutes the turn to "gpt-5.4-mini"
     Then the run records "gpt-5.4-mini" as the model it ran on
     And the thread shows the notice "This turn runs on gpt-5.4-mini, not the selected gpt-5.4."
+
+  # Behind a proxy (CLIProxyAPI and the like) Codex names the model it asked for, not the one
+  # the upstream answered with. The proxy's response says which, but Codex does not pass it on.
+  @backlog @mc
+  Scenario: A Codex turn behind a proxy records the model the upstream answered with
+    Given Codex runs behind a proxy that answers "gpt-5.4" with "gpt-5.4-2026-11-01"
+    When a Codex turn settles
+    Then the run records "gpt-5.4-2026-11-01" as the model it ran on
 
   @mc
   Scenario: Codex without the HAL-C2 tools is given no HAL-C2 instructions

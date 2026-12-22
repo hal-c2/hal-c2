@@ -12,6 +12,8 @@ import {
   markdownLines,
   mermaidFenceSource,
   plainText,
+  sliceChunks,
+  styled,
   wrapChunks,
 } from "./styledText.ts";
 
@@ -451,5 +453,14 @@ describe("wrapChunks", () => {
       ["ab", "cd", "efgh"],
       ["ijk ok"],
     ]);
+  });
+});
+
+describe("sliceChunks", () => {
+  it("keeps the cells from a column on, across styled parts", () => {
+    const text = styled(chunk("abcd", { fg: THEME.accent }), chunk("efgh"));
+    expect(plainText(sliceChunks(text, 2, 4))).toBe("cdef");
+    expect(plainText(sliceChunks(text, 6, 10))).toBe("gh");
+    expect(plainText(sliceChunks(text, 20, 4))).toBe("");
   });
 });

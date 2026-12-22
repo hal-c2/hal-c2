@@ -292,3 +292,76 @@ fn an_environment_that_comes_online_is_listed_and_closing_forgets_the_lists() {
     assert_eq!(closed["open"], false);
     assert_eq!(closed["groups"], json!([]));
 }
+
+/// A `shell.rows` frame from MC `a` (env-1) carrying thread `id`.
+fn thread_row(hub: &Hub, id: &str, extra: Json) {
+    let mut fields = json!({"id": id, "projectId": "p1", "title": id,
+        "createdAt": "2026-03-01T12:00:00Z", "updatedAt": "2026-03-01T12:00:00Z"});
+    for (key, value) in extra.as_object().unwrap() {
+        fields[key] = value.clone();
+    }
+    hub.mc.frame(
+        &hub.engine,
+        "shell",
+        "",
+        json!({"t": "shell.rows", "mc": "a", "rows": [[id, "thread", fields]]}),
+    );
+}
+
+/// How often env-1 was asked for its archived threads.
+fn asked(hub: &Hub) -> usize {
+    hub.mc
+        .calls
+        .borrow()
+        .iter()
+        .filter(|(e, m, _)| e == "env-1" && m == METHOD)
+        .count()
+}
+
+fn answered_with(hub: &Hub, threads: Json) {
+    hub.mc.answer_on(
+        &hub.engine,
+        "env-1",
+        METHOD,
+        Ok(json!({"projects": [{"id": "p1", "title": "Alpha"}], "threads": threads})),
+    );
+    hub.mc
+        .answer_on(&hub.engine, "env-2", METHOD, Ok(json!({})));
+}
+
+#[test]
+fn the_open_list_follows_threads_archived_and_deleted_on_other_devices() {
+    let hub = hub();
+    cluster(&hub);
+    open(&hub);
+    answered_with(&hub, json!([]));
+    let once = asked(&hub);
+
+    // A thread row that archives nothing asks for nothing.
+    thread_row(&hub, "t9", json!({}));
+    assert_eq!(asked(&hub), once);
+
+    // Archived on another device: the open list asks again and shows it.
+    let archived = json!({"archivedAt": "2026-03-10T11:00:00Z"});
+    thread_row(&hub, "t9", archived.clone());
+    assert_eq!(asked(&hub), once + 1);
+    let mut t9 = archived.clone();
+    t9["id"] = json!("t9");
+    t9["projectId"] = json!("p1");
+    t9["title"] = json!("Elsewhere");
+    t9["createdAt"] = json!("2026-03-01T12:00:00Z");
+    answered_with(&hub, json!([t9]));
+    assert_eq!(titles(&page(&hub)["groups"][0]), ["Elsewhere"]);
+
+    // Deleted on another device: asked again, and gone.
+    thread_row(&hub, "t9", json!({"deletedAt": "2026-03-10T11:30:00Z"}));
+    assert_eq!(asked(&hub), once + 2);
+    answered_with(&hub, json!([]));
+    assert_eq!(page(&hub)["groups"], json!([]));
+    assert_eq!(page(&hub)["open"], true);
+
+    // Closed, the rows ask for nothing.
+    hub.dispatch("settings.navigate", json!({"to": "/settings/general"}));
+    thread_row(&hub, "t8", archived);
+    assert_eq!(asked(&hub), once + 2);
+}

@@ -59,6 +59,7 @@ defmodule HalC2.PluginSettingsProofTest do
       "HalC2.Plugins handle_cast {:forget_flow, _}" => @lifecycle,
       "HalC2.Plugins handle_cast {:denied, _, _}" => @lifecycle,
       "HalC2.Plugins handle_cast {:provider_account, _}" => @lifecycle,
+      "HalC2.Plugins handle_cast {:provider_models, _}" => @lifecycle,
       "HalC2.Plugins handle_cast :sync_provider_routes" => @lifecycle,
       "HalC2.Plugins handle_info _" => "ignores what it does not know",
       "HalC2.Plugins handle_info :release_instances" =>

@@ -2,8 +2,10 @@
 #   plugins/cliproxyapi/plugin.json (the providers:configure permission, the settings, the page)
 #   plugins/cliproxyapi/mc/cliproxyapi.ex (the MC part: run or connect, the drain, the page's calls, the instances)
 #   plugins/cliproxyapi/mc/proxy.ex (the cli-proxy-api process: start, restart with backoff, stop by its pid)
-#   plugins/cliproxyapi/mc/release.ex (the pinned release, its download and checksum)
+#   plugins/cliproxyapi/mc/release.ex (the tested release, the one the user chose, their download and checksum)
 #   plugins/cliproxyapi/mc/instances.ex (standalone providers and local-provider takeover routes)
+#   plugins/cliproxyapi/mc/models.ex (whose each model the proxy serves is, its version and name, the aliases)
+#   apps/server-ex/lib/hal_c2/plugins/provider_routes.ex (the models a plugin's proxy serves, per instance)
 #   plugins/cliproxyapi/mc/oauth.ex (redirect and device OAuth providers and sign-in state)
 #   plugins/cliproxyapi/mc/config.ex (managed config overlaid on preserved user sections)
 #   plugins/cliproxyapi/mc/usage.ex (usage summed per hour, account and model)
@@ -11,7 +13,8 @@
 #   apps/server-ex/lib/hal_c2/usage.ex (plugin sources in server.getUsageSummary)
 #   plugins/cliproxyapi/mc/requests.ex (sanitized recent requests and KPI summaries)
 #   plugins/cliproxyapi/ui/CliProxyApiPage.ljos (the page)
-#   CLIProxyAPI v8.1.29, router-for-me/CLIProxyAPI: internal/api/server_management_v8.go, config.example.yaml
+#   CLIProxyAPI v8.1.35, router-for-me/CLIProxyAPI: internal/api/server_management_v8.go, config.example.yaml,
+#     docs/management-api-v8.md, and its release notes from v8.1.30 to v8.1.35
 #   docs/user/plugins.md (CLIProxyAPI)
 #
 # The MC scenarios run from apps/server-ex with
@@ -126,20 +129,20 @@ Feature: CLIProxyAPI
       When the user sets the CLIProxyAPI port to 18561
       Then the proxy runs on port 18561
 
-  Rule: Without a binary of its own, the plugin downloads the pinned release and checks it first
+  Rule: Without a binary of its own, the plugin downloads the release it was tested with and checks it first
 
     @mc
-    Scenario: The pinned release is downloaded, checked against its checksums and run
-      Given the CLIProxyAPI 8.1.29 release for this machine, with its checksums
+    Scenario: The tested release is downloaded, checked against its checksums and run
+      Given the CLIProxyAPI 8.1.35 release for this machine, with its checksums
       And the CLIProxyAPI plugin is set to run without a binary
       When the user turns the CLIProxyAPI plugin on
-      Then the proxy runs from "bin/8.1.29/cli-proxy-api" in the plugin's data folder
+      Then the proxy runs from "bin/8.1.35/cli-proxy-api" in the plugin's data folder
       And the page shows the proxy "running"
-      And the page shows the proxy running CLIProxyAPI 8.1.29
+      And the page shows the proxy running CLIProxyAPI 8.1.35, the tested release
 
     @mc
     Scenario: A download that does not match the checksums is not installed
-      Given the CLIProxyAPI 8.1.29 release for this machine, with a checksum that does not match it
+      Given the CLIProxyAPI 8.1.35 release for this machine, with a checksum that does not match it
       And the CLIProxyAPI plugin is set to run without a binary
       When the user turns the CLIProxyAPI plugin on
       Then the page shows the proxy "failed" saying "does not match the release's checksum"
@@ -147,7 +150,7 @@ Feature: CLIProxyAPI
       And no proxy has run
 
     @mc
-    Scenario: A newer release is announced, never installed
+    Scenario: A newer release is offered, never downloaded until the user asks
       Given CLIProxyAPI 8.2.0 is released
       And the CLIProxyAPI plugin runs the fake binary
       Then the page offers CLIProxyAPI "8.2.0" as an update
@@ -155,7 +158,7 @@ Feature: CLIProxyAPI
 
     @mc
     Scenario: Switching to Connect while the release downloads connects at once
-      Given the CLIProxyAPI 8.1.29 release for this machine, with its checksums
+      Given the CLIProxyAPI 8.1.35 release for this machine, with its checksums
       And the fake CLIProxyAPI holds its release downloads
       And the CLIProxyAPI plugin is set to run without a binary
       When the user turns the CLIProxyAPI plugin on
@@ -164,6 +167,71 @@ Feature: CLIProxyAPI
       Then the page shows the proxy "connected"
       And the proxy lets agents in with the plugin's client key
       And no proxy has run
+
+  Rule: The user updates the proxy from the page, and goes back to the tested release
+
+    CLIProxyAPI releases often. The page offers a newer release than the one the plugin
+    was tested with; the user's choice is kept in the plugin's data folder and runs
+    until they go back, or until the plugin is updated to a tested release at least as
+    new. Only the releases the plugin downloads are switched: a binary in its settings
+    or on PATH is the user's to update.
+
+    @mc
+    Scenario: Updating to the newer release runs it, and it still runs after a restart
+      Given the CLIProxyAPI 8.1.35 release for this machine, with its checksums
+      And the CLIProxyAPI 8.2.0 release for this machine, with its checksums
+      And CLIProxyAPI 8.2.0 is released
+      And the CLIProxyAPI plugin runs without a binary
+      When the user updates CLIProxyAPI to 8.2.0 on the page
+      Then the proxy runs from "bin/8.2.0/cli-proxy-api" in the plugin's data folder
+      And the page shows the proxy running CLIProxyAPI 8.2.0, not the tested 8.1.35
+      And the page offers no update
+      When the user turns the CLIProxyAPI plugin off and on again
+      Then the proxy runs from "bin/8.2.0/cli-proxy-api" in the plugin's data folder
+      And the page shows the proxy running CLIProxyAPI 8.2.0, not the tested 8.1.35
+
+    @mc
+    Scenario: Going back to the tested release runs it again without downloading it
+      Given the CLIProxyAPI 8.1.35 release for this machine, with its checksums
+      And the CLIProxyAPI 8.2.0 release for this machine, with its checksums
+      And CLIProxyAPI 8.2.0 is released
+      And the CLIProxyAPI plugin runs without a binary
+      And the user updates CLIProxyAPI to 8.2.0 on the page
+      When the user goes back to CLIProxyAPI 8.1.35 on the page
+      Then the proxy runs from "bin/8.1.35/cli-proxy-api" in the plugin's data folder
+      And the page shows the proxy running CLIProxyAPI 8.1.35, the tested release
+      And the page offers CLIProxyAPI "8.2.0" as an update
+      And CLIProxyAPI 8.1.35 was downloaded once
+      And nothing of CLIProxyAPI 8.2.0 is left in the plugin's data folder
+      When the user turns the CLIProxyAPI plugin off and on again
+      Then the proxy runs from "bin/8.1.35/cli-proxy-api" in the plugin's data folder
+
+    @mc
+    Scenario: An update that does not match its checksums leaves the proxy running
+      Given the CLIProxyAPI 8.1.35 release for this machine, with its checksums
+      And the CLIProxyAPI 8.2.0 release for this machine, with a checksum that does not match it
+      And CLIProxyAPI 8.2.0 is released
+      And the CLIProxyAPI plugin runs without a binary
+      When the user updates CLIProxyAPI to 8.2.0 on the page
+      Then the page says CLIProxyAPI 8.2.0 was not installed, saying "does not match the release's checksum"
+      And the same proxy still runs from "bin/8.1.35/cli-proxy-api" in the plugin's data folder
+      And nothing of CLIProxyAPI 8.2.0 is left in the plugin's data folder
+      When the user turns the CLIProxyAPI plugin off and on again
+      Then the proxy runs from "bin/8.1.35/cli-proxy-api" in the plugin's data folder
+
+    @mc
+    Scenario: A binary set in the settings wins over the release the user chose
+      Given the CLIProxyAPI 8.1.35 release for this machine, with its checksums
+      And the CLIProxyAPI 8.2.0 release for this machine, with its checksums
+      And CLIProxyAPI 8.2.0 is released
+      And the CLIProxyAPI plugin runs without a binary
+      And the user updates CLIProxyAPI to 8.2.0 on the page
+      When the user sets the CLIProxyAPI plugin to run the fake binary
+      Then the proxy runs the binary it was set to
+      When the user tries to go back to CLIProxyAPI 8.1.35 on the page
+      Then the page refuses, saying "switches only the releases it downloads"
+      When the user clears the CLIProxyAPI plugin's binary
+      Then the proxy runs from "bin/8.2.0/cli-proxy-api" in the plugin's data folder
 
   Rule: Connect uses a proxy the user runs, with its management key
 
@@ -702,6 +770,107 @@ Feature: CLIProxyAPI
       When the user enables local provider takeover only for "qwen"
       Then the page shows local provider "qwen" as "not_installed" on "qwen"
 
+  Rule: The Claude and Codex pickers list what the proxy serves
+
+    An agent's CLI knows only the models it was built with: Claude Code runs "opus" as
+    the Opus of its own release, and Codex never asks a proxy what it serves. The
+    plugin reads that from the proxy, and the pickers of the instances that go through
+    it list those models beside the CLI's. "opus", "sonnet", "haiku" and "fable" run the
+    newest one the proxy serves. The other providers' pickers are their agents' own.
+
+    @mc
+    Scenario: Claude lists the proxy's models, and "opus" runs its newest Opus
+      Given the installed Claude lists its models
+      And the fake CLIProxyAPI serves the models "claude-opus-5-5, claude-opus-5-6, claude-opus-5-5-high, claude-sonnet-5-6, claude-3-5-haiku-20241022, gemini-3.1-pro, gpt-6.3-astra"
+      When the CLIProxyAPI plugin runs the fake binary
+      Then the model picker of "plugin_cliproxyapi_claude" comes to list:
+        | model                     | name                   | runs              | older |
+        | opus                      | Opus 5.6               | claude-opus-5-6   | no    |
+        | sonnet                    | Sonnet 5.6             | claude-sonnet-5-6 | no    |
+        | claude-opus-5-5           | Claude Opus 5.5        |                   | yes   |
+        | claude-opus-5-5-high      | Claude Opus 5.5 (High) |                   | yes   |
+        | claude-3-5-haiku-20241022 | Claude Haiku 3.5       |                   | no    |
+      And the model picker of "plugin_cliproxyapi_claude" does not list "gemini-3.1-pro"
+      And the model picker of "plugin_cliproxyapi_claude" does not list "gpt-6.3-astra"
+      And the model picker of "claudeAgent" does not list "claude-opus-5-5-high"
+      And the agent of "claudeAgent" runs its own models
+
+    @mc
+    Scenario: Codex lists the OpenAI models the proxy serves that it does not know
+      Given the installed Claude lists its models
+      And the fake CLIProxyAPI serves the models "claude-opus-5-6, gpt-7, gpt-7.1-codex, gpt-image-2, codex-auto-review"
+      When the CLIProxyAPI plugin runs the fake binary
+      Then the model picker of "plugin_cliproxyapi_codex" comes to list:
+        | model         | name          | runs | older |
+        | gpt-7         | GPT-7         |      | no    |
+        | gpt-7.1-codex | GPT-7.1-Codex |      | no    |
+      And the model picker of "plugin_cliproxyapi_codex" does not list "claude-opus-5-6"
+      And the model picker of "plugin_cliproxyapi_codex" does not list "gpt-image-2"
+      And the model picker of "plugin_cliproxyapi_codex" does not list "codex-auto-review"
+      And the model picker of "codex" does not list "gpt-7"
+
+    @mc
+    Scenario: The proxy is asked again when its accounts change, not on every round
+      Given the installed Claude lists its models
+      And the fake CLIProxyAPI serves the models "claude-opus-5-5"
+      And the CLIProxyAPI plugin runs the fake binary
+      When the CLIProxyAPI plugin's timer comes round 3 times
+      Then the proxy was asked for its models 2 times
+      When a new account "new@example.com" on the fake CLIProxyAPI brings the model "claude-opus-5-6"
+      And the CLIProxyAPI plugin's timer comes round 3 times
+      Then the proxy was asked for its models 4 times
+      And the model picker of "plugin_cliproxyapi_claude" comes to list:
+        | model | name     | runs            | older |
+        | opus  | Opus 5.6 | claude-opus-5-6 | no    |
+
+    @mc
+    Scenario: Refreshing the providers' models asks the proxy again
+      Given the installed Claude lists its models
+      And the fake CLIProxyAPI serves the models "claude-opus-5-5"
+      And the CLIProxyAPI plugin runs the fake binary
+      When the fake CLIProxyAPI serves the models "claude-opus-5-5, claude-opus-5-6"
+      And the user refreshes the models of "plugin_cliproxyapi_claude"
+      Then the model picker of "plugin_cliproxyapi_claude" comes to list:
+        | model | name     | runs            | older |
+        | opus  | Opus 5.6 | claude-opus-5-6 | no    |
+
+    @mc
+    Scenario: A proxy that will not say what it serves changes nothing
+      Given the installed Claude lists its models
+      And the fake CLIProxyAPI serves the models "claude-opus-5-6"
+      And the CLIProxyAPI plugin runs the fake binary
+      And the model picker of "plugin_cliproxyapi_claude" comes to list:
+        | model | name     | runs            | older |
+        | opus  | Opus 5.6 | claude-opus-5-6 | no    |
+      When the fake CLIProxyAPI refuses agents saying "Invalid API key"
+      And the page refreshes
+      Then the page shows the proxy "running"
+      And the model picker of "plugin_cliproxyapi_claude" comes to list:
+        | model | name     | runs            | older |
+        | opus  | Opus 5.6 | claude-opus-5-6 | no    |
+
+    @mc
+    Scenario: An Opus the user set for the instance stands
+      Given the installed Claude lists its models
+      And the fake CLIProxyAPI serves the models "claude-opus-5-5, claude-opus-5-6"
+      And the CLIProxyAPI plugin runs the fake binary
+      When the user sets "ANTHROPIC_DEFAULT_OPUS_MODEL" to "claude-opus-5-5" on "plugin_cliproxyapi_claude"
+      Then the model picker of "plugin_cliproxyapi_claude" comes to list:
+        | model | name            | runs            | older |
+        | opus  | claude-opus-5-5 | claude-opus-5-5 | no    |
+
+    @mc
+    Scenario: A local Claude taken over lists the proxy's models until takeover ends
+      Given the installed Claude lists its models
+      And the fake CLIProxyAPI serves the models "claude-opus-5-6, claude-opus-5-5-high"
+      And the CLIProxyAPI plugin runs the fake binary
+      When the user enables local provider takeover
+      Then the agent of "claudeAgent" runs "opus" as "claude-opus-5-6"
+      And the model picker of "claudeAgent" lists "claude-opus-5-5-high"
+      When the user disables local provider takeover
+      Then the agent of "claudeAgent" runs its own models
+      And the model picker of "claudeAgent" does not list "claude-opus-5-5-high"
+
   Rule: Credential health actions and request observability stay safe to show
 
     @mc @desktop @mobile @backlog-mobile
@@ -735,16 +904,33 @@ Feature: CLIProxyAPI
       When the user sets the CLIProxyAPI port to 18562
       Then the proxy config preserves user sections and the routing strategy "fill-first"
 
+    @mc
+    Scenario: A routing strategy is chosen on a proxy whose config has none yet
+      Given the CLIProxyAPI plugin runs the fake binary
+      When the user chooses the "fill-first" routing strategy
+      Then the page shows the routing strategy "fill-first"
+
   Rule: The page shows the proxy and what it holds
 
     @desktop @mobile
     Scenario: The page shows the proxy, its accounts, usage, keys and log
       Given the CLIProxyAPI page with the proxy running and the "claude" account "user@example.com"
-      Then the page shows the proxy running CLIProxyAPI 8.1.29
+      Then the page shows the proxy running CLIProxyAPI 8.1.35
       And the page lists the account "user@example.com"
       And the page shows usage for "user@example.com"
       And the page shows the "claude" key "sk-a…mnop"
       And the page shows the log line "POST /v1/messages 200"
+
+    @desktop @mobile @backlog-desktop @backlog-mobile
+    Scenario: The page updates the proxy to a newer release and offers the way back
+      Given the CLIProxyAPI page with the proxy running and CLIProxyAPI "8.1.36" released
+      Then the page says CLIProxyAPI "8.1.36" is out and offers to update to it
+      When the user updates to the newer release on the page
+      Then the page asked the MC to run CLIProxyAPI "8.1.36"
+      And the page shows the proxy running CLIProxyAPI "8.1.36", not the tested release
+      When the user goes back to the tested release on the page
+      Then the page asked the MC to run CLIProxyAPI "8.1.35"
+      And the page shows the proxy running CLIProxyAPI "8.1.35"
 
     @desktop @mobile @backlog-mobile
     Scenario: The page says why the proxy is not running

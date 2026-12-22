@@ -24,6 +24,10 @@ defmodule HalC2.GitActions do
   alias HalC2.TextGeneration.Style
 
   @commit_actions ~w(commit commit_push commit_push_pr)
+  # A commit and a push run the repository's hooks, which may run a project's tests, and
+  # a push sends its objects (LFS ones too) over whatever link there is: they get half
+  # an hour (`:git_hook_timeout`), enough for that and still an end to one that hangs.
+  @hook_timeout 1_800_000
   # How much of a thread's history a pull request writer is given.
   @thread_history_chars 8_000
 
@@ -51,7 +55,7 @@ defmodule HalC2.GitActions do
     Process.put(:git_action_thread, input["threadId"])
 
     try do
-      result = CheckoutLock.run(cwd, "git.runStackedAction", fn -> run_action(input, emit) end)
+      result = CheckoutLock.run(cwd, "git.runStackedAction", fn -> bounded(input, emit) end)
       link_created(input["threadId"], result["pr"])
       emit.(%{"kind" => "action_finished", "result" => result})
       {:ok, result}
@@ -98,6 +102,18 @@ defmodule HalC2.GitActions do
   end
 
   defp link_created(_thread_id, _pr), do: :ok
+
+  # Every git the action runs gets a checkout's limit (`Vcs.worktree_timeout/0`, as
+  # staging runs the clean filters) unless it names its own, as the commit and the
+  # push do; one past it fails the action, naming the git.
+  defp bounded(input, emit) do
+    case Git.bounded(Vcs.worktree_timeout(), fn -> run_action(input, emit) end) do
+      {:ok, result} -> result
+      {:error, reason} -> fail!(reason)
+    end
+  end
+
+  defp hook_timeout, do: Application.get_env(:hal_c2, :git_hook_timeout, @hook_timeout)
 
   defp stringify(map), do: Map.new(map, fn {k, v} -> {to_string(k), v} end)
 
@@ -300,20 +316,33 @@ defmodule HalC2.GitActions do
   # show the exit first. Not fd 2: a git a hook runs inherits the target, and would
   # write its trace into output the hook reads. Returns `{exit status, stderr without
   # the trace}`.
+  # A commit past `hook_timeout/0` is stopped, the hook it was running with it.
   defp traced_commit(cwd, args, emit) do
-    {status, trace} =
-      (HalC2.Git.env_prefix() ++ ["sh", "-c", ~s(exec git "$@" 3>&2), "git" | args])
-      |> Exile.stream(
-        cd: cwd,
-        env: HalC2.Subprocess.Env.overlay([{"GIT_TRACE2_EVENT", "3"}]),
-        stderr: :consume,
-        ignore_epipe: true
-      )
-      |> Enum.reduce({nil, %{sid: nil, hook: nil, children: %{}, err: [], pending: %{}}}, fn
-        {:exit, {:status, status}}, {_, trace} -> {status, trace}
-        {:exit, _}, {_, trace} -> {1, trace}
-        {stream, data}, {status, trace} -> {status, trace_chunk(emit, trace, stream, data)}
+    argv = HalC2.Git.env_prefix() ++ ["sh", "-c", ~s(exec git "$@" 3>&2), "git" | args]
+
+    streamed =
+      Git.stopping(argv, hook_timeout(), fn argv, env ->
+        argv
+        |> Exile.stream(
+          cd: cwd,
+          env: HalC2.Subprocess.Env.overlay([{"GIT_TRACE2_EVENT", "3"} | env]),
+          stderr: :consume,
+          ignore_epipe: true
+        )
+        |> Enum.reduce({nil, %{sid: nil, hook: nil, children: %{}, err: [], pending: %{}}}, fn
+          {:exit, {:status, status}}, {_, trace} -> {status, trace}
+          {:exit, _}, {_, trace} -> {1, trace}
+          {stream, data}, {status, trace} -> {status, trace_chunk(emit, trace, stream, data)}
+        end)
+        |> then(&{:ok, &1})
       end)
+
+    {status, trace} =
+      case streamed do
+        {:ok, {:ok, traced}} -> traced
+        {:exit, reason} -> fail!("git commit exited: #{inspect(reason)}")
+        :timeout -> fail!("git commit timed out after #{hook_timeout()} ms")
+      end
 
     trace =
       Enum.reduce(trace.pending, trace, fn {stream, rest}, trace ->
@@ -1604,7 +1633,7 @@ defmodule HalC2.GitActions do
   end
 
   defp push!(cwd, args, remote) do
-    case Git.run(cwd, args, max_bytes: 256 * 1024) do
+    case Git.run(cwd, args, max_bytes: 256 * 1024, timeout: hook_timeout()) do
       {:ok, %{status: 0}} ->
         :ok
 

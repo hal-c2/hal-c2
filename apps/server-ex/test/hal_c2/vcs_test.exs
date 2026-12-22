@@ -593,6 +593,45 @@ defmodule HalC2.VcsTest do
 
       assert detail =~ "git rev-parse timed out after 500 ms"
     end
+
+    # hal-c2#3525: switching, creating a branch and `git init` are bounded too.
+    @tag timeout: 20_000
+    test "a switch is stopped, its checkout's children with it", %{repo: repo, git: git} do
+      git!(repo, ~w(branch other))
+      Application.put_env(:hal_c2, :worktree_timeout, 500)
+      block(git, ~s(*"checkout other"*))
+
+      assert {:error, %{"_tag" => "GitCommandError", "detail" => detail}} =
+               Vcs.switch_ref(%{"cwd" => repo, "refName" => "other"})
+
+      assert detail =~ "git checkout timed out after 500 ms"
+      refute alive?(String.trim(File.read!(git <> ".child")))
+      assert HalC2.Git.current_branch(repo) == "main"
+    end
+
+    @tag timeout: 20_000
+    test "creating a branch is told which git timed out", %{repo: repo, git: git} do
+      Application.put_env(:hal_c2, :vcs_status_limits, timeout: 500)
+      block(git, ~s(*"branch -- feature"*))
+
+      assert {:error, %{"_tag" => "GitCommandError", "detail" => detail}} =
+               Vcs.create_ref(%{"cwd" => repo, "refName" => "feature"})
+
+      assert detail =~ "git branch timed out after 500 ms"
+    end
+
+    @tag timeout: 20_000
+    test "an init is told it timed out", %{tmp_dir: dir, git: git} do
+      fresh = Path.join(dir, "fresh")
+      File.mkdir_p!(fresh)
+      Application.put_env(:hal_c2, :vcs_status_limits, timeout: 500)
+      block(git, ~s(*"init"))
+
+      assert {:error, %{"operation" => "vcs.init", "detail" => detail}} =
+               Vcs.init(%{"cwd" => fresh})
+
+      assert detail =~ "git init timed out after 500 ms"
+    end
   end
 
   # A git that blocks on a fifo in a child it records, on the runs `pattern` matches,
