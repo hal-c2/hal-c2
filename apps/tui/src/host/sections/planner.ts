@@ -18,12 +18,26 @@ import {
   type Run,
   runLabel,
   runTasks,
+  type RunChange,
 } from "./plannerRuns.ts";
+import {
+  barLine,
+  chartOf,
+  clampLeft,
+  gantt,
+  rangeText,
+  SLIDE,
+  dayOf,
+  shiftDate,
+  startCell,
+  type Gantt,
+} from "./plannerGantt.ts";
 import {
   columns,
   fieldLabel,
   fieldText,
   progressInput,
+  pullRequestRef,
   FIELDS,
   GROUPINGS,
   groups,
@@ -35,6 +49,7 @@ import {
   type PlanItem,
   type PlanView,
   sameView,
+  shown as shownTasks,
   slipText,
   SORTINGS,
   STATUSES,
@@ -82,7 +97,10 @@ interface Choice {
  * settings (edited, then saved or reverted), and its tasks as a board of columns or a
  * list of the fields it picks. A column or group folds with Enter or Space; a task opens
  * a panel that edits it and, on a board, moves it to another column as a dragged card
- * would. A Gantt view is listed: the terminal draws no chart. Actions start from the page
+ * would. A Gantt view is drawn in cells (`plannerGantt.ts`), its bars moved by a week from
+ * the task's panel, and a proposal's change drawn beside the bar it replaces on the run's
+ * page. A task's panel also links a pull request by `owner/name#12` or its web address.
+ * Actions start from the page
  * (on the plan) or a task's panel (on the task), and the runs page lists each run of the
  * machine with what it proposes, to apply or discard. Follows the plugin's `plan` and
  * `runs` topics, so the page redraws when either changes and only then.
@@ -310,6 +328,42 @@ export function plannerSection(host: SectionHost): SettingsSection {
     return items;
   };
 
+  // The chart's lines, built once per plan, view and window: ←/→ slide the window by redrawing
+  // only its cells, and a new view or zoom opens it on today again.
+  let drawn: { plan: Plan; key: string; chart: Gantt } | null = null;
+  let left: number | null = null;
+  let leftKey = "";
+  const windowOf = (current: Plan, view: PlanView, key: string) => {
+    if (leftKey !== key) {
+      left = null;
+      leftKey = key;
+    }
+    const chart = chartOf(current, view.zoom);
+    return clampLeft(chart, left ?? startCell(current, chart));
+  };
+  const ganttItems = (current: Plan, view: PlanView): SectionItem[] => {
+    const key = JSON.stringify([view.filter, view.sortBy, view.zoom, view.showDependencies]);
+    const at = windowOf(current, view, key);
+    if (drawn === null || drawn.plan !== current || drawn.key !== key || drawn.chart.left !== at)
+      drawn = {
+        plan: current,
+        key,
+        chart: gantt(current, shownTasks(current, view), {
+          zoom: view.zoom,
+          dependencies: view.showDependencies,
+          left: at,
+        }),
+      };
+    const { chart } = drawn;
+    if (chart.lines.length === 0) return [{ kind: "note", text: "No task matches the view." }];
+    return [
+      { kind: "note", text: rangeText(chart.chart, chart.left) },
+      { kind: "heading", text: chart.axis[0] },
+      { kind: "heading", text: chart.axis[1] },
+      ...chart.lines.map(({ item, text }) => taskRow(item, `task::${item.id}`, null, text)),
+    ];
+  };
+
   const mainPage = (): SectionPage => {
     const title = machine === "" ? "Planner" : `Planner · ${machine}`;
     if (problem !== null)
@@ -408,14 +462,8 @@ export function plannerSection(host: SectionHost): SettingsSection {
       { kind: "blank" },
     );
     if (view.layout === "board") items.push(...boardItems(current, view));
-    else {
-      if (view.layout === "gantt")
-        items.push({
-          kind: "note",
-          text: "The terminal draws no Gantt chart: the view's tasks are listed.",
-        });
-      items.push(...listItems(current, view));
-    }
+    else if (view.layout === "gantt") items.push(...ganttItems(current, view));
+    else items.push(...listItems(current, view));
     return { title, items };
   };
 
@@ -759,6 +807,43 @@ export function plannerSection(host: SectionHost): SettingsSection {
           ),
       },
     ];
+    // The Gantt chart's drag, from the keyboard: the bar a week earlier or later.
+    if (view.layout === "gantt" && (item.start || item.due)) {
+      for (const [id, label, days] of [
+        ["earlier", "Move the bar a week earlier", -7],
+        ["later", "Move the bar a week later", 7],
+      ] as const)
+        items.push({
+          kind: "row",
+          id: `shift:${id}`,
+          label,
+          run: () => {
+            const fields: Record<string, string> = {};
+            for (const key of ["start", "due"] as const) {
+              const moved = item[key] ? shiftDate(item[key]!, days) : null;
+              if (moved) fields[key] = moved;
+            }
+            update(item.id, fields);
+          },
+        });
+    }
+    items.push({
+      kind: "row",
+      id: "link",
+      label: "Link a pull request…",
+      run: () =>
+        ask("pull request", "", "owner/name#12 or its web address", (text) => {
+          const ref = pullRequestRef(text);
+          if (ref === null) {
+            host.status(
+              `"${text}" is not a pull request's address and cannot be linked.`,
+              "warning",
+            );
+            return;
+          }
+          void call("link", { itemId: item.id, pullRequest: ref });
+        }),
+    });
     items.push({
       kind: "row",
       id: "actions",
@@ -850,6 +935,45 @@ export function plannerSection(host: SectionHost): SettingsSection {
     items: runs.length === 0 ? [{ kind: "note", text: "No action has run." }] : runs.map(runRow),
   });
 
+  /** The bar a proposal would give each task, drawn under the one it has now. */
+  const proposalChart = (run: Run, kept: ReadonlyArray<RunChange>): SectionItem[] => {
+    if (run.status !== "proposed" || plan === null) return [];
+    const current = plan;
+    const moves = kept.flatMap((change) => {
+      const item = itemOf(change.itemId ?? "");
+      const fields = change.fields ?? {};
+      const dates = ["start", "due"].flatMap((key) =>
+        typeof fields[key] === "string" ? [fields[key] as string] : [],
+      );
+      return item && change.op === "update" && dates.length > 0
+        ? [{ item, proposed: { ...item, ...fields } as PlanItem, dates }]
+        : [];
+    });
+    if (moves.length === 0) return [];
+    const chart = chartOf(
+      current,
+      working?.zoom ?? "week",
+      moves.flatMap((move) => move.dates),
+    );
+    const from = clampLeft(
+      chart,
+      Math.floor(
+        (Math.min(...moves.flatMap((move) => move.dates.map((d) => dayOf(d) ?? Infinity))) -
+          chart.first) /
+          chart.cell,
+      ) - 4,
+    );
+    return [
+      { kind: "blank" },
+      { kind: "heading", text: "On the chart" },
+      { kind: "note", text: rangeText(chart, from) },
+      ...moves.flatMap(({ item, proposed }): SectionItem[] => [
+        { kind: "heading", text: barLine(chart, from, item), scroll: true },
+        { kind: "heading", text: barLine(chart, from, proposed, "  would be", true), scroll: true },
+      ]),
+    ];
+  };
+
   const runPage = (run: Run): SectionPage => {
     const key = run.id;
     const refusal = applies.refusal(key);
@@ -872,12 +996,30 @@ export function plannerSection(host: SectionHost): SettingsSection {
     if (run.summary) items.push({ kind: "blank" }, { kind: "note", text: run.summary });
     if (run.error) items.push({ kind: "note", text: run.error, tone: "error" });
     const kept = keptChanges(run);
-    if (kept.length > 0) {
+    const changes = run.changes ?? [];
+    if (run.status === "proposed" && changes.length > 0) {
+      // Each change can be dismissed, and kept again: the run applies only the kept ones.
+      items.push({ kind: "blank" }, { kind: "heading", text: "Proposes" });
+      for (const change of changes)
+        items.push({
+          kind: "row",
+          id: `change:${change.id ?? ""}`,
+          label: changeText(change, plan?.items),
+          ...(change.dismissed ? { value: "dismissed", tone: "dim" as const } : { clip: true }),
+          run: () =>
+            void call("dismissChange", {
+              runId: run.id,
+              changeId: change.id,
+              dismissed: change.dismissed !== true,
+            }),
+        });
+    } else if (kept.length > 0) {
       items.push({ kind: "blank" }, { kind: "heading", text: "Proposes" });
       for (const change of kept)
         items.push({ kind: "note", text: changeText(change, plan?.items), indent: 2 });
     } else if (run.status === "proposed" && run.health)
       items.push({ kind: "note", text: "It proposes a status update." });
+    items.push(...proposalChart(run, kept));
     if (refusal) items.push({ kind: "note", text: refusal, tone: "error" });
     items.push({ kind: "blank" });
     if (canApply(run))
@@ -1047,6 +1189,19 @@ export function plannerSection(host: SectionHost): SettingsSection {
         return true;
       }
       return false;
+    },
+    // ←/→ slide the open chart's window; elsewhere the host slides the page as before.
+    dispatch: (action) => {
+      if (action !== "section.scrollLeft" && action !== "section.scrollRight") return false;
+      const view = working;
+      if (!plan || !view || view.layout !== "gantt" || choice || pane || task || editing)
+        return false;
+      const chart = chartOf(plan, view.zoom);
+      left = clampLeft(
+        chart,
+        (left ?? startCell(plan, chart)) + (action === "section.scrollLeft" ? -SLIDE : SLIDE),
+      );
+      return true;
     },
     page: () => {
       if (choice) {
