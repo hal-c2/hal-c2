@@ -107,6 +107,7 @@
 #   https://github.com/pingdotgg/t3code/pull/35272
 #   https://github.com/pingdotgg/t3code/pull/24701
 #   https://github.com/pingdotgg/t3code/pull/36523
+#   https://github.com/hal-c2/hal-c2/issues/3706 (a process that died mid-turn lost its exit code, signal and last words)
 
 @plugin-opencode @mc
 Feature: OpenCode
@@ -692,7 +693,7 @@ Feature: OpenCode
   Scenario: An OpenCode event stream that ends fails the turn
     Given an OpenCode turn is streaming
     When the event stream ends unexpectedly
-    Then the turn fails saying OpenCode exited unexpectedly
+    Then the turn fails saying OpenCode was terminated by SIGKILL
     And the thread takes the next message
 
   # Upstream #30201: a server that accepted the event request but never answered it held the session
@@ -965,7 +966,20 @@ Feature: OpenCode
   Scenario: An OpenCode server that exits says its exit code
     Given an OpenCode turn is running on a local server
     When the OpenCode server exits with code 1
-    Then the turn fails saying "OpenCode server exited unexpectedly (1)."
+    Then the turn fails saying "OpenCode exited with code 1. Retry the turn; if it keeps failing, check the provider and server logs."
+
+  # hal-c2#3706: the turn named an exit code but neither a signal nor what the server printed.
+  Scenario Outline: An OpenCode process that dies mid-turn says how it ended
+    Given OpenCode is in the middle of a turn
+    When the OpenCode process <ends>
+    Then the turn's failure is "OpenCode <says>"
+    And the MC's log gives the same reason on one line
+
+    Examples:
+      | ends                                                    | says                                   |
+      | is killed with SIGABRT                                  | was terminated by SIGABRT              |
+      | exits with code 3                                       | exited with code 3                     |
+      | prints "bad key sk-test-12345678" and exits with code 1 | exited with code 1: bad key [redacted] |
 
   @backlog
   Scenario: An OpenCode failure that names no session fails every running turn

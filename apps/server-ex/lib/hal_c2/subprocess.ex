@@ -1200,6 +1200,7 @@ defmodule HalC2.Subprocess do
   @doc false
   def last_lines(text, lines \\ @tail_lines) do
     text
+    |> whole_lines(lines)
     |> String.replace(~r/\e\[[0-9;?]*[A-Za-z]/, "")
     |> String.replace_invalid()
     |> String.split(~r/\r?\n/)
@@ -1208,6 +1209,17 @@ defmodule HalC2.Subprocess do
     |> then(&if lines == :all, do: &1, else: Enum.take(&1, -lines))
     |> Enum.join("\n")
   end
+
+  # A tail as long as is kept starts inside a line, maybe inside a key that nothing
+  # would then recognize: that line goes, unless it is the only one.
+  defp whole_lines(text, lines) when is_integer(lines) and byte_size(text) >= @tail_bytes do
+    case :binary.split(text, "\n") do
+      [_part, rest] when rest != "" -> rest
+      _ -> text
+    end
+  end
+
+  defp whole_lines(text, _lines), do: text
 
   @doc """
   Splits `partial <> data` into whole lines and keeps those that start with

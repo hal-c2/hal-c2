@@ -953,8 +953,14 @@ defmodule HalC2.CodexTurnEndPropTest do
       (expected.pt == nil or seen.pt == expected.pt) and
       (name != :recover or seen.on_time) and
       (name != :next_turn or seen.restarted == (state.upgraded or state.phase == :ended)) and
-      stopped_by?(state, call, seen)
+      stopped_by?(state, call, seen) and died?(state, call, seen)
   end
+
+  # A run whose app-server died says how it ended.
+  defp died?(%{phase: :running}, {:call, _, :end_turn, [:stream]}, seen),
+    do: String.starts_with?(seen.failure || "", "Codex was terminated by SIGKILL. ")
+
+  defp died?(_state, _call, _seen), do: true
 
   # A turn Codex reports interrupted reads as stopped by the hook that stopped it.
   defp stopped_by?(%{phase: :running} = state, {:call, _, :end_turn, [:interrupted]}, seen),
@@ -1566,6 +1572,7 @@ defmodule HalC2.CodexTurnEndPropTest do
 
     %{
       run: run["status"],
+      failure: run["failure"],
       stopped_by: turn_items["turn-item:run:#{run["id"]}:signal:interrupt-result"]["message"],
       earlier: earlier,
       subs: Enum.map(subagents, & &1["status"]),

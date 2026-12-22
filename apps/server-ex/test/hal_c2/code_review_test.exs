@@ -4871,6 +4871,32 @@ defmodule HalC2.CodeReviewTest do
     assert review()["status"] in ~w(queued running)
   end
 
+  # hal-c2#3706: a program's last words are in its turn's failure. Read as a usage limit,
+  # they paused every review and queued this one again, each time it exited.
+  test "a review whose provider exited fails, whatever limit its last words name" do
+    for exit <- [
+          "Codex exited with code 1: 429 Too Many Requests: rate limit reached",
+          "ACP process exited with code 1\nquota exceeded"
+        ] do
+      {:ok, _} = call("start", %{"repository" => "acme/api", "number" => 1})
+      settle()
+      assert %{"status" => "running", "threadId" => thread_id} = review()
+
+      event = %{
+        "type" => "turn.finished",
+        "threadId" => thread_id,
+        "status" => "failed",
+        "error" => exit
+      }
+
+      :ok = apply(@server, :handle_event, [event, %{}])
+      settle()
+      assert %{"status" => "failed", "error" => error} = review()
+      assert error =~ exit
+      refute GenServer.call(@server, :snapshot)["problem"]
+    end
+  end
+
   @tag sandbox: [hang: true]
   test "an approval given again after a run stopped at a usage limit queues the review again",
        context do

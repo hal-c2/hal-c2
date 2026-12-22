@@ -30,7 +30,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   import HalC2.Orchestration.TurnWriter
 
-  alias HalC2.Claude.{Budget, Ending}
+  alias HalC2.Claude.Budget
   alias HalC2.Claude.LiveSettings
   alias HalC2.Claude.Provider
   alias HalC2.Subprocess.Durable
@@ -45,6 +45,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     UserFacingErrors
   }
 
+  alias HalC2.ProviderEnding
   alias HalC2.StreamState
 
   @state_version 14
@@ -643,7 +644,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
       {:error, reason} ->
         Logger.warning(
-          "claude #{state.thread_id}: the turn failed to start: #{Ending.summary(reason)}"
+          "claude #{state.thread_id}: the turn failed to start: #{ProviderEnding.summary(reason)}"
         )
 
         unsent(state, turn)
@@ -1251,8 +1252,8 @@ defmodule HalC2.Claude.ThreadRuntime do
   def handle_info({:EXIT, session, reason}, %{session: session} = state) do
     stopped? = state.turn != nil and state.interrupted
 
-    if not stopped? and not HalC2.Orchestration.Recovery.stopping?(),
-      do: log_ending(state, reason)
+    if not stopped?,
+      do: ProviderEnding.log("claude", state.thread_id, state.turn != nil, reason)
 
     state =
       cond do
@@ -1271,11 +1272,11 @@ defmodule HalC2.Claude.ThreadRuntime do
         state.turn && prompt_unstarted?(state) ->
           HalC2.ProviderCli.failover(Map.get(state, :started), reason)
           unsent(state, state.turn)
-          finish(state, "failed", Ending.failure(reason))
+          finish(state, "failed", ProviderEnding.failure("Claude", reason))
           %{state | turn: nil, items: %{}, blocks: %{}, requests: %{}}
 
         state.turn ->
-          end_turn(state, "failed", Ending.failure(reason))
+          end_turn(state, "failed", ProviderEnding.failure("Claude", reason))
 
         # Between turns the exit cut off the background work it ran, as a release does.
         true ->
@@ -1285,7 +1286,12 @@ defmodule HalC2.Claude.ThreadRuntime do
     # A wake waiting for its run ends there, cut short, and the work it started with it.
     wake =
       if match?(%{buffer: [_ | _]}, state.wake),
-        do: Map.merge(state.wake, %{open: false, cut: "failed", failure: Ending.failure(reason)})
+        do:
+          Map.merge(state.wake, %{
+            open: false,
+            cut: "failed",
+            failure: ProviderEnding.failure("Claude", reason)
+          })
 
     {:noreply, %{state | session: nil, wake: wake}}
   end
@@ -5387,22 +5393,11 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp prompt_unstarted?(_state), do: false
 
-  # The CLI went without being asked to: why, for the server log its turn's failure
-  # points at.
-  defp log_ending(state, reason) do
-    {level, during} = if state.turn, do: {:warning, "its turn"}, else: {:info, "no turn"}
-
-    Logger.log(
-      level,
-      "claude #{state.thread_id}: the session ended during #{during}: #{Ending.summary(reason)}"
-    )
-  end
-
   # The run's failure when its session could not start: how its program ended, or why
-  # none was started, without the terms such a reason may hold (`Ending.summary/1`).
-  defp start_refused({:shutdown, _} = reason), do: Ending.failure(reason)
+  # none was started, without the terms such a reason may hold (`ProviderEnding.summary/1`).
+  defp start_refused({:shutdown, _} = reason), do: ProviderEnding.failure("Claude", reason)
   defp start_refused(why) when is_binary(why), do: start_failure("Claude", why)
-  defp start_refused(reason), do: start_failure("Claude", Ending.summary(reason))
+  defp start_refused(reason), do: start_failure("Claude", ProviderEnding.summary(reason))
 
   # Where a Claude that cannot be started is fixed.
   defp binary_hint, do: HalC2.Subprocess.Priority.binary_hint("Claude")
