@@ -1257,7 +1257,7 @@ Feature: Agent code review
         | it used up its token budget    | it used up its token budget                      |
         | the MC lost track of its lease | its sandbox closed when its lease was lost       |
 
-    @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-desktop @backlog-mobile
     Scenario: A sandboxed review says so, and offers to stop it
       Given a review of #12 is running in a sandbox
       When the user opens the review's thread
@@ -1754,7 +1754,7 @@ Feature: Agent code review
 
     # #1801, #1802: the agent read a pull request anyone can open, so what it wrote is
     # untrusted. The page's QML tests cover this (tst_ReviewsPage); the runners' steps are #1808.
-    @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+    @desktop @mobile @tui @backlog-desktop @backlog-mobile @priority-high
     Scenario: A review's findings show their markup as written and open only web links
       Given the review of #13 is waiting with a summary that links "the guide" to "https://example.com/guide" and shows an HTML image
       And a comment of the review links "hosts" to "file:///etc/hosts"
@@ -1780,7 +1780,7 @@ Feature: Agent code review
       When the user opens the review of #13 on the "Reviews" page
       Then the blocked check is shown as something to fix on the MC's machine, apart from the verdict
 
-    @desktop @mobile @tui @backlog-tui
+    @desktop @mobile @tui
     Scenario: A review thread shows the pull request and the verdict above the conversation
       Given the review of #13 finished with the verdict "approved"
       When the user opens the review's thread
@@ -1794,7 +1794,7 @@ Feature: Agent code review
       Then its thread stays on this machine
       And the thread cannot be moved to another machine
 
-    @desktop @mobile @tui @backlog-tui
+    @desktop @mobile @tui
     Scenario: Publishing from a review thread first shows what will be posted
       Given the review of #13 finished with the verdict "approved"
       When the user opens the review's thread
@@ -1805,7 +1805,7 @@ Feature: Agent code review
       When the user confirms what will be posted
       Then the review is published as it was shown
 
-    @desktop @mobile @tui @backlog-tui
+    @desktop @mobile @tui
     Scenario: A review thread is marked as a review in the thread list
       Given "code-review" shows reviews as "threads"
       When #12 is reviewed

@@ -2,6 +2,7 @@
 // code-review plugin (`sections/reviews.ts`), opened by "Reviews…" in the palette. The
 // plugin's own proofs are the MC's; this plays its `reviews` topic and the calls the page makes.
 import { expect } from "bun:test";
+import type { TextChunk } from "@opentui/core";
 
 import { step } from "../../steps.ts";
 import {
@@ -11,8 +12,10 @@ import {
   words,
   type McPluginWorld,
 } from "../mcPluginWorld.ts";
+import { shell } from "../fakeClient.ts";
 import { chooseRow, connected, fillField, mc, pageText, sectionState } from "../settingsWorld.ts";
-import { pressKey, settle } from "../world.ts";
+import { clickObject, findObject, pressKey, settle, snapshot } from "../world.ts";
+import { selectThread } from "../threadUi.ts";
 import { ownPages } from "./plugins-parts.steps.ts";
 import { chooseCommand } from "../threadUi.ts";
 
@@ -30,7 +33,43 @@ interface ReviewsWorld extends McPluginWorld {
     /** What `settings` answers: the agents, sandbox machines and trusted-login warnings. */
     facts: Fake;
     publish: () => void;
+    /** Reviews run in threads the list shows (the plugin's display setting). */
+    listThreads: boolean;
   };
+}
+
+const THREAD_KEYS = ["key", "repository", "number", "title", "headBranch", "baseBranch", "status"];
+const THREAD_MORE = ["verdict", "error", "publishError", "sandboxed", "carried"];
+
+/** The plugin's `threads` topic, and the thread list with the threads it lists. */
+function publishThreads(ctx: ReviewsWorld, state: NonNullable<ReviewsWorld["reviewsState"]>) {
+  const withThread = state.reviews.filter((each) => each.threadId);
+  const topic: Record<string, Fake> = {};
+  for (const each of withThread) {
+    topic[each.threadId] = {
+      ...Object.fromEntries(
+        [...THREAD_KEYS, ...THREAD_MORE]
+          .filter((key) => key in each)
+          .map((key) => [key, each[key]]),
+      ),
+      version: each.verdict ? each.version : null,
+    };
+  }
+  mc(ctx).emitPluginTopic("", "code-review", "threads", topic);
+  if (!state.listThreads || !ctx.app) return;
+  ctx.fake!.emitShell(
+    shell(
+      withThread.map((each) => ({
+        id: each.threadId,
+        projectId: "p1",
+        title: `Review of #${each.number}`,
+        updatedAt: "2026-11-22T09:00:00.000Z",
+        session: { status: "idle" },
+        latestTurn: null,
+        plugin: { id: "code-review", kind: "review", listed: true },
+      })) as never,
+    ),
+  );
 }
 
 const TITLES: Record<number, [string, string]> = {
@@ -49,7 +88,9 @@ function world(ctx: ReviewsWorld) {
     pausedUntil: null,
     calls: [],
     facts: { providers: [], sandboxMachines: {}, trustedWarnings: [] },
-    publish: () =>
+    listThreads: false,
+    publish: () => {
+      publishThreads(ctx, state);
       mc(ctx).emitPluginTopic("", "code-review", "reviews", {
         // The list leaves out the findings; opening a review reads them.
         reviews: state.reviews.map(
@@ -64,7 +105,8 @@ function world(ctx: ReviewsWorld) {
         activation: "selective",
         activationByRepository: {},
         checkedAt: "2026-11-22T10:00:00Z",
-      }),
+      });
+    },
   };
   ctx.reviewsState = state;
   state.publish();
@@ -654,3 +696,238 @@ for (const [cause, reason] of Object.entries(STOPS)) {
     expect(words(ctx)).toContain(reason);
   });
 }
+
+// --- A review's thread: its header, its row's mark and its links (agent-code-review.feature) ----
+
+/** The plugin lists its threads with the review kind, as `plugin.json` declares it. */
+function reviewKind(ctx: ReviewsWorld) {
+  const target = plugin(ctx, "code-review") as Fake;
+  target.contributes = {
+    ...target.contributes,
+    threadKinds: [
+      {
+        kind: "review",
+        label: "Review",
+        rowMark: "ui/ReviewRowMark.ljos",
+        header: "ui/ReviewHeader.qml",
+      },
+    ],
+  };
+}
+
+/** A review that has a thread, as the plugin keeps one. */
+function inThread(ctx: ReviewsWorld, number: number, status: string, extra: Fake = {}) {
+  reviewKind(ctx);
+  put(ctx, number, status, { threadId: `t-review-${number}`, ...extra });
+}
+
+async function showThreads(ctx: ReviewsWorld) {
+  const state = world(ctx);
+  state.listThreads = true;
+  await connected(ctx);
+  mc(ctx).emitPlugins("");
+  state.publish();
+  await settle(ctx);
+}
+
+async function openReviewThread(ctx: ReviewsWorld) {
+  await showThreads(ctx);
+  const open = world(ctx).reviews.find((each) => each.threadId);
+  expect(open, "no review has a thread").toBeDefined();
+  await selectThread(ctx, `Review of #${open!.number}`);
+  await settle(ctx);
+}
+
+const headerOf = (ctx: ReviewsWorld) => ({
+  title: String(findObject(ctx, "reviewHeaderTitle").get("text")),
+  verdict: findObject(ctx, "reviewHeaderVerdict"),
+  status: String(findObject(ctx, "reviewHeaderStatus").get("text")),
+  publish: findObject(ctx, "reviewHeaderPublish"),
+  stop: findObject(ctx, "reviewHeaderStop"),
+});
+
+/** The mark of the row `[mark]` of the review's thread. */
+async function markIs(ctx: ReviewsWorld, wanted: string) {
+  await settle(ctx);
+  const screen = await snapshot(ctx);
+  const line = screen.split("\n").find((each) => each.includes(`[${wanted}]`));
+  expect(line, `no row marked [${wanted}]:\n${screen}`).toBeDefined();
+  expect(line).toContain("Review");
+}
+
+const VERDICTS: Record<string, string> = {
+  approved: "approve",
+  "changes requested": "request-changes",
+};
+
+step("a review of #{int} is running in a sandbox", async (ctx: ReviewsWorld, number: number) => {
+  inThread(ctx, number, "running", { sandboxed: true });
+});
+
+step("the user opens the review's thread", (ctx: ReviewsWorld) => openReviewThread(ctx));
+
+step(
+  "its header and its row in the thread list say it runs in a sandbox",
+  async (ctx: ReviewsWorld) => {
+    expect(headerOf(ctx).status).toContain("in a sandbox");
+    await markIs(ctx, "Reviewing · sandbox");
+  },
+);
+
+step("the header offers to stop it and delete the sandbox", async (ctx: ReviewsWorld) => {
+  const { stop } = headerOf(ctx);
+  expect(stop.get("visible")).toBe(true);
+  expect(stop.get("text")).toContain("Stop and delete the sandbox");
+  await clickObject(ctx, "reviewHeaderStop");
+  await settle(ctx);
+  expect(callsTo(ctx, "stop")).toEqual([{ method: "stop", input: { key: "r12" } }]);
+});
+
+step(
+  "the review of #{int} finished with the verdict {string}",
+  async (ctx: ReviewsWorld, number: number, verdict: string) => {
+    inThread(ctx, number, "waiting", {
+      verdict: VERDICTS[verdict] ?? verdict,
+      summary: "Looks right.",
+      comments: [
+        {
+          id: "c1",
+          path: "src/cache.ts",
+          line: 4,
+          severity: "high",
+          body: "Entries live forever.",
+        },
+      ],
+    });
+  },
+);
+
+step(
+  "the pull request, the verdict and the publish action are shown above the conversation",
+  (ctx: ReviewsWorld) => {
+    const header = headerOf(ctx);
+    expect(header.title).toBe("Review of #13 Cache session lookups");
+    expect(header.verdict.get("visible")).toBe(true);
+    expect(header.verdict.get("text")).toContain("Approve");
+    expect(header.publish.get("visible")).toBe(true);
+    expect(header.publish.get("text")).toContain("Publish");
+  },
+);
+
+step("the user publishes the review from above the conversation", async (ctx: ReviewsWorld) => {
+  await clickObject(ctx, "reviewHeaderPublish");
+  await settle(ctx);
+});
+
+step(
+  "the summary and comments that will be posted are shown, and nothing is posted yet",
+  (ctx: ReviewsWorld) => {
+    expect(sectionState(ctx).id).toBe("reviews");
+    expect(words(ctx)).toContain("Posted as: approve");
+    expect(words(ctx)).toContain("Looks right.");
+    expect(words(ctx)).toContain("Entries live forever.");
+    expect(callsTo(ctx, "publish")).toHaveLength(0);
+  },
+);
+
+step("the review changes while they are shown", async (ctx: ReviewsWorld) => {
+  Object.assign(reviewOf(ctx, 13), { summary: "Looks right, with one fix.", version: 2 });
+  world(ctx).publish();
+  await settle(ctx);
+});
+
+step("what is shown is read again", (ctx: ReviewsWorld) => {
+  expect(words(ctx)).toContain("Looks right, with one fix.");
+  expect(callsTo(ctx, "publish")).toHaveLength(0);
+});
+
+step("the user confirms what will be posted", async (ctx: ReviewsWorld) => {
+  await chooseRow(ctx, "Publish");
+});
+
+step("the review is published as it was shown", (ctx: ReviewsWorld) => {
+  expect(callsTo(ctx, "publish")).toEqual([
+    { method: "publish", input: { key: "r13", version: 2, verdict: "approve" } },
+  ]);
+});
+
+step('"code-review" shows reviews as {string}', (ctx: ReviewsWorld, display: string) => {
+  expect(display).toBe("threads");
+  (plugin(ctx, "code-review") as Fake).settings = { display };
+  world(ctx).listThreads = true;
+});
+
+step("#{int} is reviewed", async (ctx: ReviewsWorld, number: number) => {
+  inThread(ctx, number, "running");
+  await showThreads(ctx);
+});
+
+step(
+  "its thread is listed with the review mark and the state of the review",
+  async (ctx: ReviewsWorld) => {
+    await markIs(ctx, "Reviewing");
+    // The mark follows the review.
+    Object.assign(reviewOf(ctx, 12), { status: "waiting", verdict: "request-changes" });
+    world(ctx).publish();
+    await markIs(ctx, "Changes");
+  },
+);
+
+// What the page links, found where the terminal draws it: a chunk carrying a link is what a
+// click (OSC 8) opens.
+interface LinkWorld extends ReviewsWorld {
+  opened?: string | null;
+}
+
+const pageChunks = (ctx: ReviewsWorld) =>
+  sectionState(ctx).rows.flatMap((row) => row.line.chunks as ReadonlyArray<TextChunk>);
+
+step(
+  "the review of #{int} is waiting with a summary that links {string} to {string} and shows an HTML image",
+  (ctx: LinkWorld, number: number, label: string, url: string) => {
+    put(ctx, number, "waiting", {
+      verdict: "approve",
+      summary: `See [${label}](${url}) first. <img src="https://example.com/pixel.png" alt="tracker">`,
+    });
+  },
+);
+
+step(
+  "a comment of the review links {string} to {string}",
+  (ctx: LinkWorld, label: string, url: string) => {
+    const review = world(ctx).reviews.at(-1)!;
+    review.comments = [
+      { id: "c1", path: "src/hosts.ts", line: 3, body: `Read [${label}](${url}) too.` },
+    ];
+    review.version += 1;
+    world(ctx).publish();
+  },
+);
+
+step("the summary shows the HTML image as written and loads nothing", (ctx: LinkWorld) => {
+  expect(words(ctx)).toContain('<img src="https://example.com/pixel.png" alt="tracker">');
+  const links = pageChunks(ctx).filter((part) => part.link !== undefined);
+  expect(links.map((part) => part.text)).toEqual(["the guide"]);
+});
+
+/** "the user opens {string}" (files.steps.ts) follows a link the review's page shows. */
+export function reviewLinkOpener(ctx: LinkWorld, label: string) {
+  if (!ctx.reviewsState) return undefined;
+  return () => {
+    const chunks = pageChunks(ctx);
+    // A web link is its own chunk with a link; anything else is plain text, and a click on it
+    // opens nothing.
+    const linked = chunks.find((part) => part.link !== undefined && part.text === label);
+    const shown = chunks.some((part) => part.text.includes(label));
+    expect(linked ?? shown, `the page shows no "${label}"`).toBeTruthy();
+    ctx.opened = linked?.link?.url ?? null;
+  };
+}
+
+step("{string} opens in the browser", (ctx: LinkWorld, url: string) => {
+  expect(ctx.opened).toBe(url);
+});
+
+step("nothing opens", (ctx: LinkWorld) => {
+  expect(ctx.opened).toBeNull();
+});

@@ -1,3 +1,5 @@
+import { TextAttributes, type RGBA } from "@opentui/core";
+
 import type { TuiClient } from "../connection.ts";
 import { clip, clipCells } from "../format.ts";
 import type { StatusKind, Store } from "../store.ts";
@@ -5,7 +7,14 @@ import { THEME } from "../theme.ts";
 import type { TuiMode } from "./layoutState.ts";
 import type { PaletteCommand } from "./paletteState.ts";
 import type { Machine, MachineList } from "./sections/shared.ts";
-import { chunk, styled, type StyledText } from "./styledText.ts";
+import {
+  chunk,
+  inlineMarkdown,
+  plainText,
+  styled,
+  wrapChunks,
+  type StyledText,
+} from "./styledText.ts";
 
 // The settings pages the terminal can change (scheduled tasks, diagnostics,
 // storage, …). Each page is a list of rows in the conversation's place: ↑/↓
@@ -35,6 +44,11 @@ export type SectionItem =
       readonly tone?: SectionTone;
       /** Cells to set the note in by (under the row it belongs to). */
       readonly indent?: number;
+      /**
+       * Words an agent or another person wrote: Markdown links in them are links the terminal
+       * opens (OSC 8), web links only; anything else, and all other markup, shows as written.
+       */
+      readonly webLinks?: boolean;
     }
   | { readonly kind: "blank" }
   | {
@@ -175,6 +189,18 @@ const LABEL_COLUMN = 20;
 const toneColor = (tone: SectionTone | undefined) =>
   tone === undefined || tone === "text" ? THEME.text : THEME[tone];
 
+const isWebLink = (url: string) => /^https?:\/\//i.test(url.trim());
+
+/** A chunk with the link taken off, and the look of a link with it. */
+const withoutLink = (part: StyledText["chunks"][number], fg: RGBA) => {
+  const { link: _link, attributes, ...rest } = part;
+  return {
+    ...rest,
+    fg,
+    ...(attributes ? { attributes: attributes & ~TextAttributes.UNDERLINE } : {}),
+  };
+};
+
 /** Break `text` into lines of at most `width` cells at spaces (a long word is cut). */
 export function wrapWords(text: string, width: number): string[] {
   const size = Math.max(8, width);
@@ -271,6 +297,21 @@ function paint(
         selectable: false,
         text,
         paint: () => line,
+      });
+    } else if (item.kind === "note" && item.webLinks === true) {
+      const indent = " ".repeat(2 + (item.indent ?? 0));
+      const tone = toneColor(item.tone ?? "dim");
+      const written = inlineMarkdown(item.text, THEME, { fg: tone }).map((part) =>
+        part.link && !isWebLink(part.link.url) ? withoutLink(part, tone) : part,
+      );
+      wrapChunks(written, width - indent.length).forEach((parts, part) => {
+        const line = styled(chunk(indent), ...parts);
+        painted.push({
+          id: `note-${index}-${part}`,
+          selectable: false,
+          text: plainText(line),
+          paint: () => line,
+        });
       });
     } else if (item.kind === "note") {
       const indent = " ".repeat(2 + (item.indent ?? 0));

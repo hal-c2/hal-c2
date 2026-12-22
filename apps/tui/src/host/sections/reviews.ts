@@ -147,7 +147,8 @@ const retryLabel = (review: Review): string =>
  * The code-review plugin's Reviews page on one machine (`section.open` with its
  * `environmentId`): the reviews its `reviews` topic lists by state, each one's findings,
  * and what the user can do with it (approve, review, publish after a preview, stop). The
- * page is plain text; links in what the agent wrote are never opened.
+ * page is text; what the agent wrote shows its markup as written, and only its web links are
+ * links the terminal opens (OSC 8).
  */
 export function reviewsSection(host: SectionHost): SettingsSection {
   let environment: string | undefined;
@@ -346,7 +347,7 @@ export function reviewsSection(host: SectionHost): SettingsSection {
     else if (!shown) items.push({ kind: "note", text: "Reading what will be posted…" });
     else {
       items.push({ kind: "heading", text: `Posted as: ${shown.verdict}` });
-      if (shown.body) items.push({ kind: "note", text: shown.body });
+      if (shown.body) items.push({ kind: "note", text: shown.body, webLinks: true });
       for (const comment of shown.comments)
         items.push({
           kind: "note",
@@ -537,14 +538,14 @@ export function reviewsSection(host: SectionHost): SettingsSection {
     if (review.summary) {
       items.push({ kind: "blank" });
       items.push({ kind: "heading", text: "Summary" });
-      items.push({ kind: "note", text: review.summary });
+      items.push({ kind: "note", text: review.summary, webLinks: true });
     }
     for (const general of review.general ?? []) {
       const severity = general.severity
         ? ` · ${SEVERITY[general.severity] ?? general.severity}`
         : "";
       items.push({ kind: "note", text: `${general.path}:${general.line}${severity}` });
-      if (general.body) items.push({ kind: "note", text: general.body, indent: 2 });
+      if (general.body) items.push({ kind: "note", text: general.body, indent: 2, webLinks: true });
     }
     const comments = review.comments ?? [];
     if (comments.length > 0) {
@@ -572,7 +573,7 @@ export function reviewsSection(host: SectionHost): SettingsSection {
             ),
         });
       else items.push({ kind: "note", text });
-      items.push({ kind: "note", text: comment.body, indent: 2 });
+      items.push({ kind: "note", text: comment.body, indent: 2, webLinks: true });
     }
     if (validation?.notRun?.length) {
       items.push({ kind: "blank" });
@@ -609,6 +610,8 @@ export function reviewsSection(host: SectionHost): SettingsSection {
       seen = null;
       detail = null;
       preview = null;
+      // A thread's header opens the page on one review's publish preview.
+      let publishing = typeof given.review === "string" ? given.review : null;
       const still = asks.held("page");
       unwatch = host.client.subscribePluginTopic(
         PLUGIN,
@@ -616,6 +619,12 @@ export function reviewsSection(host: SectionHost): SettingsSection {
         (value) => {
           if (!still()) return;
           snapshot = (value as Snapshot | null) ?? { reviews: [] };
+          const asked = publishing === null ? undefined : listed(publishing);
+          if (asked && publishing !== null) {
+            publishing = null;
+            openReview(asked);
+            readPreview(asked.key);
+          }
           // The open review changed: read its findings, and what would be posted, again.
           const now = current();
           if (now && preview && now.version !== (preview.value?.version ?? preview.version))
