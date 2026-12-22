@@ -60,6 +60,7 @@ pub mod git;
 pub mod header;
 pub mod idle;
 pub mod integrations_settings;
+pub mod issue_tracker;
 pub mod keybinding;
 pub mod keymap;
 pub mod launch;
@@ -124,6 +125,7 @@ pub mod settings_scope;
 pub mod settings_scoped_rows;
 pub mod settings_search;
 pub mod settings_text_generation;
+pub mod shell_host;
 pub mod shortcut;
 pub mod side_streams;
 pub mod sidebar;
@@ -192,6 +194,7 @@ pub mod usage_limits_command;
 pub mod user_shell;
 pub mod viewing;
 pub mod window;
+pub mod window_chrome;
 pub mod workspace;
 
 /// Every domain's steps.
@@ -207,6 +210,7 @@ pub fn register(steps: &mut Steps) {
     clone::register(steps);
     cluster::register(steps);
     code_review::register(steps);
+    issue_tracker::register(steps);
     composer::register(steps);
     composer_attach::register(steps);
     composer_brick::register(steps);
@@ -312,6 +316,7 @@ pub fn register(steps: &mut Steps) {
     settings_scoped_rows::register(steps);
     settings_search::register(steps);
     settings_text_generation::register(steps);
+    shell_host::register(steps);
     shortcut::register(steps);
     side_streams::register(steps);
     sidebar::register(steps);
@@ -379,5 +384,6 @@ pub fn register(steps: &mut Steps) {
     user_shell::register(steps);
     viewing::register(steps);
     window::register(steps);
+    window_chrome::register(steps);
     workspace::register(steps);
 }

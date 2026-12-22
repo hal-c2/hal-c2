@@ -904,6 +904,24 @@ Feature: Pi
     And the stopped turn shows a notice listing the message Pi never read
     And the next turn does not send that message
 
+  # #3431: a Stop waits only so long for Pi to answer a steer, so a steer whose input handling took
+  # longer joined Pi's queue after Stop cleared it, and the aborted turn went on to it.
+  Scenario: Stopping a Pi turn drops a steer Pi queues only after the Stop went out
+    Given a Pi 0.84.4 or newer turn that is still working
+    When the user steers the thread with a message Pi queues only after the abort and stops the turn
+    Then Pi's queue is cleared again once Pi takes the message
+    And the stopped turn shows a notice listing the message Pi never read
+    And the next turn does not send that message
+
+  # #3480: a stopped turn ends whatever steers are still out, so a steer Pi took only after the
+  # stopped turn ended went unnoticed, and Pi ran it in the next turn.
+  Scenario: Stopping a Pi turn drops a steer Pi takes only after the stopped turn ended
+    Given a Pi 0.84.4 or newer turn that is still working
+    When the user steers the thread with a message Pi takes only after the stopped turn ended and stops the turn
+    Then the next turn does not send that message
+    And Pi's queue is cleared again once Pi takes the message
+    And the stopped turn shows a notice listing the message Pi never read
+
   # #3341: Stop waited up to two seconds on a stuck Pi's answer to clearing its queue before it
   # aborted the turn, and lost what the queue held when the answer came after that.
   Scenario: Stopping a Pi turn that stopped answering still drops what waits in Pi's own queue

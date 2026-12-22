@@ -32,8 +32,8 @@ defmodule HalC2.PiSteerPropTest do
   before it, so its prompt is still held, steer it meanwhile and stop it, which names the
   steer and sends neither; steer a working turn with a message Pi keeps in
   its own queue and stop it, which Pi must then never run (also with the message still on
-  its way into that queue as the Stop lands, or with Pi answering nothing until the abort
-  reaches it); ask for Pi's release while it compacts between
+  its way into that queue as the Stop lands, with Pi answering nothing until the abort
+  reaches it, or with Pi taking it only once the next turn runs); ask for Pi's release while it compacts between
   turns, announced (also when Pi does not answer the release's check) or only as the
   next message reaches it, which is refused, and once
   that message ran after the compaction, let Pi go; interrupt it. Send a message after whose turn
@@ -531,6 +531,8 @@ defmodule HalC2.PiSteerPropTest do
       {3, {:call, __MODULE__, :steer_queued_stop, [id(next)]}},
       {2, {:call, __MODULE__, :steer_slow_stop, [id(next)]}},
       {2, {:call, __MODULE__, :steer_queued_stuck_stop, [id(next)]}},
+      {2, {:call, __MODULE__, :steer_late_stop, [id(next)]}},
+      {2, {:call, __MODULE__, :steer_after_stop, [id(next), id(next + 1)]}},
       {1, {:call, __MODULE__, :interrupt, []}}
     ])
   end
@@ -607,7 +609,13 @@ defmodule HalC2.PiSteerPropTest do
     do: state.how == :joins and state.abandoned == :none
 
   def precondition(state, {:call, _, call, _})
-      when call in [:steer_queued_stop, :steer_slow_stop, :steer_queued_stuck_stop],
+      when call in [
+             :steer_queued_stop,
+             :steer_slow_stop,
+             :steer_queued_stuck_stop,
+             :steer_late_stop,
+             :steer_after_stop
+           ],
       do: state.how == :joins
 
   def precondition(%{how: :pair}, {:call, _, :steer, [_, kind]}), do: kind == :refused
@@ -851,10 +859,24 @@ defmodule HalC2.PiSteerPropTest do
 
   # Stopped with the steer in Pi's own queue: Pi never runs it, and the turn names it.
   # Also with the steer still on its way into that queue as the turn is stopped, or with
-  # Pi answering nothing until the abort reaches it.
+  # Pi answering nothing until the abort reaches it, or with Pi taking it into that queue
+  # only after the Stop's clear went out.
   def next_state(state, _result, {:call, _, call, [msg]})
-      when call in [:steer_queued_stop, :steer_slow_stop, :steer_queued_stuck_stop],
+      when call in [
+             :steer_queued_stop,
+             :steer_slow_stop,
+             :steer_queued_stuck_stop,
+             :steer_late_stop
+           ],
       do: end_turn(%{state | next: state.next + 1, unread: state.unread ++ [msg]}, "interrupted")
+
+  # Stopped with the steer Pi takes only once the next turn runs: Pi never runs it, the
+  # stopped turn names it, and the next turn works on.
+  def next_state(state, _result, {:call, _, :steer_after_stop, [msg, next]}) do
+    stopped = end_turn(%{state | unread: state.unread ++ [msg]}, "interrupted")
+    runs = stopped.runs ++ [{next, "running"}]
+    %{stopped | next: state.next + 2, runs: runs, turn: next, how: :joins}
+  end
 
   # The first completes; the second, sent while Pi compacts after it, waits
   # for the compaction, which then ends in the second's turn and shows there.
@@ -2315,6 +2337,103 @@ defmodule HalC2.PiSteerPropTest do
       if Enum.any?(fake_log(), &match?({%{"delivered" => ^text}, _}, &1)),
         do: {:error, "Pi ran it"},
         else: result
+
+    {reply, projection}
+  end
+
+  # Steers a working turn with a message Pi takes into its own queue only once the abort
+  # reached it, past the Stop's wait (kept short here, so the wait runs out first), and
+  # stops the turn meanwhile: the Stop's clear misses it, so the runtime must clear Pi's
+  # queue again once Pi answers it, and Pi must never run it (hal-c2#3431).
+  def steer_late_stop(msg) do
+    ending = active_runs()
+    text = "steer #{msg}, late to queue"
+
+    steered =
+      Task.async(fn ->
+        Orchestration.dispatch(message(msg, text, "start_immediately", "steer"))
+      end)
+
+    :ok = await_log(&match?(%{"recv" => %{"message" => ^text}}, &1))
+    Application.put_env(:hal_c2, :pi_stop_wait_ms, 100)
+
+    # The short wait is this command's alone: a raise must not leave it to later commands.
+    {result, projection} =
+      try do
+        {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @tid})
+
+        result =
+          case Task.yield(steered, @wait_ms) || Task.shutdown(steered, :brutal_kill) do
+            {:ok, reply} -> answer(reply)
+            _ -> {:error, "the steer was never answered"}
+          end
+
+        {result, settled(ending, System.monotonic_time(:millisecond) + @wait_ms)}
+      after
+        Application.put_env(:hal_c2, :pi_stop_wait_ms, @wait_ms)
+      end
+
+    reply =
+      if Enum.any?(fake_log(), &match?({%{"delivered" => ^text}, _}, &1)),
+        do: {:error, "Pi ran it"},
+        else: result
+
+    {reply, projection}
+  end
+
+  # Steers a working turn with a message Pi takes into its own queue only once the next
+  # prompt started a run, after the stopped turn ended (the Stop's wait kept short, so it
+  # runs out first), stops the turn, and sends `next`, a "joins" turn: the runtime must
+  # clear Pi's queue once Pi answers the steer, and Pi must never run it (hal-c2#3480).
+  def steer_after_stop(msg, next) do
+    ending = active_runs()
+    text = "steer #{msg}, after the turn"
+
+    steered =
+      Task.async(fn ->
+        Orchestration.dispatch(message(msg, text, "start_immediately", "steer"))
+      end)
+
+    :ok = await_log(&match?(%{"recv" => %{"message" => ^text}}, &1))
+    Application.put_env(:hal_c2, :pi_stop_wait_ms, 100)
+
+    # The short wait is this command's alone: a raise must not leave it to later commands.
+    {result, projection} =
+      try do
+        {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @tid})
+
+        result =
+          case Task.yield(steered, @wait_ms) || Task.shutdown(steered, :brutal_kill) do
+            {:ok, reply} -> answer(reply)
+            _ -> {:error, "the steer was never answered"}
+          end
+
+        stopped =
+          case settled(ending, System.monotonic_time(:millisecond) + @wait_ms) do
+            {:timeout, _} -> {:error, "the stopped turn never ended"}
+            _ -> :ok
+          end
+
+        sent =
+          Orchestration.dispatch(message(next, "joins #{next}", "queue_after_active", "auto"))
+
+        projection = settled([], System.monotonic_time(:millisecond) + @wait_ms)
+        {result |> both(stopped) |> both(answer(sent)), projection}
+      after
+        Application.put_env(:hal_c2, :pi_stop_wait_ms, @wait_ms)
+      end
+
+    reply =
+      cond do
+        Enum.any?(fake_log(), &match?({%{"delivered" => ^text}, _}, &1)) ->
+          {:error, "Pi ran it"}
+
+        :timeout == await_log(&match?(%{"queued" => ^text}, &1), 0) ->
+          {:error, "Pi never took it"}
+
+        true ->
+          result
+      end
 
     {reply, projection}
   end

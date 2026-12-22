@@ -186,33 +186,30 @@ pub fn register(steps: &mut Steps) {
             surface::open_link(world, &new_link(&c[0], PROMPT, extra))
         },
     );
-    steps.step(
-        &format!("the draft keeps the user's own (.+)"),
-        |world, c, _| {
-            let id = shown_draft(world)?;
-            let Some((before_id, before)) = world.part::<Before>().0.clone() else {
-                fail!("no link was opened before");
-            };
-            expect!(
-                id == before_id,
-                "the link opened the draft {id}, not {before_id}"
-            );
-            let held = drafts::draft(world.engine(), &id).map(|d| d.text);
-            expect!(
-                held.as_deref() == Some(PROMPT),
-                "the draft holds {held:?}, not the link's prompt"
-            );
-            let after = kept(world, &id, &c[0])?;
-            expect!(
-                after == before,
-                "the {} was {}, and after the link is {}",
-                c[0],
-                show(&before),
-                show(&after)
-            );
-            Ok(())
-        },
-    );
+    steps.step("the draft keeps the user's own (.+)", |world, c, _| {
+        let id = shown_draft(world)?;
+        let Some((before_id, before)) = world.part::<Before>().0.clone() else {
+            fail!("no link was opened before");
+        };
+        expect!(
+            id == before_id,
+            "the link opened the draft {id}, not {before_id}"
+        );
+        let held = drafts::draft(world.engine(), &id).map(|d| d.text);
+        expect!(
+            held.as_deref() == Some(PROMPT),
+            "the draft holds {held:?}, not the link's prompt"
+        );
+        let after = kept(world, &id, &c[0])?;
+        expect!(
+            after == before,
+            "the {} was {}, and after the link is {}",
+            c[0],
+            show(&before),
+            show(&after)
+        );
+        Ok(())
+    });
 
     steps.step(
         &format!("the user has written {Q} in the composer of {Q}"),

@@ -400,17 +400,35 @@ const NOTICE_RUN_WORKING = new Set(["preparing", "starting", "running", "waiting
 /** Esc stops the thread's turn (composerState `interrupt`), the same `run.interrupt` the desktop's Stop sends. */
 const NOTICE_ACTION_HINTS: Record<string, string> = { interrupt: "Esc stops this turn" };
 
+type SystemNotice = Extract<OrchestrationV2TurnItem, { type: "system_notice" }>;
+
+/** A refused host the notice still offers to allow (`sandbox-host.allow`), until the MC marks it allowed. */
+const allowableHostOf = (item: SystemNotice) =>
+  item.sandboxHost !== undefined && item.allowed !== true && item.actions?.includes("allowHost")
+    ? { itemId: item.id as string, host: item.sandboxHost }
+    : null;
+
 /**
  * What a notice's actions read as in the timeline: the key for each action it
  * still offers. A notice offers `interrupt` only while its own run works.
  */
 export function noticeActionHints(
   item: Extract<OrchestrationV2TurnItem, { type: "system_notice" }>,
-  projection: Pick<OrchestrationV2ThreadProjection, "runs">,
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems">,
 ): string[] {
   const run = projection.runs.find((candidate) => candidate.id === item.runId);
-  if (!run || !NOTICE_RUN_WORKING.has(run.status)) return [];
-  return (item.actions ?? []).flatMap((action) => NOTICE_ACTION_HINTS[action] ?? []);
+  const stop =
+    run && NOTICE_RUN_WORKING.has(run.status)
+      ? (item.actions ?? []).flatMap((action) => NOTICE_ACTION_HINTS[action] ?? [])
+      : [];
+  // ^X w allows the thread's latest refusal, so only that notice names the key.
+  // Only a notice that offers it scans for the latest: most notices never do.
+  if (allowableHostOf(item) === null) return stop;
+  const latest = projection.turnItems.findLast(
+    (candidate): candidate is SystemNotice =>
+      candidate.type === "system_notice" && allowableHostOf(candidate) !== null,
+  );
+  return latest?.id === item.id ? [...stop, "^X w allows it"] : stop;
 }
 
 function itemPayload(
@@ -651,6 +669,17 @@ function presentActivity(
 
 /** What the adapter adds to the legacy thread shape for the terminal's timeline. */
 export interface TuiThreadExtras {
+  /** Codex's own goal for the thread (`/goal`), as its provider thread keeps it. */
+  readonly goal?: {
+    readonly objective: string;
+    readonly status:
+      | "active"
+      | "paused"
+      | "blocked"
+      | "usage_limited"
+      | "budget_limited"
+      | "complete";
+  };
   /** Work the provider still runs after the turn settled (monitors, background commands). */
   readonly pendingBackgroundTasks?: ReadonlyArray<{
     readonly taskId: string;
@@ -673,6 +702,8 @@ export interface TuiThreadExtras {
    * (`message.dispatch` with `manualContinuationOfRunId`).
    */
   readonly resumableRunId?: string;
+  /** The latest refused host a sandbox notice still offers to allow (`^X w`). */
+  readonly allowableHost?: { readonly itemId: string; readonly host: string };
   /** The thread's workers (delegated tasks and provider subagents), for the agents panel. */
   readonly subagents?: ReadonlyArray<TuiSubagent>;
 }
@@ -695,6 +726,14 @@ export function runStopOf(
   return request === undefined
     ? null
     : { runId: request.runId!, unresponsive: request.unresponsiveAt !== undefined };
+}
+
+function allowableHostExtras(projection: Pick<OrchestrationV2ThreadProjection, "turnItems">) {
+  const latest = projection.turnItems.findLast(
+    (item): item is SystemNotice => item.type === "system_notice" && allowableHostOf(item) !== null,
+  );
+  const allowable = latest ? allowableHostOf(latest) : null;
+  return allowable ? { allowableHost: allowable } : {};
 }
 
 /** One of a thread's workers, as the agents panel reads it. */
@@ -874,7 +913,24 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
   const providerThread =
     projection.providerThreads.find((entry) => entry.id === thread.activeProviderThreadId) ??
     projection.providerThreads.at(-1);
-  const contextUsage = providerThread?.contextUsage ?? null;
+  // The latest run's token totals ride beside the fill: a run's total is not how full the
+  // context is, so they stay separate numbers (Cursor reports both).
+  const runTotals = providerThread
+    ? projection.providerTurns
+        .filter((turn) => turn.providerThreadId === providerThread.id && turn.tokenUsage)
+        .toSorted((a, b) => a.ordinal - b.ordinal)
+        .at(-1)?.tokenUsage
+    : undefined;
+  const contextUsage = providerThread?.contextUsage
+    ? {
+        ...providerThread.contextUsage,
+        ...(runTotals?.inputTokens !== undefined ? { inputTokens: runTotals.inputTokens } : {}),
+        ...(runTotals?.cachedInputTokens !== undefined
+          ? { cachedInputTokens: runTotals.cachedInputTokens }
+          : {}),
+        ...(runTotals?.outputTokens !== undefined ? { outputTokens: runTotals.outputTokens } : {}),
+      }
+    : null;
   // A queued message is not a turn yet: the latest turn is the newest run that began.
   const begun = projection.runs.filter((run) => run.status !== "queued");
   const settled =
@@ -960,6 +1016,8 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
             startedAt: latestRun.startedAt,
             completedAt: latestRun.completedAt,
             assistantMessageId: latestRun.assistantMessageId,
+            // A run the MC cut off says which (the timeline names it, not the user).
+            ...(latestRun.cutOffBy === undefined ? {} : { cutOffBy: latestRun.cutOffBy }),
             ...(latestRun.sourcePlanRef === undefined
               ? {}
               : {
@@ -1039,6 +1097,9 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
         : []),
     ],
     ...(pendingBackgroundTasks.length > 0 ? { pendingBackgroundTasks } : {}),
+    ...(providerThread?.goal
+      ? { goal: { objective: providerThread.goal.objective, status: providerThread.goal.status } }
+      : {}),
     ...(projection.subagents.length > 0
       ? {
           subagents: projection.subagents.map((entry): TuiSubagent => ({
@@ -1064,6 +1125,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     ...(latestRun?.status === "interrupted" && !projection.runs.some(isActiveRun)
       ? { resumableRunId: latestRun.runId as string }
       : {}),
+    ...allowableHostExtras(projection),
     checkpoints: deriveThreadCheckpointSummaries(projection).flatMap((checkpoint) =>
       checkpoint.status === "stale"
         ? []

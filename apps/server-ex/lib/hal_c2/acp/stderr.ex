@@ -29,6 +29,20 @@ defmodule HalC2.Acp.Stderr do
   def sanitize(text, max), do: text |> redact() |> last(max) |> String.trim()
 
   @doc """
+  `failure`, then the last lines an agent that died printed, when `reason` is how its
+  connection ended (`HalC2.JsonRpc.Connection`'s `"stderr"`): shown as `sanitize/2`
+  shows them, as many as fit beside `failure` in `max/0` characters. A failure that
+  says why the agent died; `failure` alone for any other reason.
+  """
+  @spec last_words(String.t(), term) :: String.t()
+  def last_words(failure, %{"stderr" => said}) when is_binary(said) and said != "" do
+    room = Kernel.max(@max - String.length(failure) - 1, 0)
+    String.trim("#{failure}\n#{sanitize(said, room)}")
+  end
+
+  def last_words(failure, _reason), do: failure
+
+  @doc """
   `text` with the home directory shortened and secrets replaced, none of it cut.
   Redaction can lengthen the text, so a caller keeping its start cuts after this.
   """

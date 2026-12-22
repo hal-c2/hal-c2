@@ -1,7 +1,8 @@
 defmodule HalC2.Orchestration.SettlementSnoozedTest do
   # A snoozed thread wakes early only when it needs the user (upstream #22202,
-  # features/threads/snooze.feature): an approval or a question it waits on, or a run
-  # that began and failed after the snooze; never a run that finished.
+  # features/threads/snooze.feature): an approval it waits on, a question asked after
+  # the snooze (upstream #20058), or a run that began and failed after the snooze; never
+  # a run that finished.
   use ExUnit.Case, async: true
 
   alias HalC2.Mcp.Tools
@@ -44,6 +45,20 @@ defmodule HalC2.Orchestration.SettlementSnoozedTest do
       refute Settlement.snoozed?(row, @now)
       assert Settlement.blocker(row, @now) == "waiting on the user"
     end
+  end
+
+  test "a question the user snoozed over leaves it parked; a newer one wakes it" do
+    asked = fn at -> %{request("user_input") | "createdAt" => JS.iso(at)} end
+
+    assert Settlement.snoozed?(
+             snoozed(%{"pendingRuntimeRequest" => asked.(@now - 2 * @hour)}),
+             @now
+           )
+
+    refute Settlement.snoozed?(snoozed(%{"pendingRuntimeRequest" => asked.(@now - 1_000)}), @now)
+    # An approval asked before the snooze still wakes it: the MC refuses that snooze.
+    approval = %{request("command_execution_approval") | "createdAt" => JS.iso(@now - 2 * @hour)}
+    refute Settlement.snoozed?(snoozed(%{"pendingRuntimeRequest" => approval}), @now)
   end
 
   test "a provider's token refresh, which no user answers, leaves it parked" do

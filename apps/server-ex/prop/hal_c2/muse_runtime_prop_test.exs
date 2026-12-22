@@ -9,7 +9,9 @@ defmodule HalC2.MuseRuntimePropTest do
   until stopped, asks to run a
   command (once, or for two requirements in turn) or asks a question; steer the running
   turn, or steer it with a message Muse accepts but keeps queued and never takes in, which
-  a stop then quotes back to the user (hal-c2#3340); approve or decline the command;
+  a stop then quotes back to the user (hal-c2#3340), as does Muse failing the turn or
+  `muse serve` exiting under it (hal-c2#3469); have Muse fail the waiting turn; approve or
+  decline the command;
   answer the question; switch the running turn's access, which on full access answers its
   open command prompt; interrupt the
   turn; crash the runtime mid-turn; have `muse serve` exit under it, idle or mid-turn;
@@ -228,7 +230,7 @@ defmodule HalC2.MuseRuntimePropTest do
   # replies: the replies naming that history, in order;
   # late: the messages whose turns Muse reports usage for as the next turn starts;
   # the turn's held: the steers Muse accepted and keeps queued, never taken in;
-  # notices: [{msg, texts}] the steers each stopped run quoted as never read;
+  # notices: [{msg, texts}] the steers each stopped or failed run quoted as never read;
   # trusted: the project's workspace trust; host_trusted: the trust the `muse serve`
   # the last turn ran on started under (nil before any turn).
   def initial_state,
@@ -286,9 +288,14 @@ defmodule HalC2.MuseRuntimePropTest do
             []
 
           kind when kind in [:wait, :delegate, :hold, :finish] ->
+            held = Map.get(turn, :held, [])
+
             [
               {3, {:call, __MODULE__, :steer, [msg]}},
-              {2, {:call, __MODULE__, :queue_steer, [msg]}},
+              # A failure with steers Muse keeps queued must quote them, so a turn is
+              # often given one and then often fails.
+              {if(held == [], do: 6, else: 2), {:call, __MODULE__, :queue_steer, [msg]}},
+              {if(held == [], do: 1, else: 8), {:call, __MODULE__, :fail, []}},
               {1,
                {:call, __MODULE__, :set_mode, [oneof(~w(approval-required full-access)), false]}}
             ] ++ if(kind == :wait, do: [{2, {:call, __MODULE__, :fail_write, []}}], else: [])
@@ -332,7 +339,7 @@ defmodule HalC2.MuseRuntimePropTest do
       (turn == nil or turn.kind in [:wait, :delegate, :hold, :finish, :shell]) and
         ends? == (match?(%{kind: :shell}, turn) and mode == "full-access")
 
-  def precondition(%{turn: turn}, {:call, _, fun, _}) when fun in [:steer, :queue_steer],
+  def precondition(%{turn: turn}, {:call, _, fun, _}) when fun in [:steer, :queue_steer, :fail],
     do: match?(%{kind: k} when k in [:wait, :delegate, :hold, :finish], turn)
 
   def precondition(%{turn: turn}, {:call, _, :approve, [last?]}),
@@ -429,17 +436,13 @@ defmodule HalC2.MuseRuntimePropTest do
 
   def next_state(state, _result, {:call, _, :outlast, _}), do: end_turn(state, "failed")
 
-  # A stop quotes the steers Muse never took in; a crash or the host going takes the
-  # runtime's word with it, and a turn that completes took its last steer in.
-  def next_state(state, _result, {:call, _, :interrupt, _}) do
-    state =
-      case Map.get(state.turn, :held, []) do
-        [] -> state
-        held -> %{state | notices: state.notices ++ [{state.turn.msg, held}]}
-      end
+  # A stop, a failure or the host going quotes the steers Muse never took in; a crash
+  # takes the runtime's word with it, and a turn that completes took its last steer in.
+  def next_state(state, _result, {:call, _, :interrupt, _}),
+    do: state |> quote_held() |> end_turn("interrupted")
 
-    end_turn(state, "interrupted")
-  end
+  def next_state(state, _result, {:call, _, :fail, _}),
+    do: state |> quote_held() |> end_turn("failed")
 
   def next_state(state, _result, {:call, _, :crash, _}), do: end_turn(state, "failed")
   def next_state(state, _result, {:call, _, :release, _}), do: state
@@ -453,7 +456,16 @@ defmodule HalC2.MuseRuntimePropTest do
   def next_state(state, _result, {:call, _, :set_mode, [mode, false]}), do: %{state | mode: mode}
 
   def next_state(%{turn: nil} = state, _result, {:call, _, :host_exit, _}), do: state
-  def next_state(state, _result, {:call, _, :host_exit, _}), do: end_turn(state, "failed")
+
+  def next_state(state, _result, {:call, _, :host_exit, _}),
+    do: state |> quote_held() |> end_turn("failed")
+
+  defp quote_held(state) do
+    case Map.get(state.turn, :held, []) do
+      [] -> state
+      held -> %{state | notices: state.notices ++ [{state.turn.msg, held}]}
+    end
+  end
 
   # Interim (#447): a subagent the turn ends before it answers is interrupted, even
   # by a turn that completed; one that already answered keeps its completed status
@@ -617,6 +629,13 @@ defmodule HalC2.MuseRuntimePropTest do
   def interrupt do
     ending = active_runs()
     reply(Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @tid}), ending)
+  end
+
+  # Muse ends the turn it waits in failed, as the fake does on SIGUSR1.
+  def fail do
+    ending = active_runs()
+    {_, 0} = System.cmd("kill", ["-USR1", "#{host_pid()}"])
+    reply({:ok, %{}}, ending)
   end
 
   # The store refuses the turn's next write, a todo list Muse sends, and Muse answers

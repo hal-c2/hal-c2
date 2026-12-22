@@ -21,6 +21,7 @@ describe("editing a file the conversation names as a page", () => {
     const kit = {
       store: { getState: () => ({ detail: { messages: [{ text: "See [it](docs/guide.md)." }] } }) },
       workspace: () => workspace,
+      citations: () => [],
       status: () => {},
       dispatch: (action: string, payload: unknown) => dispatched.push({ action, payload }) > 0,
     } as unknown as FeatureKit;
@@ -55,5 +56,60 @@ describe("editing a file the conversation names as a page", () => {
     const { ids, dispatched } = offered(remote);
     expect(ids).not.toContain("reference.space");
     expect(dispatched).toEqual([]);
+  });
+});
+
+describe("quoting a reply", () => {
+  /** A kit whose open thread can change while the server config is still being asked for. */
+  const quoting = () => {
+    const state = {
+      detail: { id: "t1", messages: [{ id: "m1", role: "assistant", text: "One." }] },
+    };
+    const added: Array<{ threadId: string }> = [];
+    const tracked: Array<Promise<unknown>> = [];
+    let answer: (config: { environment: { environmentId: string } }) => void = () => {};
+    const kit = {
+      store: { getState: () => state },
+      client: {
+        getServerConfig: () =>
+          new Promise((resolve) => {
+            answer = resolve as typeof answer;
+          }),
+      },
+      menu: (spec: {
+        options: ReadonlyArray<{ value: string }>;
+        onChoose: (value: string) => void;
+      }) => spec.onChoose(spec.options[0]!.value),
+      status: () => {},
+      track: <T>(promise: Promise<T>) => {
+        tracked.push(promise);
+        return promise;
+      },
+      addCitation: (citation: { threadId: string }) => added.push(citation) > 0,
+    } as unknown as FeatureKit;
+    return {
+      kit,
+      state,
+      added,
+      answer: async () => {
+        answer({ environment: { environmentId: "e1" } });
+        await Promise.all(tracked);
+      },
+    };
+  };
+
+  it("adds the quote when the thread is still open", async () => {
+    const { kit, added, answer } = quoting();
+    createConversationFeature(kit).dispatch("reply.cite", undefined);
+    await answer();
+    expect(added.map((citation) => citation.threadId)).toEqual(["t1"]);
+  });
+
+  it("drops the quote when the user moved to another thread meanwhile", async () => {
+    const { kit, state, added, answer } = quoting();
+    createConversationFeature(kit).dispatch("reply.cite", undefined);
+    state.detail = { id: "t2", messages: [] };
+    await answer();
+    expect(added).toEqual([]);
   });
 });

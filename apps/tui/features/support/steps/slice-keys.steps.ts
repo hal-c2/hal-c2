@@ -99,8 +99,18 @@ step("the client shows the chords that can follow it", async (ctx: World) => {
   expect(select(ctx).options.map((option) => option.label)).toEqual(
     LEADER_ACTIONS.map((entry) => `${entry.key}  ${entry.title}`),
   );
-  const rows = (await objectRows(ctx, "selectOverlay")).join("\n");
-  for (const entry of LEADER_ACTIONS) expect(rows).toContain(`${entry.key}  ${entry.title}`);
+  // The overlay windows its rows around the highlight, so every chord is checked drawn
+  // once the highlight reaches it, walking the list from the top. The walk's own key
+  // dispatches are not part of what the scenario records.
+  const recorded = ctx.dispatched!.length;
+  for (const [index, entry] of LEADER_ACTIONS.entries()) {
+    while (select(ctx).index < index) await pressKey(ctx, "Down");
+    await settle(ctx);
+    const rows = (await objectRows(ctx, "selectOverlay")).join("\n");
+    expect(rows).toContain(`${entry.key}  ${entry.title}`);
+  }
+  while (select(ctx).index > 0) await pressKey(ctx, "Up");
+  ctx.dispatched!.length = recorded;
 });
 
 step("pressing {string} cancels the leader without acting", async (ctx: World, key: string) => {

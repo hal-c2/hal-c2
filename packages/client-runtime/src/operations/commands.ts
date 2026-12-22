@@ -10,6 +10,7 @@ import {
   type ChatAttachment,
   type MessageId,
   type ModelSelection,
+  type TurnItemId,
   type OrchestrationV2Command,
   type OrchestrationV2CreationSource,
   type PlanId,
@@ -841,6 +842,22 @@ export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThrea
 });
 
 /**
+ * The user's Stop of a subagent's thread that has no run to interrupt (`run.interrupt`
+ * without a run): the MC ends the task its parent still lists as working, and what the
+ * thread delegated.
+ */
+export const stopThreadWithoutRun = Effect.fn("EnvironmentCommands.stopThreadWithoutRun")(
+  function* (input: ThreadCommandInput) {
+    return yield* dispatch({
+      type: "run.interrupt",
+      commandId: yield* allocateCommandId(input),
+      threadId: input.threadId,
+      stopDelegated: true,
+    });
+  },
+);
+
+/**
  * Force stop a run whose agent did not answer the user's Stop (`run.force-stop`): the MC
  * kills the thread's own agent and ends the run. A user action only.
  */
@@ -1023,6 +1040,18 @@ export const resumeThreadQueue = Effect.fn("EnvironmentCommands.resumeThreadQueu
     type: "queue.resume",
     commandId: yield* allocateCommandId(input),
     threadId: input.threadId,
+  });
+});
+
+/** Allow the host a sandbox refusal notice names (`sandbox-host.allow`) for the thread's project. */
+export const allowSandboxHost = Effect.fn("EnvironmentCommands.allowSandboxHost")(function* (
+  input: ThreadCommandInput & { readonly itemId: TurnItemId },
+) {
+  return yield* dispatch({
+    type: "sandbox-host.allow",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    itemId: input.itemId,
   });
 });
 

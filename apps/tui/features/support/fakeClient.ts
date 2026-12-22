@@ -186,10 +186,12 @@ const UNRECORDED = new Set([
   "subscribeResourceTelemetry",
   "subscribeUsageLimits",
   "subscribeServerSettings",
+  "subscribeEnvironmentThemes",
   "subscribeAuthAccess",
   "subscribeOpenShellOperation",
   "subscribeMcStream",
   "subscribeSpacePresence",
+  "subscribeProviderAuth",
   "subscribePlugins",
   "readSettings",
 ]);
@@ -229,6 +231,7 @@ export function fakeClient({
   snoozeThread = async () => {},
   unsnoozeThread = async () => {},
   stopSession = async () => {},
+  retryWorktreeSetup = async () => true,
   vcsStatus,
   runGitPull,
   getAttachmentUrl = async () => null,
@@ -304,6 +307,7 @@ export function fakeClient({
   readonly snoozeThread?: TuiClient["snoozeThread"];
   readonly unsnoozeThread?: TuiClient["unsnoozeThread"];
   readonly stopSession?: TuiClient["stopSession"];
+  readonly retryWorktreeSetup?: TuiClient["retryWorktreeSetup"];
   readonly vcsStatus?: VcsStatusResult;
   /** Replaces the default pull (which ends as `setGitOutcome` says). */
   readonly runGitPull?: TuiClient["runGitPull"];
@@ -624,7 +628,9 @@ export function fakeClient({
     interrupt: async () => {},
     // Every fake thread has a run to stop unless a step says otherwise.
     interruptibleRun: async (threadId: string) => `run-${threadId}`,
+    stopWithoutRun: async () => {},
     resumeQueue: async () => {},
+    allowSandboxHost: async () => {},
     sendQueuedNow: async () => {},
     editQueued: async () => {},
     removeQueued: async () => {},
@@ -640,6 +646,7 @@ export function fakeClient({
     snoozeThread,
     unsnoozeThread,
     stopSession,
+    retryWorktreeSetup,
     terminalClose,
     approve,
     listTerminalIds,

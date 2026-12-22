@@ -92,14 +92,16 @@ Feature: Creating threads
     When the user presses the shortcut for a new thread in the current project
     Then a draft thread opens in "shop" without asking
 
-  @backlog @desktop
+  # Waits for the maintainers to pick how a thread without a project is modelled (#1119).
+  @backlog @desktop @blocked
   Scenario: The new thread button without a project starts a thread without one
     Given the environment has no projects
     And the environment offers threads without a project
     When the user presses the new thread button in the thread list
     Then a draft thread opens without a project
 
-  @backlog @desktop
+  # Waits for the maintainers to pick how a thread without a project is modelled (#1119).
+  @backlog @desktop @blocked
   Scenario: The new thread button stays disabled where threads without a project are not offered
     Given the environment has no projects
     And the environment does not offer threads without a project
@@ -134,7 +136,8 @@ Feature: Creating threads
     Then a new worktree is preselected
     And "main" is offered as the base branch
 
-  @backlog @shared @mobile @tui
+  # Waits for settings/projects.feature, "A new project is started from just a name", to land.
+  @backlog @shared @mobile @tui @blocked
   Scenario Outline: A project created from a name starts its first thread in its folder
     Given new threads default to a new worktree
     And the project "notes" was created from just a name <override>
@@ -230,7 +233,9 @@ Feature: Creating threads
     But a link to a deleted or archived thread still returns to the start page
 
   # Upstream #27722: a new thread read before its creation landed was taken for deleted, and that
-  # was remembered, so its conversation stayed blank.
+  # was remembered, so its conversation stayed blank. The shared client runtime no longer remembers
+  # a first-read 404 (packages/client-runtime/src/state/threads-sync.test.ts); no surface's runner
+  # serves a 404 thread read yet, so each stays backlog until its steps do.
   @backlog @shared @priority-high
   Scenario: A new thread read too early is asked for again
     Given the client asked for the new thread "Fix checkout" before the MC had created it
@@ -499,7 +504,8 @@ Feature: Creating threads
       | text that is not valid JSON            |
       | a request that reuses a request's id   |
 
-  @backlog @shared @mc @priority-high
+  # Waits for the maintainers to pick how a thread without a project is modelled (#1119).
+  @backlog @shared @mc @priority-high @blocked
   Scenario: A thread can start without a project
     Given a connected environment
     When the user starts a thread with No project
@@ -507,7 +513,8 @@ Feature: Creating threads
     And the thread has no branch toolbar and no worktree mode
     And the draft reads "What should we work on?" with a project picker to move it into a project
 
-  @backlog @mc
+  # Waits for the maintainers to pick how a thread without a project is modelled (#1119).
+  @backlog @mc @blocked
   Scenario: Threads without a project are offered on a machine without Git
     Given Git is not installed on the machine
     And the MC's data folder is not inside a Git checkout
@@ -517,7 +524,8 @@ Feature: Creating threads
 
   # Upstream #26301: a thread without a project starts on the primary (local) machine, not on
   # whichever machine is on screen.
-  @backlog @shared @priority-high
+  # Waits for the maintainers to pick how a thread without a project is modelled (#1119).
+  @backlog @shared @priority-high @blocked
   Scenario Outline: No project is reachable from every new-thread entry point
     Given the user is viewing a thread on the remote machine "work"
     When the user uses "<entry>"
@@ -531,7 +539,8 @@ Feature: Creating threads
       | the new-thread-without-project keybinding      |
       | Start without a project on the no-projects screen |
 
-  @backlog @shared
+  # Waits for the maintainers to pick how a thread without a project is modelled (#1119).
+  @backlog @shared @blocked
   Scenario: No project is hidden on a machine that does not offer it
     Given the machine in use does not offer threads without a project
     When the user opens the project menu
@@ -540,7 +549,8 @@ Feature: Creating threads
 
   # Upstream #26301: without a scratch folder on the primary machine, the machine on screen is
   # used, then the only machine that offers one. The phone has no primary machine.
-  @backlog @desktop @tui
+  # Waits for the maintainers to pick how a thread without a project is modelled (#1119).
+  @backlog @desktop @tui @blocked
   Scenario Outline: A thread without a project falls back to a machine that offers one
     Given <machines>
     When the user starts a thread with No project
@@ -552,7 +562,8 @@ Feature: Creating threads
       | only "lab" offers a scratch folder and the user is viewing the primary machine | "lab"   |
 
   # Upstream #26301: a scratch draft on a remote machine is still a draft without a project.
-  @backlog @shared @priority-low
+  # Waits for the maintainers to pick how a thread without a project is modelled (#1119).
+  @backlog @shared @priority-low @blocked
   Scenario: A draft without a project on another machine still says it has no project
     Given the user moved a new thread without a project to the machine "work"
     When the user looks at the draft
@@ -565,7 +576,8 @@ Feature: Creating threads
     Then the thread starts in the background and a fresh composer opens
     And both Mod+Enter and Mod+Alt+Enter are bound to it by default
 
-  @backlog @shared @priority-low
+  # Waits for the maintainers to pick how a thread without a project is modelled (#1119).
+  @backlog @shared @priority-low @blocked
   Scenario: A draft without a project can switch machines
     Given a new thread without a project
     When the user picks another connected machine that offers a scratch folder
@@ -573,7 +585,8 @@ Feature: Creating threads
     And sending waits for that setup
 
   # Upstream #20442: leaving the draft abandons the switch.
-  @backlog @shared
+  # Waits for the maintainers to pick how a thread without a project is modelled (#1119).
+  @backlog @shared @blocked
   Scenario: A draft left while it is switching machines stays on its machine
     Given a new thread without a project is switching to another machine's scratch folder
     When the user leaves the draft before the scratch folder is ready
@@ -595,7 +608,8 @@ Feature: Creating threads
     Then the draft moves to the next machine, as choosing it from the machine menu would
     And no key is bound to it by default on desktop
 
-  @backlog @shared @priority-low
+  # Waits for the maintainers to pick how a thread without a project is modelled (#1119).
+  @backlog @shared @priority-low @blocked
   Scenario: "No project" is offered right after the current project
     Given the user has more projects than fit on screen
     When the user picks where to start a new thread
@@ -624,7 +638,8 @@ Feature: Creating threads
     Then the picker reads "No matching projects."
     And "Add project" is not listed while searching
 
-  @backlog @shared @priority-low
+  # Waits for the maintainers to pick how a thread without a project is modelled (#1119).
+  @backlog @shared @priority-low @blocked
   Scenario: The draft screen leaves a project through its own link
     Given the user is writing a new thread in a project
     When the user opens the draft's project picker
@@ -654,7 +669,8 @@ Feature: Creating threads
       | archived |
 
   # Upstream #36704: a timed-out Git check no longer turns off threads without a project until restart.
-  @backlog @mc @shared @priority-high
+  # Waits for the maintainers to pick how a thread without a project is modelled (#1119).
+  @backlog @mc @shared @priority-high @blocked
   Scenario: A temporary Git timeout does not disable projectless threads
     Given checking whether the MC home belongs to a repository timed out
     When Git recovers and confirms the home is outside a repository
@@ -662,7 +678,8 @@ Feature: Creating threads
 
   # Upstream #30597: a disconnected environment's scratch workspace was not recognized as scratch
   # and showed up as a second "No project" entry in thread-creation selectors.
-  @backlog @shared
+  # Waits for the maintainers to pick how a thread without a project is modelled (#1119).
+  @backlog @shared @blocked
   Scenario: A disconnected machine's scratch folder does not appear as a second "No project" entry
     Given two environments are configured and one of them is disconnected with a scratch workspace
     When the user opens the "New thread in..." selector or draft project picker

@@ -706,7 +706,7 @@ Feature: Codex
 
   # Upstream #25341: Codex reports a used-up ChatGPT sharing allowance as a stream disconnect,
   # which failed the thread with no way to recover.
-  @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: A sharing limit reported as a disconnect leaves the thread limited, not failed
     Given Codex is signed in with a personal ChatGPT plan
     When a turn stops with "stream disconnected before completion: The ChatGPT user has reached their Subscription Sharing usage limit."
@@ -755,7 +755,7 @@ Feature: Codex
     When Codex's account is read
     Then Codex shows as signed in and its plan is shown by the plan's own name
 
-  @shared @priority-low @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @priority-low @backlog-desktop @backlog-mobile
   Scenario: The Ultrafast service tier is offered for a model that lists it
     Given the selected Codex model lists the "ultrafast" service tier
     When the user opens the service tier choices
@@ -779,7 +779,7 @@ Feature: Codex
     Then the models no longer list the Ultrafast tier
 
   # Upstream #15623: Codex inheriting Fast from its global config showed the catalog's Standard default.
-  @shared @priority-low @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @priority-low @backlog-desktop @backlog-mobile
   Scenario: A Fast tier set in Codex's own config shows as selected
     Given Codex's global config sets the service tier to fast
     When the user opens the service tier choices for a model that offers Fast
@@ -855,23 +855,34 @@ Feature: Codex
     Then Codex on that environment is no longer signed in with it
 
   # Upstream #23160: a signed-out HAL-C2-managed Codex can switch to the Codex CLI's own login from Settings.
-  @shared @mc @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @mc @backlog-desktop @backlog-mobile
   Scenario: A signed-out managed Codex can switch to the Codex CLI's own login
     Given a Codex instance whose ChatGPT account was connected through HAL-C2
     And its account is remembered but no longer signed in
     When the user chooses to use the existing Codex CLI in its provider settings
     Then the instance uses the Codex CLI's own login from then on
 
+  # #3491: a switch saved while a ChatGPT sign-in was open let the sign-in finish under the
+  # old mode, keep the account and report success. The TUI cancels the sign-in before it
+  # switches (#3477); the MC ends it for any client that saves the mode directly.
+  @mc
+  Scenario: Switching Codex to the CLI's login cancels an open ChatGPT sign-in
+    Given the user is connecting ChatGPT to Codex
+    When the user chooses to use the existing Codex CLI in its provider settings
+    Then the ChatGPT sign-in ends as cancelled
+    And no ChatGPT account was connected to the instance
+    And the instance uses the Codex CLI's own login from then on
+
   # The MC carries the email apart from every text a client shows as is (the account's
   # `email`, the sign-in method's `accountEmail`), so the clients can hide it.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A connected ChatGPT account's email is hidden until the user reveals it
     Given Codex is connected with a ChatGPT account
     Then the account's email is not shown
     When the user asks to show it
     Then the email is shown
 
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: The first ChatGPT connection explains that plan usage counts against the plan
     Given the user has never connected a ChatGPT account
     When the user connects one
@@ -1338,7 +1349,7 @@ Feature: Codex
     Then the reply shows no image
 
   # Upstream #23284: an image a Codex tool returned as a data address was saved but not shown.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: An image a Codex tool returns is shown with the tool call
     Given a Codex tool call returns an image as embedded image data
     When the user expands the tool call
@@ -1810,7 +1821,7 @@ Feature: Codex
     And the turn stays completed
     And a late completion for that command does not bring it back
 
-  @mc @shared @plugin-codex @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @plugin-codex @backlog-desktop @backlog-mobile
   Scenario Outline: /goal drives Codex's own goal
     When the user sends "<input>" in a Codex thread
     Then the thread uses Codex's goal for it
@@ -1825,7 +1836,7 @@ Feature: Codex
       | /goal                |
 
   # Upstream #25426: a Codex goal that Codex does not continue within its window is paused as the run ends.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A Codex goal Codex does not continue is paused when the run ends
     Given a Codex thread is working toward a goal
     When the run ends and Codex does not continue the goal within five seconds
@@ -1841,7 +1852,7 @@ Feature: Codex
 
   # Upstream #23033: an oversized objective reached Codex as a generic start failure, and retrying it
   # could clear the previous goal first.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A goal over Codex's 4,000-character limit is refused before Codex is asked
     Given a Codex thread is working toward "ship the fix"
     When the user sends "/goal" with an objective of 4,100 characters
@@ -2014,7 +2025,7 @@ Feature: Codex
 
   # Upstream #34871: a Codex turn refused by an org-managed requirements policy showed a generic
   # "retry" error instead of naming the rejected setting and advising a different access mode.
-  @mc @shared @plugin-codex @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @plugin-codex @backlog-desktop @backlog-mobile @priority-high
   Scenario Outline: A Codex turn refused by a managed access policy explains why instead of saying retry
     Given a managed Codex policy forbids the thread's approval policy or sandbox mode
     When Codex refuses to <step> with a constraint error for that setting
@@ -2077,14 +2088,14 @@ Feature: Codex
     Then the user sees the hook's stop reason
 
   # Upstream #35886: Codex question answers keep their native question id.
-  @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @priority-high
   Scenario: Codex receives answers under its exact question identifiers
     Given Codex asks a question with the identifier " choice "
     When the user submits an answer
     Then Codex receives the answer under " choice " including the spaces
 
   # Upstream #35912: Codex shadow home shares the instance environment CODEX_HOME.
-  @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @priority-high
   Scenario: A Codex shadow home uses its instance's session directory
     Given a Codex instance specifies CODEX_HOME and uses a shadow home
     When the user runs a turn and checks usage
@@ -2097,7 +2108,7 @@ Feature: Codex
     Then Codex continues its saved session with an empty prompt
 
   # Upstream #26555: a hung Codex app-server no longer blocks every later Codex run.
-  @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @priority-high
   Scenario: An unresponsive Codex startup releases later runs
     When the Codex app-server fails to initialise within 30 seconds
     Then the waiting run fails
@@ -2114,7 +2125,7 @@ Feature: Codex
     Then the thread offers Force stop without reporting the turn as stopped
 
   # Upstream #31192: crashed handlers and transport workers no longer hang silently.
-  @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @priority-high
   Scenario: A crash while handling Codex traffic ends the session
     Given a request to Codex is pending
     When the Codex adapter crashes while reading, writing or handling a Codex message
@@ -2143,7 +2154,7 @@ Feature: Codex
       | is stopped by the user | interrupted |
 
   # Upstream #32188: proxied Codex usage limits keep their reset time.
-  @shared @plugin-cliproxyapi @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @plugin-cliproxyapi @priority-high @backlog-desktop @backlog-mobile
   Scenario: A proxied Codex limit can use the reset time in the failure
     Given the proxy omits the reset from its limits but Codex reports a local retry time
     When the thread reaches that limit
@@ -2216,8 +2227,12 @@ Feature: Codex
 
   Rule: An MCP app a Codex tool returns runs inside the thread
 
+    # The terminal has no web view to host an app, so none of this Rule's scenarios carry @tui
+    # (#3446). Every one is about the app itself; the tool call row is covered by the tool-call
+    # scenarios.
+
     # Upstream #16236: a tool result pointing at a ui:// resource is an MCP app.
-    @shared @backlog-desktop @backlog-mobile @backlog-tui
+    @desktop @mobile @backlog-desktop @backlog-mobile
     Scenario: An MCP app opens inline in the thread
       Given a Codex tool call returned an MCP app
       When the user looks at the tool call
@@ -2225,20 +2240,20 @@ Feature: Codex
       And the user can open it full screen and close it again
 
     # Upstream #25225: Codex marks a write deferred to an app's form as a failed tool result.
-    @shared @backlog-desktop @backlog-mobile @backlog-tui
+    @desktop @mobile @backlog-desktop @backlog-mobile
     Scenario: An MCP app from a tool call marked failed is still shown
       Given a Codex tool call returned an MCP app with a result marked as an error
       When the user looks at the tool call
       Then the app is shown and running in the thread
       And the tool call still shows that it failed
 
-    @shared
+    @desktop @mobile
     Scenario Outline: An MCP app asks before it does anything that is not reading
       Given an MCP app is open in a Codex thread
       When the app <action>
       Then the user is asked to approve it first
 
-      @backlog-desktop @backlog-mobile @backlog-tui
+      @backlog-desktop @backlog-mobile
       Examples:
         | action                                  |
         | calls a tool that is not read only      |
@@ -2250,14 +2265,14 @@ Feature: Codex
         | sends a message to the thread           |
         | downloads a file                        |
 
-    @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @backlog-desktop @backlog-mobile @priority-low
     Scenario: What an MCP app tells the model goes with the next message
       Given an MCP app in a Codex thread gave the model some context
       When the user sends the next message
       Then that context goes with it, cut to 16 KiB
       And a fork of the thread keeps it and a rollback past it drops it
 
-    @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @backlog-desktop @backlog-mobile @priority-low
     Scenario: An MCP app in a thread whose session stopped says so
       Given the Codex session of a thread with an MCP app has stopped
       When the user opens the app
@@ -2271,7 +2286,7 @@ Feature: Codex
       Then the app's stored documents are removed with it
 
     # Upstream #17026: a Confluence result's canvas stayed white under dark text.
-    @shared @mc @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @mc @backlog-desktop @backlog-mobile @priority-low
     Scenario: An MCP app follows the app's light or dark appearance
       Given an MCP app is open in a Codex thread
       When the user switches the app between light and dark
@@ -2279,7 +2294,7 @@ Feature: Codex
       And an MCP app stored in the thread before this works the same
 
     # Upstream #17027: Jira's app threw on reading cookies in its sandbox and vanished.
-    @shared @mc @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @mc @backlog-desktop @backlog-mobile @priority-low
     Scenario: An MCP app that reads cookies in its sandbox still shows
       Given a Codex tool call returned an MCP app that reads its cookies while it starts
       When the user looks at the tool call
@@ -2309,7 +2324,7 @@ Feature: Codex
         | 900    | 420, and the app scrolls inside it |
 
     # Upstream #29498: Fix #29433: Restore Codex MCP apps after thread unload.
-    @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+    @desktop @mobile @backlog-desktop @backlog-mobile @priority-high
     Scenario: A Codex app interaction resumes an unloaded thread
       Given Codex has unloaded the native thread hosting an MCP app
       When the user interacts with the app
@@ -2317,7 +2332,7 @@ Feature: Codex
 
     # Upstream #30712: an MCP app downloading unnamed embedded content from a URL with a query
     # string or fragment suggested the suffix (e.g. "version=2") instead of the basename.
-    @backlog @shared
+    @backlog @desktop @mobile
     Scenario: MCP app downloads derive default filenames before URI query or fragment suffixes
       Given an MCP app triggers a file download for unnamed embedded content at "https://example.invalid/report.csv?version=2"
       When the client suggests a filename for the download

@@ -76,6 +76,13 @@ Feature: Thread menu and selecting several threads
       | branch    | "chore/logs"                | Branch copied    |
       | thread id | the id of "Tidy logs"       | Thread ID copied |
 
+  # The link is the one the desktop's reader opens a thread by: hal-c2://thread/<environment>/<thread>.
+  @shared @backlog-desktop @backlog-mobile
+  Scenario: The user copies a link to a thread
+    When the user runs "Copy thread link" for "Tidy logs"
+    Then the clipboard holds the link to "Tidy logs" by its environment and id
+    And the user is told "Link copied."
+
   # Upstream #26202: "Copy thread" copies the thread as a reference that pastes back as one, on
   # this machine or another that can read it; "Copy thread ID" still copies the bare id for scripts.
   @backlog @shared

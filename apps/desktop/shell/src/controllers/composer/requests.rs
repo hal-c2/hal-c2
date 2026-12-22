@@ -17,7 +17,7 @@ use super::text::{
 };
 use super::{
     Composer, ModeKind, Recall, SettingMode, back, find_attachment, now_iso, publish_everywhere,
-    string, thread_of, toast, toast_error, uuid,
+    same_selection, stale_selection, string, thread_of, toast, toast_error, unanswered, uuid,
 };
 use crate::composer_model as model;
 use crate::controller;
@@ -132,6 +132,20 @@ impl Composer {
             | "composer.citation.remove"
             | "composer.reviewComment.remove" => {
                 if target.is_empty() {
+                    return true;
+                }
+                // One a question's answer holds comes off the answer.
+                let off_answer = kept::write(engine, |d| {
+                    let mut found = false;
+                    for list in d.answer_excerpts.values_mut().flat_map(|q| q.values_mut()) {
+                        let before = list.len();
+                        list.retain(|e| e.id != id);
+                        found |= list.len() != before;
+                    }
+                    found
+                });
+                if off_answer {
+                    self.publish(engine);
                     return true;
                 }
                 let removed = kept::edit_draft(engine, &target, |kept| {
@@ -370,10 +384,17 @@ impl Composer {
             "composer.question.answer" => {
                 let request_id = string(payload, "requestId");
                 let mut fields = Obj::new();
-                fields.insert(
-                    "answers".into(),
-                    Json::Object(as_object(&payload["answers"]).clone()),
-                );
+                let mut answers = as_object(&payload["answers"]).clone();
+                let comments = kept::read(engine, |d| {
+                    d.answer_excerpts
+                        .get(&request_id)
+                        .cloned()
+                        .unwrap_or_default()
+                });
+                if let Some(context) = text::with_comments(&mut answers, &comments) {
+                    fields.insert("context".into(), context);
+                }
+                fields.insert("answers".into(), Json::Object(answers));
                 let attached = kept::read(engine, |d| {
                     d.answer_files.get(&request_id).cloned().unwrap_or_default()
                 });
@@ -652,23 +673,40 @@ impl Composer {
         self.publish(engine);
         let request_id = request_id.to_owned();
         let failure = failure.to_owned();
-        self.mc.dispatch_command(
-            &thread.environment_id,
-            Json::Object(command),
-            back(&self.me, move |c, engine, result| {
-                c.responding.remove(&request_id);
-                match result {
-                    Ok(_) => {
-                        kept::write(engine, |d| d.answer_files.remove(&request_id));
+        let environment_id = thread.environment_id;
+        let answer = move |c: &mut Composer, _: &Engine| {
+            c.mc.dispatch_command(
+                &environment_id,
+                Json::Object(command),
+                back(&c.me, move |c, engine, result| {
+                    c.responding.remove(&request_id);
+                    match result {
+                        Ok(_) => {
+                            kept::write(engine, |d| {
+                                d.answer_files.remove(&request_id);
+                                d.answer_excerpts.remove(&request_id);
+                            });
+                        }
+                        Err(error) if stale_request(&error.message) => {
+                            c.closed.insert(request_id);
+                        }
+                        Err(error) => toast_error(engine, &failure, &error.message),
                     }
-                    Err(error) if stale_request(&error.message) => {
-                        c.closed.insert(request_id);
-                    }
-                    Err(error) => toast_error(engine, &failure, &error.message),
-                }
-                c.publish(engine);
-            }),
-        );
+                    c.publish(engine);
+                }),
+            );
+        };
+        // A model picked just before answering is saved first, so the turn
+        // the answer resumes runs on it.
+        let target = self.thread.clone();
+        if self.pick_settling(&target) {
+            self.after_pick
+                .entry(target)
+                .or_default()
+                .push(Box::new(answer));
+        } else {
+            answer(self, engine);
+        }
         true
     }
 
@@ -1101,7 +1139,118 @@ impl Composer {
         self.forget_taken_picks(engine);
         kept::save(engine);
         self.publish(engine);
+        self.pick_on_thread(engine, target);
         true
+    }
+
+    /// A pick on a started thread whose MC counts selection revisions is
+    /// the thread's at once, so a turn that starts any other way (an
+    /// answered question, another agent's message) runs on it too
+    /// (upstream #31739). An MC that counts none takes the pick at send
+    /// (`send_turn`), and a new thread's draft with its first turn.
+    fn pick_on_thread(&mut self, engine: &Engine, target: &str) {
+        if !thread_of(engine, target).is_some_and(|t| t.selection_revision.is_some()) {
+            return;
+        }
+        self.unsaved_picks.insert(target.to_owned());
+        *self.pick_generation.entry(target.to_owned()).or_default() += 1;
+        self.save_pick(engine, target);
+    }
+
+    /// Whether the thread's latest pick is still on its way to being saved:
+    /// one waiting to go, or this client's own change (the save among them)
+    /// still unanswered.
+    fn pick_settling(&self, target: &str) -> bool {
+        self.own_pending(target) || self.unsaved_picks.contains(target)
+    }
+
+    /// Saves the thread's latest pick if it waits, then lets the answers
+    /// that waited for it go once nothing is left to save: never on an
+    /// earlier pick's answer while a newer one has yet to go.
+    pub(super) fn settle_pick(&mut self, engine: &Engine, target: &str) {
+        self.save_pick(engine, target);
+        if self.pick_settling(target) {
+            return;
+        }
+        for answer in self.after_pick.remove(target).unwrap_or_default() {
+            answer(self, engine);
+        }
+    }
+
+    /// Saves the thread's latest pick (`thread.model-selection.set`) once
+    /// none of this client's own changes to it, nor a send, is on its way:
+    /// picks made in quick succession (an effort key held down) are one
+    /// save, made past the answers before it (`standing_base`), so they are
+    /// never refused for each other. The save is an own change like a mode
+    /// change, which a send and an answer wait for (`dispatch_all`,
+    /// `respond`). A refusal for a change made elsewhere drops the pick;
+    /// any other failure keeps it, for the next send to carry.
+    fn save_pick(&mut self, engine: &Engine, target: &str) {
+        if !self.unsaved_picks.contains(target)
+            || self.own_pending(target)
+            || kept::read(engine, |d| d.queues.contains_key(target))
+        {
+            return;
+        }
+        self.unsaved_picks.remove(target);
+        let Some(thread) = thread_of(engine, target) else {
+            return;
+        };
+        let draft = kept::draft_of(engine, target);
+        let (Some(pick), Some(base)) = (
+            draft.model_selection,
+            draft.pick_base.or(thread.selection_revision),
+        ) else {
+            return;
+        };
+        let command = json!({
+            "type": "thread.model-selection.set",
+            "threadId": thread.id,
+            "modelSelection": pick.clone(),
+            "selectionBase": self.standing_base(target, base),
+            "createdAt": now_iso(engine),
+        });
+        let target = target.to_owned();
+        let generation = self.pick_generation.get(&target).copied();
+        let own = self.own_sent(engine, &target);
+        self.mc.dispatch_command(
+            &thread.environment_id,
+            command,
+            back(&self.me, move |c, engine, result| {
+                if let Err(error) = &result {
+                    let current =
+                        kept::draft_of(engine, &target).model_selection.as_ref() == Some(&pick);
+                    if error.detail["code"] == "selection-stale" {
+                        // Only this save's pick goes: a newer one, made
+                        // against its own base, speaks for itself, whether
+                        // its save is still to come or a send carried it.
+                        // A thread already on the pick (a send carried it,
+                        // or another client chose it too) holds it as a
+                        // saved pick: it stays, and nothing was refused.
+                        if current
+                            && c.pick_generation.get(&target).copied() == generation
+                            && !same_selection(&stale_selection(&error.detail), &pick)
+                        {
+                            kept::edit_draft(engine, &target, kept::Draft::drop_picks);
+                            kept::save(engine);
+                            c.toast_stale(
+                                engine,
+                                &error.detail,
+                                "Model not changed",
+                                "Pick again.",
+                            );
+                        }
+                    } else if !unanswered(error) {
+                        toast_error(
+                            engine,
+                            "Failed to change the thread's model.",
+                            &error.message,
+                        );
+                    }
+                }
+                c.own_answered(engine, &target, &own, result.as_ref().ok());
+            }),
+        );
     }
 
     /// A started thread, or a model with one sibling, is one model's; a new
@@ -1300,6 +1449,7 @@ impl Composer {
         self.forget_taken_picks(engine);
         kept::save(engine);
         self.publish(engine);
+        self.pick_on_thread(engine, target);
         true
     }
 

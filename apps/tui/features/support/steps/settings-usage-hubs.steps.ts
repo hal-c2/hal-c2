@@ -9,7 +9,6 @@ import { runPaletteCommand } from "./controls.steps.ts";
 import {
   chooseRow,
   connected,
-  openSection,
   fixture,
   mc,
   pageText,
@@ -18,6 +17,7 @@ import {
   type SettingsWorld,
 } from "../settingsWorld.ts";
 import { pressKey, settle } from "../world.ts";
+import { usageAnsweredBy } from "./settings-usage-view.steps.ts";
 
 step("an MC the user administers", (ctx: SettingsWorld) => {
   fixture(ctx);
@@ -221,6 +221,18 @@ step("usage says {string}", async (ctx: SettingsWorld, notice: string) => {
   expect(await paneWords(ctx)).toContain(notice);
 });
 
+step(
+  "usage says this app must be updated to show {string}",
+  async (ctx: SettingsWorld, label: string) => {
+    const text = sectionState(ctx)
+      .lines.map((line) => line.trim())
+      .join(" ");
+    expect(text).toContain(`${label} reports usage in a newer format`);
+    expect(text).toContain("Update this app");
+    expect(await paneWords(ctx)).toContain("Update this app");
+  },
+);
+
 type LimitsWorld = SettingsWorld & { resetOutcome?: string };
 
 /** Spending a credit spends only the credit the payload names in the fake's limits too. */
@@ -420,17 +432,15 @@ step("the credit is spent through the hub", (ctx: SettingsWorld) => {
 // --- Reading usage again, and checking limits -------------------------------------------------
 // The one "refresh" the scenarios name is the open page's own row.
 
-step("the user views cost for the past 7 days", async (ctx: SettingsWorld) => {
-  await openSection(ctx, "usage");
-});
-
 step("the MC cannot read usage", (ctx: SettingsWorld) => {
+  usageAnsweredBy.add(ctx);
   mc(ctx).on("server.getUsageSummary", () => {
     throw new Error("scan failed");
   });
 });
 
 step("the MC can read usage again", (ctx: SettingsWorld) => {
+  usageAnsweredBy.add(ctx);
   mc(ctx).on("server.getUsageSummary", (payload) => ({
     contractVersion: 6,
     readAt: new Date(ctx.nowMs ?? Date.now()).toISOString(),

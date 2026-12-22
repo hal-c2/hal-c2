@@ -23,6 +23,7 @@
 #   https://github.com/pingdotgg/t3code/pull/22346
 #   https://github.com/pingdotgg/t3code/pull/29910
 #   https://github.com/pingdotgg/t3code/pull/32154
+#   https://github.com/hal-c2/hal-c2/issues/3469 (a failed turn dropped the steers Muse Code never read)
 #
 # Steering, the hidden plan/build toggle and the missing rewind are in capabilities.feature.
 #   https://github.com/pingdotgg/t3code/pull/34927
@@ -400,6 +401,15 @@ Feature: Muse Code
     Given a Muse Code turn is running that has not taken in its steers
     And the user steers the Muse Code turn with "use the staging database"
     When the user stops the turn
+    Then the Muse Code thread shows a notice quoting "use the staging database"
+    And the notice asks the user to send it again if it is needed
+
+  # hal-c2#3469: a turn that fails drops the steers Muse queued as a stopped one does,
+  # and the user's text was lost without a word.
+  Scenario: A Muse Code turn that fails says which steers it never read
+    Given a Muse Code turn is running that has not taken in its steers
+    And the user steers the Muse Code turn with "use the staging database"
+    When Muse Code ends the turn with an error
     Then the Muse Code thread shows a notice quoting "use the staging database"
     And the notice asks the user to send it again if it is needed
 

@@ -101,6 +101,294 @@ describe("providers settings", () => {
     return { host, document };
   }
 
+  /** Two Codex instances, neither signed in, whose sign-ins the test counts. */
+  function codexHost() {
+    const codex = (instanceId: string) => ({
+      instanceId,
+      driver: "codex",
+      displayName: instanceId,
+      enabled: true,
+      auth: { status: "unauthenticated" },
+      models: [],
+    });
+    const fake = fakeClient({
+      getServerConfig: (async () => ({
+        settings: {},
+        providers: [codex("codex"), codex("codex-work")],
+        environment: { environmentId: "here", label: "Here", capabilities: {} },
+      })) as never,
+    });
+    const document = { settings: {} as Record<string, unknown>, version: 1 };
+    fake.settings.on("hal-c2.readSettings", () => ({ ...document }));
+    fake.settings.on("hal-c2.writeSettings", (payload) => {
+      document.settings = payload.settings;
+      document.version += 1;
+      return { version: document.version };
+    });
+    fake.settings.on("provider.auth.start", () => ({}));
+    let signIns = 0;
+    fake.settings.providerAuth = () => {
+      signIns += 1;
+      return () => {};
+    };
+    const host = createHost({
+      client: fake.client,
+      size: { columns: 120, rows: 40 },
+      log: () => {},
+    });
+    fake.connect();
+    const page = () =>
+      (host.state.get("settingsSection") as TuiSettingsSectionState).lines.join("\n");
+    // Starts connecting `codex`, and leaves for `codex-work` while its save is in flight.
+    const connectThenLeave = async (error?: Error) => {
+      host.dispatch("section.open", { id: "providers" });
+      await host.settled();
+      host.dispatch("section.activate", { id: "provider-codex" });
+      await host.settled();
+      const save = fake.settings.hold("hal-c2.writeSettings");
+      host.dispatch("section.activate", { id: "connect-chatgpt" });
+      await save.arrived;
+      host.dispatch("section.back", {});
+      host.dispatch("section.activate", { id: "provider-codex-work" });
+      save.release(error);
+      await host.settled();
+    };
+    return { host, fake, page, document, connectThenLeave, signIns: () => signIns };
+  }
+
+  it("starts no sign-in whose save lands after the page left the provider", async () => {
+    const { host, fake, connectThenLeave, signIns } = codexHost();
+    await connectThenLeave();
+    expect(fake.settings.callsTo("provider.auth.start")).toHaveLength(0);
+    expect(signIns()).toBe(0);
+    host.destroy();
+  });
+
+  it("shows a sign-in's failure only on the provider it started on", async () => {
+    const { host, page, connectThenLeave } = codexHost();
+    await connectThenLeave(new Error("The settings could not be saved."));
+    expect(page()).toContain("codex-work");
+    expect(page()).not.toContain("could not be saved");
+    host.destroy();
+  });
+
+  /** Opens `codex`'s page; a sign-in subscribes through `streams`, whose states a test pushes. */
+  async function openCodex() {
+    const world = codexHost();
+    const streams: Array<{ push: (state: Record<string, unknown>) => void; open: () => boolean }> =
+      [];
+    world.fake.settings.providerAuth = (_id, onState) => {
+      let open = true;
+      streams.push({ push: (state) => open && onState(state as never), open: () => open });
+      return () => {
+        open = false;
+      };
+    };
+    world.host.dispatch("section.open", { id: "providers" });
+    await world.host.settled();
+    world.host.dispatch("section.activate", { id: "provider-codex" });
+    await world.host.settled();
+    const waiting = {
+      instanceId: "codex",
+      phase: "waiting",
+      flowId: "flow-1",
+      authorizationUrl: "https://auth.example/x",
+      interaction: {
+        type: "browser",
+        id: "flow-1",
+        url: "https://auth.example/x",
+        requiresConsent: false,
+        acceptsCallback: true,
+      },
+    };
+    return { ...world, streams, waiting };
+  }
+
+  it("names Cursor, not OpenAI, in a Cursor sign-in's link", async () => {
+    const fake = fakeClient({
+      getServerConfig: (async () => ({
+        settings: {},
+        providers: [
+          {
+            instanceId: "cursor",
+            driver: "cursor",
+            displayName: "Cursor",
+            enabled: true,
+            auth: { status: "unauthenticated" },
+            models: [],
+          },
+        ],
+        environment: { environmentId: "here", label: "Here", capabilities: {} },
+      })) as never,
+    });
+    fake.settings.on("hal-c2.readSettings", () => ({ settings: {}, version: 1 }));
+    fake.settings.on("provider.auth.start", () => ({}));
+    let push: (state: Record<string, unknown>) => void = () => {};
+    fake.settings.providerAuth = (_id, onState) => {
+      push = (state) => onState(state as never);
+      return () => {};
+    };
+    const host = createHost({
+      client: fake.client,
+      size: { columns: 160, rows: 40 },
+      log: () => {},
+    });
+    fake.connect();
+    host.dispatch("section.open", { id: "providers" });
+    await host.settled();
+    host.dispatch("section.activate", { id: "provider-cursor" });
+    await host.settled();
+    host.dispatch("section.activate", { id: "connect-cursor" });
+    await host.settled();
+    push({
+      instanceId: "cursor",
+      phase: "waiting",
+      flowId: "flow-1",
+      authorizationUrl: "https://cursor.example/login",
+    });
+    await host.settled();
+    const page = (host.state.get("settingsSection") as TuiSettingsSectionState).lines.join(" ");
+    expect(page.replace(/\s+/g, " ")).toContain(
+      "Open https://cursor.example/login to sign in with Cursor.",
+    );
+    expect(page).not.toContain("OpenAI");
+    host.destroy();
+  });
+
+  it("lets only the latest Connect press's sign-in report", async () => {
+    const { host, fake, streams } = await openCodex();
+    const save = fake.settings.hold("hal-c2.writeSettings");
+    host.dispatch("section.activate", { id: "connect-chatgpt" });
+    await save.arrived;
+    host.dispatch("section.activate", { id: "connect-chatgpt" });
+    save.release();
+    await host.settled();
+    expect(streams.filter((stream) => stream.open())).toHaveLength(1);
+    host.destroy();
+  });
+
+  it("shows the account, not Connect, once the sign-in succeeds", async () => {
+    const { host, fake, page, streams, waiting } = await openCodex();
+    host.dispatch("section.activate", { id: "connect-chatgpt" });
+    await host.settled();
+    expect(page()).toContain("Connect ChatGPT");
+    const signedIn = {
+      instanceId: "codex",
+      driver: "codex",
+      displayName: "codex",
+      enabled: true,
+      auth: { status: "authenticated", type: "chatgpt", email: "a@b.c" },
+      models: [],
+    };
+    fake.settings.on("hal-c2.readSettings", () => ({ settings: {}, version: 1 }));
+    (fake.client as { getServerConfig: unknown }).getServerConfig = async () => ({
+      settings: {},
+      providers: [signedIn],
+      environment: { environmentId: "here", label: "Here", capabilities: {} },
+    });
+    streams[0]!.push(waiting);
+    streams[0]!.push({ instanceId: "codex", phase: "succeeded", flowId: null, message: "Done." });
+    await host.settled();
+    expect(page()).toContain("Account");
+    expect(page()).not.toContain("Connect ChatGPT");
+    host.destroy();
+  });
+
+  it("cancels the running sign-in before saving the Codex CLI's login", async () => {
+    const { host, fake, document, streams, waiting } = await openCodex();
+    fake.settings.on("provider.auth.cancel", () => ({}));
+    host.dispatch("section.activate", { id: "connect-chatgpt" });
+    await host.settled();
+    streams[0]!.push(waiting);
+    await host.settled();
+    host.dispatch("section.activate", { id: "use-codex-cli" });
+    await host.settled();
+    const methods = fake.settings.calls.map((call: { method: string }) => call.method);
+    expect(fake.settings.callsTo("provider.auth.cancel")[0]!.payload).toEqual({
+      instanceId: "codex",
+      flowId: "flow-1",
+    });
+    expect(streams[0]!.open()).toBe(false);
+    expect(methods.lastIndexOf("provider.auth.cancel")).toBeLessThan(
+      methods.lastIndexOf("hal-c2.writeSettings"),
+    );
+    expect(JSON.stringify(document.settings)).toContain('"existing"');
+    host.destroy();
+  });
+
+  it("cancels a sign-in still starting before saving the Codex CLI's login", async () => {
+    const { host, fake, document } = await openCodex();
+    // A first press saved the managed mode, so the CLI's login is offered while the next starts.
+    host.dispatch("section.activate", { id: "connect-chatgpt" });
+    await host.settled();
+    fake.settings.on("provider.auth.start", () => ({ instanceId: "codex", flowId: "flow-2" }));
+    fake.settings.on("provider.auth.cancel", () => ({}));
+    const start = fake.settings.hold("provider.auth.start");
+    host.dispatch("section.activate", { id: "connect-chatgpt" });
+    await start.arrived;
+    // The stream has said nothing yet, so only the start's reply names the sign-in.
+    host.dispatch("section.activate", { id: "use-codex-cli" });
+    start.release();
+    await host.settled();
+    expect(fake.settings.callsTo("provider.auth.cancel")[0]?.payload).toEqual({
+      instanceId: "codex",
+      flowId: "flow-2",
+    });
+    expect(JSON.stringify(document.settings)).toContain('"existing"');
+    host.destroy();
+  });
+
+  it("keeps the ChatGPT login when its sign-in cannot be cancelled", async () => {
+    const { host, fake, document, streams, waiting } = await openCodex();
+    fake.settings.on("provider.auth.cancel", () => {
+      throw new Error("The MC is busy.");
+    });
+    host.dispatch("section.activate", { id: "connect-chatgpt" });
+    await host.settled();
+    streams[0]!.push(waiting);
+    await host.settled();
+    host.dispatch("section.activate", { id: "use-codex-cli" });
+    await host.settled();
+    expect(fake.settings.callsTo("provider.auth.cancel")).toHaveLength(1);
+    expect(JSON.stringify(document.settings)).not.toContain('"existing"');
+    host.destroy();
+  });
+
+  it("keeps the account when the sign-in finished before the switch to the CLI's login", async () => {
+    const { host, fake, document, streams, waiting } = await openCodex();
+    host.dispatch("section.activate", { id: "connect-chatgpt" });
+    await host.settled();
+    streams[0]!.push(waiting);
+    await host.settled();
+    (fake.client as { getServerConfig: unknown }).getServerConfig = async () => ({
+      settings: {},
+      providers: [{ instanceId: "codex", driver: "codex", auth: { status: "authenticated" } }],
+      environment: { environmentId: "here", label: "Here", capabilities: {} },
+    });
+    host.dispatch("section.activate", { id: "use-codex-cli" });
+    await host.settled();
+    expect(JSON.stringify(document.settings)).not.toContain('"existing"');
+    host.destroy();
+  });
+
+  it("completes the sign-in from a pasted address", async () => {
+    const { host, fake, streams, waiting } = await openCodex();
+    fake.settings.on("provider.auth.complete", () => ({}));
+    host.dispatch("section.activate", { id: "connect-chatgpt" });
+    await host.settled();
+    streams[0]!.push(waiting);
+    await host.settled();
+    host.dispatch("section.activate", { id: "paste-callback" });
+    host.dispatch("section.input.submit", { text: " http://localhost:1455/auth/callback?code=1 " });
+    await host.settled();
+    expect(fake.settings.callsTo("provider.auth.complete")[0]!.payload).toEqual({
+      instanceId: "codex",
+      flowId: "flow-1",
+      callbackUrl: "http://localhost:1455/auth/callback?code=1",
+    });
+    host.destroy();
+  });
+
   it("turns off a built-in still held in providers.<driver>, carrying its settings over", async () => {
     const { host, document } = grokHost(
       { providers: { grok: { enabled: true, binaryPath: "/usr/bin/grok" } } },

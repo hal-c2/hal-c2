@@ -414,12 +414,20 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
           set({
             gitBusy: false,
             gitProgress: null,
-            // The pull request's link (a new one, or the one the branch already had), which
-            // the desktop offers as "View PR".
+            // The pull request the MC opened or found: which branch it targets and what it
+            // is called, then its link, which the desktop offers as "View PR".
             ...(result?.toast.cta.kind === "open_pr"
               ? {
                   gitLog: [
                     ...state.gitLog,
+                    ...(result.pr.title && result.pr.baseBranch
+                      ? [
+                          {
+                            kind: "output" as const,
+                            text: `PR${result.pr.number ? ` #${result.pr.number}` : ""} → ${result.pr.baseBranch}: ${result.pr.title}`,
+                          },
+                        ]
+                      : []),
                     { kind: "output" as const, text: result.toast.cta.url },
                   ],
                 }

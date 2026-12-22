@@ -1,11 +1,14 @@
 defmodule HalC2.AcpStderrPropTest do
   @moduledoc """
   `HalC2.Acp.Stderr.sanitize/2` and `redact/1`: whatever an agent wrote around a secret, the shown
-  error output keeps none of the secret's body and fits in the room it is given.
+  error output keeps none of the secret's body and fits in the room it is given. A sign-in
+  failure (`HalC2.Acp.Auth.last_words/2`) says how the agent ended, and leaves out all it
+  printed when that holds a device code.
   """
   use ExUnit.Case, async: true
   use PropCheck
 
+  alias HalC2.Acp.Auth
   alias HalC2.Acp.Stderr
 
   defp word(chars),
@@ -58,6 +61,23 @@ defmodule HalC2.AcpStderrPropTest do
   property "text without secrets or the home directory is only trimmed" do
     forall text <- filler() do
       Stderr.sanitize(text) == text |> String.slice(-4_096..-1//1) |> String.trim()
+    end
+  end
+
+  property "a sign-in failure says how the agent ended, never its keys or a device code" do
+    forall {before, {secret, body}, rest, code?} <- {filler(), secret(), filler(), boolean()} do
+      code = if code?, do: " WXYZ-9876", else: ""
+      ended = "Sign-in failed. Grok process exited with code 3."
+
+      shown =
+        Auth.last_words("Sign-in failed.", %{
+          "ended" => true,
+          "message" => "Grok process exited with code 3",
+          "stderr" => "#{before}#{code} #{secret} #{rest}"
+        })
+
+      String.starts_with?(shown, ended) and not String.contains?(shown, body) and
+        (not code? or shown == ended) and String.length(shown) <= 4_096
     end
   end
 end

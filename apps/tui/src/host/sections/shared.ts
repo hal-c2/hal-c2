@@ -28,6 +28,32 @@ export const formatPercent = (value: number): string => `${value.toFixed(1)}%`;
 export const plural = (count: number, one: string, many = `${one}s`): string =>
   `${count} ${count === 1 ? one : many}`;
 
+/**
+ * Which of a page's requests a reply may still act on. `next(kind)` starts a request of a
+ * kind and voids the older ones of that kind; `held(kind)` takes the one in force without
+ * voiding it (an action about what the page shows now); `voidAll()` voids every one (the
+ * page closed). Each returns a check that is true while its request is still in force.
+ */
+export function tickets<Kind extends string>() {
+  let epoch = 0;
+  const newest = new Map<Kind, number>();
+  const held = (kind: Kind) => {
+    const at = epoch;
+    const mine = newest.get(kind) ?? 0;
+    return () => at === epoch && (newest.get(kind) ?? 0) === mine;
+  };
+  return {
+    held,
+    next: (kind: Kind) => {
+      newest.set(kind, (newest.get(kind) ?? 0) + 1);
+      return held(kind);
+    },
+    voidAll: () => {
+      epoch += 1;
+    },
+  };
+}
+
 /** A machine settings can reach through this MC: itself or another member of its cluster. */
 export interface Machine {
   readonly id: string;

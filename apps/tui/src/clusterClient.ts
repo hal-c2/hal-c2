@@ -299,6 +299,8 @@ export function makeClusterClient(
     interrupt: (threadId, runId) => clientForThread(threadId).interrupt(threadId, runId),
     interruptibleRun: (threadId) => clientForThread(threadId).interruptibleRun(threadId),
     forceStop: (threadId, runId) => clientForThread(threadId).forceStop(threadId, runId),
+    allowSandboxHost: (threadId, itemId) =>
+      clientForThread(threadId).allowSandboxHost(threadId, itemId),
     resumeQueue: (threadId) => clientForThread(threadId).resumeQueue(threadId),
     sendQueuedNow: (threadId, ...rest) =>
       clientForThread(threadId).sendQueuedNow(threadId, ...rest),
@@ -322,8 +324,11 @@ export function makeClusterClient(
     setThreadAutoSettle: (threadId, enabled) =>
       clientForThread(threadId).setThreadAutoSettle(threadId, enabled),
     stopSession: (threadId) => clientForThread(threadId).stopSession(threadId),
-    revertCheckpoint: (threadId, turnCount) =>
-      clientForThread(threadId).revertCheckpoint(threadId, turnCount),
+    retryWorktreeSetup: (threadId) => clientForThread(threadId).retryWorktreeSetup(threadId),
+    revertCheckpoint: (threadId, turnCount, restoreFiles) =>
+      restoreFiles === undefined
+        ? clientForThread(threadId).revertCheckpoint(threadId, turnCount)
+        : clientForThread(threadId).revertCheckpoint(threadId, turnCount, restoreFiles),
     getTurnDiff: (threadId, toTurnCount) =>
       clientForThread(threadId).getTurnDiff(threadId, toTurnCount),
     getFullThreadDiff: (threadId, toTurnCount) =>

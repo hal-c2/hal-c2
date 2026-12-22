@@ -18,6 +18,8 @@ interface SandboxMachine {
   settings: Record<string, any>;
   version: number;
   readonly writes: Array<Record<string, any>>;
+  /** Why this machine cannot sandbox, as its project row names it. */
+  reason?: string;
 }
 
 interface SandboxProject {
@@ -26,21 +28,28 @@ interface SandboxProject {
   readonly machine: SandboxMachine;
 }
 
-interface AgentSandboxWorld extends World {
+export interface AgentSandboxWorld extends World {
   agentSandbox?: {
     machines: SandboxMachine[];
     projects: SandboxProject[];
   };
 }
 
-const sandboxState = (ctx: AgentSandboxWorld) =>
+export const sandboxState = (ctx: AgentSandboxWorld) =>
   (ctx.agentSandbox ??= { machines: [], projects: [] });
 
 function sandboxForRow(machine: SandboxMachine, ownId: string) {
   const own = machine.settings.projectSettingsOverrides?.[ownId] ?? {};
   const saved = own.agentSandbox ?? machine.settings.agentSandbox;
   if (saved === "microvm") return { on: true, tier: "microvm", driver: "microvm" };
-  if (saved === true || saved === "os") return { on: true, tier: "os", driver: "bubblewrap" };
+  if (saved === true || saved === "os") {
+    return {
+      on: true,
+      tier: "os",
+      driver: "bubblewrap",
+      ...(machine.reason ? { reason: machine.reason } : {}),
+    };
+  }
   return { on: false };
 }
 
@@ -85,8 +94,10 @@ function machineNamed(ctx: AgentSandboxWorld, label: string): SandboxMachine {
   return found;
 }
 
-async function ensureConnected(ctx: AgentSandboxWorld): Promise<void> {
+export async function ensureConnected(ctx: AgentSandboxWorld): Promise<void> {
   if (ctx.app) return;
+  // Wide enough that the composer footer is not compact (the sandbox chip shows).
+  ctx.columns ??= 140;
   const fake = ctx.fake ?? useClient(ctx);
   const local = machineFor(ctx, undefined);
   fake.override("getServerConfig", (async () => ({
@@ -120,7 +131,7 @@ async function ensureConnected(ctx: AgentSandboxWorld): Promise<void> {
   await settle(ctx);
 }
 
-async function openProjectSettings(ctx: AgentSandboxWorld, title: string): Promise<void> {
+export async function openProjectSettings(ctx: AgentSandboxWorld, title: string): Promise<void> {
   await ensureConnected(ctx);
   if (sectionState(ctx).open) ctx.host!.dispatch("section.close");
   await runPaletteCommand(ctx, "Projects");

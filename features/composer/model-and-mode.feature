@@ -33,6 +33,8 @@
 #   apps/tui/src/models.ts (flattened model list, unavailable providers skipped)
 #   apps/tui/src/components/ChatView.tsx (plan toggle, access, model and effort shortcuts)
 #   apps/server-ex/lib/hal_c2/orchestration.ex (thread.runtime-mode.set, thread.interaction-mode.set, thread.model-selection.set)
+#   apps/server-ex/lib/hal_c2/load_balancing.ex (hal-c2.placeThread, asked at the first send)
+#   apps/desktop/shell/src/controllers/composer/send.rs (place: one or several models' first send asks the MC)
 #   apps/web/src/components/chat/TraitsPicker.tsx
 #   apps/web/src/components/chat/ProviderModelPicker.tsx (trigger: provider icon and model name)
 #   apps/web/src/components/chat/ModelPickerContent.tsx (search, favourites, disabled reasons, jump keys)
@@ -1067,7 +1069,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     Then "sonnet" was offered with low effort and "opus" is back at high effort
 
   # Upstream #21406: an existing thread on the phone hid accounts it could move to.
-  @backlog @desktop @mobile
+  @desktop @mobile @backlog-mobile
   Scenario: An existing thread offers every account its conversation can continue on
     Given the thread runs on one Codex account and a second Codex account can continue its conversation
     When the user opens the thread's model picker
@@ -1135,8 +1137,11 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     And picking "gpt-5-codex" again offers high effort
 
   # Upstream #31739: a model picked in the composer stayed in the draft until a composer send, so
-  # an answered question or a message from another agent ran on the old model.
-  @shared @mc @priority-high @backlog-desktop @backlog-mobile
+  # an answered question or a message from another agent ran on the old model. The pick governs
+  # the turns that start once the MC has taken its save: an answer waits for the save, but another
+  # agent's message that starts the turn first, while the save is still on its way, runs on the
+  # previous selection.
+  @shared @mc @priority-high
   Scenario Outline: A model picked in the composer runs the next turn however it starts
     Given the thread runs on "gpt-5.4"
     When the user picks "gpt-5.5" in the composer without sending
@@ -1176,7 +1181,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
 
   # Upstream #16546: a thread saved without model options took the project's or Settings'
   # options when reopened, and sent them on an untouched follow-up.
-  @backlog @shared
+  @shared @backlog-mobile
   Scenario: A thread saved without model options keeps the model's defaults
     Given "t1" uses "gpt-6" with no options of its own, and Settings default to high effort
     When the user reopens "t1" and sends a follow-up without touching the picker
@@ -1191,7 +1196,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     And a favourite whose model is gone can still be unfavourited in settings
 
   # Upstream #35658: auto-balanced drafts recheck machine load before sending.
-  @backlog @mc @desktop @tui @priority-high
+  @mc @desktop @tui @priority-high
   Scenario: Auto balance checks load again at first send
     Given another eligible machine became less busy while the user wrote an automatic draft
     When the user sends the first message
@@ -1199,7 +1204,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     And the selected models and worktree base are preserved
 
   # Upstream #36621: model picks no longer inherit another model’s traits.
-  @backlog @shared @priority-high
+  @shared @priority-high
   Scenario: A newly chosen model starts with its own traits
     Given the current model uses high effort and another model has no remembered traits
     When the user switches to that other model
@@ -1207,7 +1212,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
 
   # Upstream #24619: seeded default composer models could overwrite the model or traits already
   # selected on a thread that had started.
-  @backlog @desktop
+  @desktop
   Scenario: Seeded default models yield to a started thread's selection
     Given a thread has already started with a chosen provider model and traits
     When default composer models are seeded or refreshed

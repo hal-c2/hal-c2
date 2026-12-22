@@ -10,8 +10,8 @@ use ljos::prelude::{ObjectId, Value};
 use serde_json::{Map, Value as Json, json};
 
 use super::mc_plugin::{
-    FakePluginPart, add_plugin_thread, entry_of, fake_plugin_part, manifest, open_plugin_thread,
-    package, publish_topic, run_fake_plugin, shown_named, switch_to_tab,
+    FakePluginPart, add_plugin_thread, entry_of, fake_plugin_part, is_mc_plugin, manifest,
+    open_plugin_thread, package, publish_topic, run_fake_plugin, shown_named, switch_to_tab,
 };
 use super::plugin::{click_item, draws_text, find_named, shell};
 use crate::fake_mc::{FakeMc, Rpc};
@@ -212,6 +212,9 @@ fn answer(mc: &mut FakeMc, rpc: &Rpc) -> Outcome {
     if now {
         state(mc).paused_until.clear();
     }
+    if method == "discard" {
+        return discard(mc, rpc, &at, &input);
+    }
     let Some(review) = state(mc).reviews.get_mut(&at) else {
         mc.refuse(rpc, &format!("no review {at}"));
         return Ok(());
@@ -273,6 +276,29 @@ fn answer(mc: &mut FakeMc, rpc: &Rpc) -> Outcome {
         mc.refuse(rpc, "no such call");
         return Ok(());
     }
+    mc.reply(rpc, Json::Null);
+    publish(mc)
+}
+
+/// A discard names the run the page showed, as the MC part's does: one run
+/// again since is refused, and nothing is discarded.
+fn discard(mc: &mut FakeMc, rpc: &Rpc, at: &str, input: &Json) -> Outcome {
+    let Some(review) = state(mc).reviews.get(at) else {
+        mc.refuse(rpc, &format!("no review {at}"));
+        return Ok(());
+    };
+    if input.get("threadId") != Some(&review["threadId"]) {
+        mc.refuse(
+            rpc,
+            &format!(
+                "The review of {at} was run again since you were asked; nothing was discarded."
+            ),
+        );
+        return Ok(());
+    }
+    let fake = state(mc);
+    fake.reviews.remove(at);
+    fake.order.retain(|each| each != at);
     mc.reply(rpc, Json::Null);
     publish(mc)
 }
@@ -446,6 +472,65 @@ pub fn register(steps: &mut Steps) {
                 "request-changes",
             );
             publish(&mut world.mc)
+        },
+    );
+    steps.step(
+        "the review of #(\\d+) is waiting with two comments from its run",
+        |world, c, _| {
+            let number = c[0].parse::<i64>().unwrap_or(0);
+            let review = add(&mut world.mc, number, "waiting", "Add rate limits");
+            finish(review, "waiting", "request-changes");
+            review["threadId"] = json!(format!("t-review-{number}"));
+            publish(&mut world.mc)
+        },
+    );
+    steps.step(
+        &format!(
+            "the review of #(\\d+) is waiting with a medium finding on line (\\d+) of {Q} kept for the summary"
+        ),
+        |world, c, _| {
+            let number = c[0].parse::<i64>().unwrap_or(0);
+            let line = c[1].parse::<i64>().unwrap_or(0);
+            let review = add(&mut world.mc, number, "waiting", "Add rate limits");
+            finish(review, "waiting", "comment");
+            review["general"] = json!([{"path": c[2], "line": line, "severity": "medium"}]);
+            publish(&mut world.mc)
+        },
+    );
+    steps.step(
+        &format!("the finding is shown as {Q} with its severity"),
+        |world, c, _| {
+            wait_text(
+                world,
+                "codeReviewGeneralPlace",
+                &format!("{} · 🟡 Medium", c[0]),
+            )
+        },
+    );
+    steps.step(
+        "the user discards the review from the page",
+        |world, _, _| {
+            let discard = shown_named(world, "codeReviewDiscard")?;
+            click(world, discard)
+        },
+    );
+    steps.step(
+        "the MC is asked to discard the run of #(\\d+) the page showed, and #(\\d+) is no longer listed",
+        |world, c, _| {
+            let number = c[0].parse::<i64>().unwrap_or(0);
+            world.wait_for_with(
+                |w| !asked(&w.mc, "discard").is_empty(),
+                |_| "the MC to be asked to discard".to_owned(),
+            )?;
+            let wanted = json!([{"key": key(number), "threadId": format!("t-review-{number}")}]);
+            let discards = json!(asked(&world.mc, "discard"));
+            expect!(discards == wanted, "the MC was asked {}", show(&discards));
+            let brick = shell(world)?;
+            let listed = format!("codeReview:{}", key(c[1].parse::<i64>().unwrap_or(0)));
+            world.wait_for_with(
+                |w| shown_named_now(w, brick, &listed).is_none(),
+                |_| format!("{listed} to be gone from the page"),
+            )
         },
     );
     steps.step(
@@ -1108,6 +1193,9 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.step("only #(\\d+) is listed", |world, c, _| {
+        if is_mc_plugin(world, "issue-tracker") {
+            return super::issue_tracker::only_listed(world, c[0].parse().unwrap_or(0));
+        }
         let wanted = key(c[0].parse::<i64>().unwrap_or(0));
         let order = state(&mut world.mc).order.clone();
         let brick = shell(world)?;

@@ -172,6 +172,75 @@ defmodule HalC2.CodexGoalRuntimeTest do
     assert %{"usedTokens" => 5} = attempt_turn(thread_id)["tokenUsage"]
   end
 
+  # A command the goal's first turn left in the background finishes during a later
+  # turn, after Codex took the goal out of active (it ran out of budget) but while the
+  # turn still runs. The result is the running turn's: steered into it, not queued in a
+  # run behind it (the goals property's counterexample, main check 50843954435).
+  test "a background result during a goal turn Codex took out of active is steered into it",
+       %{work: work, tmp_dir: dir} do
+    trace = Path.join(dir, "codex.log")
+    keep_turn = Path.join(dir, "keep-turn")
+    File.touch!(keep_turn)
+    HalC2.Test.Env.put_system("FAKE_CODEX_TRACE", trace)
+    HalC2.Test.Env.put_system("FAKE_CODEX_KEEP_TURN", keep_turn)
+    HalC2.Test.Env.put_system("FAKE_CODEX_GOAL_BACKGROUND", "1")
+    start_supervised!(HalC2.Orchestration.Wake)
+
+    thread_id = "thread-goal-bg-budget"
+    start_goal_run(thread_id, work)
+
+    [{pid, _}] = await(fn -> Registry.lookup(HalC2.Codex.Registry, thread_id) end)
+    %{conn: conn, native_thread_id: native} = await_state(pid, &(&1.goal_hold != nil))
+
+    ["provider-turn:codex:" <> first] =
+      Enum.map(list(thread_id, "provider-turn"), & &1["id"])
+
+    notify = fn method, params ->
+      send(pid, {:json_rpc, conn, {:notification, method, Map.put(params, "threadId", native)}})
+    end
+
+    # Codex's next turn for the goal, the one a steer reaches.
+    HalC2.JsonRpc.Connection.call(conn, "test/turn", %{
+      "threadId" => native,
+      "turnId" => "goal-turn-1"
+    })
+
+    notify.("turn/started", %{"turn" => %{"id" => "goal-turn-1", "status" => "inProgress"}})
+
+    notify.("thread/goal/updated", %{
+      "goal" => %{"objective" => "ship the fix", "status" => "budgetLimited", "tokensUsed" => 10}
+    })
+
+    notify.("item/completed", %{
+      "turnId" => first,
+      "item" => %{
+        "type" => "commandExecution",
+        "id" => "cmd-goal-bg",
+        "command" => "npm test -- --watch",
+        "processId" => "4276",
+        "source" => "unifiedExecStartup",
+        "status" => "completed",
+        "exitCode" => 0,
+        "aggregatedOutput" => "42 passed\n"
+      }
+    })
+
+    GenServer.call(pid, :settle)
+    :ok = HalC2.Orchestration.Wake.drain()
+    GenServer.call(pid, :settle)
+
+    assert ["running"] = statuses(thread_id)
+
+    steers =
+      trace
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.map(&JSON.decode!/1)
+      |> Enum.count(&match?(%{"in" => %{"method" => "turn/steer"}}, &1))
+
+    assert steers == 1
+  end
+
   defp provider_thread(thread_id) do
     state = HalC2.Streams.ensure(thread_id) |> HalC2.Streams.Server.state()
     state |> StreamState.list("provider-thread") |> List.first()

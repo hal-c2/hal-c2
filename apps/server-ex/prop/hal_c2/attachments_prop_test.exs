@@ -15,7 +15,8 @@ defmodule HalC2.AttachmentsPropTest do
   two messages naming one upload never share a file; another thread cannot claim a
   thread's copy; a refused message's copies are gone and its uploads can be sent again;
   unfinished bytes are swept; and the copies an accepted or undecided message names are
-  never lost, overwritten or left over.
+  never lost, overwritten or left over. One upload is a document: its text is read as it
+  is stored, and every copy of it keeps that text beside it, gone with the copy.
   """
 
   use ExUnit.Case, async: false
@@ -30,6 +31,7 @@ defmodule HalC2.AttachmentsPropTest do
   @uploads 1..3
   # An id no client was ever given an upload for.
   @never "pending-00000000-0000-0000-0000-000000000000"
+  @document 3
 
   property "claims take all or nothing, and a release gives back only its own copies",
     numtests: HalC2.Prop.numtests(200),
@@ -147,19 +149,35 @@ defmodule HalC2.AttachmentsPropTest do
 
   # --- the real calls ---------------------------------------------------------------
 
+  # The last upload is a document, read into text as it is stored
+  # (`HalC2.Attachments.DocumentText`); the others are images.
   def upload(u) do
-    bytes = :crypto.strong_rand_bytes(16 + u)
+    {type, name, bytes, text} =
+      if u == @document do
+        phrase = Base.encode16(:crypto.strong_rand_bytes(8))
+        bytes = HalC2.Test.Documents.docx(HalC2.Test.Documents.docx_paragraph(phrase))
+        {"file", "#{u}.docx", bytes, phrase <> "\n"}
+      else
+        {"image", "#{u}.png", :crypto.strong_rand_bytes(16 + u), nil}
+      end
 
     {:ok, %{"attachmentId" => id, "relativeUrl" => "/api/attachments/upload/" <> token}} =
       Attachments.create_upload_url(%{
-        "name" => "#{u}.png",
-        "mimeType" => "image/png",
+        "type" => type,
+        "name" => name,
+        "mimeType" => if(type == "image", do: "image/png", else: "application/octet-stream"),
         "sizeBytes" => byte_size(bytes)
       })
 
     :ok = Attachments.store(token, bytes)
-    attachment = %{"type" => "image", "id" => id, "name" => "#{u}.png", "sizeBytes" => 16 + u}
-    update(&(&1 |> Map.put({:upload, u}, attachment) |> Map.put({:bytes, id}, bytes)))
+    attachment = %{"type" => type, "id" => id, "name" => name, "sizeBytes" => byte_size(bytes)}
+
+    update(
+      &(&1
+        |> Map.put({:upload, u}, attachment)
+        |> Map.put({:bytes, id}, bytes)
+        |> Map.put({:text, bytes}, text))
+    )
   end
 
   def discard(u) do
@@ -274,14 +292,22 @@ defmodule HalC2.AttachmentsPropTest do
     ids = Enum.map(kept, &elem(&1, 0))
 
     # Every copy an accepted or undecided message made, and every pending upload, is on
-    # disk as it was stored; every file a message names exists; a refused message's
-    # copies are gone; no two messages share a copy; and nothing else is left.
+    # disk as it was stored, a document's with its text beside it; every file a message
+    # names exists; a refused message's copies are gone, text and all; no two messages
+    # share a copy; and nothing else is left.
     Enum.all?(kept ++ pending, fn {id, bytes} ->
-      File.read(Attachments.path(%{"id" => id}) || "") == {:ok, bytes}
+      path = Attachments.path(%{"id" => id}) || ""
+
+      File.read(path) == {:ok, bytes} and
+        case get({:text, bytes}) do
+          nil -> not File.exists?(path <> ".txt")
+          text -> File.read(path <> ".txt") == {:ok, text}
+        end
     end) and
       Enum.all?(named, &Attachments.path/1) and
       Enum.all?(given_back, &(Attachments.path(%{"id" => &1}) == nil)) and
       length(Enum.uniq(ids)) == length(ids) and
-      length(files) == length(kept) + length(pending)
+      length(files) ==
+        Enum.sum(for {_, bytes} <- kept ++ pending, do: if(get({:text, bytes}), do: 2, else: 1))
   end
 end

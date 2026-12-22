@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+#MISE description="Run native/kde-snap-shot's tst_feedback.qml with Qt 6's qmltestrunner and a stub of KWin's QML module"
+#MISE dir="{{config_root}}"
+# Usage: mise run qml:kde-feedback [-- qmltestrunner options]
+#   QMLTESTRUNNER=<path> uses that binary (Qt 6's: a distro may put a Qt 5 one first on PATH).
+#
+# The test imports org.kde.kwin, which only KWin has, so the Ljós runner of
+# qml:test cannot load it and the feedback window's frames never swap there.
+# tests/qml/imports/org/kde/kwin is the stub. CI runs this in the "QML tests"
+# job of desktop.yml.
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$root"
+tests="$root/native/kde-snap-shot/tests/qml"
+runner="${QMLTESTRUNNER:-}"
+if [[ -z "$runner" ]]; then
+  for candidate in /usr/lib/qt6/bin/qmltestrunner /usr/lib/*/qt6/bin/qmltestrunner qmltestrunner6 qmltestrunner; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+      runner="$candidate"
+      break
+    fi
+  done
+fi
+if [[ -z "$runner" ]]; then
+  echo "error: no Qt 6 qmltestrunner found (Ubuntu: qt6-declarative-dev-tools)" >&2
+  exit 1
+fi
+export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-offscreen}"
+exec "$runner" -import "$tests/imports" -input "$tests/tst_feedback.qml" "$@"

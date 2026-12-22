@@ -296,6 +296,13 @@ defmodule HalC2.Pi.ThreadRuntime do
        # and nothing it took has started since.
        steers: :gen_server.reqids_new(),
        settled: false,
+       # A stopped turn's steers Pi had not answered as the turn ended, labelled
+       # `{run, text, sent}`, until Pi answers each or the session closes; the texts
+       # of those Pi took since, until the clear sent for them answers; and what each
+       # such stopped run's notice needs (`late_steered/3`).
+       late_steers: :gen_server.reqids_new(),
+       late_taken: [],
+       stopped: %{},
        # Callers of steers Pi refused while that settle waits on other steers, or left
        # unanswered as it exited, with their answers: they hear once the turn ends, or
        # runs on (`steered/3`).
@@ -325,7 +332,9 @@ defmodule HalC2.Pi.ThreadRuntime do
       if restored.interrupted and unrecorded?(restored), do: abort_later(restored.turn)
 
       # The steers a waiting Stop waited on went with the old MC: it goes out now.
-      restored = stop_pi(%{restored | steers: :gen_server.reqids_new(), conn: conn})
+      restored =
+        stop_pi(%{restored | steers: :gen_server.reqids_new(), conn: conn} |> forget_late())
+
       state = Durable.restored(restored, :conn, conn, snapshot)
       {:reply, :ok, resend_stop(state)}
     else
@@ -623,6 +632,17 @@ defmodule HalC2.Pi.ThreadRuntime do
     end
   end
 
+  # What a clear sent for a stopped turn's late steers took (`late_steered/3`).
+  def handle_info({:json_rpc, conn, {:reply, :clear_late, reply}}, %{conn: conn} = state) do
+    queue =
+      case reply do
+        {:ok, %{} = queue} -> queue
+        _ -> %{}
+      end
+
+    {:noreply, cleared_late(state, queue)}
+  end
+
   # A `clear_queue` Pi has not answered in time: what the Stop held back is named
   # without it.
   def handle_info({:stop_unread_due, run}, %{turn: %{ids: %{run: run}}} = state),
@@ -754,7 +774,7 @@ defmodule HalC2.Pi.ThreadRuntime do
 
     {:noreply,
      %{
-       state
+       forget_late(state)
        | conn: nil,
          wake: exited_wake(state.wake),
          compact: nil,
@@ -823,10 +843,16 @@ defmodule HalC2.Pi.ThreadRuntime do
     case :gen_server.check_response(message, state.steers, true) do
       {reply, {from, timer, steer}, steers} ->
         Process.cancel_timer(timer)
-        {:noreply, %{state | steers: steers} |> steered(from, reply, steer) |> stop_pi()}
+        late? = stop_out?(state)
+
+        {:noreply,
+         %{state | steers: steers}
+         |> steered(from, reply, steer)
+         |> clear_late(late?, reply)
+         |> stop_pi()}
 
       _ ->
-        {:noreply, state}
+        {:noreply, late_steer(state, message)}
     end
   end
 
@@ -957,7 +983,13 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   # Every older state shape migrates forward here.
   defp migrate(%{v: @state_version} = state) do
-    state = state |> Map.put_new(:stop_waits, false) |> Map.put_new(:stop_unread, [])
+    state =
+      state
+      |> Map.put_new(:stop_waits, false)
+      |> Map.put_new(:stop_unread, [])
+      |> Map.put_new(:late_steers, :gen_server.reqids_new())
+      |> Map.put_new(:late_taken, [])
+      |> Map.put_new(:stopped, %{})
 
     if Map.has_key?(state, :last_run_id) do
       state
@@ -1048,7 +1080,7 @@ defmodule HalC2.Pi.ThreadRuntime do
     if state.conn, do: Connection.stop(state.conn)
 
     %{
-      state
+      forget_late(state)
       | conn: nil,
         session: nil,
         model: nil,
@@ -1446,6 +1478,7 @@ defmodule HalC2.Pi.ThreadRuntime do
     {state, payload} = prompt_payload(state, steer.text, steer.attachments)
     params = Map.put(payload, "streamingBehavior", "steer")
     timer = Process.send_after(self(), {:steer_timeout, from}, steer_answer_ms())
+    steer = Map.put(steer, :sent, params["message"])
     steers = Connection.request(state.conn, "prompt", params, {from, timer, steer}, state.steers)
     %{state | steers: steers}
   end
@@ -1538,6 +1571,139 @@ defmodule HalC2.Pi.ThreadRuntime do
     %{state | stop_waits: false}
   end
 
+  # Whether the running turn's Stop has gone out to Pi (`send_stop/2`).
+  defp stop_out?(%{turn: turn, interrupted: true, stop_waits: false, conn: conn})
+       when turn != nil and conn != nil,
+       do: true
+
+  defp stop_out?(_state), do: false
+
+  # A steer Pi took after its turn's Stop went out, past the Stop's wait (an input
+  # handler slower than `stop_wait_ms/0`), joined Pi's queue after the clear and would
+  # run once the aborted run ends: the queue is cleared again, and the stopped turn's
+  # notice quotes what that clear took too (hal-c2#3431).
+  defp clear_late(%{turn: %{ids: %{run: run}}} = state, true, {:reply, {:ok, _}}) do
+    Connection.ask(state.conn, "clear_queue", %{}, {:clear_queue, run})
+    state
+  end
+
+  defp clear_late(state, _late?, _reply), do: state
+
+  # A stopped turn's steers Pi has not answered as it ends stay tracked, so an answer
+  # Pi sends after the turn ended is not lost (`late_steered/3`). Their callers still
+  # hear `:ok` now (`unanswered/2`).
+  defp keep_late(%{turn: %{ids: %{run: run}} = turn} = state, "interrupted") do
+    late =
+      for {request, {_from, _timer, %{text: text} = steer}} <-
+            :gen_server.reqids_to_list(state.steers),
+          is_binary(text),
+          reduce: state.late_steers do
+        late -> :gen_server.reqids_add(request, {run, text, Map.get(steer, :sent, text)}, late)
+      end
+
+    if :gen_server.reqids_size(late) == :gen_server.reqids_size(state.late_steers) do
+      state
+    else
+      notice = "#{run}:unread"
+      record = %{turn: Map.take(turn, [:ids, :unread]), items: Map.take(state.items, [notice])}
+      %{state | late_steers: late, stopped: Map.put(state.stopped, run, record)}
+    end
+  end
+
+  defp keep_late(state, _status), do: state
+
+  defp late_steer(state, message) do
+    case :gen_server.check_response(message, state.late_steers, true) do
+      {reply, label, late} -> late_steered(%{state | late_steers: late}, reply, label)
+      _ -> state
+    end
+  end
+
+  # A stopped turn's steer Pi took only after that turn ended waits in Pi's queue,
+  # and would run in whatever runs next (hal-c2#3480): the queue is cleared, and the
+  # stopped turn's notice names it once the clear took it (`cleared_late/2`). One Pi
+  # refused it names now; one that went with its session needs nothing.
+  defp late_steered(%{conn: conn} = state, {:reply, {:ok, _}}, {run, text, sent})
+       when conn != nil do
+    Connection.ask(conn, "clear_queue", %{}, :clear_late)
+    forget_stopped(%{state | late_taken: state.late_taken ++ [{run, text, sent}]})
+  end
+
+  defp late_steered(state, {:reply, {:error, reason}}, {run, text, _sent})
+       when is_map(reason) or is_binary(reason),
+       do: state |> announce_late(run, [text]) |> forget_stopped()
+
+  defp late_steered(state, _reply, _label), do: forget_stopped(state)
+
+  # Pi answers in order, so a clear's answer comes after each late steer it answered
+  # before it: what the clear took of those is theirs, and anything else it took
+  # belonged to the work now running. That goes back in Pi's queue (as text: Pi's
+  # queue keeps no images), unless that work's own turn was stopped too, whose notice
+  # then names it. A late steer the clear did not find had already run.
+  defp cleared_late(state, queue) do
+    steering = Enum.filter(List.wrap(queue["steering"]), &is_binary/1)
+    follow_ups = Enum.filter(List.wrap(queue["followUp"]), &is_binary/1)
+
+    {taken, left} =
+      Enum.reduce(state.late_taken, {[], steering}, fn {run, text, sent}, {taken, left} ->
+        if sent in left,
+          do: {[{run, text} | taken], List.delete(left, sent)},
+          else: {taken, left}
+      end)
+
+    state =
+      taken
+      |> Enum.reverse()
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+      |> Enum.reduce(%{state | late_taken: []}, fn {run, texts}, state ->
+        announce_late(state, run, texts)
+      end)
+
+    state = requeue(state, left, follow_ups)
+    forget_stopped(state)
+  end
+
+  defp requeue(state, [], []), do: state
+
+  defp requeue(%{turn: turn, interrupted: true} = state, steering, follow_ups)
+       when turn != nil,
+       do: announce_unread(state, steering ++ follow_ups)
+
+  defp requeue(state, steering, follow_ups) do
+    for {texts, how} <- [{steering, "steer"}, {follow_ups, "followUp"}], text <- texts do
+      params = %{"message" => text, "streamingBehavior" => how}
+      Connection.ask(state.conn, "prompt", params, :requeued)
+    end
+
+    state
+  end
+
+  # Names `texts` in the notice of stopped run `run`, which has ended.
+  defp announce_late(state, run, texts) do
+    case state.stopped do
+      %{^run => %{turn: turn, items: items}} ->
+        written = announce_unread(%{state | turn: turn, items: items, buffer: %{}}, texts)
+        stopped = %{turn: written.turn, items: written.items}
+        %{state | stopped: Map.put(state.stopped, run, stopped)}
+
+      _ ->
+        state
+    end
+  end
+
+  # Drops the record of each stopped run with no late steer left.
+  defp forget_stopped(state) do
+    runs =
+      for({_request, {run, _, _}} <- :gen_server.reqids_to_list(state.late_steers), do: run) ++
+        for {run, _, _} <- state.late_taken, do: run
+
+    %{state | stopped: Map.take(state.stopped, runs)}
+  end
+
+  # The session closed: no late steer will be answered.
+  defp forget_late(state),
+    do: %{state | late_steers: :gen_server.reqids_new(), late_taken: [], stopped: %{}}
+
   # One notice for a Stop: what `clear_queue` took (`cleared`), then what the Stop held
   # back. A turn that ends first names what was held back as it ends (`end_turn/3`).
   defp announce_stop_unread(state, cleared),
@@ -1552,15 +1718,17 @@ defmodule HalC2.Pi.ThreadRuntime do
   end
 
   # The stopped turn quotes each message Pi never read (one Pi held queued, or one the
-  # runtime held for a compaction), and asks for it again.
+  # runtime held for a compaction), and asks for it again, in one notice: what a later
+  # clear takes (`clear_late/3`) joins the turn's notice.
   defp announce_unread(state, []), do: state
 
   defp announce_unread(state, texts) do
+    texts = Map.get(state.turn, :unread, []) ++ texts
     titles = {"Pi never read your message", "Pi never read your messages"}
     fields = UnreadSteers.notice(texts, titles, "The turn stopped before Pi read")
-    native = "#{state.turn.ids.run}:unread:#{System.unique_integer([:positive])}"
+    native = "#{state.turn.ids.run}:unread"
 
-    state
+    %{state | turn: Map.put(state.turn, :unread, texts)}
     |> flush()
     |> ensure_item(native, :notice, fields)
     |> finish_item(native, "completed", &Map.merge(&1, fields))
@@ -2963,6 +3131,8 @@ defmodule HalC2.Pi.ThreadRuntime do
         state,
         if(status == "interrupted", do: :ok, else: {:error, "the turn ended"})
       )
+
+    state = keep_late(state, status)
 
     %{
       state

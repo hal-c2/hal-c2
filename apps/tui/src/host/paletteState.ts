@@ -56,6 +56,8 @@ export interface PaletteContext {
   readonly hasProposedPlan: boolean;
   /** A Stop held the selected thread's queue. */
   readonly queueHeld: boolean;
+  /** The selected thread has a turn running. */
+  readonly running: boolean;
   /** A queued message is open for editing in the prompt. */
   readonly editingQueued: boolean;
   /** A message waits in the selected thread's queue. */
@@ -64,6 +66,8 @@ export interface PaletteContext {
   readonly forceStoppable: boolean;
   /** The selected thread's latest run was stopped and nothing runs. */
   readonly resumable: boolean;
+  /** The host a sandbox refusal notice offers to allow, if one does. */
+  readonly allowableHost?: string | false | undefined;
   readonly attachmentCount: number;
   readonly referenceCount: number;
 }
@@ -171,6 +175,15 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
   if (context.threadId !== null && context.hasProposedPlan) {
     list.push({ id: "implement", title: "Implement plan", hint: "^Y", action: "plan.implement" });
   }
+  // As the desktop's send menu: a message that waits for the running turn.
+  if (context.threadId !== null && context.running && !context.editingQueued) {
+    list.push({
+      id: "queue-message",
+      title: "Queue message",
+      keywords: "queue follow-up after this turn send wait",
+      action: "composer.submit.queue",
+    });
+  }
   if (context.threadId !== null && context.editingQueued) {
     list.push({
       id: "queue-cancel-edit",
@@ -183,13 +196,22 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
     list.push(
       {
         id: "queue-send-now",
-        title: "Send the next queued message now",
+        title: "Send a queued message now",
+        hint: "^X g",
         keywords: "queue steer promote",
         action: "composer.queue.sendNow",
       },
       {
+        id: "queue-edit",
+        title: "Edit a queued message",
+        hint: "^X m",
+        keywords: "queue modify change",
+        action: "composer.queue.edit",
+      },
+      {
         id: "queue-remove",
-        title: "Remove the next queued message",
+        title: "Remove a queued message",
+        hint: "^X d",
         keywords: "queue cancel delete",
         action: "composer.queue.remove",
       },
@@ -220,6 +242,15 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
       hint: "^X r",
       keywords: "stopped turn continue run",
       action: "composer.run.resume",
+    });
+  }
+  if (context.threadId !== null && context.allowableHost) {
+    list.push({
+      id: "allow-host",
+      title: `Allow ${context.allowableHost}`,
+      hint: "^X w",
+      keywords: "sandbox refused host network",
+      action: "composer.notice.allowHost",
     });
   }
   if (composing && context.referenceCount > 0) {

@@ -34,6 +34,7 @@ import {
   workingElapsedSeconds,
   workingStartedAt,
 } from "../timeline.ts";
+import { parseThreadLink } from "../threadLinks.ts";
 import { linkifyTimelineUrls } from "../timelineLinks.ts";
 import { commandDisplayText, summarizeToolCalls, workspaceRelative } from "../toolSummary.ts";
 import {
@@ -188,7 +189,8 @@ export interface TimelineItem {
     | "fold"
     | "files"
     | "stamp"
-    | "background";
+    | "background"
+    | "goal";
   readonly align: "left" | "right";
   readonly boxed: boolean;
   /** Width of the item's box (the column width unless boxed). */
@@ -249,6 +251,8 @@ export interface TimelineInput {
   readonly copied?: string | null;
   /** The title of another thread of this environment (a message's sender), when it is known. */
   readonly threadTitle?: (threadId: string) => string | null;
+  /** The reasoning effort a thread was started with ("High"), when its model has one. */
+  readonly threadEffort?: (threadId: string) => string | null;
   /** The thread this one is a subagent of. */
   readonly parent?: { readonly threadId: string; readonly title: string } | null;
   /** Width of the conversation pane (border and padding included). */
@@ -280,6 +284,12 @@ const line = (
   payload: unknown = null,
   right: TimelineLine["right"] = null,
 ): TimelineLine => ({ text, action, payload, right, image: null, parts: null });
+
+/** A line of a message's text; one holding a thread link opens that thread when clicked. */
+const textLine = (text: StyledText): TimelineLine => {
+  const url = text.chunks.find((part) => part.link && parseThreadLink(part.link.url))?.link?.url;
+  return url ? line(text, "link.open", { url }) : line(text);
+};
 
 /** A waiting message's status and its controls: Send now, Edit and Remove (no reordering). The status is a part too, since parts replace the line's text when drawn. */
 const SEND_NOW = "⏩ Send now";
@@ -377,6 +387,7 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
         : (input.openTurns ?? new Set()),
     copied: input.copied ?? null,
     threadTitle: input.threadTitle ?? (() => null),
+    threadEffort: input.threadEffort ?? (() => null),
     checkpointByMessage,
     attachments: input.attachments ?? (() => UNAVAILABLE_ATTACHMENT),
     cellPixels: input.cellPixels ?? FALLBACK_CELL_PIXELS,
@@ -478,6 +489,33 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
                 task.description !== undefined &&
                   chunk(` · ${task.description}`, { fg: palette.dim }),
               ),
+            ),
+          ),
+        ],
+        { marginTop: 1 },
+      ),
+    );
+  }
+
+  // Codex's own goal for the thread: what it works toward, and why it is not (paused, limited).
+  const goal = (detail as OrchestrationThread & TuiThreadExtras).goal;
+  if (showingLatest && goal) {
+    items.push(
+      item(
+        "goal",
+        "goal",
+        width,
+        [
+          line(
+            styled(
+              chunk("◎ ", { fg: palette.accent }),
+              chunk(`Goal ${goal.status.replaceAll("_", " ")}`, {
+                fg:
+                  goal.status === "active" || goal.status === "complete"
+                    ? palette.text
+                    : palette.warning,
+              }),
+              chunk(` · ${goal.objective}`, { fg: palette.dim }),
             ),
           ),
         ],
@@ -687,6 +725,7 @@ interface RowContext {
   readonly openTurns: ReadonlySet<string>;
   readonly copied: string | null;
   readonly threadTitle: (threadId: string) => string | null;
+  readonly threadEffort: (threadId: string) => string | null;
   readonly checkpointByMessage: Map<string, OrchestrationCheckpointSummary>;
   readonly attachments: AttachmentPreviews["get"];
   readonly cellPixels: CellPixels;
@@ -765,6 +804,9 @@ function intentMarker(intent: TuiMessageIntent | undefined): string | null {
 
 /** `▣ name · 12 KB`: what an image attachment is called everywhere. */
 export function attachmentLabel(attachment: Pick<ImageAttachment, "name" | "sizeBytes">): string {
+  // An attachment with no size to tell shows just its name: a tool call's image, whose id is
+  // all the MC lists, and any other that arrives without one (it used to claim 1 KB).
+  if (attachment.sizeBytes <= 0) return `${TOOL_ICONS.imageView.glyph} ${attachment.name}`;
   return `${TOOL_ICONS.imageView.glyph} ${attachment.name} · ${attachmentSize(Math.max(1024, attachment.sizeBytes))}`;
 }
 
@@ -967,7 +1009,7 @@ function pushFoldable(
         bubbleWidth,
         [
           ...head,
-          ...shown.map((text) => line(text)),
+          ...shown.map(textLine),
           ...(canCollapse
             ? [
                 line(styled(chunk(toggle, { fg: palette.dim })), "timeline.message.toggle", {
@@ -1151,7 +1193,7 @@ function replyLines(
       lines.push(line(text, "timeline.copy", { key, text: block.code.source, label }, toggle));
       return;
     }
-    lines.push(line(block.text));
+    lines.push(textLine(block.text));
     const table = block.table;
     if (!table || blocks[position + 1]?.table?.index === table.index) return;
     const key = tableKey(table.index);
@@ -1276,10 +1318,27 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
   if (wrapped)
     return [
       line(toolRow(entry, ctx, { label: workLogLabel(entry), preview: null })),
-      ...wrapped.map((row) => line(styled(chunk(`    ${row}`, { fg: ctx.palette.error })))),
+      ...wrapped.map((row) =>
+        line(
+          styled(
+            chunk(`    ${row}`, {
+              fg: entry.tone === "error" ? ctx.palette.error : ctx.palette.dim,
+            }),
+          ),
+        ),
+      ),
     ];
-  if (entry.childThreadId)
-    return [line(text, "thread.open", { key: threadKey(entry.childThreadId) })];
+  if (entry.childThreadId) {
+    // The card names the effort its own thread runs at; a subagent on a model without one names none.
+    const effort = ctx.threadEffort(entry.childThreadId);
+    const row = effort
+      ? toolRow(entry, ctx, {
+          label: workLogLabel(entry),
+          preview: [`${effort} effort`, workLogPreview(entry)].filter(Boolean).join(" · "),
+        })
+      : text;
+    return [line(row, "thread.open", { key: threadKey(entry.childThreadId) })];
+  }
   const changes = fileChanges(entry);
   if (entry.diff && changes.length > 1) {
     // One patch to several files: a row for each, all opening the patch's diff.
@@ -1298,6 +1357,20 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
   }
   if (entry.diff) return [line(text, "diff.item", { id: entry.id })];
   const item = entry.item;
+  const images = toolImages(item);
+  if (images.length > 0) return toolImageLines(String(item?.id), text, images, ctx);
+  const counts = searchCounts(item);
+  if (counts.length > 0) {
+    // A counting search lists each file with its count ("1 match", "3 matches") below the call.
+    return [
+      line(text),
+      ...counts.map((row) =>
+        line(
+          styled(chunk(`    ${clip(row, Math.max(8, ctx.width - 6))}`, { fg: ctx.palette.dim })),
+        ),
+      ),
+    ];
+  }
   if (item?.type !== "command_execution" || typeof item.id !== "string") return [line(text)];
   const id = item.id;
   const open = ctx.view.openCommands.has(id);
@@ -1320,14 +1393,68 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
   ];
 }
 
+/** A search's per-file results that carry a count or snippet, as "file  preview". */
+function searchCounts(item: Readonly<Record<string, unknown>> | undefined): string[] {
+  if (item?.type !== "file_search" || !Array.isArray(item.results)) return [];
+  const results = item.results as Array<Record<string, unknown>>;
+  // The MC projects a read as a search for the one file it read: no count to list.
+  if (results.length === 1 && results[0]?.fileName === item.pattern) return [];
+  return results
+    .filter((result) => typeof result.fileName === "string" && typeof result.preview === "string")
+    .slice(0, 8)
+    .map((result) => `${result.fileName}  ${result.preview}`);
+}
+
+/**
+ * The images a tool call returned: the MC saves each as an attachment of the thread
+ * and lists it in the call's output as `{ type: "image", id, mimeType }`.
+ */
+function toolImages(item: Readonly<Record<string, unknown>> | undefined): ImageAttachment[] {
+  if (item?.type !== "dynamic_tool" || !Array.isArray(item.output)) return [];
+  const images: ImageAttachment[] = [];
+  for (const part of item.output as unknown[]) {
+    const { type, id, mimeType } = (part ?? {}) as Record<string, unknown>;
+    if (type !== "image" || typeof id !== "string") continue;
+    const extension = typeof mimeType === "string" ? mimeType.split("/")[1] : undefined;
+    images.push({
+      type: "image",
+      id,
+      name: `image-${images.length + 1}.${extension ?? "png"}`,
+      sizeBytes: 0,
+    });
+  }
+  return images;
+}
+
+// A tool call that returned images opens into them, under the call (a click toggles).
+function toolImageLines(
+  id: string,
+  text: StyledText,
+  images: ImageAttachment[],
+  ctx: RowContext,
+): TimelineLine[] {
+  const key = `tool-images:${id}`;
+  const open = ctx.view.expandedGroups.has(key);
+  const head = line(text, "timeline.workGroup.toggle", { id: key });
+  if (!open) return [head];
+  return [head, ...images.flatMap((image) => attachmentLines(image, ctx.width - 4, ctx))];
+}
+
 /** Most rows an error's detail takes; a longer one ends in a line saying the rest is cut. */
 const ERROR_DETAIL_ROWS = 40;
 
-/** The rows of an error's detail when the row's own line would clip it; null when it fits. */
+/** A notice the MC titled (`HalC2.ProjectEnvironment`'s, say): its message is there to be read whole. */
+const isTitledNotice = (entry: WorkLogEntry) =>
+  entry.item?.type === "system_notice" && typeof entry.item.title === "string";
+
+/**
+ * The rows of an error's or a titled notice's detail when the row's own line would clip it;
+ * null when it fits.
+ */
 function errorDetailRows(entry: WorkLogEntry, ctx: RowContext): string[] | null {
   const detail = entry.detail?.trim();
-  if (entry.tone !== "error" || !detail || entry.command || entry.childThreadId || entry.diff)
-    return null;
+  if (entry.tone !== "error" && !isTitledNotice(entry)) return null;
+  if (!detail || entry.command || entry.childThreadId || entry.diff) return null;
   const fits =
     !detail.includes("\n") &&
     Bun.stringWidth(detail) <=
