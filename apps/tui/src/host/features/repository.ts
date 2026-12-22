@@ -53,17 +53,19 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
                 description: `Create it from ${status()?.refName ?? "the current commit"} and switch to it.`,
                 value: NEW,
               },
-              ...listed.refs
-                .filter((ref) => ref.isRemote !== true)
-                .map((ref) => ({
-                  label: ref.name,
-                  description: ref.current
-                    ? "current"
-                    : ref.worktreePath
-                      ? `in a worktree: ${ref.worktreePath}`
+              // A remote branch is switched to by its own name: the MC checks out a local
+              // branch tracking it, or refuses, and never detaches HEAD.
+              ...listed.refs.map((ref) => ({
+                label: ref.name,
+                description: ref.current
+                  ? "current"
+                  : ref.worktreePath
+                    ? `in a worktree: ${ref.worktreePath}`
+                    : ref.isRemote === true
+                      ? "remote branch"
                       : "local branch",
-                  value: ref.name,
-                })),
+                value: ref.name,
+              })),
             ],
             index: 1,
             onChoose: (name) => {

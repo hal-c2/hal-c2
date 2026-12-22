@@ -549,7 +549,7 @@ Feature: Picking, switching and creating branches
     Then local branch "feature" is checked out tracking "origin/feature"
 
   # Upstream 7bf2a43c09855965bf740f2f204809a2075bc807: refuse remote switches that would silently detach HEAD.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Switching to a remote branch cannot silently detach HEAD
     Given the local branch "feature" does not track "upstream/feature"
     When the user switches to "upstream/feature"

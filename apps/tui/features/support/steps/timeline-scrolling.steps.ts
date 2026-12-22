@@ -474,7 +474,8 @@ step(
   },
 );
 
-step("the user switches to {string}", async (ctx: ScrollWorld, _title: string) => {
+// A thread's title; a name with a slash is a branch (rest-source-control.steps.ts).
+step(/^the user switches to "([^"/]*)"$/, async (ctx: ScrollWorld, _title: string) => {
   await open(ctx, threadKey("t1" as never));
   await render(ctx);
 });
