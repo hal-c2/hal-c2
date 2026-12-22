@@ -4,6 +4,7 @@
 import QtQuick
 import QtTest
 import HalC2.Bricks
+import HalC2.Shell
 
 // What the user sees of an agent in a browser tab: a badge while it acts, its
 // pointer at the page point it acted on, and a click's one ring, only when
@@ -32,8 +33,8 @@ Item {
 
         function init() {
             // Ends a ring the last test started.
-            cue.reduceMotion = true;
-            cue.reduceMotion = false;
+            Terminals.reduceMotion = true;
+            Terminals.reduceMotion = false;
             cue.entry = null;
             cue.pageScale = 1;
         }
@@ -53,7 +54,7 @@ Item {
         }
 
         function test_pointerAtThePagePoint() {
-            cue.reduceMotion = true;
+            Terminals.reduceMotion = true;
             cue.pageScale = 2;
             click(100, 40);
             const pointer = find("agentCuePointer");
@@ -62,7 +63,7 @@ Item {
         }
 
         function test_userInControlDimsThePointer() {
-            cue.reduceMotion = true;
+            Terminals.reduceMotion = true;
             cue.entry = { pointer: { x: 10, y: 10 }, userInControl: true };
             compare(find("agentCuePointer").opacity, 0.25);
         }
@@ -92,7 +93,7 @@ Item {
         }
 
         function test_noRingWithReducedMotion() {
-            cue.reduceMotion = true;
+            Terminals.reduceMotion = true;
             click(10, 10);
             wait(60);
             compare(find("agentCueRipple").opacity, 0);
@@ -102,7 +103,7 @@ Item {
             const ripple = find("agentCueRipple");
             click(50, 50);
             tryVerify(() => ripple.opacity > 0, 300);
-            cue.reduceMotion = true;
+            Terminals.reduceMotion = true;
             compare(ripple.opacity, 0);
             wait(60);
             compare(ripple.opacity, 0);

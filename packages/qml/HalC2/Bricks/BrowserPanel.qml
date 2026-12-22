@@ -738,7 +738,6 @@ Rectangle {
                     height: webView.height * webView.scale
                     entry: PreviewAutomation.activity[root.tabId] ?? null
                     pageScale: page.zoom * webView.scale
-                    reduceMotion: PreviewAutomation.reduceMotion
                 }
 
                 BrowserResizeHandles {

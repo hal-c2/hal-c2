@@ -13,7 +13,7 @@ Item {
 
     property var entry: null
     property real pageScale: 1
-    property bool reduceMotion: false
+    property bool reduceMotion: Terminals.reduceMotion
 
     readonly property bool acting: !!entry && !!entry.label
     readonly property var pointer: entry && entry.pointer ? entry.pointer : null
