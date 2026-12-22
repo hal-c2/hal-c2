@@ -24,8 +24,10 @@ Item {
     readonly property string kind: icon?.kind ?? (fallbackText.length > 0 ? "monogram" : "")
     readonly property color tint: icon?.tint ?? defaultTint
     // The raised surface in the project's colour, so the colour carries
-    // at the sidebar's 14px.
-    readonly property color monogramBackground: Qt.tint(Theme.palette.color("surfaceRaised", "#1c1f26"), Qt.alpha(tint, 0.22))
+    // at the sidebar's 14px. Laid on the surface first: a theme's raised
+    // surface may be see-through (examples/minimal), and the letters are
+    // measured against what is seen.
+    readonly property color monogramBackground: Qt.tint(Qt.tint(Theme.palette.color("surface", "#141416"), Theme.palette.color("surfaceRaised", "#1c1f26")), Qt.alpha(tint, 0.22))
     // The project's colour, deepened or lightened in its own hue until the
     // letters stand out from their tile at 4.5:1 (WCAG 2.2 1.4.3): a vivid
     // colour on its own tint is only about 2.5:1. A tile its hue cannot
