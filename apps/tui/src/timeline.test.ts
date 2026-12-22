@@ -169,6 +169,62 @@ describe("turn folds", () => {
   });
 });
 
+describe("extension notices", () => {
+  const notice = (
+    id: string,
+    createdAt: string,
+    origin: string | undefined,
+  ): OrchestrationThreadActivity =>
+    ({
+      id,
+      tone: "info",
+      kind: "tool.completed",
+      summary: "Lint finished",
+      payload: {
+        itemType: "system_notice",
+        turnItem: { type: "system_notice", message: "Lint finished\n3 warnings", origin },
+      },
+      turnId: "t1",
+      sequence: Number(id.replace(/\D/g, "")) || 0,
+      createdAt,
+    }) as OrchestrationThreadActivity;
+
+  const turn = (origin: string | undefined) =>
+    deriveTimelineEntries(
+      [
+        message("u1", "user", "2026-06-19T00:00:00.000Z", { turnId: "t1" }),
+        message("m1", "assistant", "2026-06-19T00:00:05.000Z", { turnId: "t1", text: "done" }),
+      ],
+      [
+        toolActivity("a1", "2026-06-19T00:00:01.000Z", "t1"),
+        notice("n2", "2026-06-19T00:00:02.000Z", origin),
+        toolActivity("a3", "2026-06-19T00:00:03.000Z", "t1"),
+      ],
+    );
+
+  it("keeps an extension's notice out of the work groups and in view when the turn folds", () => {
+    const rows = turn("extension");
+    expect(rows.map((r) => r.kind)).toEqual(["message", "turn-fold", "notice", "message"]);
+    const fold = rows.find((r) => r.kind === "turn-fold");
+    if (fold?.kind !== "turn-fold") throw new Error("expected a turn-fold row");
+    // With the notice out, the calls either side of it are one group.
+    const [work, ...rest] = fold.hiddenRows;
+    if (work?.kind !== "work") throw new Error("expected a work row");
+    expect(work.groupedEntries.map((e) => e.id)).toEqual(["a1", "a3"]);
+    expect(rest).toEqual([]);
+  });
+
+  it("folds a progress notice into its work group", () => {
+    const rows = turn(undefined);
+    expect(rows.map((r) => r.kind)).toEqual(["message", "turn-fold", "message"]);
+    const fold = rows.find((r) => r.kind === "turn-fold");
+    if (fold?.kind !== "turn-fold") throw new Error("expected a turn-fold row");
+    const [work] = fold.hiddenRows;
+    if (work?.kind !== "work") throw new Error("expected a work row");
+    expect(work.groupedEntries.map((e) => e.id)).toEqual(["a1", "n2", "a3"]);
+  });
+});
+
 describe("formatDuration", () => {
   it("renders sub-minute and minute buckets like the web", () => {
     expect(formatDuration(5_000)).toBe("5s");

@@ -37,6 +37,12 @@ export type FoldableRow =
 export type TimelineRow =
   | FoldableRow
   | {
+      readonly kind: "notice";
+      readonly id: string;
+      readonly createdAt: string;
+      readonly entry: WorkLogEntry;
+    }
+  | {
       readonly kind: "turn-fold";
       readonly id: string;
       readonly turnId: string;
@@ -46,6 +52,13 @@ export type TimelineRow =
     };
 
 type LatestTurn = OrchestrationThread["latestTurn"];
+
+/**
+ * An agent extension's notification (the MC marks it `origin: "extension"`): it stands
+ * on its own, with every line, where other notices are progress a work group counts.
+ */
+export const isStandaloneNotice = (entry: WorkLogEntry | null): boolean =>
+  entry?.item?.type === "system_notice" && entry.item.origin === "extension";
 
 /** A reply a steer cut off mid-way (the adapter marks it); it is folded, never the answer. */
 const isCutOff = (message: OrchestrationMessage | null): boolean =>
@@ -205,9 +218,13 @@ function deriveTurnFolds(
   const folds = new Map<string, TurnFold>();
   for (const [turnId, group] of groups) {
     if (turnId === unsettled || group.hasStreaming) continue;
-    // Why a turn failed stays in view after it settles; the rest of its work folds.
+    // Why a turn failed, and what an extension told the user, stay in view after it
+    // settles; the rest of its work folds.
     const hidden = group.items.filter(
-      (item) => item.message?.id !== group.terminalId && item.entry?.tone !== "error",
+      (item) =>
+        item.message?.id !== group.terminalId &&
+        item.entry?.tone !== "error" &&
+        !isStandaloneNotice(item.entry),
     );
     if (hidden.length === 0) continue;
     const first = group.items[0];
@@ -332,12 +349,18 @@ export function deriveTimelineEntries(
       index += 1;
       continue;
     }
+    if (item.entry && isStandaloneNotice(item.entry)) {
+      rows.push({ kind: "notice", id: item.id, createdAt: item.createdAt, entry: item.entry });
+      index += 1;
+      continue;
+    }
     // Gather consecutive, non-collapsed work entries into one group.
     const group: WorkLogEntry[] = [];
     let cursor = index;
     while (cursor < ordered.length) {
       const next = ordered[cursor];
       if (!next?.entry || collapsed.has(next.id) || folds.has(next.id)) break;
+      if (isStandaloneNotice(next.entry)) break;
       group.push(next.entry);
       cursor += 1;
     }

@@ -768,6 +768,9 @@ fn icon_of(item: &Obj) -> &'static str {
         "error" => return "circle-alert",
         _ => {}
     }
+    if is_extension_notice(item) {
+        return "info";
+    }
     if let Some(notice) = summary::notice_of(item) {
         return if notice.outcome == "failed" {
             "circle-alert"
@@ -794,8 +797,28 @@ enum Kind {
     Plan,
     Subagent,
     Error,
+    Notice,
     Marker,
     Checkpoint,
+}
+
+/// An agent extension's notification (Pi's `notify`; the MC marks it
+/// `origin: "extension"`): a row of its own with every line, where other
+/// notices are progress a work group counts.
+fn is_extension_notice(item: &Obj) -> bool {
+    text(item, "type") == "system_notice" && text(item, "origin") == "extension"
+}
+
+/// An extension notice's first line, its heading, and the lines after it.
+fn notice_lines(item: &Obj) -> (&str, &str) {
+    let message = match text(item, "message") {
+        "" => text(item, "title"),
+        message => message,
+    };
+    let message = message.trim_matches('\n');
+    message
+        .split_once('\n')
+        .map_or((message, ""), |(head, rest)| (head, rest.trim_matches('\n')))
 }
 
 fn classify(item: &Obj) -> Kind {
@@ -807,6 +830,7 @@ fn classify(item: &Obj) -> Kind {
         "proposed_plan" => Kind::Plan,
         "subagent" => Kind::Subagent,
         "error" => Kind::Error,
+        _ if is_extension_notice(item) => Kind::Notice,
         "checkpoint" => Kind::Checkpoint,
         "fork" | "handoff" | "compaction" | "thread_created" => Kind::Marker,
         _ => Kind::Work,
@@ -820,6 +844,7 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::Plan => "plan",
         Kind::Subagent => "subagent",
         Kind::Error => "error",
+        Kind::Notice => "notice",
         Kind::Marker | Kind::Checkpoint => "marker",
     }
 }
@@ -4206,6 +4231,7 @@ impl Timeline {
             Role::Title => match row.kind {
                 "plan" => Json::from(plan_title(text(item, "markdown"))),
                 "marker" => Json::from(marker_title(item)),
+                "notice" => Json::from(notice_lines(item).0),
                 // The MC names what it recorded ("Provider retry"); a plain
                 // failure is an error.
                 "error" if usage_limit => {
@@ -4277,6 +4303,7 @@ impl Timeline {
                 }
                 "plan" => Json::from(plan_body(text(item, "markdown"))),
                 "marker" => Json::from(marker_detail(item)),
+                "notice" => Json::from(notice_lines(item).1),
                 // The agent's own sentence stays in the conversation.
                 "error" if usage_limit => Json::from(""),
                 "error" => Json::from(text(failure, "message")),

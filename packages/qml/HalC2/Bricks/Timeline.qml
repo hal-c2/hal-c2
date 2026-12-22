@@ -889,6 +889,8 @@ Item {
                         return subagentGroup;
                     case "error":
                         return error;
+                    case "notice":
+                        return notice;
                     case "thinking":
                         return thinking;
                     case "resource":
@@ -2422,6 +2424,39 @@ Item {
                         }
                     }
                     RowText {
+                        visible: text.length > 0
+                        x: root.workInset
+                        width: parent.width - root.workInset
+                        topPadding: Theme.space.xs
+                        bottomPadding: Theme.space.xs
+                        text: row.text ?? ""
+                        textFormat: Text.PlainText
+                        color: Theme.palette.color("inkSecondary", "#b8bdc7")
+                        font.pixelSize: Theme.type.prose.size
+                    }
+                }
+            }
+
+            Component {
+                id: notice
+                // What an agent's extension told the user: its first line,
+                // then the rest, every line of it.
+                Column {
+                    WorkLine {
+                        objectName: "noticeLine"
+                        width: parent.width
+                        iconName: row.icon || "info"
+                        label: row.title ?? ""
+                        copyText: [row.title ?? "", row.text ?? ""].filter(part => part.length > 0).join("\n")
+                        Stamp {
+                            anchors.verticalCenter: parent.verticalCenter
+                            visible: text.length > 0 && (row.showMeta || root.holdToCopy)
+                            rowId: row.rowId
+                            text: row.time ?? ""
+                        }
+                    }
+                    RowText {
+                        objectName: "noticeText"
                         visible: text.length > 0
                         x: root.workInset
                         width: parent.width - root.workInset

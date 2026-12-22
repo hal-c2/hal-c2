@@ -86,6 +86,7 @@ pub mod other_machine;
 pub mod palette;
 pub mod panel;
 pub mod plan;
+pub mod pi;
 pub mod planner;
 pub mod plugin;
 pub mod plugin_notice;
@@ -278,6 +279,7 @@ pub fn register(steps: &mut Steps) {
     planner::register(steps);
     plugin::register(steps);
     plugin_notice::register(steps);
+    pi::register(steps);
     sandbox_refusal::register(steps);
     preview::register(steps);
     project::register(steps);

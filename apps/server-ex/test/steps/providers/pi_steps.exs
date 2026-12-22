@@ -3590,6 +3590,9 @@ defmodule HalC2.Steps.Providers.Pi do
       |> Enum.filter(&(&1["type"] in ["dynamic_tool", "command_execution", "file_change"]))
 
     refute Enum.any?(tool_items, &String.contains?(inspect(&1), "Lint finished"))
+    # Clients count a plain notice as progress in the activity group; the mark
+    # is what lets them show this one on its own.
+    assert [%{"origin" => "extension"}] = items(context, "system_notice")
     context
   end
 

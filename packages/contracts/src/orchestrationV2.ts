@@ -1344,6 +1344,11 @@ export const OrchestrationV2TurnItem = Schema.Union([
     /** The plugin that showed the notice (`Host.notice`), absent on the MC's own. */
     pluginId: Schema.optional(Schema.String),
     /**
+     * `extension`: an agent extension's notification (Pi's `notify`), which clients show
+     * on its own with every line; a notice without it is progress an activity group counts.
+     */
+    origin: Schema.optional(Schema.Literal("extension")),
+    /**
      * What the notice offers: `interrupt` stops its run while it works; `allowHost`
      * adds `sandboxHost` to the project's allowed hosts (`sandbox-host.allow`).
      */
@@ -2124,6 +2129,11 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     message: Schema.String,
     /** The plugin that showed the notice (`Host.notice`), absent on the MC's own. */
     pluginId: Schema.optional(Schema.String),
+    /**
+     * `extension`: an agent extension's notification (Pi's `notify`), which clients show
+     * on its own with every line; a notice without it is progress an activity group counts.
+     */
+    origin: Schema.optional(Schema.Literal("extension")),
     /**
      * What the notice offers: `interrupt` stops its run while it works; `allowHost`
      * adds `sandboxHost` to the project's allowed hosts (`sandbox-host.allow`).

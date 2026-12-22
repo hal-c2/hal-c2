@@ -835,6 +835,10 @@ function attachmentLines(
 }
 
 function pushRow(items: TimelineItem[], row: TimelineRow, ctx: RowContext): void {
+  if (row.kind === "notice") {
+    items.push(item(row.id, "notice", ctx.width, noticeLines(row.entry, ctx), { marginBottom: 1 }));
+    return;
+  }
   if (row.kind !== "turn-fold") {
     pushFoldable(items, row, ctx);
     return;
@@ -858,6 +862,14 @@ function pushRow(items: TimelineItem[], row: TimelineRow, ctx: RowContext): void
   // The work of a turn that starts open starts open too: it shows where the turn stopped.
   const settled = { startsOpen: ctx.openTurns.has(row.turnId) };
   if (expanded) for (const hidden of row.hiddenRows) pushFoldable(items, hidden, ctx, settled);
+}
+
+/** An extension's notification on its own: every line of it, wrapped under its mark. */
+function noticeLines(entry: WorkLogEntry, ctx: RowContext): TimelineLine[] {
+  const message = typeof entry.item?.message === "string" ? entry.item.message : entry.label;
+  return wrapCells(message, Math.max(1, ctx.width - 2)).map((text, index) =>
+    line(styled(chunk(index === 0 ? "• " : "  ", { fg: ctx.palette.dim }), chunk(text))),
+  );
 }
 
 /**

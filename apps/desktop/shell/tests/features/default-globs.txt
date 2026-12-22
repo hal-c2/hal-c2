@@ -338,6 +338,7 @@ providers/usage.feature:Environments still scanning*
 providers/usage-limits.feature:Automatic checks wait*
 providers/claude.feature
 providers/codex.feature
+providers/pi.feature:A Pi extension notification*
 providers/capabilities.feature
 providers/permission-modes.feature:The permission mode can be changed from the desktop*
 providers/usage-limits.feature:The /usage-limits command*

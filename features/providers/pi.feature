@@ -1282,7 +1282,7 @@ Feature: Pi
       | a read-only tool from another MCP server         | asked for approval     |
 
   # Upstream #15368: extension notifications were a "notify" tool call folded into the work log.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A Pi extension notification shows as a notice in the thread
     When a Pi extension sends the notification "Lint finished\n3 warnings"
     Then the thread shows a notice with both lines
