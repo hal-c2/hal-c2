@@ -710,6 +710,8 @@ defmodule HalC2.Orchestration.Delegation do
   over. One whose child the restart cut short, with nothing continuing it, is (not
   `boot?`): it still waits for that child (hal-c2#3649). A clean stop interrupts the
   child before the MC goes, so with `boot?` a child cut short is left for the later call.
+  A caller whose own program outlived the stop still works, so Recovery makes only the
+  later call for it, which wakes it for every task, as the periodic check does.
   Returns how many it settled.
   """
   def reconcile(parent_id, boot? \\ true) do
