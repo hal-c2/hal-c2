@@ -4055,8 +4055,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     if ttl && is_integer(requested_at),
       do: %{
         "promptCacheTtlMs" => ttl,
-        "promptCacheExpiresAt" =>
-          DateTime.to_iso8601(DateTime.from_unix!(requested_at + ttl, :millisecond))
+        "promptCacheExpiresAt" => HalC2.Projection.JS.iso(requested_at + ttl)
       },
       else: %{}
   end
