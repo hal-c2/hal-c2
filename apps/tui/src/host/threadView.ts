@@ -818,7 +818,13 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const custom = question.customAnswer.trim();
     let selections = question.selections;
     if (!current.multiSelect) {
-      const answer = custom.length > 0 ? custom : current.options[question.optionIndex]?.label;
+      // A text edit (Pi's editor dialog) goes back exactly as it stands, even when empty.
+      const answer =
+        current.initialAnswer !== undefined
+          ? question.customAnswer
+          : custom.length > 0
+            ? custom
+            : current.options[question.optionIndex]?.label;
       if (answer !== undefined) selections = { ...selections, [current.id]: [answer] };
     }
     if ((selections[current.id]?.length ?? 0) === 0) {
@@ -830,7 +836,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         selections,
         questionIndex: question.questionIndex + 1,
         optionIndex: 0,
-        customAnswer: "",
+        customAnswer: pending.questions[question.questionIndex + 1]?.initialAnswer ?? "",
       });
       return;
     }
@@ -1159,7 +1165,11 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     questions = detail ? derivePendingUserInputs(detail.activities) : [];
     const requestId = activeQuestion()?.requestId ?? null;
     if (requestId !== question.requestId) {
-      question = { ...NO_QUESTION, requestId };
+      question = {
+        ...NO_QUESTION,
+        requestId,
+        customAnswer: activeQuestion()?.questions[0]?.initialAnswer ?? "",
+      };
       answering = null;
     }
     if (threadChanged) {

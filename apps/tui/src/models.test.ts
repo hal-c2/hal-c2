@@ -7,6 +7,7 @@ import {
   fallbackModelSlug,
   flattenModelOptions,
   modelPickerRows,
+  modelSourceLabel,
   modelSelectionForOption,
   nextPick,
   pickMatchesThread,
@@ -544,5 +545,17 @@ describe("nextPick", () => {
     const pick = { ...pickOn(at(3), picked, []), own: [sent(3)] };
     // Two moves with one change of its own on the way: one at least is another client's.
     expect(follow(pick, 5)).toBeNull();
+  });
+});
+
+describe("modelSourceLabel", () => {
+  it("names the provider alone when the model has no sub-provider", () => {
+    expect(modelSourceLabel("OpenCode", undefined)).toBe("OpenCode");
+    expect(modelSourceLabel("OpenCode", "  ")).toBe("OpenCode");
+  });
+
+  it("uses a sub-provider that already names the provider, and prefixes any other", () => {
+    expect(modelSourceLabel("OpenCode", "OpenCode Zen")).toBe("OpenCode Zen");
+    expect(modelSourceLabel("OpenCode", "OpenRouter")).toBe("OpenCode · OpenRouter");
   });
 });

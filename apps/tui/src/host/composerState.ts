@@ -1481,12 +1481,14 @@ export function createComposer(options: ComposerOptions): Composer {
             ...(disabled ? { disabled } : {}),
           })),
           index: picker.index,
-          searchable: picker.request?.searchable === true,
+          searchable: isSearchable(picker),
           query: picker.query ?? "",
           emptyText:
-            picker.query && picker.request?.noMatchText
-              ? picker.request.noMatchText
-              : "nothing to choose",
+            picker.query && picker.kind === "model"
+              ? "No models found"
+              : picker.query && picker.request?.noMatchText
+                ? picker.request.noMatchText
+                : "nothing to choose",
           rows: selectRows(picker),
         }
       : {
@@ -1501,8 +1503,11 @@ export function createComposer(options: ComposerOptions): Composer {
           emptyText: "nothing to choose",
           rows: [],
         };
+  /** The model picker is always searchable; a choice picker when its asker says so. */
+  const isSearchable = (shown: Picker) =>
+    shown.kind === "model" || shown.request?.searchable === true;
   const pickerRows = () =>
-    picker ? Math.max(picker.options.length, 1) * 2 + 3 + (picker.request?.searchable ? 1 : 0) : 0;
+    picker ? Math.max(picker.options.length, 1) * 2 + 3 + (isSearchable(picker) ? 1 : 0) : 0;
   /** Narrow a searchable menu to the options whose label or description holds the query. */
   const searchMenu = (query: string) => {
     const spec = picker?.request;
@@ -1648,20 +1653,47 @@ export function createComposer(options: ComposerOptions): Composer {
 
   // The providers whose older models the open model picker lists.
   let legacyShown = new Set<string>();
-  const modelPickerOptions = (models: ReadonlyArray<ModelOption>): SelectOption[] =>
-    modelPickerRows(models, legacyShown).map((row) =>
+  // What the model search holds; searching lists every model, older ones included.
+  let modelQuery = "";
+  const modelOptionRow = (option: ModelOption): SelectOption => ({
+    label: option.label,
+    description: option.sourceLabel ?? option.providerLabel,
+    value: JSON.stringify({ instanceId: option.instanceId, model: option.model }),
+  });
+  const modelPickerOptions = (models: ReadonlyArray<ModelOption>): SelectOption[] => {
+    const needle = modelQuery.trim().toLowerCase();
+    if (needle !== "") {
+      return models
+        .filter((option) =>
+          [option.label, option.model, option.sourceLabel ?? "", option.providerLabel].some(
+            (text) => text.toLowerCase().includes(needle),
+          ),
+        )
+        .map(modelOptionRow);
+    }
+    return modelPickerRows(models, legacyShown).map((row) =>
       row.kind === "model"
-        ? {
-            label: row.option.label,
-            description: row.option.providerLabel,
-            value: JSON.stringify({ instanceId: row.option.instanceId, model: row.option.model }),
-          }
+        ? modelOptionRow(row.option)
         : {
             label: row.shown ? "Show less" : "Show more",
             description: `${row.providerLabel} · ${row.count} older model${row.count === 1 ? "" : "s"}`,
             value: JSON.stringify({ legacy: row.instanceId }),
           },
     );
+  };
+  const searchModels = (query: string) => {
+    modelQuery = query;
+    updatePicker("model", (current) => {
+      const options = modelPickerOptions(modelOptions);
+      return {
+        ...current,
+        query,
+        options,
+        index: 0,
+        status: options.length > 0 ? "ready" : "empty",
+      };
+    });
+  };
   /** "Show more" lists a provider's older models in place; "Show less" folds them again. */
   const toggleLegacyModels = (instanceId: string) => {
     if (legacyShown.has(instanceId)) legacyShown.delete(instanceId);
@@ -1679,6 +1711,7 @@ export function createComposer(options: ComposerOptions): Composer {
     if (toggles("model")) return;
     if (!newDraft && !openPage() && !selectedDetail()) return;
     const selection = activeModel();
+    modelQuery = "";
     openPicker({
       kind: "model",
       title: "model",
@@ -3737,7 +3770,10 @@ export function createComposer(options: ComposerOptions): Composer {
         return true;
       case "select.query.set": {
         const query = field(payload, "query");
-        if (typeof query === "string") searchMenu(query);
+        if (typeof query === "string") {
+          if (picker?.kind === "model") searchModels(query);
+          else searchMenu(query);
+        }
         return true;
       }
       default:
