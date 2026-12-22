@@ -911,10 +911,7 @@ impl Git {
         );
         if !confirmed && default_ref && lands_on_default && !branch.is_empty() {
             let includes_commit = includes_commit_step(action)
-                && (action == "commit"
-                    || current
-                        .as_ref()
-                        .is_some_and(committable));
+                && (action == "commit" || current.as_ref().is_some_and(committable));
             self.pending = Some(Pending {
                 action: action.to_owned(),
                 branch,
