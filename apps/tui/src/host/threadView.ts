@@ -283,6 +283,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const stoppedMs = Date.parse(row.latestTurn?.completedAt ?? row.updatedAt);
     const recovery = row.limitRecovery;
     const same = recovery?.runId === row.latestTurn?.turnId && recovery?.resetAt === resetAt;
+    // The MC carries a choice out only for the agent it was made for (`switched_agent?/2`).
+    const switched =
+      typeof recovery?.instanceId === "string" &&
+      row.modelSelection?.instanceId !== recovery.instanceId;
     return {
       message,
       key,
@@ -297,7 +301,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
                       threadId: detail.id,
                       runId: row.latestTurn.turnId,
                       resetAt,
-                      scheduled: same && recovery?.autoResume === true,
+                      scheduled: same && recovery?.autoResume === true && !switched,
                     }
                   : null,
             }

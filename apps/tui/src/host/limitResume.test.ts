@@ -30,8 +30,8 @@ const limitedRow = (extra: Record<string, unknown> = {}) =>
     },
   ] as unknown as OrchestrationShellSnapshot["threads"]);
 
-const armed = () => ({
-  limitRecovery: { runId: "run-limit", resetAt: RESET, autoResume: true },
+const armed = (instanceId = "claude") => ({
+  limitRecovery: { runId: "run-limit", resetAt: RESET, autoResume: true, instanceId },
 });
 
 function boot() {
@@ -94,6 +94,19 @@ describe("the usage limit's resume line", () => {
     expect((host.state.get("status") as { text: string }).text).toBe(
       "Not set: the thread has moved past that usage limit.",
     );
+    host.destroy();
+  });
+
+  it("offers a fresh resume, not cancel, once the user switched agents", () => {
+    const { host, emitShell, resumeLine, recoveryCalls } = boot();
+    emitShell(limitedRow(armed("codex")));
+    const shown = resumeLine();
+    expect(shown?.text).toContain("Resume at the reset");
+    expect(shown?.text).not.toContain("cancel");
+    host.dispatch("timeline.limit.resume", shown!.payload);
+    expect(recoveryCalls()).toEqual([
+      ["t1", { runId: "run-limit", resetAt: RESET, autoResume: true }],
+    ]);
     host.destroy();
   });
 });

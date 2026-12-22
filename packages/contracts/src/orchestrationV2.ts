@@ -337,6 +337,8 @@ export const OrchestrationV2LimitRecovery = Schema.Struct({
   resetAt: IsoDateTime,
   autoResume: Schema.Boolean,
   snooze: Schema.optional(Schema.Boolean),
+  /** The agent the choice was made for: the MC does not carry it out after a switch. */
+  instanceId: Schema.optional(Schema.NullOr(ProviderInstanceId)),
 });
 export type OrchestrationV2LimitRecovery = typeof OrchestrationV2LimitRecovery.Type;
 
