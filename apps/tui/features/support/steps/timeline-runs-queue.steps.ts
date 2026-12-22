@@ -30,7 +30,9 @@ import {
   turns,
   type TurnWorld,
 } from "../turnWorld.ts";
-import { snapshot } from "../world.ts";
+import { settle as settleWorld, snapshot } from "../world.ts";
+import { formatDayAwareTimestamp } from "../../../src/timestampFormat.ts";
+import { callsTo } from "./composer.steps.ts";
 
 // --- How a message reached the agent -------------------------------------------------
 
@@ -211,7 +213,7 @@ async function showError(ctx: ThreadWorld, error: string, extra: Record<string, 
         {
           id: "t1",
           projectId: "p1",
-          title: "Thread one",
+          title: ctx.threadTitle ?? "Thread one",
           updatedAt: "2026-07-13T00:00:00.000Z",
           session: { status: "error", lastError: error },
           latestTurn: null,
@@ -425,3 +427,77 @@ step("the context window reads {string}", async (ctx: TurnWorld, reading: string
   expect(plain(hostState(ctx, "timeline").context)).toContain(reading);
   expect(await snapshot(ctx)).toContain(reading);
 });
+
+// --- A stopped limited thread resumes at the reset ------------------------------------
+
+step(
+  "a connected environment with the thread {string} on Claude",
+  async (ctx: ThreadWorld, title: string) => {
+    ctx.threadTitle = title;
+    await updateThread(ctx, () => ({ title }));
+  },
+);
+
+/** 14:00 today, local time: the reset the scenario names. */
+const resetAtTwo = () => {
+  const reset = new Date();
+  reset.setHours(14, 0, 0, 0);
+  return reset;
+};
+
+step(
+  "the user stopped {string} after it stopped on a usage limit that resets at {word}",
+  async (ctx: ThreadWorld, _title: string, time: string) => {
+    expect(time).toBe("14:00");
+    const reset = resetAtTwo();
+    // The MC's row for the stopped run: it ended before the reset, which is still to come.
+    await showError(ctx, "You've hit your usage limit", {
+      lastErrorClass: "usage_limit",
+      usageLimitResetAt: reset.toISOString(),
+      latestTurn: {
+        turnId: "run-limit",
+        state: "interrupted",
+        requestedAt: new Date(reset.getTime() - 7_200_000).toISOString(),
+        startedAt: new Date(reset.getTime() - 7_200_000).toISOString(),
+        completedAt: new Date(reset.getTime() - 3_600_000).toISOString(),
+        assistantMessageId: null,
+      },
+    });
+    ctx.limitReset = reset.toISOString();
+  },
+);
+
+step("the user chooses to resume at the reset", async (ctx: ThreadWorld) => {
+  expect(await snapshot(ctx)).toContain("Resume at the reset");
+  await clickText(ctx, "Resume at the reset");
+  await settleWorld(ctx);
+});
+
+step(
+  "{string} continues on its own at {word}",
+  async (ctx: ThreadWorld, _title: string, time: string) => {
+    expect(time).toBe("14:00");
+    // What the MC expects: this run, this reset, auto-resume on.
+    expect(callsTo(ctx, "setLimitRecovery").map((call) => call.args)).toEqual([
+      ["t1", { runId: "run-limit", resetAt: ctx.limitReset, autoResume: true }],
+    ]);
+    // The MC arms it and the row says so.
+    await showError(ctx, "You've hit your usage limit", {
+      lastErrorClass: "usage_limit",
+      usageLimitResetAt: ctx.limitReset,
+      limitRecovery: { runId: "run-limit", resetAt: ctx.limitReset, autoResume: true },
+      latestTurn: {
+        turnId: "run-limit",
+        state: "interrupted",
+        requestedAt: ctx.limitReset,
+        startedAt: ctx.limitReset,
+        completedAt: new Date(Date.parse(ctx.limitReset!) - 3_600_000).toISOString(),
+        assistantMessageId: null,
+      },
+    });
+    const screen = await snapshot(ctx);
+    expect(screen).toContain("Resumes at");
+    expect(screen).toContain(formatDayAwareTimestamp(ctx.limitReset!, "locale", Date.now()));
+    expect(screen).not.toContain("⧉ Resume at the reset");
+  },
+);

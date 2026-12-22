@@ -70,6 +70,20 @@ export function createAgentsPanel(deps: {
       ),
     );
 
+  /** Read live from the thread list: a task's worktree branch is renamed once the task is known. */
+  const branches = (shell: StoreState["shell"]): ReadonlyMap<string, string> => {
+    const threads = shell?.threads ?? [];
+    const parent = store.getState().detail?.id;
+    const own = threads.find((thread) => thread.id === parent)?.branch ?? null;
+    return new Map(
+      threads.flatMap((thread) =>
+        thread.branch && thread.branch !== own
+          ? [[thread.id as string, thread.branch] as const]
+          : [],
+      ),
+    );
+  };
+
   /** On a worker's own thread: the thread that started it, the way back. */
   const parentId = (): string | null => {
     const { detail, shell } = store.getState();
@@ -88,6 +102,7 @@ export function createAgentsPanel(deps: {
       ...buildTuiAgentsState({
         agents,
         blocks: blocks(shell),
+        branches: branches(shell),
         selectedId,
         nowMs: deps.nowMs(),
         width: size.width,

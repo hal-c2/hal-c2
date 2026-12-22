@@ -108,7 +108,12 @@ export const EMPTY_TIMELINE_VIEW: TimelineView = {
 /** Why the latest run failed. A usage limit reads as a warning that names when to retry. */
 export interface TimelineError {
   readonly message: string;
-  readonly usageLimit: { readonly resetAt: string | null; readonly code?: string | null } | null;
+  readonly usageLimit: {
+    readonly resetAt: string | null;
+    readonly code?: string | null;
+    /** Resuming at the reset: offered once the agent said when it is, `scheduled` once chosen. */
+    readonly resume?: { readonly scheduled: boolean } | null;
+  } | null;
   /** The user dismissed this failure (its run and message); another one shows again. */
   readonly dismissed: boolean;
 }
@@ -524,6 +529,21 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
                   text: styled(chunk("✕ dismiss", { fg: palette.dim })),
                 },
               ),
+          ...(error.usageLimit?.resume && !error.dismissed
+            ? [
+                line(
+                  styled(
+                    chunk(
+                      error.usageLimit.resume.scheduled
+                        ? `  ⧉ Resumes at ${formatDayAwareTimestamp(reset!, ctx.timestampFormat, input.nowMs)} · cancel`
+                        : `  ⧉ Resume at the reset`,
+                      { fg: palette.accent },
+                    ),
+                  ),
+                  "timeline.limit.resume",
+                ),
+              ]
+            : []),
           ...(recovery && !error.dismissed
             ? [
                 line(

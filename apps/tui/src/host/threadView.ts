@@ -277,12 +277,25 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const message = row?.session?.lastError;
     if (!detail || !row || !message) return null;
     const key = `${row.latestTurn?.turnId ?? ""}\u0000${message}`;
+    const resetAt = row.usageLimitResetAt ?? null;
+    const resetMs = resetAt ? Date.parse(resetAt) : Number.NaN;
+    // Offered only when the reset is after the run stopped: the MC refuses to arm a past reset.
+    const stoppedMs = Date.parse(row.latestTurn?.completedAt ?? row.updatedAt);
+    const same =
+      row.limitRecovery?.runId === row.latestTurn?.turnId && row.limitRecovery?.resetAt === resetAt;
     return {
       message,
       key,
       usageLimit:
         row.lastErrorClass === "usage_limit"
-          ? { resetAt: row.usageLimitResetAt ?? null, code: row.lastErrorCode ?? null }
+          ? {
+              resetAt,
+              code: row.lastErrorCode ?? null,
+              resume:
+                row.latestTurn && resetAt && resetMs > stoppedMs
+                  ? { scheduled: same && row.limitRecovery?.autoResume === true }
+                  : null,
+            }
           : null,
       dismissed: dismissedErrors.get(detail.id) === key,
     };
@@ -1288,6 +1301,28 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         if (action === "timeline.error.dismiss") dismissedErrors.set(detail.id, error.key);
         else dismissedErrors.delete(detail.id);
         publishTimeline();
+        return true;
+      }
+      case "timeline.limit.resume": {
+        const turn = detail ? shellThread(detail.id)?.latestTurn : null;
+        const usage = threadError()?.usageLimit;
+        if (!detail || !turn || !usage?.resume || !usage.resetAt) return true;
+        const autoResume = !usage.resume.scheduled;
+        const id = detail.id;
+        void client
+          .setLimitRecovery(id, { runId: turn.turnId, resetAt: usage.resetAt, autoResume })
+          .then(
+            () =>
+              store.setStatus(
+                autoResume ? "Resuming when the limit resets." : "Resume at the reset cancelled.",
+                "success",
+              ),
+            (error) =>
+              store.setStatus(
+                `Not set: ${error instanceof Error ? error.message : String(error)}`,
+                "error",
+              ),
+          );
         return true;
       }
       case "timeline.error.recover": {

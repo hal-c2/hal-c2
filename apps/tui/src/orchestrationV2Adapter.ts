@@ -50,6 +50,8 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     /** Why the latest run failed, its class, and when a usage limit resets. */
     readonly lastErrorClass?: OrchestrationV2ThreadShell["lastErrorClass"];
     readonly usageLimitResetAt?: string | null;
+    /** What the user chose for the limit (resume at its reset); the MC arms it. */
+    readonly limitRecovery?: OrchestrationV2ThreadShell["limitRecovery"];
     /** ChatGPT's code for a plan limit: which recovery the thread offers. */
     readonly lastErrorCode?: string | null;
     /** The machine an MC is moving the thread to, until it arrives. */
@@ -198,6 +200,7 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
     session: shellSession(thread),
     ...(thread.lastErrorClass ? { lastErrorClass: thread.lastErrorClass } : {}),
     ...(thread.usageLimitResetAt ? { usageLimitResetAt: thread.usageLimitResetAt } : {}),
+    ...(thread.limitRecovery ? { limitRecovery: thread.limitRecovery } : {}),
     ...(thread.lastErrorCode ? { lastErrorCode: thread.lastErrorCode } : {}),
     latestUserMessageAt: nullableIso(thread.latestUserMessageAt),
     hasPendingApprovals:

@@ -57,6 +57,7 @@ import {
   type VcsSwitchRefResult,
   McSettingsDocument,
   RunId,
+  type OrchestrationV2LimitRecoveryUpdate,
   TurnItemId,
   WS_METHODS,
 } from "@hal-c2/contracts";
@@ -744,6 +745,11 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     selectionBase?: number,
   ) => Promise<number | undefined>;
   readonly renameThread: (threadId: ThreadId, title: string) => Promise<void>;
+  /** Resume the thread when the usage limit of `runId` resets at `resetAt` (or stop doing so). */
+  readonly setLimitRecovery: (
+    threadId: ThreadId,
+    recovery: { readonly runId: string; readonly resetAt: string; readonly autoResume: boolean },
+  ) => Promise<void>;
   readonly archiveThread: (threadId: ThreadId) => Promise<void>;
   readonly unarchiveThread: (threadId: ThreadId) => Promise<void>;
   readonly deleteThread: (threadId: ThreadId) => Promise<void>;
@@ -1375,6 +1381,14 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         updateThreadMetadata({ threadId, title: TrimmedNonEmptyString.make(title) }).pipe(
           Effect.asVoid,
         ),
+      ),
+
+    setLimitRecovery: (threadId, recovery) =>
+      runtime.runPromise(
+        updateThreadMetadata({
+          threadId,
+          limitRecovery: recovery as OrchestrationV2LimitRecoveryUpdate,
+        }).pipe(Effect.asVoid),
       ),
 
     archiveThread: (threadId) =>
