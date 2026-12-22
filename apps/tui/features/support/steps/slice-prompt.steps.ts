@@ -20,7 +20,11 @@ const sent = (ctx: World) => ctx.fake!.calls.filter((call) => call.method === "s
 
 const FILES = ["src/cart.ts", "src/checkout.ts", "README.md"];
 
-type PromptWorld = World & { offeredSkills?: string[]; typedIntoComposer?: string };
+type PromptWorld = World & {
+  offeredSkills?: string[];
+  skillDescription?: string;
+  typedIntoComposer?: string;
+};
 
 /** The thread's provider has commands and skills, and its workspace has files. */
 async function withContext(ctx: PromptWorld) {
@@ -34,7 +38,12 @@ async function withContext(ctx: PromptWorld) {
             { name: "compact", description: "Summarise the conversation so far" },
           ],
           skills: offered
-            ? offered.map((name) => ({ name, path: `/skills/${name}`, enabled: true }))
+            ? offered.map((name) => ({
+                name,
+                path: `/skills/${name}`,
+                enabled: true,
+                ...(ctx.skillDescription ? { shortDescription: ctx.skillDescription } : {}),
+              }))
             : [
                 {
                   name: "release-notes",
@@ -293,3 +302,54 @@ step("the sent message shows the reference inline", async (ctx: World) => {
   // The prompt is clear again: no chip is left behind.
   expect(composer(ctx).references).toEqual([]);
 });
+
+// --- A slash after other text, and a price after "$" ------------------------------------
+
+step("the provider offers the skill {string}", (ctx: PromptWorld, name: string) => {
+  ctx.offeredSkills = [name];
+});
+
+step("the provider offers a skill described as {string}", (ctx: PromptWorld, text: string) => {
+  ctx.offeredSkills = ["release"];
+  ctx.skillDescription = text;
+});
+
+// The terminal's ^B toggle is always there: the setting has nothing to switch on.
+step("the Build and Plan toggle setting is on", () => {});
+
+step("the skill {string} is offered", (ctx: World, name: string) => {
+  expect(select(ctx)).toMatchObject({ open: true, title: "skills" });
+  expect(labels(ctx)).toContain(`/skill:${name}`);
+});
+
+step("the user chooses it", async (ctx: World) => {
+  await settle(ctx);
+  expect(select(ctx).open).toBe(true);
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+});
+
+step(
+  "the draft reads {string} followed by the skill {string}",
+  async (ctx: World, before: string, name: string) => {
+    await settle(ctx);
+    expect(select(ctx).open).toBe(false);
+    expect(composer(ctx).text).toBe(`${before}$${name} `);
+  },
+);
+
+step("no skill menu opens", (ctx: World) => {
+  const { open, title } = select(ctx);
+  expect(open && title === "skills").toBe(false);
+});
+
+step(
+  "pressing Enter sends the draft with {string} as typed",
+  async (ctx: PromptWorld, typed: string) => {
+    expect(composer(ctx).text).toBe(typed);
+    await pressKey(ctx, "Enter");
+    await settle(ctx);
+    expect(select(ctx).open).toBe(false);
+    expect(sent(ctx).map((call) => call.args[1])).toEqual([typed]);
+  },
+);
