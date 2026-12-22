@@ -752,7 +752,8 @@ defmodule HalC2.StorageCleanup do
   end
 
   # Stopped on a usage limit with a continuation still to come: an auto-resume or a
-  # snooze armed for this failure, or one the settings will arm (as
+  # snooze armed for this failure (a snooze of the user's own in its place holds the
+  # worktree until the reset all the same), or one the settings will arm (as
   # `HalC2.Orchestration.LimitRecovery.command/5` does): an auto-resume for a reset at
   # most a day past, a snooze for a reset still ahead.
   defp limit_pending?(thread, settings, now) do
@@ -768,7 +769,8 @@ defmodule HalC2.StorageCleanup do
       thread["latestRunId"] != nil and reset != nil and thread["archivedAt"] == nil and
       thread["settledOverride"] != "settled" and
       if armed? do
-        recovery["autoResume"] == true or (recovery["snooze"] == true and reset > now)
+        recovery["autoResume"] == true or
+          ((recovery["snooze"] == true or thread["snoozedUntil"] != nil) and reset > now)
       else
         (stopped == nil or reset > stopped) and
           ((settings["autoResumeLimitedThreads"] == true and reset > now - @day_ms) or
