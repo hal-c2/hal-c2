@@ -285,7 +285,6 @@ Item {
     }
 
     component Line: Text {
-        Layout.fillWidth: true
         visible: text.length > 0
         color: page.muted
         wrapMode: Text.Wrap
@@ -335,6 +334,7 @@ Item {
 
             Line {
                 objectName: "tokenEconomizerProblem"
+                Layout.fillWidth: true
                 text: page.refusal
                 color: page.warningColor
             }
@@ -344,18 +344,35 @@ Item {
                 text: qsTr("Loop guard")
             }
 
-            Line {
-                objectName: "tokenEconomizerLoopGuard"
-                text: {
-                    const guard = page.loopGuard;
-                    if (guard === null)
-                        return qsTr("Waiting for TokenEconomizer…");
-                    const mode = {
-                        "nudge": qsTr("Redirects stuck agents"),
-                        "watch": qsTr("Only watching"),
-                        "off": qsTr("Off")
-                    }[guard.mode] ?? guard.mode;
-                    return [mode, qsTr("%n turn(s) watched now", "", guard.watching ?? 0), qsTr("%n redirect(s)", "", guard.nudges ?? 0), qsTr("%n stop(s) offered", "", guard.aborts ?? 0)].join(" · ");
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+
+                StatusIcon {
+                    visible: page.loopGuard === null
+                    name: "circle-dashed"
+                    motion: "pulse"
+                    size: Theme.icon.sm
+                    color: page.muted
+                }
+
+                Text {
+                    objectName: "tokenEconomizerLoopGuard"
+                    Layout.fillWidth: true
+                    color: page.muted
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Theme.type.meta.size
+                    text: {
+                        const guard = page.loopGuard;
+                        if (guard === null)
+                            return qsTr("Waiting for TokenEconomizer…");
+                        const mode = {
+                            "nudge": qsTr("Redirects stuck agents"),
+                            "watch": qsTr("Only watching"),
+                            "off": qsTr("Off")
+                        }[guard.mode] ?? guard.mode;
+                        return [mode, qsTr("%n turn(s) watched now", "", guard.watching ?? 0), qsTr("%n redirect(s)", "", guard.nudges ?? 0), qsTr("%n stop(s) offered", "", guard.aborts ?? 0)].join(" · ");
+                    }
                 }
             }
 
@@ -372,10 +389,12 @@ Item {
                     Layout.fillWidth: true
                     spacing: 8
 
-                    Line {
+                    Text {
+                        Layout.fillWidth: true
                         text: qsTr("%1 · %2 · %3").arg(Format.dateTime(recent.modelData.at)).arg(recent.modelData.action === "stop" ? qsTr("offered to stop") : qsTr("redirected")).arg(recent.modelData.reason ?? "")
+                        color: page.muted
                         elide: Text.ElideRight
-                        wrapMode: Text.NoWrap
+                        font.pixelSize: Theme.type.meta.size
                     }
 
                     ShellButton {
@@ -411,6 +430,7 @@ Item {
 
             Line {
                 objectName: "tokenEconomizerSkillsMode"
+                Layout.fillWidth: true
                 text: {
                     if (page.microSkills === null)
                         return "";
@@ -433,19 +453,20 @@ Item {
                 visible: !!page.skills?.held
                 spacing: 8
 
-                ColumnLayout {
+                Column {
                     Layout.fillWidth: true
                     spacing: 2
 
                     Line {
                         objectName: "tokenEconomizerHeld"
+                        width: parent.width
                         text: page.skills?.held ? qsTr("Held: %1 Nothing is learned or stated on this project until it reads again. Repair or remove the file, then read it again.").arg(page.skills.held) : ""
                         color: page.warningColor
                     }
 
                     TextEdit {
                         objectName: "tokenEconomizerHeldFile"
-                        Layout.fillWidth: true
+                        width: parent.width
                         visible: text.length > 0
                         text: page.skills?.file ?? ""
                         readOnly: true
@@ -471,8 +492,20 @@ Item {
                 visible: page.skills !== null && !page.skills.held
                 spacing: 8
 
-                Line {
+                StatusIcon {
+                    visible: (page.skills?.history?.state ?? "") === "running"
+                    name: "circle-dashed"
+                    motion: "spin"
+                    size: Theme.icon.sm
+                    color: page.muted
+                }
+
+                Text {
                     objectName: "tokenEconomizerImport"
+                    Layout.fillWidth: true
+                    color: page.muted
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Theme.type.meta.size
                     text: {
                         const history = page.skills?.history ?? {};
                         const left = page.leftOut(history);
@@ -503,12 +536,12 @@ Item {
                     Layout.fillWidth: true
                     spacing: 8
 
-                    ColumnLayout {
+                    Column {
                         Layout.fillWidth: true
                         spacing: 2
 
                         Text {
-                            Layout.fillWidth: true
+                            width: parent.width
                             text: fact.modelData.claim
                             color: page.foreground
                             wrapMode: Text.Wrap
@@ -517,6 +550,7 @@ Item {
 
                         Line {
                             objectName: "tokenEconomizerEvidence:" + fact.modelData.id
+                            width: parent.width
                             text: [fact.modelData.source === "proposer" ? qsTr("proposed by the model") : qsTr("learned from turns"), page.factState(fact.modelData.state) + (fact.modelData.staged ? qsTr(", staged") : ""), qsTr("confirmed by %n turn(s)", "", fact.evidence.confirms ?? 0) + (fact.evidence.contradicts > 0 ? qsTr(", contradicted by %n", "", fact.evidence.contradicts) : ""), page.percent(fact.evidence.firingRate)].join(" · ")
                         }
                     }
@@ -544,7 +578,11 @@ Item {
                     Layout.fillWidth: true
                     spacing: 8
 
-                    Line {
+                    Text {
+                        Layout.fillWidth: true
+                        color: page.muted
+                        wrapMode: Text.Wrap
+                        font.pixelSize: Theme.type.meta.size
                         text: qsTr("Dropped: %1, never staged or learned again").arg(dropped.modelData)
                     }
 
@@ -567,6 +605,7 @@ Item {
             }
 
             Line {
+                Layout.fillWidth: true
                 text: {
                     if (page.toolPrune === null)
                         return "";
@@ -581,6 +620,7 @@ Item {
 
             Line {
                 objectName: "tokenEconomizerUnreadable"
+                Layout.fillWidth: true
                 text: page.unreadable.length > 0 ? qsTr("Held for %1: uses saved earlier could not be read, so nothing is turned off. Apply or restore that provider's tools below, or change the mode in the plugin's settings, to go on without them.").arg(page.unreadable.map(each => page.providerLabel(each)).join(", ")) : ""
                 color: page.warningColor
             }
@@ -588,7 +628,7 @@ Item {
             Repeater {
                 model: page.prunes
 
-                delegate: ColumnLayout {
+                delegate: Column {
                     id: prune
 
                     required property var modelData
@@ -601,15 +641,15 @@ Item {
                     spacing: 4
 
                     RowLayout {
-                        Layout.fillWidth: true
+                        width: parent.width
                         spacing: 8
 
-                        ColumnLayout {
+                        Column {
                             Layout.fillWidth: true
                             spacing: 2
 
                             Text {
-                                Layout.fillWidth: true
+                                width: parent.width
                                 text: qsTr("%1, %2").arg(page.projectName(prune.modelData.projectId)).arg(page.providerLabel(prune.modelData.provider))
                                 color: page.foreground
                                 elide: Text.ElideRight
@@ -618,6 +658,7 @@ Item {
                             }
 
                             Line {
+                                width: parent.width
                                 text: [qsTr("%n conversation(s)", "", prune.modelData.sessions ?? 0), qsTr("%n off", "", (prune.modelData.off ?? []).length), qsTr("%n proposed", "", (prune.modelData.proposed ?? []).length)].join(" · ")
                             }
                         }
@@ -647,6 +688,7 @@ Item {
 
                     Line {
                         objectName: "tokenEconomizerUnresolved:" + prune.key
+                        width: parent.width
                         text: (prune.modelData.unresolved ?? []).length > 0 ? qsTr("Nothing is turned off for this project's new conversations until %n thread(s) are read back: turns of them were heard only in part. Each new conversation here tries again; a deleted thread stops holding it.", "", prune.modelData.unresolved.length) : ""
                         color: page.warningColor
                     }
@@ -666,13 +708,15 @@ Item {
                             required property var modelData
 
                             objectName: (modelData.away ? "tokenEconomizerAway:" : "tokenEconomizerHolding:") + prune.key + ":" + modelData.thread
-                            Layout.fillWidth: true
+                            width: parent.width
                             spacing: 8
 
-                            Line {
-                                text: held.modelData.away ? qsTr("Away on another machine, holding nothing off until it comes back: %1").arg(held.modelData.thread) : qsTr("Holding pruning off: %1").arg(held.modelData.thread)
+                            Text {
+                                Layout.fillWidth: true
+                                color: page.muted
                                 elide: Text.ElideRight
-                                wrapMode: Text.NoWrap
+                                font.pixelSize: Theme.type.meta.size
+                                text: held.modelData.away ? qsTr("Away on another machine, holding nothing off until it comes back: %1").arg(held.modelData.thread) : qsTr("Holding pruning off: %1").arg(held.modelData.thread)
                             }
 
                             ShellButton {
@@ -685,6 +729,7 @@ Item {
                     }
 
                     Line {
+                        width: parent.width
                         visible: (prune.modelData.pending ?? []).length > 0
                         text: qsTr("Waiting for the project to be quiet to turn off: %1").arg((prune.modelData.pending ?? []).join(", "))
                     }
@@ -699,15 +744,15 @@ Item {
                             readonly property var evidence: prune.modelData.tools[modelData]
 
                             objectName: "tokenEconomizerTool:" + prune.key + ":" + modelData
-                            Layout.fillWidth: true
+                            width: parent.width
                             spacing: 8
 
-                            ColumnLayout {
+                            Column {
                                 Layout.fillWidth: true
                                 spacing: 0
 
                                 Text {
-                                    Layout.fillWidth: true
+                                    width: parent.width
                                     text: qsTr("%1 · %2").arg(tool.modelData).arg(page.toolStateLabel(tool.evidence.state))
                                     color: page.foreground
                                     elide: Text.ElideRight
@@ -715,6 +760,7 @@ Item {
                                 }
 
                                 Line {
+                                    width: parent.width
                                     text: page.toolLine(tool.evidence)
                                 }
                             }
