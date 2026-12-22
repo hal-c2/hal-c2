@@ -17,6 +17,13 @@
 # started that has not exited yet: once git is gone the gate says "gone" and waits
 # for the test to close the connection. It leaves git's process group, so killing
 # that does not end it.
+#
+# "leave" first has a held gate leave a helper behind: a process in a session of its
+# own, holding none of git's pipes, which git's end does not end. It connects as the
+# gate "helper", says its pid, and does what each line tells it, saying when it is done:
+# "write PATH" writes a file, "hide" keeps this user from reading its environment. It
+# ends with its connection, or when killed. The gate goes on as before.
+import ctypes
 import os
 import select
 import shutil
@@ -35,7 +42,7 @@ conn = socket.create_connection(("127.0.0.1", port))
 conn.sendall((token + "\n").encode())
 
 
-def line():
+def line(conn=conn):
     # Unbuffered, so a line the test sent next is still there for poll to see.
     got = b""
     while not got.endswith(b"\n"):
@@ -44,6 +51,25 @@ def line():
             break
         got += byte
     return got.decode().strip()
+
+
+def helper():
+    os.setsid()
+    conn.close()
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in range(3):
+        os.dup2(null, fd)
+    test = socket.create_connection(("127.0.0.1", port))
+    test.sendall(b"helper\n%d\n" % os.getpid())
+    while order := line(test):
+        verb, _, path = order.partition(" ")
+        if verb == "write":
+            with open(path, "w") as file:
+                file.write("a helper's")
+        elif verb == "hide":
+            PR_SET_DUMPABLE = 4
+            ctypes.CDLL(None).prctl(PR_SET_DUMPABLE, 0, 0, 0, 0)
+        test.sendall(b"done\n")
 
 
 # git gone: nothing reads stdout any more (POLLERR), or, as a transport behind
@@ -64,6 +90,13 @@ while True:
             line()
         sys.exit(1)
     verdict = line()
+    if verdict == "leave":
+        if os.fork() == 0:
+            try:
+                helper()
+            finally:
+                os._exit(0)
+        continue
     if verdict != "hold":
         break
     # Out of git's process group, which a stopped clone is killed with, as a

@@ -873,6 +873,43 @@ defmodule HalC2.Subprocess.OrphansTest do
     refute Orphans.older?("boot-a:1", nil)
   end
 
+  # A helper with a session of its own, as a daemon a program started has.
+  defp detached(env) do
+    {:ok, proc} =
+      Exile.Process.start_link(["setsid", "sh", "-c", "echo $$; exec sleep 600"], env: env)
+
+    {:ok, line} = Exile.Process.read(proc)
+    {proc, line |> String.trim() |> String.to_integer()}
+  end
+
+  test "what a program left behind is found by its mark, and signalled by nobody" do
+    since = Orphans.stamp()
+    {mark, entry} = Orphans.new_mark()
+    {other, other_entry} = Orphans.new_mark()
+    {helper, pid} = detached([entry])
+    {stranger, stranger_pid} = detached([other_entry])
+
+    assert Orphans.left_behind(mark, since, 0) == {:left, pid}
+    assert Orphans.left_behind(other, since, 0) == {:left, stranger_pid}
+    refute Orphans.gone?(pid)
+    refute Orphans.gone?(stranger_pid)
+
+    exit_ref = helper.exit_ref
+    {_, 0} = System.cmd("kill", ["-KILL", "#{pid}"])
+    assert_receive {^exit_ref, _status}, 5_000
+    assert Orphans.left_behind(mark, since, 0) == :none
+    assert Orphans.left_behind(other, since, 0) == {:left, stranger_pid}
+
+    exit_ref = stranger.exit_ref
+    {_, 0} = System.cmd("kill", ["-KILL", "#{stranger_pid}"])
+    assert_receive {^exit_ref, _status}, 5_000
+  end
+
+  test "without a mark to look for, what a program left behind is unknown" do
+    assert Orphans.left_behind(nil, Orphans.stamp(), 0) == :unknown
+    assert Orphans.left_behind("", Orphans.stamp(), 0) == :unknown
+  end
+
   test "tracking a program already gone is fine, and gone? tells it from a running one" do
     boot(:mc)
     assert :ok = Orphans.track(self(), 2_000_000_000, "mark")

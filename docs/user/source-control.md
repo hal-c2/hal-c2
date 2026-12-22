@@ -81,6 +81,10 @@ clone runs in the background: you can write your first prompt, and sending waits
 are in place. A toast tracks progress and lets you cancel; if the clone fails, retry it from the
 toast or from the banner above the composer.
 
+Cancelling removes the files the clone wrote and leaves yours. If something git started may still
+be writing to the folder, they stay, and you can retry once it has ended. HAL-C2 cannot check for
+that on macOS, so there they always stay: empty the folder before you retry.
+
 For a local Git repository without a remote, **Publish Repository** creates a hosted repository,
 adds it as `origin`, and pushes your commits. If there are no commits yet, it creates the remote;
 make your first commit before pushing.

@@ -88,6 +88,32 @@ defmodule HalC2.Test.CloneGate do
   def await_gone(socket, timeout \\ 10_000),
     do: {:ok, "gone\n"} = :gen_tcp.recv(socket, 0, timeout)
 
+  @doc """
+  Has gate `socket` leave a helper behind that outlives git, in a session of its own and
+  with the clone's mark: `%{socket, pid}`, once it runs. It goes on until `end_helper/1`,
+  or until this process ends. The gate stays held.
+  """
+  def leave_helper(socket) do
+    :ok = :gen_tcp.send(socket, "leave\n")
+    helper = await("helper")
+    {:ok, pid} = :gen_tcp.recv(helper, 0, 5_000)
+    %{socket: helper, pid: pid |> String.trim() |> String.to_integer()}
+  end
+
+  @doc "Has a helper do `order` (`\"write <path>\"`, `\"hide\"`), and waits until it has."
+  def order(%{socket: socket}, order) do
+    :ok = :gen_tcp.send(socket, order <> "\n")
+    {:ok, "done\n"} = :gen_tcp.recv(socket, 0, 5_000)
+    :ok
+  end
+
+  @doc "Kills a helper and waits until it is gone, which its connection closing says."
+  def end_helper(%{socket: socket, pid: pid}) do
+    {_, 0} = System.cmd("kill", ["-KILL", "#{pid}"], stderr_to_stdout: true)
+    {:error, _closed} = :gen_tcp.recv(socket, 0, 5_000)
+    :gen_tcp.close(socket)
+  end
+
   @doc "Lets a held gate end."
   def let_go(socket), do: :gen_tcp.close(socket)
 

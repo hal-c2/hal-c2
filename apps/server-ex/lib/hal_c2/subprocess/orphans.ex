@@ -1165,6 +1165,101 @@ defmodule HalC2.Subprocess.Orphans do
     :gone
   end
 
+  @doc """
+  Whether something a program started may still run once the program is gone, found by
+  its `mark` in any group: `{:left, pid}` for a process that has it, `:none`, or
+  `:unknown` where there is no way to look (no `/proc`, as on macOS; one mounted with
+  `hidepid`; no mark). Nothing is signalled. `since` (`stamp/0`) is from
+  before the program started, and passes over everything older.
+
+  A process that cannot be read is `{:left, pid}` too when it started since then in this
+  MC's cgroup, where whatever the program started is; elsewhere (another service, a
+  container, the kernel's threads) it is a stranger's. One that stripped the mark from
+  its environment is not told from a stranger, as in a sweep.
+
+  What the first look finds has `wait` ms to go: one just killed takes a moment to.
+  """
+  @spec left_behind(String.t() | nil, String.t() | nil, non_neg_integer) ::
+          :none | {:left, pos_integer} | :unknown
+  def left_behind(mark, since, wait) do
+    # Process 1 always runs: one that does not show means others may be hidden too.
+    if is_binary(mark) and mark != "" and File.exists?("/proc/1/stat"),
+      do: look("#{@mark_var}=#{mark}", since, {:first, wait}, MapSet.new()),
+      else: :unknown
+  end
+
+  # `strangers`: the pids known not to be the program's, not read again, so each look
+  # reads only what is new. A process gone by the time it was read may have started
+  # another since the listing, so it takes a look that meets none to say `:none`.
+  defp look(entry, since, until, strangers) do
+    names =
+      case File.ls("/proc") do
+        {:ok, names} -> Enum.filter(names, &(&1 =~ ~r/^\d+$/ and &1 not in strangers))
+        {:error, _} -> [:unlisted]
+      end
+
+    found = Enum.group_by(names, &trace(&1, entry, since))
+    strangers = MapSet.union(strangers, MapSet.new(found[:stranger] || []))
+
+    now = System.monotonic_time(:millisecond)
+    # From the first look's end, however long a busy machine made it.
+    until = with {:first, wait} <- until, do: now + wait
+
+    cond do
+      !found[:left] and !found[:unknown] and !found[:gone] ->
+        :none
+
+      !found[:left] and !found[:unknown] ->
+        look(entry, since, until, strangers)
+
+      now < until ->
+        # Nothing signals an outside process's death.
+        Process.sleep(10)
+        look(entry, since, until, strangers)
+
+      left = found[:left] ->
+        {:left, left |> hd() |> String.to_integer()}
+
+      true ->
+        :unknown
+    end
+  end
+
+  defp trace(:unlisted, _entry, _since), do: :unknown
+
+  defp trace(pid, entry, since) do
+    case process_result(pid) do
+      {:ok, {state, _started, _group}} when state in ["Z", "X"] ->
+        :stranger
+
+      {:ok, {_, started, _}} ->
+        if older?(started, since), do: :stranger, else: carrier(pid, entry)
+
+      gone_or_unknown ->
+        gone_or_unknown
+    end
+  end
+
+  # `pid` is a number listed in `/proc`.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp carrier(pid, entry) do
+    case File.read("/proc/#{pid}/environ") do
+      {:error, reason} when reason in [:enoent, :esrch] -> :gone
+      # Empty also for a moment while the process starts a program.
+      {:ok, environ} when environ != "" -> if has?(environ, entry), do: :left, else: :stranger
+      _unreadable -> if elsewhere?(pid), do: :stranger, else: :left
+    end
+  end
+
+  # Whether `pid`, a number listed in `/proc`, is surely in another cgroup than this MC.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp elsewhere?(pid) do
+    case {File.read("/proc/#{pid}/cgroup"), File.read("/proc/self/cgroup")} do
+      {{:ok, theirs}, {:ok, ours}} -> theirs != ours
+      _ -> false
+    end
+  end
+
   # Marks are read afresh each round, so a command that forked meanwhile is caught and
   # each pid is signalled right after its mark is read. A sweep of `:any` does not read
   # a process found without the mark again (`strangers`): what it inherited at its
@@ -1300,8 +1395,10 @@ defmodule HalC2.Subprocess.Orphans do
   # can prove. Compared whole, so no other variable's value can pass for it.
   defp marked?(pid, entry) do
     case File.read("/proc/#{pid}/environ") do
-      {:ok, environ} -> entry in :binary.split(environ, <<0>>, [:global])
+      {:ok, environ} -> has?(environ, entry)
       {:error, _} -> false
     end
   end
+
+  defp has?(environ, entry), do: entry in :binary.split(environ, <<0>>, [:global])
 end

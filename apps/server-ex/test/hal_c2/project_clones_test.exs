@@ -1,6 +1,8 @@
 defmodule HalC2.ProjectClonesTest do
   use ExUnit.Case, async: false
 
+  alias HalC2.Test.CloneGate
+
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
@@ -63,9 +65,7 @@ defmodule HalC2.ProjectClonesTest do
     File.mkdir_p!(Path.join(hosted, "acme"))
     File.rename!(origin, Path.join(hosted, "acme/shop.git?private_token=s3cret"))
 
-    on_exit(
-      HalC2.Test.CloneGate.git_config(%{"url.#{hosted}/.insteadOf" => "https://example.com/"})
-    )
+    on_exit(CloneGate.git_config(%{"url.#{hosted}/.insteadOf" => "https://example.com/"}))
 
     url = "https://example.com/acme/shop.git?private_token=s3cret"
     shown = "https://example.com/acme/shop.git"
@@ -201,6 +201,113 @@ defmodule HalC2.ProjectClonesTest do
     :gen_tcp.close(gate)
   end
 
+  # hal-c2/hal-c2#3700: git is reported as soon as it exits, whatever it left running.
+  describe "a helper that outlives git" do
+    test "keeps a cancelled clone's files, and its retry, until it ends",
+         %{origin: origin, dir: dir} do
+      dest = Path.join(dir, "shop")
+      gate = gated_clone(origin, "project-15", origin, dest)
+      helper = CloneGate.leave_helper(gate)
+      wrote = File.ls!(dest)
+      assert ".git" in wrote
+
+      assert {:ok, %{"applied" => true}} =
+               HalC2.ProjectClones.cancel(%{"projectId" => "project-15"})
+
+      # git and the gate in its group are gone; the helper is not, nor was it signalled.
+      assert {:error, :closed} = :gen_tcp.recv(gate, 0, 5_000)
+      assert File.ls!(dest) == wrote
+      CloneGate.order(helper, "write #{dest}/.git/late")
+      assert File.exists?(Path.join(dest, ".git/config"))
+
+      assert {:error, error} = HalC2.ProjectClones.retry(%{"projectId" => "project-15"})
+      assert error =~ "may still be writing to this folder (process #{helper.pid})"
+      assert File.exists?(Path.join(dest, ".git/late"))
+
+      CloneGate.end_helper(helper)
+
+      assert {:ok, %{"applied" => true}} =
+               HalC2.ProjectClones.retry(%{"projectId" => "project-15"})
+
+      gate = CloneGate.await("shop")
+      refute File.exists?(Path.join(dest, ".git/late"))
+      CloneGate.release(gate, "ok")
+    end
+
+    test "keeps them too when it cannot be read", %{origin: origin, dir: dir} do
+      dest = Path.join(dir, "shop")
+      gate = gated_clone(origin, "project-16", origin, dest)
+      helper = CloneGate.leave_helper(gate)
+      CloneGate.order(helper, "hide")
+
+      assert {:ok, %{"applied" => true}} =
+               HalC2.ProjectClones.cancel(%{"projectId" => "project-16"})
+
+      assert File.exists?(Path.join(dest, ".git/config"))
+      CloneGate.end_helper(helper)
+      assert :ok = HalC2.ProjectClones.discard("project-16")
+      assert File.ls!(dest) == []
+    end
+
+    test "keeps a deleted project's files", %{origin: origin, dir: dir} do
+      dest = Path.join(dir, "shop")
+      helper = CloneGate.leave_helper(gated_clone(origin, "project-17", origin, dest))
+
+      assert :ok = HalC2.ProjectClones.discard("project-17")
+      assert File.exists?(Path.join(dest, ".git/config"))
+      assert {:ok, []} = HalC2.ProjectClones.subscribe(self())
+      CloneGate.end_helper(helper)
+    end
+
+    test "keeps a failed clone's files, its retry and its project's deletion included",
+         %{origin: origin, dir: dir} do
+      dest = Path.join(dir, "shop")
+      gate = gated_clone(origin, "project-18", origin, dest)
+      helper = CloneGate.leave_helper(gate)
+      fail(gate, "project-18")
+
+      assert {:error, error} = HalC2.ProjectClones.retry(%{"projectId" => "project-18"})
+      assert error =~ "(process #{helper.pid})"
+      assert :ok = HalC2.ProjectClones.discard("project-18")
+      assert File.exists?(Path.join(dest, ".git/config"))
+      CloneGate.end_helper(helper)
+    end
+
+    defp fail(gate, id) do
+      {:ok, _} = HalC2.ProjectClones.subscribe(self())
+      CloneGate.release(gate, "denied")
+
+      assert_receive {:hal_c2_project_clones, _, [%{"projectId" => ^id, "phase" => "failed"}]},
+                     10_000
+    end
+  end
+
+  # macOS, whose processes' environments cannot be read, and a clone from before an
+  # upgrade: neither has a mark to look for.
+  test "a cancel that cannot look for a helper removes nothing", %{origin: origin, dir: dir} do
+    dest = Path.join(dir, "shop")
+    gated_clone(origin, "project-19", origin, dest)
+
+    :sys.replace_state(HalC2.ProjectClones, fn state ->
+      update_in(state.runs["project-19"], &Map.drop(&1, [:mark, :since, :kept]))
+    end)
+
+    assert {:ok, %{"applied" => true}} =
+             HalC2.ProjectClones.cancel(%{"projectId" => "project-19"})
+
+    assert File.exists?(Path.join(dest, ".git/config"))
+    assert {:error, error} = HalC2.ProjectClones.retry(%{"projectId" => "project-19"})
+    assert error =~ "Empty the folder, then retry."
+
+    File.rm_rf!(dest)
+    File.mkdir_p!(dest)
+
+    assert {:ok, %{"applied" => true}} =
+             HalC2.ProjectClones.retry(%{"projectId" => "project-19"})
+
+    CloneGate.release(CloneGate.await("shop"), "ok")
+  end
+
   # hal-c2/hal-c2#3399: a stop killed git's group by its id, which could be another
   # program's once git was reaped. The handle here is git's in all but its id, which a
   # stranger's group has: the stranger is left alone, and git still running is killed.
@@ -239,11 +346,11 @@ defmodule HalC2.ProjectClonesTest do
     File.write!(Path.join(origin, ".gitattributes"), "README.md filter=gate\n")
     {_, 0} = System.cmd("git", ~w(add .gitattributes), cd: origin)
     {_, 0} = System.cmd("git", ~w(-c user.name=t -c user.email=t@t commit -q -m gate), cd: origin)
-    port = HalC2.Test.CloneGate.listen()
+    port = CloneGate.listen()
 
     on_exit(
-      HalC2.Test.CloneGate.git_config(%{
-        "filter.gate.smudge" => filter.(HalC2.Test.CloneGate.smudge(port, "@cwd")),
+      CloneGate.git_config(%{
+        "filter.gate.smudge" => filter.(CloneGate.smudge(port, "@cwd")),
         "filter.gate.required" => "true"
       })
     )
@@ -259,7 +366,7 @@ defmodule HalC2.ProjectClonesTest do
                "destinationPath" => dest
              })
 
-    gate = HalC2.Test.CloneGate.await(Path.basename(dest))
+    gate = CloneGate.await(Path.basename(dest))
     assert File.exists?(Path.join(dest, ".git/config"))
     gate
   end

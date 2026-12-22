@@ -11,6 +11,13 @@ defmodule HalC2.ProjectClones do
   as done. What is removed is only what that clone wrote: its `.git` and the files
   of the commit it checked out (`remove_checkout/1`), never the user's own files.
 
+  git is gone before the helpers it started are. Those in its process group are killed
+  with it; one that left the group may still write, so while one runs nothing is removed
+  and a retry is refused (`Subprocess.Orphans.left_behind/3`). It is left running: it
+  can be a daemon the user's other programs share by now (ssh's `ControlPersist`
+  connection, git's credential cache). Where nobody can look for one (macOS), nothing
+  is ever removed, and a retry needs the folder emptied first.
+
   Watchers (client sockets) get `{:hal_c2_project_clones, mc, snapshots}` on changes.
   """
 
@@ -42,6 +49,8 @@ defmodule HalC2.ProjectClones do
   # How long removing a stopped clone's files may take before it is given up, with
   # nothing more removed (a stuck filesystem).
   @remove_timeout 45_000
+  # How long what git started may take to end after it before it counts as left behind.
+  @helper_wait 500
   # How long a cancel, delete or retry waits for its clone to settle: the stop,
   # then the removal of its files.
   @settle_timeout @stop_timeout + @remove_timeout + 15_000
@@ -91,7 +100,7 @@ defmodule HalC2.ProjectClones do
     ArgumentError -> nil
   end
 
-  @doc "Stops the clone of project `id` and removes its partial checkout; a finished one keeps its files."
+  @doc "Stops the clone of project `id` and removes its partial checkout, unless a helper may still write to it; a finished one keeps its files."
   def discard(id) do
     if Process.whereis(__MODULE__),
       do: GenServer.call(__MODULE__, {:discard, id}, @settle_timeout),
@@ -171,8 +180,9 @@ defmodule HalC2.ProjectClones do
 
   # `clones` are the snapshots clients see; `runs` what this MC needs to run, stop
   # and clean up each one: the address git was given, the folder, its worker and
-  # git while it runs, the removal of its files while that runs, and the cancels,
-  # deletes and retries (`waiters`) answered once those are over.
+  # git while it runs, the removal of its files while that runs, the cancels,
+  # deletes and retries (`waiters`) answered once those are over, and why its files
+  # were `kept`. `mark` and `since` find what its git left running.
   #
   # Nothing slow happens in the server: git is stopped by its worker and files are
   # removed by a process of their own, both reporting back, so clients and
@@ -302,10 +312,14 @@ defmodule HalC2.ProjectClones do
     {:noreply, state}
   end
 
-  def handle_info({:removed, id, pid, _result}, state) do
-    if state.runs[id][:removing] == pid,
-      do: {:noreply, state |> put_in([:runs, id, :removing], nil) |> settle(id) |> changed()},
-      else: {:noreply, state}
+  def handle_info({:removed, id, pid, result}, state) do
+    if state.runs[id][:removing] == pid do
+      kept = with {:kept, why} <- result, do: why, else: (_ -> nil)
+      state = state |> put_in([:runs, id, :removing], nil) |> put_in([:runs, id, :kept], kept)
+      {:noreply, state |> settle(id) |> changed()}
+    else
+      {:noreply, state}
+    end
   end
 
   def handle_info({:forget, id}, state) do
@@ -373,7 +387,9 @@ defmodule HalC2.ProjectClones do
   defp run(state, clone) do
     server = self()
     id = clone.project_id
-    pid = spawn_link(fn -> worker(server, id, clone.url, clone.dest) end)
+    {mark, entry} = Subprocess.Orphans.new_mark()
+    since = Subprocess.Orphans.stamp()
+    pid = spawn_link(fn -> worker(server, id, clone, {mark, entry}) end)
 
     snapshot = %{
       "projectId" => id,
@@ -396,7 +412,10 @@ defmodule HalC2.ProjectClones do
       real: canonical(clone.dest),
       worker: pid,
       git: nil,
+      mark: mark,
+      since: since,
       removing: nil,
+      kept: nil,
       waiters: []
     }
 
@@ -419,25 +438,42 @@ defmodule HalC2.ProjectClones do
 
   # git has been reported. Nobody waiting: how it ended is the clone's outcome. A
   # stop that git finished before is kept as done; one it was killed by has its
-  # files removed, unless it never reported and something may still write.
+  # files removed, unless it never reported and may still write.
   defp ended(state, id, result) do
     state = put_in(state.runs[id].worker, nil)
 
     case {state.runs[id].waiters, result} do
       {[], result} -> finished(state, id, result)
       {_, :ok} -> state |> finished(id, :ok) |> settle(id)
-      {_, :stuck} -> settle(state, id)
+      {_, :stuck} -> state |> put_in([:runs, id, :kept], stuck(state.runs[id])) |> settle(id)
       {_, {:error, _}} -> remove(state, id)
     end
   end
 
-  # Removes what the clone wrote in a process of its own, reported as `:removed`.
+  defp stuck(%{git: {_git, %{id: pid}}}), do: {:left, pid}
+  defp stuck(_run), do: :unknown
+
+  # Removes what the clone wrote in a process of its own, reported as `:removed`, unless
+  # something its git started may still write there.
   defp remove(state, id) do
     server = self()
     run = state.runs[id]
-    pid = spawn_link(fn -> send(server, {:removed, id, self(), remove_checkout(run)}) end)
+
+    pid =
+      spawn_link(fn ->
+        # A run from before an upgrade has no mark: `:unknown`.
+        result =
+          case Subprocess.Orphans.left_behind(run[:mark], run[:since], @helper_wait) do
+            :none -> remove_checkout(run)
+            why -> {:kept, why}
+          end
+
+        send(server, {:removed, id, self(), result})
+      end)
+
     Process.send_after(self(), {:remove_timeout, id, pid}, @remove_timeout)
-    put_in(state.runs[id].removing, pid)
+    # `:unknown` stands if the removal never reports.
+    state |> put_in([:runs, id, :removing], pid) |> put_in([:runs, id, :kept], :unknown)
   end
 
   # Answers those waiting on clone `id`, in the order they came. A clone whose
@@ -479,7 +515,7 @@ defmodule HalC2.ProjectClones do
       %{"phase" => phase} = snapshot when phase in ["failed", "cancelled"] ->
         dest = snapshot["destinationPath"]
 
-        case empty_folder(dest, "Destination path contains files that are not from the clone.") do
+        case retryable(dest, state.runs[id][:kept]) do
           :ok ->
             GenServer.reply(from, {:ok, %{"applied" => true}})
 
@@ -502,6 +538,24 @@ defmodule HalC2.ProjectClones do
         state
     end
   end
+
+  # Whether a new git can write to `dest`, given why the last one's files were kept.
+  defp retryable(_dest, {:left, pid}) do
+    {:error,
+     "Something the last clone started may still be writing to this folder (process #{pid}). " <>
+       "Retry once it has ended."}
+  end
+
+  defp retryable(dest, :unknown) do
+    empty_folder(
+      dest,
+      "The last clone's files were kept, as something it started may still be writing to " <>
+        "them. Empty the folder, then retry."
+    )
+  end
+
+  defp retryable(dest, nil),
+    do: empty_folder(dest, "Destination path contains files that are not from the clone.")
 
   defp forget(state, id),
     do: %{state | clones: Map.delete(state.clones, id), runs: Map.delete(state.runs, id)}
@@ -543,10 +597,9 @@ defmodule HalC2.ProjectClones do
   # `git clone --progress`, reporting each stage it prints on stderr, then how it ended.
   # How it ended is git's exit, not the end of its output: a helper git started (ssh,
   # a credential helper, a transport) can hold stderr open after git is gone.
-  defp worker(server, id, url, dest) do
+  # `mark` tells git's own processes from others (`HalC2.Subprocess.signal_group/2`).
+  defp worker(server, id, %{url: url, dest: dest}, {mark, entry}) do
     command = HalC2.Git.env_prefix() ++ ["git", "clone", "--progress", "--", url, dest]
-    # The mark tells git's own processes from others (`HalC2.Subprocess.signal_group/2`).
-    {mark, entry} = Subprocess.Orphans.new_mark()
 
     result =
       case Exile.Process.start_link(command,
