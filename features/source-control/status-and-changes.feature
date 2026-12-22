@@ -852,6 +852,15 @@ Feature: Repository status and working tree changes
     Then inherited Git repository override variables are cleared so commands operate on the project's own repository
     And command-specific Git environment variables passed explicitly still apply
 
+  # The agents, terminals and scripts the MC starts used to keep them, so an agent's commit
+  # landed in the repository whose hook had started the MC (hal-c2/hal-c2#3101).
+  @mc @priority-high
+  Scenario: An agent commits to its own project whatever repository the MC's environment names
+    Given the MC's own environment has GIT_DIR or GIT_WORK_TREE pointing at another repository
+    When an agent commits its work in "shop"
+    Then the commit is on the branch of "shop"
+    And the other repository has no new commit
+
   # Upstream #35766: remote status keeps a local upstream named without a slash.
   @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Status counts divergence from a local upstream

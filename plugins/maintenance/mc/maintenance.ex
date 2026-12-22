@@ -678,7 +678,7 @@ defmodule HalC2Plugins.Maintenance do
     case System.cmd("git", args,
            cd: cwd,
            stderr_to_stdout: true,
-           env: [{"GIT_TERMINAL_PROMPT", "0"}]
+           env: HalC2.Subprocess.Env.overlay([{"GIT_TERMINAL_PROMPT", "0"}])
          ) do
       {out, 0} -> {:ok, String.trim(out)}
       {out, _} -> {:error, "git #{hd(args)} failed: " <> said(out)}

@@ -25,23 +25,18 @@ defmodule HalC2.Git do
 
   @type result :: %{status: integer | term, out: binary, err: binary, truncated: boolean}
 
-  # What git reads to find a repository, its work tree and its objects (`git rev-parse
-  # --local-env-vars`, less the `GIT_CONFIG*` settings, plus `GIT_NAMESPACE`). An MC
-  # started from a git hook, or under a shell that exports them, would otherwise point
-  # every project's git at that one repository.
-  @repository_vars ~w(GIT_DIR GIT_WORK_TREE GIT_IMPLICIT_WORK_TREE GIT_INDEX_FILE
-                      GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
-                      GIT_NAMESPACE GIT_PREFIX GIT_GRAFT_FILE GIT_SHALLOW_FILE
-                      GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE)
-
   @doc """
-  The repository-location variables the MC's own environment sets, less those a call
+  The `HalC2.Subprocess.Env.repository_vars/0` the MC's own environment sets, less those a call
   names in its `env` (`[{name, value}]`): the ones every git the MC runs must not see.
   """
   @spec inherited_overrides([{String.t(), String.t()}]) :: [String.t()]
   def inherited_overrides(env \\ []) do
     given = MapSet.new(env, fn {name, _} -> to_string(name) end)
-    for name <- @repository_vars, System.get_env(name) != nil, name not in given, do: name
+
+    for name <- HalC2.Subprocess.Env.repository_vars(),
+        System.get_env(name) != nil,
+        name not in given,
+        do: name
   end
 
   @doc """

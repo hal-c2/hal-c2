@@ -1,14 +1,21 @@
 defmodule HalC2.Subprocess.Env do
   @moduledoc """
   The environment of a program that runs the user's or an agent's work: the MC's
-  own, less what the running OTP release put there (#1866).
+  own, less what the running OTP release put there (#1866) and less the variables that
+  name a git repository (#3101).
 
   A release's launcher (`bin/hal_c2`, then `erts-*/bin/erl`) leads `PATH` with the
   release's `erts-*/bin` and `bin` and exports `RELEASE_*`, `ROOTDIR`, `BINDIR`,
   `EMU` and `PROGNAME`. A child that inherits them runs the release's `erl` for the
   project's `erl`, `mix` or `elixir`, and that `erl` cannot boot outside the release.
   The user's own `ERL_*` and `MIX_*` settings stay, unless they point into the
-  release. Under `mix` there is no release and nothing changes.
+  release. Under `mix` there is no release and these variables all stay.
+
+  An MC started from a git hook, or under a shell that exports them, has `GIT_DIR` and
+  the other `repository_vars/0` in its environment. A child that inherits them runs
+  every git against that one repository, whatever directory it runs in: an agent's
+  commit would land there. They go with a release or without one; every other `GIT_*`
+  setting stays.
 
   `ELIXIR_ERL_OPTIONS` is not here: the MC drops its own flags from it when it
   starts distribution (`HalC2.Cluster.Distribution`) and keeps the user's.
@@ -18,6 +25,15 @@ defmodule HalC2.Subprocess.Env do
   @launcher ~w(ROOTDIR BINDIR EMU PROGNAME)
   # Possibly the user's own, so dropped only when they point into the release.
   @user_prefixes ~w(ERL_ MIX_)
+  # `git rev-parse --local-env-vars`, less the `GIT_CONFIG*` settings, plus `GIT_NAMESPACE`.
+  @repository_vars ~w(GIT_DIR GIT_WORK_TREE GIT_IMPLICIT_WORK_TREE GIT_INDEX_FILE
+                      GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
+                      GIT_NAMESPACE GIT_PREFIX GIT_GRAFT_FILE GIT_SHALLOW_FILE
+                      GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE)
+
+  @doc "What git reads to find a repository, its work tree and its objects."
+  @spec repository_vars() :: [String.t()]
+  def repository_vars, do: @repository_vars
 
   @doc """
   The running release's root, or `nil` when the MC does not run as a release (under
@@ -36,13 +52,18 @@ defmodule HalC2.Subprocess.Env do
     end
   end
 
-  @doc "`env` without what the release at `root` put there; `env` itself when `root` is nil."
+  @doc """
+  `env` without the `repository_vars/0` and without what the release at `root` put
+  there, which is nothing when `root` is nil.
+  """
   @spec clean(%{String.t() => String.t()}, String.t() | nil) :: %{String.t() => String.t()}
   def clean(env \\ System.get_env(), root \\ release_root())
 
-  def clean(env, nil), do: env
+  def clean(env, nil), do: Map.drop(env, @repository_vars)
 
   def clean(env, root) do
+    env = Map.drop(env, @repository_vars)
+
     for {name, value} <- env, keep?(name, value, root), into: %{} do
       if String.upcase(name) == "PATH",
         do:
@@ -55,8 +76,7 @@ defmodule HalC2.Subprocess.Env do
   @doc """
   `clean/2` as changes on top of the MC's environment, for the spawn APIs that add
   to it (`Exile`, `Port.open/2`, `System.cmd/3`): `caller` as given, then each other
-  variable `clean/2` drops (as `""`, which all three unset) or changes. Under `mix`
-  it is `caller`.
+  variable `clean/2` drops (as `""`, which all three unset) or changes.
   """
   @spec overlay(Enumerable.t(), %{String.t() => String.t()}, String.t() | nil) ::
           [{String.t(), String.t()}]
@@ -68,8 +88,8 @@ defmodule HalC2.Subprocess.Env do
     caller ++
       for {name, value} <- env,
           not MapSet.member?(given, name),
-          (new = Map.get(cleaned, name, "")) != value,
-          do: {name, new}
+          Map.fetch(cleaned, name) != {:ok, value},
+          do: {name, Map.get(cleaned, name, "")}
   end
 
   defp keep?(name, value, root) do

@@ -23,7 +23,8 @@
 # sign-in, form values, and input no schema describes. "which tools" names the MCP
 # servers the host handed over (mcp_set_servers), and "run env" runs `env` as a child
 # process, the way Claude runs a shell command, a hook or a local MCP server, and
-# answers with what it printed. "compact, then wait" starts compacting the conversation
+# answers with what it printed, as "run git ARGS" does with that git command.
+# "compact, then wait" starts compacting the conversation
 # (status compacting) and stays open; a steer or an interrupt aborts the compaction,
 # which Claude reports as a failed one ("API Error: Request was aborted."). A steer
 # that waits for the next tool boundary (priority "next") waits while it compacts, until
@@ -1050,12 +1051,12 @@ for line in sys.stdin:
         if pending_elicit:
             send(base)
             continue
-    if text in ("which tools", "run env"):
+    if text in ("which tools", "run env") or text.startswith("run git "):
         if text == "which tools":
             answer = "tools: " + (", ".join(sorted(mcp_servers)) or "none")
         else:
-            import subprocess
-            answer = subprocess.run(["env"], capture_output=True, text=True).stdout
+            command = text.split()[1:]
+            answer = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout
         send({"type": "assistant", "session_id": session, "uuid": f"uuid-{turn}", "message": {"id": f"m{turn}t", "role": "assistant", "content": [{"type": "text", "text": answer}]}})
         send({"type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": session})
         continue

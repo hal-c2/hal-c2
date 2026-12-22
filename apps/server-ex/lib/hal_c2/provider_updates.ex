@@ -548,7 +548,11 @@ defmodule HalC2.ProviderUpdates do
       Task.async(fn ->
         try do
           argv
-          |> Exile.stream(stderr: :consume, ignore_epipe: true, env: env)
+          |> Exile.stream(
+            stderr: :consume,
+            ignore_epipe: true,
+            env: HalC2.Subprocess.Env.overlay(env)
+          )
           |> Enum.reduce({nil, "", ""}, fn
             {:stdout, data}, {status, out, err} -> {status, cap(out, data), err}
             {:stderr, data}, {status, out, err} -> {status, out, cap(err, data)}
@@ -1102,7 +1106,10 @@ defmodule HalC2.ProviderUpdates do
   # sobelow_skip ["CI.System"]
   defp read_cask(brew, name) do
     with {out, 0} <-
-           System.cmd(brew, ["info", "--cask", "--json=v2", name], stderr_to_stdout: true),
+           System.cmd(brew, ["info", "--cask", "--json=v2", name],
+             stderr_to_stdout: true,
+             env: HalC2.Subprocess.Env.overlay()
+           ),
          {:ok, %{"casks" => [%{"version" => version} | _]}} <- JSON.decode(out) do
       HalC2.PersistentTerm.put(
         {__MODULE__, {:cask, name}},
@@ -1259,7 +1266,11 @@ defmodule HalC2.ProviderUpdates do
 
   defp run_text(argv, env, statuses) do
     argv
-    |> Exile.stream(stderr: :disable, ignore_epipe: true, env: env)
+    |> Exile.stream(
+      stderr: :disable,
+      ignore_epipe: true,
+      env: HalC2.Subprocess.Env.overlay(env)
+    )
     |> Enum.reduce({[], nil}, fn
       {:exit, status}, {out, _} -> {out, status}
       data, {out, status} when is_binary(data) -> {[out, data], status}
