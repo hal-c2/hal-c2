@@ -688,7 +688,7 @@ Feature: Follow-ups while the agent is working
     Then the queued message is cancelled
 
   # Upstream #25426: an explicit queue still queues a goal.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A goal the user queues on purpose waits its turn
     When the user queues "/goal ship the fix"
     Then "/goal ship the fix" is queued behind the running turn
@@ -757,7 +757,7 @@ Feature: Follow-ups while the agent is working
 
 
   # Upstream #23420: requeued steers no longer look delivered.
-  @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: A steer returned to the queue no longer looks delivered
     Given a steer is waiting in the queue again
     When the user opens the thread or forks its history

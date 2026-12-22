@@ -526,6 +526,8 @@ export interface Composer {
     readonly page: boolean;
     readonly workspaceMode: NewThreadWorkspaceMode | null;
     readonly threadId: string | null;
+    /** The open thread has a turn running (a message can wait behind it). */
+    readonly running: boolean;
     /** A queued message is open for editing in the prompt. */
     readonly editingQueued: boolean;
     readonly interactionMode: ProviderInteractionMode;
@@ -2564,7 +2566,7 @@ export function createComposer(options: ComposerOptions): Composer {
 
   // ── Replies ──────────────────────────────────────────────────────────────
 
-  const sendReply = () => {
+  const sendReply = (dispatchMode?: "queue") => {
     if (replyPending) return;
     const detail = selectedDetail();
     const key = target();
@@ -2676,6 +2678,7 @@ export function createComposer(options: ComposerOptions): Composer {
             sent?.selection,
             contexts.length > 0 ? { version: 1 as const, records: [...contexts] } : undefined,
             base,
+            dispatchMode,
           );
         })
         .then(
@@ -3526,6 +3529,13 @@ export function createComposer(options: ComposerOptions): Composer {
         else sendReply();
         return true;
       }
+      case "composer.submit.queue": {
+        // The palette's "Queue message": only while a turn runs on the open thread.
+        const detail = selectedDetail();
+        if (newDraft || openPage() || !detail || !isWorking(detail)) return true;
+        sendReply("queue");
+        return true;
+      }
       case "composer.page.ask": {
         // An ask started from the page's keys, menu or palette keeps what was written.
         const page = openPage();
@@ -3806,6 +3816,7 @@ export function createComposer(options: ComposerOptions): Composer {
         page: page !== null,
         workspaceMode: newDraft?.workspaceMode ?? null,
         threadId: detail?.id ?? null,
+        running: !newDraft && !page && !!detail && isWorking(detail),
         editingQueued: draftFor(target()).editing !== undefined,
         interactionMode: newDraft
           ? newDraft.interactionMode

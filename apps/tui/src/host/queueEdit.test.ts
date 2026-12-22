@@ -147,3 +147,19 @@ describe("the palette during a queued edit", () => {
     expect(titles(false)).not.toContain("Cancel editing the queued message");
   });
 });
+
+describe("the palette's Queue message", () => {
+  const titles = (context: Partial<PaletteContext>) =>
+    buildPaletteCommands({
+      threadId: "t1",
+      editingQueued: false,
+      ...context,
+    } as PaletteContext).map((command) => command.title);
+  it("is offered only while a turn runs", () => {
+    expect(titles({ running: true })).toContain("Queue message");
+    expect(titles({ running: false })).not.toContain("Queue message");
+  });
+  it("is not offered while a queued message is edited", () => {
+    expect(titles({ running: true, editingQueued: true })).not.toContain("Queue message");
+  });
+});

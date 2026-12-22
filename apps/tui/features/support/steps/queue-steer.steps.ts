@@ -22,6 +22,8 @@ import {
 } from "../turnWorld.ts";
 import { pressKey, settle, snapshot, type World } from "../world.ts";
 import { typeIntoPrompt } from "./composer.steps.ts";
+import { runPaletteCommand } from "./controls.steps.ts";
+import { message } from "../threadWorld.ts";
 
 const time = (ms: number) => DateTime.makeUnsafe(new Date(ms));
 const STEERED = "Steered the active turn";
@@ -346,4 +348,86 @@ step("later resumes do not resend accepted input", async (ctx: TurnWorld) => {
   await settle(ctx);
   expect(recorded(ctx, "resumeRun")).toHaveLength(1);
   expect(recorded(ctx, "sendReply")).toEqual([]);
+});
+
+// --- A goal the user queues on purpose --------------------------------------------------------
+
+// The palette's "Queue message" sends the prompt with the queue follow-up (the desktop's
+// `submit("queue")`). The MC answers by queueing it as a run of its own behind the turn.
+step("the user queues {string}", async (ctx: World, text: string) => {
+  ctx.fake!.override("sendReply", async (_thread: unknown, sent: unknown) => {
+    // Streamed in as the MC does; settling here would wait on this very send.
+    const detail = ctx.fake!.currentThread("t1")!;
+    ctx.fake!.emitThread({
+      ...detail,
+      messages: [
+        ...detail.messages,
+        message("queued-goal", "user", String(sent), 5, {
+          queued: { runId: "run-queued-goal", position: 1, held: false },
+        } as never),
+      ],
+    });
+    return undefined;
+  });
+  await typeIntoPrompt(ctx, text);
+  await runPaletteCommand(ctx, "Queue message");
+});
+
+step("{string} is queued behind the running turn", async (ctx: World, text: string) => {
+  await settle(ctx);
+  // One send, with the queue follow-up and nothing else: no steer, no stop.
+  const sent = recorded(ctx, "sendReply");
+  expect(sent).toHaveLength(1);
+  expect(sent[0]![1]).toBe(text);
+  expect(sent[0]![6]).toBe("queue");
+  expect(recorded(ctx, "interrupt")).toEqual([]);
+  expect(recorded(ctx, "sendQueuedNow")).toEqual([]);
+  // It waits in line and the turn keeps working.
+  const rows = itemsOf(ctx, "message").filter((item) =>
+    linesOf(item).some((row) => row.includes(text)),
+  );
+  expect(rows).toHaveLength(1);
+  expect(linesOf(rows[0]!).some((row) => row.includes("⏸ queued"))).toBe(true);
+  expect(await snapshot(ctx)).not.toContain(STEERED);
+  expect(hostState(ctx, "composer").isRunning).toBe(true);
+});
+
+// --- A steer returned to the queue ------------------------------------------------------------
+
+// As the MC leaves it: the steer's message is back on a queued run of its own and its turn
+// item is gone, behind the turn the queue started meanwhile.
+step("a steer is waiting in the queue again", async (ctx: TurnWorld) => {
+  await adopt(ctx);
+  await startRun(ctx, 60);
+  await addItem(ctx, "assistant_message", { id: "answer-1", text: "Cart done" });
+  await settleRun(ctx, "completed", 30);
+  await startRun(ctx, 10, "running");
+  await queueRun(ctx, "one more thing", 1, 0);
+});
+
+// The TUI has no fork of its own (the MC forks, from a finished run); a fork's history is
+// the thread as of that run, which the MC builds. So both ways of looking are the open thread.
+step("the user opens the thread or forks its history", async (ctx: TurnWorld) => {
+  expect(recorded(ctx, "interrupt")).toEqual([]);
+  await settle(ctx);
+});
+
+step("the conversation omits that message until it starts", async (ctx: TurnWorld) => {
+  const rows = rowsOf(ctx, "one more thing");
+  // Only the queue's row: no delivered bubble, no steer marker.
+  expect(rows).toHaveLength(1);
+  expect(linesOf(rows[0]!).some((row) => row.includes("⏸ queued"))).toBe(true);
+  expect(linesOf(rows[0]!)).not.toContain(STEERED);
+  const screen = await snapshot(ctx);
+  expect(screen).not.toContain(STEERED);
+  // Once its turn starts it shows once, as the turn's own message.
+  const queued = ctx.turns!.runs.find((run) => run.status === "queued")!;
+  ctx.turns!.runs.find((run) => run.status === "running")!.status = "completed";
+  queued.status = "running";
+  queued.queuePosition = null;
+  queued.startedAt = time(NOW_MS);
+  await sync(ctx);
+  const started = rowsOf(ctx, "one more thing");
+  expect(started).toHaveLength(1);
+  expect(linesOf(started[0]!).some((row) => row.includes("⏸ queued"))).toBe(false);
 });

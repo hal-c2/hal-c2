@@ -231,6 +231,8 @@ export function buildThreadReplyTurn(input: {
   readonly modelSelection?: ModelSelection;
   readonly selectionBase?: number;
   readonly context?: OrchestrationMessageContext;
+  /** "queue" waits for the running turn, as the desktop's "Queue after this turn" does. */
+  readonly dispatchMode?: "queue";
 }) {
   return {
     threadId: input.thread.id,
@@ -243,6 +245,7 @@ export function buildThreadReplyTurn(input: {
     },
     runtimeMode: input.thread.runtimeMode,
     interactionMode: input.thread.interactionMode,
+    ...(input.dispatchMode ? { dispatchMode: input.dispatchMode } : {}),
     ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
     ...(input.modelSelection && input.selectionBase !== undefined
       ? { selectionBase: input.selectionBase }
@@ -672,6 +675,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     context?: OrchestrationMessageContext,
     /** The thread's selectionRevision the pick was made against (refused as selection-stale once moved past). */
     selectionBase?: number,
+    /** "queue": wait behind the running turn instead of the MC's own choice. */
+    dispatchMode?: "queue",
   ) => Promise<number | undefined>;
   /** Register a local workspace as a project and return its generated id. */
   readonly createProject: (workspaceRoot: string) => Promise<ProjectId>;
@@ -1165,7 +1170,15 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
 
     // The message carries the pick; an MC with selection revisions takes it into the
     // thread when the turn starts (the composer sets it first on one without).
-    sendReply: (thread, text, attachments = [], modelSelection, context, selectionBase) =>
+    sendReply: (
+      thread,
+      text,
+      attachments = [],
+      modelSelection,
+      context,
+      selectionBase,
+      dispatchMode,
+    ) =>
       runtime.runPromise(
         Effect.gen(function* () {
           const messageId = MessageIdSchema.make(yield* randomUuid);
@@ -1178,6 +1191,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
               ...(modelSelection ? { modelSelection } : {}),
               ...(selectionBase === undefined ? {} : { selectionBase }),
               ...(context ? { context } : {}),
+              ...(dispatchMode ? { dispatchMode } : {}),
             }),
           );
           // The revision the message moved the thread's selection to, when it moved it.
