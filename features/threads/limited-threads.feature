@@ -129,6 +129,17 @@ Feature: Threads stopped by a usage limit
     When the user cancels the scheduled resume
     Then "Port tests" does not continue at 14:00
 
+  # #3609: the sweep at the reset decides on the resume from a read of the thread and sends it
+  # after, so a cancel that landed in between was accepted and the held message started anyway.
+  @mc
+  Scenario: Cancelling a scheduled resume while the sweep at the reset is deciding it
+    Given "Port tests" stopped on a usage limit that resets at 14:00 with "also update the changelog" queued behind it
+    And the user chooses to resume at the reset
+    When the sweep at 14:00 decides to resume "Port tests"
+    And the user cancels the scheduled resume
+    And the sweep sends the resume it decided on
+    Then "also update the changelog" stays queued until the user resumes the queue
+
   @mc @priority-high
   Scenario: A rejected automatic resume keeps the reset time
     Given "Port tests" is scheduled to resume at 14:00

@@ -77,10 +77,7 @@ defmodule HalC2.Orchestration.LimitRecovery do
         # every such stream loaded, and copied it, for as long as the MC ran. A row
         # trailing its stream is caught up with by a later sweep.
         command(row, auto_resume, now_ms, snooze) != nil,
-        # Rows trail their streams; decide on the thread as it is now.
-        state = HalC2.Streams.state(thread_id),
-        shell = HalC2.Projection.Shell.thread_shell(state),
-        command = command(shell, auto_resume, now_ms, snooze, held_queue?(state)),
+        command = decide(thread_id, now_ms, settings),
         command != nil do
       case HalC2.Orchestration.dispatch(command) do
         {:ok, _} ->
@@ -92,6 +89,24 @@ defmodule HalC2.Orchestration.LimitRecovery do
       end
     end
     |> Enum.reject(&is_nil/1)
+  end
+
+  @doc """
+  The command a sweep at `now_ms` dispatches for `thread_id`, or nil: `command/5`
+  decided on the thread as its stream has it now (rows trail their streams), with the
+  recovery `settings`. The continuation it decides on commits only while `resumes?/2`
+  still holds of the thread it commits on.
+  """
+  def decide(thread_id, now_ms, settings \\ HalC2.Settings.settings()) do
+    state = HalC2.Streams.state(thread_id)
+
+    command(
+      HalC2.Projection.Shell.thread_shell(state),
+      settings["autoResumeLimitedThreads"] == true,
+      now_ms,
+      settings["snoozeLimitedThreads"] == true,
+      held_queue?(state)
+    )
   end
 
   @doc """
@@ -135,8 +150,7 @@ defmodule HalC2.Orchestration.LimitRecovery do
           }
         end
 
-      recovery["autoResume"] != true or reset_ms > now_ms or
-        switched_agent?(recovery, thread) or
+      not resumes?(thread, thread["latestRunId"]) or reset_ms > now_ms or
           (epoch_ms(thread["snoozedUntil"]) || 0) > now_ms ->
         nil
 
@@ -165,6 +179,22 @@ defmodule HalC2.Orchestration.LimitRecovery do
           }
         end
     end
+  end
+
+  @doc """
+  Whether the recovery choice on `thread` (its shell, `HalC2.Projection.Shell.thread_shell/2`)
+  still has run `run_id` resumed at its reset: the choice is for that run, still the latest,
+  and for the thread's current reset, with auto-resume on, for the agent it was made for.
+  The sweep decides on a continuation from a read of the thread and dispatches it after, so
+  the continuation's commit asks this again of the state it commits on, and a cancel that
+  committed in between wins.
+  """
+  def resumes?(thread, run_id) do
+    recovery = thread["limitRecovery"]
+
+    is_map(recovery) and is_binary(run_id) and run_id == thread["latestRunId"] and
+      recovery["runId"] == run_id and recovery["resetAt"] == thread["usageLimitResetAt"] and
+      recovery["autoResume"] == true and not switched_agent?(recovery, thread)
   end
 
   # A subagent's caller that is archived, deleted or settled, as the MC it lives on has it
