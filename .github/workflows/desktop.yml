@@ -436,7 +436,8 @@ jobs:
           "$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh
           mesa-vulkan-drivers fonts-dejavu-core
           qt6-declarative-dev-tools qml6-module-qttest qml6-module-qtquick
-          qml6-module-qtquick-window qml6-module-qtqml-models
+          qml6-module-qtquick-window qml6-module-qtqml-models qml6-module-qtqml
+          qml6-module-qtqml-workerscript
 
       # `ljos` at the rev the desktop pins, which desktop:cli builds into
       # .hal-c2/ljos-cli (minutes, from scratch). The binary is kept by that rev.
