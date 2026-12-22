@@ -1171,7 +1171,8 @@ defmodule HalC2.Orchestration.Delegation do
             "attachments" => []
           }
         },
-        start: :background
+        start: :background,
+        base_checked: true
       )
 
     case launched do
@@ -3356,14 +3357,17 @@ defmodule HalC2.Orchestration.Delegation do
         invalid("The branch #{branch} already exists.")
 
       true ->
-        {:ok,
-         {"worktree",
-          %{
-            "type" => "worktree",
-            "baseRef" => base,
-            "branch" => branch,
-            "startFromOrigin" => from_origin
-          }}}
+        strategy = %{
+          "type" => "worktree",
+          "baseRef" => base,
+          "branch" => branch,
+          "startFromOrigin" => from_origin
+        }
+
+        case HalC2.WorktreeSetup.check_remote_base(root, strategy) do
+          :ok -> {:ok, {"worktree", strategy}}
+          {:error, message} -> invalid(message)
+        end
     end
   end
 

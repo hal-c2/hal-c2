@@ -985,6 +985,171 @@ defmodule HalC2.WorktreeSetupTest do
     assert File.dir?(path)
   end
 
+  describe "a launch that fetches first from a branch its remote may lack" do
+    setup %{repo: repo, tmp_dir: dir} do
+      git = &System.cmd("git", &1, cd: &2, stderr_to_stdout: true)
+      remote = Path.join(dir, "origin.git")
+      {_, 0} = git.(["init", "-q", "--bare", "-b", "main", remote], dir)
+      {_, 0} = git.(["remote", "add", "origin", remote], repo)
+      {_, 0} = git.(~w(push -q origin main main:feature/old main:feature/kept), repo)
+      {_, 0} = git.(~w(fetch -q origin), repo)
+      # Deleted in the remote itself, so the checkout's copy of it stays.
+      {_, 0} = git.(~w(branch -q -D feature/old), remote)
+      project(repo, [])
+
+      # Counts what the launches ask the remote; `answer` stands in for its reply.
+      asked = Path.join(dir, "asked")
+      File.write!(asked, "")
+
+      stub = fn answer ->
+        path = Path.join(dir, "git-asks")
+
+        File.write!(path, """
+        #!/bin/sh
+        case "$*" in *"ls-remote "*) echo "$GIT_TERMINAL_PROMPT $GIT_ASKPASS" >> #{sh(asked)}; #{answer};; esac
+        exec git "$@"
+        """)
+
+        File.chmod!(path, 0o755)
+        Application.put_env(:hal_c2, :git_command, path)
+      end
+
+      stub.(":")
+      on_exit(fn -> Application.delete_env(:hal_c2, :git_command) end)
+
+      %{
+        git: git,
+        remote: remote,
+        stub: stub,
+        asked: fn -> asked |> File.read!() |> String.split("\n", trim: true) end
+      }
+    end
+
+    defp fetch_first(base, strategy \\ %{}, input \\ %{}) do
+      id = "thread-#{System.unique_integer([:positive])}"
+      :ok = HalC2.WorktreeSetup.subscribe(id, self()) |> then(fn _ -> :ok end)
+      strategy = Map.merge(%{"baseRef" => base, "startFromOrigin" => true}, strategy)
+      input = Map.merge(launch_input(id, "list the files", strategy), input)
+      {input["threadId"], Orchestration.handle("orchestration.launchThread", input)}
+    end
+
+    defp made?(id), do: StreamState.get(HalC2.Streams.state(id), "thread")[id] != nil
+
+    test "is refused before the thread exists once the remote deleted it",
+         %{repo: repo, asked: asked} do
+      for base <- ["feature/old", "origin/feature/old", "refs/remotes/origin/feature/old"] do
+        assert {id, {:error, message}} = fetch_first(base)
+
+        assert message =~
+                 ~s(The base ref "#{base}" names "origin/feature/old", a branch the remote "origin" has deleted.)
+
+        refute made?(id)
+      end
+
+      assert asked.() == List.duplicate("0 false", 3)
+      assert {out, 0} = System.cmd("git", ~w(worktree list --porcelain), cd: repo)
+      assert [_] = Regex.scan(~r/^worktree /m, out)
+    end
+
+    test "is refused when a prune already dropped the checkout's copy", %{repo: repo, git: git} do
+      {_, 0} = git.(~w(fetch -q --prune origin), repo)
+
+      for base <- ["feature/old", "origin/feature/old"] do
+        assert {id, {:error, message}} = fetch_first(base)
+
+        assert message =~
+                 ~s(The base ref "#{base}" names "origin/feature/old", a branch the remote "origin" does not have.)
+
+        refute made?(id)
+      end
+    end
+
+    test "is refused through the remote's HEAD, saying how to move it",
+         %{repo: repo, git: git} do
+      {_, 0} = git.(~w(remote set-head origin feature/old), repo)
+      assert {id, {:error, message}} = fetch_first("origin/HEAD")
+      assert message =~ ~s("origin/feature/old", a branch the remote "origin" has deleted.)
+      assert message =~ "git remote set-head origin --auto"
+      refute made?(id)
+    end
+
+    test "goes ahead when the remote has it", %{asked: asked} do
+      for base <- ["feature/kept", "origin/feature/kept"] do
+        assert {id, {:ok, _}} = fetch_first(base)
+        assert %{"worktreePath" => _} = await_phase(id, "done")
+      end
+
+      assert length(asked.()) == 2
+    end
+
+    test "goes ahead when the remote gives no clear answer",
+         %{repo: repo, git: git, remote: remote, stub: stub} do
+      # A refused sign-in, and one that never answers.
+      stub.("exit 128")
+      assert {id, {:ok, _}} = fetch_first("feature/old")
+      assert %{"error" => error} = await_phase(id, "failed")
+      assert error =~ "invalid reference: feature/old"
+
+      Application.put_env(:hal_c2, :vcs_status_fetch_wait, 100)
+      on_exit(fn -> Application.delete_env(:hal_c2, :vcs_status_fetch_wait) end)
+      stub.("exec sleep 60")
+      assert {id, {:ok, _}} = fetch_first("feature/old")
+      assert %{"error" => _} = await_phase(id, "failed")
+      Application.delete_env(:hal_c2, :vcs_status_fetch_wait)
+
+      stub.(":")
+      {_, 0} = git.(["remote", "set-url", "origin", remote <> "-gone"], repo)
+      assert {id, {:ok, _}} = fetch_first("feature/old")
+      assert %{"error" => _} = await_phase(id, "failed")
+    end
+
+    test "asks nothing when the remote's answer would change nothing",
+         %{repo: repo, git: git, asked: asked} do
+      # A local branch, tag or commit stands in for what the remote lacks.
+      {_, 0} = git.(~w(branch --track feature/old origin/feature/old), repo)
+      {_, 0} = git.(~w(tag v1), repo)
+      {sha, 0} = git.(~w(rev-parse HEAD), repo)
+
+      for base <- ["main", "feature/old", "v1", String.trim(sha)] do
+        assert {id, {:ok, _}} = fetch_first(base)
+        assert %{"worktreePath" => _} = await_phase(id, "done")
+      end
+
+      # Nothing is fetched, or a saved base gives way.
+      {_, 0} = git.(~w(branch -q -D feature/old), repo)
+      assert {_, {:ok, _}} = fetch_first("origin/feature/old", %{"startFromOrigin" => false})
+      assert {_, {:ok, _}} = fetch_first("feature/old", %{"fallbackBase" => true})
+      assert asked.() == []
+    end
+
+    test "answers a repeat with its thread though the branch is gone since",
+         %{git: git, remote: remote, asked: asked} do
+      assert {id, {:ok, _}} = fetch_first("feature/kept")
+      await_phase(id, "done")
+      {_, 0} = git.(~w(branch -q -D feature/kept), remote)
+      before = length(asked.())
+      repeat = %{"threadId" => id}
+      assert {^id, {:ok, %{"resumed" => true}}} = fetch_first("feature/kept", %{}, repeat)
+      assert length(asked.()) == before
+    end
+
+    # `git fetch` maps these to `refs/remotes/origin/pr/*`, which are no branches of
+    # the remote's but are there.
+    test "goes ahead from a remote ref that is no branch", %{repo: repo, git: git, remote: remote} do
+      {_, 0} = git.(~w(update-ref refs/pull/7/head main), remote)
+
+      {_, 0} =
+        git.(
+          ~w(config --add remote.origin.fetch +refs/pull/*/head:refs/remotes/origin/pr/*),
+          repo
+        )
+
+      {_, 0} = git.(~w(fetch -q origin), repo)
+      assert {id, {:ok, _}} = fetch_first("origin/pr/7")
+      assert %{"worktreePath" => _} = await_phase(id, "done")
+    end
+  end
+
   # Only a saved base (a scheduled task's or a flow's) gives way; an asked-for one
   # still fails, as "retrying a failed checkout makes the worktree" shows.
   test "a saved base that is gone starts from the remote's default branch",

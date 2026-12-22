@@ -1154,6 +1154,63 @@ defmodule HalC2.McpTest do
     assert {:ok, _} = launch.("origin/HEAD")
   end
 
+  # The checkout's copy of the branch outlives it (hal-c2#3146).
+  test "a launch that fetches first from a branch the remote deleted is refused",
+       %{work: work, dir: dir} do
+    start_supervised!(HalC2.WorktreeSetup)
+    {_caller, tool} = caller("wait for it")
+    git = &System.cmd("git", &1, cd: work, stderr_to_stdout: true)
+    remote = Path.join(dir, "origin.git")
+    {_, 0} = git.(["init", "-q", "--bare", remote])
+    {_, 0} = git.(["remote", "add", "origin", remote])
+    {_, 0} = git.(~w(push -q origin HEAD:refs/heads/feature/old HEAD:refs/heads/feature/kept))
+    {_, 0} = git.(~w(fetch -q origin))
+    {_, 0} = git.(["-C", remote, "update-ref", "-d", "refs/heads/feature/old"])
+
+    launch = fn base, extra ->
+      strategy = %{"type" => "worktree", "baseRef" => base, "startFromOrigin" => true}
+      args = %{"title" => "Worktree", "message" => "Hello", "workspaceStrategy" => strategy}
+      tool.("hal_c2_thread_launch", Map.merge(args, extra))
+    end
+
+    threads = fn -> for {_, {"thread", _}} <- HalC2.Shell.rows(), do: :thread end
+    before = length(threads.())
+
+    for base <- ["feature/old", "origin/feature/old"] do
+      assert {:error, text} = launch.(base, %{})
+      assert %{"code" => "invalid_request", "message" => message} = JSON.decode!(text)
+      assert message =~ ~s("origin/feature/old", a branch the remote "origin" has deleted.)
+    end
+
+    assert length(threads.()) == before
+
+    # A repeat of a launch is answered with its thread though its base is gone now.
+    key = %{"clientRequestId" => "kept"}
+    asked = count_questions(dir)
+    assert {:ok, %{"threadId" => id}} = launch.("feature/kept", key)
+    assert asked.() == 1
+    {_, 0} = git.(["-C", remote, "update-ref", "-d", "refs/heads/feature/kept"])
+    assert {:ok, %{"threadId" => ^id}} = launch.("feature/kept", key)
+    assert asked.() == 1
+  end
+
+  # How often git has asked a remote for its refs since.
+  defp count_questions(dir) do
+    [asked, stub] = for name <- ~w(asked git-asks), do: Path.join(dir, name)
+    File.write!(asked, "")
+
+    File.write!(stub, """
+    #!/bin/sh
+    case "$*" in *"ls-remote "*) echo asked >> #{HalC2.Test.Shell.sh(asked)};; esac
+    exec git "$@"
+    """)
+
+    File.chmod!(stub, 0o755)
+    Application.put_env(:hal_c2, :git_command, stub)
+    on_exit(fn -> Application.delete_env(:hal_c2, :git_command) end)
+    fn -> asked |> File.read!() |> String.split("\n", trim: true) |> length() end
+  end
+
   describe "an agent settling its own thread during its turn" do
     setup %{dir: dir} do
       gate = Path.join(dir, "gate")

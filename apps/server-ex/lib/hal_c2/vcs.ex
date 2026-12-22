@@ -342,11 +342,16 @@ defmodule HalC2.Vcs do
       "workingTree" => %{"files" => [], "insertions" => 0, "deletions" => 0}
     }
 
-  # How long branch status waits on a background fetch of its upstream before it
-  # answers from the refs it has (upstream #22107: within 5 s in all).
   @status_fetch_wait 4_000
   @status_budget 5_000
-  defp status_fetch_wait,
+
+  @doc """
+  How long in ms something the user waits for waits on a remote: branch status for a
+  background fetch of its upstream, before it answers from the refs it has (upstream
+  #22107: within 5 s in all), and a launch for whether its base is still there
+  (`HalC2.WorktreeSetup.check_remote_base/2`).
+  """
+  def status_fetch_wait,
     do: Application.get_env(:hal_c2, :vcs_status_fetch_wait, @status_fetch_wait)
 
   @doc """
