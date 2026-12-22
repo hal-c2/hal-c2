@@ -1351,6 +1351,10 @@ export function createHost(options: HostOptions): Host {
         return handle("userInput.move", { delta: -1 });
       case "userInput.next":
         return handle("userInput.move", { delta: 1 });
+      case "userInput.nextQuestion":
+        return handle("userInput.skip", { delta: 1 });
+      case "userInput.previousQuestion":
+        return handle("userInput.skip", { delta: -1 });
       case "checkpoint.revert.previous":
         return handle("checkpoint.revert.move", { delta: -1 });
       case "checkpoint.revert.next":

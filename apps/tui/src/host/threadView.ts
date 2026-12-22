@@ -123,7 +123,7 @@ export interface ThreadView {
   /** Resolves once attachment links and previews asked for so far have landed. */
   readonly settled: () => Promise<void>;
   /** The question the composer shows (open, not set aside): how many options it lists. */
-  readonly question: () => { readonly visibleOptions: number } | null;
+  readonly question: () => { readonly visibleOptions: number; readonly primary: string } | null;
 }
 
 interface QuestionState {
@@ -657,6 +657,23 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     }
   };
 
+  /**
+   * The answer button, as the desktop's: "Next question" until the last question,
+   * which sends every answer ("Submit answers", or "Submit answer" for one).
+   */
+  const answerButton = () => {
+    const questions = activeQuestion()?.questions ?? [];
+    // On the last question with another still unanswered, the button goes back to it.
+    const last =
+      question.questionIndex >= questions.length - 1 &&
+      questions.every(
+        (entry, index) =>
+          index === question.questionIndex || (question.selections[entry.id]?.length ?? 0) > 0,
+      );
+    if (!last) return "Next question";
+    return questions.length > 1 ? "Submit answers" : "Submit answer";
+  };
+
   const publishUserInput = () => {
     publishQuestion();
     options.onQuestionChange?.();
@@ -729,7 +746,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       hint: current.multiSelect
         ? "↑/↓ move · Space toggle · Enter submit · Esc defer"
         : "↑/↓ select · Enter submit · Esc defer",
-      primaryActionLabel: "Submit answer",
+      primaryActionLabel: answerButton(),
     });
   };
 
@@ -832,6 +849,14 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         optionIndex: 0,
         customAnswer: "",
       });
+      return;
+    }
+    // One was passed over (Tab): nothing is sent until it has an answer.
+    const skipped = pending.questions.findIndex(
+      (entry) => (selections[entry.id]?.length ?? 0) === 0,
+    );
+    if (skipped >= 0) {
+      setQuestion({ selections, questionIndex: skipped, optionIndex: 0, customAnswer: "" });
       return;
     }
     if (answering === pending.requestId) return;
@@ -1220,6 +1245,15 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         moveOption(delta < 0 ? -1 : 1);
         return true;
       }
+      case "userInput.skip": {
+        // Tab / Shift+Tab: to the next or previous question, answered or not.
+        const total = activeQuestion()?.questions.length ?? 0;
+        const delta = Number(field(payload, "delta") ?? 1);
+        const to = question.questionIndex + (delta < 0 ? -1 : 1);
+        if (to < 0 || to >= total) return true;
+        setQuestion({ questionIndex: to, optionIndex: 0, customAnswer: "" });
+        return true;
+      }
       case "userInput.toggle":
         if (!activeQuestion()?.questions[question.questionIndex]?.multiSelect) return false;
         toggleOption();
@@ -1470,7 +1504,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     question: () => {
       const current = activeQuestion()?.questions[question.questionIndex];
       return current && !question.deferred
-        ? { visibleOptions: Math.min(current.options.length, USER_INPUT_OPTION_WINDOW) }
+        ? {
+            visibleOptions: Math.min(current.options.length, USER_INPUT_OPTION_WINDOW),
+            primary: answerButton(),
+          }
         : null;
     },
   };

@@ -156,7 +156,7 @@ export interface ComposerOptions {
   /** The popover's inner width and content rows; an open picker windows to them. */
   readonly popover?: () => { readonly width: number; readonly maxRows: number };
   /** The agent's open question (not set aside), which the composer answers. */
-  readonly question?: () => { readonly visibleOptions: number } | null;
+  readonly question?: () => { readonly visibleOptions: number; readonly primary: string } | null;
   /** Attachment chips carry an 8×3 preview (the terminal draws inline images). */
   readonly inlineImages?: boolean;
   readonly palette?: Palette;
@@ -443,6 +443,11 @@ export interface PickRequest {
   readonly returnMode?: TuiMode;
   /** A search field above the options: typing narrows them by label and description. */
   readonly searchable?: boolean;
+  /**
+   * A search that is prose, not a pick: the menu closes and the query stays in
+   * the draft after its trigger character, as typed.
+   */
+  readonly leaves?: (query: string) => boolean;
   /** What the list reads when a search leaves nothing ("nothing to choose" unless given). */
   readonly noMatchText?: string;
   /** Listed last while the search field is empty, and never found by a search. */
@@ -1295,7 +1300,7 @@ export function createComposer(options: ComposerOptions): Composer {
         showOptions,
         primary: answering
           ? styled(
-              chunk("▸ Submit answer", { fg: palette.accent }),
+              chunk(`▸ ${question?.primary ?? "Submit answer"}`, { fg: palette.accent }),
               chunk(" ⏎", { fg: palette.dim }),
             )
           : working
@@ -1507,6 +1512,12 @@ export function createComposer(options: ComposerOptions): Composer {
   const searchMenu = (query: string) => {
     const spec = picker?.request;
     if (!picker || !spec?.searchable) return;
+    if (spec.leaves?.(query)) {
+      closePicker();
+      setDraft(target(), (draft) => ({ ...draft, text: `${draft.text}${query}` }));
+      options.onTextCompleted?.(draftFor(target()).text);
+      return;
+    }
     const needle = query.trim().toLowerCase();
     const matches = spec.options
       .filter(
@@ -3180,7 +3191,8 @@ export function createComposer(options: ComposerOptions): Composer {
   const typedTrigger = (before: string, text: string): "/" | "$" | "@" | null => {
     if (text.length !== before.length + 1 || !text.startsWith(before)) return null;
     const typed = text.at(-1);
-    if (typed === "/") return before === "" ? "/" : null;
+    // A slash after other text still opens a menu, of skills (see `midLine`).
+    if (typed === "/") return before === "" || /\s$/.test(before) ? "/" : null;
     if (typed !== "$" && typed !== "@") return null;
     return before === "" || /\s$/.test(before) ? typed : null;
   };
@@ -3200,6 +3212,8 @@ export function createComposer(options: ComposerOptions): Composer {
    * files, each in a searchable picker. Esc leaves the character as typed.
    */
   const openTriggerPicker = (trigger: "/" | "$" | "@") => {
+    // A "/" after other text on the draft (not its start) searches skills by name.
+    const midLine = trigger === "/" && draftFor(target()).text.trim() !== "/";
     const model = activeModel();
     const entry = providers.find((candidate) => candidate.instanceId === model?.instanceId);
     if (trigger === "@") {
@@ -3259,7 +3273,7 @@ export function createComposer(options: ComposerOptions): Composer {
     ) {
       foldersAsked.set(folder, { reading: true, kept: false, stands: Infinity });
       const own =
-        trigger === "/"
+        trigger === "/" && !midLine
           ? (withUsageLimitsCommands([entry], usageSources)[0]?.slashCommands ?? []).length > 0
           : (entry.skills ?? []).some((skill) => skill.enabled);
       const waits = !own && !hasFolder(entry, cwd);
@@ -3293,6 +3307,31 @@ export function createComposer(options: ComposerOptions): Composer {
       if (waits) return;
     }
     const provider = entry ? providerInFolder(entry, cwd) : undefined;
+    if (midLine) {
+      // Mid-sentence "/thread" or "/tmp" is prose until it starts a skill's name
+      // (the desktop's rule), so what is not a name's start stays as typed.
+      const skills = (provider?.skills ?? []).filter((skill) => skill.enabled);
+      if (skills.length === 0) return;
+      const named = (query: string) => {
+        const wanted = query.toLowerCase().replace(/^skill:/, "");
+        return (
+          skills.some((skill) => skill.name.toLowerCase().startsWith(wanted)) ||
+          (query.length >= 3 && "skill:".startsWith(query.toLowerCase()))
+        );
+      };
+      pick({
+        title: "skills",
+        searchable: true,
+        leaves: (query) => query !== "" && !named(query),
+        options: skills.map((skill) => ({
+          label: `/skill:${skill.name}`,
+          description: skill.shortDescription ?? skill.description ?? "",
+          value: skill.name,
+        })),
+        onChoose: (name) => completeTrigger("/", `$${name}`),
+      });
+      return;
+    }
     if (trigger === "/") {
       // A provider whose limits the MC knows also answers "/usage-limits" (here, not in a turn).
       const commands =
@@ -3322,6 +3361,12 @@ export function createComposer(options: ComposerOptions): Composer {
     pick({
       title: "skills",
       searchable: true,
+      // A price ("$5") is text: a digit starts a skill search only when a skill's name does.
+      leaves: (query) =>
+        /^\d/.test(query) &&
+        !(provider?.skills ?? []).some(
+          (skill) => skill.enabled && skill.name.toLowerCase().startsWith(query.toLowerCase()),
+        ),
       options: (provider?.skills ?? [])
         .filter((skill) => skill.enabled)
         .map((skill) => ({
