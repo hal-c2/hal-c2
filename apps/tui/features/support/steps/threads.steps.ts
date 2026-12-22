@@ -43,6 +43,7 @@ import {
   findOnScreen,
   fromMenu,
   listedRow,
+  openWorking,
   listedTitles,
   openMenu,
   palette,
@@ -734,10 +735,10 @@ step("a thread near the bottom right of the terminal", async (ctx: ThreadsWorld)
   await pressKey(ctx, "Ctrl+F");
   // The last thread whose title line is on screen (a card may be cut at the bottom).
   const onScreen = new Set(sidebar(ctx).lines.map((line) => line.key));
-  const rows = threadRows(ctx, sidebar(ctx).visibleRows).filter((row) => {
-    const titlePart = row.thread.section === "active" ? 1 : 0;
-    return sidebar(ctx).lines.some((line) => line.key === row.key && line.part === titlePart);
-  });
+  // Every card's title is its first line.
+  const rows = threadRows(ctx, sidebar(ctx).visibleRows).filter((row) =>
+    sidebar(ctx).lines.some((line) => line.key === row.key && line.part === 0),
+  );
   const last = rows.at(-1);
   if (!last || !onScreen.has(last.key)) throw new Error("no thread is on screen");
   ctx.subject = last.thread.title;
@@ -1245,7 +1246,96 @@ step("the agent is working in {string}", (ctx: ThreadsWorld, title: string) => {
   ctx.subject = title;
 });
 
+// The MC sends a question the agent does not wait on as a pending `user_input` request
+// while its run goes on (upstream #28515).
+step(
+  "{string} has an agent working that asked a question it does not wait on",
+  (ctx: ThreadsWorld, title: string) => {
+    Object.assign(threadNamed(ctx, title), {
+      session: { status: "running" },
+      hasPendingUserInput: true,
+    });
+    ctx.subject = title;
+  },
+);
+
+// The MC lists the call a turn is blocked on as awaited work and nothing else runs
+// (`BackgroundWork.thread_waits/2`), which the adapter turns into `waitingOnBackground`.
+step(
+  "the agent of {string} is waiting on a task it delegated and doing nothing else",
+  (ctx: ThreadsWorld, title: string) => {
+    Object.assign(threadNamed(ctx, title), {
+      session: { status: "running" },
+      waitingOnBackground: true,
+    });
+    ctx.subject = title;
+  },
+);
+
+step(
+  "it reads {string} again once the task ends and the turn carries on",
+  async (ctx: ThreadsWorld, label: string) => {
+    const title = ctx.subject!;
+    change(ctx, () => {
+      threadNamed(ctx, title).waitingOnBackground = false;
+    });
+    await flush(ctx);
+    await expectRowReads(ctx, title, label);
+    // The turn waits on a task once more for what follows.
+    change(ctx, () => {
+      threadNamed(ctx, title).waitingOnBackground = true;
+    });
+    await flush(ctx);
+  },
+);
+
+step("an approval or a question still wins over Waiting", async (ctx: ThreadsWorld) => {
+  const title = ctx.subject!;
+  await expectRowReads(ctx, title, "Waiting");
+  const thread = threadNamed(ctx, title);
+  for (const [flag, label] of [
+    ["hasPendingApprovals", "Pending approval"],
+    ["hasPendingUserInput", "Awaiting input"],
+  ] as const) {
+    change(ctx, () => {
+      thread.hasPendingApprovals = false;
+      thread.hasPendingUserInput = false;
+      thread[flag] = true;
+    });
+    await flush(ctx);
+    await expectRowReads(ctx, title, label);
+  }
+});
+
+async function expectRowReads(ctx: World, title: string, label: string): Promise<void> {
+  expect(listedRow(ctx, title)?.thread.statusLabel).toBe(label);
+  const lines = (await snapshot(ctx)).split("\n");
+  expect(
+    rowLineYs(ctx, title)
+      .map((y) => lines[y])
+      .join("\n"),
+  ).toContain(label);
+}
+
+step("{string} is shown as waiting for an answer", async (ctx: World, title: string) => {
+  expect(listedRow(ctx, title)?.thread.statusLabel).toBe("Awaiting input");
+  const lines = (await snapshot(ctx)).split("\n");
+  expect(
+    rowLineYs(ctx, title)
+      .map((y) => lines[y])
+      .join("\n"),
+  ).toContain("Awaiting input");
+});
+
+// The terminal's list has no Working section; what would put a thread there is its row
+// reading Working, which a question waiting for the user overrides.
+step("it is not in the Working section", (ctx: ThreadsWorld) => {
+  expect(listedRow(ctx, ctx.subject!)?.thread.statusLabel).not.toBe("Working");
+});
+
 step("the row for {string} reads {string}", async (ctx: World, title: string, label: string) => {
+  // A running or connecting thread is in the Working section, which starts folded.
+  await openWorking(ctx);
   expect(listedRow(ctx, title)?.thread.statusLabel).toBe(label);
   const lines = (await snapshot(ctx)).split("\n");
   expect(
@@ -1515,13 +1605,13 @@ async function sidebarInner(ctx: World): Promise<string[]> {
   return rows.slice(1, -1).map((row) => [...row].slice(1, -1).join(""));
 }
 
-/** The region of `title`'s row on screen: a card's three lines, or one line. */
+/** The region of `title`'s row on screen: a card's two lines, or one line. */
 function rowRegion(ctx: World, title: string, lines?: number): Rect {
   const ys = rowLineYs(ctx, title);
   if (ys.length === 0) throw new Error(`"${title}" is not on screen in the thread list`);
   const list = rectOf(ctx, "sidebarList");
   const card = listedRow(ctx, title)?.thread.section === "active";
-  return { x: list.x, y: ys[0]!, width: list.width, height: lines ?? (card ? 3 : 1) };
+  return { x: list.x, y: ys[0]!, width: list.width, height: lines ?? (card ? 2 : 1) };
 }
 
 step("the top of the thread list reads:", async (ctx: World, expected: string) => {
@@ -1649,7 +1739,7 @@ step("the card for {string} reads:", async (ctx: World, title: string, expected:
 step("a blank line follows the card for {string}", async (ctx: World, title: string) => {
   const [line] = await regionRows(ctx, {
     ...rowRegion(ctx, title),
-    y: rowRegion(ctx, title).y + 3,
+    y: rowRegion(ctx, title).y + 2,
     height: 1,
   });
   expect(line!.trim()).toBe("");
@@ -1710,7 +1800,8 @@ step("the card for {string} has no background", async (ctx: World, title: string
 step(
   /^the first line of the card for "([^"]*)" ends with "([^"]*)" in (\w+)$/,
   async (ctx: World, title: string, text: string, name: string) => {
-    await ui(ctx);
+    // A busy thread is in the Working section, which starts folded.
+    await openWorking(ctx);
     const region = { ...rowRegion(ctx, title), height: 1 };
     const [first] = await regionRows(ctx, region);
     expect(first!.trimEnd().endsWith(text)).toBe(true);
@@ -1776,8 +1867,8 @@ step("a thread titled {string}", (ctx: ThreadsWorld, title: string) => {
 
 step("its card shows {string}", async (ctx: ThreadsWorld, text: string) => {
   await ui(ctx);
-  const [, titleLine] = await regionRows(ctx, rowRegion(ctx, ctx.subject!));
-  expect(titleLine!.trim()).toBe(text);
+  const [titleLine] = await regionRows(ctx, rowRegion(ctx, ctx.subject!));
+  expect(titleLine).toContain(` ${text} `);
 });
 
 step("the list reads {string} in the dim colour", async (ctx: World, text: string) => {
@@ -1785,4 +1876,58 @@ step("the list reads {string} in the dim colour", async (ctx: World, text: strin
   expect(sidebar(ctx).rows).toHaveLength(0);
   const at = await textWithin(ctx, rectOf(ctx, "sidebar"), text);
   expectColour(at.span.fg, THEME.dim);
+});
+
+// --- A row's two lines and its status word (threads/sidebar-list.feature) ----
+
+step(
+  "the thread {string} in {string} works on the branch {string}",
+  (ctx: ThreadsWorld, title: string, project: string, branch: string) => {
+    addThread(ctx, title, { project, branch });
+    ctx.subject = title;
+  },
+);
+
+step("the user looks at its row in the thread list", async (ctx: ThreadsWorld) => {
+  await ui(ctx);
+});
+
+/** The row's screen lines without the selection bar, the dot's column and the trailing word. */
+async function cardLines(ctx: World, title: string): Promise<string[]> {
+  const rows = await regionRows(ctx, rowRegion(ctx, title));
+  return rows.map((row) => row.trim());
+}
+
+step("the row's first line reads {string}", async (ctx: ThreadsWorld, text: string) => {
+  const [first] = await cardLines(ctx, ctx.subject!);
+  // "<selection bar> <dot> <title> <age or status>": the title comes first, the project is not on it.
+  const afterDot = first!.replace(/^[▌\s]*\S\s+/, "");
+  expect(afterDot.startsWith(text)).toBe(true);
+  expect(afterDot).not.toContain("shop");
+});
+
+step("its second line reads {string}", async (ctx: ThreadsWorld, text: string) => {
+  const [, second] = await cardLines(ctx, ctx.subject!);
+  expect(second).toBe(text);
+});
+
+const STATUS_WORDS: Record<string, Partial<EnvThread>> = {
+  Working: { session: { status: "running" } as never },
+  "Awaiting input": { hasPendingUserInput: true },
+  "Pending approval": { hasPendingApprovals: true },
+};
+
+step("a screen reader reaches a thread's status marker", async (ctx: ThreadsWorld) => {
+  for (const [word, fields] of Object.entries(STATUS_WORDS)) addThread(ctx, `Is ${word}`, fields);
+  await ui(ctx);
+});
+
+step("it announces Working, Awaiting input or Pending approval", async (ctx: ThreadsWorld) => {
+  // A terminal screen reader reads the text on screen, so each word must sit on the row itself.
+  // The working thread is in the Working section, which starts folded.
+  await openWorking(ctx);
+  for (const word of Object.keys(STATUS_WORDS)) {
+    const [first] = await cardLines(ctx, `Is ${word}`);
+    expect(first!.endsWith(word)).toBe(true);
+  }
 });

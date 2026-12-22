@@ -19,12 +19,14 @@ import { latestActionableProposedPlan } from "../proposedPlan.ts";
 import type { Store, StoreState } from "../store.ts";
 import { clip } from "../format.ts";
 import { relativeTime, THEME, type Palette } from "../theme.ts";
+import { rewindableMessages, rewindPoint, whyNoRewind, whyNoRoom } from "../rewind.ts";
 import { revertableCheckpoints } from "../timeline.ts";
 import {
   buildUserInputAnswers,
   derivePendingUserInputs,
   type PendingUserInput,
 } from "../userInput.ts";
+import type { Composer } from "./composerState.ts";
 import { createAttachmentPreviews } from "./attachmentPreviews.ts";
 import { buildImageViewerState, type TuiImageViewerState } from "./imageViewer.ts";
 import type { TuiMode, TuiSize } from "./layoutState.ts";
@@ -81,6 +83,8 @@ export interface ThreadViewOptions {
   readonly promptText?: () => string;
   /** Empty the prompt's text (its attachments stay) once a reply was sent. */
   readonly clearPromptText?: () => void;
+  /** What "Edit from a message" asks of the composer (its draft, images and provider list). */
+  readonly rewind?: () => Composer["rewind"] | undefined;
   /** The composer's width (the question panel inside it clips to it). */
   readonly composerWidth?: () => number;
   /** The open question appeared, moved, or was set aside or answered. */
@@ -123,7 +127,7 @@ export interface ThreadView {
   /** Resolves once attachment links and previews asked for so far have landed. */
   readonly settled: () => Promise<void>;
   /** The question the composer shows (open, not set aside): how many options it lists. */
-  readonly question: () => { readonly visibleOptions: number } | null;
+  readonly question: () => { readonly visibleOptions: number; readonly primary: string } | null;
 }
 
 interface QuestionState {
@@ -182,6 +186,9 @@ const field = (payload: unknown, name: string): unknown =>
 const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
+/** Cells one Alt+←/→ slides a code block (the planner list's step). */
+const CODE_PAN_STEP = 16;
+
 const toggled = (set: ReadonlySet<string>, id: string): Set<string> => {
   const next = new Set(set);
   if (!next.delete(id)) next.add(id);
@@ -200,6 +207,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   let projectHint: string | null = null;
   let view: TimelineView = EMPTY_TIMELINE_VIEW;
   let timeline: TimelineState | null = null;
+  // Set while Ctrl+Home loads the turns before the ones held, a page at a time, to reach the first message.
+  let pendingStart: string | null = null;
   let pendingOlder: { readonly detailId: string; readonly rowCount: number } | null = null;
   let scrollSeq = 0;
 
@@ -209,10 +218,16 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   let toldGone: string | null = null;
   let questions: PendingUserInput[] = [];
   let question: QuestionState = NO_QUESTION;
+  /** Half-written answers by request: leaving the thread keeps what was typed, an answer sent drops it. */
+  const draftedAnswers = new Map<string, string>();
   /** The request an answer is on its way for (blocks a second submit). */
   let answering: string | null = null;
   let revertIndex = 0;
   let revertConfirming = false;
+  /** The picker lists the user's messages ("Edit from a message") instead of checkpoints. */
+  let editing = false;
+  /** An edit's rollback also puts the workspace's files back. */
+  let editFiles = true;
   let diff: DiffState = CLOSED_DIFF;
   let diffRequest = 0;
   let alerts: ReadonlyArray<ThreadAlert> = [];
@@ -285,15 +300,54 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const message = row?.session?.lastError;
     if (!detail || !row || !message) return null;
     const key = `${row.latestTurn?.turnId ?? ""}\u0000${message}`;
+    const resetAt = row.usageLimitResetAt ?? null;
+    const resetMs = resetAt ? Date.parse(resetAt) : Number.NaN;
+    // Offered only when the reset is after the run stopped: the MC refuses to arm a past reset.
+    const stoppedMs = Date.parse(row.latestTurn?.completedAt ?? row.updatedAt);
+    const recovery = row.limitRecovery;
+    const same = recovery?.runId === row.latestTurn?.turnId && recovery?.resetAt === resetAt;
+    // The MC carries a choice out only for the agent it was made for (`switched_agent?/2`).
+    const switched =
+      typeof recovery?.instanceId === "string" &&
+      row.modelSelection?.instanceId !== recovery.instanceId;
     return {
       message,
       key,
       usageLimit:
         row.lastErrorClass === "usage_limit"
-          ? { resetAt: row.usageLimitResetAt ?? null, code: row.lastErrorCode ?? null }
+          ? {
+              resetAt,
+              code: row.lastErrorCode ?? null,
+              resume:
+                row.latestTurn && resetAt && resetMs > stoppedMs
+                  ? {
+                      threadId: detail.id,
+                      runId: row.latestTurn.turnId,
+                      resetAt,
+                      scheduled: same && recovery?.autoResume === true && !switched,
+                    }
+                  : null,
+            }
           : null,
       dismissed: dismissedErrors.get(detail.id) === key,
     };
+  };
+
+  /** The code blocks with a line wider than the timeline, in order, with how far each can pan. */
+  const wideCode = () =>
+    (timeline?.items ?? []).flatMap((item) =>
+      item.lines.flatMap((entry) =>
+        (entry.parts ?? []).flatMap((part) =>
+          part.action === "timeline.code.wrap"
+            ? [part.payload as { key: string; farthest: number }]
+            : [],
+        ),
+      ),
+    );
+  /** The block the code keys act on: the one last touched, else the newest wide one. */
+  const focusedCode = () => {
+    const blocks = wideCode();
+    return blocks.find((block) => block.key === view.codeFocus) ?? blocks.at(-1);
   };
 
   const publishTimeline = () => {
@@ -442,9 +496,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       : []),
   ];
 
-  const requestScroll = (to: "top" | "bottom" | null, by = 0) => {
+  /** `by` rows, or `page` view-heights (the timeline knows its height, less two rows so the last rows read stay in view). */
+  const requestScroll = (to: "top" | "bottom" | null, by = 0, page = 0) => {
+    // Any scroll the user makes cancels a Ctrl+Home still waiting on pages.
+    pendingStart = null;
     scrollSeq += 1;
-    state.set("timelineScroll", { seq: scrollSeq, to, by });
+    state.set("timelineScroll", { seq: scrollSeq, to, by, page });
   };
 
   // --- command output -----------------------------------------------------
@@ -555,6 +612,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     if (timeline.windowStart > 0) {
       setView({ windowEnd: timeline.windowStart });
     } else if (page?.hasMore && !page.loadingOlder) {
+      pendingStart = null;
       pendingOlder = { detailId: detail.id, rowCount: timeline.rowCount };
       client.loadOlderThreadTurns(detail.id as never);
       // The page lands above the row being read; the timeline keeps that row in place.
@@ -567,6 +625,53 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const showEnd = () => {
     if (view.windowEnd !== null) setView({ windowEnd: null });
     requestScroll("bottom");
+  };
+
+  /**
+   * The thread's first message, like the desktop's Home: the turns not loaded yet are asked for
+   * (a page at a time, as "load earlier turns" does) and the view lands on the first rows once
+   * they are all here.
+   */
+  const showStart = () => {
+    pendingStart = null;
+    if (detail && page?.hasMore) {
+      // A "load earlier turns" already out is Home's first page now: Home drives it to the start.
+      pendingOlder = null;
+      pendingStart = detail.id;
+      if (!page.loadingOlder) client.loadOlderThreadTurns(detail.id as never);
+      return;
+    }
+    scrollToFirstRows();
+  };
+
+  const scrollToFirstRows = () => {
+    if (timeline && timeline.windowStart > 0) {
+      const end = Math.min(timeline.rowCount, TIMELINE_WINDOW_SIZE);
+      setView({ windowEnd: end === timeline.rowCount ? null : end });
+    }
+    requestScroll("top");
+  };
+
+  /** Keeps asking for earlier pages while Ctrl+Home waits, then shows the start. */
+  const settleStart = () => {
+    if (pendingStart === null) return;
+    if (pendingStart !== detail?.id) {
+      pendingStart = null;
+    } else if (page?.loadingOlder) {
+      return;
+    } else if (page?.error) {
+      // Starting a request clears the error (threads.ts loadEarlier), so one here means the last
+      // request failed; hasMore is still true, and asking again would loop on the same failure.
+      pendingStart = null;
+      store.setStatus(`Could not load earlier turns: ${page.error}`, "error");
+    } else if (page?.hasMore) {
+      // The last request ended with the cursor moved: ask for the next page. (One asked too early
+      // is answered "busy" by the history controller.)
+      client.loadOlderThreadTurns(detail.id as never);
+    } else {
+      pendingStart = null;
+      scrollToFirstRows();
+    }
   };
 
   const showNewer = () => {
@@ -666,6 +771,23 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     }
   };
 
+  /**
+   * The answer button, as the desktop's: "Next question" until the last question,
+   * which sends every answer ("Submit answers", or "Submit answer" for one).
+   */
+  const answerButton = () => {
+    const questions = activeQuestion()?.questions ?? [];
+    // On the last question with another still unanswered, the button goes back to it.
+    const last =
+      question.questionIndex >= questions.length - 1 &&
+      questions.every(
+        (entry, index) =>
+          index === question.questionIndex || (question.selections[entry.id]?.length ?? 0) > 0,
+      );
+    if (!last) return "Next question";
+    return questions.length > 1 ? "Submit answers" : "Submit answer";
+  };
+
   const publishUserInput = () => {
     publishQuestion();
     options.onQuestionChange?.();
@@ -738,7 +860,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       hint: current.multiSelect
         ? "↑/↓ move · Space toggle · Enter submit · Esc defer"
         : "↑/↓ select · Enter submit · Esc defer",
-      primaryActionLabel: "Submit answer",
+      primaryActionLabel: answerButton(),
     });
   };
 
@@ -827,7 +949,13 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const custom = question.customAnswer.trim();
     let selections = question.selections;
     if (!current.multiSelect) {
-      const answer = custom.length > 0 ? custom : current.options[question.optionIndex]?.label;
+      // A text edit (Pi's editor dialog) goes back exactly as it stands, even when empty.
+      const answer =
+        current.initialAnswer !== undefined
+          ? question.customAnswer
+          : custom.length > 0
+            ? custom
+            : current.options[question.optionIndex]?.label;
       if (answer !== undefined) selections = { ...selections, [current.id]: [answer] };
     }
     if ((selections[current.id]?.length ?? 0) === 0) {
@@ -839,8 +967,16 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         selections,
         questionIndex: question.questionIndex + 1,
         optionIndex: 0,
-        customAnswer: "",
+        customAnswer: pending.questions[question.questionIndex + 1]?.initialAnswer ?? "",
       });
+      return;
+    }
+    // One was passed over (Tab): nothing is sent until it has an answer.
+    const skipped = pending.questions.findIndex(
+      (entry) => (selections[entry.id]?.length ?? 0) === 0,
+    );
+    if (skipped >= 0) {
+      setQuestion({ selections, questionIndex: skipped, optionIndex: 0, customAnswer: "" });
       return;
     }
     if (answering === pending.requestId) return;
@@ -860,6 +996,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       )
       .then(
         () => {
+          draftedAnswers.delete(requestId);
           if (question.requestId !== requestId) return;
           // Keep the answer until the stream resolves the request; set the
           // panel aside so it cannot be sent twice meanwhile.
@@ -891,6 +1028,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   /** The revert picker as RevertMenu draws it: eight turns at most, the window ending at the selection. */
   const publishRevert = () => {
+    if (editing) return publishEdit();
     const list = checkpoints();
     const open = options.mode() === "revert";
     const index = Math.min(revertIndex, Math.max(0, list.length - 1));
@@ -936,8 +1074,123 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     });
   };
 
+  const editable = () => (detail ? rewindableMessages(detail) : []);
+
+  /** The picker over the user's messages, newest last; Enter asks, then rewinds. */
+  const publishEdit = () => {
+    const list = editable();
+    const open = options.mode() === "revert";
+    const index = Math.min(revertIndex, Math.max(0, list.length - 1));
+    const windowSize = 8;
+    const windowStart = Math.min(
+      Math.max(0, index - windowSize + 1),
+      Math.max(0, list.length - windowSize),
+    );
+    const confirming = open && revertConfirming ? (list[index] ?? null) : null;
+    state.set("revert", {
+      open,
+      index,
+      confirming: confirming ? index + 1 : null,
+      title: confirming
+        ? styled(
+            chunk("edit ▸ ", { fg: palette.accent }),
+            chunk(
+              `rewind to before message ${index + 1}${editFiles ? " and revert its files" : ", keeping the files"}?`,
+              { fg: palette.text },
+            ),
+          )
+        : styled(
+            chunk("edit ▸ ", { fg: palette.accent }),
+            chunk("pick a message — its prompt returns to the composer", { fg: palette.dim }),
+          ),
+      hint: confirming
+        ? `Enter rewind · Tab ${editFiles ? "keep" : "revert"} files · Esc cancel`
+        : "↑/↓ select · Enter edit · Esc cancel",
+      emptyText: "No messages to edit yet.",
+      rows: list.slice(windowStart, windowStart + windowSize).map((message, offset) => {
+        const active = windowStart + offset === index;
+        return {
+          turnCount: windowStart + offset + 1,
+          active,
+          text: styled(
+            chunk(active ? "▸ " : "  ", { fg: active ? palette.accent : palette.dim }),
+            chunk(
+              `${windowStart + offset + 1} · ${clip(message.text.replace(/\s+/g, " ").trim(), 60)}`,
+              {
+                fg: active ? palette.text : palette.dim,
+              },
+            ),
+          ),
+        };
+      }),
+    });
+  };
+
+  const openEdit = () => {
+    if (!detail) return;
+    editing = true;
+    editFiles = true;
+    revertIndex = Math.max(0, editable().length - 1);
+    revertConfirming = false;
+    options.setMode("revert");
+    publishRevert();
+  };
+
+  const confirmEdit = () => {
+    const list = editable();
+    const message = list[revertIndex];
+    const current = detail;
+    const rewind = options.rewind?.();
+    if (!message || !current || !rewind) return closeRevert();
+    const point = rewindPoint(current, message.id);
+    if (!point) return closeRevert();
+    const refuse = (text: string) => {
+      closeRevert();
+      store.setStatus(text, "error");
+    };
+    // Asked on both presses: a turn can start, or images arrive, while the question is open.
+    // The prompt's images come back too, so a full composer refuses before the question.
+    const why =
+      whyNoRewind(current, point, rewind.forgetsHistory(current.modelSelection?.instanceId)) ??
+      whyNoRoom(point, { pending: rewind.pending(), attachments: rewind.attachments(current.id) });
+    if (why) return refuse(why);
+    if (!revertConfirming) {
+      revertConfirming = true;
+      publishRevert();
+      return;
+    }
+    closeRevert();
+    const turnCount = point.turnCount ?? 0;
+    const restoreFiles = editFiles;
+    store.setStatus("Rewinding…", "busy");
+    void (async () => {
+      try {
+        // The images come first: a rollback may drop what the server holds for them.
+        const images: Array<{ name: string; mimeType: string; bytes: Uint8Array }> = [];
+        for (const attachment of point.attachments) {
+          const url = await client.getAttachmentUrl(attachment.id);
+          if (!url) throw new Error(`${attachment.name} is not available`);
+          // @effect-diagnostics-next-line globalFetch:off
+          const response = await globalThis.fetch(url);
+          if (!response.ok) throw new Error(`${attachment.name}: ${response.status}`);
+          images.push({
+            name: attachment.name,
+            mimeType: attachment.mimeType,
+            bytes: new Uint8Array(await response.arrayBuffer()),
+          });
+        }
+        await client.revertCheckpoint(current.id as never, turnCount, restoreFiles);
+        await rewind.restore(current.id, point.text, images);
+        store.setStatus(`Rewound to before message ${point.turn}.`, "success");
+      } catch (error) {
+        store.setStatus(`rewind failed: ${errorText(error)}`, "error");
+      }
+    })();
+  };
+
   const openRevert = () => {
     if (!detail) return;
+    editing = false;
     revertIndex = 0;
     revertConfirming = false;
     options.setMode("revert");
@@ -946,12 +1199,14 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   const closeRevert = () => {
     revertConfirming = false;
+    editing = false;
     options.setMode("compose");
     publishRevert();
   };
 
   /** Enter picks a checkpoint, then asks: a rollback cannot be undone. A second Enter does it. */
   const confirmRevert = () => {
+    if (editing) return confirmEdit();
     const checkpoint = checkpoints()[revertIndex];
     if (checkpoint && !revertConfirming) {
       revertConfirming = true;
@@ -997,7 +1252,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         status === "loading"
           ? "loading…"
           : status === "error"
-            ? "failed to load diff"
+            ? `failed to load diff${diff.text ? `: ${diff.text}` : ""}`
             : status === "empty"
               ? "no changes in this turn"
               : "",
@@ -1038,9 +1293,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         diff = { ...diff, text, status: text.trim().length > 0 ? "ready" : "empty" };
         publishDiff();
       },
-      () => {
+      (error) => {
         if (id !== diffRequest || !diff.open) return;
-        diff = { ...diff, status: "error" };
+        diff = { ...diff, status: "error", text: errorText(error) };
         publishDiff();
       },
     );
@@ -1168,7 +1423,14 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     questions = detail ? derivePendingUserInputs(detail.activities) : [];
     const requestId = activeQuestion()?.requestId ?? null;
     if (requestId !== question.requestId) {
-      question = { ...NO_QUESTION, requestId };
+      question = {
+        ...NO_QUESTION,
+        requestId,
+        customAnswer:
+          (requestId ? draftedAnswers.get(requestId) : undefined) ??
+          activeQuestion()?.questions[0]?.initialAnswer ??
+          "",
+      };
       answering = null;
     }
     if (threadChanged) {
@@ -1178,6 +1440,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     for (const id of view.openCommands) syncCommand(id);
     publishTimeline();
     settleOlderPage();
+    settleStart();
     publishInteraction();
     if (options.mode() === "revert") publishRevert();
     reconcileMode();
@@ -1229,6 +1492,15 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         moveOption(delta < 0 ? -1 : 1);
         return true;
       }
+      case "userInput.skip": {
+        // Tab / Shift+Tab: to the next or previous question, answered or not.
+        const total = activeQuestion()?.questions.length ?? 0;
+        const delta = Number(field(payload, "delta") ?? 1);
+        const to = question.questionIndex + (delta < 0 ? -1 : 1);
+        if (to < 0 || to >= total) return true;
+        setQuestion({ questionIndex: to, optionIndex: 0, customAnswer: "" });
+        return true;
+      }
       case "userInput.toggle":
         if (!activeQuestion()?.questions[question.questionIndex]?.multiSelect) return false;
         toggleOption();
@@ -1236,6 +1508,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       case "userInput.answer.set": {
         const text = field(payload, "text");
         question = { ...question, customAnswer: typeof text === "string" ? text : "" };
+        if (question.requestId) {
+          if (question.customAnswer === "") draftedAnswers.delete(question.requestId);
+          else draftedAnswers.set(question.requestId, question.customAnswer);
+        }
         publishUserInput();
         return true;
       }
@@ -1273,11 +1549,15 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       case "timeline.showEnd":
         showEnd();
         return true;
+      case "timeline.showStart":
+        showStart();
+        return true;
       case "timeline.scroll": {
         const to = field(payload, "to");
         requestScroll(
           to === "top" || to === "bottom" ? to : null,
           Number(field(payload, "by") ?? 0),
+          Number(field(payload, "page") ?? 0),
         );
         return true;
       }
@@ -1297,6 +1577,39 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         if (action === "timeline.error.dismiss") dismissedErrors.set(detail.id, error.key);
         else dismissedErrors.delete(detail.id);
         publishTimeline();
+        return true;
+      }
+      case "timeline.limit.resume": {
+        // The choice the line showed, for the run and reset it showed: never toggled again
+        // here, so a change another device made since cannot turn it into its opposite.
+        const threadId = field(payload, "threadId");
+        const runId = field(payload, "runId");
+        const resetAt = field(payload, "resetAt");
+        const autoResume = field(payload, "autoResume");
+        if (
+          typeof threadId !== "string" ||
+          typeof runId !== "string" ||
+          typeof resetAt !== "string" ||
+          typeof autoResume !== "boolean"
+        )
+          return true;
+        const row = shellThread(threadId);
+        if (row?.latestTurn?.turnId !== runId || row.usageLimitResetAt !== resetAt) {
+          store.setStatus("Not set: the thread has moved past that usage limit.", "error");
+          return true;
+        }
+        void client.setLimitRecovery(row.id, { runId, resetAt, autoResume }).then(
+          () =>
+            store.setStatus(
+              autoResume ? "Saved: resume at the reset." : "Saved: no resume at the reset.",
+              "success",
+            ),
+          (error) =>
+            store.setStatus(
+              `Not set: ${error instanceof Error ? error.message : String(error)}`,
+              "error",
+            ),
+        );
         return true;
       }
       case "timeline.error.recover": {
@@ -1326,6 +1639,46 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       case "timeline.table.toggle":
         setView({ collapsedTables: toggled(view.collapsedTables, String(field(payload, "key"))) });
         return true;
+      // Wrap on or off for a block (a click on its row, or Alt+W for the focused one); wrap on
+      // starts it from its left edge again.
+      case "timeline.code.wrap":
+      case "timeline.code.wrapFocused": {
+        const key =
+          action === "timeline.code.wrap" ? String(field(payload, "key")) : focusedCode()?.key;
+        if (key === undefined) return false;
+        const offsets = new Map(view.codeOffsets);
+        offsets.delete(key);
+        setView({
+          unwrappedCode: toggled(view.unwrappedCode, key),
+          codeOffsets: offsets,
+          codeFocus: key,
+        });
+        return true;
+      }
+      // Alt+←/→ slide the focused unwrapped block, as ←/→ slide the planner's list; the wheel
+      // slides the block under the pointer (`key`, `by` ±1 steps) and makes it the focused one.
+      case "timeline.code.panLeft":
+      case "timeline.code.panRight":
+      case "timeline.code.pan": {
+        const named = action === "timeline.code.pan" ? String(field(payload, "key")) : null;
+        const block = named === null ? focusedCode() : wideCode().find((b) => b.key === named);
+        if (!block || !view.unwrappedCode.has(block.key)) return false;
+        const at = view.codeOffsets.get(block.key) ?? 0;
+        const direction =
+          named !== null
+            ? Number(field(payload, "by")) < 0
+              ? -1
+              : 1
+            : action === "timeline.code.panLeft"
+              ? -1
+              : 1;
+        const offsets = new Map(view.codeOffsets).set(
+          block.key,
+          Math.max(0, Math.min(block.farthest, at + direction * CODE_PAN_STEP)),
+        );
+        setView({ codeOffsets: offsets, codeFocus: block.key });
+        return true;
+      }
       case "timeline.diagram.toggle":
         setView({ diagramSources: toggled(view.diagramSources, String(field(payload, "key"))) });
         return true;
@@ -1390,8 +1743,15 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       case "checkpoint.revert.open":
         openRevert();
         return true;
+      case "checkpoint.edit.open":
+        openEdit();
+        return true;
+      case "checkpoint.edit.files":
+        editFiles = !editFiles;
+        publishRevert();
+        return true;
       case "checkpoint.revert.move": {
-        const count = checkpoints().length;
+        const count = editing ? editable().length : checkpoints().length;
         if (count > 0) {
           const delta = Number(field(payload, "delta") ?? 1) < 0 ? -1 : 1;
           revertIndex = (revertIndex + delta + count) % count;
@@ -1479,7 +1839,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     question: () => {
       const current = activeQuestion()?.questions[question.questionIndex];
       return current && !question.deferred
-        ? { visibleOptions: Math.min(current.options.length, USER_INPUT_OPTION_WINDOW) }
+        ? {
+            visibleOptions: Math.min(current.options.length, USER_INPUT_OPTION_WINDOW),
+            primary: answerButton(),
+          }
         : null;
     },
   };

@@ -180,6 +180,8 @@ export const ShellComposerModel = Schema.Struct({
   shortName: Schema.NullOr(Schema.String),
   /** Upstream vendor under a routing provider (OpenCode's `anthropic/…`). */
   subProvider: Schema.NullOr(Schema.String),
+  /** The model an alias slug runs (`opus` → `claude-opus-5-5`); null for a full name. */
+  resolvedModel: Schema.NullOr(Schema.String),
   isFavorite: Schema.Boolean,
   isCustom: Schema.Boolean,
   /** The provider flags it as new (`badge: "new"`). */

@@ -45,6 +45,7 @@ import {
   memoryEffortDisplay,
   type EffortDisplayStore,
 } from "./effortDisplaySetting.ts";
+import { memoryWorkingSection, type WorkingSectionStore } from "./workingSectionSetting.ts";
 import { TIMESTAMP_FORMAT_LABELS, TIMESTAMP_FORMATS } from "../timestampFormat.ts";
 import { createFilesController, type TuiFilesState } from "./filesState.ts";
 import { createCodeColours } from "./codeColours.ts";
@@ -186,6 +187,8 @@ export interface HostOptions {
   readonly timestampFormat?: TimestampFormatStore;
   /** Where this device keeps how the composer names the effort (default: this run only). */
   readonly effortDisplay?: EffortDisplayStore;
+  /** Where this device keeps whether busy threads fold into the Working section (default: this run only). */
+  readonly workingSection?: WorkingSectionStore;
   /** Where this device keeps the view the usage page was last set to (default: this run only). */
   readonly usageView?: UsageViewStore;
   /** Where this device keeps the Space pane's expanded project sections (default: this run only). */
@@ -295,6 +298,10 @@ const DECLINABLE_ACTIONS = new Set([
   "plan.implement",
   "userInput.reopen",
   "userInput.toggle",
+  "timeline.code.wrapFocused",
+  "timeline.code.panLeft",
+  "timeline.code.panRight",
+  "timeline.code.pan",
 ]);
 
 const payloadField = (payload: unknown, field: string): unknown =>
@@ -324,6 +331,8 @@ export function createHost(options: HostOptions): Host {
   const { client, log } = options;
   const now = options.now ?? (() => new Date().toISOString());
   const store = createStore(client, { now });
+  const workingSections = options.workingSection ?? memoryWorkingSection();
+  store.setWorkingShelf(workingSections.load());
 
   let mode: TuiMode = "compose";
   let size = options.size;
@@ -464,6 +473,7 @@ export function createHost(options: HostOptions): Host {
       now(),
       next.showSettledPluginThreads,
       pluginParts.listed,
+      next.workingShelf,
     );
 
   // Republish a key only when what it is derived from changed, so bindings
@@ -496,6 +506,7 @@ export function createHost(options: HostOptions): Host {
     composerWidth: () => composerSurfaceWidth(layout.chatWidth),
     paneReplacedChanged: () => publishLayout(),
     onQuestionChange: () => composer?.sync(),
+    rewind: () => composer?.rewind,
     ownChangesSettled: (threadId) => composer?.ownChangesSettled(threadId) ?? Promise.resolve(),
     copyToClipboard: options.copyToClipboard,
     mutedThreads: options.mutedThreads,
@@ -507,7 +518,14 @@ export function createHost(options: HostOptions): Host {
     (composer?.pickerRows() ?? 0) +
     (palette.isOpen() ? Math.floor(size.rows * 0.5) : 0) +
     (mode === "revert"
-      ? Math.min(revertableCheckpoints(store.getState().detail?.checkpoints ?? []).length, 8) + 3
+      ? Math.min(
+          Math.max(
+            revertableCheckpoints(store.getState().detail?.checkpoints ?? []).length,
+            (store.getState().detail?.messages ?? []).filter((message) => message.role === "user")
+              .length,
+          ),
+          8,
+        ) + 3
       : 0) +
     (mode === "confirmDelete" ? 4 : 0);
   const publishLayout = () => {
@@ -1313,9 +1331,9 @@ export function createHost(options: HostOptions): Host {
       case "flows.open":
         return handle("section.open", { id: "flows" });
       case "timeline.pageUp":
-        return handle("timeline.scroll", { by: -10 });
+        return handle("timeline.scroll", { page: -1 });
       case "timeline.pageDown":
-        return handle("timeline.scroll", { by: 10 });
+        return handle("timeline.scroll", { page: 1 });
       case "terminal.focus":
         // Ctrl+P in the prompt reaches the terminal only while it is open.
         if (!terminal.visible()) return false;
@@ -1367,6 +1385,10 @@ export function createHost(options: HostOptions): Host {
         return handle("userInput.move", { delta: -1 });
       case "userInput.next":
         return handle("userInput.move", { delta: 1 });
+      case "userInput.nextQuestion":
+        return handle("userInput.skip", { delta: 1 });
+      case "userInput.previousQuestion":
+        return handle("userInput.skip", { delta: -1 });
       case "checkpoint.revert.previous":
         return handle("checkpoint.revert.move", { delta: -1 });
       case "checkpoint.revert.next":
@@ -1455,7 +1477,9 @@ export function createHost(options: HostOptions): Host {
       }
       case "sidebar.section.toggle": {
         const section = payloadField(payload, "section");
-        if (section === "snoozed" || section === "settled") store.toggleSection(section);
+        if (section === "working" || section === "snoozed" || section === "settled") {
+          store.toggleSection(section);
+        }
         return true;
       }
       case "sidebar.more":
@@ -1737,6 +1761,16 @@ export function createHost(options: HostOptions): Host {
         store.setStatus(`Times → ${TIMESTAMP_FORMAT_LABELS[format]}`, "success");
         return true;
       }
+      case "workingSection.toggle": {
+        const on = !store.getState().workingShelf;
+        workingSections.save(on);
+        store.setWorkingShelf(on);
+        store.setStatus(
+          on ? "Busy threads fold into the Working section." : "Busy threads list with the rest.",
+          "success",
+        );
+        return true;
+      }
       case "effortDisplay.pick":
         composer!.pick({
           title: "effort display",
@@ -1854,6 +1888,9 @@ export function createHost(options: HostOptions): Host {
       nowMs: () => Date.parse(now()),
       showDiff: (review) => threadView.showReview(review),
       addContext: (record) => composer!.addContext(record),
+      addCitation: (citation) => composer!.addCitation(citation),
+      citations: () => composer!.citations(),
+      commentCitation: (id, comment) => composer!.commentCitation(id, comment),
       terminalText: () => terminal.viewportText(),
       dispatch: (action, payload) => dispatch(action, payload),
       commandsChanged: () => palette.sync(),

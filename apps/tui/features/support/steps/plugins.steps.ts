@@ -10,6 +10,7 @@ import { createPropertyMap } from "opentui-qml";
 import { threadKey } from "../../../src/host/sidebarState.ts";
 import { step } from "../../steps.ts";
 import { shell } from "../fakeClient.ts";
+import { expectQuestionShown } from "./approvals.steps.ts";
 import {
   asSlot,
   BUILT_IN_MARKERS,
@@ -466,6 +467,10 @@ step("{string} is not registered", (ctx: PluginWorld, id: string) => {
 });
 
 step("{string} is shown", async (ctx: PluginWorld, id: string) => {
+  // A question waiting in the composer (composer/question-answers.feature).
+  if ((ctx.host?.state.get("userInput") as { pending?: boolean } | undefined)?.pending) {
+    return expectQuestionShown(ctx as never, id);
+  }
   expect(await snapshot(ctx)).toContain(label(id));
 });
 

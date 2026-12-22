@@ -241,7 +241,13 @@ step("the MC stops sending output to that client until it catches up", async (ct
   const count = received(ctx).length;
   const from = ctx.printed;
   await until(ctx, () => ctx.printed >= from + 2 * LIMIT);
-  expect(received(ctx).slice(count)).toEqual([]);
+  // Activity (the running command changed, the grid resized) is not output and
+  // is not held back: the loop's seq and sleep keep sending it.
+  expect(
+    received(ctx)
+      .slice(count)
+      .filter((event) => event.type !== "activity"),
+  ).toEqual([]);
 
   ctx.stalled = false;
   ctx.held?.();

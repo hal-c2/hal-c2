@@ -2,6 +2,7 @@ import {
   type ServerConfig,
   type PluginEntry,
   type ServerConfigStreamEvent,
+  type AwsStatus,
   type StoreSpaceStatus,
   WsSubscribeServerConfigRpc,
   WS_METHODS,
@@ -107,6 +108,11 @@ export interface RpcSession {
    * changes. Only protocol-3 sessions have it.
    */
   readonly subscribeStoreSpace?: () => Stream.Stream<StoreSpaceStatus | null>;
+  /**
+   * The MC's AWS connections, profiles and sign-in under way, at once and on every change.
+   * Only protocol-3 sessions have it.
+   */
+  readonly subscribeAws?: () => Stream.Stream<AwsStatus>;
   /**
    * The MC's plugins, whole at once and again on every change (a plugin enabled,
    * updated, stopped). Only protocol-3 sessions have it.

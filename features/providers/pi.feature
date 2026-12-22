@@ -675,7 +675,7 @@ Feature: Pi
 
   # Upstream #17206: Pi editor dialogs prefill the answer composer. The MC sends the whole text
   # as the question's initialAnswer; the clients still have to start the composer from it.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A Pi extension's text edit starts the answer from what is there now
     When a Pi extension asks the user to edit a text that already has content
     Then the whole text fills the answer composer, ready to edit
@@ -1168,7 +1168,7 @@ Feature: Pi
     Then the pull request's context is part of what Pi is asked
 
   # Upstream #16661: discovered Pi models keep their provider identity
-  @mc @shared @plugin-pi @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @plugin-pi @backlog-desktop @backlog-mobile
   Scenario: Pi's discovered models show and search by their underlying provider
     Given Pi discovered models from the providers "openai" and "anthropic"
     When the user opens the model picker and searches for "anthropic"
@@ -1291,7 +1291,7 @@ Feature: Pi
       | a read-only tool from another MCP server         | asked for approval     |
 
   # Upstream #15368: extension notifications were a "notify" tool call folded into the work log.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared
   Scenario: A Pi extension notification shows as a notice in the thread
     When a Pi extension sends the notification "Lint finished\n3 warnings"
     Then the thread shows a notice with both lines

@@ -2932,9 +2932,11 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
     notices =
       for item <- StreamState.list(World.state(context, "t1"), "turn-item"),
           item["type"] == "system_notice",
-          do: item["message"]
+          do: {item["message"], item["level"]}
 
-    assert Enum.any?(notices, &(&1 =~ "Git failed" and &1 =~ "bad config line")),
+    assert Enum.any?(notices, fn {message, level} ->
+             message =~ "Git failed" and message =~ "bad config line" and level == "error"
+           end),
            inspect(notices)
 
     context

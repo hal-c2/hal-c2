@@ -71,9 +71,14 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       },
       { keys: "PgUp/PgDn", description: "Scroll the conversation", chords: ["pageup", "pagedown"] },
       {
-        keys: "Ctrl+End",
-        description: "Back to the end of the conversation",
-        chords: ["ctrl+end"],
+        keys: "Alt+W · Alt+←/→",
+        description: "Code block with a wide line: wrap on / off, then slide it sideways",
+        chords: ["alt+w", "alt+left", "alt+right"],
+      },
+      {
+        keys: "Ctrl+Home / Ctrl+End",
+        description: "Start / end of the conversation (Home and End stay the prompt's cursor)",
+        chords: ["ctrl+home", "ctrl+end"],
       },
       {
         keys: "Enter",
@@ -114,6 +119,11 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       },
       { keys: "^U", description: "Reopen a pending question", chords: ["ctrl+u"] },
       { keys: "Space", description: "Question: toggle an option", chords: ["space"] },
+      {
+        keys: "Tab · Shift+Tab",
+        description: "Question: next / previous question, answered or not",
+        chords: ["tab", "shift+tab"],
+      },
       { keys: "Esc", description: "Clear the draft / stop the turn", chords: ["escape"] },
       {
         keys: "^P",
@@ -362,8 +372,14 @@ const COMPOSE: KeymapLayer = {
   ...THREAD_JUMPS,
   pageup: "timeline.pageUp",
   pagedown: "timeline.pageDown",
+  // A code block with a line wider than the timeline: wrap on / off, and slide it when off.
+  // With none, the keys stay the prompt's own (word movement).
+  "alt+w": "timeline.code.wrapFocused",
+  "alt+left": "timeline.code.panLeft",
+  "alt+right": "timeline.code.panRight",
   // Plain End stays the prompt's own cursor-to-end.
   "ctrl+end": "timeline.showEnd",
+  "ctrl+home": "timeline.showStart",
   up: "approval.previous",
   down: "approval.next",
   "ctrl+up": "composer.grow",
@@ -412,6 +428,8 @@ export const KEYMAP_LAYERS = {
     up: "userInput.previous",
     down: "userInput.next",
     space: "userInput.toggle",
+    tab: "userInput.nextQuestion",
+    "shift+tab": "userInput.previousQuestion",
     return: "userInput.submit",
     escape: "userInput.defer",
   },
@@ -419,6 +437,7 @@ export const KEYMAP_LAYERS = {
     up: "checkpoint.revert.previous",
     down: "checkpoint.revert.next",
     return: "checkpoint.revert.confirm",
+    tab: "checkpoint.edit.files",
     escape: "checkpoint.revert.cancel",
   },
   terminal: {

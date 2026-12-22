@@ -106,7 +106,7 @@ Feature: Drafting and sending a message
     Then thread A's draft reads "draft for A"
     And thread B's draft is empty
 
-  @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-high
+  @desktop @mobile @tui @backlog-mobile @priority-high
   Scenario: The thread says a message is sending until its MC takes it
     Given the user has typed "Fix the failing test"
     When the user sends it before the MC answers

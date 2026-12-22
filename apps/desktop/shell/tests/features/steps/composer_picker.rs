@@ -212,6 +212,30 @@ fn provider(id: &str, name: &str, models: Vec<Value>) -> Value {
            "installed": true, "status": "ready", "models": models})
 }
 
+/// Claude, enabled, also offers `entry`.
+fn offer_claude(world: &mut World, entry: Value) -> Outcome {
+    change_provider(world, "claudeAgent", |provider| {
+        provider["enabled"] = json!(true);
+        provider["displayName"] = json!("Claude");
+        if let Some(models) = provider["models"].as_array_mut() {
+            models.retain(|listed| listed["slug"] != entry["slug"]);
+            models.push(entry.clone());
+        }
+    })
+}
+
+/// The second line of the picker row for the model named `name`.
+fn row_detail(world: &mut World, name: &str) -> Outcome<String> {
+    let row = row_of(world, name)?;
+    let brick = composer_brick(world)?;
+    let row_name = brick.text_of(world, row, "objectName");
+    let detail = part(
+        world,
+        &row_name.replacen("modelPickerRow:", "modelPickerRowDetail:", 1),
+    )?;
+    Ok(brick.text_of(world, detail, "text"))
+}
+
 fn providers(world: &mut World) -> Vec<Value> {
     fake_config(&mut world.mc)
         .config
@@ -503,6 +527,37 @@ pub fn register(steps: &mut Steps) {
             cursor["message"] = json!("Not installed.");
             list.push(cursor);
             offer(world, list)
+        },
+    );
+
+    // The version an alias runs: Claude's catalogue names it as resolvedModel.
+    steps.step(
+        &format!("Claude offers {Q} as an alias that runs {Q}"),
+        |world, c, _| {
+            let mut alias = model(&c[0].to_lowercase(), &c[0]);
+            alias["resolvedModel"] = json!(c[1]);
+            offer_claude(world, alias)
+        },
+    );
+    steps.step(
+        &format!("Claude offers {Q} by its own id"),
+        |world, c, _| offer_claude(world, model("claude-sonnet-4-6", &c[0])),
+    );
+    steps.step(&format!("{Q} is listed as running {Q}"), |world, c, _| {
+        let detail = row_detail(world, &c[0])?;
+        expect!(
+            detail == format!("Claude · {}", c[1]),
+            "{} is listed as {detail:?}",
+            c[0]
+        );
+        Ok(())
+    });
+    steps.step(
+        &format!("{Q} is listed without another version"),
+        |world, c, _| {
+            let detail = row_detail(world, &c[0])?;
+            expect!(detail == "Claude", "{} is listed as {detail:?}", c[0]);
+            Ok(())
         },
     );
 
@@ -1875,6 +1930,45 @@ fn register_more(steps: &mut Steps) {
                     )
                 },
             )
+        },
+    );
+
+    // An existing thread offers every account its conversation can
+    // continue on (upstream #21406).
+    steps.step(
+        "the thread runs on one Codex account and a second Codex account can continue its conversation",
+        |world, _, _| {
+            let mut work = provider(
+                "codex_work",
+                "Codex Work",
+                vec![model("gpt-5-work", "GPT-5 Work")],
+            );
+            work["driver"] = json!("codex");
+            let mut list = providers(world);
+            list.push(work);
+            offer(world, list)?;
+            update_thread(
+                world,
+                json!({"latestRunId": "run-0",
+                       "runtime": {"status": "ready", "updatedAt": "2026-09-23T09:30:00Z"}}),
+            )
+        },
+    );
+    steps.step("the user opens the thread's model picker", |world, _, _| {
+        open_picker(world)
+    });
+    steps.step(
+        "both Codex accounts are offered for the thread",
+        |world, _, _| {
+            let brick = composer_brick(world)?;
+            for id in ["codex", "codex_work"] {
+                let rail = part(world, &format!("modelPickerProvider:{id}"))?;
+                expect!(brick.flag(world, rail, "visible"), "{id} is not offered");
+            }
+            // And the second one takes the thread.
+            let row = row_of(world, "gpt-5-work")?;
+            click(world, row)?;
+            expect_switched(world, "codex_work", "gpt-5-work")
         },
     );
 }
