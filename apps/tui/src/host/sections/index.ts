@@ -16,6 +16,7 @@ import { providersSection } from "./providers.ts";
 import { resourceMonitorSection } from "./resourceMonitor.ts";
 import { sandboxesSection } from "./sandboxes.ts";
 import { scheduledTasksSection } from "./scheduledTasks.ts";
+import { slackSection } from "./slack.ts";
 import { sourceControlSection } from "./sourceControl.ts";
 
 /** The settings pages the terminal has, in the order the palette lists them. */
@@ -75,6 +76,7 @@ export function registerSettingsSections(
   sections.register("planner", plannerSection);
   sections.register("reviews", reviewsSection);
   sections.register("providers", providersSection);
+  sections.register("slack", slackSection);
   sections.register("usage", (host) => usageSection(host, options.usageView));
   sections.register("usageLimits", usageLimitsSection);
   sections.register("updates", (host) =>
