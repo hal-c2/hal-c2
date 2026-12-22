@@ -227,6 +227,7 @@ composer/model-and-mode.feature: A model the provider has just added is marked a
 composer/model-and-mode.feature: A new thread can run on a machine that has other projects
 composer/model-and-mode.feature: A new thread on another machine shows that machine's defaults
 composer/model-and-mode.feature: A new thread says which permissions its first message uses
+composer/model-and-mode.feature: A newly chosen model starts with its own traits
 composer/model-and-mode.feature: A pick reaches the thread on an MC that keeps no selection revision
 composer/model-and-mode.feature: A project that is not a Git repository starts its thread in its folder
 composer/model-and-mode.feature: A prompt that says ultrathink in its own words fixes the effort

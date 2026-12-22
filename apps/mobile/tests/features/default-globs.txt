@@ -18,6 +18,7 @@ composer/queue-and-steer.feature:An edit whose message starts while its thread i
 composer/queue-and-steer.feature:An unchanged edit whose message starts running*
 composer/queue-and-steer.feature:Deleting a thread ends its queued edit
 composer/queue-and-steer.feature:An edit open when a question arrives*
+composer/model-and-mode.feature:A newly chosen model starts with its own traits
 composer/model-and-mode.feature:A started thread always names its permissions
 composer/model-and-mode.feature:A new thread says which permissions*
 composer/model-and-mode.feature:The phone's back leaves the permissions menu*
