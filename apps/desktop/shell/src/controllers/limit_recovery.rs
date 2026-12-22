@@ -9,11 +9,13 @@
 //! unavailable; retry manually"), canSchedule (the agent said when the limit
 //! resets), scheduled (it resumes at the reset), snoozed (it is snoozed until
 //! the reset), canSnooze (the reset is still ahead), resume (what the resume
-//! control sends: `{threadKey, runId, resetAt, autoResume}`), error}`.
+//! control sends: `{threadKey, runId, resetAt, autoResume}`), snooze (what
+//! the snooze control sends: `{threadKey, runId, resetAt, snooze,
+//! autoResume}`, with the resume choice as shown, so a snooze never carries
+//! out one the MC declined), error}`.
 //!
-//! Actions: `limitRecovery.resume` with the `resume` it showed saves that
-//! choice, for that run and reset only; `limitRecovery.snooze` turns the
-//! snooze on, or off again.
+//! Actions: `limitRecovery.resume` and `limitRecovery.snooze`, each with the
+//! payload its control showed, save that choice, for that run and reset only.
 
 use chrono::DateTime;
 use ljos::prelude::Engine;
@@ -152,6 +154,13 @@ impl LimitRecovery {
                     "resetAt": now.reset_at,
                     "autoResume": !now.scheduled,
                 },
+                "snooze": {
+                    "threadKey": now.key,
+                    "runId": now.run_id,
+                    "resetAt": now.reset_at,
+                    "snooze": !now.snoozed,
+                    "autoResume": now.scheduled,
+                },
                 "error": self.error,
             }),
         );
@@ -193,49 +202,41 @@ impl Controller for LimitRecovery {
         if !self.active || !action.starts_with("limitRecovery.") {
             return false;
         }
-        let (now, update) = match action {
-            // The choice the control showed, for the run and reset it showed:
-            // never worked out again here, so a change another client made
-            // since cannot turn it into its opposite.
-            "limitRecovery.resume" => {
-                let field = |name: &str| payload.get(name).and_then(Json::as_str);
-                let (Some(key), Some(run_id), Some(reset_at), Some(auto_resume)) = (
-                    field("threadKey"),
-                    field("runId"),
-                    field("resetAt"),
-                    payload.get("autoResume").and_then(Json::as_bool),
-                ) else {
-                    return true;
-                };
-                let now = read_thread(engine, key.to_owned());
-                if !now.limited || now.run_id != run_id || now.reset_at != reset_at {
-                    self.error = "Not set: the thread has moved past that usage limit.".into();
-                    self.publish(engine);
-                    return true;
-                }
-                if !now.can_schedule {
-                    return true;
-                }
-                let update =
-                    json!({"runId": run_id, "resetAt": reset_at, "autoResume": auto_resume});
-                (now, update)
-            }
-            "limitRecovery.snooze" => {
-                let now = read(engine);
-                if !now.limited || !now.can_schedule {
-                    return true;
-                }
-                if !now.snoozed && !now.can_snooze {
-                    self.error = "The reset time has passed. Retry the thread manually.".into();
-                    self.publish(engine);
-                    return true;
-                }
-                let update =
-                    json!({"runId": now.run_id, "resetAt": now.reset_at, "snooze": !now.snoozed});
-                (now, update)
-            }
-            _ => return true,
+        // The choice the control showed, for the run and reset it showed:
+        // never worked out again here, so a change another client made since
+        // cannot turn it into its opposite. A snooze sends the resume choice
+        // it showed too, as the MC would otherwise keep the stored one and
+        // stamp it with the thread's agent now.
+        let flag = |name: &str| payload.get(name).and_then(Json::as_bool);
+        let chosen = match action {
+            "limitRecovery.resume" => flag("autoResume").map(|a| json!({"autoResume": a})),
+            "limitRecovery.snooze" => flag("snooze")
+                .zip(flag("autoResume"))
+                .map(|(s, a)| json!({"snooze": s, "autoResume": a})),
+            _ => None,
         };
+        let field = |name: &str| payload.get(name).and_then(Json::as_str);
+        let (Some(mut update), Some(key), Some(run_id), Some(reset_at)) =
+            (chosen, field("threadKey"), field("runId"), field("resetAt"))
+        else {
+            return true;
+        };
+        let now = read_thread(engine, key.to_owned());
+        if !now.limited || now.run_id != run_id || now.reset_at != reset_at {
+            self.error = "Not set: the thread has moved past that usage limit.".into();
+            self.publish(engine);
+            return true;
+        }
+        if !now.can_schedule {
+            return true;
+        }
+        if update["snooze"] == json!(true) && !now.can_snooze {
+            self.error = "The reset time has passed. Retry the thread manually.".into();
+            self.publish(engine);
+            return true;
+        }
+        update["runId"] = json!(run_id);
+        update["resetAt"] = json!(reset_at);
         // The last refusal no longer stands while the MC is asked again.
         if !self.error.is_empty() {
             self.error.clear();

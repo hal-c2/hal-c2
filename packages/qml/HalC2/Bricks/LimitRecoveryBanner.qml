@@ -68,7 +68,8 @@ Rectangle {
                 enabled: banner.recovery?.canSnooze === true
                 subtle: true
                 text: qsTr("Snooze until reset")
-                onClicked: Shell.dispatch("limitRecovery.snooze", {})
+                // The snooze it shows, with the resume choice the banner shows.
+                onClicked: Shell.dispatch("limitRecovery.snooze", banner.recovery?.snooze ?? {})
             }
         }
 

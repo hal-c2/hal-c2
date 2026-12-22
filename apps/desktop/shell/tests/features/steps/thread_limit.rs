@@ -304,13 +304,28 @@ pub fn register(steps: &mut Steps) {
         &format!("the user snoozes {Q} until the reset"),
         |world, c, _| {
             view(world, &c[0])?;
-            let banner = banner(world);
+            let shown = banner(world);
             expect!(
-                banner["canSchedule"] == json!(true) && banner["canSnooze"] == json!(true),
+                shown["canSchedule"] == json!(true) && shown["canSnooze"] == json!(true),
                 "the banner is {}",
-                show(&banner)
+                show(&shown)
             );
-            world.dispatch("limitRecovery.snooze", json!({}))
+            let view = banner_view(world)?;
+            world.wait_for_with(
+                |w| {
+                    view.find_visible(w, "limitRecoverySnooze")
+                        .ok()
+                        .is_some_and(|button| button.is_some())
+                },
+                |w| {
+                    format!(
+                        "the snooze control on the limit banner; it is {}",
+                        show(&banner(w))
+                    )
+                },
+            )?;
+            view.click(world, "limitRecoverySnooze")?;
+            world.sync()
         },
     );
     steps.step(

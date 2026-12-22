@@ -58,6 +58,11 @@ fn resume(hub: &Hub) {
     hub.dispatch("limitRecovery.resume", banner(hub)["resume"].clone());
 }
 
+/// A click on the snooze control as the banner shows it now.
+fn snooze(hub: &Hub) {
+    hub.dispatch("limitRecovery.snooze", banner(hub)["snooze"].clone());
+}
+
 /// The `limitRecovery` the last `thread.metadata.update` asked for, and its
 /// index in the MC's calls.
 pub(crate) fn last_update(hub: &Hub) -> Option<(usize, Json)> {
@@ -126,10 +131,10 @@ fn continuing_and_snoozing_are_armed_by_the_mc_and_disarmed_again() {
     resume(&hub);
     assert_eq!(last_update(&hub).unwrap().1["autoResume"], false);
 
-    hub.dispatch("limitRecovery.snooze", json!({}));
+    snooze(&hub);
     assert_eq!(
         last_update(&hub).unwrap().1,
-        json!({"runId": "run-1", "resetAt": RESET, "snooze": true})
+        json!({"runId": "run-1", "resetAt": RESET, "snooze": true, "autoResume": true})
     );
     list(
         &hub,
@@ -139,7 +144,7 @@ fn continuing_and_snoozing_are_armed_by_the_mc_and_disarmed_again() {
         3,
     );
     assert_eq!(banner(&hub)["snoozed"], true);
-    hub.dispatch("limitRecovery.snooze", json!({}));
+    snooze(&hub);
     assert_eq!(last_update(&hub).unwrap().1["snooze"], false);
 }
 
@@ -175,7 +180,7 @@ fn without_a_reset_time_nothing_can_be_armed() {
     assert_eq!(shown["canSchedule"], false);
     assert_eq!(shown["canSnooze"], false);
     resume(&hub);
-    hub.dispatch("limitRecovery.snooze", json!({}));
+    snooze(&hub);
     assert!(last_update(&hub).is_none());
 }
 
@@ -184,7 +189,7 @@ fn once_the_reset_has_passed_the_thread_is_not_snoozed() {
     // The limit reset ten minutes ago.
     let hub = hub(Some("2026-09-21T14:03:20Z"), json!({}));
     assert_eq!(banner(&hub)["canSnooze"], false);
-    hub.dispatch("limitRecovery.snooze", json!({}));
+    snooze(&hub);
     assert!(last_update(&hub).is_none());
     assert_eq!(
         banner(&hub)["error"],
@@ -252,4 +257,50 @@ fn a_resume_saved_for_another_agent_is_offered_afresh() {
     let hub = self::hub(Some(RESET), made_for("codex"));
     assert_eq!(banner(&hub)["scheduled"], true);
     assert_eq!(banner(&hub)["resume"]["autoResume"], false);
+}
+
+#[test]
+fn a_snooze_after_an_agent_switch_does_not_turn_the_declined_resume_back_on() {
+    // Resume was chosen for Claude; the user then switched to Codex, so the
+    // MC will not carry it out.
+    let hub = hub(
+        Some(RESET),
+        json!({"modelSelection": {"instanceId": "codex", "model": "gpt"},
+               "limitRecovery": {"runId": "run-1", "resetAt": RESET, "autoResume": true,
+                                 "instanceId": "claude"}}),
+    );
+    assert_eq!(banner(&hub)["scheduled"], false);
+    snooze(&hub);
+    // Left out, the MC would keep `autoResume` and stamp it for Codex.
+    assert_eq!(
+        last_update(&hub).expect("the MC was asked").1,
+        json!({"runId": "run-1", "resetAt": RESET, "snooze": true, "autoResume": false})
+    );
+}
+
+#[test]
+fn a_snooze_sends_what_it_showed_or_nothing_once_the_thread_moved_past_it() {
+    let hub = hub(Some(RESET), json!({}));
+    let shown = banner(&hub)["snooze"].clone();
+    assert_eq!(
+        shown,
+        json!({"threadKey": "env-1:t1", "runId": "run-1", "resetAt": RESET,
+               "snooze": true, "autoResume": false})
+    );
+    // Another client snoozes it before the click: the click still snoozes.
+    list(
+        &hub,
+        Some(RESET),
+        json!({"snoozedUntil": RESET,
+               "limitRecovery": {"runId": "run-1", "resetAt": RESET, "snooze": true}}),
+        2,
+    );
+    hub.dispatch("limitRecovery.snooze", shown.clone());
+    assert_eq!(last_update(&hub).unwrap().1["snooze"], true);
+    // A later reset before the click: nothing is sent, and the banner says so.
+    let hub = self::hub(Some(RESET), json!({}));
+    list(&hub, Some("2026-09-21T16:13:20Z"), json!({}), 2);
+    hub.dispatch("limitRecovery.snooze", shown);
+    assert!(last_update(&hub).is_none());
+    assert_eq!(banner(&hub)["error"], MOVED_ON);
 }
