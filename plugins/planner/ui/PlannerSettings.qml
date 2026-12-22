@@ -12,7 +12,7 @@ import HalC2.Bricks
 // what the plugin refuses stays unsaved with its reason. The actions are the nodes
 // of the plugin's `actions` flow: they save through `saveActions`, a changed field
 // is the user's change to its node, and a reset resets the node.
-ColumnLayout {
+Column {
     id: settings
 
     property var plugin
@@ -35,6 +35,9 @@ ColumnLayout {
     property string boardProblem: ""
     property var dateFields: []
     property string dateFieldsProblem: ""
+    // Set while gh lists the boards, and the board gh reads the date fields of.
+    property bool listingBoards: false
+    property string readingBoard: ""
     property bool loaded: false
     property bool dirty: false
     // From a save until its settings are read back, so Save and Discard never work
@@ -136,7 +139,9 @@ ColumnLayout {
     }
 
     function listBoards() {
+        settings.listingBoards = true;
         settings.plugin.call("boards", {}, (result, error) => {
+            settings.listingBoards = false;
             settings.boards = result?.boards ?? [];
             settings.boardProblem = error ? String(error) : (result?.problems ?? []).join(" ");
         });
@@ -148,11 +153,14 @@ ColumnLayout {
         const board = settings.board;
         settings.dateFields = [];
         settings.dateFieldsProblem = "";
+        settings.readingBoard = "";
         if (!/^[^/\s]+\/\d+$/.test(board.trim()))
             return;
+        settings.readingBoard = board;
         settings.plugin.call("boardFields", { board: board }, (result, error) => {
             if (board !== settings.board)
                 return;
+            settings.readingBoard = "";
             settings.dateFields = error ? [] : (result?.dateFields ?? []);
             settings.dateFieldsProblem = error ? String(error) : "";
         });
@@ -378,14 +386,19 @@ ColumnLayout {
 
     // A board field holding dates: picked from the board's date fields once they are
     // read, or None for no mapping; typed in otherwise. `label` names it to a screen reader.
-    component DateField: RowLayout {
+    component DateField: Item {
         id: dateField
 
         property string key
         property string label
         readonly property string value: settings.values[key] ?? ""
 
+        implicitWidth: 180
+        implicitHeight: settings.dateFields.length > 0 ? fieldPicker.implicitHeight : fieldText.implicitHeight
+
         ShellComboBox {
+            id: fieldPicker
+
             objectName: "plannerDateField:" + dateField.key
             visible: settings.dateFields.length > 0
             outline: true
@@ -398,6 +411,8 @@ ColumnLayout {
         }
 
         Line {
+            id: fieldText
+
             key: dateField.key
             visible: settings.dateFields.length === 0
             implicitWidth: 180
@@ -405,17 +420,30 @@ ColumnLayout {
         }
     }
 
-    Label {
-        Layout.fillWidth: true
+    RowLayout {
+        width: parent.width
         visible: !settings.loaded || settings.problem.length > 0
-        text: settings.problem.length > 0 ? qsTr("The settings could not be read: %1").arg(settings.problem) : qsTr("Loading…")
-        color: settings.problem.length > 0 ? settings.errorColor : settings.muted
-        wrapMode: Text.Wrap
-        font.pixelSize: Theme.type.body.size
+        spacing: Theme.space.xs
+
+        StatusIcon {
+            visible: !settings.loaded && settings.problem.length === 0
+            name: "circle-dashed"
+            motion: "spin"
+            size: Theme.icon.sm
+            color: settings.muted
+        }
+
+        Label {
+            Layout.fillWidth: true
+            text: settings.problem.length > 0 ? qsTr("The settings could not be read: %1").arg(settings.problem) : qsTr("Loading…")
+            color: settings.problem.length > 0 ? settings.errorColor : settings.muted
+            wrapMode: Text.Wrap
+            font.pixelSize: Theme.type.body.size
+        }
     }
 
     ColumnLayout {
-        Layout.fillWidth: true
+        width: parent.width
         visible: settings.loaded
         spacing: Theme.space.xl
 
@@ -501,20 +529,14 @@ ColumnLayout {
             }
         }
 
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: Theme.space.xl
+        SettingsField {
+            title: qsTr("Actions at once")
 
-            SettingsField {
-                Layout.fillWidth: false
-                title: qsTr("Actions at once")
+            Count {
+                id: concurrencyCount
 
-                Count {
-                    id: concurrencyCount
-
-                    key: "concurrency"
-                    label: qsTr("Actions at once")
-                }
+                key: "concurrency"
+                label: qsTr("Actions at once")
             }
         }
 
@@ -574,7 +596,9 @@ ColumnLayout {
                 ColumnLayout {
                     id: cardColumn
 
-                    anchors.fill: parent
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
                     anchors.margins: Theme.space.md
                     spacing: Theme.space.sm
 
@@ -828,6 +852,14 @@ ColumnLayout {
                     Accessible.name: qsTr("GitHub Project as owner/number")
                     onTextEdited: settings.set("board", text.trim())
                 }
+
+                StatusIcon {
+                    visible: settings.listingBoards
+                    name: "circle-dashed"
+                    motion: "spin"
+                    size: Theme.icon.sm
+                    color: settings.muted
+                }
             }
 
             Label {
@@ -863,6 +895,18 @@ ColumnLayout {
                     key: "targetField"
                     label: qsTr("Target date field")
                 }
+            }
+
+            StatusIcon {
+                visible: settings.readingBoard.length > 0
+                name: "circle-dashed"
+                motion: "spin"
+                size: Theme.icon.sm
+                color: settings.muted
+            }
+
+            Item {
+                Layout.fillWidth: true
             }
         }
 
@@ -985,6 +1029,14 @@ ColumnLayout {
                 text: qsTr("Discard changes")
                 enabled: settings.dirty && !settings.saving
                 onClicked: settings.reset()
+            }
+
+            StatusIcon {
+                visible: settings.saving
+                name: "circle-dashed"
+                motion: "spin"
+                size: Theme.icon.sm
+                color: settings.muted
             }
 
             ShellButton {
