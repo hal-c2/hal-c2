@@ -289,6 +289,13 @@ Feature: Streaming the agent's reply
     When the user copies the reply
     Then the reply's markdown is on the clipboard
 
+  # TUI: its keys act on the chosen message. Phone: a message's actions always show.
+  @desktop
+  Scenario: The user copies a reply with the keyboard
+    Given the agent has answered
+    When the user copies the reply with the keyboard
+    Then the reply's markdown is on the clipboard
+
   @desktop
   Scenario: A copied reply confirms itself beside its copy button for a moment
     Given the agent has answered

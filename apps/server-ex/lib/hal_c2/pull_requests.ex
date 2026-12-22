@@ -231,7 +231,7 @@ defmodule HalC2.PullRequests do
       id ->
         if gate_on?(gates, kind),
           do: "This host cannot be browsed here yet.",
-          else: "The #{id} plugin is off. Turn it on in Settings → Plugins to browse this host."
+          else: "The #{id} plugin is off. Turn it on in Settings › Plugins to browse this host."
     end
   end
 
@@ -2518,7 +2518,7 @@ defmodule HalC2.PullRequests do
           unavailable(
             "provider-unsupported",
             project.kind,
-            "The #{@host_plugins[project.kind]} plugin is off, so this host's pull requests cannot be browsed. Turn it on in Settings → Plugins."
+            "The #{@host_plugins[project.kind]} plugin is off, so this host's pull requests cannot be browsed. Turn it on in Settings › Plugins."
           )
 
         project.kind == "github" and

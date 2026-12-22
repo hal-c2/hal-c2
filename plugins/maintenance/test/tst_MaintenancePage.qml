@@ -3,10 +3,14 @@
 //     -input <this plugin>/test/tst_MaintenancePage.qml
 import QtQuick
 import QtTest
+import "../ui" as Parts
 
 // A TestCase is never visible, so what it clicks lives beside it.
 Item {
     id: test
+
+    // The page has a `plugin` of its own, which hides the id below.
+    readonly property QtObject host: plugin
 
     width: 900
     height: 700
@@ -133,6 +137,11 @@ Item {
 
         width: test.width
         height: test.height
+
+        active: false
+        sourceComponent: Parts.MaintenancePage {
+            plugin: test.host
+        }
     }
 
     TestCase {
@@ -148,10 +157,8 @@ Item {
             plugin.calls = [];
             plugin.opened = [];
             plugin.refusal = "";
-            loader.source = "";
-            loader.setSource(Qt.resolvedUrl("../ui/MaintenancePage.qml"), {
-                plugin: plugin
-            });
+            loader.active = false;
+            loader.active = true;
             tryVerify(() => loader.status === Loader.Ready && plugin.watchers["local/maintenance"] !== undefined);
             plugin.publish(test.maintenance);
             // The rows are laid out before anything is clicked.

@@ -599,7 +599,7 @@ export function plannerSection(host: SectionHost): SettingsSection {
     if (!settings.read.slackConnected)
       items.push({
         kind: "note",
-        text: "Slack is not connected on this MC. Connect it in Settings → Integrations.",
+        text: "Slack is not connected on this MC. Connect it in Settings › Integrations.",
         tone: "error",
       });
     items.push(

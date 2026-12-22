@@ -306,7 +306,7 @@ defmodule HalC2.Codex.ThreadRuntime do
        # `connect/2`; `:unknown` after a hot update of a runtime that predates the field.
        # Apart from `instance`, which is the resolved one a turn's quota belongs to.
        conn_instance: nil,
-       # Which Codex the app-server was started from (`HalC2.Codex.Installation.fingerprint/1`).
+       # Which Codex the app-server was started from (`HalC2.Codex.Installation.fingerprint/2`).
        conn_binary: nil,
        native_thread_id: nil,
        # The settings the native thread was last opened with (`thread_params/2`): an
@@ -1887,7 +1887,7 @@ defmodule HalC2.Codex.ThreadRuntime do
        |> Map.merge(%{
          conn: conn,
          conn_instance: instance,
-         conn_binary: HalC2.Codex.Installation.fingerprint(cmd),
+         conn_binary: HalC2.Codex.Installation.fingerprint(instance, cmd),
          sandboxed: true
        })}
     else
@@ -1913,23 +1913,30 @@ defmodule HalC2.Codex.ThreadRuntime do
              HalC2.Codex.Provider.app_server_env(home ++ env),
              cmd ++ args
            ),
-         {:ok, conn} <-
-           Connection.start_link(
-             cmd: cmd ++ args,
-             handler: self(),
-             cd: turn.cwd,
-             env: env,
-             log: turn.ids.thread,
-             durable: turn.ids.thread,
-             # The agent sandbox the project asks for (`HalC2.AgentSandbox`), or nil.
-             contain: Map.get(turn, :contain),
-             program: "Codex App Server",
-             stderr_tail: true,
-             # One that closes its output and runs on fails its calls now (upstream #24600).
-             eof_grace: 250
-           ),
-         {:ok, _} <- initialize(conn) do
+         binary = HalC2.Codex.Installation.fingerprint(instance, cmd),
+         # In an agent sandbox no other copy takes over.
+         started =
+           if(Map.get(turn, :contain) == nil, do: HalC2.ProviderCli.starting(instance, cmd)),
+         {:started, {:ok, conn}, _} <-
+           {:started,
+            Connection.start_link(
+              cmd: cmd ++ args,
+              handler: self(),
+              cd: turn.cwd,
+              env: env,
+              cli: started,
+              log: turn.ids.thread,
+              durable: turn.ids.thread,
+              # The agent sandbox the project asks for (`HalC2.AgentSandbox`), or nil.
+              contain: Map.get(turn, :contain),
+              program: "Codex App Server",
+              stderr_tail: true,
+              # One that closes its output and runs on fails its calls now (upstream #24600).
+              eof_grace: 250
+            ), started},
+         {:started, {:ok, _}, _} <- {:started, initialize(conn), started} do
       Connection.notify(conn, "initialized", nil)
+      HalC2.ProviderCli.worked(started)
       # A new app-server's turns are its own: an id an earlier connection used
       # is not an earlier run's turn here.
       {:ok,
@@ -1938,10 +1945,17 @@ defmodule HalC2.Codex.ThreadRuntime do
        |> Map.merge(%{
          conn: conn,
          conn_instance: instance,
-         conn_binary: HalC2.Codex.Installation.fingerprint(cmd)
+         conn_binary: binary
        })}
     else
-      {:error, reason} -> {:error, reason, state}
+      # Another installed Codex takes the place of one that ended as it started.
+      {:started, {:error, reason}, started} ->
+        if HalC2.ProviderCli.failover(started, reason) == :next,
+          do: connect(state, turn),
+          else: {:error, reason, state}
+
+      {:error, reason} ->
+        {:error, reason, state}
     end
   end
 
@@ -1982,8 +1996,13 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp current_binary?(%{sandboxed: true}), do: true
 
   defp current_binary?(state) do
+    instance = state.conn_instance
+
     current =
-      HalC2.Codex.Installation.fingerprint(HalC2.Codex.Installation.command(state.conn_instance))
+      HalC2.Codex.Installation.fingerprint(
+        instance,
+        HalC2.Codex.Installation.command(instance)
+      )
 
     case Map.get(state, :conn_binary, :unknown) do
       ^current ->

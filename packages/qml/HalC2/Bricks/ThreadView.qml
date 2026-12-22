@@ -114,50 +114,7 @@ Item {
         color: Theme.palette.color("canvas", "#0b0b0d")
     }
 
-    Timeline {
-        id: timeline
-        objectName: "threadTimeline"
-
-        anchors.top: pluginHeader.bottom
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.bottom: agentsBanner.visible ? agentsBanner.top : settledNotice.visible ? settledNotice.top : limitBanner.visible ? limitBanner.top : parent.bottom
-        visible: !view.draft
-        model: view.model
-        sending: view.sending
-        showStatus: false
-        linkPreviews: Panel.linkPreviews
-        onLinkActivated: (link, external) => view.openLink(link, external)
-        onFileActivated: (path, tab, rowId) => view.openFile(path, tab, rowId)
-        // Saving a queued message's edit sends its text and attachments,
-        // never a quote, so none is taken while one is edited.
-        citable: (Shell.state.composer?.target ?? null) !== null && !Shell.state.composer.editingQueuedRunId
-        onCited: (messageId, selector) => Shell.dispatch("composer.citation.add", Object.assign({
-            messageId: messageId
-        }, selector))
-        onRevertRequested: rowId => view.askRevert(rowId)
-        // In the thread's terminal, the way a project action runs; offered
-        // only where the thread has one (not in the phone's layout or a build
-        // without the terminal).
-        runnable: Terminals.available
-        onRunCommand: command => Shell.dispatch("workspace.runCommand", {
-                command: command
-            })
-        onEditRequested: rowId => Shell.dispatch("rewind.request", {
-                rowId: rowId
-            })
-        onPullRequestLinkRequested: url => Shell.dispatch("rightPanel.linkPullRequest", {
-                url: url
-            })
-        // Another thread of this one's environment.
-        onThreadActivated: threadId => Shell.dispatch("rightPanel.openThread", {
-                threadKey: Threads.activeThread.slice(0, Threads.activeThread.indexOf(":") + 1) + threadId
-            })
-        onScheduledTaskActivated: taskId => Shell.dispatch("scheduledTasks.open", {
-                environmentId: Threads.activeThread.slice(0, Threads.activeThread.indexOf(":")),
-                taskId: taskId
-            })
-    }
+    // What stands above the conversation comes before it, so Tab reaches it first.
 
     // Why the thread stopped following its MC, with a way to try again. While
     // the window's own connection is down the ConnectionNotice says so, once and
@@ -208,6 +165,17 @@ Item {
         }
     }
 
+    // How the thread's new worktree is being prepared.
+    WorktreeSetupCard {
+        id: setupCard
+
+        anchors.top: problemBar.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: visible ? implicitHeight : 0
+        visible: setup !== null && !view.draft
+    }
+
     // Where the thread came from and the forks made of it.
     ThreadLineage {
         id: lineageBar
@@ -238,6 +206,51 @@ Item {
             environmentId: key.slice(0, key.indexOf(":")),
             plugin: view.route.plugin
         } : null
+    }
+
+    Timeline {
+        id: timeline
+        objectName: "threadTimeline"
+
+        anchors.top: pluginHeader.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: agentsBanner.visible ? agentsBanner.top : settledNotice.visible ? settledNotice.top : limitBanner.visible ? limitBanner.top : parent.bottom
+        visible: !view.draft
+        model: view.model
+        sending: view.sending
+        showStatus: false
+        linkPreviews: Panel.linkPreviews
+        onLinkActivated: (link, external) => view.openLink(link, external)
+        onFileActivated: (path, tab, rowId) => view.openFile(path, tab, rowId)
+        // Saving a queued message's edit sends its text and attachments,
+        // never a quote, so none is taken while one is edited.
+        citable: (Shell.state.composer?.target ?? null) !== null && !Shell.state.composer.editingQueuedRunId
+        onCited: (messageId, selector) => Shell.dispatch("composer.citation.add", Object.assign({
+            messageId: messageId
+        }, selector))
+        onRevertRequested: rowId => view.askRevert(rowId)
+        // In the thread's terminal, the way a project action runs; offered
+        // only where the thread has one (not in the phone's layout or a build
+        // without the terminal).
+        runnable: Terminals.available
+        onRunCommand: command => Shell.dispatch("workspace.runCommand", {
+                command: command
+            })
+        onEditRequested: rowId => Shell.dispatch("rewind.request", {
+                rowId: rowId
+            })
+        onPullRequestLinkRequested: url => Shell.dispatch("rightPanel.linkPullRequest", {
+                url: url
+            })
+        // Another thread of this one's environment.
+        onThreadActivated: threadId => Shell.dispatch("rightPanel.openThread", {
+                threadKey: Threads.activeThread.slice(0, Threads.activeThread.indexOf(":") + 1) + threadId
+            })
+        onScheduledTaskActivated: taskId => Shell.dispatch("scheduledTasks.open", {
+                environmentId: Threads.activeThread.slice(0, Threads.activeThread.indexOf(":")),
+                taskId: taskId
+            })
     }
 
     // Subagents still working, with a way to the Agents tab while it does not
@@ -275,6 +288,7 @@ Item {
                 text: blocked === 1 ? qsTr("1 agent needs you") : blocked > 1 ? qsTr("%1 agents need you").arg(blocked) : agentsBanner.live === 1 ? qsTr("1 agent working") : qsTr("%1 agents working").arg(agentsBanner.live)
                 color: Theme.palette.color("ink", "#e5e5e5")
                 font.pixelSize: Theme.type.meta.size
+                elide: Text.ElideRight
             }
             Button {
                 objectName: "agentsBannerView"
@@ -330,17 +344,6 @@ Item {
         anchors.bottom: limitBanner.visible ? limitBanner.top : parent.bottom
         height: implicitHeight
         visible: current !== null && inFront && !view.draft
-    }
-
-    // How the thread's new worktree is being prepared.
-    WorktreeSetupCard {
-        id: setupCard
-
-        anchors.top: problemBar.bottom
-        anchors.left: parent.left
-        anchors.right: parent.right
-        height: visible ? implicitHeight : 0
-        visible: setup !== null && !view.draft
     }
 
     // Loading, an empty thread, or a draft's opening line. Static: nothing

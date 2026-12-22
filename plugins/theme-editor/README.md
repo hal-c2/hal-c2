@@ -1,7 +1,7 @@
 # Theme editor
 
 Making your own themes: create, edit, duplicate, import, export and remove
-them in Settings → Appearance, pick a colour straight off the app, and toggle
+them in Settings › Appearance, pick a colour straight off the app, and toggle
 the editor from the command palette or its shortcut. How to use it is in
 [docs/user/theme-editor.md](../../docs/user/theme-editor.md); what it does,
 scenario by scenario, is in

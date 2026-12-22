@@ -174,7 +174,7 @@ pub fn register(steps: &mut Steps) {
     steps.step("the user has opened the General settings", |world, _, _| {
         open_section(world, "/settings/general")
     });
-    steps.step("the user is in Settings → Appearance", |world, _, _| {
+    steps.step("the user is in Settings › Appearance", |world, _, _| {
         open_section(world, "/settings/appearance")
     });
 

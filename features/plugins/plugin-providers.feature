@@ -13,7 +13,7 @@
 
 Feature: Provider instances a plugin adds
   A plugin that routes agents somewhere of its own, a proxy it runs, say, adds provider
-  instances for them to Settings → Providers and keeps them set up as it changes: an
+  instances for them to Settings › Providers and keeps them set up as it changes: an
   ordinary instance the user can rename, switch off or delete like any other. It needs
   `providers:configure`. Each goes under the instance id `plugin_<plugin id>_<name>`, and
   the MC records which ones the plugin added: that record, not the id, is what the plugin
@@ -31,7 +31,7 @@ Feature: Provider instances a plugin adds
   Scenario: A plugin adds a provider instance of its own
     Given a plugin granted "providers:configure"
     When it puts the instance "claude" for Claude named "Claude via the proxy"
-    Then Settings → Providers has the instance "plugin_host-probe_claude" named "Claude via the proxy"
+    Then Settings › Providers has the instance "plugin_host-probe_claude" named "Claude via the proxy"
     And the plugin lists only the instance "claude"
 
   @mc
@@ -46,7 +46,7 @@ Feature: Provider instances a plugin adds
     Given a plugin granted "providers:configure"
     And it put the instance "claude" for Claude named "Claude via the proxy"
     When it removes the instance "claude"
-    Then Settings → Providers has no instance "plugin_host-probe_claude"
+    Then Settings › Providers has no instance "plugin_host-probe_claude"
     And the user's instance "claude-work" is as it was
 
   @mc
@@ -103,16 +103,16 @@ Feature: Provider instances a plugin adds
     Given a plugin granted "threads:read"
     When it puts the instance "claude" for Claude named "Claude via the proxy"
     Then the MC refuses the call naming "providers:configure"
-    And Settings → Providers has no instance "plugin_host-probe_claude"
+    And Settings › Providers has no instance "plugin_host-probe_claude"
 
   Rule: A plugin's instances leave with it, and come back when it does
 
     @mc
-    Scenario: Turning the plugin off takes its instances out of Settings → Providers
+    Scenario: Turning the plugin off takes its instances out of Settings › Providers
       Given a plugin granted "providers:configure"
       And it put the instance "claude" for Claude named "Claude via the proxy"
       When the user turns the plugin off
-      Then Settings → Providers has no instance "plugin_host-probe_claude"
+      Then Settings › Providers has no instance "plugin_host-probe_claude"
       And the user's instance "claude-work" is as it was
 
     @mc
@@ -123,7 +123,7 @@ Feature: Provider instances a plugin adds
       When the user turns the plugin on again
       Then the plugin lists "claude" as taken out while it was off
       When it puts the instance "claude" for Claude named "Claude via the proxy"
-      Then Settings → Providers has the instance "plugin_host-probe_claude" named "Claude via the proxy"
+      Then Settings › Providers has the instance "plugin_host-probe_claude" named "Claude via the proxy"
       And the plugin lists nothing as taken out while it was off
 
     @mc
@@ -144,28 +144,28 @@ Feature: Provider instances a plugin adds
       When the user turns the plugin on again
       And it removes the instance "claude"
       Then the plugin lists nothing as taken out while it was off
-      And Settings → Providers has no instance "plugin_host-probe_claude"
+      And Settings › Providers has no instance "plugin_host-probe_claude"
 
     @mc
-    Scenario: Removing the plugin takes its instances out of Settings → Providers
+    Scenario: Removing the plugin takes its instances out of Settings › Providers
       Given a plugin granted "providers:configure"
       And it put the instance "claude" for Claude named "Claude via the proxy"
       When the plugin is removed from the MC
-      Then Settings → Providers has no instance "plugin_host-probe_claude"
+      Then Settings › Providers has no instance "plugin_host-probe_claude"
 
     @mc
     Scenario: An update that stops asking for the permission takes its instances away
       Given a plugin granted "providers:configure"
       And it put the instance "claude" for Claude named "Claude via the proxy"
       When an update of the plugin no longer asks for "providers:configure"
-      Then Settings → Providers has no instance "plugin_host-probe_claude"
+      Then Settings › Providers has no instance "plugin_host-probe_claude"
 
     @mc
     Scenario: An instance the user deleted stays deleted until the plugin adds it again
       Given a plugin granted "providers:configure"
       And it put the instance "claude" for Claude named "Claude via the proxy"
-      When the user deletes the instance "plugin_host-probe_claude" in Settings → Providers
-      Then Settings → Providers has no instance "plugin_host-probe_claude"
+      When the user deletes the instance "plugin_host-probe_claude" in Settings › Providers
+      Then Settings › Providers has no instance "plugin_host-probe_claude"
       And the plugin lists no instances
       And the plugin lists nothing as taken out while it was off
 
@@ -185,7 +185,7 @@ Feature: Provider instances a plugin adds
     Scenario: An instance the user adds where they deleted the plugin's is theirs
       Given a plugin granted "providers:configure"
       And it put the instance "claude" for Claude named "Claude via the proxy"
-      And the user deleted the instance "plugin_host-probe_claude" in Settings → Providers
+      And the user deleted the instance "plugin_host-probe_claude" in Settings › Providers
       When the user adds an instance of their own as "plugin_host-probe_claude"
       And the user turns the plugin off
       Then the user's instance "plugin_host-probe_claude" is as it was
@@ -198,12 +198,12 @@ Feature: Provider instances a plugin adds
       And the user turns the plugin off
       Then the user's instance "plugin_host-probe_claude" is as it was
 
-  Rule: Settings → Providers shows whose an instance is
+  Rule: Settings › Providers shows whose an instance is
 
     # The instance id carries the plugin's id; the clients do not show it apart yet (hal-c2/hal-c2#1645).
     @desktop @mobile @tui @backlog
     Scenario: An instance a plugin added is marked as the plugin's
       Given the plugin "CLIProxyAPI" added the instance "Claude via CLIProxyAPI"
-      When the user opens Settings → Providers
+      When the user opens Settings › Providers
       Then "Claude via CLIProxyAPI" is marked as added by the plugin "CLIProxyAPI"
       And the user can still rename, switch off or delete it

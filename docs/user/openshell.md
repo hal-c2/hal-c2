@@ -42,7 +42,7 @@ as root in its VM.
 
 ## Set it up
 
-**Settings → Review sandboxes**, on any client connected to the MC, installs the
+**Settings › Review sandboxes**, on any client connected to the MC, installs the
 gateway with **Install**, shows each step as it runs, and then offers **Check**,
 **Rotate certificates** and **Uninstall**; with a gateway you run, **Stop using it**.
 An install on a machine that already has one is an update or a repair. Only a
@@ -158,7 +158,7 @@ environment a gateway of its own with `install`, or run a second gateway for it.
 
 ## When status reports a problem
 
-`status` prints a code with each problem and what to do about it. **Settings →
+`status` prints a code with each problem and what to do about it. **Settings ›
 Review sandboxes**, on any client connected to the MC, shows the same answer, with
 the Settings action that fixes it, so you can see whether reviews can run in a
 sandbox there, and set it up, without a shell on its machine. In Settings, press

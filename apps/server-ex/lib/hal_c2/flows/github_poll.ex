@@ -853,7 +853,7 @@ defmodule HalC2.Flows.GitHubPoll do
     if PullRequests.host_plugin_on?("github") do
       :on
     else
-      {:error, "the GitHub plugin is turned off. Turn it on in Settings → Plugins."}
+      {:error, "the GitHub plugin is turned off. Turn it on in Settings › Plugins."}
     end
   end
 

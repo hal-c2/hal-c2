@@ -127,7 +127,7 @@ defmodule HalC2.TurnLifecycleTest do
     [run] = await_statuses(thread_id, ["failed"])
 
     assert run["failure"] =~ "Claude could not start"
-    assert run["failure"] =~ "Settings → Providers → Claude → Binary path"
+    assert run["failure"] =~ "Settings › Providers › Claude › Binary path"
   end
 
   # A script whose `#!` interpreter is gone cannot be exec'd either. An MC started
@@ -157,7 +157,7 @@ defmodule HalC2.TurnLifecycleTest do
     [run] = await_statuses(thread_id, ["failed"])
 
     assert run["failure"] =~ "Claude could not start"
-    assert run["failure"] =~ "Settings → Providers → Claude → Binary path"
+    assert run["failure"] =~ "Settings › Providers › Claude › Binary path"
   end
 
   # In the agent sandbox the nice prelude outside sees only bubblewrap, which starts;
@@ -198,7 +198,35 @@ defmodule HalC2.TurnLifecycleTest do
     [run] = await_statuses(thread_id, ["failed"])
 
     assert run["failure"] =~ "Claude could not start"
-    assert run["failure"] =~ "Settings → Providers → Claude → Binary path"
+    assert run["failure"] =~ "Settings › Providers › Claude › Binary path"
+  end
+
+  # `systemd-run` reaching no user manager ends a kept program before it ran, with no
+  # exit status: its own words are all there is of why (hal-c2/hal-c2#3631).
+  test "a Claude turn whose scope cannot start says why, and so does the log", %{work: work} do
+    HalC2.Test.Env.put_app(:durable_programs, true)
+    start_supervised!(HalC2.Subprocess.Orphans)
+    %{wrapper: systemd_run} = HalC2.Test.FakeSystemd.install!()
+    on_exit(fn -> HalC2.Test.FakeSystemd.uninstall!() end)
+
+    File.write!(
+      systemd_run,
+      "#!/bin/sh\necho 'Failed to connect to user scope bus' >&2\nexit 1\n"
+    )
+
+    thread_id = create_thread(work, "claudeAgent", "claude-haiku-4-5")
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        {:ok, _} = send_message(thread_id, "m1", "hello")
+        [run] = await_statuses(thread_id, ["failed"])
+
+        assert run["failure"] ==
+                 "Claude ended without an exit status: Failed to connect to user scope bus"
+      end)
+
+    assert log =~ "claude #{thread_id}: "
+    assert log =~ "ended without an exit status: Failed to connect to user scope bus"
   end
 
   # The same for the agents that speak ACP and for Pi: a binary the spawner cannot exec
@@ -213,7 +241,7 @@ defmodule HalC2.TurnLifecycleTest do
     [run] = await_statuses(thread_id, ["failed"])
 
     assert run["failure"] =~ "could not start"
-    assert run["failure"] =~ "Settings → Providers → "
+    assert run["failure"] =~ "Settings › Providers › "
     assert run["failure"] =~ "Binary path"
     refute run["failure"] =~ "exited with code"
   end
@@ -226,7 +254,7 @@ defmodule HalC2.TurnLifecycleTest do
     [run] = await_statuses(thread_id, ["failed"])
 
     assert run["failure"] =~ "Pi could not start"
-    assert run["failure"] =~ "Settings → Providers → Pi → Binary path"
+    assert run["failure"] =~ "Settings › Providers › Pi › Binary path"
   end
 
   # The ACP agents and Pi read the spawner's exit 125, which a script whose
@@ -258,7 +286,7 @@ defmodule HalC2.TurnLifecycleTest do
     [run] = await_statuses(thread_id, ["failed"])
 
     assert run["failure"] =~ "Pi could not start"
-    assert run["failure"] =~ "Settings → Providers → Pi → Binary path"
+    assert run["failure"] =~ "Settings › Providers › Pi › Binary path"
   end
 
   # An ELF file whose loader is missing passes the start check and fails only as it is
@@ -282,7 +310,7 @@ defmodule HalC2.TurnLifecycleTest do
     [run] = await_statuses(thread_id, ["failed"])
 
     assert run["failure"] =~ "Claude could not start"
-    assert run["failure"] =~ "Settings → Providers → Claude → Binary path"
+    assert run["failure"] =~ "Settings › Providers › Claude › Binary path"
   end
 
   @tag skip: @loader == nil && "a static true names no loader"
@@ -308,7 +336,7 @@ defmodule HalC2.TurnLifecycleTest do
     [run] = await_statuses(thread_id, ["failed"])
 
     assert run["failure"] =~ "Pi could not start"
-    assert run["failure"] =~ "Settings → Providers → Pi → Binary path"
+    assert run["failure"] =~ "Settings › Providers › Pi › Binary path"
   end
 
   @tag skip: @loader == nil && "a static true names no loader"
@@ -320,7 +348,7 @@ defmodule HalC2.TurnLifecycleTest do
     [run] = await_statuses(thread_id, ["failed"])
 
     assert run["failure"] =~ "Codex could not start"
-    assert run["failure"] =~ "Settings → Providers → Codex → Binary path"
+    assert run["failure"] =~ "Settings › Providers › Codex › Binary path"
   end
 
   # `true` at `path` with its loader gone, run under `nice` as from an MC at nice 0.

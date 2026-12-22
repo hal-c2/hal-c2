@@ -311,7 +311,7 @@ ShellWindow {
 
                                 anchors.fill: parent
                                 active: wanted
-                                source: wanted ? "TerminalScreen.qml" : ""
+                                source: "TerminalScreen.qml"
 
                                 Connections {
                                     target: terminalScreen.item
