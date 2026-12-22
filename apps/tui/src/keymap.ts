@@ -38,8 +38,25 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       {
         keys: "^X …",
         description:
-          "Leader: n new · k commands · f filter · l panel · a agents · e terminal · s settings · b files · p Spaces · o flows · q resume queue · w allow host",
-        chords: ["ctrl+x", "n", "k", "f", "l", "a", "e", "s", "b", "p", "o", "q", "w"],
+          "Leader: n new · k commands · f filter · l panel · a agents · e terminal · s settings · b files · p Spaces · o flows · q resume queue · g send now · m edit · d remove queued · w allow host",
+        chords: [
+          "ctrl+x",
+          "n",
+          "k",
+          "f",
+          "l",
+          "a",
+          "e",
+          "s",
+          "b",
+          "p",
+          "o",
+          "q",
+          "g",
+          "m",
+          "d",
+          "w",
+        ],
       },
     ],
   },
@@ -59,9 +76,9 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         chords: ["alt+w", "alt+left", "alt+right"],
       },
       {
-        keys: "Ctrl+End",
-        description: "Back to the end of the conversation",
-        chords: ["ctrl+end"],
+        keys: "Ctrl+Home / Ctrl+End",
+        description: "Start / end of the conversation (Home and End stay the prompt's cursor)",
+        chords: ["ctrl+home", "ctrl+end"],
       },
       {
         keys: "Enter",
@@ -188,6 +205,12 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       },
       { keys: "Esc", description: "Back / close", chords: ["escape"] },
       {
+        keys: "^F / ^D",
+        description: "Model picker: favourite / hide the highlighted model, or show a hidden one",
+        chords: ["ctrl+f", "ctrl+d"],
+        actions: ["select.favorite", "select.hide"],
+      },
+      {
         keys: "^P",
         description: "Back to the prompt from any pane · Spaces: the open page's prompt",
         chords: ["ctrl+p"],
@@ -311,6 +334,9 @@ export const LEADER_ACTIONS: ReadonlyArray<{
   { key: "p", title: "Spaces", action: "space.open" },
   { key: "o", title: "Flows", action: "flows.open" },
   { key: "q", title: "Resume the queue", action: "composer.queue.resume" },
+  { key: "g", title: "Send a queued message now", action: "composer.queue.sendNow" },
+  { key: "m", title: "Edit a queued message", action: "composer.queue.edit" },
+  { key: "d", title: "Remove a queued message", action: "composer.queue.remove" },
   { key: "x", title: "Force stop", action: "composer.forceStop" },
   { key: "r", title: "Resume", action: "composer.run.resume" },
   { key: "w", title: "Allow the refused host", action: "composer.notice.allowHost" },
@@ -348,6 +374,7 @@ const COMPOSE: KeymapLayer = {
   "alt+right": "timeline.code.panRight",
   // Plain End stays the prompt's own cursor-to-end.
   "ctrl+end": "timeline.showEnd",
+  "ctrl+home": "timeline.showStart",
   up: "approval.previous",
   down: "approval.next",
   "ctrl+up": "composer.grow",
@@ -429,6 +456,9 @@ export const KEYMAP_LAYERS = {
     down: "select.next",
     return: "select.confirm",
     escape: "select.close",
+    // Chords, not letters: a searchable picker's focused field takes printable keys.
+    "ctrl+f": "select.favorite",
+    "ctrl+d": "select.hide",
   },
   contextMenu: {
     "up, k": "contextMenu.previous",
@@ -747,6 +777,23 @@ export function effectiveChord(
 /** A chord as the key-hint row spells it: "ctrl+k" → "^K", "f2" → "F2". */
 export function chordHint(chord: string): string {
   return chordLabel(chord).replace(/^Ctrl\+/, "^");
+}
+
+/**
+ * A one-row key hint: `parts` joined with " · " in their order, the lowest
+ * `rank` dropped first until the row fits `room` cells (clipped keys read wrong).
+ */
+export function fitHint(
+  parts: ReadonlyArray<{ readonly text: string; readonly rank: number }>,
+  room: number,
+): string {
+  const joined = (list: typeof parts) => list.map((part) => part.text).join(" · ");
+  let kept = parts;
+  while (kept.length > 0 && [...joined(kept)].length > room) {
+    const lowest = kept.reduce((least, part) => (part.rank < least.rank ? part : least));
+    kept = kept.filter((part) => part !== lowest);
+  }
+  return joined(kept);
 }
 
 /**

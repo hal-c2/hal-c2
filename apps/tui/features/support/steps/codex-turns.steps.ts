@@ -2,17 +2,27 @@
 // Codex left open (compactions, searches) with the turn and words a hook's stop as the run's
 // "Interrupted" item (turn_writer.ex); the terminal shows what it projects.
 import { expect } from "bun:test";
+import * as DateTime from "effect/DateTime";
 
 import { step } from "../../steps.ts";
-import { openThread, settle, shownText, timelineText, updateThread } from "../threadWorld.ts";
+import {
+  deferred,
+  openThread,
+  settle,
+  shownText,
+  timelineText,
+  updateThread,
+} from "../threadWorld.ts";
 import {
   addItem,
   itemsOf,
   linesOf,
   lastOf,
+  NOW_MS,
   setItem,
   settleRun,
   startRun,
+  sync,
   turns,
   type TurnWorld,
 } from "../turnWorld.ts";
@@ -27,7 +37,7 @@ import {
   sectionState,
   type SettingsWorld,
 } from "../settingsWorld.ts";
-import { snapshot } from "../world.ts";
+import { pressKey, snapshot, typeText } from "../world.ts";
 
 interface CodexTurnWorld extends TurnWorld, SettingsWorld {
   openItem?: string;
@@ -36,6 +46,13 @@ interface CodexTurnWorld extends TurnWorld, SettingsWorld {
   endsOpenCalls?: (ends: string) => Promise<void>;
   planLimit?: { code: string; message: string };
   codexAccount?: { status: string };
+  goalText?: string;
+  goalSent?: string;
+  goalAfter?: { objective: string; status: string } | null;
+  /** What the MC reports for the limit or refusal the thread shows. */
+  stopMessage?: string;
+  limitResetAt?: string;
+  refusal?: { message: string; where: string };
 }
 
 // --- A hook that stops the turn -------------------------------------------------------------
@@ -349,3 +366,326 @@ step("no image data text is shown", async (ctx: CodexTurnWorld) => {
   expect(screen).not.toContain("base64");
   expect(screen).not.toContain(TOOL_IMAGE_DATA);
 });
+
+// --- Codex's own goal -----------------------------------------------------------------------------
+
+/** The provider thread as the MC keeps it, holding the goal Codex works toward (`/goal`). */
+async function setGoal(ctx: CodexTurnWorld, objective: string, status: string) {
+  const fixture = await turns(ctx);
+  fixture.thread = { ...fixture.thread, activeProviderThreadId: "provider-thread-1" };
+  const now = DateTime.makeUnsafe(new Date(NOW_MS));
+  fixture.providerThreads = [
+    {
+      id: "provider-thread-1",
+      driver: "codex",
+      providerInstanceId: "codex",
+      providerSessionId: null,
+      nativeThreadRef: null,
+      status: "idle",
+      goal: { objective, status, tokensUsed: 0, tokenBudget: null, timeUsedSeconds: 0 },
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+  await sync(ctx);
+}
+
+/** What the goal becomes once the MC has run a `/goal` command on the one it had ("ship the fix"). */
+function goalAfter(input: string) {
+  const argument = input.replace(/^\/goal\s*/, "");
+  if (argument === "clear") return null;
+  if (argument === "pause") return { objective: "ship the fix", status: "paused" };
+  if (argument === "") return { objective: "ship the fix", status: "active" };
+  if (argument === "resume") return { objective: "ship the fix", status: "active" };
+  return { objective: argument, status: "active" };
+}
+
+step(
+  /^the user sends "(\/goal[^"]*)" in a Codex thread$/,
+  async (ctx: CodexTurnWorld, input: string) => {
+    await turns(ctx);
+    // Pause, resume, clear and the bare command act on a goal the thread already has.
+    const had = input !== "/goal ship the fix";
+    await startRun(ctx, 30);
+    await setGoal(ctx, "ship the fix", had && input === "/goal resume" ? "paused" : "active");
+    const sent = deferred();
+    ctx.fake!.override("sendReply", async (...args: unknown[]) => {
+      ctx.goalSent = JSON.stringify(args);
+      // The MC hands the command to Codex and keeps the run open while the goal is active.
+      ctx.goalAfter = goalAfter(input);
+      if (ctx.goalAfter) await setGoal(ctx, ctx.goalAfter.objective, ctx.goalAfter.status);
+      else {
+        (await turns(ctx)).providerThreads = [];
+        await sync(ctx);
+      }
+      sent.resolve();
+    });
+    await typeText(ctx, input);
+    await settle();
+    await pressKey(ctx, "Enter");
+    await settle();
+    if (!ctx.goalSent) {
+      // A "/" opens the command menu: the first Enter picks the command, the next sends it.
+      await pressKey(ctx, "Enter");
+    }
+    await sent.promise;
+  },
+);
+
+const goalRow = (ctx: TurnWorld) => lastOf(ctx, "goal").lines.map((row) => shownText(row.text));
+
+step("a Codex thread is working toward a goal", async (ctx: CodexTurnWorld) => {
+  await turns(ctx);
+  await startRun(ctx, 30);
+  await setGoal(ctx, "ship the fix", "active");
+});
+
+step(
+  "the run ends and Codex does not continue the goal within five seconds",
+  async (ctx: CodexTurnWorld) => {
+    // The MC pauses the goal as the run ends (goals.ex): the provider thread says so.
+    await setGoal(ctx, "ship the fix", "paused");
+    await settleRun(ctx, "completed", 30);
+  },
+);
+
+step("the goal shows as paused", async (ctx: CodexTurnWorld) => {
+  expect(goalRow(ctx)).toEqual(["◎ Goal paused · ship the fix"]);
+  expect(await snapshot(ctx)).toContain("Goal paused · ship the fix");
+});
+
+step("a turn Codex starts for it later is stopped", async (ctx: CodexTurnWorld) => {
+  await startRun(ctx, 5);
+  await addItem(ctx, "run_interrupt_result", { title: "Interrupted", message: "Goal paused" });
+  await settleRun(ctx, "interrupted", 5);
+  expect(ctx.thread!.latestTurn).toMatchObject({ turnId: "run-2", state: "interrupted" });
+  expect(goalRow(ctx)).toEqual(["◎ Goal paused · ship the fix"]);
+});
+
+step("a Codex thread is working toward {string}", async (ctx: CodexTurnWorld, goal: string) => {
+  await turns(ctx);
+  await setGoal(ctx, goal, "active");
+});
+
+step(
+  /^the user sends "(\/goal)" with an objective of ([\d,]+) characters$/,
+  async (ctx: CodexTurnWorld, command: string, count: string) => {
+    const size = Number(count.replaceAll(",", ""));
+    const text = `${command} ${"é".repeat(size)}`;
+    ctx.goalText = text;
+    const grouped = size.toLocaleString("en-US");
+    // The MC refuses it before Codex is asked: the message stays, its run fails, the goal stays.
+    const refused = deferred();
+    ctx.fake!.override("sendReply", async () => {
+      await startRun(ctx, 1);
+      ctx.turns!.messages.at(-1)!.text = text;
+      await addItem(ctx, "error", {
+        status: "failed",
+        failure: {
+          class: "provider_error",
+          code: null,
+          retryable: false,
+          message: `The goal objective has ${grouped} characters; Codex takes at most 4,000. Shorten it and send /goal again. The current goal was not changed.`,
+        },
+      });
+      await settleRun(ctx, "failed", 1);
+      refused.resolve();
+    });
+    await typeText(ctx, text);
+    await settle();
+    await pressKey(ctx, "Enter");
+    await refused.promise;
+  },
+);
+
+step(
+  /^the turn fails saying the objective has ([\d,]+) characters and must be at most ([\d,]+)$/,
+  async (ctx: CodexTurnWorld, count: string, max: string) => {
+    expect(ctx.thread!.latestTurn).toMatchObject({ state: "error" });
+    const shown = itemsOf(ctx, "work").flatMap(linesOf).join(" ").replace(/\s+/g, " ");
+    expect(shown).toContain(`The goal objective has ${count} characters`);
+    expect(shown).toContain(`at most ${max}`);
+    expect((await snapshot(ctx)).replace(/\s+/g, " ")).toContain(`has ${count} characters`);
+  },
+);
+
+step("the message stays in the thread", (ctx: CodexTurnWorld) => {
+  expect(
+    ctx.thread!.messages.filter((message) => message.role === "user").map((m) => m.text),
+  ).toContain(ctx.goalText as string);
+});
+
+step("the thread is still working toward {string}", (ctx: CodexTurnWorld, goal: string) => {
+  expect(goalRow(ctx)).toEqual([`◎ Goal active · ${goal}`]);
+});
+
+// --- A limit or a refusal the MC reports on the thread ---------------------------------------------
+
+/** The thread's shell row as the MC projects it once its latest run stopped with `extra`. */
+async function stopThread(ctx: CodexTurnWorld, message: string, extra: Record<string, unknown>) {
+  if (!ctx.thread) await updateThread(ctx, () => ({}));
+  ctx.fake!.emitShell(
+    shell(
+      [
+        {
+          id: "t1",
+          projectId: "p1",
+          title: "Thread one",
+          updatedAt: "2026-07-13T00:00:00.000Z",
+          session: { status: "error", lastError: message },
+          latestTurn: null,
+          ...extra,
+        },
+      ] as never,
+      [project] as never,
+    ),
+  );
+  await settle();
+}
+
+const noticeText = (ctx: TurnWorld) => itemsOf(ctx, "notice").flatMap(linesOf).join(" ");
+
+// A sharing limit Codex reported as a stream disconnect: the MC fails the run as a usage limit
+// with ChatGPT's code and no reset (sharing_limit.ex), so the thread is limited, not failed.
+step("a turn stops with {string}", async (ctx: CodexTurnWorld, _codexMessage: string) => {
+  const { code, message } = ctx.planLimit!;
+  await stopThread(ctx, message, { lastErrorClass: "usage_limit", lastErrorCode: code });
+});
+
+step("the thread is marked limited, not failed", async (ctx: CodexTurnWorld) => {
+  const notice = noticeText(ctx);
+  expect(notice).toContain(`⚠ ${ctx.planLimit!.message}`);
+  expect(notice).not.toContain("✖");
+  expect(await snapshot(ctx)).toContain("⚠ Your ChatGPT usage limit was reached");
+});
+
+step(
+  "without a reset time from the sharing limit, the user is offered a manual retry",
+  async (ctx: CodexTurnWorld) => {
+    const notice = noticeText(ctx);
+    expect(notice).not.toContain("retry at");
+    expect(notice).toContain("Manage usage");
+    expect(await snapshot(ctx)).not.toContain("retry at");
+  },
+);
+
+step(
+  "an ordinary Codex usage reset is not taken as the sharing limit's reset",
+  async (ctx: CodexTurnWorld) => {
+    // The account's own limits update; the thread's row still has no reset of its own.
+    const { code, message } = ctx.planLimit!;
+    await stopThread(ctx, message, { lastErrorClass: "usage_limit", lastErrorCode: code });
+    expect(await snapshot(ctx)).not.toContain("retry at");
+    expect(noticeText(ctx)).not.toContain("retry at");
+  },
+);
+
+// A proxied limit: Codex's local retry time reaches the thread as the failure's reset.
+step(
+  "the proxy omits the reset from its limits but Codex reports a local retry time",
+  (ctx: CodexTurnWorld) => {
+    // "Nov 11th, 2033 3:37 PM" in Asia/Dhaka, the first minute after it (codex_steps.exs).
+    ctx.limitResetAt = "2033-11-11T09:38:00.000Z";
+  },
+);
+
+step("the thread reaches that limit", async (ctx: CodexTurnWorld) => {
+  await stopThread(ctx, "You've hit your usage limit", {
+    lastErrorClass: "usage_limit",
+    usageLimitResetAt: ctx.limitResetAt,
+  });
+});
+
+step(
+  "the user can resume at the reported time interpreted in Codex's time zone",
+  async (ctx: CodexTurnWorld) => {
+    const [banner] = itemsOf(ctx, "notice");
+    const line = linesOf(banner!)[0]!;
+    // The reset is shown in the terminal's own zone, as the day and minute it names.
+    // 3:37 PM in Dhaka is 09:37Z; Codex drops the seconds, so the MC resets at the minute after.
+    expect(line).toMatch(/^⚠ Usage limit reached · retry at .*:38/);
+    expect(await snapshot(ctx)).toMatch(/Usage limit reached · retry at .*:38/);
+  },
+);
+
+// A managed access policy refuses the thread's settings: the failure explains, not "retry".
+const MANAGED_REFUSAL =
+  "its managed requirements policy does not allow `sandbox_mode` `DangerFullAccess`, which this thread's access mode uses. Switch the thread to an access mode the policy allows.";
+
+step(
+  "a managed Codex policy forbids the thread's approval policy or sandbox mode",
+  async (ctx: CodexTurnWorld) => {
+    await turns(ctx);
+  },
+);
+
+step(
+  /^Codex refuses to (start a turn|open the session) with a constraint error for that setting$/,
+  async (ctx: CodexTurnWorld, where: string) => {
+    ctx.refusal = { message: MANAGED_REFUSAL, where };
+    if (where === "open the session") {
+      // No run starts: the thread's session carries the failure.
+      await stopThread(ctx, MANAGED_REFUSAL, {});
+      return;
+    }
+    await startRun(ctx, 1);
+    await addItem(ctx, "error", {
+      status: "failed",
+      failure: { class: "provider_error", code: null, retryable: false, message: MANAGED_REFUSAL },
+    });
+    await settleRun(ctx, "failed", 1);
+  },
+);
+
+const refusalShown = async (ctx: CodexTurnWorld) => {
+  const rows =
+    ctx.refusal!.where === "open the session"
+      ? noticeText(ctx)
+      : itemsOf(ctx, "work").flatMap(linesOf).join(" ");
+  return { rows: rows.replace(/\s+/g, " "), screen: (await snapshot(ctx)).replace(/\s+/g, " ") };
+};
+
+step(
+  "the turn fails naming the managed policy, the rejected setting and value, and advising another access mode",
+  async (ctx: CodexTurnWorld) => {
+    const { rows, screen } = await refusalShown(ctx);
+    // The pane wraps the text beside the sidebar, so the screen is read for its first words.
+    expect(rows).toContain(MANAGED_REFUSAL);
+    expect(screen).toContain("its managed requirements policy");
+    for (const shown of [rows, screen]) expect(shown).not.toMatch(/retry/i);
+  },
+);
+
+step(
+  "the error hides the requirement file path and the allowed-values list",
+  async (ctx: CodexTurnWorld) => {
+    const { rows, screen } = await refusalShown(ctx);
+    for (const shown of [rows, screen]) {
+      expect(shown).not.toContain("requirements.toml");
+      expect(shown).not.toContain("ReadOnly");
+      expect(shown).not.toContain("allowed set");
+    }
+  },
+);
+
+step("the thread uses Codex's goal for it", async (ctx: CodexTurnWorld) => {
+  // The command went to the MC as typed, not as an ordinary message to the agent.
+  expect(ctx.goalSent).toContain("/goal");
+  if (ctx.goalAfter) {
+    const { objective, status } = ctx.goalAfter;
+    expect(goalRow(ctx)).toEqual([`◎ Goal ${status} · ${objective}`]);
+    expect(await snapshot(ctx)).toContain(`Goal ${status} · ${objective}`);
+  } else {
+    expect(itemsOf(ctx, "goal")).toEqual([]);
+    expect(await snapshot(ctx)).not.toContain("Goal ");
+  }
+});
+
+step(
+  "while a goal is active, Codex's follow-up turns stay in the same run and the thread stays Working",
+  async (ctx: CodexTurnWorld) => {
+    if (ctx.goalAfter?.status !== "active") return;
+    expect(ctx.thread!.latestTurn).toMatchObject({ turnId: "run-1", state: "running" });
+    expect(await snapshot(ctx)).toContain("Working");
+  },
+);

@@ -1204,7 +1204,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     And the selected models and worktree base are preserved
 
   # Upstream #36621: model picks no longer inherit another model’s traits.
-  @backlog @shared @priority-high
+  @shared @priority-high
   Scenario: A newly chosen model starts with its own traits
     Given the current model uses high effort and another model has no remembered traits
     When the user switches to that other model

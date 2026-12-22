@@ -9,6 +9,7 @@
 // as it was sent. The pages read plain objects; nothing here is decoded.
 import {
   type AuthAccessStreamEvent,
+  type EnvironmentTheme,
   type OpenShellOperationState,
   type PluginEntry,
   type ProviderInstanceId,
@@ -35,6 +36,8 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
+import { readSession, SessionRefused } from "./sessionRead.ts";
+
 /** What the limits page pools: this machine's providers and the hubs it reads. */
 export interface UsageLimitsSnapshot {
   readonly providers: ReadonlyArray<ServerProvider>;
@@ -56,7 +59,9 @@ export interface TuiSettingsClient {
   readonly uploadToMc: (relativeUrl: string, bytes: Uint8Array, mimeType: string) => Promise<void>;
   /**
    * The scopes granted to this client's session from `/api/auth/session`, or
-   * null when the MC lists no scopes or is not reachable yet.
+   * null when the MC lists no scopes or is not reachable yet. A slow MC is
+   * asked again with longer waits (`readSession`); one that refuses, or is
+   * still silent after the last, rejects with the reason to show.
    */
   readonly getSessionScopes?: () => Promise<ReadonlyArray<string> | null>;
   /**
@@ -72,6 +77,13 @@ export interface TuiSettingsClient {
    * whenever any client changes them.
    */
   readonly subscribeServerSettings: (onSettings: (settings: ServerSettings) => void) => () => void;
+  /**
+   * The themes this machine publishes (its `themes` folder): the whole set on
+   * each (re)connection, then whenever a file is added, changed or removed.
+   */
+  readonly subscribeEnvironmentThemes: (
+    onThemes: (themes: ReadonlyArray<EnvironmentTheme>) => void,
+  ) => () => void;
   /**
    * This machine's providers and usage hubs, now and whenever either changes.
    * The MC reads its hubs only for clients that follow them, so unsubscribe on leaving.
@@ -156,6 +168,32 @@ export interface TuiSettingsClient {
   ) => () => void;
 }
 
+/** How long a refusal's body is waited on for its reason, in ms. */
+const REFUSAL_BODY_MS = 2_000;
+
+/** The response's JSON body, or null if it is not JSON or does not finish within `ms` or `signal`. */
+export function readBodyWithin(
+  response: Response,
+  ms: number,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  return new Promise((resolve) => {
+    const finish = (value: unknown) => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", giveUp);
+      resolve(value);
+    };
+    const giveUp = () => {
+      finish(null);
+      void response.body?.cancel().catch(() => {});
+    };
+    const timer = setTimeout(giveUp, ms);
+    if (signal?.aborted) return giveUp();
+    signal?.addEventListener("abort", giveUp, { once: true });
+    response.json().then(finish, () => finish(null));
+  });
+}
+
 export function makeTuiSettingsClient(
   runtime: ManagedRuntime.ManagedRuntime<EnvironmentSupervisor, never>,
   origin = "",
@@ -235,20 +273,26 @@ export function makeTuiSettingsClient(
       if (auth?._tag === "Bearer" && auth.token.length > 0) {
         headers.authorization = `Bearer ${auth.token}`;
       }
-      try {
-        const response = await fetch(new URL("/api/auth/session", baseUrl), { headers });
-        if (!response.ok) return null;
-        const body = (await response.json()) as {
+      return readSession(async (signal) => {
+        // A request that fails without an answer is asked again by `readSession`.
+        const response = await fetch(new URL("/api/auth/session", baseUrl), { headers, signal });
+        type Body = {
           authenticated?: unknown;
           scopes?: unknown;
-        } | null;
+          message?: unknown;
+          error?: unknown;
+        };
+        if (!response.ok) {
+          const body = (await readBodyWithin(response, REFUSAL_BODY_MS, signal)) as Body | null;
+          const reason = body?.message ?? body?.error;
+          throw new SessionRefused(typeof reason === "string" ? reason : response.statusText);
+        }
+        const body = (await response.json().catch(() => null)) as Body | null;
         if (!body || typeof body !== "object") return null;
         if (body.authenticated === false) return [];
         if (!Array.isArray(body.scopes)) return null;
         return body.scopes.filter((scope): scope is string => typeof scope === "string");
-      } catch {
-        return null;
-      }
+      });
     },
     // The signed address is its own authorization, like the MC's other upload clients use it.
     uploadToMc: async (relativeUrl, bytes, mimeType) => {
@@ -278,6 +322,35 @@ export function makeTuiSettingsClient(
             Effect.sync(() => {
               if (event.type === "snapshot") onSettings(event.config.settings);
               if (event.type === "settingsUpdated") onSettings(event.payload.settings);
+            }),
+          ),
+        ),
+      ),
+    subscribeEnvironmentThemes: (onThemes) =>
+      drain(
+        Stream.unwrap(
+          Effect.gen(function* () {
+            const supervisor = yield* EnvironmentSupervisor;
+            return SubscriptionRef.changes(supervisor.session);
+          }),
+        ).pipe(
+          // A new connection has a new session: its config stream sends the set again.
+          Stream.switchMap((session) =>
+            Option.isNone(session)
+              ? Stream.empty
+              : session.value
+                  .subscribeServerConfig({ environmentThemes: true })
+                  .pipe(Stream.catchCause(() => Stream.empty)),
+          ),
+          Stream.tap((event) =>
+            Effect.sync(() => {
+              if (event.type === "environmentThemesUpdated") onThemes(event.payload.themes);
+              // An MC from before published themes never sends them: it offers none.
+              if (
+                event.type === "snapshot" &&
+                !event.config.environment.capabilities.environmentThemes
+              )
+                onThemes([]);
             }),
           ),
         ),

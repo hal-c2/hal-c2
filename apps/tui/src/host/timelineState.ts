@@ -34,6 +34,7 @@ import {
   workingElapsedSeconds,
   workingStartedAt,
 } from "../timeline.ts";
+import { parseThreadLink } from "../threadLinks.ts";
 import { linkifyTimelineUrls } from "../timelineLinks.ts";
 import { commandDisplayText, summarizeToolCalls, workspaceRelative } from "../toolSummary.ts";
 import {
@@ -201,7 +202,8 @@ export interface TimelineItem {
     | "fold"
     | "files"
     | "stamp"
-    | "background";
+    | "background"
+    | "goal";
   readonly align: "left" | "right";
   readonly boxed: boolean;
   /** Width of the item's box (the column width unless boxed). */
@@ -262,6 +264,8 @@ export interface TimelineInput {
   readonly copied?: string | null;
   /** The title of another thread of this environment (a message's sender), when it is known. */
   readonly threadTitle?: (threadId: string) => string | null;
+  /** The reasoning effort a thread was started with ("High"), when its model has one. */
+  readonly threadEffort?: (threadId: string) => string | null;
   /** The thread this one is a subagent of. */
   readonly parent?: { readonly threadId: string; readonly title: string } | null;
   /** Width of the conversation pane (border and padding included). */
@@ -315,6 +319,12 @@ const line = (
   payload: unknown = null,
   right: TimelineLine["right"] = null,
 ): TimelineLine => ({ text, action, payload, right, image: null, parts: null });
+
+/** A line of a message's text; one holding a thread link opens that thread when clicked. */
+const textLine = (text: StyledText): TimelineLine => {
+  const url = text.chunks.find((part) => part.link && parseThreadLink(part.link.url))?.link?.url;
+  return url ? line(text, "link.open", { url }) : line(text);
+};
 
 /** A waiting message's status and its controls: Send now, Edit and Remove (no reordering). The status is a part too, since parts replace the line's text when drawn. */
 const SEND_NOW = "⏩ Send now";
@@ -412,6 +422,7 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
         : (input.openTurns ?? new Set()),
     copied: input.copied ?? null,
     threadTitle: input.threadTitle ?? (() => null),
+    threadEffort: input.threadEffort ?? (() => null),
     checkpointByMessage,
     attachments: input.attachments ?? (() => UNAVAILABLE_ATTACHMENT),
     cellPixels: input.cellPixels ?? FALLBACK_CELL_PIXELS,
@@ -513,6 +524,33 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
                 task.description !== undefined &&
                   chunk(` · ${task.description}`, { fg: palette.dim }),
               ),
+            ),
+          ),
+        ],
+        { marginTop: 1 },
+      ),
+    );
+  }
+
+  // Codex's own goal for the thread: what it works toward, and why it is not (paused, limited).
+  const goal = (detail as OrchestrationThread & TuiThreadExtras).goal;
+  if (showingLatest && goal) {
+    items.push(
+      item(
+        "goal",
+        "goal",
+        width,
+        [
+          line(
+            styled(
+              chunk("◎ ", { fg: palette.accent }),
+              chunk(`Goal ${goal.status.replaceAll("_", " ")}`, {
+                fg:
+                  goal.status === "active" || goal.status === "complete"
+                    ? palette.text
+                    : palette.warning,
+              }),
+              chunk(` · ${goal.objective}`, { fg: palette.dim }),
             ),
           ),
         ],
@@ -722,6 +760,7 @@ interface RowContext {
   readonly openTurns: ReadonlySet<string>;
   readonly copied: string | null;
   readonly threadTitle: (threadId: string) => string | null;
+  readonly threadEffort: (threadId: string) => string | null;
   readonly checkpointByMessage: Map<string, OrchestrationCheckpointSummary>;
   readonly attachments: AttachmentPreviews["get"];
   readonly cellPixels: CellPixels;
@@ -1011,7 +1050,7 @@ function pushFoldable(
         bubbleWidth,
         [
           ...head,
-          ...shown.map((text) => line(text)),
+          ...shown.map(textLine),
           ...(canCollapse
             ? [
                 line(styled(chunk(toggle, { fg: palette.dim })), "timeline.message.toggle", {
@@ -1234,7 +1273,7 @@ function replyLines(
       }
       return;
     }
-    lines.push(line(block.text));
+    lines.push(textLine(block.text));
     const table = block.table;
     if (!table || blocks[position + 1]?.table?.index === table.index) return;
     const key = tableKey(table.index);
@@ -1359,10 +1398,27 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
   if (wrapped)
     return [
       line(toolRow(entry, ctx, { label: workLogLabel(entry), preview: null })),
-      ...wrapped.map((row) => line(styled(chunk(`    ${row}`, { fg: ctx.palette.error })))),
+      ...wrapped.map((row) =>
+        line(
+          styled(
+            chunk(`    ${row}`, {
+              fg: entry.tone === "error" ? ctx.palette.error : ctx.palette.dim,
+            }),
+          ),
+        ),
+      ),
     ];
-  if (entry.childThreadId)
-    return [line(text, "thread.open", { key: threadKey(entry.childThreadId) })];
+  if (entry.childThreadId) {
+    // The card names the effort its own thread runs at; a subagent on a model without one names none.
+    const effort = ctx.threadEffort(entry.childThreadId);
+    const row = effort
+      ? toolRow(entry, ctx, {
+          label: workLogLabel(entry),
+          preview: [`${effort} effort`, workLogPreview(entry)].filter(Boolean).join(" · "),
+        })
+      : text;
+    return [line(row, "thread.open", { key: threadKey(entry.childThreadId) })];
+  }
   const changes = fileChanges(entry);
   if (entry.diff && changes.length > 1) {
     // One patch to several files: a row for each, all opening the patch's diff.
@@ -1383,6 +1439,18 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
   const item = entry.item;
   const images = toolImages(item);
   if (images.length > 0) return toolImageLines(String(item?.id), text, images, ctx);
+  const counts = searchCounts(item);
+  if (counts.length > 0) {
+    // A counting search lists each file with its count ("1 match", "3 matches") below the call.
+    return [
+      line(text),
+      ...counts.map((row) =>
+        line(
+          styled(chunk(`    ${clip(row, Math.max(8, ctx.width - 6))}`, { fg: ctx.palette.dim })),
+        ),
+      ),
+    ];
+  }
   if (item?.type !== "command_execution" || typeof item.id !== "string") return [line(text)];
   const id = item.id;
   const open = ctx.view.openCommands.has(id);
@@ -1403,6 +1471,18 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
       line(styled(chunk(`    ${clip(row, Math.max(8, ctx.width - 6))}`, { fg: ctx.palette.dim }))),
     ),
   ];
+}
+
+/** A search's per-file results that carry a count or snippet, as "file  preview". */
+function searchCounts(item: Readonly<Record<string, unknown>> | undefined): string[] {
+  if (item?.type !== "file_search" || !Array.isArray(item.results)) return [];
+  const results = item.results as Array<Record<string, unknown>>;
+  // The MC projects a read as a search for the one file it read: no count to list.
+  if (results.length === 1 && results[0]?.fileName === item.pattern) return [];
+  return results
+    .filter((result) => typeof result.fileName === "string" && typeof result.preview === "string")
+    .slice(0, 8)
+    .map((result) => `${result.fileName}  ${result.preview}`);
 }
 
 /**
@@ -1443,11 +1523,18 @@ function toolImageLines(
 /** Most rows an error's detail takes; a longer one ends in a line saying the rest is cut. */
 const ERROR_DETAIL_ROWS = 40;
 
-/** The rows of an error's detail when the row's own line would clip it; null when it fits. */
+/** A notice the MC titled (`HalC2.ProjectEnvironment`'s, say): its message is there to be read whole. */
+const isTitledNotice = (entry: WorkLogEntry) =>
+  entry.item?.type === "system_notice" && typeof entry.item.title === "string";
+
+/**
+ * The rows of an error's or a titled notice's detail when the row's own line would clip it;
+ * null when it fits.
+ */
 function errorDetailRows(entry: WorkLogEntry, ctx: RowContext): string[] | null {
   const detail = entry.detail?.trim();
-  if (entry.tone !== "error" || !detail || entry.command || entry.childThreadId || entry.diff)
-    return null;
+  if (entry.tone !== "error" && !isTitledNotice(entry)) return null;
+  if (!detail || entry.command || entry.childThreadId || entry.diff) return null;
   const fits =
     !detail.includes("\n") &&
     Bun.stringWidth(detail) <=

@@ -860,7 +860,7 @@ Feature: Repository status and working tree changes
     Then the upstream is "main" with its ahead and behind counts
 
   # Upstream #35780: branches whose names start with a parenthesis are no longer reported as detached.
-  @mc @shared @priority-low @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @priority-low @backlog-desktop @backlog-mobile
   Scenario: A leading parenthesis is part of a branch name
     When the user checks status on branch "(fix)login"
     Then the branch is shown as "(fix)login" with HEAD attached
@@ -881,7 +881,7 @@ Feature: Repository status and working tree changes
     Then it recognizes SSH with host "gitserver"
 
   # Upstream #29625: branch PRs stay matched when a remote has a second push URL.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A second remote URL leaves branch discovery on the fetch host
     Given origin lists a GitHub URL followed by a GitLab mirror
     When the user checks the current branch
