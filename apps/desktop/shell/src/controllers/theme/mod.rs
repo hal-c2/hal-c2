@@ -229,18 +229,16 @@ fn from_file(theme: &Map<String, Json>, source: &'static str) -> Option<Definiti
         return None;
     }
     let appearance = appearance_of(theme.get("appearance"));
-    let mut base = object_of(data.defaults.get(appearance));
-    // The seeded short form: a canvas and an accent, painted over the defaults.
+    // The seeded short form: the palette the guided editor grows from a
+    // canvas and an accent, `colors` on top. Without seeds, `colors` is the
+    // palette (an exported file), over the defaults.
     let seed = |key: &str| canonical_color(string_of(theme.get(key).unwrap_or(&Json::Null)));
-    let seeded = seed("canvas").zip(seed("accent"));
-    if let Some((canvas, accent)) = &seeded {
-        for role in ["canvas", "chrome", "toolbar", "sidebar"] {
-            base.insert(role.into(), json!(canvas));
-        }
-        for role in ["accent", "focus"] {
-            base.insert(role.into(), json!(accent));
-        }
-    }
+    let seeded = seed("canvas")
+        .zip(seed("accent"))
+        .map(|(canvas, accent)| derive_palette(&canvas, &accent))
+        .filter(|palette| !palette.is_empty());
+    let is_seeded = seeded.is_some();
+    let base = seeded.unwrap_or_else(|| object_of(data.defaults.get(appearance)));
     let colors = object_of(theme.get("colors"));
     let mut variants = Map::new();
     for (key, variant) in object_of(theme.get("variants")) {
@@ -254,7 +252,7 @@ fn from_file(theme: &Map<String, Json>, source: &'static str) -> Option<Definiti
         let over = import::overlay(object_of(data.defaults.get(&key)), &variant);
         variants.insert(key, Json::Object(over));
     }
-    if seeded.is_none() && import::overlay(Map::new(), &colors).is_empty() && variants.is_empty() {
+    if !is_seeded && import::overlay(Map::new(), &colors).is_empty() && variants.is_empty() {
         return None;
     }
     let label = match theme.get("label").and_then(Json::as_str) {
@@ -2145,5 +2143,49 @@ impl Themes {
 
     pub fn export_theme(&mut self, engine: &Engine, id: &str, path: &Path) -> bool {
         self.view.export_theme(engine, id, path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn theme(fields: Json) -> Map<String, Json> {
+        object_of(Some(&fields))
+    }
+
+    #[test]
+    fn a_seeded_file_is_derived_with_its_colors_on_top() {
+        let file = theme(json!({
+            "id": "dusk", "name": "Dusk", "appearance": "dark",
+            "canvas": "#1b1626", "accent": "#ff8800",
+            "colors": {"error": "#123456"},
+        }));
+        let definition = from_file(&file, "environment").unwrap();
+        let derived = derive_palette("#1b1626", "#ff8800");
+        for role in [
+            "canvas",
+            "accent",
+            "sidebar",
+            "text",
+            "textMuted",
+            "border",
+            "surfaceRaised",
+        ] {
+            assert_eq!(definition.colors[role], derived[role], "{role}");
+        }
+        assert_eq!(definition.colors["error"], json!("#123456"));
+    }
+
+    #[test]
+    fn an_exported_file_is_its_colors_over_the_defaults() {
+        let file = theme(json!({
+            "id": "plain", "name": "Plain", "appearance": "dark",
+            "colors": {"canvas": "#101010"},
+        }));
+        let definition = from_file(&file, "environment").unwrap();
+        let defaults = object_of(built_ins().defaults.get(DARK));
+        assert_eq!(definition.colors["canvas"], json!("#101010"));
+        assert_eq!(definition.colors["text"], defaults["text"]);
     }
 }

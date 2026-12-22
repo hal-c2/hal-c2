@@ -165,6 +165,8 @@ timeline/tool-calls.feature
 timeline/approvals-and-questions.feature
 providers/claude.feature:A Claude monitor shows as background work, not as a command
 providers/claude.feature:A Claude monitor stays listed while the next turn runs
+providers/opencode.feature:A resumed OpenCode call gets its own completion report
+providers/opencode.feature:OpenCode keeps cached models through an empty startup probe
 providers/pi.feature:A Pi extension notification*
 providers/claude.feature:A nested proxy error cannot set the pool's cooldown
 providers/claude.feature:A proxy cooldown uses the outer reset

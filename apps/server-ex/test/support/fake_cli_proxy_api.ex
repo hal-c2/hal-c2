@@ -12,7 +12,8 @@ defmodule HalC2.Test.FakeCliProxyApi do
   `logs`, `credentials`, `keys`, `access`, `release` files by `v<version>/<file>`, `hold` to keep every release
   download waiting, and `next`, `%{"GET /path" => [{status, body}]}`, answers the next
   requests to a management path gives instead of what it holds) and reads what it was
-  asked with `requests/1`.
+  asked with `requests/1`. Its one call for agents is `GET /v1/models`: `models` are the
+  ids it lists, and `refuse_agents` refuses a client key with that message.
   """
   @behaviour Plug
 
@@ -35,6 +36,8 @@ defmodule HalC2.Test.FakeCliProxyApi do
           config: %{},
           keys: %{},
           access: [],
+          models: [],
+          refuse_agents: nil,
           version: 1,
           latest: "8.1.35",
           release: %{},
@@ -151,6 +154,16 @@ defmodule HalC2.Test.FakeCliProxyApi do
 
       true ->
         management(conn.method, path, conn.query_params, body, if_match(conn), state)
+    end
+  end
+
+  # As v8.1.35 answers a client that is neither Claude Code nor Codex: ids and owners.
+  defp route(%{method: "GET", request_path: "/v1/models"}, _body, state) do
+    if state.refuse_agents do
+      {401, %{"error" => state.refuse_agents}, state}
+    else
+      data = for id <- state.models, do: %{"id" => id, "object" => "model", "owned_by" => "test"}
+      {200, %{"object" => "list", "data" => data}, state}
     end
   end
 
