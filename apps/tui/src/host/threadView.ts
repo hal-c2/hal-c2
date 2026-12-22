@@ -583,6 +583,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const showStart = () => {
     pendingStart = null;
     if (detail && page?.hasMore) {
+      // A "load earlier turns" already out is Home's first page now: Home drives it to the start.
+      pendingOlder = null;
       pendingStart = detail.id;
       if (!page.loadingOlder) client.loadOlderThreadTurns(detail.id as never);
       return;

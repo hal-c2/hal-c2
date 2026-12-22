@@ -308,6 +308,14 @@ Feature: Moving through a thread and following links
 
   # Proved by a TUI step; the desktop and mobile have no step for it yet (hal-c2/hal-c2#213).
   @shared @backlog-desktop @backlog-mobile
+  Scenario: Home while earlier turns are loading still goes to the thread's first message
+    Given a long thread with earlier turns not loaded yet
+    When the user asks for earlier turns and presses Home before they arrive
+    Then the earlier turns are loaded
+    And the thread's first message is in view
+
+  # Proved by a TUI step; the desktop and mobile have no step for it yet (hal-c2/hal-c2#213).
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Home stops asking for earlier turns the MC refuses
     Given a long thread with earlier turns not loaded yet
     When the user presses Home and the MC refuses the earlier turns

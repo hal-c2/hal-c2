@@ -576,8 +576,18 @@ step("the user presses Home", async (ctx: KeyWorld) => {
   await press(ctx, "Ctrl+Home");
 });
 
+// Two pages: the first leaves more behind (and outgrows the window), so Home asks again
+// before it lands.
 step("the earlier turns are loaded", async (ctx: KeyWorld) => {
   expect(recorded(ctx, "loadOlderThreadTurns")).toEqual([[ctx.thread!.id]]);
+  ctx.page = { hasMore: true, loadingOlder: true };
+  await updateThread(ctx, () => ({}));
+  ctx.page = { hasMore: true, loadingOlder: false };
+  await updateThread(ctx, (detail) => ({
+    messages: [...replies(45, "Middle"), ...detail.messages],
+  }));
+  await settle();
+  expect(recorded(ctx, "loadOlderThreadTurns")).toEqual([[ctx.thread!.id], [ctx.thread!.id]]);
   ctx.page = { hasMore: true, loadingOlder: true };
   await updateThread(ctx, () => ({}));
   ctx.page = { hasMore: false, loadingOlder: false };
@@ -586,6 +596,20 @@ step("the earlier turns are loaded", async (ctx: KeyWorld) => {
   }));
   await render(ctx);
 });
+
+step(
+  "the user asks for earlier turns and presses Home before they arrive",
+  async (ctx: KeyWorld) => {
+    ctx.host!.dispatch("timeline.showOlder");
+    await settle();
+    expect(recorded(ctx, "loadOlderThreadTurns")).toEqual([[ctx.thread!.id]]);
+    ctx.page = { hasMore: true, loadingOlder: true };
+    await updateThread(ctx, () => ({}));
+    await press(ctx, "Ctrl+Home");
+    // That request is still out: Home waits on it rather than asking again.
+    expect(recorded(ctx, "loadOlderThreadTurns")).toHaveLength(1);
+  },
+);
 
 step("the thread's first message is in view", async (ctx: KeyWorld) => {
   await settle();
