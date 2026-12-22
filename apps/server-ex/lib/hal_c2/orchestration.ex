@@ -2002,7 +2002,8 @@ defmodule HalC2.Orchestration do
   @doc """
   Stops an idle thread's provider processes and marks its sessions stopped; the
   next run starts them again and resumes the provider's thread. Refused while a
-  run is active, and by a runtime that took a turn since.
+  run is active, and by a runtime that took a turn since. The background work the
+  stopped sessions left running ends with them (`end_left_work/1`).
   """
   def release_session(thread_id, reason \\ nil) do
     released =
@@ -2031,14 +2032,77 @@ defmodule HalC2.Orchestration do
         end
       end)
 
-    if released == :ok, do: stop_session(thread_id), else: released
+    with :ok <- released, :ok <- stop_session(thread_id), do: end_left_work(thread_id)
   end
 
   # Settled means done with the thread: its live session stops, ending the background
   # work it left (a monitor, a dev server, subagents), as archiving's does. A thread
-  # with no runtime left has nothing to stop.
+  # with no runtime left has nothing to stop, only work a dead one left listed.
   defp release_settled(thread_id) do
-    if runtime_pids(thread_id) != [], do: release_session(thread_id, "Thread settled.")
+    if runtime_pids(thread_id) != [],
+      do: release_session(thread_id, "Thread settled."),
+      else: end_left_work(thread_id)
+  end
+
+  # A runtime ends its session's background work as it stops, but one that died
+  # without its terminate/2 (killed, out of memory) never did, and the thread would
+  # read Waiting on it for good (hal-c2#3504). Once no runtime is left, what is still
+  # marked running is that work, whichever turn started it; a replacement session
+  # started since is live, and its work its own. The sidebar row says whether there
+  # is any, without loading the thread. While the MC stops, the work is the next
+  # boot's to continue (`Recovery.stopping?/0`), as the runtimes leave it.
+  defp end_left_work(thread_id) do
+    with false <- HalC2.Orchestration.Recovery.stopping?(),
+         false <- session_running?(thread_id),
+         {"thread", row} <- HalC2.Shell.row(node(), thread_id),
+         [_ | _] <- row["runningBackgroundTasks"] || row["pendingBackgroundTasks"] || [],
+         [_ | _] <-
+           HalC2.Streams.transact(thread_id, :thread, fn state ->
+             changes = left_work(state)
+             {changes, changes}
+           end) do
+      HalC2.Orchestration.NativeSubagent.settle_children(thread_id, "interrupted")
+    end
+
+    :ok
+  end
+
+  @left "Cancelled because the provider's process stopped before the work completed."
+
+  # The background items and provider subagents a stopped session left running, ended
+  # as interrupted; none while a run is active, its process up and the work its own.
+  # A task the thread delegated runs on in its own thread, and a monitor that runs for
+  # the life of a session (`persistent`) is not listed.
+  defp left_work(state) do
+    at = Entities.now()
+    ended = %{"status" => "interrupted", "completedAt" => at, "updatedAt" => at}
+
+    delegated =
+      for {id, %{"origin" => "app_owned"}} <- StreamState.get(state, "subagent"), do: id
+
+    subagents =
+      for %{"origin" => "provider_native"} = subagent <- StreamState.list(state, "subagent"),
+          subagent["status"] in ~w(pending running waiting),
+          kind <- ~w(subagent node),
+          do: upsert(state, kind, subagent["id"], &(&1 && Map.merge(&1, ended)))
+
+    items =
+      for %{"type" => type} = item <- StreamState.list(state, "turn-item"),
+          type in ~w(command_execution dynamic_tool subagent),
+          item["status"] in ~w(pending running waiting),
+          item["nodeId"] not in delegated,
+          not match?(%{"persistent" => true}, item["input"]),
+          do:
+            upsert(
+              state,
+              "turn-item",
+              item["id"],
+              &Map.merge(&1, Map.merge(ended, %{"streaming" => false, "statusDetail" => @left}))
+            )
+
+    if Enum.any?(StreamState.list(state, "run"), &(&1["status"] in @active_statuses)),
+      do: [],
+      else: Enum.reject(subagents ++ items, &is_nil/1)
   end
 
   # A runtime runs under its provider plugin's sessions supervisor (`HalC2.Plugins`).

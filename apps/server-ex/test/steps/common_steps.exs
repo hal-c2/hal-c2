@@ -564,7 +564,8 @@ defmodule HalC2.Steps.Common do
     World.put_client(context, World.client(context))
   end
 
-  # "The thread" is `context.thread` (a title), or the scenario's only thread.
+  # "The thread" is `context.thread` (a title), or the scenario's only thread. As a When,
+  # the user settles it; as a Then, it is settled.
   step "the thread is settled", context do
     title =
       context[:thread] ||
@@ -573,7 +574,12 @@ defmodule HalC2.Steps.Common do
           titles -> flunk("no single thread in this scenario: #{inspect(titles)}")
         end
 
-    World.await_row(World.thread_id(context, title), &(&1["settledOverride"] == "settled"))
+    id = World.thread_id(context, title)
+
+    if match?(%{keyword: "When"}, context[:step]),
+      do: {:ok, _} = HalC2.Orchestration.dispatch(%{"type" => "thread.settle", "threadId" => id})
+
+    World.await_row(id, &(&1["settledOverride"] == "settled"))
     context
   end
 

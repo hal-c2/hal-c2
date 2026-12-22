@@ -918,6 +918,114 @@ defmodule HalC2.Steps.Threads do
     context
   end
 
+  # --- a released session's background work (#3504) -----------------------------------
+
+  @released "Survey"
+
+  # The fake Claude's "in the background" turn ends with a background subagent and a
+  # background command still running in the session; the subagent holds the thread
+  # Waiting.
+  step "a Claude thread ended its turn with background work running in its session",
+       context do
+    # Each session's work is its own, as Claude Code's tool ids are.
+    World.put_os_env("FAKE_CLAUDE_PROCESS_IDS", "1")
+
+    context =
+      context
+      |> World.fake_providers()
+      |> World.launch_on(@released, "claudeAgent", "survey in the background")
+
+    World.await_runs(context, @released, ["completed"])
+    id = World.thread_id(context, @released)
+    row = World.await_row(id, &(length(&1["runningBackgroundTasks"] || []) == 2))
+    assert [_subagent] = row["pendingBackgroundTasks"]
+    Map.put(context, :thread, @released)
+  end
+
+  step "the thread is archived", context do
+    id = World.thread_id(context, context.thread)
+    {:ok, _} = HalC2.Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => id})
+    context
+  end
+
+  # The runtime goes without its terminate/2, as a killed one does, so nothing it ran
+  # ended its work; then the user settles or archives the thread.
+  step "the thread is settled after its process died", context do
+    id = kill_claude_runtime(context)
+    {:ok, _} = HalC2.Orchestration.dispatch(%{"type" => "thread.settle", "threadId" => id})
+    World.await_row(id, &(&1["settledOverride"] == "settled"))
+    context
+  end
+
+  step "the thread is archived after its process died", context do
+    id = kill_claude_runtime(context)
+    {:ok, _} = HalC2.Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => id})
+    context
+  end
+
+  defp kill_claude_runtime(context) do
+    id = World.thread_id(context, context.thread)
+    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, id)
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, _, :killed}, 5_000
+    id
+  end
+
+  # A session idle past its pin (work left running keeps it for `session_max_pin_ms`).
+  step "the thread is released after its session idled", context do
+    World.put_app_env(:session_idle_ms, 0)
+    World.put_app_env(:session_max_pin_ms, 0)
+    assert World.thread_id(context, context.thread) in HalC2.Orchestration.IdleSessions.check()
+    context
+  end
+
+  step "the background work the session took with it is no longer listed", context do
+    id = World.thread_id(context, context.thread)
+    row = World.await_row(id, &((&1["runningBackgroundTasks"] || []) == []))
+    assert row["pendingBackgroundTasks"] == []
+
+    # Its items read as ended in the thread, not as still running.
+    state = World.stream(context, context.thread)
+
+    for item <- HalC2.StreamState.list(state, "turn-item"),
+        item["type"] in ["subagent", "command_execution"],
+        do: refute(item["status"] in ["pending", "running", "waiting"], inspect(item))
+
+    context
+  end
+
+  step "the thread does not read Waiting or offer Stop", context do
+    {_kind, row} = HalC2.Shell.row(node(), World.thread_id(context, context.thread))
+    assert row["activityRunStatus"] == nil
+    assert row["pendingBackgroundTasks"] == []
+    assert row["runningBackgroundTasks"] == []
+    context
+  end
+
+  # The thread's next turn runs in a new session, which leaves work of its own running.
+  step "work a replacement session reported in the meantime stays listed", context do
+    context = World.post_message(context, context.thread, "survey in the background again")
+    World.await_runs(context, context.thread, ["completed", "completed"])
+    id = World.thread_id(context, context.thread)
+    row = World.await_row(id, &(length(&1["runningBackgroundTasks"] || []) == 2))
+    assert [_subagent] = row["pendingBackgroundTasks"]
+
+    # What is listed is the new session's; the released session's stays ended.
+    state = World.stream(context, context.thread)
+    [first, second] = state |> HalC2.StreamState.list("run") |> Enum.sort_by(& &1["ordinal"])
+
+    by_run =
+      state
+      |> HalC2.StreamState.list("turn-item")
+      |> Enum.filter(&(&1["type"] in ["subagent", "command_execution"]))
+      |> Enum.group_by(& &1["runId"], & &1["status"])
+
+    assert Enum.sort(by_run[second["id"]]) == ["running", "running"]
+    refute Enum.any?(by_run[first["id"]], &(&1 in ["pending", "running", "waiting"]))
+    context
+  end
+
   # Today at a wall-clock time, as the ISO text a client sends.
   defp clock(hour, minute),
     do:
