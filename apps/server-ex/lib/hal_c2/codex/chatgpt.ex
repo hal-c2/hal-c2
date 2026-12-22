@@ -13,6 +13,11 @@ defmodule HalC2.Codex.ChatGpt do
   continue on the CLI's account and back; the CLI's own login is never read or
   written.
 
+  A sign-in runs in a home of its own beside that one (`login/4`), and its login
+  reaches the instance's only once the sign-in is kept (`signed_in/2`). One that is
+  cancelled, expires or fails is dropped with its home (`drop/2`), so whatever its
+  Codex writes, and whenever, the instance's own login is not touched.
+
   The account is remembered (`record/1`: its email and plan, and whether it is
   signed in) across sign-outs, so a signed-out instance still names it.
   `move/1` hands the login to another environment of the cluster: a refresh
@@ -21,6 +26,7 @@ defmodule HalC2.Codex.ChatGpt do
 
   require Logger
 
+  alias HalC2.Codex.Home
   alias HalC2.JsonRpc.Connection
   alias HalC2.ProviderUsageLimits, as: Limits
   alias HalC2.ProviderUsageLimits.Codex, as: Usage
@@ -29,6 +35,7 @@ defmodule HalC2.Codex.ChatGpt do
   @authorize "https://auth.openai.com/oauth/authorize"
   @first "Signed in with ChatGPT. Using Codex counts against your ChatGPT plan's usage limits."
   @signed_out "Codex is not signed in. Connect a ChatGPT account in its provider settings."
+  @not_started "Could not start Codex. Check its installation."
   @unauthenticated %{"status" => "unauthenticated", "message" => @signed_out}
 
   @doc """
@@ -84,6 +91,12 @@ defmodule HalC2.Codex.ChatGpt do
   end
 
   defp login_path(instance), do: Path.join(home(instance), "auth.json")
+
+  # The home a sign-in runs in, beside the instance's: `dir_name/1` has no dot, so it is
+  # no other instance's home. The flow's id is cut to keep Codex's socket paths short.
+  defp sign_in_dir(instance, flow_id),
+    do: dir(instance) <> "." <> String.slice(flow_id, 0, 8)
+
   defp secret(instance), do: "codex-chatgpt-" <> dir_name(instance)
 
   @doc """
@@ -150,14 +163,28 @@ defmodule HalC2.Codex.ChatGpt do
   @doc """
   Runs one sign-in (see `HalC2.ProviderAuth`): Codex's link goes to the clients,
   and the sign-in ends when Codex reports it complete and reads the account. The
-  account is `HalC2.ProviderAuth`'s to save (`signed_in/2`), or to drop when the
-  sign-in is not kept (`discard/3`).
+  account and its login are `HalC2.ProviderAuth`'s to save (`signed_in/2`), or to drop
+  when the sign-in is not kept (`drop/2`). However it ends by itself, its Codex has
+  stopped by then.
   """
   def login(instance, _method_id, server, flow_id) do
     first? = record(instance) == nil
+    drop_all(instance)
 
-    with {:ok, conn} <- open(instance),
-         {:ok, %{"authUrl" => url} = started} <-
+    with {:ok, home} <- sign_in_home(instance, flow_id),
+         {:ok, conn} <- open(instance, home) do
+      try do
+        sign_in(conn, server, flow_id, %{first?: first?, home: home})
+      after
+        stop(conn)
+      end
+    else
+      {:error, detail} -> fail(detail)
+    end
+  end
+
+  defp sign_in(conn, server, flow_id, result) do
+    with {:ok, %{"authUrl" => url} = started} <-
            call(conn, "account/login/start", %{"type" => @method}, 30_000),
          {:ok, _pending} <- checked(authorization(url)) do
       interaction = %{
@@ -174,8 +201,7 @@ defmodule HalC2.Codex.ChatGpt do
 
       case call(conn, "account/read", %{"refreshToken" => false}, 30_000) do
         {:ok, %{"account" => %{"type" => "chatgpt"} = account}} ->
-          stop(conn)
-          exit({:shutdown, {:signed_in, %{account: account, first?: first?}}})
+          exit({:shutdown, {:signed_in, Map.put(result, :account, account)}})
 
         _ ->
           fail("Codex finished the ChatGPT sign-in but cannot read the account. Start again.")
@@ -187,10 +213,47 @@ defmodule HalC2.Codex.ChatGpt do
     end
   end
 
+  # Makes the sign-in's own home, owner-only as the instance's is.
+  # The path is under the MC's secrets (`home/1`).
+  # sobelow_skip ["Traversal.FileModule"]
+  defp sign_in_home(instance, flow_id) do
+    # Makes the secrets folder too, owner-only.
+    _ = home(instance)
+    dir = sign_in_dir(instance, flow_id)
+    File.mkdir_p!(dir)
+    File.chmod!(dir, 0o700)
+    {:ok, dir}
+  rescue
+    error in File.Error ->
+      {:error, "The ChatGPT sign-in could not be prepared: " <> Exception.message(error)}
+  end
+
   @doc """
-  Remembers the account a sign-in (`login/4`) connected. The first account ever
-  connected to the instance says what that costs: the message is returned, else nil.
+  Keeps a sign-in (`login/4`): its login becomes the instance's, in one step, and its
+  account is remembered. The first account ever connected to the instance says what that
+  costs: the message is returned, else nil. `{:error, message}` when the login cannot be
+  put in place: the instance keeps the one it had.
+
+  A sign-in from before a release upgrade ran in the instance's own home, so its login is
+  there already.
   """
+  # Both paths are under the MC's secrets (`home/1`).
+  # sobelow_skip ["Traversal.FileModule"]
+  def signed_in(instance, %{home: home} = result) do
+    login = Path.join(home, "auth.json")
+
+    # Owner-only, as Codex writes it.
+    with :ok <- File.chmod(login, 0o600),
+         :ok <- File.rename(login, Path.join(dir(instance), "auth.json")) do
+      signed_in(instance, Map.delete(result, :home))
+    else
+      {:error, reason} ->
+        {:error,
+         "HAL-C2 could not save the ChatGPT login (#{:file.format_error(reason)}). " <>
+           "This Codex keeps the account it had. Check the MC's secrets folder and sign in again."}
+    end
+  end
+
   def signed_in(instance, %{account: account, first?: first?}) do
     remember(instance, account)
     Limits.remember_account(instance, Usage.account(account))
@@ -198,125 +261,56 @@ defmodule HalC2.Codex.ChatGpt do
   end
 
   @doc """
-  What a sign-in starting now finds, noted by `HalC2.ProviderAuth` for `discard/3`:
-  `{:ok, %{login, record}}`, the instance's login (the contents of its file, or nil
-  when there is none) and the account remembered. A login that is there but cannot be
-  read is `{:error, detail}`, and the sign-in does not start: with no note of it, a
-  cancel would remove it. The login is a secret: it stays in the sign-in's state,
-  never in a log or a client's view.
+  Drops a sign-in (`login/4`): its home goes, with any login in it. The instance's own
+  login and the account remembered are not touched. The home's links into the shared Codex
+  home are removed, not followed.
   """
-  # The path is under the MC's secrets (`home/1`).
+  def drop(instance, flow_id), do: remove(sign_in_dir(instance, flow_id))
+
+  # Drops what any earlier sign-in of the instance left: one the MC did not live to end,
+  # or whose Codex would not stop.
+  # The folder is under the MC's secrets (`home/1`).
   # sobelow_skip ["Traversal.FileModule"]
-  def before(instance) do
-    # Read where `home/1` is, without making it: a home that cannot be made has no login.
-    case File.read(Path.join(dir(instance), "auth.json")) do
-      {:ok, login} ->
-        {:ok, %{login: login, record: record(instance)}}
+  defp drop_all(instance) do
+    dir = dir(instance)
+    parent = Path.dirname(dir)
+    names = with {:ok, names} <- File.ls(parent), do: names, else: (_ -> [])
+    prefix = Path.basename(dir) <> "."
+    for name <- names, String.starts_with?(name, prefix), do: remove(Path.join(parent, name))
+    :ok
+  end
 
-      {:error, :enoent} ->
-        {:ok, %{login: nil, record: record(instance)}}
+  # The path is a sign-in's home under the MC's secrets (`sign_in_dir/2`).
+  # sobelow_skip ["Traversal.FileModule"]
+  defp remove(home) do
+    case File.rm_rf(home) do
+      {:ok, _} ->
+        :ok
 
-      {:error, reason} ->
-        {:error,
-         "HAL-C2 could not read this Codex's ChatGPT login (#{:file.format_error(reason)}), " <>
-           "so it cannot sign in over it. Check the MC's secrets folder and try again."}
+      {:error, reason, _file} ->
+        Logger.warning("codex: a sign-in's home was not removed: #{:file.format_error(reason)}")
     end
   end
 
   @doc """
-  Drops the login a sign-in (`login/4`) may have left in the instance's home, which
-  Codex wrote before the sign-in was cancelled or the instance stopped being
-  managed: nothing of it is kept. The login and account the sign-in found
-  (`before/1`) are put back as they were, and with no login then, the remembered
-  account is signed out. With no note of that (`before` nil, a sign-in from before
-  a release upgrade, which remembered its account itself), the login goes and the
-  remembered account is signed out. The account clients are shown follows, so one a
-  usage probe saw while the sign-in ran does not outlive it.
-
-  `:ok`, or `{:error, message}` for the user when what the instance had cannot be
-  put back (the MC's secrets cannot be written): the instance is then signed out, or
-  the message says it may still have the sign-in's login. It never raises, since it
-  runs on the sign-in's process (`HalC2.ProviderAuth`).
+  Drops a sign-in from before a release upgrade, which ran in the instance's own home, and
+  returns what the user has to know, or nil. One that had finished is signed out, its login
+  being the last one written. A login it may have written unfinished cannot be told from
+  the instance's own, refreshed by a session since, so that one stays.
   """
-  def discard(instance, _result, before) do
-    restore(instance, before)
-  rescue
-    error in [File.Error, File.RenameError] ->
-      Logger.error(
-        "codex #{instance}: the ChatGPT account it had before a sign-in " <>
-          "was not put back: #{Exception.message(error)}"
-      )
-
-      not_restored(instance, before, :file.format_error(error.reason))
+  def drop_in_place(instance, true = _finished?) do
+    signed_out(instance)
+    "The sign-in had already finished, so this Codex was signed out."
   end
 
-  # Puts back what the sign-in found, raising a `File` error when it cannot. The record
-  # goes first: a failure after the login is back would otherwise take that login away
-  # (`not_restored/3`).
   # The path is under the MC's secrets (`home/1`).
   # sobelow_skip ["Traversal.FileModule"]
-  defp restore(instance, %{login: login, record: record}) when is_binary(login) do
-    if record, do: put_record(instance, record), else: HalC2.Secrets.delete(secret(instance))
-    put_login!(instance, login)
-    # A login with no account remembered: which one it is waits for the next probe.
-    Limits.remember_account(instance, if(record, do: shown(record), else: %{}))
-    :ok
-  end
-
-  # sobelow_skip ["Traversal.FileModule"]
-  defp restore(instance, %{record: record}) do
-    _ = File.rm(login_path(instance))
-
-    if record,
-      do: put_record(instance, Map.put(record, "signedIn", false)),
-      else: HalC2.Secrets.delete(secret(instance))
-
-    Limits.remember_account(instance, @unauthenticated)
-    :ok
-  end
-
-  # sobelow_skip ["Traversal.FileModule"]
-  defp restore(instance, nil) do
-    _ = File.rm(login_path(instance))
-    seen(instance, nil)
-    Limits.remember_account(instance, @unauthenticated)
-    :ok
-  end
-
-  # What the sign-in found cannot be put back. Its login is removed rather than kept:
-  # the user cancelled it, and maybe signed in with another account than they meant
-  # to, so keeping it would leave Codex on the wrong account. Signed out, they sign in
-  # again with the one they want; when even that removal fails, the message says so.
-  # The path is under the MC's secrets (`home/1`), which is not made again here.
-  # sobelow_skip ["Traversal.FileModule"]
-  defp not_restored(instance, before, reason) do
-    removed? = File.rm(Path.join(dir(instance), "auth.json")) in [:ok, {:error, :enoent}]
-
-    try do
-      record = before && before.record
-      if record, do: put_record(instance, Map.put(record, "signedIn", false))
-    rescue
-      _ in [File.Error, File.RenameError] -> :ok
+  def drop_in_place(instance, false) do
+    if File.exists?(Path.join(dir(instance), "auth.json")) do
+      "It started before HAL-C2 was updated, so this Codex may be signed in with its " <>
+        "account. If it shows an account you do not want, sign out of it."
     end
-
-    if removed?, do: Limits.remember_account(instance, @unauthenticated)
-
-    {:error,
-     "HAL-C2 could not put this Codex's ChatGPT account back as it was before the " <>
-       "sign-in (#{reason}). " <>
-       if(removed?,
-         do: "Codex is signed out: sign in again.",
-         else:
-           "Codex may still be signed in with the account the sign-in connected: " <>
-             "sign out of it."
-       )}
   end
-
-  # The account clients are shown for a remembered one.
-  defp shown(%{"signedIn" => true} = record),
-    do: Usage.account(Map.put(record, "type", "chatgpt"))
-
-  defp shown(_record), do: @unauthenticated
 
   # Writes the instance's login whole, owner-only as Codex writes it. Each write
   # stages its own file, so the login a rename puts in place is the one this write
@@ -475,8 +469,9 @@ defmodule HalC2.Codex.ChatGpt do
   """
   def logout(instance, _session \\ nil) do
     stop_sessions(instance)
+    drop_all(instance)
 
-    case open(instance) do
+    case open(instance, home(instance)) do
       {:ok, conn} ->
         _ = call(conn, "account/logout", nil, 30_000)
         stop(conn)
@@ -517,9 +512,8 @@ defmodule HalC2.Codex.ChatGpt do
   it. The login leaves this environment.
 
   A move commits on each environment only while no sign-in of the instance runs
-  there, and none starts until it is done (`HalC2.ProviderAuth.hold/2`): a sign-in's
-  rollback (`discard/3`) puts back what it found, so one that outlived a move would
-  bring the login back to the source, or take the moved one from the destination.
+  there, and none starts until it is done (`HalC2.ProviderAuth.hold/2`): a sign-in that
+  finished meanwhile would replace the login being moved, or the one just taken.
   """
   def move(%{"instanceId" => instance, "environmentId" => environment}) do
     cond do
@@ -636,36 +630,46 @@ defmodule HalC2.Codex.ChatGpt do
 
   # --- Codex -------------------------------------------------------------------------
 
-  # A fresh, initialized app-server of `instance` in its managed home.
-  defp open(instance) do
+  # A fresh, initialized app-server of `instance` in `home`, the instance's own or a
+  # sign-in's. One that does not initialize has stopped once this returns.
+  defp open(instance, home) do
     Process.flag(:trap_exit, true)
-    env = HalC2.Codex.Home.instance_env(instance)
+    cmd = Usage.command(instance) ++ Home.login_args(instance)
 
-    with {:ok, home} <- HalC2.Codex.Home.env(instance),
-         {:ok, conn} <-
-           Connection.start_link(cmd: Usage.command(instance), handler: self(), env: home ++ env),
-         {:ok, _} <-
-           call(
-             conn,
-             "initialize",
-             %{
-               "clientInfo" => %{
-                 "name" => "hal_c2_desktop",
-                 "title" => "HAL-C2 Desktop",
-                 "version" => "0.1.0"
-               },
-               "capabilities" => %{"experimentalApi" => true}
-             },
-             15_000
-           ) do
-      Connection.notify(conn, "initialized", nil)
-      {:ok, conn}
+    with {:ok, env} <- Home.shadow_env(instance, home),
+         env = env ++ Home.instance_env(instance),
+         {:ok, conn} <- Connection.start_link(cmd: cmd, handler: self(), env: env) do
+      case initialize(conn) do
+        {:ok, _} ->
+          Connection.notify(conn, "initialized", nil)
+          {:ok, conn}
+
+        _ ->
+          stop(conn)
+          {:error, @not_started}
+      end
     else
       {:error, detail} when is_binary(detail) -> {:error, detail}
-      _ -> {:error, "Could not start Codex. Check its installation."}
+      _ -> {:error, @not_started}
     end
   catch
-    :exit, _ -> {:error, "Could not start Codex. Check its installation."}
+    :exit, _ -> {:error, @not_started}
+  end
+
+  defp initialize(conn) do
+    call(
+      conn,
+      "initialize",
+      %{
+        "clientInfo" => %{
+          "name" => "hal_c2_desktop",
+          "title" => "HAL-C2 Desktop",
+          "version" => "0.1.0"
+        },
+        "capabilities" => %{"experimentalApi" => true}
+      },
+      15_000
+    )
   end
 
   defp call(conn, method, params, timeout) do

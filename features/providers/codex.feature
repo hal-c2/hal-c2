@@ -877,7 +877,8 @@ Feature: Codex
 
   # #3562: a ChatGPT sign-in cancelled from a client, or expired, while Codex checked the
   # account kept the login Codex had already written, so the user was signed in although
-  # they cancelled. The MC notes whether the instance had a login before the sign-in.
+  # they cancelled. #3620: Codex could also write it just after the cancel. A sign-in now
+  # runs in a Codex home of its own, and only one that is kept replaces the instance's login.
   @mc
   Scenario Outline: A ChatGPT sign-in that ends unfinished keeps only the login the user already had
     Given <before>

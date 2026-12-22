@@ -4,27 +4,28 @@ defmodule HalC2.ProviderAuthModePropTest do
   login source (`setupMode`), #3491. A flow keeps the way it signs in from its start:
   a switch to the Codex CLI's own login cancels it, and a flow that ends after the
   switch was saved, but before the sign-in's process heard of it, saves nothing
-  (its login is discarded) and ends cancelled, never succeeded. A flow cancelled
-  from settings leaves no login behind, whether it was still waiting, already
-  verifying with its login written, or had just ended. While the instance is on the
-  CLI's login it does not sign in here. Only a flow finished under the
-  mode it started in saves its account. A flow the client cancels, or that expires,
-  whether waiting, verifying or just ended, keeps no login it wrote: the instance
-  has the very login it had when the flow started, or none (#3562), as it does after
-  a switch; a flow from before a release upgrade, which has no note of that, drops
-  only what its ended worker left. The state names the mode's
-  credential owner and methods, flow or not. A release upgrade from before flows
-  kept their kind (`code_change/3`) changes none of this.
+  and ends cancelled, never succeeded. While the instance is on the CLI's login it does
+  not sign in here. Only a flow finished under the mode it started in saves its account.
+  The state names the mode's credential owner and methods, flow or not. A release upgrade
+  from before flows kept their kind (`code_change/3`) changes none of this.
+
+  A flow that is not kept (cancelled by the client or a switch, or expired), whether
+  waiting, verifying or just ended, never changes the login the instance has (#3562,
+  #3620): not with one its Codex wrote before, nor with one it writes while it stops, nor
+  with one it writes after the cancel was answered because it would not stop in time, which
+  the flow then says. Nor does it undo a login another program wrote meanwhile. Nothing it
+  wrote is left beside the instance's login either, once its Codex has stopped. A flow
+  from before a release upgrade signed in in the instance's own home: unfinished, it leaves
+  any login there and says so; finished, it is signed out.
 
   A ChatGPT account moved away (`ChatGpt.move/1`) or moved here (`adopt/3`) goes
-  through `ProviderAuth.hold/2`, so no sign-in's rollback undoes it: neither is
-  committed while a sign-in runs, and no sign-in starts while one is. A login moved
-  away never comes back, and one moved here stays until a sign-in saves another, or
-  writes over it and cannot put it back.
+  through `ProviderAuth.hold/2`: neither is committed while a sign-in runs, and no sign-in
+  starts while one is. A login moved away never comes back, and one moved here stays until
+  a sign-in or another program saves another.
 
-  A rollback that cannot put back what the flow found (the MC's secrets cannot be
-  written, #3619) ends the flow failed with what its `discard/3` says, however the
-  flow ended, and the process lives on; the instance is left signed out.
+  A sign-in whose login cannot be put in place (the MC's secrets cannot be written) ends
+  failed with what `signed_in/2` says, the instance keeping what it had, and the process
+  lives on.
   """
 
   use ExUnit.Case, async: false
@@ -39,19 +40,25 @@ defmodule HalC2.ProviderAuthModePropTest do
   @not_active "This sign-in is no longer active in this client."
   @gone "This sign-in interaction is no longer available."
   @in_progress "Provider setup is already in progress."
+  @not_stopped "has not stopped yet"
 
   defmodule Stub do
     @moduledoc false
     # Stands in for `HalC2.Codex.ChatGpt`: a browser interaction, then, as Codex
     # does, a login written before the sign-in verifies, and an account for the
-    # server to save or discard, each counted. One held (`"hold"`) stays verifying.
-    # Each login written is a new one, numbered; `discard/3` puts back the one
-    # `before/1` noted, or none, unless the disk is broken (`disk/1`): then it
-    # removes the login instead and says so, as `HalC2.Codex.ChatGpt.discard/3` does.
+    # server to save or drop. One held (`"hold"`) stays verifying. Each login written is a
+    # new one, numbered. A sign-in writes its own beside the instance's, under its flow's
+    # id; `signed_in/2` puts it in place, unless the disk is broken (`disk/1`). One an
+    # `upgrade/0` carried (`carried/1`) writes the instance's.
+    #
+    # A process linked to the sign-in stands in for its Codex: when the sign-in is killed it
+    # writes one more login, as Codex may, and stops; a stuck one (`stuck/1`) does so only
+    # once told to (`:go`).
     def methods(_instance), do: {:ok, methods()}
     def methods, do: [%{"id" => "chatgpt", "name" => "C", "type" => "agent"}]
 
     def login(_instance, _method, server, flow_id) do
+      program = spawn_link(fn -> program(flow_id) end)
       interaction = %{"type" => "browser", "id" => "i", "url" => "https://x.test/#{flow_id}"}
       send(server, {:auth_interaction, flow_id, interaction, self()})
 
@@ -63,8 +70,7 @@ defmodule HalC2.ProviderAuthModePropTest do
           60_000 -> exit({:shutdown, {:failed, "The stub was never accepted."}})
         end
 
-      :counters.add(counters(), 4, 1)
-      :counters.put(counters(), 3, :counters.get(counters(), 4))
+      write(flow_id)
       send(server, {:auth_verifying, flow_id})
 
       if action == "hold" do
@@ -74,62 +80,109 @@ defmodule HalC2.ProviderAuthModePropTest do
         end
       end
 
+      # As `HalC2.Codex.ChatGpt.login/4`, it stops its Codex before it ends by itself.
+      Process.unlink(program)
+      Process.exit(program, :kill)
       exit({:shutdown, {:signed_in, flow_id}})
     end
 
-    def signed_in(_instance, _result), do: count(1)
+    defp program(flow_id) do
+      Process.flag(:trap_exit, true)
 
-    def before(_instance), do: {:ok, %{login: login()}}
+      receive do
+        {:EXIT, _worker, _reason} -> :ok
+      after
+        60_000 -> exit(:not_ended)
+      end
 
-    def discard(_instance, _result, before) do
-      count(2)
+      if :ets.lookup(__MODULE__, :stuck) == [{:stuck, true}] do
+        receive do
+          :go -> :ok
+        after
+          30_000 -> exit(:not_told)
+        end
+      end
 
-      if :counters.get(counters(), 5) == 1 do
-        :counters.put(counters(), 3, 0)
-        {:error, not_restored()}
-      else
-        :counters.put(counters(), 3, (before && before.login) || 0)
-        :ok
+      write(flow_id)
+    end
+
+    def signed_in(_instance, flow_id) do
+      cond do
+        in_place?(flow_id) ->
+          saved()
+
+        :ets.lookup(__MODULE__, :disk) == [{:disk, :broken}] ->
+          {:error, not_saved()}
+
+        true ->
+          [{_, login}] = :ets.take(__MODULE__, {:beside, flow_id})
+          put(login)
+          saved()
       end
     end
 
-    def not_restored, do: "The stub could not put the login back."
+    defp saved do
+      :ets.update_counter(__MODULE__, :saved, 1)
+      nil
+    end
 
-    def disk(:ok), do: :counters.put(counters(), 5, 0)
-    def disk(:broken), do: :counters.put(counters(), 5, 1)
+    def drop(_instance, flow_id), do: :ets.delete(__MODULE__, {:beside, flow_id})
+
+    def drop_in_place(_instance, true) do
+      put(nil)
+      "The stub was signed out."
+    end
+
+    def drop_in_place(_instance, false), do: if(login(), do: kept())
+
+    def not_saved, do: "The stub could not put the login in place."
+    def kept, do: "The stub may be signed in."
+
+    def disk(disk), do: :ets.insert(__MODULE__, {:disk, disk})
+    def stuck(stuck?), do: :ets.insert(__MODULE__, {:stuck, stuck?})
+
+    # The sign-in ran in the instance's home all along: what it wrote is the login there.
+    def carried(flow_id) do
+      :ets.insert(__MODULE__, {{:in_place, flow_id}, true})
+      for {_, login} <- :ets.take(__MODULE__, {:beside, flow_id}), do: put(login)
+    end
+
+    defp in_place?(flow_id), do: :ets.member(__MODULE__, {:in_place, flow_id})
+
+    defp write(flow_id) do
+      login = :ets.update_counter(__MODULE__, :written, 1)
+      if in_place?(flow_id), do: put(login), else: beside(flow_id, login)
+    end
+
+    defp beside(flow_id, login), do: :ets.insert(__MODULE__, {{:beside, flow_id}, login})
+    defp put(login), do: :ets.insert(__MODULE__, {:login, login})
 
     # A ChatGPT account moved away: its login leaves the home.
     def move_out do
-      :counters.put(counters(), 3, 0)
+      put(nil)
       :ok
     end
 
-    # One moved here: a new login, numbered with the ones the stub writes.
+    # A login moved here, or written by another program: a new one, numbered with the ones
+    # the stub writes.
     def adopt do
-      :counters.add(counters(), 4, 1)
-      :counters.put(counters(), 3, :counters.get(counters(), 4))
+      put(:ets.update_counter(__MODULE__, :written, 1))
       :ok
     end
 
     def logout(_instance, _session), do: :ok
     def login_key(_instance), do: nil
 
-    def counts, do: {:counters.get(counters(), 1), :counters.get(counters(), 2)}
-
-    # The login the instance's home holds, or nil.
-    def login do
-      case :counters.get(counters(), 3) do
-        0 -> nil
-        login -> login
-      end
+    def new do
+      :ets.new(__MODULE__, [:named_table, :public])
+      :ets.insert(__MODULE__, saved: 0, written: 0, login: nil, disk: :ok, stuck: false)
     end
 
-    defp counters, do: :persistent_term.get({__MODULE__, :counts})
+    def saves, do: :ets.lookup_element(__MODULE__, :saved, 2)
 
-    defp count(index) do
-      :counters.add(counters(), index, 1)
-      nil
-    end
+    # The login the instance's home holds, or nil, and how many sign-ins left one beside it.
+    def login, do: :ets.lookup_element(__MODULE__, :login, 2)
+    def beside, do: length(:ets.match(__MODULE__, {{:beside, :_}, :_}))
   end
 
   property "a sign-in saves its account only under the login source it started in",
@@ -151,6 +204,8 @@ defmodule HalC2.ProviderAuthModePropTest do
             after
               HalC2.Prop.stop_services()
               Application.delete_env(:hal_c2, :provider_auth_module)
+              Application.delete_env(:hal_c2, :provider_auth_stop_ms)
+              :ets.delete(Stub)
             end
             |> aggregate(command_names(cmds))
           end,
@@ -160,26 +215,25 @@ defmodule HalC2.ProviderAuthModePropTest do
     end
   end
 
-  # `flow` is nil, `:waiting` or `:verifying`; `saved` and `discarded` count the
-  # accounts the server saved and dropped, and `login` is which login is written (the
-  # `written`th the stub wrote), or nil. `had` is the login the instance had when the
-  # flow started, `:unknown` for a flow carried across a release upgrade. `gone` are
-  # the logins moved away, and `adopted` the one moved here, until a sign-in saves
-  # another (or a flow from before an upgrade, which knows of none, ends). `disk` is
-  # `:broken` while a rollback cannot put back what its flow found.
+  # `flow` is nil, `:waiting` or `:verifying`; `saved` counts the accounts the server
+  # saved, and `login` is which login the instance has (the `written`th written), or nil.
+  # `beside` is the last login a sign-in wrote beside it, and `in_place` whether the flow was
+  # carried across a release upgrade. `gone` are the
+  # logins moved away. `disk` is `:broken` while a login cannot be put in place. `note` is
+  # what the last call's message must hold, or nil when it ended no flow that has one.
   def initial_state,
     do: %{
       mode: "managed",
       flow: nil,
       phase: "idle",
       saved: 0,
-      discarded: 0,
       login: nil,
       written: 0,
-      had: nil,
+      in_place: false,
+      beside: nil,
       gone: [],
-      adopted: nil,
-      disk: :ok
+      disk: :ok,
+      note: nil
     }
 
   # Mostly what a flow can meet while one runs, and starting one when none does.
@@ -191,6 +245,7 @@ defmodule HalC2.ProviderAuthModePropTest do
       {1, {:call, __MODULE__, :cancel, []}},
       {1, {:call, __MODULE__, :upgrade, []}},
       {1, {:call, __MODULE__, :move, []}},
+      {1, {:call, __MODULE__, :foreign, []}},
       {1, {:call, __MODULE__, :adopt, []}},
       {1, {:call, __MODULE__, :start_during_move, []}},
       {1, {:call, __MODULE__, :disk, [elements([:ok, :broken])]}}
@@ -205,10 +260,12 @@ defmodule HalC2.ProviderAuthModePropTest do
       {1, {:call, __MODULE__, :finish_then_switch, []}},
       {1, {:call, __MODULE__, :switch_then_finish, []}},
       {2, {:call, __MODULE__, :cancel, []}},
+      {2, {:call, __MODULE__, :cancel_stuck, []}},
       {2, {:call, __MODULE__, :finish_then_cancel, []}},
       {2, {:call, __MODULE__, :expire, []}},
       {1, {:call, __MODULE__, :upgrade, []}},
       {1, {:call, __MODULE__, :move, []}},
+      {1, {:call, __MODULE__, :foreign, []}},
       {1, {:call, __MODULE__, :adopt, []}},
       {1, {:call, __MODULE__, :disk, [elements([:ok, :broken])]}}
     ])
@@ -221,29 +278,28 @@ defmodule HalC2.ProviderAuthModePropTest do
       when op in [:finish_then_switch, :switch_then_finish, :finish_then_cancel],
       do: state.flow == :waiting
 
+  # A flow in the instance's own home is not told apart from a program that stays: the
+  # cancel says its login may be there, whenever it was written.
+  def precondition(state, {:call, _, :cancel_stuck, []}),
+    do: state.flow != nil and not state.in_place
+
   def precondition(state, {:call, _, :expire, []}), do: state.flow != nil
   def precondition(state, {:call, _, :start_during_move, []}), do: state.flow == nil
 
   def precondition(_state, _call), do: true
 
-  def next_state(state, _result, call), do: expect(state, call) |> elem(1)
+  def next_state(state, _result, call), do: expect(%{state | note: nil}, call) |> elem(1)
 
   def postcondition(state, call, {result, auth}) do
-    {reply, next} = expect(state, call)
+    {reply, next} = expect(%{state | note: nil}, call)
 
     result == reply and auth["phase"] == next.phase and
-      Stub.counts() == {next.saved, next.discarded} and Stub.login() == next.login and
+      Stub.saves() == next.saved and Stub.login() == next.login and
       Stub.login() not in next.gone and
-      (next.flow != nil or next.adopted == nil or Stub.login() == next.adopted) and
+      Stub.beside() == if(next.flow == :verifying and not next.in_place, do: 1, else: 0) and
       ProviderAuth.changing?(@instance) == (next.flow != nil) and
       {auth["credentialOwner"], auth["methods"]} == idle(next.mode) and
-      rolled_back?(state, next, auth)
-  end
-
-  # A flow whose rollback ran ends saying it failed exactly when the disk was broken.
-  defp rolled_back?(state, next, auth) do
-    next.discarded == state.discarded or
-      auth["message"] == Stub.not_restored() == (state.disk == :broken)
+      (next.note == nil or auth["message"] =~ next.note)
   end
 
   # Who keeps the instance's credentials, and how it signs in here.
@@ -260,14 +316,30 @@ defmodule HalC2.ProviderAuthModePropTest do
     do: {{:error, @not_here}, state}
 
   defp expect(%{flow: nil} = state, {:call, _, :start, []}),
-    do: {{:ok, "starting"}, %{state | flow: :waiting, phase: "waiting", had: state.login}}
+    do: {{:ok, "starting"}, %{state | flow: :waiting, phase: "waiting", in_place: false}}
 
   defp expect(state, {:call, _, :start, []}), do: {{:ok, state.phase}, state}
 
-  defp expect(%{flow: :waiting} = state, {:call, _, :finish, ["accept"]}),
-    do:
-      {{:ok, "waiting"},
-       %{wrote(state) | flow: nil, phase: "succeeded", saved: state.saved + 1, adopted: nil}}
+  # The sign-in is kept: its login is the instance's, unless it cannot be put in place.
+  defp expect(
+         %{flow: :waiting, disk: :broken, in_place: false} = state,
+         {:call, _, :finish, ["accept"]}
+       ),
+       do:
+         {{:ok, "waiting"}, %{wrote(state) | flow: nil, phase: "failed", note: Stub.not_saved()}}
+
+  defp expect(%{flow: :waiting} = state, {:call, _, :finish, ["accept"]}) do
+    login = state.written + 1
+
+    {{:ok, "waiting"},
+     %{
+       wrote(state)
+       | flow: nil,
+         phase: "succeeded",
+         saved: state.saved + 1,
+         login: login
+     }}
+  end
 
   defp expect(%{flow: :waiting} = state, {:call, _, :finish, ["hold"]}),
     do: {{:ok, "waiting"}, %{wrote(state) | flow: :verifying, phase: "verifying"}}
@@ -277,17 +349,18 @@ defmodule HalC2.ProviderAuthModePropTest do
 
   defp expect(state, {:call, _, :finish, [_action]}), do: {{:error, @not_active}, state}
 
-  # Leaving the managed mode ends its flow, and a flow cancelled from settings leaves
-  # no login behind, whatever it had reached.
+  # Leaving the managed mode ends its flow, which keeps nothing, whatever it had reached.
   defp expect(%{flow: flow} = state, {:call, _, :set_mode, ["existing"]}) when flow != nil,
-    do: {:ok, switched_away(state)}
+    do: {:ok, %{unkept(state, "cancelled") | mode: "existing"}}
 
   defp expect(state, {:call, _, :set_mode, [mode]}), do: {:ok, %{state | mode: mode}}
 
   defp expect(%{flow: nil} = state, {:call, _, :upgrade, []}), do: {:ok, state}
 
   defp expect(state, {:call, _, :upgrade, []}),
-    do: {:ok, %{state | had: :unknown, adopted: nil}}
+    do: {:ok, carried(state)}
+
+  defp expect(state, {:call, _, :foreign, []}), do: {:ok, another(state)}
 
   # An account is not moved in or out while a sign-in runs, and no sign-in starts
   # while a move is being committed.
@@ -297,8 +370,7 @@ defmodule HalC2.ProviderAuthModePropTest do
 
   defp expect(state, {:call, _, :move, []}), do: {:ok, moved(state)}
 
-  defp expect(state, {:call, _, :adopt, []}),
-    do: {:ok, %{wrote(state) | adopted: state.written + 1}}
+  defp expect(state, {:call, _, :adopt, []}), do: {:ok, another(state)}
 
   defp expect(state, {:call, _, :start_during_move, []}) do
     refused = if state.mode == "managed", do: @in_progress, else: @not_here
@@ -310,55 +382,55 @@ defmodule HalC2.ProviderAuthModePropTest do
 
   defp expect(%{flow: nil} = state, {:call, _, :cancel, []}), do: {{:error, @not_active}, state}
 
-  # A flow the client cancels, or that expires, leaves the instance the login it had;
-  # one from before a release upgrade knows of none it did not end with.
   defp expect(state, {:call, _, :cancel, []}), do: answered(unkept(state, "cancelled"))
+
+  defp expect(state, {:call, _, :cancel_stuck, []}),
+    do: answered(%{unkept(state, "cancelled") | note: @not_stopped})
 
   defp expect(state, {:call, _, :expire, []}), do: {:ok, unkept(state, "failed")}
 
   # The sign-in wrote its login and ended before its process heard of the cancel.
   defp expect(state, {:call, _, :finish_then_cancel, []}),
-    do: answered(dropped(wrote(state), "cancelled"))
+    do: answered(finished(state))
 
   defp expect(state, {:call, _, op, []}) when op in [:finish_then_switch, :switch_then_finish],
-    do: {:ok, switched_away(wrote(state))}
-
-  defp switched_away(state), do: %{dropped(state, "cancelled") | mode: "existing"}
-
-  defp unkept(%{had: :unknown} = state, phase), do: %{state | flow: nil, phase: phase}
-  defp unkept(state, phase), do: dropped(state, phase)
+    do: {:ok, %{finished(state) | mode: "existing"}}
 
   # A cancel answers with the phase the flow ended in.
   defp answered(state), do: {{:ok, state.phase}, state}
 
-  # The login the flow found is back, and none when it found none or no note of it.
-  # On a broken disk none is, not even one moved here before the flow started (the
-  # sign-in wrote over it), and the flow ends failed.
-  defp dropped(%{disk: :broken} = state, _phase),
-    do: %{
-      state
-      | flow: nil,
-        phase: "failed",
-        discarded: state.discarded + 1,
-        login: nil,
-        adopted: nil
-    }
-
-  defp dropped(state, phase) do
-    had = if state.had == :unknown, do: nil, else: state.had
-    %{state | flow: nil, phase: phase, discarded: state.discarded + 1, login: had}
+  # A flow ended while its sign-in ran, whose Codex wrote one more login as it stopped.
+  # The instance's own is as it was, unless the flow ran in its home.
+  defp unkept(state, phase) do
+    state = wrote(state)
+    note = if state.in_place, do: Stub.kept()
+    %{state | flow: nil, phase: phase, note: note}
   end
 
-  defp moved(state),
-    do: %{
-      state
-      | login: nil,
-        gone: Enum.reject([state.login | state.gone], &is_nil/1),
-        adopted: nil
-    }
+  # A flow cancelled once its sign-in had succeeded: signed out if it ran in the
+  # instance's home, else the instance's login is as it was.
+  defp finished(state) do
+    state = wrote(state)
+    login = if state.in_place, do: nil, else: state.login
+    %{state | flow: nil, phase: "cancelled", login: login}
+  end
 
-  # The stub wrote a new login.
-  defp wrote(state), do: %{state | written: state.written + 1, login: state.written + 1}
+  # The sign-in ran in the instance's home, so the login a verifying one wrote last is there.
+  defp carried(%{flow: :verifying, in_place: false} = state),
+    do: %{state | in_place: true, login: state.beside}
+
+  defp carried(state), do: %{state | in_place: true}
+
+  defp moved(state),
+    do: %{state | login: nil, gone: Enum.reject([state.login | state.gone], &is_nil/1)}
+
+  # The flow's sign-in wrote a new login: beside the instance's, or in its place for one
+  # carried across an upgrade.
+  defp wrote(%{in_place: true} = state), do: another(state)
+  defp wrote(state), do: %{state | written: state.written + 1, beside: state.written + 1}
+
+  # The instance has a new login.
+  defp another(state), do: %{state | written: state.written + 1, login: state.written + 1}
 
   # --- commands: each answers `{reply, the state the server now holds}` ------------
 
@@ -388,8 +460,8 @@ defmodule HalC2.ProviderAuthModePropTest do
         "response" => %{"type" => "browser", "action" => action}
       })
 
-    phase = if action == "accept", do: "succeeded", else: "verifying"
-    if match?({:ok, _}, reply), do: await(&(&1["flowId"] == flow and &1["phase"] == phase))
+    phases = if action == "accept", do: ["succeeded", "failed"], else: ["verifying"]
+    if match?({:ok, _}, reply), do: await(&(&1["flowId"] == flow and &1["phase"] in phases))
     {short(reply), auth()}
   end
 
@@ -440,6 +512,39 @@ defmodule HalC2.ProviderAuthModePropTest do
 
   def cancel do
     {short(ProviderAuth.cancel(%{"instanceId" => @instance, "flowId" => flow_id()})), auth()}
+  end
+
+  # A cancel whose Codex does not stop in time: it is answered meanwhile, and the login
+  # Codex writes after that goes once it has stopped.
+  def cancel_stuck do
+    server = server()
+    %{id: flow, worker: worker} = :sys.get_state(server).flow
+    {:links, links} = Process.info(worker, :links)
+    [program] = Enum.filter(links, &(is_pid(&1) and &1 != server))
+    ref = Process.monitor(program)
+    Application.put_env(:hal_c2, :provider_auth_stop_ms, 20)
+    Stub.stuck(true)
+    reply = ProviderAuth.cancel(%{"instanceId" => @instance, "flowId" => flow})
+    Application.delete_env(:hal_c2, :provider_auth_stop_ms)
+    Stub.stuck(false)
+    send(program, :go)
+
+    receive do
+      {:DOWN, ^ref, :process, ^program, _} -> :ok
+    after
+      5_000 -> raise "the sign-in's Codex did not stop"
+    end
+
+    # The process was told of the stop before this call, so it has dropped the login.
+    %{leaving: leaving} = :sys.get_state(server)
+    if leaving != %{}, do: raise("a stopped Codex is still waited for")
+    {short(reply), auth()}
+  end
+
+  # Another program writes the instance's login, as a session refreshing it does.
+  def foreign do
+    Stub.adopt()
+    {:ok, auth()}
   end
 
   # The disk breaks, or is mended, under the MC's secrets.
@@ -512,7 +617,8 @@ defmodule HalC2.ProviderAuthModePropTest do
   end
 
   # The process from before is suspended, given the state it had then (no settings
-  # watch, no kind of its own or its flow's), and migrated as a relup does.
+  # watch, no kind of its own or its flow's, the sign-in in the instance's own home), and
+  # migrated as a relup does.
   def upgrade do
     server = server()
     mode = if :sys.get_state(server).kind == :codex, do: "managed", else: "existing"
@@ -520,7 +626,11 @@ defmodule HalC2.ProviderAuthModePropTest do
     HalC2.Settings.unwatch(server)
 
     :sys.replace_state(server, fn state ->
-      Map.update!(Map.delete(state, :kind), :flow, &(&1 && Map.drop(&1, [:kind, :before])))
+      if state.flow, do: Stub.carried(state.flow.id)
+
+      state
+      |> Map.drop([:kind, :leaving])
+      |> Map.update!(:flow, &(&1 && Map.drop(&1, [:kind, :in_place?])))
     end)
 
     :ok = :sys.change_code(server, ProviderAuth, :old, [])
@@ -589,7 +699,7 @@ defmodule HalC2.ProviderAuthModePropTest do
   defp start_case do
     HalC2.Prop.scratch_home("provider-auth-mode")
     Application.put_env(:hal_c2, :provider_auth_module, Stub)
-    HalC2.PersistentTerm.put({Stub, :counts}, :counters.new(5, []))
+    Stub.new()
 
     HalC2.Prop.start_services([
       HalC2.Settings,

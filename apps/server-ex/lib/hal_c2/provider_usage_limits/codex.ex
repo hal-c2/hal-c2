@@ -351,10 +351,11 @@ defmodule HalC2.ProviderUsageLimits.Codex do
   defp with_app_server(instance, fun) do
     Process.flag(:trap_exit, true)
     env = HalC2.Codex.Provider.app_server_env(HalC2.Codex.Home.instance_env(instance))
+    cmd = command(instance) ++ HalC2.Codex.Home.login_args(instance)
 
     with {:ok, home} <- HalC2.Codex.Home.env(instance),
          {:ok, conn} <-
-           Connection.start_link(cmd: command(instance), handler: self(), env: home ++ env) do
+           Connection.start_link(cmd: cmd, handler: self(), env: home ++ env) do
       try do
         with {:ok, _} <-
                call(
