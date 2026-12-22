@@ -50,15 +50,16 @@ defmodule HalC2.ClaudeLiveSelectionTest do
   end
 
   # The queued message's pick lives on its run, which the promote never handed the
-  # runtime: the running turn kept its model. Sonnet 5.5 runs with Sonnet 5's options,
-  # at high effort, which the pick keeps (a dropped effort needs a new process). Haiku
-  # 5.5 needs Claude Code 2.1.293.
+  # runtime: the running turn kept its model. The made-up Sonnet 5.9 is not in the
+  # manifest and runs with Sonnet 5's options (`HalC2.Claude.Provider.launch/3`), at
+  # high effort, which the pick keeps (a dropped effort needs a new process). Haiku 5.5
+  # needs Claude Code 2.1.293.
   test "a queued message promoted into the running turn switches it to its model",
        %{context: context} do
     File.write!(Path.join(context.fakes.dir, "claude.version"), "2.1.293")
     World.put_os_env("FAKE_CLAUDE_VERSION", "2.1.293")
     World.reset_provider_caches()
-    context = running_on(context, "claude-sonnet-5-5", [])
+    context = running_on(context, "claude-sonnet-5-9", [])
     [active] = World.runs(context, @thread)
     session = :sys.get_state(runtime(context)).session
 

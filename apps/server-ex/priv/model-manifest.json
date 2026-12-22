@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-22T00:00:00Z",
+  "updatedAt": "2026-12-22T12:00:00Z",
   "compatibility": [
     {
       "driver": "opencode",
@@ -748,6 +748,15 @@
               "minVersion": "2.1.354"
             }
           }
+        },
+        {
+          "slug": "claude-sonnet-5-5",
+          "name": "Claude Sonnet 5.5",
+          "aliases": ["sonnet-5.5", "claude-sonnet-5.5"],
+          "status": "current",
+          "releasedAt": "2026-09-28",
+          "profile": "fable-5",
+          "adapter": { "claudeCode": { "minVersion": "2.1.284" } }
         },
         {
           "slug": "claude-sonnet-5",
