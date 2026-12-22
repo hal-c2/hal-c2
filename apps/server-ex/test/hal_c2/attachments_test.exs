@@ -647,6 +647,51 @@ defmodule HalC2.AttachmentsTest do
     end
   end
 
+  # A provider runtime builds the prompt (`prompt_text/2`) in the process a stop is sent
+  # to: a document read there kept the stop waiting, up to the read's 15 s deadline.
+  describe "a document's text" do
+    test "is read as it is uploaded, and goes with every copy, so the prompt reads none" do
+      bytes = HalC2.Test.Documents.docx(HalC2.Test.Documents.docx_paragraph("Launch on Friday"))
+
+      {:ok, %{"attachmentId" => id, "relativeUrl" => "/api/attachments/upload/" <> token}} =
+        Attachments.create_upload_url(%{
+          "type" => "file",
+          "name" => "plan.docx",
+          "mimeType" => "application/octet-stream",
+          "sizeBytes" => byte_size(bytes)
+        })
+
+      :ok = Attachments.store(token, bytes)
+      assert File.read!(Attachments.path(%{"id" => id}) <> ".txt") == "Launch on Friday\n"
+
+      doc = %{
+        "type" => "file",
+        "id" => id,
+        "name" => "plan.docx",
+        "sizeBytes" => byte_size(bytes)
+      }
+
+      {:ok, [claimed]} = Attachments.claim("t", [doc])
+      {:ok, [forked]} = Attachments.copy_into("t2", [claimed])
+      {:ok, copied} = Attachments.copy("t3", claimed["id"])
+
+      for attachment <- [claimed, forked, %{"id" => copied}] do
+        path = Attachments.path(attachment)
+        # Read now, the document would give no text.
+        File.write!(path, "PK damaged")
+        prompt = Attachments.prompt_text("", [%{type: "file", name: "plan.docx", path: path}])
+
+        assert prompt =~ "(text extracted to: #{path}.txt)"
+        assert File.read!(path <> ".txt") == "Launch on Friday\n"
+      end
+
+      # A refused message's copy goes with its text.
+      {:ok, refused} = Attachments.claim("t", [doc])
+      :ok = Attachments.release([doc], refused)
+      assert Path.wildcard(Path.join(Attachments.dir(), hd(refused)["id"] <> ".*")) == []
+    end
+  end
+
   describe "copy_into/2" do
     test "a thread gets its own copy of another thread's file, which outlives that thread's" do
       {:ok, _text, [file]} = Attachments.fold_long_text("t1", String.duplicate("x", 120_001), [])
