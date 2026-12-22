@@ -178,7 +178,7 @@ pub fn register(steps: &mut Steps) {
         "the user cancels the scheduled continuation in that thread",
         |world, _, _| {
             // The banner's own control, on while it is scheduled.
-            world.dispatch("limitRecovery.resume", json!({}))?;
+            world.dispatch("limitRecovery.resume", banner(world)["resume"].clone())?;
             world.sync()
         },
     );

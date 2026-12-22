@@ -199,3 +199,4 @@ navigation/layout.feature:Shrinking the window under 1400 pixels*
 composer/prompt-links.feature:A prompt link opens a draft and never sends it
 composer/prompt-links.feature:A prompt link cannot change how the thread runs*
 composer/prompt-links.feature:A prompt link asks before replacing*
+threads/limited-threads.feature:A stopped limited thread's scheduled resume*
