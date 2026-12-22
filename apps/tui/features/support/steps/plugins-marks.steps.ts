@@ -1,17 +1,41 @@
 // plugins/plugin-contributions.feature, "A plugin's threads look like what they are" and
 // "A plugin fills the shell's named places" (sidebar.sections): the marks, headers and sections
 // an MC's plugins add around the threads (src/host/pluginParts.ts, Conversation and Sidebar).
-// The fake MC is features/support/mcPluginWorld.ts.
+// The fake MC is features/support/mcPluginWorld.ts. The scenarios name code-review, whose
+// mark and header the terminal draws itself from its `threads` topic (src/host/reviewThreads.ts),
+// so the fake plugin publishes a review for the thread as the real one does.
 import { expect } from "bun:test";
 
 import { threadKey } from "../../../src/host/sidebarState.ts";
 import { step } from "../../steps.ts";
 import { shell } from "../fakeClient.ts";
 import { plugin, republish, type McPluginWorld, state } from "../mcPluginWorld.ts";
+import { mc } from "../settingsWorld.ts";
 import { listedTitles, selectThread } from "../threadUi.ts";
 import { boot, findObject, settle, snapshot } from "../world.ts";
 
 const THREAD = { id: "t-review", title: "Security review" };
+
+/** The thread's review as code-review's `threads` topic has it (`threads/1` in its MC). */
+const REVIEW = {
+  key: "acme/api#12",
+  repository: "acme/api",
+  number: 12,
+  title: "Add rate limits",
+  url: "https://github.com/acme/api/pull/12",
+  headBranch: "feature/12",
+  baseBranch: "main",
+  status: "waiting",
+  verdict: "request-changes",
+  error: null,
+  publishError: null,
+  sandboxed: false,
+  carried: null,
+  version: "v1",
+};
+/** What the terminal draws for REVIEW: the row's mark and the header's title. */
+const REVIEW_MARK = "[Changes]";
+const REVIEW_TITLE = "Review of #12 Add rate limits";
 
 interface MarksWorld extends McPluginWorld {
   /** The threads the plugin started, as the shell lists them. */
@@ -21,15 +45,18 @@ interface MarksWorld extends McPluginWorld {
 const HEADER = "ui/ReviewHeader.qml";
 const SECTION = "slots/Section.qml";
 
-/** A header as a plugin writes it for the terminal: QtQuick types only, given the thread. */
+/**
+ * A header as a plugin writes it for the terminal: QtQuick types only, given the thread. The
+ * terminal draws code-review's header itself, so this one is never shown for its threads.
+ */
 const headerSource = `import QtQuick
 
 Item {
-    objectName: "reviewHeader"
+    objectName: "fakeKindHeader"
     property var plugin
     property var thread
     flexDirection: "column"
-    Text { objectName: "reviewHeaderText"; text: "Reviewing " + (thread ? thread.title : "") }
+    Text { objectName: "fakeKindHeaderText"; text: "Plugin part for " + (thread ? thread.title : "") }
 }
 `;
 
@@ -53,6 +80,7 @@ async function startThread(ctx: MarksWorld, id: string, listed: boolean): Promis
     ],
   };
   state(ctx).files.set(HEADER, headerSource);
+  mc(ctx).emitPluginTopic("", id, "threads", { [THREAD.id]: REVIEW });
   (ctx.pluginThreads ??= []).push({
     id: THREAD.id,
     projectId: "p1",
@@ -86,7 +114,8 @@ step("the thread list is shown", showShell);
 
 step("the thread's row shows the mark {string} gives {string} threads", async (ctx: MarksWorld) => {
   expect(listedTitles(ctx)).toContain(THREAD.title);
-  expect(await snapshot(ctx)).toContain("[review]");
+  // The sidebar cuts the title short; the mark is drawn before it on the row's second line.
+  expect(await snapshot(ctx)).toContain(`${REVIEW_MARK} ${THREAD.title.slice(0, 8)}`);
 });
 
 step("the user opens that thread", async (ctx: MarksWorld) => {
@@ -97,18 +126,20 @@ step("the user opens that thread", async (ctx: MarksWorld) => {
 step(
   "the plugin's header for {string} threads is shown above the conversation",
   async (ctx: MarksWorld) => {
+    // The terminal's own review header (Conversation.qml), in place of the plugin's part.
     const header = findObject(ctx, "reviewHeader");
     expect(header.get("visible")).toBe(true);
     const pane = (findObject(ctx, "conversationPane") as unknown as Located).renderable;
     const at = (header as unknown as Located).renderable;
     expect(at.y).toBeGreaterThanOrEqual(pane.y);
     expect(at.y).toBeLessThan(pane.y + pane.height);
+    expect(await snapshot(ctx)).not.toContain("Plugin part for");
   },
 );
 
 step("the header is given the thread it is shown for", async (ctx: MarksWorld) => {
-  expect(String(findObject(ctx, "reviewHeaderText").get("text"))).toBe(`Reviewing ${THREAD.title}`);
-  expect(await snapshot(ctx)).toContain(`Reviewing ${THREAD.title}`);
+  expect(String(findObject(ctx, "reviewHeaderTitle").get("text"))).toBe(REVIEW_TITLE);
+  expect(await snapshot(ctx)).toContain(REVIEW_TITLE);
 });
 
 step("the thread is not in it", (ctx: MarksWorld) => {
@@ -119,11 +150,15 @@ step("the thread is listed and opens as an ordinary thread", async (ctx: MarksWo
   await settle(ctx);
   expect(listedTitles(ctx)).toContain(THREAD.title);
   const screen = await snapshot(ctx);
-  expect(screen).not.toContain("[review]");
+  expect(screen).not.toContain(REVIEW_MARK);
+  expect(screen).not.toContain("[Review]");
   await selectThread(ctx, THREAD.title);
   await settle(ctx);
   expect(ctx.host!.state.get("page")).toMatchObject({ kind: "thread", key: threadKey(THREAD.id) });
-  expect(await snapshot(ctx)).not.toContain("Reviewing");
+  expect(findObject(ctx, "reviewHeader").get("visible")).toBe(false);
+  const opened = await snapshot(ctx);
+  expect(opened).not.toContain(REVIEW_TITLE);
+  expect(opened).not.toContain("Plugin part for");
 });
 
 step("{string} contributes to {string}", async (ctx: MarksWorld, id: string, slot: string) => {
