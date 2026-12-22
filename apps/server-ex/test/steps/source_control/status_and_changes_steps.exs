@@ -2067,8 +2067,14 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
   step "the upstream is {string} with its ahead and behind counts",
        %{args: [upstream]} = context do
     assert HalC2.Git.upstream(context.cwd, context.branch) == %{remote: nil, ref: upstream}
-    assert status(context)["hasUpstream"] == true
-    assert {status(context)["aheadCount"], status(context)["behindCount"]} == {1, 1}
+
+    assert %{
+             "hasUpstream" => true,
+             "upstreamRef" => ^upstream,
+             "aheadCount" => 1,
+             "behindCount" => 1
+           } = status(context)
+
     context
   end
 

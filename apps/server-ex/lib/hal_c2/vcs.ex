@@ -357,7 +357,9 @@ defmodule HalC2.Vcs do
   branch's change request is looked up on its host (otherwise `pr` is nil), GitHub's
   answered from what the MC already holds of it (`HalC2.PullRequests.Branches`) unless
   `pr: :fresh`. `:status` is a `git status --porcelain=2 --branch -z` output already
-  read, so git status is not read again.
+  read, so git status is not read again. `upstreamRef` names the upstream the counts are
+  against as git does ("main" for a local branch, "origin/main" for a remote's); it is
+  left out when the branch tracks nothing, or an upstream whose ref is gone.
   """
   def remote_status(cwd, opts \\ []) do
     case bounded(fn -> read_remote(cwd, opts) end) do
@@ -401,6 +403,7 @@ defmodule HalC2.Vcs do
             do: pull_request(cwd, branch.head, default?, opts[:pr] == :fresh, true)
           )
       }
+      |> then(&if(branch.counted?, do: Map.put(&1, "upstreamRef", branch.upstream), else: &1))
     else
       _ -> nil
     end
@@ -447,15 +450,19 @@ defmodule HalC2.Vcs do
       else: :ok
   end
 
-  # The branch's ahead and behind counts against its upstream as the refs stand now.
+  # The branch's ahead and behind counts against the upstream it was read with, as the refs
+  # stand now: by its name, so the counts are never another upstream's than the one named.
+  # The fetch can have pruned its ref, or made it.
   defp ahead_behind(cwd, branch) do
-    with {:ok, counts} <- Git.ok(cwd, ~w(rev-list --left-right --count HEAD...@{upstream})),
+    range = "HEAD...#{branch.upstream}"
+
+    with {:ok, counts} <- Git.ok(cwd, ["rev-list", "--left-right", "--count", range, "--"]),
          [ahead, behind] <- String.split(counts),
          {ahead, ""} <- Integer.parse(ahead),
          {behind, ""} <- Integer.parse(behind) do
-      %{branch | ahead: ahead, behind: behind}
+      %{branch | ahead: ahead, behind: behind, counted?: true}
     else
-      _ -> branch
+      _ -> %{branch | counted?: false}
     end
   end
 
@@ -636,10 +643,11 @@ defmodule HalC2.Vcs do
     end
   end
 
+  # Git counts against an upstream (`branch.ab`) only while its ref exists: `counted?`.
   defp parse_branch(status) do
     status
     |> String.split(<<0>>)
-    |> Enum.reduce(%{head: nil, upstream: nil, ahead: 0, behind: 0}, fn
+    |> Enum.reduce(%{head: nil, upstream: nil, ahead: 0, behind: 0, counted?: false}, fn
       # Git writes exactly "(detached)" for a detached HEAD; "(fix)login" is a branch.
       "# branch.head " <> head, acc ->
         %{acc | head: if(head == "(detached)", do: nil, else: head)}
@@ -650,7 +658,12 @@ defmodule HalC2.Vcs do
       "# branch.ab " <> ab, acc ->
         case Regex.run(~r/^\+(\d+) -(\d+)$/, ab) do
           [_, ahead, behind] ->
-            %{acc | ahead: String.to_integer(ahead), behind: String.to_integer(behind)}
+            %{
+              acc
+              | ahead: String.to_integer(ahead),
+                behind: String.to_integer(behind),
+                counted?: true
+            }
 
           _ ->
             acc

@@ -179,14 +179,27 @@ fn the_checkout_status_fills_git_and_its_pull_request_opens_in_the_browser() {
     hub.dispatch("workspace.openPullRequest", json!({}));
     assert_eq!(opened.urls(), ["https://github.com/a/b/pull/7"]);
 
+    // The upstream's name comes and goes with its counts.
+    let remote = |remote: Json| {
+        let event = json!({"_tag": "remoteUpdated", "remote": remote});
+        hub.mc.frame(
+            &hub.engine,
+            "vcs",
+            "env-1",
+            json!({"t": "vcs", "event": event}),
+        );
+    };
+    remote(json!({"hasUpstream": true, "aheadCount": 2, "upstreamRef": "main"}));
+    assert_eq!(hub.published("workspace")["git"]["upstreamRef"], "main");
+
     // A remote update keeps the local half.
-    hub.mc.frame(
-        &hub.engine,
-        "vcs",
-        "env-1",
-        json!({"t": "vcs", "event": {"_tag": "remoteUpdated", "remote": {"hasUpstream": false}}}),
-    );
+    remote(json!({"hasUpstream": false}));
     let state = hub.published("workspace");
+    assert!(
+        state["git"].get("upstreamRef").is_none(),
+        "{}",
+        state["git"]
+    );
     assert_eq!(state["branch"], "feature");
     assert_eq!(state["git"]["pullRequest"], Json::Null);
     assert_eq!(state["canOpenPullRequest"], false);

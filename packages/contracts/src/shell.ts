@@ -388,6 +388,8 @@ export const ShellWorkspaceState = Schema.Struct({
       aheadCount: Schema.Number,
       behindCount: Schema.Number,
       hasUpstream: Schema.Boolean,
+      /** The upstream the counts are against ("main", "origin/main"), when the MC names it. */
+      upstreamRef: Schema.optional(Schema.String),
       pullRequest: Schema.NullOr(
         Schema.Struct({
           number: Schema.Number,
@@ -561,6 +563,19 @@ export const ShellGitState = Schema.Struct({
   menu: Schema.Array(ShellGitMenuItem),
   canPublish: Schema.Boolean,
   hints: Schema.Array(Schema.String),
+  /**
+   * The upstream and how far the branch is from it, when the MC names it; its behind count is
+   * then not among the `hints`.
+   */
+  upstream: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        name: Schema.String,
+        aheadCount: Schema.Number,
+        behindCount: Schema.Number,
+      }),
+    ),
+  ),
   branch: Schema.NullOr(Schema.String),
   isDefaultRef: Schema.Boolean,
   /** Working-tree files for the commit dialog. */

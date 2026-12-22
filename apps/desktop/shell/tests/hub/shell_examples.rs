@@ -2059,6 +2059,77 @@ fn checkout(branch: &str, changed: bool, files: usize, ahead: i64, behind: i64) 
         "remote": {"hasUpstream": true, "aheadCount": ahead, "behindCount": behind}}})
 }
 
+/// A clean "feature" 2 ahead of and 4 behind the upstream the MC names.
+fn named(upstream: &str) -> Json {
+    let mut status = checkout("feature", false, 0, 2, 4);
+    status["event"]["remote"]["upstreamRef"] = upstream.into();
+    status
+}
+
+#[test]
+fn the_dashboard_names_the_upstream_beside_its_counts() {
+    use crate::workspace::{project, shell_frame, thread};
+
+    for width in [1400.0, 640.0] {
+        let mc = Rc::new(FakeMc::default());
+        let mut example = Example::install_on("dashboard", width, Some(mc.clone()));
+        let engine = example.engine.clone();
+        mc.frame(
+            &engine,
+            "shell",
+            "",
+            shell_frame(vec![
+                project(serde_json::json!({})),
+                thread("t1", "main", None),
+            ]),
+        );
+        Bridge::of(&engine).dispatch(
+            &engine,
+            "thread.open",
+            serde_json::json!({"key": "env-1:t1"}),
+        );
+        engine
+            .write_by_name(example.root, "drawerOpen", Value::Bool(true))
+            .unwrap();
+        let long = format!("origin/{}/tax", "rounding".repeat(12));
+        for (status, texts) in [
+            (checkout("feature", false, 0, 2, 4), vec!["↑2 ↓4"]),
+            (named("main"), vec!["↑2 ↓4", "main"]),
+            (named(&long), vec!["↑2 ↓4", &long]),
+        ] {
+            mc.frame(&engine, "vcs", "env-1", status);
+            for _ in 0..30 {
+                example.advance(16);
+            }
+            let chip = example.item("upstreamChip");
+            assert!(example.shown(chip), "at {width}");
+            // The chip's own `text` is an alias of the one it draws.
+            let drawn: Vec<String> = engine
+                .children(chip)
+                .into_iter()
+                .flat_map(|child| example.texts(child))
+                .collect();
+            assert_eq!(drawn, texts, "at {width}");
+            // The counts keep their width; a long name gives up its own.
+            let lead = example.item("chipLead");
+            if texts.len() == 2 {
+                let (x, wide) = (example.at(lead).0, example.width(lead));
+                assert!(wide >= number(&engine, lead, "implicitWidth"), "at {width}");
+                assert!(
+                    x + wide <= example.at(chip).0 + example.width(chip),
+                    "at {width}"
+                );
+            }
+            let row = parent(&engine, chip).unwrap();
+            assert!(
+                example.at(chip).0 + example.width(chip)
+                    <= example.at(row).0 + example.width(row) + 0.5,
+                "at {width}"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_terminal_prompt_reads_its_project_branch_and_model_as_words() {
     use crate::workspace::{project, shell_frame, thread};
@@ -2133,6 +2204,32 @@ fn the_terminal_prompt_reads_its_project_branch_and_model_as_words() {
     let (_, branch, marks) = prompt(&mut example, checkout("feature", true, 0, 0, 0));
     assert_eq!(branch, ["Branch feature, 1 change"]);
     assert_eq!(marks, ["*1"]);
+
+    // The upstream they are counted against, once the MC names it: read with
+    // the counts, and cut in its middle rather than pushing them out.
+    let long = format!("origin/{}/tax", "rounding".repeat(12));
+    for name in ["main", &long] {
+        let (_, branch, marks) = prompt(&mut example, named(name));
+        assert_eq!(
+            branch,
+            [format!("Branch feature, 2 ahead, 4 behind, against {name}")]
+        );
+        assert_eq!(marks, ["↑2 ↓4"]);
+        let upstream = example.item("upstreamName");
+        assert!(example.shown(upstream), "{name} shows");
+        fits(&example, 1360.0);
+        assert_eq!(
+            example.engine.read_by_name(upstream, "truncated"),
+            Value::Bool(name == long),
+            "{name}"
+        );
+    }
+    // Level with it, there is nothing to name.
+    let mut level = checkout("feature", false, 0, 0, 0);
+    level["event"]["remote"]["upstreamRef"] = "main".into();
+    let (_, branch, _) = prompt(&mut example, level);
+    assert_eq!(branch, ["Branch feature"]);
+    assert!(!example.shown(example.item("upstreamName")));
 
     // None of the marks is read on its own.
     let (names, _, _) = prompt(&mut example, checkout("feature", true, 3, 2, 4));

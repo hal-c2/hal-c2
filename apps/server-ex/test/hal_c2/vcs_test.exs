@@ -422,6 +422,56 @@ defmodule HalC2.VcsTest do
              Vcs.refresh_status(%{"cwd" => repo})
   end
 
+  describe "the upstream the counts are against" do
+    test "is named as git names it, a remote's and a local branch", %{repo: repo} do
+      File.write!(Path.join(repo, "c.txt"), "c\n")
+      git!(repo, ~w(add c.txt))
+      commit!(repo, "local")
+
+      assert %{"upstreamRef" => "origin/main", "aheadCount" => 1} = Vcs.remote_status(repo)
+
+      assert %{"upstreamRef" => "origin/main", "aheadCount" => 1} =
+               Vcs.remote_status(repo, fetch: true)
+
+      git!(repo, ~w(switch -q -c feature/tax --track main))
+      File.write!(Path.join(repo, "tax.txt"), "tax\n")
+      git!(repo, ~w(add tax.txt))
+      commit!(repo, "tax")
+
+      for opts <- [[], [fetch: true]] do
+        assert %{"upstreamRef" => "main", "aheadCount" => 1, "behindCount" => 0} =
+                 Vcs.remote_status(repo, opts)
+      end
+
+      # A tag of the same name does not take the branch's place in the count.
+      git!(repo, ~w(tag main HEAD))
+
+      assert %{"upstreamRef" => "heads/main", "aheadCount" => 1} =
+               Vcs.remote_status(repo, fetch: true)
+    end
+
+    test "is left out when the branch tracks nothing", %{repo: repo} do
+      git!(repo, ~w(switch -q -c feature/tax))
+      assert %{"hasUpstream" => false} = status = Vcs.remote_status(repo)
+      refute Map.has_key?(status, "upstreamRef")
+    end
+
+    test "is left out once its ref is gone, before the fetch or by it",
+         %{repo: repo, other: other} do
+      git!(repo, ~w(switch -q -c feature/tax))
+      git!(repo, ~w(push -q -u origin feature/tax))
+      assert %{"upstreamRef" => "origin/feature/tax"} = Vcs.remote_status(repo)
+
+      git!(other, ~w(push -q origin --delete feature/tax))
+      git!(repo, ~w(config fetch.prune true))
+
+      for opts <- [[fetch: true], []] do
+        assert %{"hasUpstream" => true} = status = Vcs.remote_status(repo, opts)
+        refute Map.has_key?(status, "upstreamRef")
+      end
+    end
+  end
+
   # The branch, its upstream and its repository are read for the fetch before git status,
   # within its time limit: a git that hangs there never holds the refresh past it.
   describe "a refresh with a git that hangs" do

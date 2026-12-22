@@ -165,6 +165,26 @@ Item {
                     onTriggered: Shell.dispatch("git.publish")
                 }
 
+                // How far the branch is from its upstream, and which that is: a
+                // long name is cut in its middle, the counts never. It is read
+                // as words, its name in the same breath.
+                ShellMenuItem {
+                    readonly property var upstream: git.ready ? git.model.upstream ?? null : null
+                    readonly property int ahead: upstream?.aheadCount ?? 0
+                    readonly property int behind: upstream?.behindCount ?? 0
+
+                    objectName: "gitUpstream"
+                    visible: ahead > 0 || behind > 0
+                    height: visible ? implicitHeight : 0
+                    enabled: false
+                    text: [ahead > 0 ? "↑" + ahead : "", behind > 0 ? "↓" + behind : ""].filter(part => part.length > 0).join(" ")
+                    detail: upstream?.name ?? ""
+                    detailElide: Text.ElideMiddle
+                    reason: behind > 0 ? qsTr("Pull or rebase before pushing.") : ""
+                    Accessible.name: [ahead > 0 ? qsTr("%1 ahead").arg(ahead) : "", behind > 0 ? qsTr("%1 behind").arg(behind) : "", qsTr("against %1").arg(detail)].filter(part => part.length > 0).join(", ")
+                    Accessible.description: reason
+                }
+
                 Instantiator {
                     model: git.ready ? git.model.hints : []
 

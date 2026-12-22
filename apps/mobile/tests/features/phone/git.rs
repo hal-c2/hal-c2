@@ -10,11 +10,12 @@
 
 use serde_json::json;
 
-use crate::expect;
+use crate::brick::Brick;
 use crate::harness::{Outcome, Q, Steps, show, text};
 use crate::phone::PhoneWorld;
-use crate::steps::git::{FakeCheckout, send_status};
+use crate::steps::git::{FakeCheckout, send_status, upstream_reads};
 use crate::world::World;
+use crate::{expect, fail};
 
 type Json = serde_json::Value;
 
@@ -127,6 +128,36 @@ pub fn register(steps: &mut Steps) {
                 show(&git(world))
             );
             Ok(())
+        },
+    );
+
+    // Upstream #35766, read in the pill's own menu, in the phone's window.
+    steps.surface_step("the user checks sync status", |world, _, _| {
+        pill_shown(world)?;
+        let pill = Brick::over(PhoneWorld::item(world, "gitActions")?);
+        let menu = pill.item(world, "menu")?;
+        world.touch_item(menu)
+    });
+    steps.surface_step(
+        &format!("the upstream is {Q} with its ahead and behind counts"),
+        |world, c, _| {
+            let shown = |w: &World| {
+                PhoneWorld::find(w, "gitUpstream").filter(|row| w.flag(*row, "visible"))
+            };
+            world.wait_until(
+                |w| shown(w).is_some(),
+                |w| {
+                    format!(
+                        "the upstream in the git menu; the git actions are {}, the screen says: {}",
+                        show(&git(w)),
+                        w.texts().join(" | ")
+                    )
+                },
+            )?;
+            let Some(row) = shown(world) else {
+                fail!("the git menu closed");
+            };
+            upstream_reads(world, Brick::over(row), row, &c[0])
         },
     );
 

@@ -473,7 +473,8 @@ defmodule HalC2.VcsWatchPropTest do
   # Read `i` answers with counts 1000 + i and pull request `i`, headed by the branch it
   # was read on: as `vcs.refreshStatus` publishes what it read on the checkout's branch,
   # or as a turn's lookup finds for the branch it was begun for (its counts, 2000 + i, are
-  # never held); what the watcher shows after.
+  # never held); what the watcher shows after. Each names the upstream its counts are
+  # against after the count, so `shown/1` sees one kept with another's.
   def answer(i, kind) do
     {read_at, pr_branch, local} = Process.get({:read, i})
     pid = watcher()
@@ -482,11 +483,11 @@ defmodule HalC2.VcsWatchPropTest do
 
     case kind do
       :publish ->
-        remote = Map.merge(remote, %{"aheadCount" => 1000 + i, "pr" => pr.(local["refName"])})
+        remote = Map.merge(counted(remote, 1000 + i), %{"pr" => pr.(local["refName"])})
         HalC2.Vcs.Watch.publish(Process.get(:cwd), local, remote, read_at)
 
       :found ->
-        remote = Map.merge(remote, %{"aheadCount" => 2000 + i, "pr" => pr.(pr_branch)})
+        remote = Map.merge(counted(remote, 2000 + i), %{"pr" => pr.(pr_branch)})
         GenServer.cast(pid, {:pr_found, pr_branch, remote, read_at})
     end
 
@@ -522,9 +523,24 @@ defmodule HalC2.VcsWatchPropTest do
     shown(:sys.get_state(pid))
   end
 
-  defp shown(state),
-    do:
-      {state.local["refName"], state.pr_branch, pr(state), get_in(state, [:remote, "aheadCount"])}
+  defp counted(remote, ahead),
+    do: Map.merge(remote, %{"aheadCount" => ahead, "upstreamRef" => "upstream-#{ahead}"})
+
+  defp shown(state) do
+    ahead = get_in(state, [:remote, "aheadCount"])
+    upstream = get_in(state, [:remote, "upstreamRef"])
+
+    # An answered read's count names its own upstream; the watcher's own reads, below
+    # 1000, name the one on the remote that every branch here tracks.
+    named? =
+      if ahead >= 1000,
+        do: upstream == "upstream-#{ahead}",
+        else: upstream in Enum.map(@branches, &"origin/#{&1}")
+
+    unless named?, do: raise("#{ahead} ahead is shown against #{inspect(upstream)}")
+
+    {state.local["refName"], state.pr_branch, pr(state), ahead}
+  end
 
   defp pr(state) do
     case get_in(state, [:remote, "pr"]) do
