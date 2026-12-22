@@ -107,7 +107,7 @@ Feature: Agents drive the preview browser
   in the same browser the user can watch.
 
   # Upstream #34922: a preview click has one deadline.
-  @backlog @mc @desktop
+  @backlog @desktop
   Scenario: A preview click has one deadline
     Given a click waits behind another action before its target appears disabled
     When the target only becomes enabled after the requested timeout
@@ -273,20 +273,24 @@ Feature: Agents drive the preview browser
   Rule: Agents use the preview tools
 
     # Upstream #26127: preview_navigate returns the committed page when load is slow.
-    @backlog @mc
+    @backlog @desktop
     Scenario: A slow resource does not hide a successful navigation
       Given a document has committed but an image is still loading
       When the agent's navigation wait expires
       Then the result names the committed page and reports that it is still loading
 
     # Upstream #32854: preview resize and status report the real size of desktop tabs.
-    @backlog @mc @desktop
+    # Likely already implemented: the desktop's resize answers with the size the page drew and
+    # its status reads the same size (apps/desktop/shell/src/preview_automation.rs resize, status).
+    @backlog @desktop @priority-high
     Scenario: Agents see the applied desktop viewport
       When the agent resizes a desktop browser tab
       Then the resize result and subsequent status both give the size the page actually received
 
     # Upstream #25862: bound stalled screenshot captures.
-    @backlog @mc @desktop
+    # Likely already implemented: the desktop gives a capture three one-second tries, then fails
+    # the snapshot and frees the tab (apps/desktop/shell/src/preview_automation.rs capture, CAPTURE_ATTEMPTS).
+    @backlog @desktop @priority-high
     Scenario: A stalled screenshot releases the preview
       Given a hidden desktop tab stops answering screenshot requests
       When the agent requests a screenshot
@@ -371,14 +375,16 @@ Feature: Agents drive the preview browser
       Then the tab is listed with the page's title and as loaded
       And the list agrees with the tab's own status
 
-    # Upstream #22877: the MC waits 10 seconds for the desktop to attach a tab's page, then opens its
-    # own; a desktop that attached later showed a second page the agent did not drive.
-    @backlog @mc @desktop @priority-high
+    # Upstream #22877: the server waited 10 seconds for the desktop to attach a tab's page, then
+    # opened its own; a desktop that attached later showed a second page the agent did not drive.
+    # The MC opens no page of its own: an action waits for the desktop's page until its time limit.
+    # Likely already implemented: apps/desktop/shell/src/preview_automation.rs wait_for_page, attach.
+    @backlog @desktop @priority-high
     Scenario: A desktop that attaches late shows the page the agent drives
-      Given an agent opens a tab that the desktop shows
-      And the desktop has not attached the page within 10 seconds
-      When the desktop attaches
-      Then the desktop shows the MC's own page for that tab
+      Given an agent acts on a tab that the desktop shows
+      And the desktop has not attached the tab's page yet
+      When the desktop attaches the page before the action's time limit
+      Then the action runs on the desktop's page
       And the agent and the user see the same page
 
     # Upstream #18146: threads that share a provider session keep their browser tabs apart.
@@ -551,7 +557,7 @@ Feature: Agents drive the preview browser
 
     # Upstream #24618: a scaled capture drew blurred backdrops wrong; snapshots are now taken at
     # full scale and shrunk afterwards.
-    @backlog @mc @desktop @priority-low
+    @backlog @desktop @priority-low
     Scenario: A snapshot's screenshot shows blurred backdrops as the page draws them
       Given an agent's current tab shows a page with a blurred panel over its content
       And the page is zoomed to 125%
@@ -560,7 +566,7 @@ Feature: Agents drive the preview browser
       And the screenshot has no black padding
 
     # Upstream #19913: at 150% display scale a 1280×800 page gave a 960×600 image labelled 1280×800.
-    @backlog @mc @desktop
+    @backlog @desktop
     Scenario: A snapshot's screenshot matches the page's viewport and the display's scale
       Given an agent's current tab is 1280×800 on a display scaled to 150%
       When the agent takes a snapshot and asks for the image
@@ -670,7 +676,7 @@ Feature: Agents drive the preview browser
       And the tool result gives the attachment's path
 
     # Upstream #23895: agent recordings were captured at 30 fps whatever the setting said.
-    @backlog @mc @desktop
+    @backlog @desktop
     Scenario: An agent's recording uses the recording frame rate the user chose
       Given the user's default recording frame rate is 60 fps
       When an agent records the preview
@@ -1046,7 +1052,7 @@ Feature: Agents drive the preview browser
       Then the agent may call the page's save tool
       But an agent asked only about the page's data does not call its write tools
     # Upstream #31925: an agent's script with a top-level await failed to evaluate.
-    @backlog @mc
+    @backlog @desktop
     Scenario: An agent's script can await at its top level
       Given an agent controls the preview
       When it evaluates "await fetch('/health').then(r => r.status)"
@@ -1062,7 +1068,9 @@ Feature: Agents drive the preview browser
 
     # Upstream #22948: evaluating script in the preview returned some results by reference, which an
     # agent cannot read.
-    @backlog @mc
+    # Likely already implemented: the desktop turns the script's value into JSON in the page and
+    # the MC passes it on (apps/desktop/shell/src/preview_automation.rs script::EVALUATE, evaluated).
+    @backlog @desktop @priority-high
     Scenario: Evaluating script in the preview always returns the value
       Given the preview shows a page
       When an agent evaluates script that returns an object
@@ -1070,7 +1078,7 @@ Feature: Agents drive the preview browser
 
     # Upstream #34205: a valid selector that matched several elements was reported as an invalid
     # selector.
-    @backlog @mc
+    @backlog @desktop
     Scenario: An action on a selector that matches several elements says so
       Given the preview shows a page with two "Save" buttons
       When an agent clicks the selector for "Save"
@@ -1094,7 +1102,7 @@ Feature: Agents drive the preview browser
       Then it is told "https://self-signed.example.test/" failed to load because of its certificate
     # Upstream #34580: an open that failed before the MC reached the tab came back as a success on
     # the browser's own error page.
-    @backlog @mc
+    @backlog @desktop
     Scenario: An open whose page fails to load says what failed
       When an agent opens a preview of "http://localhost:6381" and the browser cannot reach it
       Then the open fails naming "http://localhost:6381" and the browser's error
@@ -1102,7 +1110,7 @@ Feature: Agents drive the preview browser
 
     # Upstream #26055: an open that asked to show the tab answered before the user's view attached,
     # so the agent told the user the browser was hidden.
-    @backlog @mc
+    @backlog @desktop
     Scenario: An open that shows the tab reports it as visible
       Given the user has the thread open
       When an agent opens a preview and asks for it to be shown
@@ -1120,7 +1128,7 @@ Feature: Agents drive the preview browser
 
     # Upstream #33931: a recording stopped just after an action could end before the action's result
     # was painted.
-    @backlog @mc
+    @backlog @desktop
     Scenario: An agent's recording ends on the page as it was when the recording stopped
       Given an agent is recording its tab
       When the agent clicks "Save" and stops the recording as the page settles
@@ -1142,7 +1150,7 @@ Feature: Agents drive the preview browser
 
     # Upstream #36096: preview drag jumped straight from press to release without intermediate
     # pointer move steps, so HTML5 and pointer drag targets never activated.
-    @backlog @mc @desktop
+    @backlog @desktop
     Scenario: An agent preview drag moves the pointer across intermediate steps before releasing
       Given the preview shows a drag-and-drop board requiring pointer movement over the drop target
       When an agent drags an item from the source column to the destination column
@@ -1151,7 +1159,7 @@ Feature: Agents drive the preview browser
 
     # Upstream #36215: a slow video encoder during an agent preview recording let frames queue up
     # or stalled the page instead of dropping superseded frames.
-    @backlog @mc @priority-low
+    @backlog @desktop @priority-low
     Scenario: Agent preview recordings drop superseded frames when the encoder falls behind
       Given an agent is recording a preview tab whose encoder falls behind the page frame rate
       When new frames arrive while earlier frames are still waiting to encode
@@ -1159,7 +1167,7 @@ Feature: Agents drive the preview browser
 
     # Upstream #30600: scrolling a target element into view before preview click, hover, or drag
     # failed if virtualized rendering or layout replaced the DOM node during scroll.
-    @backlog @mc @desktop
+    @backlog @desktop
     Scenario Outline: Preview <action> survives a target replaced while scrolling it into view
       Given the preview shows a page where scrolling the target selector into view replaces its DOM element
       When an agent runs preview <action> on that selector
@@ -1180,7 +1188,8 @@ Feature: Agents drive the preview browser
       Then only that command fails and the shared server browser stays alive for the other thread's tab
 
     # Upstream #23484: named browser profiles reported by clients lived only in server memory and disappeared after a restart until a desktop client reconnected.
-    @backlog @mc
+    # Dropped: the MC opens no browser tab itself, so a profile is only usable once a desktop that has it reconnects and reports it.
+    @dropped @mc
     Scenario: Named browser profiles remain available to agents after an MC restart
       Given a desktop client previously reported a named browser profile "Work" whose storage exists on disk
       And the MC restarts before any desktop client reconnects
@@ -1196,7 +1205,7 @@ Feature: Agents drive the preview browser
 
     # Upstream #36365: navigating or reloading a preview tab whose page ran an infinite
     # synchronous script hung instead of leaving the stuck page.
-    @backlog @desktop @mc
+    @backlog @desktop
     Scenario: Preview navigation and reload leave a page whose script never yields
       Given a preview tab is running a script that never yields to the event loop
       When the user or an agent navigates the tab to another address or reloads it
@@ -1204,15 +1213,16 @@ Feature: Agents drive the preview browser
 
     # Upstream #24130: preview_snapshot timed out at 10 seconds while reporting a misleading 5-second
     # timeout message and hiding which capture stage stalled.
-    @backlog @mc
-    Scenario: A preview snapshot timeout reports the actual 10-second deadline and stalled stage
+    # Here the deadline is the call's timeoutMs, or the MC's 15-second default (preview_automation.ex @default_timeout).
+    @backlog @mc @desktop
+    Scenario: A preview snapshot timeout reports the deadline it used and the stalled stage
       Given taking a preview snapshot stalls until the capture deadline passes
       When an agent calls "preview_snapshot"
-      Then the timeout error reports the actual 10-second deadline and names the capture stage that was still pending
+      Then the timeout error reports the deadline the snapshot actually used and names the capture stage that was still pending
 
     # Upstream #33550: preview hover and drag passed the full timeoutMs to each Playwright step,
     # allowing an obstructed target to run up to 3x past the requested timeout.
-    @backlog @mc @priority-low
+    @backlog @desktop @priority-low
     Scenario Outline: Preview hover and drag share one total deadline across their steps
       Given an agent runs preview "<action>" with a 3-second timeout on a target that appears late and stays obstructed
       When the action waits for the target

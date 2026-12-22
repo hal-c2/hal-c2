@@ -475,13 +475,33 @@ Feature: Threads stopped by a usage limit
     When the user turns off snoozing until the reset for "Port tests"
     Then "Port tests" stays snoozed until 18:00
 
-  # The other option is forgotten only when the choice is for a different stop or reset time.
+  # The other option is forgotten only when the choice is for a different stop, reset time or
+  # agent.
   @mc
   Scenario: Changing one recovery option keeps the other for the same limit stop
     Given "Port tests" is scheduled to resume at 14:00
     When the user also snoozes "Port tests" until the reset without naming the resume option
     Then "Port tests" is snoozed until 14:00
     And it is still scheduled to resume at 14:00
+
+  # The recovery options are chosen for the agent whose limit it is (#3680).
+  @mc
+  Scenario: Snoozing a limited thread switched to another agent does not bring its scheduled resume back
+    Given "Port tests" is scheduled to resume at 14:00
+    And the user switched "Port tests" to another agent before 14:00
+    When the user also snoozes "Port tests" until the reset without naming the resume option
+    Then "Port tests" is snoozed until 14:00
+    And "Port tests" is not scheduled to resume
+    And "Port tests" does not continue on its own at 14:00
+
+  # The snooze waited for the first agent's limit, so its wake time goes with it.
+  @mc
+  Scenario: Scheduling a resume for the agent switched to ends the snooze set for the first
+    Given "Port tests" was snoozed until its limit resets at 14:00
+    And the user switched "Port tests" to another agent before 14:00
+    When the user chooses to resume at the reset
+    Then "Port tests" is scheduled to resume at 14:00
+    And "Port tests" is no longer snoozed
 
   # Upstream #36238: a limited thread with no known reset can be snoozed manually.
   @backlog @mc @shared

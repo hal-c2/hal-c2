@@ -421,6 +421,75 @@ step(
   },
 );
 
+// A remote branch whose name a local branch already has: git cannot make a tracking branch
+// without clobbering that one, so the MC refuses the switch and the checkout stays put.
+interface RemoteSwitchWorld extends World {
+  remoteSwitch?: { remote: string; branch: string };
+}
+
+step(
+  "the local branch {string} does not track {string}",
+  async (ctx: RemoteSwitchWorld, branch: string, remote: string) => {
+    await ready(ctx);
+    ctx.remoteSwitch = { remote, branch };
+    ctx.fake!.override("listRefs", async () => {
+      const names = ["main", "feature/tax", branch];
+      return {
+        refs: [
+          ...names.map((name) => ({
+            name,
+            current: name === "feature/tax",
+            isDefault: name === "main",
+            worktreePath: null,
+          })),
+          { name: remote, current: false, isDefault: false, isRemote: true, worktreePath: null },
+        ],
+        isRepo: true,
+        hasPrimaryRemote: true,
+        nextCursor: null,
+        totalCount: names.length + 1,
+      } as never;
+    });
+    ctx.fake!.override("switchRef", async () => {
+      throw new Error(`git checkout failed: a branch named '${branch}' already exists`);
+    });
+    expect(gitState(ctx).branch).toBe("feature/tax");
+  },
+);
+
+step(/^the user switches to "([^"]*\/[^"]*)"$/, async (ctx: RemoteSwitchWorld, remote: string) => {
+  await command(ctx, "Switch or create a branch…");
+  // The remote branch is on offer, marked as one, beside the local branches.
+  const offered = select(ctx).options.find((option) => option.label === remote);
+  expect(offered?.description).toBe("remote branch");
+  await pick(ctx, remote);
+});
+
+step(
+  "the switch is refused with HEAD still attached to the original branch",
+  (ctx: RemoteSwitchWorld) => {
+    const { remote } = ctx.remoteSwitch!;
+    // Asked for by the remote's own name, so the MC decides, and refused: the error shows.
+    expect(callsTo(ctx, "switchRef")).toEqual([[CWD, remote]]);
+    expect(statusText(ctx)).toContain("Switch failed");
+    expect(statusText(ctx)).toContain("already exists");
+    expect(gitState(ctx).branch).toBe("feature/tax");
+  },
+);
+
+step("local changes and the existing branch are untouched", async (ctx: RemoteSwitchWorld) => {
+  const { branch } = ctx.remoteSwitch!;
+  // Nothing else ran: no branch made or reset, no worktree touched.
+  expect(ctx.fake!.calls.map((call) => call.method)).not.toContain("createRef");
+  expect(callsTo(ctx, "switchRef")).toHaveLength(1);
+  expect((await objectRows(ctx, "composerContext")).join("")).toContain("branch feature/tax");
+  // The picker still lists the local branch as it was, not the current one.
+  await command(ctx, "Switch or create a branch…");
+  expect(select(ctx).options.find((option) => option.label === branch)?.description).toBe(
+    "local branch",
+  );
+});
+
 // --- Review against another base ------------------------------------------------------------------------
 
 const fileDiff = (path: string, hunk: string) =>

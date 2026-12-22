@@ -218,6 +218,30 @@ fn start_subagent(world: &mut World, title: &str, since: i64) -> Outcome {
     Ok(())
 }
 
+/// The Agents tab lists only finished subagents, reading `details` in order.
+pub fn expect_finished(world: &mut World, details: &[String]) -> Outcome {
+    world.wait_for_with(
+        |w| {
+            let count = core(w, Agents::count).unwrap_or(0);
+            let rows: Vec<(String, String)> = (0..count)
+                .map(|row| {
+                    (
+                        text(&value(w, row, "section")),
+                        text(&value(w, row, "detail")),
+                    )
+                })
+                .collect();
+            rows.len() == details.len()
+                && rows
+                    .iter()
+                    .zip(details)
+                    .all(|((section, detail), wanted)| section == "finished" && detail == wanted)
+                && !core(w, Agents::ticking).unwrap_or(true)
+        },
+        describe_agents,
+    )
+}
+
 fn settle_subagent(world: &mut World, id: &str, fields: Value) -> Outcome {
     set(world, "subagent", id, fields.clone())?;
     set(

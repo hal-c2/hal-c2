@@ -574,6 +574,45 @@ fn antigravity_unavailable_flags_unready_or_unlisted_models() {
 }
 
 #[test]
+fn a_limited_provider_still_offers_the_models_it_lists() {
+    let opencode = |models: Json| {
+        instance(json!({
+            "instanceId": "opencode",
+            "driver": "opencode",
+            "displayName": "OpenCode",
+            "enabled": true,
+            "status": "warning",
+            "message": "OpenCode has not listed its models yet.",
+            "models": models,
+        }))
+    };
+    let saved = opencode(json!([
+        {"slug": "openai/gpt-5", "name": "OpenAI/GPT-5"},
+        {"slug": "anthropic/claude-sonnet-4", "name": "Anthropic/Claude Sonnet 4"},
+    ]));
+    assert!(saved.ready());
+    let list = [saved];
+    let rail = picker_instances(&list, &ModelPrefs::default(), "", "", false, "", "");
+    let slugs: Vec<&str> = rail[0]["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["slug"].as_str().unwrap())
+        .collect();
+    assert_eq!(slugs, ["openai/gpt-5", "anthropic/claude-sonnet-4"]);
+    assert_eq!(rail[0]["isAvailable"], json!(true));
+    assert_eq!(
+        rail[0]["unavailableReason"],
+        json!("OpenCode — Limited. OpenCode has not listed its models yet.")
+    );
+    assert_eq!(no_provider_stand_in(&list), "");
+
+    // A warning with nothing to offer cannot run a turn.
+    let empty = opencode(json!([]));
+    assert!(!empty.ready());
+}
+
+#[test]
 fn only_a_bare_compact_is_a_compaction_turn() {
     let run = obj(json!({"id": "run-1", "userMessageId": "m"}));
     let compacts_with = |message: Json| {

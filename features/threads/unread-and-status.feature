@@ -436,6 +436,13 @@ Feature: Unread and status in the thread list
       | Claude   | settled after its process died   |
       | Claude   | archived after its process died  |
 
+    # An imported thread's source listed work its own runtime ran, which no runtime
+    # here owns or ends (#3521).
+    Examples: imported
+      | provider                 | released |
+      | previous server's Claude | settled  |
+      | previous server's Claude | archived |
+
     # Muse ends its subagents with the turn today (#447), so it leaves no work running
     # until "A Muse Code subagent still running when its turn completes answers
     # afterwards" (muse.feature) lands.

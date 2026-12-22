@@ -5,8 +5,9 @@ defmodule HalC2.ProviderRoutesPropTest do
 
   Commands install/update plugins with or without `providers:configure`,
   uninstall them, enable/disable them, atomically `put` sets of local target
-  routes (including overlapping targets between plugins), `clear` routes, `list`
-  routes, and restart `HalC2.Plugins.ProviderRoutes` (simulating an MC restart).
+  routes (including overlapping targets between plugins), `putModels` what their
+  proxies serve for such targets, `clear` routes, `list` routes, and restart
+  `HalC2.Plugins.ProviderRoutes` (simulating an MC restart).
 
   After every step, the real ETS table, `Host.provider_routes/3`, `Settings.instance_env/1`,
   and `settings.json` must agree with the model:
@@ -14,6 +15,9 @@ defmodule HalC2.ProviderRoutesPropTest do
     own active routes;
   - no plugin can steal or overwrite a target already routed by another plugin;
   - `put` atomically replaces only the caller's own routes;
+  - models are listed only for an instance their plugin routes, the last set given in
+    place of the one before, and go when that route does; their variables reach the
+    instance only where neither the user nor the route says otherwise;
   - `settings.json` never receives any route env or launch args (the user's
     `providerInstances` and `providers` stay byte-for-byte untouched).
   """
@@ -59,7 +63,7 @@ defmodule HalC2.ProviderRoutesPropTest do
 
   property "ephemeral provider routes respect ownership, lifecycle cleanup, and never touch settings.json",
     numtests: HalC2.Prop.numtests(300),
-    max_size: 35 do
+    max_size: 200 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
         HalC2.Prop.explain(
@@ -105,25 +109,42 @@ defmodule HalC2.ProviderRoutesPropTest do
       plugins:
         Map.new(@ids, &{&1, %{installed: false, asks: false, enabled: false, granted: false}}),
       routes: %{},
+      models: %{},
       version: 1
     }
   end
 
+  # Mostly the next step for a plugin, so a run soon has active plugins with routes and
+  # models to lose; any plugin now and then, for the refusals.
   def command(state) do
     id = elements(@ids)
+    asks = frequency([{4, true}, {1, false}])
+    startable = prefer(state, &(&1.installed and &1.asks and not active?(&1)))
+    active = prefer(state, &active?/1)
 
     frequency([
-      {3, {:call, __MODULE__, :install, [id, boolean(), state.version]}},
+      {3,
+       {:call, __MODULE__, :install, [prefer(state, &(not &1.installed)), asks, state.version]}},
       {1, {:call, __MODULE__, :uninstall, [id]}},
-      {4, {:call, __MODULE__, :enable, [id]}},
-      {2, {:call, __MODULE__, :disable, [id]}},
+      {5, {:call, __MODULE__, :enable, [startable]}},
+      {1, {:call, __MODULE__, :disable, [id]}},
       {6,
        {:call, __MODULE__, :put_routes,
-        [id, target_subset(), elements(["http://127.0.0.1:8317", "http://127.0.0.1:9000"])]}},
-      {3, {:call, __MODULE__, :clear_routes, [id]}},
+        [active, target_subset(), elements(["http://127.0.0.1:8317", "http://127.0.0.1:9000"])]}},
+      {5,
+       {:call, __MODULE__, :put_models,
+        [active, target_subset(), elements(["claude-opus-5-5", "claude-opus-5-6"])]}},
+      {2, {:call, __MODULE__, :clear_routes, [id]}},
       {2, {:call, __MODULE__, :list_routes, [id]}},
       {1, {:call, __MODULE__, :restart_routes, []}}
     ])
+  end
+
+  defp prefer(state, wanted?) do
+    case for {id, plugin} <- state.plugins, wanted?.(plugin), do: id do
+      [] -> elements(@ids)
+      ids -> frequency([{5, elements(ids)}, {1, elements(@ids)}])
+    end
   end
 
   defp target_subset do
@@ -196,9 +217,20 @@ defmodule HalC2.ProviderRoutesPropTest do
     end
   end
 
+  def next_state(state, _result, {:call, _, :put_models, [id, targets, opus]}) do
+    if active?(state.plugins[id]) do
+      others = Map.reject(state.models, fn {_t, %{plugin_id: owner}} -> owner == id end)
+      listed = Map.new(routed(state, id, targets), &{&1, %{plugin_id: id, served: served(opus)}})
+      %{state | models: Map.merge(others, listed)}
+    else
+      state
+    end
+  end
+
   def next_state(state, _result, {:call, _, :clear_routes, [id]}) do
     if permitted?(state, id) do
       %{state | routes: Map.reject(state.routes, fn {_t, %{plugin_id: owner}} -> owner == id end)}
+      |> settle()
     else
       state
     end
@@ -207,7 +239,7 @@ defmodule HalC2.ProviderRoutesPropTest do
   def next_state(state, _result, {:call, _, :list_routes, _args}), do: state
 
   def next_state(state, _result, {:call, _, :restart_routes, []}) do
-    %{state | routes: %{}}
+    %{state | routes: %{}, models: %{}}
   end
 
   def postcondition(state, {:call, _, :put_routes, [id, targets, proxy_base]} = call, result) do
@@ -237,6 +269,18 @@ defmodule HalC2.ProviderRoutesPropTest do
 
     next = next_state(state, result, call)
     ok_result and check_invariants(next, {:put_routes, id, targets, proxy_base, result})
+  end
+
+  def postcondition(state, {:call, _, :put_models, [id, targets, _opus]} = call, result) do
+    ok_result =
+      if active?(state.plugins[id]) do
+        result == {:ok, %{"listed" => Enum.sort(routed(state, id, targets))}}
+      else
+        match?({:error, _}, result)
+      end
+
+    next = next_state(state, result, call)
+    ok_result and check_invariants(next, {:put_models, id, targets, result})
   end
 
   def postcondition(state, {:call, _, :clear_routes, [id]} = call, result) do
@@ -290,9 +334,27 @@ defmodule HalC2.ProviderRoutesPropTest do
           %{"ANTHROPIC_API_KEY" => "sk-user-secret"}
       end
 
+    expected_claude_work_env =
+      case Map.get(state.models, "claude-work") do
+        %{served: %{"env" => aliases}} -> Map.merge(aliases, expected_claude_work_env)
+        nil -> expected_claude_work_env
+      end
+
+    actual_models =
+      for target <- @targets, served = ProviderRoutes.models(target), into: %{} do
+        {target, served}
+      end
+
+    expected_models =
+      Map.new(state.models, fn {target, %{served: served}} -> {target, served} end)
+
     problems =
       []
       |> maybe_add(actual_routes != state.routes, {:routes_mismatch, actual_routes, state.routes})
+      |> maybe_add(
+        actual_models != expected_models,
+        {:models_mismatch, actual_models, expected_models}
+      )
       |> maybe_add(
         saved_instances != @user_instances,
         {:settings_mutated, saved_instances, @user_instances}
@@ -373,6 +435,10 @@ defmodule HalC2.ProviderRoutesPropTest do
     Host.provider_routes(id, "put", %{"routes" => routes})
   end
 
+  def put_models(id, targets, opus),
+    do:
+      Host.provider_routes(id, "putModels", %{"models" => Map.new(targets, &{&1, served(opus)})})
+
   def clear_routes(id), do: Host.provider_routes(id, "clear")
   def list_routes(id), do: Host.provider_routes(id, "list")
 
@@ -400,6 +466,17 @@ defmodule HalC2.ProviderRoutesPropTest do
     }
   end
 
+  # The API key is the user's or the route's, so this one never reaches an instance.
+  defp served(opus) do
+    %{
+      "models" => [%{"slug" => opus, "name" => "Opus", "isLegacy" => false}],
+      "env" => %{"ANTHROPIC_DEFAULT_OPUS_MODEL" => opus, "ANTHROPIC_API_KEY" => "served"}
+    }
+  end
+
+  defp routed(state, id, targets),
+    do: Enum.filter(targets, &match?(%{plugin_id: ^id}, state.routes[&1]))
+
   defp plugins_dir, do: Path.join(HalC2.Paths.data_dir(), "plugins")
 
   defp sync do
@@ -417,10 +494,14 @@ defmodule HalC2.ProviderRoutesPropTest do
     keep =
       for {id, plugin} <- state.plugins, active?(plugin), into: MapSet.new(), do: id
 
-    %{
-      state
-      | routes:
-          Map.filter(state.routes, fn {_t, %{plugin_id: owner}} -> MapSet.member?(keep, owner) end)
-    }
+    routes =
+      Map.filter(state.routes, fn {_t, %{plugin_id: owner}} -> MapSet.member?(keep, owner) end)
+
+    models =
+      Map.filter(state.models, fn {target, %{plugin_id: owner}} ->
+        match?(%{plugin_id: ^owner}, routes[target])
+      end)
+
+    %{state | routes: routes, models: models}
   end
 end
