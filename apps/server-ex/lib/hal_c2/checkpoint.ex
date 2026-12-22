@@ -268,9 +268,10 @@ defmodule HalC2.Checkpoint do
     do: {:ok, diff_result(thread_id, same, same, "")}
 
   def turn_diff(state, thread_id, from, to, ignore_whitespace) do
+    # A git that hangs names itself ("git rev-parse timed out after …"): it may not be the diff.
     case bounded(:worktree, fn -> diff_turns(state, thread_id, from, to, ignore_whitespace) end) do
       {:ok, diffed} -> diffed
-      {:error, reason} -> {:error, "git diff failed: #{reason}"}
+      {:error, reason} -> {:error, reason}
     end
   end
 
