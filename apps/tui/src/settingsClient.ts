@@ -11,6 +11,8 @@ import {
   type AuthAccessStreamEvent,
   type OpenShellOperationState,
   type PluginEntry,
+  type ProviderInstanceId,
+  type ProviderAuthState,
   type ResourceTelemetrySnapshot,
   type ScheduledTask,
   type ServerProvider,
@@ -142,6 +144,15 @@ export interface TuiSettingsClient {
     spaceId: SpaceId,
     pageId: SpacePageId,
     onViewers: (viewers: ReadonlyArray<SpacePresenceViewer>) => void,
+  ) => () => void;
+  /**
+   * Where a provider instance's sign-in stands (`provider.auth.start` began it): at once,
+   * then on every change. The MC says what the user is to do and, last, what signing in
+   * means for them (`message`).
+   */
+  readonly subscribeProviderAuth: (
+    instanceId: string,
+    onState: (state: ProviderAuthState) => void,
   ) => () => void;
 }
 
@@ -356,6 +367,14 @@ export function makeTuiSettingsClient(
             retryExpectedFailureAfter: "1 second",
           },
         ).pipe(Stream.tap((event) => Effect.sync(() => onViewers(event.viewers)))),
+      ),
+    subscribeProviderAuth: (instanceId, onState) =>
+      drain(
+        subscribe(
+          WS_METHODS.providerAuthSubscribe,
+          { instanceId: instanceId as ProviderInstanceId },
+          { onExpectedFailure: () => Effect.void },
+        ).pipe(Stream.tap((state) => Effect.sync(() => onState(state)))),
       ),
     subscribeMcStream: (stream, onFrame, onError, environmentId) =>
       drain(

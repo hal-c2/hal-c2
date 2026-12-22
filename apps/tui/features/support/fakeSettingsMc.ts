@@ -7,6 +7,7 @@ import type {
   AuthAccessStreamEvent,
   OpenShellOperationState,
   ResourceTelemetrySnapshot,
+  ProviderAuthState,
   ScheduledTask,
   ServerSettings,
   SpacePresenceViewer,
@@ -101,6 +102,10 @@ export interface FakeSettingsMc {
   ) => void;
   /** The topics followed right now, one `environment/id/topic` per follower. */
   readonly topicWatchers: () => ReadonlyArray<string>;
+  /** Serves `subscribeProviderAuth`: returns the leaving of the sign-in. Unset, it never changes. */
+  providerAuth:
+    | ((instanceId: string, onState: (state: ProviderAuthState) => void) => () => void)
+    | null;
   /** Serves `subscribeSpacePresence`: returns the leaving of the page. Unset, nobody else is on it. */
   presence:
     | ((
@@ -229,6 +234,7 @@ export function fakeSettingsMc(): FakeSettingsMc {
       for (const watcher of openShellWatchers) watcher(fake.openShellOperation);
     },
     presence: null,
+    providerAuth: null,
     streams: null,
     client: {
       mcCall: async <T>(method: string, payload: unknown, environmentId?: string) => {
@@ -330,6 +336,8 @@ export function fakeSettingsMc(): FakeSettingsMc {
           topicWatchers.delete(watcher);
         };
       },
+      subscribeProviderAuth: (instanceId, onState) =>
+        fake.providerAuth?.(instanceId, onState) ?? (() => {}),
       subscribeSpacePresence: (_spaceId, pageId, onViewers) =>
         fake.presence?.(pageId, onViewers) ?? (() => {}),
     },

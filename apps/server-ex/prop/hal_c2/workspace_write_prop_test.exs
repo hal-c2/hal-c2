@@ -7,19 +7,18 @@ defmodule HalC2.WorkspaceWritePropTest do
   whole, through any links. A caller-chosen root outside the project takes terminal
   access too.
 
-  Each write is made by a session with or without `terminal:operate`, gated as the
-  socket gates it (`HalC2.Rpc.required_scope/2`). It names the file by its full path,
-  by a relative path that tries to leave the project (`../outside/a`, or through a
-  link), by the project's own folder (`.`), or from the outside folder as its root. A
-  session without terminal access never changes anything outside the project, however
-  it names the file.
+  Each write is made by a session with or without `terminal:operate`, through the
+  socket's own check (`HalC2.Rpc.handle_with_scopes/3`, which reads a legacy grant as
+  holding every scope split from it). It names the file by its full path, by a relative
+  path that tries to leave the project (`../outside/a`, or through a link), by the
+  project's own folder (`.`), or from the outside folder as its root. A session without
+  terminal access never changes anything outside the project, however it names the
+  file.
   """
 
   use ExUnit.Case, async: false
   use PropCheck
   use PropCheck.StateM
-
-  alias HalC2.Workspace
 
   @moduletag timeout: :infinity
 
@@ -157,10 +156,18 @@ defmodule HalC2.WorkspaceWritePropTest do
 
     answered =
       case result do
-        {:ok, %{"relativePath" => ^shown}} -> written?
-        :terminal_operate_required -> refused_scope?
-        {:error, %{"_tag" => "ProjectWriteFileError"}} -> not written? and not refused_scope?
-        _ -> false
+        {:ok, %{"relativePath" => ^shown}} ->
+          written?
+
+        {:error,
+         %{"_tag" => "EnvironmentScopeRequiredError", "requiredPermission" => "terminal:operate"}} ->
+          refused_scope?
+
+        {:error, %{"_tag" => "ProjectWriteFileError"}} ->
+          not written? and not refused_scope?
+
+        _ ->
+          false
       end
 
     answered and project == ["out"] and seen == next_state(state, nil, call)
@@ -225,10 +232,7 @@ defmodule HalC2.WorkspaceWritePropTest do
     scopes = HalC2.Auth.standard_scopes()
     scopes = if terminal?, do: scopes, else: scopes -- ["terminal:operate"]
 
-    result =
-      if HalC2.Rpc.required_scope("projects.writeFile", input) in scopes,
-        do: Workspace.write_file(input),
-        else: :terminal_operate_required
+    result = HalC2.Rpc.handle_with_scopes("projects.writeFile", input, scopes)
 
     {result, seen(), File.ls!(root)}
   end

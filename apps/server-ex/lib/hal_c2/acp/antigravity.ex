@@ -668,7 +668,11 @@ defmodule HalC2.Acp.Antigravity do
 
   defp restore_account(_instance, _saved), do: :ok
 
+  # A runtime that dies stops its connection with how it ended and what it printed;
+  # this task traps that, so the refresh fails in those words rather than crashing.
   defp refresh_session(instance, config, cwd, caller) do
+    Process.flag(:trap_exit, true)
+
     try do
       with {:ok, command, env} <- command(instance),
            _ <- Process.put(:antigravity_refresh_tmp, tmp_of(env)),
@@ -680,21 +684,23 @@ defmodule HalC2.Acp.Antigravity do
                cd: cwd,
                env: env,
                dialect: :v2,
-               stderr_prefix: auth_prefix()
+               stderr_prefix: auth_prefix(),
+               program: HalC2.Acp.program(instance),
+               stderr_tail: true
              ),
            _ <- Process.put(:antigravity_refresh_conn, conn),
            {:ok, _init} <-
-             Connection.call(conn, "initialize", HalC2.Acp.initialize_params(), 60_000),
+             refresh_call(conn, "initialize", HalC2.Acp.initialize_params()),
            :ok <- refresh_authenticate(conn, instance, config),
            {:ok, %{} = session} <-
-             Connection.call(conn, "session/new", %{"cwd" => cwd, "mcpServers" => []}, 60_000) do
+             refresh_call(conn, "session/new", %{"cwd" => cwd, "mcpServers" => []}) do
         Process.put(:antigravity_refresh_session, session["sessionId"])
         send(caller, {:antigravity_refresh, :session, session["sessionId"]})
         put_account(instance, HalC2.Acp.session_models(session))
         :ok
       else
         {:error, detail} when is_binary(detail) -> {:error, detail}
-        {:error, _} -> {:error, could_not_refresh()}
+        {:error, reason} -> {:error, HalC2.Acp.Auth.last_words(could_not_refresh(), reason)}
       end
     after
       if conn = Process.get(:antigravity_refresh_conn), do: Connection.stop(conn)
@@ -710,10 +716,20 @@ defmodule HalC2.Acp.Antigravity do
     end
   end
 
+  # A runtime that dies as a call is sent stops its connection before the call reaches it.
+  defp refresh_call(conn, method, params) do
+    Connection.call(conn, method, params, 60_000)
+  catch
+    :exit, reason -> Connection.gone(conn, reason)
+  end
+
   defp refresh_authenticate(conn, instance, _config) do
     case HalC2.Acp.Antigravity.Session.authenticate(conn, instance) do
       :ok ->
         :ok
+
+      {:error, %{"ended" => true}} = ended ->
+        ended
 
       {:error, message} ->
         if message == sign_in_required(),

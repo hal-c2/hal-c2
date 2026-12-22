@@ -613,15 +613,17 @@ defmodule HalC2.Subprocess do
   the owner has taken it from its mailbox, so an owner that receives every message
   keeps it from here.
 
-  A program run in a scope has ended, so the scope ends too (without waiting): a helper
-  it left holding its stdout would otherwise keep the scope, and the reader, going.
+  The program has ended, so what it left ends too, without waiting: its scope, or for
+  one run without a scope, its process group, as `stop/2` ends it (`end_group/1`, which
+  leaves a group that is no longer the program's). A helper it left holding its stdout
+  would otherwise keep the reader going (hal-c2/hal-c2#3441).
   """
   @spec exit_status(t, term) :: {:ok, non_neg_integer} | :error
   def exit_status(
-        %__MODULE__{durable: nil, proc: %Proc{exit_ref: ref}, scope: scope},
+        %__MODULE__{durable: nil, proc: %Proc{exit_ref: ref}} = sub,
         {ref, {:ok, status}}
       ) do
-    if scope, do: Scopes.stop(scope, :no_block)
+    end_left(sub)
     {:ok, status}
   end
 
@@ -630,16 +632,29 @@ defmodule HalC2.Subprocess do
 
   def exit_status(_sub, _message), do: :error
 
+  # Ends, without waiting, what an owned program that has exited left: its scope, or its
+  # process group, however its owner learnt of the exit (hal-c2/hal-c2#3486).
+  defp end_left(%__MODULE__{scope: scope}) when is_binary(scope),
+    do: Scopes.stop(scope, :no_block)
+
+  defp end_left(%__MODULE__{group: %{id: id} = group}) do
+    if group_alive?(id), do: Task.start(fn -> end_group(group) end)
+    :ok
+  end
+
+  defp end_left(_sub), do: :ok
+
   @doc """
   An owned program's exit status if it exits within `timeout`, else `:running`. For a
   program the MC keeps across its own stop, the status it reported once it ended; one
   still running has closed its stdout or failed a write, and is waited on as an owned
   one is; else `:unknown`: its output is a file, whose end says the program has ended.
+  An owned program's exit ends what it left as `exit_status/2` does.
   """
   @spec exited(t, timeout) :: {:ok, non_neg_integer} | :running | :unknown
-  def exited(%__MODULE__{durable: nil, proc: %Proc{exit_ref: ref}}, timeout) do
+  def exited(%__MODULE__{durable: nil, proc: %Proc{exit_ref: ref}} = sub, timeout) do
     receive do
-      {^ref, {:ok, status}} -> {:ok, status}
+      {^ref, {:ok, _}} = exit -> exit_status(sub, exit)
     after
       timeout -> :running
     end
@@ -719,7 +734,7 @@ defmodule HalC2.Subprocess do
       receive do
         {ref, status} when ref == proc.exit_ref -> status
       after
-        0 -> close_and_wait(proc, timeout)
+        0 -> if port_pid(proc), do: close_and_wait(proc, timeout), else: taken_exit(proc)
       end
 
     Scopes.stop(scope)
@@ -727,13 +742,17 @@ defmodule HalC2.Subprocess do
   end
 
   def stop(%__MODULE__{proc: proc} = sub, timeout) do
-    group = if port_pid(proc), do: confirm_group(sub.group)
+    if port_pid(proc) do
+      group = confirm_group(sub.group)
 
-    try do
-      Proc.close_stdin(proc)
-      Proc.await_exit(proc, timeout)
-    after
-      end_group(group)
+      try do
+        Proc.close_stdin(proc)
+        Proc.await_exit(proc, timeout)
+      after
+        end_group(group)
+      end
+    else
+      taken_exit(proc)
     end
   catch
     # With no pipe left open, Exile's process ends as soon as the program does, so it
@@ -750,6 +769,27 @@ defmodule HalC2.Subprocess do
             _ -> exit(reason)
           end
       end
+  end
+
+  # A program whose port has closed has exited, and Exile mailed its exit status before
+  # it answered that the port was gone, or does before it answers the next call: the
+  # status, or `:exited` when its owner already took it (hal-c2/hal-c2#3444). Exile's
+  # wait would wait out its timeout for a status already taken, while a reader holds
+  # stdout. That next call closes stdin, the pipe the owner holds, so Exile's process
+  # ends once its readers do.
+  defp taken_exit(proc) do
+    _ = Proc.close_stdin(proc)
+    exit_in_mailbox(proc)
+  catch
+    :exit, _ -> exit_in_mailbox(proc)
+  end
+
+  defp exit_in_mailbox(proc) do
+    receive do
+      {ref, status} when ref == proc.exit_ref -> status
+    after
+      0 -> :exited
+    end
   end
 
   # The program's pid while its port is open, as `os_pid/1` without its exit.

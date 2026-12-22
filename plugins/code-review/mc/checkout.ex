@@ -58,18 +58,22 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   it refuses every base. A bare sha binds the head alone, as does a function of
   the head fetched that answers whether it may be checked out.
 
+  `head` is the head commit the forge last reported, or nil. GitHub can open a pull
+  request without ever writing its `refs/pull/<number>/head`; when that ref is
+  missing, the fetch asks for `head` itself, which `only` still binds.
+
   Every git it runs has a deadline (`@fetch_ms` for the fetch, `@checkout_ms` for the
   worktree, `@git_ms` for the rest), a cap on what it may write back and one on
   what it may write on disk, and is killed past any of them with the programs it
   started; the review then fails saying which bound it ran past.
   """
-  def prepare(clone, path, %{"url" => url} = remote, number, base, only) do
+  def prepare(clone, path, %{"url" => url} = remote, number, base, only, head \\ nil) do
     # Each attempt fetches into refs of its own: a stopped review's fetch may still
     # finish, and must not move the head or base this one reads.
     attempt = "refs/hal-c2/code-review/#{number}/attempt-#{System.unique_integer([:positive])}"
 
     with :ok <- hold(clone, attempt) do
-      case prepare_attempt(clone, path, remote, url, number, base, attempt, only) do
+      case prepare_attempt(clone, path, remote, url, {number, head}, base, attempt, only) do
         {:ok, checkout} ->
           {:ok,
            Map.merge(checkout, %{"headRef" => "#{attempt}/head", "baseRef" => "#{attempt}/base"})}
@@ -135,13 +139,13 @@ defmodule HalC2Plugins.CodeReview.Checkout do
     :ok
   end
 
-  defp prepare_attempt(clone, path, remote, url, number, base, attempt, only) do
+  defp prepare_attempt(clone, path, remote, url, {number, _} = pull, base, attempt, only) do
     head_ref = "refs/hal-c2/code-review/#{number}/head"
     base_ref = "refs/hal-c2/code-review/#{number}/base"
 
     with :ok <- alone(clone, fn -> init(clone, url) end),
          {:ok, {credentials, env}} <- credentials(clone, remote, url),
-         {:ok, _} <- fetch_attempt(clone, credentials, env, url, number, base, attempt),
+         {:ok, _} <- fetch_attempt(clone, credentials, env, url, pull, base, attempt),
          {:ok, head} <- git(clone, ["rev-parse", "#{attempt}/head"]),
          :ok <- bound(only, :head, head),
          {:ok, base_sha} <- git(clone, ["rev-parse", "#{attempt}/base"]),
@@ -161,7 +165,7 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   # packs are moved into the clone and the attempt refs set. A failed fetch is removed
   # by removing that repository, leaving the clone, and whatever an agent's own git
   # wrote into it meanwhile, as it was.
-  defp fetch_attempt(clone, credentials, env, url, number, base, attempt) do
+  defp fetch_attempt(clone, credentials, env, url, {number, known}, base, attempt) do
     fetching(clone, fn ->
       sweep(clone, number)
       # Fetches are serialised, so any incoming repository left now is one whose fetch
@@ -174,38 +178,9 @@ defmodule HalC2Plugins.CodeReview.Checkout do
         # the middle leaves none of what it wrote (#1855). It is this attempt's own, so
         # no other run's fetch is touched.
         try do
-          with {:ok, _} <-
-                 git(
-                   incoming,
-                   credentials ++
-                     [
-                       # A transfer under 1 KB/s for a minute is dropped long before the deadline.
-                       "-c",
-                       "http.lowSpeedLimit=1000",
-                       "-c",
-                       "http.lowSpeedTime=60",
-                       # No repack behind the fetch: it would write past the bound.
-                       "-c",
-                       "gc.auto=0",
-                       "-c",
-                       "maintenance.auto=false",
-                       # What it receives stays one pack, never loose objects, so moving
-                       # its packs moves all it wrote.
-                       "-c",
-                       "fetch.unpackLimit=1",
-                       "fetch",
-                       "-q",
-                       "--no-tags",
-                       "--no-write-fetch-head",
-                       url,
-                       "+refs/pull/#{number}/head:refs/head",
-                       "+refs/heads/#{base}:refs/base"
-                     ],
-                   env,
-                   timeout: @fetch_ms,
-                   watch: incoming,
-                   max_write_bytes: max_write
-                 ),
+          fetch = &fetch(incoming, credentials, env, url, &1, base, max_write)
+
+          with {:ok, _} <- fetch_head(fetch, number, known),
                {:ok, head} <- git(incoming, ["rev-parse", "refs/head"]),
                {:ok, base_sha} <- git(incoming, ["rev-parse", "refs/base"]),
                :ok <- absorb(incoming, clone),
@@ -221,6 +196,58 @@ defmodule HalC2Plugins.CodeReview.Checkout do
         end
       end
     end)
+  end
+
+  # The pull request's head ref, or `known` when the forge never wrote that ref: a
+  # pull request GitHub opened without `refs/pull/<number>/head` is otherwise never
+  # reviewable, though its head commit is on the forge.
+  defp fetch_head(fetch, number, known) do
+    pull = "refs/pull/#{number}/head"
+
+    case fetch.(pull) do
+      {:error, "git fetch failed: " <> said} = error ->
+        if known && Regex.match?(~r/^[0-9a-f]{40}$/, known) &&
+             String.contains?(said, "couldn't find remote ref #{pull}"),
+           do: fetch.(known),
+           else: error
+
+      other ->
+        other
+    end
+  end
+
+  defp fetch(incoming, credentials, env, url, head, base, max_write) do
+    git(
+      incoming,
+      credentials ++
+        [
+          # A transfer under 1 KB/s for a minute is dropped long before the deadline.
+          "-c",
+          "http.lowSpeedLimit=1000",
+          "-c",
+          "http.lowSpeedTime=60",
+          # No repack behind the fetch: it would write past the bound.
+          "-c",
+          "gc.auto=0",
+          "-c",
+          "maintenance.auto=false",
+          # What it receives stays one pack, never loose objects, so moving
+          # its packs moves all it wrote.
+          "-c",
+          "fetch.unpackLimit=1",
+          "fetch",
+          "-q",
+          "--no-tags",
+          "--no-write-fetch-head",
+          url,
+          "+#{head}:refs/head",
+          "+refs/heads/#{base}:refs/base"
+        ],
+      env,
+      timeout: @fetch_ms,
+      watch: incoming,
+      max_write_bytes: max_write
+    )
   end
 
   # A bare repository under `clone` for `attempt`'s fetch, with the clone's objects as
@@ -288,7 +315,7 @@ defmodule HalC2Plugins.CodeReview.Checkout do
     end
   end
 
-  # Whether what was fetched is what `only` binds (`prepare/6`): its head, and its
+  # Whether what was fetched is what `only` binds (`prepare/7`): its head, and its
   # merge-base where one is bound.
   defp bound(:any, _what, _sha), do: :ok
 
@@ -355,7 +382,7 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   @doc """
   Checks out the submodules of the worktree at `path`, of the bare clone at `clone`,
   at the commits its head pins, nested ones included; `remote` signs in as for
-  `prepare/6`, and `base` is the base branch's commit as fetched, or nil. Answers
+  `prepare/7`, and `base` is the base branch's commit as fetched, or nil. Answers
   `:ok` at once when the head has no `.gitmodules`, else `:ok` or
   `{:error, reason}`: a checkout missing some submodules is still reviewed.
 
@@ -758,7 +785,7 @@ defmodule HalC2Plugins.CodeReview.Checkout do
 
   @doc """
   Whether the change `old_base`..`old_head` in the repository at `clone` is the change
-  between a checkout's (`prepare/6`'s answer) `"mergeBase"` and `"headSha"`: the same
+  between a checkout's (`prepare/7`'s answer) `"mergeBase"` and `"headSha"`: the same
   `git patch-id --stable` of the diff from the merge base, as after a rebase that only
   moved the change. False when either range is empty, a commit is missing (a force-push
   took the old head away and it was never fetched) or git fails.

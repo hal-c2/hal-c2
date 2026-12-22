@@ -10,8 +10,8 @@ use ljos::prelude::{ObjectId, Value};
 use serde_json::{Map, Value as Json, json};
 
 use super::mc_plugin::{
-    FakePluginPart, add_plugin_thread, entry_of, fake_plugin_part, manifest, open_plugin_thread,
-    package, publish_topic, run_fake_plugin, shown_named, switch_to_tab,
+    FakePluginPart, add_plugin_thread, entry_of, fake_plugin_part, is_mc_plugin, manifest,
+    open_plugin_thread, package, publish_topic, run_fake_plugin, shown_named, switch_to_tab,
 };
 use super::plugin::{click_item, draws_text, find_named, shell};
 use crate::fake_mc::{FakeMc, Rpc};
@@ -1108,6 +1108,9 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.step("only #(\\d+) is listed", |world, c, _| {
+        if is_mc_plugin(world, "issue-tracker") {
+            return super::issue_tracker::only_listed(world, c[0].parse().unwrap_or(0));
+        }
         let wanted = key(c[0].parse::<i64>().unwrap_or(0));
         let order = state(&mut world.mc).order.clone();
         let brick = shell(world)?;

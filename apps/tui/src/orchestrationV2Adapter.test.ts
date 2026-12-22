@@ -564,6 +564,53 @@ describe("orchestration V2 TUI presentation", () => {
       expect(stopNotice("completed").detail).toBeUndefined();
       expect(stopNotice("interrupted", "Loop").detail).toBe("The agent is repeating itself.");
     });
+
+    describe("a refused host's Allow", () => {
+      const refusals = (...notices: Array<{ id: string; host: string; allowed?: true }>) => {
+        const base = projection();
+        const turnItems = notices.map(
+          (notice) =>
+            ({
+              ...base.turnItems[0]!,
+              id: TurnItemId.make(notice.id),
+              type: "system_notice",
+              message: `The agent sandbox refused ${notice.host}`,
+              sandboxHost: notice.host,
+              actions: notice.allowed ? [] : ["allowHost"],
+              ...(notice.allowed ? { allowed: true } : {}),
+            }) as unknown as OrchestrationV2ThreadProjection["turnItems"][number],
+        );
+        const projected = {
+          ...base,
+          runs: [],
+          turnItems,
+          visibleTurnItems: turnItems.map((item, position) => ({
+            position,
+            visibility: "local",
+            sourceThreadId: threadId,
+            sourceItemId: item.id,
+            item,
+          })),
+        } as unknown as OrchestrationV2ThreadProjection;
+        const thread = presentTuiThread(projected);
+        return {
+          allowable: (thread as { allowableHost?: unknown }).allowableHost,
+          details: thread.activities.map((a) => (a.payload as { detail?: string }).detail),
+        };
+      };
+
+      it("offers the latest refusal and names the key on that notice only", () => {
+        const shown = refusals({ id: "a", host: "a.test" }, { id: "b", host: "b.test" });
+        expect(shown.allowable).toEqual({ itemId: "b", host: "b.test" });
+        expect(shown.details).toEqual([undefined, "^X w allows it"]);
+      });
+
+      it("offers nothing once the MC marks the host allowed", () => {
+        const shown = refusals({ id: "a", host: "a.test", allowed: true });
+        expect(shown.allowable).toBeUndefined();
+        expect(shown.details).toEqual([undefined]);
+      });
+    });
   });
 });
 

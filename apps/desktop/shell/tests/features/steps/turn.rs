@@ -2090,6 +2090,16 @@ pub fn pick_answer(world: &mut World, label: &str) -> Outcome {
     answer(world, json!(label))
 }
 
+/// The agent of a turn now working asks a question with one answer,
+/// offering `labels`.
+pub fn ask_question(world: &mut World, asked: &str, labels: &[String]) -> Outcome {
+    start_working(world)?;
+    question(world, asked, labels, false, "live")?;
+    world.wait_for("the composer to show the question", |w| {
+        !listed(w, "questions").is_empty()
+    })
+}
+
 /// Opens a thread of "shop" on a connected MC, unless one is open.
 pub fn open_turn_thread(world: &mut World) -> Outcome {
     open_thread(world)

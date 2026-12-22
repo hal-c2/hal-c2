@@ -1426,6 +1426,42 @@ defmodule HalC2.CodeReviewTest do
     :ok = apply(checkout, :remove, [clone, active])
   end
 
+  test "a pull request whose head ref the forge never wrote is fetched at its head commit",
+       context do
+    checkout = HalC2Plugins.CodeReview.Checkout
+    remote = %{"url" => "https://github.com/acme/api.git"}
+    clone = Path.join(context.dir, "unwritten/api.git")
+    path = Path.join(context.dir, "unwritten/checkout")
+
+    # PR #9's commit is on the forge, as its branch, but refs/pull/9/head is not.
+    seed = Path.join(context.dir, "seed")
+    bare = Path.join(context.dir, "remotes/acme/api.git")
+    git!(seed, ["checkout", "-q", "--detach", "main"])
+    File.write!(Path.join(seed, "nine.txt"), "nine")
+    git!(seed, ["add", "nine.txt"])
+    git!(seed, ["commit", "-q", "-m", "Nine"])
+    sha = git!(seed, ["rev-parse", "HEAD"])
+    git!(seed, ["push", "-q", bare, "#{sha}:refs/heads/nine"])
+
+    assert {:error, reason} = apply(checkout, :prepare, [clone, path, remote, 9, "main", :any])
+    assert reason =~ "couldn't find remote ref refs/pull/9/head"
+    :ok = apply(checkout, :release, [])
+
+    assert {:ok, %{"headSha" => ^sha}} =
+             apply(checkout, :prepare, [clone, path, remote, 9, "main", sha, sha])
+
+    :ok = apply(checkout, :release, [])
+    :ok = apply(checkout, :remove, [clone, path])
+
+    # The head commit still answers to `only`: another one is refused.
+    other = String.duplicate("a", 40)
+
+    assert {:error, {:head, ^sha}} =
+             apply(checkout, :prepare, [clone, path, remote, 9, "main", other, sha])
+
+    :ok = apply(checkout, :release, [])
+  end
+
   test "a failed fetch leaves the pack another git fetched into the clone meanwhile",
        context do
     checkout = HalC2Plugins.CodeReview.Checkout

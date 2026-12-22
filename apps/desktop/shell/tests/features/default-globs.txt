@@ -239,6 +239,7 @@ composer/model-and-mode.feature:The user's own access change keeps their unsent 
 composer/model-and-mode.feature:In a cluster, each machine's answers decide only its own threads' picks
 composer/model-and-mode.feature:A thread whose account is off keeps it rather than move to another
 composer/model-and-mode.feature:A new thread on another machine shows that machine's defaults
+composer/model-and-mode.feature:A model picked in the composer runs the next turn however it starts*
 composer/model-and-mode.feature:A thread saved under a model alias keeps its effort
 composer/model-and-mode.feature:At the default chat width*
 composer/model-and-mode.feature:A project that is not a Git repository*
@@ -247,6 +248,7 @@ composer/model-and-mode.feature:Checkouts of one repository*
 composer/model-and-mode.feature:The user lets a new thread's machine*
 composer/model-and-mode.feature:The user takes a new thread off Auto balance
 composer/model-and-mode.feature:Auto balance is refused*
+composer/model-and-mode.feature:Auto balance checks load again at first send
 composer/model-and-mode.feature:A machine is named the way*
 composer/model-and-mode.feature:The only connected machine is still shown*
 composer/model-and-mode.feature:A started thread names its machine*

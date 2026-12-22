@@ -1,7 +1,7 @@
 defmodule HalC2.CodexUnreadSteersTest do
   # hal-c2#3331: Codex holds a steer it accepted until its turn's next step records it
-  # as a `userMessage`, and a stop before that drops it. The stopped turn quotes each
-  # steer Codex never recorded, and only those.
+  # as a `userMessage`, and a stop or a failure before that drops it. The turn quotes
+  # each steer Codex never recorded, and only those.
   use ExUnit.Case, async: false
 
   alias HalC2.StreamState
@@ -91,6 +91,28 @@ defmodule HalC2.CodexUnreadSteersTest do
     assert notices(context) == []
   end
 
+  # hal-c2#3437: a turn that fails for good drops them as a stopped one does.
+  test "a failed turn quotes the steers Codex never recorded", %{context: context} do
+    context = steer(context, "read this one") |> steer("use the staging database")
+    take_in(context, "read this one")
+    fail(context)
+
+    assert [notice] = notices(context)
+    assert notice["title"] == "Codex never read your steer"
+
+    assert notice["message"] ==
+             ~s(The turn failed before Codex read "use the staging database". ) <>
+               "Send it again if you still need it."
+  end
+
+  test "a failed turn whose steers Codex recorded says nothing of them", %{context: context} do
+    context = steer(context, "read this one")
+    take_in(context, "read this one")
+    fail(context)
+
+    assert notices(context) == []
+  end
+
   # hal-c2#3402: an overloaded turn drops the steers Codex never took in, so the retry
   # carries them, and a retry that completes has not lost them.
   test "the retry of an overloaded turn carries the steers Codex never recorded",
@@ -153,6 +175,23 @@ defmodule HalC2.CodexUnreadSteersTest do
     :ok = GenServer.call(pid, :settle)
     assert %{overload: %{hold: hold}} = :sys.get_state(pid)
     assert hold != nil
+  end
+
+  # Codex ends the running turn failed, for a reason other than an overload.
+  defp fail(context) do
+    {pid, runtime} = World.codex_runtime(context, @thread)
+
+    World.codex_notify(context, @thread, "turn/completed", %{
+      "threadId" => runtime.native_thread_id,
+      "turn" => %{
+        "id" => runtime.turn.native_turn_id,
+        "status" => "failed",
+        "error" => %{"message" => "Something went wrong."}
+      }
+    })
+
+    :ok = GenServer.call(pid, :settle)
+    World.await_runs(context, @thread, ["failed"])
   end
 
   # The wait before the retry runs out, as its timer would.
