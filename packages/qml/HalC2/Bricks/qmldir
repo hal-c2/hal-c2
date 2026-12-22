@@ -84,6 +84,7 @@ BackgroundActivityRow 1.0 BackgroundActivityRow.qml
 TextGenerationRow 1.0 TextGenerationRow.qml
 ProjectActionsSettings 1.0 ProjectActionsSettings.qml
 SettingsBreadcrumb 1.0 SettingsBreadcrumb.qml
+SettingsControls 1.0 SettingsControls.qml
 GeneralSettings 1.0 GeneralSettings.qml
 AppearanceSettings 1.0 AppearanceSettings.qml
 TurnRequests 1.0 TurnRequests.qml

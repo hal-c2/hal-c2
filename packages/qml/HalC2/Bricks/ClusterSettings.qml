@@ -36,6 +36,7 @@ Rectangle {
         color: page.foreground
         font.pixelSize: Theme.type.title.size
         font.weight: Font.DemiBold
+        wrapMode: Text.Wrap
     }
 
     component Note: Label {
@@ -58,11 +59,13 @@ Rectangle {
         implicitWidth: line.implicitWidth
         implicitHeight: line.implicitHeight
 
-        RowLayout {
+        GridLayout {
             id: line
 
-            anchors.fill: parent
-            spacing: Theme.space.sm
+            width: parent.width
+            columns: Pages.stacks(memberRow.width, memberControls.lineWidth, Theme.type.body.size) ? 1 : 2
+            columnSpacing: Theme.space.sm
+            rowSpacing: Theme.space.xs
 
             ColumnLayout {
                 Layout.fillWidth: true
@@ -85,28 +88,36 @@ Rectangle {
                 }
             }
 
-            ShellSwitch {
-                objectName: "clusterMemberSwitch"
-                visible: memberRow.memberId.length > 0
-                enabled: page.canChange
-                checked: !memberRow.off
-                Accessible.name: qsTr("Switch %1 on or off").arg(memberRow.label)
-                onToggled: Shell.dispatch("cluster.switch", {
-                    id: memberRow.memberId,
-                    on: checked
-                })
-            }
+            SettingsControls {
+                id: memberControls
 
-            ShellButton {
                 visible: memberRow.memberId.length > 0
-                subtle: true
-                enabled: !page.busy
-                disabledReason: page.busyReason
-                text: qsTr("Remove")
-                Accessible.name: qsTr("Remove %1 from the cluster").arg(memberRow.label)
-                onClicked: Shell.dispatch("cluster.remove", {
-                    id: memberRow.memberId
-                })
+                Layout.fillWidth: line.columns === 1
+                Layout.preferredWidth: lineWidth
+
+                ShellSwitch {
+                    objectName: "clusterMemberSwitch"
+                    visible: memberRow.memberId.length > 0
+                    enabled: page.canChange
+                    checked: !memberRow.off
+                    Accessible.name: qsTr("Switch %1 on or off").arg(memberRow.label)
+                    onToggled: Shell.dispatch("cluster.switch", {
+                        id: memberRow.memberId,
+                        on: checked
+                    })
+                }
+
+                ShellButton {
+                    visible: memberRow.memberId.length > 0
+                    subtle: true
+                    enabled: !page.busy
+                    disabledReason: page.busyReason
+                    text: qsTr("Remove")
+                    Accessible.name: qsTr("Remove %1 from the cluster").arg(memberRow.label)
+                    onClicked: Shell.dispatch("cluster.remove", {
+                        id: memberRow.memberId
+                    })
+                }
             }
         }
     }
@@ -196,6 +207,7 @@ Rectangle {
 
             ShellButton {
                 objectName: "clusterUpdate"
+                Layout.maximumWidth: column.width
                 visible: page.behind.length > 0
                 enabled: page.canChange
                 disabledReason: page.lockedReason
@@ -216,8 +228,8 @@ Rectangle {
                 text: qsTr("The link is good once and copied when made. Open it on the other machine's Cluster settings.")
             }
 
-            RowLayout {
-                spacing: Theme.space.sm
+            SettingsControls {
+                Layout.fillWidth: true
 
                 ShellButton {
                     objectName: "clusterInvite"

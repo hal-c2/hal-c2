@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import HalC2.Shell
+import "js/settingsPages.js" as Pages
 
 // Settings → Diagnostics: the
 // processes this MC started, its resource history and recent trace
@@ -21,6 +22,14 @@ SettingsPage {
     objectName: "diagnosticsSettings"
     title: qsTr("Diagnostics")
 
+    // A figure's column, as wide as its heading at any text size.
+    readonly property real figureWidth: Math.round(80 * Theme.type.meta.size / 12)
+    // No room for a name beside four figures: each row says them under its
+    // name, and the headings over the columns go.
+    readonly property bool narrow: Pages.stacks(contentWidth, 4 * (figureWidth + Theme.space.md), Theme.type.body.size)
+    readonly property var processFigures: [qsTr("CPU"), qsTr("Memory"), qsTr("PID"), qsTr("Type")]
+    readonly property var historyFigures: [qsTr("Avg CPU"), qsTr("Peak CPU"), qsTr("Peak Memory"), qsTr("CPU Time")]
+
     component Heading: Item {
         property alias text: label.text
         default property alias trailing: extra.data
@@ -36,8 +45,13 @@ SettingsPage {
             width: parent.width
             spacing: Theme.space.sm
 
-            RowLayout {
+            GridLayout {
+                id: headingLine
+
                 Layout.fillWidth: true
+                columns: Pages.stacks(headingCol.width, extra.lineWidth, Theme.type.title.size) ? 1 : 2
+                columnSpacing: Theme.space.sm
+                rowSpacing: Theme.space.xs
 
                 Label {
                     id: label
@@ -45,11 +59,14 @@ SettingsPage {
                     color: Theme.palette.color("ink", "#e4e4e7")
                     font.pixelSize: Theme.type.title.size
                     font.weight: Font.DemiBold
+                    wrapMode: Text.Wrap
                 }
 
-                RowLayout {
+                SettingsControls {
                     id: extra
-                    spacing: Theme.space.sm
+                    visible: lineWidth > 0
+                    Layout.fillWidth: headingLine.columns === 1
+                    Layout.preferredWidth: lineWidth
                 }
             }
 
@@ -68,12 +85,13 @@ SettingsPage {
         property var figures: []
 
         Layout.fillWidth: true
-        implicitWidth: statsRow.implicitWidth
-        implicitHeight: statsRow.implicitHeight
+        implicitWidth: statsFlow.implicitWidth
+        implicitHeight: statsFlow.implicitHeight
 
-        RowLayout {
-            id: statsRow
+        Flow {
+            id: statsFlow
 
+            width: parent.width
             spacing: Theme.space.xl
 
             Repeater {
@@ -114,36 +132,81 @@ SettingsPage {
         wrapMode: Text.Wrap
     }
 
-    // Cells in fixed columns, the first one taking what is left.
-    component Cells: RowLayout {
-        id: row
+    // Figures in columns, `figureWidth` each.
+    component Figures: RowLayout {
+        id: figures
 
-        property var cells: []
-        property bool header: false
+        property var values: []
+        property real figureWidth
+        property color tint
 
-        Layout.fillWidth: true
         spacing: Theme.space.md
 
-        Label {
-            Layout.fillWidth: true
-            text: row.cells.length > 0 ? row.cells[0] : ""
-            elide: Text.ElideRight
-            color: row.header ? Theme.palette.color("inkTertiary", "#a1a1aa") : Theme.palette.color("ink", "#e4e4e7")
-            font.pixelSize: Theme.type.meta.size
-        }
-
         Repeater {
-            model: row.cells.slice(1)
+            model: figures.values
 
             Label {
                 required property var modelData
 
-                implicitWidth: 80
+                Layout.preferredWidth: figures.figureWidth
                 text: modelData
                 elide: Text.ElideRight
-                color: row.header ? Theme.palette.color("inkTertiary", "#a1a1aa") : Theme.palette.color("ink", "#e4e4e7")
+                color: figures.tint
                 font.pixelSize: Theme.type.meta.size
             }
+        }
+    }
+
+    // The same figures in words, each after its heading.
+    component FiguresInWords: Label {
+        property var names: []
+        property var values: []
+
+        Layout.fillWidth: true
+        text: values.map((value, index) => names[index] ? qsTr("%1 %2").arg(names[index]).arg(value) : value).join(" · ")
+        color: Theme.palette.color("inkTertiary", "#a1a1aa")
+        font.pixelSize: Theme.type.meta.size
+        wrapMode: Text.Wrap
+    }
+
+    // A name, taking what is left beside its figures, or over them where the
+    // page is `narrow`. An inline component cannot see the page: it is handed it.
+    component Cells: GridLayout {
+        id: row
+
+        required property DiagnosticsSettings diagnostics
+        property string name
+        property var figures: []
+        // The figures' headings, for a narrow page.
+        property var names: []
+        property bool header: false
+        readonly property color tint: header ? Theme.palette.color("inkTertiary", "#a1a1aa") : Theme.palette.color("ink", "#e4e4e7")
+
+        Layout.fillWidth: true
+        columns: diagnostics.narrow ? 1 : 2
+        columnSpacing: Theme.space.md
+        rowSpacing: Theme.space.xxs
+
+        Label {
+            Layout.fillWidth: true
+            text: row.name
+            elide: row.diagnostics.narrow ? Text.ElideNone : Text.ElideRight
+            wrapMode: row.diagnostics.narrow ? Text.Wrap : Text.NoWrap
+            color: row.tint
+            font.pixelSize: Theme.type.meta.size
+        }
+
+        Figures {
+            visible: !row.diagnostics.narrow
+            values: row.figures
+            figureWidth: row.diagnostics.figureWidth
+            tint: row.tint
+        }
+
+        FiguresInWords {
+            visible: row.diagnostics.narrow
+            names: row.names
+            values: row.figures
         }
     }
 
@@ -170,8 +233,11 @@ SettingsPage {
     }
 
     Cells {
+        diagnostics: diagnostics
         header: true
-        cells: [qsTr("Name"), qsTr("CPU"), qsTr("Memory"), qsTr("PID"), qsTr("Type"), ""]
+        visible: !diagnostics.narrow
+        name: qsTr("Name")
+        figures: diagnostics.processFigures.concat([""])
     }
 
     // The processes, grouped by what they are for; a group folds away.
@@ -188,6 +254,7 @@ SettingsPage {
             spacing: Theme.space.xs
 
             RowLayout {
+                Layout.fillWidth: true
                 visible: group.modelData.label.length > 0
                 spacing: Theme.space.sm
 
@@ -201,6 +268,8 @@ SettingsPage {
 
                 Label {
                     objectName: "label"
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
                     text: qsTr("%1 (%2)").arg(group.modelData.label).arg(group.modelData.count)
                     color: diagnostics.foreground
                     font.pixelSize: Theme.type.meta.size
@@ -211,20 +280,25 @@ SettingsPage {
             Repeater {
                 model: group.modelData.collapsed ? [] : group.modelData.rows
 
-                RowLayout {
+                GridLayout {
                     id: process
 
                     required property var modelData
 
+                    readonly property var figures: [modelData.cpu, modelData.memory, String(modelData.pid), modelData.type]
+
                     objectName: "process:" + modelData.pid
                     Layout.fillWidth: true
-                    spacing: Theme.space.md
+                    columns: diagnostics.narrow ? 1 : 3
+                    columnSpacing: Theme.space.md
+                    rowSpacing: Theme.space.xxs
 
                     Label {
                         Layout.fillWidth: true
                         Layout.leftMargin: 12 * process.modelData.depth
                         text: process.modelData.name
-                        elide: Text.ElideRight
+                        elide: diagnostics.narrow ? Text.ElideNone : Text.ElideRight
+                        wrapMode: diagnostics.narrow ? Text.Wrap : Text.NoWrap
                         color: diagnostics.foreground
                         font.pixelSize: Theme.type.meta.size
                         ToolTip.visible: hover.hovered
@@ -235,40 +309,44 @@ SettingsPage {
                         }
                     }
 
-                    Repeater {
-                        model: [process.modelData.cpu, process.modelData.memory, String(process.modelData.pid), process.modelData.type]
+                    Figures {
+                        visible: !diagnostics.narrow
+                        values: process.figures
+                        figureWidth: diagnostics.figureWidth
+                        tint: diagnostics.foreground
+                    }
 
-                        Label {
-                            required property var modelData
-                            implicitWidth: 80
-                            text: modelData
-                            elide: Text.ElideRight
-                            color: diagnostics.foreground
-                            font.pixelSize: Theme.type.meta.size
+                    FiguresInWords {
+                        visible: diagnostics.narrow
+                        names: diagnostics.processFigures
+                        values: process.figures
+                    }
+
+                    RowLayout {
+                        spacing: Theme.space.md
+
+                        ShellButton {
+                            objectName: "sigint"
+                            subtle: true
+                            text: "INT"
+                            enabled: !process.modelData.signaling
+                            Accessible.name: qsTr("Send SIGINT")
+                            ToolTip.visible: hovered
+                            ToolTip.text: qsTr("Send SIGINT")
+                            onClicked: Shell.dispatch("diagnostics.signal", { pid: process.modelData.pid, signal: "SIGINT" })
                         }
-                    }
 
-                    ShellButton {
-                        objectName: "sigint"
-                        subtle: true
-                        text: "INT"
-                        enabled: !process.modelData.signaling
-                        Accessible.name: qsTr("Send SIGINT")
-                        ToolTip.visible: hovered
-                        ToolTip.text: qsTr("Send SIGINT")
-                        onClicked: Shell.dispatch("diagnostics.signal", { pid: process.modelData.pid, signal: "SIGINT" })
-                    }
-
-                    ShellButton {
-                        objectName: "sigkill"
-                        subtle: true
-                        text: "KILL"
-                        tint: diagnostics.danger
-                        enabled: !process.modelData.signaling
-                        Accessible.name: qsTr("Send SIGKILL")
-                        ToolTip.visible: hovered
-                        ToolTip.text: qsTr("Send SIGKILL")
-                        onClicked: Shell.dispatch("diagnostics.signal", { pid: process.modelData.pid, signal: "SIGKILL" })
+                        ShellButton {
+                            objectName: "sigkill"
+                            subtle: true
+                            text: "KILL"
+                            tint: diagnostics.danger
+                            enabled: !process.modelData.signaling
+                            Accessible.name: qsTr("Send SIGKILL")
+                            ToolTip.visible: hovered
+                            ToolTip.text: qsTr("Send SIGKILL")
+                            onClicked: Shell.dispatch("diagnostics.signal", { pid: process.modelData.pid, signal: "SIGKILL" })
+                        }
                     }
                 }
             }
@@ -301,8 +379,11 @@ SettingsPage {
     }
 
     Cells {
+        diagnostics: diagnostics
         header: true
-        cells: [qsTr("Name"), qsTr("Avg CPU"), qsTr("Peak CPU"), qsTr("Peak Memory"), qsTr("CPU Time")]
+        visible: !diagnostics.narrow
+        name: qsTr("Name")
+        figures: diagnostics.historyFigures
     }
 
     Repeater {
@@ -310,8 +391,11 @@ SettingsPage {
 
         Cells {
             required property var modelData
+            diagnostics: diagnostics
             objectName: "historyRow:" + modelData.pid
-            cells: [modelData.name, modelData.avgCpu, modelData.maxCpu, modelData.maxMemory, modelData.cpuTime]
+            name: modelData.name
+            names: diagnostics.historyFigures
+            figures: [modelData.avgCpu, modelData.maxCpu, modelData.maxMemory, modelData.cpuTime]
         }
     }
 
@@ -352,7 +436,9 @@ SettingsPage {
 
         Cells {
             required property var modelData
-            cells: [modelData.name + " · " + modelData.cause, modelData.duration]
+            diagnostics: diagnostics
+            name: modelData.name + " · " + modelData.cause
+            figures: [modelData.duration]
         }
     }
 
@@ -366,7 +452,9 @@ SettingsPage {
 
         Cells {
             required property var modelData
-            cells: [modelData.name + " · " + modelData.cause, modelData.count]
+            diagnostics: diagnostics
+            name: modelData.name + " · " + modelData.cause
+            figures: [modelData.count]
         }
     }
 
@@ -380,7 +468,9 @@ SettingsPage {
 
         Cells {
             required property var modelData
-            cells: [modelData.name, modelData.duration]
+            diagnostics: diagnostics
+            name: modelData.name
+            figures: [modelData.duration]
         }
     }
 }

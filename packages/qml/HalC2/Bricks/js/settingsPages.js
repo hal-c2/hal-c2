@@ -308,3 +308,10 @@ function columnWidth(available, margin) {
 function columnX(available, margin) {
     return Math.max(margin, Math.round((available - columnWidth(available, margin)) / 2));
 }
+
+// Whether a control `control` wide goes under its text rather than beside it:
+// in `width`, the text would have less than eight letters' height a line, too
+// little for its longer words. `size` is the text's own.
+function stacks(width, control, size) {
+    return width - control < 8 * size;
+}

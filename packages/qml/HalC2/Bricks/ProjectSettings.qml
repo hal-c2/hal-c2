@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import HalC2.Shell
+import "js/settingsPages.js" as Pages
 
 // Settings → Project, natively (ProjectSettingsController's `projectSettings`):
 // the picked project's name, icon, checkouts and removal, then how new threads
@@ -36,7 +37,7 @@ SettingsPage {
     }
 
     // A row: its title, what it does, and its control on the right.
-    component Row: RowLayout {
+    component Row: GridLayout {
         id: row
 
         required property ProjectSettings project
@@ -50,7 +51,9 @@ SettingsPage {
         property alias details: details.data
 
         Layout.fillWidth: true
-        spacing: Theme.space.md
+        columns: Pages.stacks(width, controls.lineWidth, Theme.type.body.size) ? 1 : 2
+        columnSpacing: Theme.space.md
+        rowSpacing: Theme.space.xs
 
         Item {
             id: words
@@ -68,13 +71,17 @@ SettingsPage {
                 RowLayout {
                     id: heading
 
+                    Layout.fillWidth: true
                     spacing: Theme.space.sm
 
                     Label {
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: Math.ceil(implicitWidth)
                         text: row.title
                         color: row.project.foreground
                         font.pixelSize: Theme.type.body.size
                         font.weight: Font.Medium
+                        wrapMode: Text.Wrap
                     }
 
                     ShellButton {
@@ -84,6 +91,8 @@ SettingsPage {
                         text: row.project.projectScope ? qsTr("Inherit") : qsTr("Reset")
                         onClicked: row.project.send("reset", { key: row.resetKey })
                     }
+
+                    Item { Layout.fillWidth: true }
                 }
 
                 Label {
@@ -121,12 +130,13 @@ SettingsPage {
         }
 
         // Centred on the title and description, not on the details under them.
-        RowLayout {
+        SettingsControls {
             id: controls
 
             Layout.alignment: Qt.AlignTop
-            Layout.topMargin: Math.max(0, Math.round((heading.implicitHeight + (describing.visible ? rowTextCol.spacing + describing.implicitHeight : 0) - implicitHeight) / 2))
-            spacing: Theme.space.sm
+            Layout.fillWidth: row.columns === 1
+            Layout.preferredWidth: lineWidth
+            Layout.topMargin: row.columns === 1 ? 0 : Math.max(0, Math.round((heading.implicitHeight + (describing.visible ? rowTextCol.spacing + describing.implicitHeight : 0) - implicitHeight) / 2))
         }
     }
 
@@ -177,7 +187,7 @@ SettingsPage {
             title: qsTr("Name")
             description: qsTr("How the project shows in the sidebar, on every checkout in this scope.")
 
-            TextField {
+            ShellTextField {
                 id: nameField
 
                 objectName: "control"
@@ -216,10 +226,18 @@ SettingsPage {
             description: page.settings?.icon?.custom ? qsTr("Current: %1").arg(page.settings.icon.label)
                                                   : qsTr("Automatic, from the project's favicon when it has one.")
 
-            ProjectIcon {
-                objectName: "preview"
-                size: 20
-                icon: Shell.state.projectIcons?.[page.settings?.checkouts?.[0]?.key ?? ""] ?? null
+            // As tall as the buttons beside it, so it sits centred on their line.
+            Item {
+                implicitWidth: preview.size
+                implicitHeight: Theme.control.md
+
+                ProjectIcon {
+                    id: preview
+                    objectName: "preview"
+                    anchors.centerIn: parent
+                    size: Theme.icon.lg
+                    icon: Shell.state.projectIcons?.[page.settings?.checkouts?.[0]?.key ?? ""] ?? null
+                }
             }
 
             ShellButton {
@@ -233,7 +251,7 @@ SettingsPage {
                 })
             }
 
-            TextField {
+            ShellTextField {
                 objectName: "emoji"
                 implicitWidth: 64
                 enabled: page.editable
@@ -453,7 +471,7 @@ SettingsPage {
         title: qsTr("Project environment")
         description: qsTr("Gives agents the variables a terminal in the thread's checkout would have. Loading runs the checkout's own mise, direnv or dotenv configuration, so turn it on only for a checkout you trust.")
 
-        TextField {
+        ShellTextField {
             objectName: "file"
             visible: environment.entry?.value === "dotenv"
             implicitWidth: 120
@@ -510,7 +528,7 @@ SettingsPage {
         description: qsTr("More hosts sandboxed agents may reach, separated by commas: example.com, *.example.com for its subdomains, or host:port. HTTPS unless a port is given.")
         mixed: sandbox.entry?.hostsMixed ?? false
 
-        TextField {
+        ShellTextField {
             objectName: "control"
             implicitWidth: 240
             enabled: page.editable

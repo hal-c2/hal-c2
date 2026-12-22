@@ -152,6 +152,7 @@ Rectangle {
                 Layout.fillWidth: true
                 text: qsTr("Settings")
                 color: nav.foreground
+                font.pixelSize: Theme.type.meta.size
                 font.weight: Font.DemiBold
                 elide: Text.ElideRight
             }

@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import HalC2.Shell
+import "js/settingsPages.js" as Pages
 
 // Settings → Integrations, natively (DeviceSettingsController's
 // `deviceSettings`): the device hub and agent device access on the selected
@@ -93,9 +94,11 @@ SettingsPage {
             width: parent.width
             spacing: Theme.space.xs
 
-            RowLayout {
+            GridLayout {
                 Layout.fillWidth: true
-                spacing: Theme.space.md
+                columns: Pages.stacks(toggle.width, toggleControls.implicitWidth, Theme.type.body.size) ? 1 : 2
+                columnSpacing: Theme.space.md
+                rowSpacing: Theme.space.xs
 
                 Item {
                     Layout.fillWidth: true
@@ -109,15 +112,19 @@ SettingsPage {
                         spacing: Theme.space.xxs
 
                         Label {
+                            Layout.fillWidth: true
                             text: toggle.title
                             color: toggle.foreground
                             font.pixelSize: Theme.type.body.size
                             font.weight: Font.Medium
+                            wrapMode: Text.Wrap
                         }
 
                         Label {
                             objectName: "mixed"
                             visible: toggle.entry?.mixed ?? false
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
                             text: qsTr("Mixed across selected machines")
                             color: toggle.warning
                             font.pixelSize: Theme.type.meta.size
@@ -129,33 +136,38 @@ SettingsPage {
                     }
                 }
 
-                Label {
-                    objectName: "version"
-                    text: toggle.entry?.version ?? ""
-                    color: toggle.muted
-                    font.pixelSize: Theme.type.meta.size
-                    font.family: "monospace"
-                }
+                RowLayout {
+                    id: toggleControls
+                    spacing: Theme.space.md
 
-                Label {
-                    objectName: "status"
-                    visible: text.length > 0
-                    text: toggle.entry?.status ?? ""
-                    color: toggle.muted
-                    font.pixelSize: Theme.type.meta.size
-                }
+                    Label {
+                        objectName: "version"
+                        text: toggle.entry?.version ?? ""
+                        color: toggle.muted
+                        font.pixelSize: Theme.type.meta.size
+                        font.family: "monospace"
+                    }
 
-                ShellSwitch {
-                    objectName: "control"
-                    enabled: toggle.entry?.enabled ?? false
-                    checked: toggle.entry?.on ?? false
-                    Accessible.name: toggle.title
-                    onToggled: toggle.send(toggle.tool, { enabled: checked })
+                    Label {
+                        objectName: "status"
+                        visible: text.length > 0
+                        text: toggle.entry?.status ?? ""
+                        color: toggle.muted
+                        font.pixelSize: Theme.type.meta.size
+                    }
+
+                    ShellSwitch {
+                        objectName: "control"
+                        enabled: toggle.entry?.enabled ?? false
+                        checked: toggle.entry?.on ?? false
+                        Accessible.name: toggle.title
+                        onToggled: toggle.send(toggle.tool, { enabled: checked })
+                    }
                 }
             }
 
-            RowLayout {
-                spacing: Theme.space.sm
+            SettingsControls {
+                Layout.fillWidth: true
                 // From the state, not the buttons' `visible`: theirs follows
                 // this row's, so a row once hidden would stay hidden.
                 visible: (toggle.entry?.update ?? "") !== "" || (toggle.settings?.canCheck ?? false)
@@ -353,9 +365,13 @@ SettingsPage {
             text: page.slack?.statusNote ?? ""
         }
 
-        RowLayout {
+        GridLayout {
+            id: slackLine
+
             Layout.fillWidth: true
-            spacing: Theme.space.md
+            columns: Pages.stacks(page.contentWidth, slackControls.lineWidth, Theme.type.body.size) ? 1 : 2
+            columnSpacing: Theme.space.md
+            rowSpacing: Theme.space.xs
 
             Label {
                 objectName: "slackStatus"
@@ -381,27 +397,33 @@ SettingsPage {
                 }
             }
 
-            ShellButton {
-                objectName: "slackRetry"
-                visible: page.slack?.failed ?? false
-                text: qsTr("Try again")
-                onClicked: Shell.dispatch("slackSettings.retry", {})
-            }
+            SettingsControls {
+                id: slackControls
+                Layout.fillWidth: slackLine.columns === 1
+                Layout.preferredWidth: lineWidth
 
-            ShellButton {
-                objectName: "slackCopyManifest"
-                subtle: true
-                enabled: page.slackIdle && (page.slack?.loaded ?? false)
-                text: page.slack?.pending === "manifest" ? qsTr("Copying…") : qsTr("Copy app manifest")
-                onClicked: Shell.dispatch("slackSettings.copyManifest", {})
-            }
+                ShellButton {
+                    objectName: "slackRetry"
+                    visible: page.slack?.failed ?? false
+                    text: qsTr("Try again")
+                    onClicked: Shell.dispatch("slackSettings.retry", {})
+                }
 
-            ShellButton {
-                objectName: "slackDisconnect"
-                visible: page.slack?.tokensSet ?? false
-                enabled: page.slackIdle && (page.slack?.editable ?? false)
-                text: page.slack?.pending === "disconnect" ? qsTr("Disconnecting…") : qsTr("Disconnect")
-                onClicked: Shell.dispatch("slackSettings.disconnect", {})
+                ShellButton {
+                    objectName: "slackCopyManifest"
+                    subtle: true
+                    enabled: page.slackIdle && (page.slack?.loaded ?? false)
+                    text: page.slack?.pending === "manifest" ? qsTr("Copying…") : qsTr("Copy app manifest")
+                    onClicked: Shell.dispatch("slackSettings.copyManifest", {})
+                }
+
+                ShellButton {
+                    objectName: "slackDisconnect"
+                    visible: page.slack?.tokensSet ?? false
+                    enabled: page.slackIdle && (page.slack?.editable ?? false)
+                    text: page.slack?.pending === "disconnect" ? qsTr("Disconnecting…") : qsTr("Disconnect")
+                    onClicked: Shell.dispatch("slackSettings.disconnect", {})
+                }
             }
         }
 
@@ -584,9 +606,13 @@ SettingsPage {
                     width: parent.width
                     spacing: Theme.space.xxs
 
-                    RowLayout {
+                    GridLayout {
+                        id: accountLine
+
                         Layout.fillWidth: true
-                        spacing: Theme.space.sm
+                        columns: Pages.stacks(awsConnection.width, accountControls.lineWidth, Theme.type.body.size) ? 1 : 2
+                        columnSpacing: Theme.space.sm
+                        rowSpacing: Theme.space.xs
 
                         Item {
                             Layout.fillWidth: true
@@ -600,10 +626,12 @@ SettingsPage {
                                 spacing: Theme.space.xxs
 
                                 Label {
+                                    Layout.fillWidth: true
                                     text: awsConnection.modelData.name
                                     color: page.foreground
                                     font.pixelSize: Theme.type.body.size
                                     font.weight: Font.Medium
+                                    wrapMode: Text.Wrap
                                 }
 
                                 Caption {
@@ -624,47 +652,53 @@ SettingsPage {
                             }
                         }
 
-                        ShellButton {
-                            objectName: "verify"
-                            subtle: true
-                            enabled: page.awsEditable
-                            text: awsSection.busy("verify", awsConnection.connectionId) ? qsTr("Checking…") : qsTr("Verify")
-                            onClicked: Shell.dispatch("awsSettings.verify", {
-                                id: awsConnection.connectionId
-                            })
-                        }
+                        SettingsControls {
+                            id: accountControls
+                            Layout.fillWidth: accountLine.columns === 1
+                            Layout.preferredWidth: lineWidth
 
-                        ShellButton {
-                            objectName: "signIn"
-                            visible: awsConnection.modelData.type === "profile" && awsSection.sso(awsConnection.modelData.profile)
-                            subtle: true
-                            enabled: page.awsEditable
-                            text: qsTr("Sign in")
-                            onClicked: Shell.dispatch("awsSettings.signIn", {
-                                id: awsConnection.connectionId
-                            })
-                        }
+                            ShellButton {
+                                objectName: "verify"
+                                subtle: true
+                                enabled: page.awsEditable
+                                text: awsSection.busy("verify", awsConnection.connectionId) ? qsTr("Checking…") : qsTr("Verify")
+                                onClicked: Shell.dispatch("awsSettings.verify", {
+                                    id: awsConnection.connectionId
+                                })
+                            }
 
-                        ShellButton {
-                            objectName: "forgetKeys"
-                            visible: awsConnection.keys && awsConnection.modelData.keysSet
-                            subtle: true
-                            enabled: page.awsEditable
-                            text: qsTr("Forget key")
-                            onClicked: Shell.dispatch("awsSettings.forgetKeys", {
-                                id: awsConnection.connectionId
-                            })
-                        }
+                            ShellButton {
+                                objectName: "signIn"
+                                visible: awsConnection.modelData.type === "profile" && awsSection.sso(awsConnection.modelData.profile)
+                                subtle: true
+                                enabled: page.awsEditable
+                                text: qsTr("Sign in")
+                                onClicked: Shell.dispatch("awsSettings.signIn", {
+                                    id: awsConnection.connectionId
+                                })
+                            }
 
-                        ShellButton {
-                            objectName: "remove"
-                            subtle: true
-                            enabled: page.awsEditable && awsConnection.usedBy.length === 0
-                            toolTip: awsConnection.usedBy.length > 0 ? qsTr("%1 takes on its role with this connection.").arg(awsConnection.usedBy.join(", ")) : ""
-                            text: qsTr("Remove")
-                            onClicked: Shell.dispatch("awsSettings.remove", {
-                                id: awsConnection.connectionId
-                            })
+                            ShellButton {
+                                objectName: "forgetKeys"
+                                visible: awsConnection.keys && awsConnection.modelData.keysSet
+                                subtle: true
+                                enabled: page.awsEditable
+                                text: qsTr("Forget key")
+                                onClicked: Shell.dispatch("awsSettings.forgetKeys", {
+                                    id: awsConnection.connectionId
+                                })
+                            }
+
+                            ShellButton {
+                                objectName: "remove"
+                                subtle: true
+                                enabled: page.awsEditable && awsConnection.usedBy.length === 0
+                                toolTip: awsConnection.usedBy.length > 0 ? qsTr("%1 takes on its role with this connection.").arg(awsConnection.usedBy.join(", ")) : ""
+                                text: qsTr("Remove")
+                                onClicked: Shell.dispatch("awsSettings.remove", {
+                                    id: awsConnection.connectionId
+                                })
+                            }
                         }
                     }
 
@@ -772,15 +806,19 @@ SettingsPage {
         }
 
         Label {
+            Layout.fillWidth: true
             text: qsTr("Add a connection")
             color: page.foreground
             font.pixelSize: Theme.type.body.size
             font.weight: Font.Medium
+            wrapMode: Text.Wrap
         }
 
-        RowLayout {
+        GridLayout {
             Layout.fillWidth: true
-            spacing: Theme.space.sm
+            columns: Pages.stacks(page.contentWidth, awsType.implicitWidth, Theme.type.body.size) ? 1 : 2
+            columnSpacing: Theme.space.sm
+            rowSpacing: Theme.space.sm
 
             ShellTextField {
                 id: awsName
@@ -832,9 +870,11 @@ SettingsPage {
                 Accessible.name: qsTr("Role ARN")
             }
 
-            RowLayout {
+            GridLayout {
                 Layout.fillWidth: true
-                spacing: Theme.space.sm
+                columns: Pages.stacks(page.contentWidth, awsSource.implicitWidth, Theme.type.body.size) ? 1 : 2
+                columnSpacing: Theme.space.sm
+                rowSpacing: Theme.space.sm
 
                 ShellTextField {
                     id: awsExternalId
@@ -927,9 +967,11 @@ SettingsPage {
         text: qsTr("Browser profiles")
     }
 
-    RowLayout {
+    GridLayout {
         Layout.fillWidth: true
-        spacing: Theme.space.md
+        columns: Pages.stacks(page.contentWidth, browserImportOpen.implicitWidth, Theme.type.body.size) ? 1 : 2
+        columnSpacing: Theme.space.md
+        rowSpacing: Theme.space.xs
 
         Item {
             Layout.fillWidth: true
@@ -943,10 +985,12 @@ SettingsPage {
                 spacing: Theme.space.xxs
 
                 Label {
+                    Layout.fillWidth: true
                     text: qsTr("Import cookies")
                     color: page.foreground
                     font.pixelSize: Theme.type.body.size
                     font.weight: Font.Medium
+                    wrapMode: Text.Wrap
                 }
 
                 Caption {
@@ -956,9 +1000,9 @@ SettingsPage {
         }
 
         ShellButton {
+            id: browserImportOpen
             objectName: "browserImportOpen"
-            text: page.importPage ? qsTr("Import cookies…") : qsTr("Import cookies… (turn on the Browser import plugin)")
-            Accessible.name: qsTr("Import cookies")
+            text: page.importPage ? qsTr("Import cookies…") : qsTr("Turn on Browser import…")
             onClicked: {
                 if (page.importPage)
                     Shell.dispatch("tabs.select", { key: page.importPage.key });

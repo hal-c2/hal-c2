@@ -307,19 +307,23 @@ Rectangle {
                     Component {
                         id: linkRow
 
-                        RowLayout {
+                        GridLayout {
                             objectName: "settingsRow:" + entry.modelData.id
-                            spacing: Theme.space.md
+                            columns: Pages.stacks(width, openLink.implicitWidth, Theme.type.body.size) ? 1 : 2
+                            columnSpacing: Theme.space.md
+                            rowSpacing: Theme.space.xs
 
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 spacing: Theme.space.xxs
 
                                 Label {
+                                    Layout.fillWidth: true
                                     text: entry.modelData.title
                                     color: page.foreground
                                     font.pixelSize: Theme.type.body.size
                                     font.weight: Font.Medium
+                                    wrapMode: Text.Wrap
                                 }
 
                                 Label {
@@ -332,6 +336,7 @@ Rectangle {
                             }
 
                             ShellButton {
+                                id: openLink
                                 objectName: "open"
                                 text: entry.modelData.button
                                 onClicked: Shell.dispatch("settings.navigate", { to: entry.modelData.link })

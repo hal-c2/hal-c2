@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import HalC2.Shell
+import "js/settingsPages.js" as Pages
 
 // Settings → Source Control, natively (SourceControlSettingsController's
 // `sourceControlSettings`): the repository defaults, the version control and
@@ -68,11 +69,13 @@ SettingsPage {
         implicitWidth: line.implicitWidth
         implicitHeight: line.implicitHeight
 
-        RowLayout {
+        GridLayout {
             id: line
 
-            anchors.fill: parent
-            spacing: Theme.space.md
+            width: parent.width
+            columns: Pages.stacks(row.width, controls.lineWidth, Theme.type.body.size) ? 1 : 2
+            columnSpacing: Theme.space.md
+            rowSpacing: Theme.space.xs
 
             ColumnLayout {
                 Layout.fillWidth: true
@@ -117,9 +120,10 @@ SettingsPage {
                 }
             }
 
-            RowLayout {
+            SettingsControls {
                 id: controls
-                spacing: Theme.space.sm
+                Layout.fillWidth: line.columns === 1
+                Layout.preferredWidth: lineWidth
             }
         }
     }

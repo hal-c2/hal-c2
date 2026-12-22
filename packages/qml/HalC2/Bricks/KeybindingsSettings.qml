@@ -213,17 +213,14 @@ Rectangle {
         height: page.height - 2 * Theme.space.xl
         spacing: Theme.space.sm
 
-        RowLayout {
+        SettingsBreadcrumb {
             Layout.fillWidth: true
-            spacing: Theme.space.sm
-
-            SettingsBreadcrumb {
-                Layout.fillWidth: true
-                section: qsTr("Keybindings")
-            }
+            section: qsTr("Keybindings")
 
             Label {
                 objectName: "keybindingCount"
+                height: Theme.control.md
+                verticalAlignment: Text.AlignVCenter
                 text: page.count === 1 ? qsTr("1 binding") : qsTr("%1 bindings").arg(page.count)
                 color: page.muted
                 font.pixelSize: Theme.type.caption.size

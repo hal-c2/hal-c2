@@ -25,7 +25,7 @@ Rectangle {
     objectName: "openSourceLicenses"
     // A list too narrow for a row's name beside its licence (a phone's): the
     // licence goes under the name, and the search under the heading.
-    readonly property bool narrow: list.width < 520
+    readonly property bool narrow: list.width < 40 * Theme.type.body.size
     color: Theme.palette.color("canvas", "#0b0b0d")
 
     ListView {
@@ -105,10 +105,12 @@ Rectangle {
 
                 Label {
                     objectName: "licensesLoading"
+                    Layout.fillWidth: true
                     visible: page.status === "loading"
                     text: qsTr("Loading open-source notices…")
                     color: page.muted
                     font.pixelSize: Theme.type.body.size
+                    wrapMode: Text.Wrap
                 }
 
                 Label {
@@ -120,21 +122,26 @@ Rectangle {
                     text: qsTr("No licenses match that search.")
                     color: page.muted
                     font.pixelSize: Theme.type.body.size
+                    wrapMode: Text.Wrap
                 }
 
                 ColumnLayout {
                     objectName: "licensesError"
+                    Layout.fillWidth: true
                     visible: page.status === "error"
                     spacing: Theme.space.sm
 
                     Label {
+                        Layout.fillWidth: true
                         text: qsTr("Open-source notices are unavailable")
                         color: page.foreground
                         font.pixelSize: Theme.type.body.size
                         font.weight: Font.Medium
+                        wrapMode: Text.Wrap
                     }
 
                     Label {
+                        Layout.fillWidth: true
                         Layout.maximumWidth: 560
                         text: page.settings?.message ?? ""
                         color: page.muted

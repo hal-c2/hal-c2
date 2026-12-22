@@ -1418,6 +1418,8 @@ Rectangle {
 
                 Label {
                     objectName: "checked"
+                    height: Theme.control.md
+                    verticalAlignment: Text.AlignVCenter
                     visible: text.length > 0
                     text: page.checkedLabel
                     color: page.muted
