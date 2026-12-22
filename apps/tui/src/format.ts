@@ -1,5 +1,6 @@
 // Small text-formatting helpers shared across the TUI: pure, render-agnostic
 // string utilities.
+import { stripVTControlCharacters } from "node:util";
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
@@ -41,6 +42,20 @@ export function clipMiddle(text: string, width: number): string {
   }
   return `${clipCells(text, head)}…${end}`;
 }
+
+/**
+ * Text from the MC or a provider made safe to draw: escape sequences and control
+ * characters go (the terminal would act on them), line breaks stay.
+ */
+export function plainLines(text: string): string {
+  return stripVTControlCharacters(text)
+    .replace(/\r\n?/g, "\n")
+    .replace(/\t/g, " ")
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, "");
+}
+
+/** `text` on one row: each run of line breaks becomes a space. */
+export const oneLine = (text: string): string => text.replace(/\s*\n\s*/g, " ");
 
 /**
  * `text` broken into rows of at most `width` columns: at its own newlines, then at spaces,
