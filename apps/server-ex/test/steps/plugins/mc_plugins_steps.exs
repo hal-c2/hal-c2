@@ -68,7 +68,7 @@ defmodule HalC2.Steps.Plugins.NodePlugins do
   import ExUnit.Assertions
 
   alias HalC2.Steps.Plugins.{Fixtures, LogTap, Release, Turns}
-  alias HalC2.Test.Mc
+  alias HalC2.Test.{CloneGate, Mc}
   alias HalC2.Test.Mc.World
 
   @plain "HalC2.Steps.Plugins.NodePlugins.Plain"
@@ -880,6 +880,102 @@ defmodule HalC2.Steps.Plugins.NodePlugins do
     {other, pid} = context.bystander
     assert Process.whereis(Fixtures.module(other)) == pid
     assert %{"status" => "running", "version" => "1.0.0"} = Fixtures.entry(other)
+    context
+  end
+
+  @tally Module.concat(HalC2.Steps.Plugins, Tally)
+
+  # A package that counts, holding its count as `state`. `gate` is the port its last
+  # source waits at as it compiles (`HalC2.Test.CloneGate`), once the rest is made.
+  defp tally_package(context, version, state, gate \\ nil) do
+    dir = Path.join([context.mc.home, "plugins", "tally"])
+    File.rm_rf!(dir)
+    File.mkdir_p!(Path.join(dir, "mc"))
+
+    File.write!(
+      Path.join(dir, "plugin.json"),
+      JSON.encode!(%{
+        "id" => "tally",
+        "name" => "Tally",
+        "version" => version,
+        "description" => "A package that counts.",
+        "apiVersion" => 1
+      })
+    )
+
+    File.write!(Path.join([dir, "mc", "a.ex"]), """
+    defmodule #{inspect(@tally)} do
+      @behaviour HalC2.Plugins.Extension
+      use GenServer
+      def start_link(_settings), do: GenServer.start_link(__MODULE__, 0, name: __MODULE__)
+      def init(n), do: {:ok, #{state}}
+      def handle_call(:count, _from, #{state}) do
+        n = n + 1
+        {:reply, [#{inspect(version)}, n], #{state}}
+      end
+      def call("count", _input, _context), do: {:ok, GenServer.call(__MODULE__, :count)}
+    end
+    """)
+
+    if gate do
+      File.write!(Path.join([dir, "mc", "b.ex"]), """
+      {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, #{gate}, [:binary, active: false])
+      :ok = :gen_tcp.send(socket, "tally\\n")
+      {:ok, "ok\\n"} = :gen_tcp.recv(socket, 0)
+      """)
+    end
+
+    context
+  end
+
+  defp count(context),
+    do: World.call!(context, "plugins.call", %{"id" => "tally", "method" => "count"})
+
+  step "a running plugin that has counted to {int}, in a shape its next version does not know",
+       %{args: [n]} = context do
+    context =
+      context |> Fixtures.ensure() |> tally_package("1", "{:count, n}") |> Fixtures.rescan()
+
+    context = Fixtures.enable(context, "tally")
+
+    context =
+      for i <- 1..n, reduce: context do
+        context ->
+          assert {["1", ^i], context} = count(context)
+          context
+      end
+
+    running = Process.whereis(@tally)
+    Map.merge(context, %{running_pid: running, monitor: Process.monitor(running)})
+  end
+
+  step "its next version is installed and is still compiling", context do
+    port = CloneGate.listen()
+    context = tally_package(context, "2", "%{n: n}", port)
+    installed = Task.async(fn -> HalC2.Plugins.handle("rescan", %{}) end)
+    Map.merge(context, %{installed: installed, gate: CloneGate.await("tally", 60_000)})
+  end
+
+  step "the plugin counts to {int} as its old version, in the process it ran in",
+       %{args: [n]} = context do
+    assert GenServer.call(context.running_pid, :count) == ["1", n]
+    assert Process.whereis(@tally) == context.running_pid
+    assert %{"status" => "running", "version" => "1"} = Fixtures.entry("tally")
+    context
+  end
+
+  step "once the update has compiled, that process is stopped and the new version counts from {int}",
+       %{args: [n], running_pid: running, monitor: monitor} = context do
+    refute_received {:DOWN, ^monitor, _, _, _}
+    CloneGate.release(context.gate, "ok")
+    assert {:ok, _} = Task.await(context.installed, 60_000)
+    # Stopped, not crashed.
+    assert_receive {:DOWN, ^monitor, _, ^running, :shutdown}
+
+    assert %{"status" => "running", "version" => "2", "restarts" => 0, "reloadError" => nil} =
+             Fixtures.entry("tally")
+
+    assert {["2", ^n], context} = count(context)
     context
   end
 

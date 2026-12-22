@@ -205,7 +205,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       },
       {
         keys: "PgUp/PgDn",
-        description: "Scroll a file, diff, settings or Spaces",
+        description: "Scroll a file, diff, settings, Spaces or a long error in the status history",
         chords: ["pageup", "pagedown"],
       },
       { keys: "Esc", description: "Back / close", chords: ["escape"] },
@@ -464,6 +464,8 @@ export const KEYMAP_LAYERS = {
     down: "select.next",
     return: "select.confirm",
     escape: "select.close",
+    pageup: "select.detail.pageUp",
+    pagedown: "select.detail.pageDown",
     // Chords, not letters: a searchable picker's focused field takes printable keys.
     "ctrl+f": "select.favorite",
     "ctrl+d": "select.hide",

@@ -1,15 +1,16 @@
 defmodule HalC2.Plugins.CompileCheck do
   @moduledoc """
-  Compiles a plugin package's `mc/` sources without enabling it, for an author or the
-  user to see whether they compile (`plugins.compile`).
+  Compiles plugins without loading them into the MC: a package's `mc/` sources without
+  enabling it, for an author or the user to see whether they compile
+  (`plugins.compile`, `run/2`), and an update of plugins that run (`build/1`).
 
   Compiling runs the package's code: module bodies, macros and attributes. So it runs
   in a VM of its own, a `:peer` started without distribution and stopped when the
-  check ends: nothing it loads, starts or stores (modules, processes, ETS,
+  compile ends: nothing it loads, starts or stores (modules, processes, ETS,
   `:persistent_term`, atoms) reaches the MC, so an enabled package with modules of the
   same names keeps running as it was. Modules compile in memory, so no beams are left
-  on disk. What the code does to files or the network is not undone: the check is
-  something a person asks for, never part of a scan.
+  on disk. What the code does to files or the network is not undone, so the check is
+  something a person asks for: a scan compiles only what the user let run.
   """
 
   # As long as enabling may take to compile (`HalC2.Plugins`).
@@ -40,6 +41,65 @@ defmodule HalC2.Plugins.CompileCheck do
     end
   end
 
+  @doc """
+  What `HalC2.Plugins.build/2` makes of each `{key, kind, sources}` of `targets`, by
+  key, compiled in turn in one VM. One that does not finish, or takes the VM down, is an
+  `{:error, message}`, and the rest go on in another; `{:busy, message}` is what could not
+  be tried, as no VM started.
+  """
+  def build(targets), do: build(targets, %{})
+
+  defp build([], built), do: built
+
+  defp build(targets, built) do
+    me = self()
+    ref = make_ref()
+
+    {pid, monitor} =
+      spawn_monitor(fn ->
+        case start() do
+          {:ok, peer} ->
+            for {_key, kind, sources} <- targets do
+              args = [kind, sources]
+              send(me, {ref, :peer.call(peer, HalC2.Plugins, :build, args, @timeout)})
+            end
+
+            :peer.stop(peer)
+
+          {:error, message} ->
+            for _ <- targets, do: send(me, {ref, {:busy, message}})
+        end
+      end)
+
+    collect(targets, {ref, pid, monitor}, built)
+  end
+
+  defp collect([], {_ref, _pid, monitor}, built) do
+    Process.demonitor(monitor, [:flush])
+    built
+  end
+
+  defp collect([{key, _, _} | rest], {ref, pid, monitor} = builder, built) do
+    receive do
+      {^ref, result} ->
+        collect(rest, builder, Map.put(built, key, result))
+
+      {:DOWN, ^monitor, :process, ^pid, reason} ->
+        build(rest, Map.put(built, key, {:error, stopped(reason)}))
+    after
+      # Past every deadline of the builder's: `start/0` has three, a compile one.
+      4 * @timeout ->
+        Process.demonitor(monitor, [:flush])
+        Process.exit(pid, :kill)
+        build(rest, Map.put(built, key, {:error, unfinished()}))
+    end
+  end
+
+  defp stopped({:timeout, _}), do: unfinished()
+  defp stopped(reason), do: "The compile stopped: #{Exception.format_exit(reason)}"
+
+  defp unfinished, do: "did not finish compiling within #{div(@timeout, 1000)} s"
+
   defp check(dir, sources) do
     with {:ok, peer} <- start() do
       try do
@@ -49,9 +109,7 @@ defmodule HalC2.Plugins.CompileCheck do
           {:ok,
            %{
              ok: false,
-             diagnostics: [
-               diagnostic(nil, nil, "did not finish compiling within #{div(@timeout, 1000)} s")
-             ]
+             diagnostics: [diagnostic(nil, nil, unfinished())]
            }}
       after
         :peer.stop(peer)
@@ -74,7 +132,7 @@ defmodule HalC2.Plugins.CompileCheck do
     {:ok, peer}
   catch
     kind, reason ->
-      {:error, "The compile check could not start: #{Exception.format(kind, reason)}"}
+      {:error, "The compile could not start: #{Exception.format(kind, reason)}"}
   end
 
   # The runtime's own `erl`, which a release carries, then whichever one is on the path.

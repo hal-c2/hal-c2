@@ -22,11 +22,13 @@ use super::{
 use crate::composer_model as model;
 use crate::controller;
 use crate::controllers::settings::Settings;
+use crate::controllers::threads;
 use crate::controllers::toasts::{DEFAULT_TIMEOUT_MS, Toasts};
 use crate::controllers::workspace;
 use crate::json::Json;
 use crate::store;
 use crate::thread_view::summary::{Obj, as_object, text as field};
+use crate::thread_view::timeline_model::TimelineModel;
 
 /// Whether a scheduled task sent this user message: by its id, or as an older
 /// MC marked it, by a "[Triggered by schedule task: …]" prefix on a
@@ -457,6 +459,25 @@ impl Composer {
                 }
                 return self.respond(engine, &request_id, fields, "Failed to submit answers.");
             }
+            // What the user types as a question's answer, held with its
+            // files and comments until the answer goes.
+            "composer.question.type" => {
+                let request_id = string(payload, "requestId");
+                let question_id = string(payload, "questionId");
+                if request_id.is_empty() || question_id.is_empty() || self.thread.is_empty() {
+                    return true;
+                }
+                let typed = string(payload, "text");
+                let thread = self.thread.clone();
+                kept::write(engine, |d| {
+                    let answer = d.answering(&request_id, &thread);
+                    if typed.is_empty() {
+                        answer.typed.remove(&question_id);
+                    } else {
+                        answer.typed.insert(question_id, typed);
+                    }
+                });
+            }
             "composer.question.dismiss" => {
                 return self.respond(
                     engine,
@@ -711,6 +732,10 @@ impl Composer {
         command.insert("requestId".into(), json!(request_id));
         command.extend(fields);
         self.responding.insert(request_id.to_owned());
+        // Not the user's to get back while it is on its way, in any window,
+        // nor is what they type into it meanwhile.
+        let target = self.thread.clone();
+        kept::write(engine, |d| d.answering(request_id, &target).sending = true);
         self.publish(engine);
         let request_id = request_id.to_owned();
         let failure = failure.to_owned();
@@ -721,11 +746,15 @@ impl Composer {
                 Json::Object(command),
                 back(&c.me, move |c, engine, result| {
                     c.responding.remove(&request_id);
+                    kept::write(engine, |d| {
+                        if let Some(answer) = d.answers.get_mut(&request_id) {
+                            answer.sending = false;
+                        }
+                    });
                     match result {
                         Ok(_) => {
                             kept::write(engine, |d| {
-                                d.answer_files.remove(&request_id);
-                                d.answer_excerpts.remove(&request_id);
+                                d.take_answer(&request_id);
                                 d.approval_replies.remove(&request_id);
                             });
                         }
@@ -1578,6 +1607,129 @@ impl Composer {
             self.set_interaction_mode(engine, target, &id[6..]);
         }
         true
+    }
+}
+
+impl Composer {
+    /// Each answer whose question ended unanswered (the turn was stopped, or
+    /// the question expired) returns to its thread's draft: what was typed
+    /// after the draft's text, in the order the questions were asked, and
+    /// its files and review comments with the draft's. A queued message
+    /// being edited stays as it is on screen; the draft it set aside gets the
+    /// answer. One another device answered is let go of (upstream #25457).
+    /// True when one came back, which has published already.
+    pub(super) fn recover_answers(&mut self, engine: &Engine) -> bool {
+        let held: Vec<(String, String)> = kept::read(engine, |d| {
+            d.answers
+                .iter()
+                .filter(|(_, a)| !a.sending)
+                .map(|(request, a)| (request.clone(), a.thread.clone()))
+                .collect()
+        });
+        // Rows read from the cache are not the MC's word on a thread.
+        if held.is_empty() || !store::with(engine, |s| s.synchronized()) {
+            return false;
+        }
+        let mut recovered = false;
+        for (request, thread) in held {
+            if thread_of(engine, &thread).is_none() {
+                kept::write(engine, |d| d.take_answer(&request));
+                continue;
+            }
+            // The questions in the order they were asked, once the thread's
+            // stream says the request no longer waits, and whether it was
+            // answered: the MC resolves an answered one, and cancels one a
+            // stop or expiry ended.
+            let ended = threads::timeline_of(engine, &thread).and_then(|obj| {
+                TimelineModel::read(engine, obj, |t| {
+                    if t.status() != "live" {
+                        return None;
+                    }
+                    let status = t
+                        .entities("runtime-request")
+                        .get(&request)
+                        .map(|r| field(r, "status").to_owned())
+                        .unwrap_or_default();
+                    if status == "pending" && !self.closed.contains(&request) {
+                        return None;
+                    }
+                    if status == "resolved" {
+                        return Some(None);
+                    }
+                    let asked = items_of(t.entities("turn-item"), "user_input_request")
+                        .into_iter()
+                        .find(|item| field(item, "requestId") == request)
+                        .and_then(|item| item.get("questions").and_then(Json::as_array))
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|q| q.get("id").and_then(Json::as_str))
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>();
+                    Some(Some(asked))
+                })
+                .flatten()
+            });
+            let Some(ended) = ended else {
+                continue;
+            };
+            let held = kept::write(engine, |d| d.take_answer(&request));
+            let Some(mut asked) = ended else {
+                continue;
+            };
+            for id in held
+                .typed
+                .keys()
+                .chain(held.files.keys())
+                .chain(held.excerpts.keys())
+            {
+                if !asked.contains(id) {
+                    asked.push(id.clone());
+                }
+            }
+            let typed = asked
+                .iter()
+                .filter_map(|id| held.typed.get(id).map(|t| t.trim()))
+                .filter(|t| !t.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            let files: Vec<_> = asked
+                .iter()
+                .flat_map(|id| held.files.get(id).into_iter().flatten().cloned())
+                .collect();
+            let excerpts: Vec<_> = asked
+                .iter()
+                .flat_map(|id| held.excerpts.get(id).into_iter().flatten().cloned())
+                .collect();
+            if typed.is_empty() && files.is_empty() && excerpts.is_empty() {
+                continue;
+            }
+            recovered = true;
+            let after = |text: &str| match (text.is_empty(), typed.is_empty()) {
+                (_, true) => text.to_owned(),
+                (true, false) => typed.clone(),
+                (false, false) => format!("{text}\n\n{typed}"),
+            };
+            let editing = kept::write(engine, |d| {
+                if let Some(edit) = d.queued_edits.get_mut(&thread) {
+                    edit.saved = after(&edit.saved);
+                    edit.saved_attachments.extend(files.iter().cloned());
+                    edit.saved_excerpts.extend(excerpts.iter().cloned());
+                    return true;
+                }
+                let draft = d.drafts.entry(thread.clone()).or_default();
+                draft.attachments.extend(files.iter().cloned());
+                draft.excerpts.extend(excerpts.iter().cloned());
+                false
+            });
+            if editing {
+                kept::save(engine);
+                self.publish(engine);
+            } else {
+                let text = after(&kept::draft(engine, &thread));
+                self.set_text_end(engine, &thread, &text);
+            }
+        }
+        recovered
     }
 }
 
