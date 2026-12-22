@@ -130,7 +130,7 @@ defmodule HalC2.Subprocess do
         opts =
           Keyword.put(opts, :agent_sandbox, if(contain, do: Map.get(contain, :key), else: "off"))
 
-        start_durable(durable, cmd, with_scrubbed_env(opts))
+        start_durable(durable, cmd, with_scrubbed_env(cmd, opts))
 
       true ->
         with {:ok, sub} <- start_owned(cmd, opts) do
@@ -306,8 +306,9 @@ defmodule HalC2.Subprocess do
   # its say.
   @scrubbed_env_prefixes ~w(HAL_C2_ RELEASE_)
 
-  defp with_scrubbed_env(opts) do
+  defp with_scrubbed_env(cmd, opts) do
     caller = Enum.to_list(opts[:env] || [])
+    caller = if is_list(cmd), do: HalC2.ProviderCli.env(cmd, caller), else: caller
     given = MapSet.new(Enum.map(caller, fn {name, _value} -> to_string(name) end))
 
     blanked =
@@ -334,7 +335,7 @@ defmodule HalC2.Subprocess do
 
   defp start_owned(cmd, opts) do
     cmd = if is_function(cmd, 1), do: cmd.(nil) |> spawn_command(), else: spawn_command(cmd)
-    opts = with_scrubbed_env(opts)
+    opts = with_scrubbed_env(cmd, opts)
     {prefix, opts} = Keyword.pop(opts, :stderr_prefix)
     {tail?, opts} = Keyword.pop(opts, :stderr_tail, false)
     {scope?, opts} = Keyword.pop(opts, :scope, true)

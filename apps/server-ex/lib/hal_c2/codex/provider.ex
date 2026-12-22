@@ -249,6 +249,7 @@ defmodule HalC2.Codex.Provider do
 
     env = HalC2.Codex.Home.instance_env(id)
     cmd = command(id)
+    started = HalC2.ProviderCli.starting(id, cmd)
 
     result =
       with [_ | _] <- cmd,
@@ -330,12 +331,12 @@ defmodule HalC2.Codex.Provider do
           {:failed, "invalid response"}
       end
 
-    if result == :ok or match?({:warning, _}, result), do: HalC2.ProviderCli.worked(cmd)
+    if result == :ok or match?({:warning, _}, result), do: HalC2.ProviderCli.worked(started)
 
     # Another installed Codex takes the place of one that ended as it started.
     result =
       if match?({kind, _} when kind in [:spawn, :exited], result) and
-           HalC2.ProviderCli.failover(id, cmd, result) == :next,
+           HalC2.ProviderCli.failover(started, result) == :next,
          do: :next,
          else: result
 
@@ -764,7 +765,11 @@ defmodule HalC2.Codex.Provider do
     with [executable | _] <- command(instance),
          path when is_binary(path) <- System.find_executable(executable) do
       versions = :persistent_term.get({__MODULE__, :version}, %{})
-      HalC2.PersistentTerm.put({__MODULE__, :version}, Map.delete(versions, path))
+
+      HalC2.PersistentTerm.put(
+        {__MODULE__, :version},
+        Map.delete(versions, HalC2.ProviderCli.target(path))
+      )
     end
 
     :ok

@@ -363,15 +363,26 @@ defmodule HalC2.Acp do
   end
 
   @doc """
-  Whether instance `id`'s agent, started with `command`, died with `reason` before it
-  opened, and another installed copy now runs in its place: `:next`, so the caller starts
-  it again, else `:none` (`HalC2.ProviderCli.failover/3`).
+  The copy of instance `id`'s agent that `command` runs, taken as it is started
+  (`HalC2.ProviderCli.starting/2`).
   """
-  @spec failover(String.t(), [String.t()], term) :: :next | :none
-  def failover(id, command, reason) do
+  @spec starting(String.t(), [String.t()]) :: HalC2.ProviderCli.start() | nil
+  def starting(id, command) do
     if driver(id) == "antigravity",
-      do: HalC2.Acp.Antigravity.failover(id, command, reason),
-      else: HalC2.ProviderCli.failover(id, command, reason)
+      do: HalC2.Acp.Antigravity.starting(id, command),
+      else: HalC2.ProviderCli.starting(id, command)
+  end
+
+  @doc """
+  Whether the copy `started` of instance `id`'s agent died with `reason` before it opened,
+  and another installed one now runs in its place: `:next`, so the caller starts it again,
+  else `:none` (`HalC2.ProviderCli.failover/2`).
+  """
+  @spec failover(String.t(), HalC2.ProviderCli.start() | nil, term) :: :next | :none
+  def failover(id, started, reason) do
+    if driver(id) == "antigravity",
+      do: HalC2.Acp.Antigravity.failover(started, reason),
+      else: HalC2.ProviderCli.failover(started, reason)
   end
 
   @doc "Provider entries for the ACP instances on this MC whose agent is available."
@@ -2321,19 +2332,21 @@ defmodule HalC2.Acp do
     last_words = Keyword.get(opts, :last_words, false)
 
     with {:ok, command, env} <- command(id, runtime_mode) do
-      case run_agent(id, command, env, cwd, fun, last_words, opts) do
+      started = starting(id, command)
+
+      case run_agent(id, {command, started}, env, cwd, fun, last_words, opts) do
         {:opened, result} ->
           result
 
         {:error, reason} = error ->
-          if failover(id, command, reason) == :next,
+          if failover(id, started, reason) == :next,
             do: with_agent(id, cwd, fun, runtime_mode, opts),
             else: error
       end
     end
   end
 
-  defp run_agent(id, command, env, cwd, fun, last_words, opts) do
+  defp run_agent(id, {command, started}, env, cwd, fun, last_words, opts) do
     trapping(last_words, fn ->
       conn_opts = [cmd: command, handler: self(), cd: cwd, env: env, dialect: :v2]
 
@@ -2350,7 +2363,7 @@ defmodule HalC2.Acp do
             end)
 
           with {:ok, init} <- initialize(conn, last_words, timeout) do
-            HalC2.ProviderCli.worked(command)
+            HalC2.ProviderCli.worked(started)
             {:opened, fun.(conn, init)}
           end
         after

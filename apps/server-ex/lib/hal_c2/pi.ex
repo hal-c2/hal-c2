@@ -244,9 +244,11 @@ defmodule HalC2.Pi do
              ephemeral: true,
              trusted: HalC2.Projects.trusted?(HalC2.Projects.at(cwd))
            ) do
-      case Connection.trapping(fn -> discover(argv, env, cwd) end) do
+      started = HalC2.ProviderCli.starting(instance, argv)
+
+      case Connection.trapping(fn -> discover({argv, started}, env, cwd) end) do
         {:not_started, reason} ->
-          if HalC2.ProviderCli.failover(instance, argv, reason) == :next,
+          if HalC2.ProviderCli.failover(started, reason) == :next,
             do: discover(instance, cwd),
             else: {:error, reason}
 
@@ -256,7 +258,7 @@ defmodule HalC2.Pi do
     end
   end
 
-  defp discover(argv, env, cwd) do
+  defp discover({argv, started}, env, cwd) do
     with {:ok, conn} <-
            Connection.start_link(
              cmd: argv,
@@ -273,7 +275,7 @@ defmodule HalC2.Pi do
         wait = Application.get_env(:hal_c2, :pi_discover_ms, 30_000)
 
         with {:ok, state} <- first_call(conn, wait),
-             :ok = HalC2.ProviderCli.worked(argv),
+             :ok = HalC2.ProviderCli.worked(started),
              {:ok, available} <- Connection.call(conn, "get_available_models", %{}, wait) do
           commands =
             case Connection.call(conn, "get_commands", %{}, wait) do

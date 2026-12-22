@@ -63,8 +63,27 @@ Feature: Which installed copy of a provider's CLI runs
     When the user starts work with <provider>
     Then <provider> answers with the operating system's CLI
     And <provider> is available and says mise's CLI was skipped for "illegal instruction"
+
+    Examples:
+      | provider |
+      | Codex    |
+      | Claude   |
+
+    @priority-low
+    Examples: Fewer users
+      | provider |
+      | Grok     |
+      | OpenCode |
+      | Pi       |
+      | Muse     |
+
+  Scenario Outline: A CLI that exited as it started is not tried again by the next thread
+    Given mise's <provider> CLI tells its version but exits with "Error: illegal instruction" when a session starts
+    And the operating system's <provider> CLI is first on the PATH and works
+    And the user started work with <provider>
     When the user starts work with <provider> in another thread
-    Then mise's CLI is not started again
+    Then <provider> answers with the operating system's CLI
+    And mise's CLI is not started again
 
     Examples:
       | provider |
@@ -85,11 +104,16 @@ Feature: Which installed copy of a provider's CLI runs
     When the user looks at the providers
     Then Codex says Homebrew's CLI is "Missing optional dependency @openai/codex-darwin-arm64. Using mise codex 0.160.0."
 
-  Scenario: A provider none of whose CLIs works says why for each
-    Given Homebrew's Codex CLI is first on the PATH and fails with "Error: Missing optional dependency"
-    And the operating system's Codex CLI is next on the PATH and fails with "Error: cannot execute"
+  Scenario Outline: A provider none of whose CLIs works says why for each
+    Given Homebrew's <provider> CLI is first on the PATH and fails with "Error: Missing optional dependency"
+    And the operating system's <provider> CLI is next on the PATH and fails with "Error: cannot execute"
     When the user looks at the providers
-    Then Codex is unavailable because Homebrew's CLI is "Missing optional dependency" and the operating system's is "cannot execute"
+    Then <provider> cannot run because Homebrew's CLI is "Missing optional dependency" and the operating system's is "cannot execute"
+
+    Examples:
+      | provider |
+      | Codex    |
+      | Claude   |
 
   Scenario: The binary the user typed is reported when it is broken, never replaced
     Given the operating system's Codex CLI is first on the PATH and works
@@ -113,6 +137,14 @@ Feature: Which installed copy of a provider's CLI runs
     And mise's Claude CLI is installed and works
     When the user starts work with Claude
     Then Claude answers with mise's CLI, started by the dispatcher
+
+  # Without the dispatcher, Claude would run on the default account.
+  Scenario: The Omarchy account dispatcher stays when the CLI behind it is broken
+    Given Omarchy's Claude dispatcher is first on the PATH
+    And Homebrew's Claude CLI is next on the PATH and fails with "Error: Missing optional dependency"
+    And the operating system's Claude CLI is next on the PATH and works
+    When the user starts work with Claude
+    Then Claude answers with the operating system's CLI, started by the dispatcher
 
   @desktop @mobile @tui @backlog-mobile @backlog-mc
   Scenario: A provider names the CLI it runs and why another was skipped

@@ -9,18 +9,25 @@ defmodule HalC2.ProviderCli do
   Code Mode call of that one would fail. The first that works runs. With one candidate
   there is nothing to choose, so it is not checked and its adapter reports its failure.
 
-  A candidate works when `<cli> --version` exits 0. That stands until the file changes. A
-  failed check, and a CLI that died as a session started (`failover/3`), pass it over until
-  the file changes, `@recheck_ms` pass or the user refreshes the providers (`forget/0`).
+  A candidate works when `<cli> --version` exits 0, which stands until the file changes, and
+  no start of it has died. A failed check, and a CLI that died as a session started
+  (`failover/2`), pass it over until the file changes, `@recheck_ms` pass or the user
+  refreshes the providers (`forget/0`). When every copy that answers `--version` died as it
+  started, the instance or the machine is as likely to be why as the copies are: the first
+  runs again, and its adapter reports what it says.
+
+  A start is judged by the copy it ran, which `starting/2` notes as it begins: by the time
+  it opens or dies another start may have changed which copy runs, or an update its file.
 
   Omarchy puts dispatchers first on the PATH, which set the selected account's home and
   run the next CLI of that name on the PATH. A dispatcher stays the program that is
-  started, and `dispatch_path/1` puts the mise copy next on the PATH it starts with.
+  started, whichever copy runs, and `env/2` makes that copy the next one it finds.
 
   An instance whose own variables set `PATH` picks its CLI by that PATH, when it starts.
 
-  Test seams (application env): `:provider_cli_mise` (the mise to ask, false for none)
-  and `:provider_cli_skip_dirs` (PATH folders not searched).
+  Test seams (application env): `:provider_cli_mise` (the mise to ask, false for none),
+  `:provider_cli_skip_dirs` (PATH folders not searched) and `:provider_cli_clock` (the
+  time in milliseconds).
   """
 
   alias HalC2.Codex.Installation
@@ -43,6 +50,9 @@ defmodule HalC2.ProviderCli do
   ]
 
   @dispatchers "/omarchy/agent-accounts/bin"
+
+  @typedoc "The copy a start runs, and which file it was then (`identity/1`)."
+  @type start :: %{cli: String.t(), id: tuple | nil}
 
   @doc """
   `command`, what `instance` runs, with the copy that runs in place of a bare CLI name. A
@@ -77,63 +87,76 @@ defmodule HalC2.ProviderCli do
   """
   @spec status(String.t(), [String.t()]) :: {:ok, map} | {:error, String.t()} | nil
   def status(instance, argv) do
-    case not binary_path?(instance) && candidate(argv) do
-      %{works: false} = choice ->
+    case not binary_path?(instance) && chosen(argv) do
+      %{state: :broken} = choice ->
         {:error, "No installed #{name(choice.cli)} works. #{reasons(choice.skipped)}."}
 
       %{cli: cli} = choice ->
         {:ok, binary(cli, choice.skipped ++ passed_by(choice))}
 
       _ ->
-        if found = found(List.first(argv), own_path(instance)),
-          do: {:ok, binary(found, [])}
+        found = found(List.first(argv), own_path(instance))
+        # A dispatcher with no CLI behind it is none.
+        if found != nil and not dispatcher?(found), do: {:ok, binary(found, [])}
     end
   end
 
   @doc """
-  Whether the CLI `argv` starts has opened no session yet while another copy could run in
-  its place: its start is then worth waiting for, to fail over within it.
+  The copy that `argv`, a command of `instance`, runs. Taken as the program is started, for
+  `worked/1`, `failover/2` and `unproven?/1`. Nil for a start that is not judged: of a
+  `binaryPath`, a CLI on the instance's own `PATH` or any other program.
   """
-  @spec unproven?([String.t()]) :: boolean
-  def unproven?(argv) do
-    case candidate(argv) do
-      %{works: true, sole: false, cli: cli} ->
-        :persistent_term.get({__MODULE__, :opened, cli}, nil) != identity(cli)
-
-      _ ->
-        false
-    end
-  end
-
-  @doc """
-  The CLI of `instance`, started with `argv`, failed with `reason` before its session
-  opened. `:next` when it died and another copy now runs in its place, so the caller
-  starts again with the instance's command; `:none` when the failure is the answer.
-  """
-  @spec failover(String.t(), [String.t()], term) :: :next | :none
-  def failover(instance, argv, reason) do
-    with true <- died(reason) != nil,
-         false <- binary_path?(instance),
-         %{sole: false, cli: cli} <- candidate(argv) do
-      pass_over(cli, reason)
-
-      if match?(%{works: true}, choose(name(cli))), do: :next, else: :none
+  @spec starting(String.t(), [String.t()]) :: start | nil
+  def starting(instance, argv) do
+    with exe when is_binary(exe) <- program(argv),
+         true <- Path.type(exe) == :absolute and name(exe) in @names,
+         false <- binary_path?(instance) or own_path(instance) != nil,
+         cli = target(exe),
+         {_dispatcher, clis} = candidates(name(exe)),
+         true <- cli in clis do
+      %{cli: cli, id: identity(cli)}
     else
-      # Another start already passed this copy over.
-      :replaced -> :next
+      _ -> nil
+    end
+  end
+
+  @doc """
+  Whether the copy `started` runs has opened no session yet while another could run in its
+  place: its start is then worth waiting for, to fail over within it.
+  """
+  @spec unproven?(start | nil) :: boolean
+  def unproven?(nil), do: false
+
+  def unproven?(%{cli: cli, id: id}),
+    do:
+      not match?({:ok, _}, recall(:start, cli, id)) and
+        match?(%{state: :works, sole: false}, choose(name(cli)))
+
+  @doc """
+  The CLI `started` failed with `reason` before its session opened. `:next` when it died
+  and another copy (or a newer file in its place) now runs, so the caller starts again with
+  the instance's command; `:none` when the failure is the answer.
+  """
+  @spec failover(start | nil, term) :: :next | :none
+  def failover(nil, _reason), do: :none
+
+  def failover(%{cli: cli} = started, reason) do
+    with true <- pass_over(started, reason),
+         %{state: :works, cli: next} <- choose(name(cli)),
+         true <- %{cli: next, id: identity(next)} != started do
+      :next
+    else
       _ -> :none
     end
   end
 
-  @doc "The CLI `argv` started opened a session, so an earlier failure of it no longer counts."
-  @spec worked([String.t()]) :: :ok
-  def worked(argv) do
-    with %{sole: false, cli: cli} <- candidate(argv), id when id != nil <- identity(cli) do
-      if match?({:error, _}, known(cli, id)), do: remember(cli, id, {:ok, nil})
+  @doc "The CLI `started` opened a session, so an earlier failure of it no longer counts."
+  @spec worked(start | nil) :: :ok
+  def worked(nil), do: :ok
 
-      if :persistent_term.get({__MODULE__, :opened, cli}, nil) != id,
-        do: HalC2.PersistentTerm.put({__MODULE__, :opened, cli}, id)
-    end
+  def worked(%{cli: cli, id: id}) do
+    if identity(cli) == id and not match?({:ok, _}, recall(:start, cli, id)),
+      do: remember(:start, cli, id, {:ok, nil})
 
     :ok
   end
@@ -141,22 +164,24 @@ defmodule HalC2.ProviderCli do
   @doc "Why `path` is passed over, or nil when it is not. Checks nothing."
   @spec failure(String.t()) :: String.t() | nil
   def failure(path) do
-    case known(path, identity(path)) do
+    id = identity(path)
+
+    case recall(:start, path, id) || recall(:check, path, id) do
       {:error, reason} -> reason
       _ -> nil
     end
   end
 
   @doc """
-  Passes `path` over from now on when `reason`, what a start of it failed with, says it
-  died. Whether it did.
+  Passes the copy `started` ran over from now on when `reason`, what the start failed with,
+  says it died. Whether it did. A file that replaced it meanwhile is not blamed.
   """
-  @spec pass_over(String.t(), term) :: boolean
-  def pass_over(path, reason) do
+  @spec pass_over(start, term) :: boolean
+  def pass_over(%{cli: cli, id: id}, reason) do
     said = died(reason)
 
-    if said,
-      do: remember(path, identity(path), {:error, summary(said, "exited as it started")})
+    if said != nil and identity(cli) == id,
+      do: remember(:start, cli, id, {:error, summary(said, "exited as it started")})
 
     said != nil
   end
@@ -173,31 +198,48 @@ defmodule HalC2.ProviderCli do
 
   @doc "Checks again every copy that was passed over, and asks mise again."
   @spec forget() :: :ok
-  def forget, do: HalC2.PersistentTerm.put({__MODULE__, :epoch}, make_ref())
+  def forget do
+    for {{__MODULE__, _kind, _path} = key, {_id, _at, {:error, _}}} <- :persistent_term.get(),
+        do: :persistent_term.erase(key)
+
+    # What mise last said stays, for when it does not answer.
+    for name <- @names, {_at, path} <- [mise_answer(name)], do: put_mise(name, nil, path)
+    :ok
+  end
 
   @doc """
-  `path` (a PATH) with the mise copies of the CLIs Omarchy dispatches right after its
-  dispatchers, which then run them. Asks and checks nothing: `command/2` did.
+  `env`, the variables `argv` is started with, for an Omarchy dispatcher: with the folder of
+  the copy that runs on its PATH ahead of any other that has a CLI of that name, which makes
+  it the one the dispatcher finds. Any other program's are left as they are.
   """
   # A copy that npm installed under mise's Node brings that Node's folder along: the
   # user's global Node, behind whatever a project's environment put ahead.
-  @spec dispatch_path(String.t()) :: String.t()
-  def dispatch_path(path) do
-    with true <- String.contains?(path, @dispatchers),
-         {ahead, [dir | rest]} <-
-           path |> String.split(":") |> Enum.split_while(&(not dispatchers?(&1))) do
-      added =
-        for name <- @names,
-            File.regular?(Path.join(dir, name)),
-            {_epoch, _at, cli} when is_binary(cli) <- [mise_answer(name)],
-            failure(cli) == nil,
-            uniq: true,
-            do: Path.dirname(cli)
+  @spec env([String.t()], [{String.t(), String.t()}]) :: [{String.t(), String.t()}]
+  def env(argv, env) do
+    exe = program(argv)
 
-      Enum.join(ahead ++ [dir | added] ++ (rest -- added), ":")
+    with true <- is_binary(exe) and dispatcher?(exe),
+         %{cli: cli} <- choose(name(exe)) do
+      given = for {"PATH", path} <- env, do: path
+      path = List.last(given) || HalC2.Subprocess.Env.clean()["PATH"] || ""
+
+      Enum.reject(env, &match?({"PATH", _}, &1)) ++ [{"PATH", ahead(path, cli, name(exe))}]
     else
-      _ -> path
+      _ -> env
     end
+  end
+
+  defp ahead(path, cli, name) do
+    dir = Path.dirname(cli)
+
+    {before, rest} =
+      path
+      |> String.split(":", trim: true)
+      |> Enum.split_while(
+        &(dispatchers?(&1) or not HalC2.ProviderInstall.executable?(Path.join(&1, name)))
+      )
+
+    Enum.join(before ++ [dir | rest -- [dir]], ":")
   end
 
   @doc "Which file `path` is, or nil when there is none: it changes when the file is replaced."
@@ -226,71 +268,57 @@ defmodule HalC2.ProviderCli do
 
   # `run` is the program to start and `cli` the CLI that ends up running, which differ for
   # a dispatcher; `skipped` the candidates passed over ahead of it, with why; `sole` that
-  # there was no other. Nil when there is none.
+  # there was no other. `state` is `:works`, `:died` when each copy that answers `--version`
+  # died as it started, or `:broken` when none answers. Nil when there is no candidate: a
+  # dispatcher with no CLI behind it deletes itself when run.
   defp choose(name) when name in @names do
-    mise = mise_path(name)
-    {dispatchers, found} = Enum.split_with(path_matches(name), &dispatcher?/1)
-    clis = (List.wrap(mise) ++ found) |> Enum.uniq_by(&real_path/1) |> with_managed(name)
-
-    # What a dispatcher runs: the mise copy (`dispatch_path/1`), else the first on the PATH.
-    behind = fn cli -> cli == mise or real_path(cli) == real_path(List.first(found) || "") end
-
-    case first_working(clis) do
-      # A dispatcher with no CLI behind it deletes itself when run.
-      _ when clis == [] ->
+    case candidates(name) do
+      {_dispatcher, []} ->
         nil
 
-      {[], [cli]} when length(clis) == 1 ->
-        run = if dispatchers != [] and behind.(cli), do: hd(dispatchers), else: cli
-        %{run: run, cli: cli, skipped: [], works: true, sole: true}
+      {dispatcher, [cli]} ->
+        %{run: dispatcher || cli, cli: cli, skipped: [], state: :works, sole: true}
 
-      {bad, []} ->
-        %{run: hd(clis), cli: hd(clis), skipped: bad, works: false, sole: false}
-
-      {bad, [cli | _]} ->
-        choice = %{run: cli, cli: cli, skipped: bad, works: true, sole: false}
-
-        if dispatchers != [] and behind.(cli),
-          do: dispatched(choice, hd(dispatchers)),
-          else: choice
+      {dispatcher, clis} ->
+        {state, cli, skipped} = first_working(clis)
+        %{run: dispatcher || cli, cli: cli, skipped: skipped, state: state, sole: false}
     end
   end
 
   defp choose(_name), do: nil
 
-  # The CLIs ahead of the first that works, with why each does not, and the rest.
-  defp first_working([_only] = clis), do: {[], clis}
-
+  # The CLI that runs, with why each ahead of it does not; when none answers, why for all.
   defp first_working(clis) do
-    Enum.reduce_while(clis, {[], clis}, fn cli, {bad, [_ | rest] = left} ->
-      case verdict(cli, identity(cli)) do
-        {:ok, _version} -> {:halt, {bad, left}}
-        {:error, reason} -> {:cont, {bad ++ [{cli, reason}], rest}}
+    judged =
+      Enum.reduce_while(clis, [], fn cli, bad ->
+        case judge(cli) do
+          :works -> {:halt, {:works, cli, reasons_of(bad)}}
+          {kind, reason} -> {:cont, bad ++ [{cli, kind, reason}]}
+        end
+      end)
+
+    with [{first, _, _} | _] = bad <- judged do
+      case Enum.split_while(bad, &(elem(&1, 1) == :broken)) do
+        {_, []} -> {:broken, first, reasons_of(bad)}
+        {broken, [{cli, _, _} | _]} -> {:died, cli, reasons_of(broken)}
       end
-    end)
-  end
-
-  # A dispatcher is checked with the CLI behind it, which works.
-  defp dispatched(choice, dispatcher) do
-    case verdict(dispatcher, {identity(dispatcher), identity(choice.cli)}) do
-      {:ok, _version} -> %{choice | run: dispatcher}
-      {:error, reason} -> %{choice | skipped: [{dispatcher, reason} | choice.skipped]}
     end
   end
 
-  # The choice whose program `argv` starts (past an `env -u` prefix); `:replaced` when
-  # `argv` starts a candidate that has been passed over since.
-  defp candidate(argv) do
-    exe = Enum.find(argv, &(Path.type(&1) == :absolute and name(&1) in @names))
-    choice = exe && choose(name(exe))
+  defp reasons_of(bad), do: for({cli, _kind, reason} <- bad, do: {cli, reason})
 
-    cond do
-      choice == nil -> nil
-      choice.run == exe -> choice
-      choice.works and List.keymember?(choice.skipped, exe, 0) -> :replaced
-      true -> nil
-    end
+  # The choice whose program `argv` starts.
+  defp chosen(argv) do
+    exe = program(argv)
+    choice = is_binary(exe) and Path.type(exe) == :absolute and choose(name(exe))
+    if choice && choice.run == exe, do: choice
   end
+
+  # What `argv` runs, past the `env -u` that takes inherited variables away.
+  defp program(["env" | rest]), do: program(rest)
+  defp program(["-u", _name | rest]), do: program(rest)
+  defp program([exe | _]), do: exe
+  defp program(_argv), do: nil
 
   # The mise copy runs without a look at the PATH. Its first match is what a terminal
   # runs, so a broken one is named all the same.
@@ -298,7 +326,7 @@ defmodule HalC2.ProviderCli do
     with true <- mise?(cli),
          path when path != nil <-
            cli |> name() |> path_matches() |> Enum.find(&(not dispatcher?(&1))),
-         {:error, reason} <- verdict(path, identity(path)) do
+         {_kind, reason} <- judge(path) do
       [{path, reason}]
     else
       _ -> []
@@ -308,6 +336,16 @@ defmodule HalC2.ProviderCli do
   defp passed_by(_choice), do: []
 
   # --- candidates ----------------------------------------------------------------------
+
+  # The dispatcher that starts a CLI, when there is one, and the copies in order.
+  defp candidates(name) do
+    {dispatchers, found} = Enum.split_with(path_matches(name), &dispatcher?/1)
+
+    clis =
+      (List.wrap(mise_path(name)) ++ found) |> Enum.uniq_by(&real_path/1) |> with_managed(name)
+
+    {List.first(dispatchers), clis}
+  end
 
   defp path_matches(name) do
     skip = Application.get_env(:hal_c2, :provider_cli_skip_dirs, [])
@@ -369,18 +407,21 @@ defmodule HalC2.ProviderCli do
 
   # The copy the user's mise runs in their home folder.
   defp mise_path(name) do
-    {epoch, at, path} = mise_answer(name) || {nil, 0, nil}
-
-    if epoch == epoch() and now() - at < @recheck_ms and (path == nil or File.regular?(path)),
-      do: path,
-      else: ask_mise(name, path)
+    case mise_answer(name) do
+      nil -> ask_mise(name, nil)
+      {at, path} -> if recent?(at) and usable?(path), do: path, else: ask_mise(name, path)
+    end
   end
 
+  defp usable?(path), do: path == nil or File.regular?(path)
+
+  # `{when it answered, the copy or nil}`, nil when it was never asked.
   defp mise_answer(name), do: :persistent_term.get({__MODULE__, :mise, name}, nil)
 
-  defp ask_mise(name, previous) do
-    epoch = epoch()
+  defp put_mise(name, at, path),
+    do: HalC2.PersistentTerm.put({__MODULE__, :mise, name}, {at, path})
 
+  defp ask_mise(name, previous) do
     path =
       with mise when is_binary(mise) <- mise() do
         case HalC2.Command.run(mise, ["which", name], [timeout: @mise_ms, input: ""] ++ at_home()) do
@@ -393,7 +434,7 @@ defmodule HalC2.ProviderCli do
         _ -> nil
       end
 
-    HalC2.PersistentTerm.put({__MODULE__, :mise, name}, {epoch, now(), path})
+    put_mise(name, now(), path)
     path
   end
 
@@ -410,31 +451,39 @@ defmodule HalC2.ProviderCli do
 
   # --- checking -----------------------------------------------------------------------
 
-  # `{:ok, version | nil}` or `{:error, reason}`, kept under the path with the file it was
-  # said of (`id`).
-  defp verdict(path, id), do: known(path, id) || check(path, id)
+  # Whether `cli` runs: `:works`, `{:broken, reason}` for one that does not answer
+  # `--version`, or `{:died, reason}` for one that does and died as it started.
+  defp judge(cli) do
+    id = identity(cli)
 
-  defp known(path, id) do
-    case :persistent_term.get({__MODULE__, :verdict, path}, nil) do
-      {^id, _epoch, _at, {:ok, _} = result} ->
-        result
+    with nil <- recall(:start, cli, id),
+         {:ok, _version} <- check(cli, id) do
+      :works
+    else
+      {:ok, _opened} ->
+        :works
 
-      {^id, epoch, at, result} ->
-        if epoch == epoch() and now() - at < @recheck_ms, do: result
-
-      _ ->
-        nil
+      {:error, reason} ->
+        if match?({:error, _}, check(cli, id)), do: {:broken, reason}, else: {:died, reason}
     end
   end
 
-  defp remember(path, id, result),
-    do:
-      HalC2.PersistentTerm.put(
-        {__MODULE__, :verdict, path},
-        {id, epoch(), now(), result}
-      )
+  # What was last seen of the file `id` at `path`, nil when that says nothing (any more):
+  # how its `--version` ended (`:check`, `{:ok, version | nil}`) or its last start (`:start`).
+  defp recall(kind, path, id) do
+    case :persistent_term.get({__MODULE__, kind, path}, nil) do
+      {^id, _at, {:ok, _} = result} -> result
+      {^id, at, result} -> if recent?(at), do: result
+      _ -> nil
+    end
+  end
 
-  defp check(path, id) do
+  defp remember(kind, path, id, result),
+    do: HalC2.PersistentTerm.put({__MODULE__, kind, path}, {id, now(), result})
+
+  defp check(path, id), do: recall(:check, path, id) || run_check(path, id)
+
+  defp run_check(path, id) do
     opts = [timeout: @probe_ms, input: "", output: :truncate, env: @probe_env] ++ at_home()
 
     result =
@@ -453,7 +502,7 @@ defmodule HalC2.ProviderCli do
           {:error, "could not be started"}
       end
 
-    remember(path, id, result)
+    remember(:check, path, id, result)
     result
   end
 
@@ -510,7 +559,7 @@ defmodule HalC2.ProviderCli do
 
   defp label(cli) do
     version =
-      case known(cli, identity(cli)) do
+      case name(cli) in @names && check(cli, identity(cli)) do
         {:ok, version} when is_binary(version) -> " " <> version
         _ -> ""
       end
@@ -522,7 +571,7 @@ defmodule HalC2.ProviderCli do
     end
   end
 
-  defp mise?(path), do: match?({_epoch, _at, ^path}, mise_answer(name(path)))
+  defp mise?(path), do: match?({_at, ^path}, mise_answer(name(path)))
 
   defp shown(path), do: HalC2.Acp.Stderr.redact(path)
 
@@ -539,6 +588,13 @@ defmodule HalC2.ProviderCli do
     if File.dir?(home), do: [cd: home], else: []
   end
 
-  defp epoch, do: :persistent_term.get({__MODULE__, :epoch}, nil)
-  defp now, do: System.monotonic_time(:millisecond)
+  defp recent?(at), do: at != nil and now() - at < @recheck_ms
+
+  defp now do
+    clock =
+      Application.get_env(:hal_c2, :provider_cli_clock) ||
+        fn -> System.monotonic_time(:millisecond) end
+
+    clock.()
+  end
 end

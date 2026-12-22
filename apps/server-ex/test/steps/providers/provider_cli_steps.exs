@@ -85,7 +85,7 @@ defmodule HalC2.Steps.Providers.ProviderCli do
     look(context)
   end
 
-  step "the user starts work with {word}", %{args: [provider]} = context do
+  step ~r/^the user start(?:s|ed) work with (\w+)$/, %{args: [provider]} = context do
     message(context, provider, "Work on it")
   end
 
@@ -102,8 +102,9 @@ defmodule HalC2.Steps.Providers.ProviderCli do
     context
   end
 
-  step "Claude answers with mise's CLI, started by the dispatcher", context do
-    assert Enum.take(starts(context), -2) == ["the dispatcher", "mise's"]
+  step ~r/^Claude answers with (the operating system's|mise's) CLI, started by the dispatcher$/,
+       %{args: [owner]} = context do
+    assert Enum.take(starts(context), -2) == ["the dispatcher", owner]
     assert [_ | _] = World.replies(context, context.current_thread)
     context
   end
@@ -149,14 +150,17 @@ defmodule HalC2.Steps.Providers.ProviderCli do
     context
   end
 
-  step "Codex is unavailable because Homebrew's CLI is {string} and the operating system's is {string}",
-       %{args: [first, second]} = context do
-    entry = entry(context, "Codex")
-    assert %{"status" => "error", "availability" => "unavailable"} = entry
+  step "{word} cannot run because Homebrew's CLI is {string} and the operating system's is {string}",
+       %{args: [provider, first, second]} = context do
+    entry = entry(context, provider)
+    assert %{"status" => "error", "installed" => true} = entry
+    # Which the contract keeps for a driver this MC does not have. Codex's own check of
+    # its CLI says it of any that fails.
+    if provider != "Codex", do: refute(entry["availability"] == "unavailable")
     refute entry["binary"]
 
     assert entry["message"] ==
-             "No installed codex works. #{shown(context, "Homebrew's")}: #{first}; " <>
+             "No installed #{context.clis.name} works. #{shown(context, "Homebrew's")}: #{first}; " <>
                "#{shown(context, "the operating system's")}: #{second}."
 
     context

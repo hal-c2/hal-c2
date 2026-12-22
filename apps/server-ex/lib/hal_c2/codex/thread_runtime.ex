@@ -1913,24 +1913,29 @@ defmodule HalC2.Codex.ThreadRuntime do
              HalC2.Codex.Provider.app_server_env(home ++ env),
              cmd ++ args
            ),
-         {:ok, conn} <-
-           Connection.start_link(
-             cmd: cmd ++ args,
-             handler: self(),
-             cd: turn.cwd,
-             env: env,
-             log: turn.ids.thread,
-             durable: turn.ids.thread,
-             # The agent sandbox the project asks for (`HalC2.AgentSandbox`), or nil.
-             contain: Map.get(turn, :contain),
-             program: "Codex App Server",
-             stderr_tail: true,
-             # One that closes its output and runs on fails its calls now (upstream #24600).
-             eof_grace: 250
-           ),
-         {:ok, _} <- initialize(conn) do
+         binary = HalC2.Codex.Installation.fingerprint(cmd),
+         # In an agent sandbox no other copy takes over.
+         started =
+           if(Map.get(turn, :contain) == nil, do: HalC2.ProviderCli.starting(instance, cmd)),
+         {:started, {:ok, conn}, _} <-
+           {:started,
+            Connection.start_link(
+              cmd: cmd ++ args,
+              handler: self(),
+              cd: turn.cwd,
+              env: env,
+              log: turn.ids.thread,
+              durable: turn.ids.thread,
+              # The agent sandbox the project asks for (`HalC2.AgentSandbox`), or nil.
+              contain: Map.get(turn, :contain),
+              program: "Codex App Server",
+              stderr_tail: true,
+              # One that closes its output and runs on fails its calls now (upstream #24600).
+              eof_grace: 250
+            ), started},
+         {:started, {:ok, _}, _} <- {:started, initialize(conn), started} do
       Connection.notify(conn, "initialized", nil)
-      HalC2.ProviderCli.worked(cmd)
+      HalC2.ProviderCli.worked(started)
       # A new app-server's turns are its own: an id an earlier connection used
       # is not an earlier run's turn here.
       {:ok,
@@ -1939,15 +1944,17 @@ defmodule HalC2.Codex.ThreadRuntime do
        |> Map.merge(%{
          conn: conn,
          conn_instance: instance,
-         conn_binary: HalC2.Codex.Installation.fingerprint(cmd)
+         conn_binary: binary
        })}
     else
       # Another installed Codex takes the place of one that ended as it started.
+      {:started, {:error, reason}, started} ->
+        if HalC2.ProviderCli.failover(started, reason) == :next,
+          do: connect(state, turn),
+          else: {:error, reason, state}
+
       {:error, reason} ->
-        if Map.get(turn, :contain) == nil and
-             HalC2.ProviderCli.failover(instance, cmd, reason) == :next,
-           do: connect(state, turn),
-           else: {:error, reason, state}
+        {:error, reason, state}
     end
   end
 

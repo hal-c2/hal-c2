@@ -418,11 +418,7 @@ defmodule HalC2.Environment do
         Map.put(entry, "binary", binary)
 
       {:error, message} ->
-        Map.merge(entry, %{
-          "status" => "error",
-          "availability" => "unavailable",
-          "message" => message
-        })
+        Map.merge(entry, %{"status" => "error", "message" => message})
 
       nil ->
         entry

@@ -142,7 +142,7 @@ defmodule HalC2.Acp.Antigravity do
   @doc """
   The executable an instance runs: its `binaryPath` (with the helper beside it), else
   the first of the managed runtime and each `agy_acp_server.par` on PATH that is whole
-  and did not die as it started (`failover/3`). `{:ok, %{executable, harness, version,
+  and did not die as it started (`failover/2`). `{:ok, %{executable, harness, version,
   source}}` or `{:error, detail}`.
 
   None is checked by running it: each start of the runtime unpacks a gigabyte.
@@ -205,12 +205,25 @@ defmodule HalC2.Acp.Antigravity do
   defp unusable({_path, {:error, reason}}), do: reason
   defp unusable({path, {:ok, _found}}), do: ProviderCli.failure(path)
 
-  @doc "As `HalC2.ProviderCli.failover/3`, for a runtime started with `command`."
-  @spec failover(String.t(), [String.t()], term) :: :next | :none
-  def failover(instance, command, reason) do
+  @doc "As `HalC2.ProviderCli.starting/2`, for the runtime `command` starts."
+  @spec starting(String.t(), [String.t()]) :: ProviderCli.start() | nil
+  def starting(instance, command) do
+    {exe, _harness} = names()
+
     with nil <- config(instance)["binaryPath"],
-         {:ok, %{executable: started}} <- resolve(nil),
-         true <- started in command and ProviderCli.pass_over(started, reason),
+         path when path != nil <- Enum.find(command, &(Path.basename(&1) == exe)) do
+      %{cli: path, id: ProviderCli.identity(path)}
+    else
+      _ -> nil
+    end
+  end
+
+  @doc "As `HalC2.ProviderCli.failover/2`, for a runtime."
+  @spec failover(ProviderCli.start() | nil, term) :: :next | :none
+  def failover(nil, _reason), do: :none
+
+  def failover(started, reason) do
+    with true <- ProviderCli.pass_over(started, reason),
          {:ok, %{executable: next}} <- resolve(nil),
          nil <- ProviderCli.failure(next) do
       :next

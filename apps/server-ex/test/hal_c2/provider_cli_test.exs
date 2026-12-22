@@ -30,16 +30,110 @@ defmodule HalC2.ProviderCliTest do
        %{tmp_dir: dir} do
     first = cli(dir, "one/grok", "exit 0")
     second = cli(dir, "two/grok", "exit 0")
-    argv = [first, "agent"]
+    started = ProviderCli.starting("grok", [first, "agent"])
 
-    assert ProviderCli.failover("grok", argv, {:timeout, "initialize"}) == :none
-    assert ProviderCli.failover("grok", argv, %{"message" => "Sign in first"}) == :none
-    assert ProviderCli.command("grok", ["grok", "agent"]) == argv
+    assert ProviderCli.failover(started, {:timeout, "initialize"}) == :none
+    assert ProviderCli.failover(started, %{"message" => "Sign in first"}) == :none
+    assert runs() == first
 
-    assert ProviderCli.failover("grok", argv, {:shutdown, {:exited, 1, "Error: gone"}}) == :next
-    assert ProviderCli.command("grok", ["grok", "agent"]) == [second, "agent"]
+    assert ProviderCli.failover(started, died("gone")) == :next
+    assert runs() == second
     # A second start that began with the first copy moves on as well.
-    assert ProviderCli.failover("grok", argv, {:shutdown, {:exited, 1, ""}}) == :next
+    assert ProviderCli.failover(started, died("")) == :next
+  end
+
+  test "a start that opens counts for the copy it ran, though another start passed it over",
+       %{tmp_dir: dir} do
+    first = cli(dir, "one/grok", "exit 0")
+    second = cli(dir, "two/grok", "exit 0")
+    [one, other] = for _ <- 1..2, do: ProviderCli.starting("grok", [first, "agent"])
+
+    assert ProviderCli.failover(other, died("out of memory")) == :next
+    assert runs() == second
+    ProviderCli.worked(one)
+    assert runs() == first
+    assert ProviderCli.failure(first) == nil
+  end
+
+  test "a copy that opened a session and then dies as it starts has to prove itself again",
+       %{tmp_dir: dir} do
+    first = cli(dir, "one/grok", "exit 0")
+    cli(dir, "two/grok", "exit 0")
+    started = ProviderCli.starting("grok", [first, "agent"])
+    assert ProviderCli.unproven?(started)
+    ProviderCli.worked(started)
+    refute ProviderCli.unproven?(started)
+
+    assert ProviderCli.failover(started, died("gone")) == :next
+    ProviderCli.forget()
+    assert runs() == first
+    assert ProviderCli.unproven?(ProviderCli.starting("grok", [first, "agent"]))
+  end
+
+  test "a copy updated while it started is not blamed for the old one's end", %{tmp_dir: dir} do
+    first = cli(dir, "one/grok", "exit 0")
+    cli(dir, "two/grok", "exit 0")
+    started = ProviderCli.starting("grok", [first, "agent"])
+
+    cli(dir, "one/new", "exit 0 # updated")
+    File.rename!(Path.join(dir, "one/new"), first)
+    assert ProviderCli.failover(started, died("gone")) == :next
+    assert runs() == first
+    assert ProviderCli.failure(first) == nil
+
+    # Nor does the old one's session say anything of the new one.
+    ProviderCli.worked(started)
+    assert ProviderCli.unproven?(ProviderCli.starting("grok", [first, "agent"]))
+  end
+
+  test "when every copy died as it started, the first runs on and the provider stays",
+       %{tmp_dir: dir} do
+    first = cli(dir, "one/grok", "exit 0")
+    second = cli(dir, "two/grok", "exit 0")
+
+    assert "grok" |> ProviderCli.starting([first]) |> ProviderCli.failover(died("no disk")) ==
+             :next
+
+    assert "grok" |> ProviderCli.starting([second]) |> ProviderCli.failover(died("no disk")) ==
+             :none
+
+    assert runs() == first
+    assert ProviderCli.status("grok", [first, "agent"]) == {:ok, ProviderCli.binary(first, [])}
+  end
+
+  test "a copy passed over, and what mise said, are asked again after ten minutes",
+       %{tmp_dir: dir} do
+    clock = :counters.new(1, [])
+    # The VM's own clock starts far below zero.
+    :counters.put(clock, 1, -500_000_000)
+    Env.put_app(:provider_cli_clock, fn -> :counters.get(clock, 1) end)
+    :persistent_term.erase({ProviderCli, :mise, "grok"})
+
+    first = cli(dir, "one/grok", ~s([ -f "#{dir}/mended" ] || exit 1))
+    mise = Path.join(dir, "mise/bin/grok")
+    Env.put_app(:provider_cli_mise, cli(dir, "bin/mise", ~s([ -f "#{mise}" ] && echo "#{mise}")))
+    second = cli(dir, "two/grok", "exit 0")
+
+    assert runs() == second
+    File.touch!(Path.join(dir, "mended"))
+    cli(dir, "mise/bin/grok", "exit 1")
+
+    :counters.add(clock, 1, 10 * 60_000 - 1)
+    assert runs() == second
+    :counters.add(clock, 1, 1)
+    assert runs() == first
+    # Mise named its copy this time, which does not work.
+    assert {:ok, %{"skipped" => skipped}} = ProviderCli.status("grok", [first, "agent"])
+    assert skipped =~ "mise/bin/grok: exited with code 1"
+  end
+
+  test "mise is asked at the first look, whatever the clock says", %{tmp_dir: dir} do
+    Env.put_app(:provider_cli_clock, fn -> 0 end)
+    :persistent_term.erase({ProviderCli, :mise, "grok"})
+    mise = cli(dir, "mise/bin/grok", "exit 0")
+    Env.put_app(:provider_cli_mise, cli(dir, "bin/mise", ~s(echo "#{mise}")))
+    cli(dir, "one/grok", "exit 0")
+    assert runs() == mise
   end
 
   test "the only copy is run without a check", %{tmp_dir: dir} do
@@ -49,21 +143,81 @@ defmodule HalC2.ProviderCliTest do
     refute File.exists?(Path.join(dir, "checked"))
   end
 
-  test "the mise copy comes right after Omarchy's dispatchers on the PATH", %{tmp_dir: dir} do
-    mise = cli(dir, "mise/bin/claude", "exit 0")
-    Env.put_app(:provider_cli_mise, cli(dir, "bin/mise", ~s(echo "#{mise}")))
-    dispatchers = Path.join(dir, "omarchy/agent-accounts/bin")
-    cli(dispatchers, "claude", "exit 0")
-    Env.put_system("PATH", "#{dispatchers}:#{System.get_env("PATH")}")
+  test "Omarchy's dispatcher stays the program, whichever copy it runs", %{tmp_dir: dir} do
+    dispatcher = dispatcher(dir, "claude")
+    first = cli(dir, "one/claude", "exit 1")
+    second = cli(dir, "two/claude", "exit 0")
+    [one, two] = for path <- [first, second], do: Path.dirname(path)
 
-    assert ["#{dispatchers}/claude"] == ProviderCli.command("claudeAgent", ["claude"])
-    assert ProviderCli.target("#{dispatchers}/claude") == mise
+    # Its own --version is no measure: it answers with whatever copy it finds first.
+    assert ProviderCli.command("claudeAgent", ["claude"]) == [dispatcher]
+    assert ProviderCli.target(dispatcher) == second
 
-    assert ProviderCli.dispatch_path("/project/bin:#{dispatchers}:/usr/bin") ==
-             "/project/bin:#{dispatchers}:#{Path.dirname(mise)}:/usr/bin"
+    assert {:ok, %{"path" => path, "skipped" => _}} =
+             ProviderCli.status("claudeAgent", [dispatcher])
 
-    assert ProviderCli.dispatch_path("/project/bin:/usr/bin") == "/project/bin:/usr/bin"
+    assert path == ProviderCli.binary(second, [])["path"]
+
+    # Ahead of the project's own copy and the broken one, for this CLI alone.
+    project = Path.dirname(cli(dir, "project/claude", "exit 0"))
+    env = [{"A", "1"}, {"PATH", "/tools:#{Path.dirname(dispatcher)}:#{project}:#{one}:#{two}"}]
+
+    assert ProviderCli.env([dispatcher], env) == [
+             {"A", "1"},
+             {"PATH", "/tools:#{Path.dirname(dispatcher)}:#{two}:#{project}:#{one}"}
+           ]
+
+    assert ProviderCli.env(["env", "-u", "B", dispatcher], env) ==
+             ProviderCli.env([dispatcher], env)
+
+    assert ProviderCli.env([second], env) == env
+    assert ProviderCli.env(["git", "status"], env) == env
   end
+
+  test "a dispatcher with no CLI behind it is not shown as one", %{tmp_dir: dir} do
+    dispatcher(dir, "claude")
+    argv = ProviderCli.command("claudeAgent", ["claude"])
+    assert ProviderCli.status("claudeAgent", argv) == nil
+  end
+
+  test "a dispatcher's program runs the chosen copy, with no other CLI's folder on its PATH",
+       %{tmp_dir: dir} do
+    mise = cli(dir, "mise/claude/claude", ~s(echo "mise $PATH"))
+    codex = cli(dir, "mise/codex/codex", "exit 0")
+
+    Env.put_app(
+      :provider_cli_mise,
+      cli(dir, "bin/mise", ~s([ "$2" = codex ] && echo "#{codex}" || echo "#{mise}"))
+    )
+
+    dispatcher = dispatcher(dir, "claude")
+    cli(dir, "one/claude", "echo one")
+
+    {:ok, %{reader: reader}} = HalC2.Subprocess.start([dispatcher], scope: false)
+    assert_receive {:subprocess_lines, ^reader, ["mise " <> path]}, 5_000
+    assert Path.dirname(mise) in String.split(path, ":")
+    refute path =~ Path.dirname(codex)
+  end
+
+  # Omarchy's own, less the account: the next CLI of its name on the PATH.
+  defp dispatcher(dir, name) do
+    dispatchers = Path.join(dir, "omarchy/agent-accounts/bin")
+
+    path =
+      cli(dispatchers, name, """
+      IFS=:
+      for dir in $PATH; do
+        [ "$dir" = "#{dispatchers}" ] || [ ! -x "$dir/#{name}" ] || exec "$dir/#{name}" "$@"
+      done
+      exit 127
+      """)
+
+    Env.put_system("PATH", "#{dispatchers}:#{System.get_env("PATH")}")
+    path
+  end
+
+  defp runs, do: "grok" |> ProviderCli.command(["grok", "agent"]) |> hd()
+  defp died(said), do: {:shutdown, {:exited, 1, if(said == "", do: "", else: "Error: #{said}")}}
 
   defp cli(dir, name, body) do
     path = Path.join(dir, name)

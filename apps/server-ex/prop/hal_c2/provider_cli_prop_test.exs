@@ -4,12 +4,16 @@ defmodule HalC2.ProviderCliPropTest do
   mise's, the first and the second on the PATH, and the managed one. Each is a script that
   answers `--version` and starts, only answers `--version`, or fails at both. Copies are
   replaced, removed, and broken or mended with their file left as it was (as npm does when
-  it adds the platform package beside a launcher), between looks, starts and refreshes.
+  it adds the platform package beside a launcher), and Omarchy's dispatcher comes and goes,
+  between looks, starts, refreshes and minutes passing. Some starts are left open meanwhile
+  and end later, in any order, whatever happened to their copy.
 
   The promise: a start runs the first copy not known to fail and moves on past each that
-  dies, so it answers whenever a copy not passed over works; a copy passed over stays so until its file
-  changes, it answers after all, or the user refreshes; and Settings names the copy that
-  runs, with what each one ahead of it said.
+  dies, so it answers whenever a copy not passed over works; a copy passed over stays so
+  until its file changes, it answers after all, ten minutes pass, or the user refreshes; an
+  end is held against the file that was started alone; copies that only died as they started
+  never leave the provider without one; the dispatcher is run whenever it is there; and
+  Settings names the copy that runs, with what each one ahead of it said.
   """
 
   use ExUnit.Case, async: false
@@ -51,15 +55,19 @@ defmodule HalC2.ProviderCliPropTest do
   defp setup do
     home = HalC2.Prop.scratch_home("provider-cli")
 
-    dirs = for copy <- [:first, :second], do: Path.dirname(path(copy))
+    dirs = for copy <- [:dispatcher, :first, :second], do: Path.dirname(path(copy))
     HalC2.Prop.put_system_env("PATH", Enum.join(dirs, ":"))
+
+    clock = :counters.new(1, [])
+    HalC2.Prop.put_env(:provider_cli_prop_clock, clock)
+    HalC2.Prop.put_env(:provider_cli_clock, fn -> :counters.get(clock, 1) end)
 
     mise = Path.join(home, "mise/mise")
     script(mise, ~s([ -f "#{path(:mise)}" ] || exit 1\necho "#{path(:mise)}"\n))
     HalC2.Prop.put_env(:provider_cli_mise, mise)
 
     HalC2.Prop.start_services([HalC2.Settings])
-    ProviderCli.forget()
+    :persistent_term.erase({ProviderCli, :mise, "codex"})
   end
 
   defp path(copy) do
@@ -68,6 +76,7 @@ defmodule HalC2.ProviderCliPropTest do
     case copy do
       :mise -> Path.join(home, "mise/installs/codex/bin/codex")
       :managed -> Path.join([Installation.managed_dir(), @managed, "bin/codex"])
+      :dispatcher -> Path.join(home, "omarchy/agent-accounts/bin/codex")
       on_path -> Path.join([home, to_string(on_path), "codex"])
     end
   end
@@ -81,28 +90,50 @@ defmodule HalC2.ProviderCliPropTest do
   end
 
   # --- model ---------------------------------------------------------------------------
-  # `copies`: how each installed copy behaves. `known`: what the MC holds of it, `:ok` or
-  # the reason it is passed over. `opened`: the copies that opened a session. `mise`:
-  # whether mise named its copy when last asked, nil before that. `files`: files written.
+  # `copies`: how each installed copy behaves and the number of its file. `checked` and
+  # `starts`: what the MC holds of its `--version` and its last start, `{:ok | reason, when}`.
+  # `mise`: `{when, whether it named its copy}`, nil before it was asked. `open`: starts not
+  # ended yet, with the copy and file each ran. `files`: files written.
 
-  def initial_state, do: %{copies: %{}, known: %{}, opened: [], mise: nil, files: 0}
+  @recheck 10
+
+  def initial_state do
+    %{
+      copies: %{},
+      checked: %{},
+      starts: %{},
+      mise: nil,
+      open: [],
+      dispatcher: false,
+      now: 0,
+      files: 0
+    }
+  end
 
   def command(state) do
     installed = Map.keys(state.copies)
+    started = for {start, _copy, _file} <- state.open, do: start
 
     frequency(
       [
         {4, {:call, __MODULE__, :install, [oneof(@copies), behaviour(), state.files + 1]}},
         {4, {:call, __MODULE__, :start, []}},
         {3, {:call, __MODULE__, :look, []}},
+        {1, {:call, __MODULE__, :dispatcher, [not state.dispatcher]}},
+        {2, {:call, __MODULE__, :pass, [oneof([4, 6])]}},
         {1, {:call, __MODULE__, :refresh, []}}
       ] ++
         if(installed == [],
           do: [],
           else: [
             {3, {:call, __MODULE__, :change, [oneof(installed), behaviour()]}},
-            {1, {:call, __MODULE__, :remove, [oneof(installed)]}}
+            {1, {:call, __MODULE__, :remove, [oneof(installed)]}},
+            {3, {:call, __MODULE__, :begin, []}}
           ]
+        ) ++
+        if(started == [],
+          do: [],
+          else: [{4, {:call, __MODULE__, :finish, [oneof(started), oneof([:opens, :dies])]}}]
         )
     )
   end
@@ -112,32 +143,47 @@ defmodule HalC2.ProviderCliPropTest do
   def precondition(state, {:call, _, name, [copy | _]}) when name in [:change, :remove],
     do: is_map_key(state.copies, copy)
 
+  def precondition(state, {:call, _, :begin, []}), do: state.copies != %{}
+
+  def precondition(state, {:call, _, :finish, [start, _]}),
+    do: List.keymember?(state.open, start, 0)
+
   def precondition(_state, _call), do: true
 
-  def next_state(state, _result, {:call, _, :install, [copy, behaviour, files]}) do
+  def next_state(state, _result, {:call, _, :install, [copy, behaviour, file]}),
+    do: %{replaced(state, copy, {behaviour, file}) | files: file}
+
+  def next_state(state, _result, {:call, _, :change, [copy, behaviour]}) do
+    {_, file} = state.copies[copy]
+    put_in(state.copies[copy], {behaviour, file})
+  end
+
+  def next_state(state, _result, {:call, _, :remove, [copy]}), do: replaced(state, copy, nil)
+  def next_state(state, _result, {:call, _, :dispatcher, [on?]}), do: %{state | dispatcher: on?}
+
+  def next_state(state, _result, {:call, _, :pass, [minutes]}),
+    do: %{state | now: state.now + minutes}
+
+  def next_state(state, _result, {:call, _, :refresh, []}) do
+    opened = fn {_copy, {said, _at}} -> said == :ok end
+
     %{
       state
-      | copies: Map.put(state.copies, copy, behaviour),
-        known: Map.delete(state.known, copy),
-        opened: List.delete(state.opened, copy),
-        files: files
+      | mise: with({_at, named?} <- state.mise, do: {nil, named?}),
+        checked: Map.filter(state.checked, opened),
+        starts: Map.filter(state.starts, opened)
     }
   end
 
-  def next_state(state, _result, {:call, _, :change, [copy, behaviour]}),
-    do: put_in(state.copies[copy], behaviour)
-
-  def next_state(state, _result, {:call, _, :remove, [copy]}) do
-    %{
-      state
-      | copies: Map.delete(state.copies, copy),
-        known: Map.delete(state.known, copy),
-        opened: List.delete(state.opened, copy)
-    }
+  def next_state(state, start, {:call, _, :begin, []}) do
+    case choose(state) do
+      {nil, state} -> state
+      {%{copy: copy}, state} -> %{state | open: [{start, copy, file(state, copy)} | state.open]}
+    end
   end
 
-  def next_state(state, _result, {:call, _, :refresh, []}),
-    do: %{state | mise: nil, known: Map.filter(state.known, fn {_, said} -> said == :ok end)}
+  def next_state(state, _result, {:call, _, :finish, [start, ending]}),
+    do: state |> finished(start, ending) |> elem(1)
 
   def next_state(state, _result, {:call, _, :start, []}), do: state |> started() |> elem(1)
   def next_state(state, _result, {:call, _, :look, []}), do: state |> seen() |> elem(1)
@@ -148,95 +194,183 @@ defmodule HalC2.ProviderCliPropTest do
   def postcondition(state, {:call, _, :look, []}, result),
     do: result == state |> seen() |> elem(0)
 
+  def postcondition(state, {:call, _, :finish, [start, ending]}, result),
+    do: result == state |> finished(start, ending) |> elem(0)
+
   def postcondition(_state, _call, _result), do: true
+
+  # A new file at `copy`, or none: nothing is known of it.
+  defp replaced(state, copy, now) do
+    %{
+      state
+      | copies:
+          if(now, do: Map.put(state.copies, copy, now), else: Map.delete(state.copies, copy)),
+        checked: Map.delete(state.checked, copy),
+        starts: Map.delete(state.starts, copy)
+    }
+  end
+
+  defp file(state, copy), do: with({_behaviour, file} <- state.copies[copy], do: file)
 
   # Which copy a start ends with, and how.
   defp started(state) do
-    {choice, state} = choose(state)
-
-    cond do
-      choice == nil ->
+    case choose(state) do
+      {nil, state} ->
         {:none, state}
 
-      state.copies[choice.copy] == :works ->
-        opened = if choice.sole, do: state.opened, else: Enum.uniq([choice.copy | state.opened])
-        known = if choice.sole, do: state.known, else: Map.put(state.known, choice.copy, :ok)
-        {{:answers, choice.copy}, %{state | opened: opened, known: known}}
+      {%{copy: copy}, state} ->
+        {behaviour, file} = state.copies[copy]
 
-      choice.sole ->
-        {{:fails, choice.copy}, state}
-
-      true ->
-        state = put_in(state.known[choice.copy], says(state.copies[choice.copy]))
-
-        case choose(state) do
-          {%{works: true}, state} -> started(state)
-          {_, state} -> {{:fails, choice.copy}, state}
+        if behaviour == :works do
+          {{:answers, copy, state.dispatcher}, ended(state, copy, file, :ok)}
+        else
+          case moves_on(ended(state, copy, file, says(behaviour)), copy, file) do
+            {:next, state} -> started(state)
+            {:none, state} -> {{:fails, copy, state.dispatcher}, state}
+          end
         end
     end
   end
 
-  # What a look at the provider shows: the copy that runs, whether its first session is
-  # waited for, and what Settings says.
+  # How a start left open ends: what the MC says of it, and holds of its copy.
+  defp finished(state, start, ending) do
+    {{_, copy, file}, open} = List.keytake(state.open, start, 0)
+    state = %{state | open: open}
+
+    case ending do
+      :opens -> {:ok, ended(state, copy, file, :ok)}
+      :dies -> state |> ended(copy, file, says(:dies)) |> moves_on(copy, file)
+    end
+  end
+
+  # An end says something of the file that ran, unless another took its place.
+  defp ended(state, copy, file, said) do
+    if file(state, copy) == file,
+      do: put_in(state.starts[copy], {said, state.now}),
+      else: state
+  end
+
+  defp moves_on(state, copy, file) do
+    case choose(state) do
+      {%{state: :works, copy: next}, state} ->
+        {if({next, file(state, next)} == {copy, file}, do: :none, else: :next), state}
+
+      {_, state} ->
+        {:none, state}
+    end
+  end
+
+  # What a look at the provider shows: the copy that runs, through the dispatcher or not,
+  # whether its first session is waited for, and what Settings says.
   defp seen(state) do
     case choose(state) do
       {nil, state} ->
-        {{:none, false, nil}, state}
+        {{:none, false, false, nil}, state}
 
-      {%{works: false} = choice, state} ->
-        {{choice.copy, false, {:error, choice.skipped}}, state}
+      {%{state: :broken} = choice, state} ->
+        {{choice.copy, state.dispatcher, false, {:error, choice.skipped}}, state}
 
       {choice, state} ->
         {skipped, state} = passed_by(choice, state)
-        waited? = not choice.sole and choice.copy not in state.opened
-        {{choice.copy, waited?, {:ok, skipped}}, state}
+        # The reason ends with the version of the one in use.
+        state = if skipped == [], do: state, else: state |> version(choice.copy) |> elem(1)
+
+        waited? =
+          choice.state == :works and not choice.sole and
+            not match?({:ok, _}, state.starts[choice.copy])
+
+        {{choice.copy, state.dispatcher, waited?, {:ok, skipped}}, state}
     end
   end
 
   # With mise's copy running, the PATH's first is what a terminal runs.
   defp passed_by(%{copy: :mise, sole: false, skipped: []}, state) do
-    case Enum.find([:first, :second], &is_map_key(state.copies, &1)) do
-      nil ->
-        {[], state}
-
-      copy ->
-        state = probe(state, copy)
-        said = state.known[copy]
-        {if(said == :ok, do: [], else: [{copy, said}]), state}
+    with copy when copy != nil <- Enum.find([:first, :second], &is_map_key(state.copies, &1)),
+         {{_, said}, state} <- judge(state, copy) do
+      {[{copy, said}], state}
+    else
+      {:works, state} -> {[], state}
+      nil -> {[], state}
     end
   end
 
   defp passed_by(choice, state), do: {choice.skipped, state}
 
   defp choose(state) do
-    installed? = is_map_key(state.copies, :mise)
-    # Mise is asked once, and again when the copy it named is gone.
-    state = %{state | mise: if(state.mise == false, do: false, else: installed?)}
-    copies = for c <- @copies, state.copies[c], c != :mise or state.mise, do: c
+    state = ask_mise(state)
+    {_at, mise?} = state.mise
 
-    case copies do
+    case for c <- @copies, state.copies[c], c != :mise or mise?, do: c do
       [] -> {nil, state}
-      [copy] -> {%{copy: copy, works: true, sole: true, skipped: []}, state}
-      _ -> first_working(copies, hd(copies), [], state)
+      [copy] -> {%{copy: copy, state: :works, sole: true, skipped: []}, state}
+      copies -> first_working(copies, [], state)
     end
   end
 
-  defp first_working([], first, skipped, state),
-    do: {%{copy: first, works: false, sole: false, skipped: skipped}, state}
+  # What mise said stands for ten minutes, or until the copy it named is gone.
+  defp ask_mise(state) do
+    installed? = is_map_key(state.copies, :mise)
 
-  defp first_working([copy | rest], first, skipped, state) do
-    state = probe(state, copy)
+    case state.mise do
+      {at, named?} when at != nil and state.now - at < @recheck and (installed? or not named?) ->
+        state
 
-    case state.known[copy] do
-      :ok -> {%{copy: copy, works: true, sole: false, skipped: skipped}, state}
-      said -> first_working(rest, first, skipped ++ [{copy, said}], state)
+      _ ->
+        %{state | mise: {state.now, installed?}}
     end
   end
 
-  defp probe(state, copy) do
-    said = if state.copies[copy] == :broken, do: says(:broken), else: :ok
-    %{state | known: Map.put_new(state.known, copy, said)}
+  defp first_working([], bad, state) do
+    said = for {copy, {_, said}} <- bad, do: {copy, said}
+
+    choice =
+      case Enum.find_index(bad, &match?({_, {:died, _}}, &1)) do
+        nil -> %{copy: said |> hd() |> elem(0), state: :broken, skipped: said}
+        at -> %{copy: said |> Enum.at(at) |> elem(0), state: :died, skipped: Enum.take(said, at)}
+      end
+
+    {Map.put(choice, :sole, false), state}
   end
+
+  defp first_working([copy | rest], bad, state) do
+    case judge(state, copy) do
+      {:works, state} ->
+        skipped = for {copy, {_, said}} <- bad, do: {copy, said}
+        {%{copy: copy, state: :works, sole: false, skipped: skipped}, state}
+
+      {why, state} ->
+        first_working(rest, bad ++ [{copy, why}], state)
+    end
+  end
+
+  defp judge(state, copy) do
+    case held(state.starts[copy], state) do
+      :ok ->
+        {:works, state}
+
+      died ->
+        case version(state, copy) do
+          {:ok, state} -> {if(died, do: {:died, died}, else: :works), state}
+          {broken, state} -> {{:broken, died || broken}, state}
+        end
+    end
+  end
+
+  defp version(state, copy) do
+    case held(state.checked[copy], state) do
+      nil ->
+        said = if match?({:broken, _}, state.copies[copy]), do: says(:broken), else: :ok
+        {said, put_in(state.checked[copy], {said, state.now})}
+
+      said ->
+        {said, state}
+    end
+  end
+
+  # A failure is held for ten minutes, a success until the file changes.
+  defp held({:ok, _at}, _state), do: :ok
+  defp held({said, at}, state) when state.now - at < @recheck, do: said
+  defp held(_, _state), do: nil
 
   defp says(:broken), do: "missing package"
   defp says(:dies), do: "cannot start"
@@ -270,7 +404,30 @@ defmodule HalC2.ProviderCliPropTest do
   def remove(:managed), do: File.rm_rf!(Installation.managed_dir())
   def remove(copy), do: File.rm!(path(copy))
 
+  @doc "Omarchy's dispatcher, first on the PATH: runs the next `codex` there."
+  def dispatcher(false), do: File.rm!(path(:dispatcher))
+
+  def dispatcher(true) do
+    script(path(:dispatcher), """
+    IFS=:
+    for dir in $PATH; do
+      [ "$dir" = "${0%/*}" ] || [ ! -x "$dir/codex" ] || exec "$dir/codex" "$@"
+    done
+    exit 127
+    """)
+  end
+
+  def pass(minutes),
+    do: :counters.add(Application.get_env(:hal_c2, :provider_cli_prop_clock), 1, minutes * 60_000)
+
   def refresh, do: ProviderCli.forget()
+
+  @doc "A start that goes on while other things happen."
+  def begin,
+    do: ProviderCli.starting("codex", ProviderCli.command("codex", ["codex", "app-server"]))
+
+  def finish(start, :opens), do: ProviderCli.worked(start)
+  def finish(start, :dies), do: ProviderCli.failover(start, exited(1, "Error: #{says(:dies)}"))
 
   @doc "Starts Codex as the adapters do: again with the next copy while one takes over."
   def start(left \\ length(@copies))
@@ -282,23 +439,30 @@ defmodule HalC2.ProviderCliPropTest do
         :none
 
       [exe | args] = argv ->
-        case System.cmd(exe, args, stderr_to_stdout: true) do
-          {_, 0} ->
-            ProviderCli.worked(argv)
-            {:answers, copy(exe)}
+        started = ProviderCli.starting("codex", argv)
+        env = ProviderCli.env(argv, [])
+
+        case System.cmd(exe, args, stderr_to_stdout: true, env: env) do
+          {said, 0} ->
+            ProviderCli.worked(started)
+            {:answers, said |> String.trim() |> String.to_existing_atom(), dispatched?(exe)}
 
           {said, status} ->
-            case ProviderCli.failover("codex", argv, {:shutdown, {:exited, status, said}}) do
+            case ProviderCli.failover(started, exited(status, said)) do
               :next -> start(left - 1)
-              :none -> {:fails, copy(exe)}
+              :none -> {:fails, copy(started.cli), dispatched?(exe)}
             end
         end
     end
   end
 
+  defp exited(status, said), do: {:shutdown, {:exited, status, said}}
+  defp dispatched?(exe), do: exe == path(:dispatcher)
+
   def look do
     [exe | _] = argv = ProviderCli.command("codex", ["codex", "app-server"])
-    shown = shown(exe)
+    cli = ProviderCli.target(exe)
+    shown = shown(cli)
 
     status =
       case ProviderCli.status("codex", argv) do
@@ -316,7 +480,8 @@ defmodule HalC2.ProviderCliPropTest do
           nil
       end
 
-    {copy(exe), ProviderCli.unproven?(argv), status}
+    waited? = "codex" |> ProviderCli.starting(argv) |> ProviderCli.unproven?()
+    {copy(cli), dispatched?(exe), waited?, status}
   end
 
   defp reasons(text) do

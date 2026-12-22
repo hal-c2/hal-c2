@@ -1768,12 +1768,14 @@ defmodule HalC2.Acp.ThreadRuntime do
          # command to run one call with.
          mcp = HalC2.Mcp.for_agent(state.thread_id, instance),
          env = env ++ HalC2.Mcp.AcpServers.build(%{}, mcp).env,
-         cli = command,
+         agent = command,
          {command, env, server} = serve_opencode(instance, command, env),
          env = HalC2.ProjectEnvironment.for_turn(context, env, command),
          env = project_config_off(instance, trusted, env),
          :ok = project_config_notice(instance, trusted, context),
          env = opencode_permissions(instance, mcp, mode, env),
+         # In an agent sandbox no other copy takes over.
+         cli = if(Map.get(context, :contain) == nil, do: HalC2.Acp.starting(instance, agent)),
          {:started, {:ok, conn}, _cli} <-
            {:started,
             Connection.start_link(
@@ -1843,10 +1845,9 @@ defmodule HalC2.Acp.ThreadRuntime do
     else
       # Another installed copy takes the place of one that died as it started.
       {:started, {:error, reason}, cli} ->
-        if Map.get(context, :contain) == nil and
-             HalC2.Acp.failover(instance, cli, reason) == :next,
-           do: launch(state, instance, mode, context),
-           else: {:error, reason, state}
+        if HalC2.Acp.failover(instance, cli, reason) == :next,
+          do: launch(state, instance, mode, context),
+          else: {:error, reason, state}
 
       {:error, reason} ->
         {:error, reason, state}

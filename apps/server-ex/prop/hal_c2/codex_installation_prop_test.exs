@@ -191,6 +191,11 @@ defmodule HalC2.CodexInstallationPropTest do
 
   def precondition(%{op: op}, {:call, _, name, _}) when name in [:finish, :cancel], do: op
   def precondition(%{op: op}, {:call, _, :place_old, _}), do: not op
+
+  # Shrinking may drop the command that made the version in use an old one.
+  def precondition(state, {:call, _, :restart, [_, updates?]}),
+    do: updates? == (state.active == @old)
+
   def precondition(_state, _call), do: true
 
   # An install the pin's directory already holds finishes on its own; any other is

@@ -94,15 +94,17 @@ defmodule HalC2.Muse do
   def connect(instance, cwd, opts \\ []) do
     {:ok, argv, env} = launch(instance, opts)
 
-    case open(argv, project_env(opts[:project], env, argv), cwd, opts) do
+    env = project_env(opts[:project], env, argv)
+    started = if opts[:contain] == nil, do: HalC2.ProviderCli.starting(instance, argv)
+
+    case open(argv, env, cwd, opts) do
       {:error, reason} = error ->
-        if opts[:contain] == nil and
-             HalC2.ProviderCli.failover(instance, argv, reason) == :next,
-           do: connect(instance, cwd, opts),
-           else: error
+        if HalC2.ProviderCli.failover(started, reason) == :next,
+          do: connect(instance, cwd, opts),
+          else: error
 
       opened ->
-        HalC2.ProviderCli.worked(argv)
+        HalC2.ProviderCli.worked(started)
         opened
     end
   end

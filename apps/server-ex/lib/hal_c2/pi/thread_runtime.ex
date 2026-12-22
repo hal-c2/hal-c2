@@ -1224,6 +1224,11 @@ defmodule HalC2.Pi.ThreadRuntime do
            )
            |> launch_error(state),
          env = HalC2.ProjectEnvironment.for_turn(turn, env, argv),
+         # In an agent sandbox no other copy takes over.
+         started =
+           if(Map.get(turn, :contain) == nil,
+             do: HalC2.ProviderCli.starting(turn.instance, argv)
+           ),
          {:ok, conn} <- connect(argv, env, turn, state) do
       # The session's skills are given a few seconds: a Pi that cannot list them
       # in time does not hold up the thread, and the lookup is retried the first
@@ -1231,7 +1236,7 @@ defmodule HalC2.Pi.ThreadRuntime do
       commands = pi_call_within(conn, "get_commands", %{}, skills_ms())
 
       # Another installed Pi takes the place of one that died as it started.
-      if failover(turn, argv, commands) == :next do
+      if failover(started, commands) == :next do
         launch(state, turn, trusted)
       else
         {skills, extension_commands} =
@@ -1256,16 +1261,12 @@ defmodule HalC2.Pi.ThreadRuntime do
     end
   end
 
-  defp failover(_turn, argv, {:ok, _commands}) do
-    HalC2.ProviderCli.worked(argv)
+  defp failover(started, {:ok, _commands}) do
+    HalC2.ProviderCli.worked(started)
     :none
   end
 
-  defp failover(turn, argv, {:error, reason}) do
-    if Map.get(turn, :contain) == nil,
-      do: HalC2.ProviderCli.failover(turn.instance, argv, reason),
-      else: :none
-  end
+  defp failover(started, {:error, reason}), do: HalC2.ProviderCli.failover(started, reason)
 
   defp launch_error({:error, message}, state), do: {:error, message, state}
   defp launch_error(ok, _state), do: ok
