@@ -213,6 +213,7 @@ composer/model-and-mode.feature:The user chooses a model with the keyboard
 composer/model-and-mode.feature:The user moves between providers*
 composer/model-and-mode.feature:The user jumps to a model*
 composer/model-and-mode.feature:The model picker shortcut*
+composer/model-and-mode.feature:The model picker says which version an alias runs
 composer/model-and-mode.feature:The user switches the model*
 composer/model-and-mode.feature:Models from unavailable providers*
 composer/model-and-mode.feature:Models are grouped by provider
@@ -227,6 +228,9 @@ composer/model-and-mode.feature:A second instance with no draft model of its own
 composer/model-and-mode.feature:The model button shows the name the user would say*
 composer/model-and-mode.feature:A short name the model manifest gives*
 composer/model-and-mode.feature:Each model keeps the options the user last gave it
+composer/model-and-mode.feature:An existing thread offers every account*
+composer/model-and-mode.feature:A thread saved without model options*
+composer/model-and-mode.feature:Seeded default models yield*
 composer/model-and-mode.feature:A prompt that says ultrathink in its own words*
 composer/model-and-mode.feature:The user steps the effort from the keyboard*
 composer/model-and-mode.feature:Stepping the effort does nothing*
@@ -302,6 +306,8 @@ navigation/qt-shell-backlog.feature:A device tab streams a device screen
 navigation/qt-shell-backlog.feature:Opening a folder*
 desktop/shell-host.feature:A screenshot taken without a display shows the app's window
 desktop/shell-host.feature:A screenshot of a desktop app that fails to start*
+desktop/shell-host.feature:A prompt link opened from another app reaches the running desktop
+desktop/shell-host.feature:A prompt link that starts the desktop waits for the MC's projects
 desktop/shell-host.feature:Starting the desktop app starts an MC with the desktop's HAL-C2 home*
 desktop/shell-host.feature:The desktop's own client is given the MC and its access token*
 desktop/shell-host.feature:A configured MC release is the MC the desktop app runs*
@@ -367,6 +373,9 @@ providers/usage.feature:Environments still scanning*
 providers/usage-limits.feature:Automatic checks wait*
 providers/claude.feature
 providers/codex.feature
+providers/opencode.feature:A resumed OpenCode call gets its own completion report
+providers/opencode.feature:OpenCode keeps cached models through an empty startup probe
+providers/pi.feature:A Pi extension notification*
 providers/capabilities.feature
 providers/permission-modes.feature:The permission mode can be changed from the desktop*
 providers/usage-limits.feature:The /usage-limits command*
@@ -582,6 +591,8 @@ threads/archive-delete.feature:Archived threads are grouped*
 threads/archive-delete.feature:Archived threads for one project*
 threads/archive-delete.feature:An archived thread action that fails*
 threads/archive-delete.feature:Deleting an archived thread*
+threads/archive-delete.feature:Archiving waits for delegated work
+threads/archive-delete.feature:An open archive follows changes from another device
 threads/pinning-and-order.feature
 threads/creating.feature:A new worktree needs a base branch
 threads/creating.feature:A thread cannot start from an empty task
@@ -629,6 +640,8 @@ threads/snooze.feature
 threads/settle.feature
 threads/unread-and-status.feature:A thread row names its state*
 threads/unread-and-status.feature:The most urgent state wins
+threads/unread-and-status.feature:A turn waiting only on another thread reads Waiting
+threads/unread-and-status.feature:A question the agent does not wait on*
 threads/unread-and-status.feature:A project shows the most urgent state*
 threads/unread-and-status.feature:A working thread shows how long*
 threads/unread-and-status.feature:Pinning a thread does not change its age

@@ -4,7 +4,9 @@ import {
   type ProviderInteractionMode,
   type RuntimeMode,
   type ScheduledTask,
+  type ScheduledTaskThreadMode,
   type ScheduledTaskWebhookDelivery,
+  scheduledTaskThreadMode,
 } from "@hal-c2/contracts";
 
 import { RUNTIME_MODE_META } from "../../controls.ts";
@@ -37,7 +39,15 @@ export interface TaskDraft {
   /** 0 is Sunday; a fixed-time task runs on at least one day. */
   readonly weekdays: ReadonlyArray<number>;
   readonly projectId: string;
+  /** The thread the saved task is bound to, as read; shown, never sent back as it was. */
   readonly threadId: string | null;
+  /** Where runs go: a thread each run, one thread, or one thread with a fresh session each run. */
+  readonly threadMode: ScheduledTaskThreadMode;
+  /**
+   * The thread the user picked in this editor. Only a pick is sent: a task whose first run
+   * bound a thread since the editor opened keeps it (the MC reads a save with no thread so).
+   */
+  readonly pickedThreadId: string | null;
   readonly workspaceMode: WorkspaceMode;
   readonly baseRef: string;
   readonly startFromOrigin: boolean;
@@ -47,14 +57,28 @@ export interface TaskDraft {
   readonly interactionMode: ProviderInteractionMode;
 }
 
-export type ScheduleMode = "fixed" | "interval" | "once" | "kept";
+export type ScheduleMode = "fixed" | "interval" | "once" | "webhook" | "kept";
 
 const SCHEDULE_ORDER: ReadonlyArray<ScheduleMode> = ["fixed", "interval", "once"];
+/** A new task may also run on a webhook; a saved task's trigger is never swapped for one. */
+const NEW_SCHEDULE_ORDER: ReadonlyArray<ScheduleMode> = [...SCHEDULE_ORDER, "webhook"];
 const SCHEDULE_LABEL: Record<Exclude<ScheduleMode, "kept">, string> = {
   fixed: "At a time of day",
   interval: "Every few minutes",
   once: "Once, at a date and time",
+  webhook: "On a webhook",
 };
+
+const THREAD_MODE_LABEL: Record<ScheduledTaskThreadMode, string> = {
+  new_thread: "New thread each run",
+  continue: "One thread",
+  fresh_session: "One thread, fresh session each run",
+};
+const THREAD_MODE_ORDER: ReadonlyArray<ScheduledTaskThreadMode> = [
+  "new_thread",
+  "continue",
+  "fresh_session",
+];
 const WEEKDAYS = [1, 2, 3, 4, 5];
 const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 /** Monday first, as the editor lists them. */
@@ -122,6 +146,8 @@ export function newTaskDraft(input: {
     weekdays: WEEKDAYS,
     projectId: input.projectId,
     threadId: null,
+    threadMode: "new_thread",
+    pickedThreadId: null,
     workspaceMode: "worktree",
     baseRef: "main",
     startFromOrigin: true,
@@ -166,6 +192,11 @@ export function taskToDraft(task: ScheduledTask): TaskDraft {
         : [0, 1, 2, 3, 4, 5, 6],
     projectId: task.projectId,
     threadId: task.threadId ?? null,
+    threadMode: scheduledTaskThreadMode({
+      threadId: task.threadId ?? null,
+      threadMode: task.threadMode,
+    }),
+    pickedThreadId: null,
     workspaceMode: workspace.type,
     baseRef: workspace.type === "worktree" ? workspace.baseRef : "main",
     startFromOrigin: workspace.type === "worktree" ? (workspace.startFromOrigin ?? false) : true,
@@ -180,6 +211,19 @@ export function taskToDraft(task: ScheduledTask): TaskDraft {
 export function toggleDay(days: ReadonlyArray<number>, day: number): number[] {
   if (!days.includes(day)) return [...days, day];
   return days.length > 1 ? days.filter((chosen) => chosen !== day) : [...days];
+}
+
+/**
+ * The destination fields to reset when the draft moves to another project. A thread of the old
+ * project is no destination there, whether it was picked here or only read with the task.
+ */
+export function destinationAfterProjectChange(
+  draft: TaskDraft,
+  projectId: string,
+): Partial<TaskDraft> {
+  if (projectId === draft.projectId) return {};
+  if (draft.pickedThreadId === null && draft.threadId === null) return {};
+  return { pickedThreadId: null, threadId: null, threadMode: "new_thread" };
 }
 
 export type DraftProblem = { readonly title: string; readonly detail: string };
@@ -203,6 +247,9 @@ export function draftToUpsert(
   let schedule: Record<string, unknown> | null;
   if (draft.scheduleMode === "kept" && draft.keptSchedule !== null) {
     schedule = null;
+  } else if (draft.scheduleMode === "webhook") {
+    // Its signature, filters and URL are the MC's; a new webhook task starts with none.
+    schedule = { type: "webhook" };
   } else if (draft.scheduleMode === "interval") {
     const minutes = Number(draft.intervalMinutes.trim());
     if (draft.intervalMinutes.trim() === "" || !Number.isFinite(minutes) || minutes < 1) {
@@ -276,7 +323,14 @@ export function draftToUpsert(
       enabled: draft.enabled,
       ...(schedule === null ? {} : { schedule }),
       projectId: draft.projectId,
-      threadId: draft.threadId,
+      threadMode: draft.threadMode,
+      // A new thread each run unbinds; otherwise only a thread picked here is named, and the
+      // MC keeps the one the task has (a first run may have bound it since the editor opened).
+      ...(draft.threadMode === "new_thread"
+        ? { threadId: null }
+        : draft.pickedThreadId === null
+          ? {}
+          : { threadId: draft.pickedThreadId }),
       workspaceStrategy,
       modelSelection: draft.modelSelection,
       runtimeMode: draft.runtimeMode,
@@ -460,7 +514,14 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
   const target = (id: string) =>
     machines.find((m) => m.id === id)?.local === false ? id : undefined;
   const projects = () => host.store.getState().shell?.projects ?? [];
-  const projectTitle = (id: string) => projects().find((project) => project.id === id)?.title ?? id;
+  /**
+   * The merged shell names a project on this machine by its own id and one on another machine
+   * `${machineId}:${projectId}`; a task carries its own MC's id.
+   */
+  const shellProjectKey = (machine: string, projectId: string) =>
+    machines.find((m) => m.id === machine)?.local === false ? `${machine}:${projectId}` : projectId;
+  const projectTitle = (machine: string, id: string) =>
+    projects().find((project) => project.id === shellProjectKey(machine, id))?.title ?? id;
 
   const openLinked = () => {
     const listing = listings.get(selectedId());
@@ -987,6 +1048,69 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
     );
   };
 
+  const threadTitle = (id: string) =>
+    host.store.getState().shell?.threads.find((thread) => thread.id === id)?.title ?? id;
+
+  /** Where runs go, as the editor says it: "One thread: Ops log". */
+  const destinationLabel = (draft: TaskDraft) => {
+    const label = THREAD_MODE_LABEL[draft.threadMode];
+    const bound = draft.pickedThreadId ?? draft.threadId;
+    return draft.threadMode === "new_thread" || bound === null
+      ? label
+      : `${label}: ${threadTitle(bound)}`;
+  };
+
+  /**
+   * The destination picker: the ways runs go, then the task's project's threads, on the task's own
+   * machine, narrowed by what the user types.
+   */
+  const pickDestination = (query: string) => {
+    if (!editor) return;
+    const open = editor;
+    const draft = open.draft;
+    const needle = query.toLowerCase();
+    const done = () => {
+      picked();
+      host.select("field-destination");
+    };
+    const options: Array<{ label: string; run: () => void }> = THREAD_MODE_ORDER.filter((mode) =>
+      THREAD_MODE_LABEL[mode].toLowerCase().includes(needle),
+    ).map((mode) => ({
+      label: THREAD_MODE_LABEL[mode],
+      run: () => {
+        change({
+          threadMode: mode,
+          ...(mode === "new_thread" ? { pickedThreadId: null, threadId: null } : {}),
+        });
+        done();
+      },
+    }));
+    // The merged shell names another machine's projects `${machineId}:${projectId}` and carries
+    // that machine's threads under them; the task's project is its own MC's id.
+    const projectKey = shellProjectKey(open.machineId, draft.projectId);
+    for (const thread of host.store.getState().shell?.threads ?? []) {
+      if (thread.projectId !== projectKey || thread.archivedAt) continue;
+      if (!thread.title.toLowerCase().includes(needle)) continue;
+      options.push({
+        label: `Thread: ${thread.title}`,
+        run: () => {
+          change({
+            threadMode: draft.threadMode === "fresh_session" ? "fresh_session" : "continue",
+            pickedThreadId: thread.id,
+            threadId: thread.id,
+          });
+          done();
+        },
+      });
+    }
+    pick({
+      title: "Destination",
+      filter: { query, set: pickDestination },
+      loading: false,
+      options,
+    });
+  };
+
   const text = (
     id: string,
     label: string,
@@ -1029,7 +1153,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       kind: "row",
       id: "field-project",
       label: "Project",
-      value: projectTitle(draft.projectId) || "—",
+      value: projectTitle(open.machineId, draft.projectId) || "—",
       // Another machine's projects are not listed here; its task keeps its project.
       ...(here
         ? {
@@ -1043,6 +1167,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
                   run: () => {
                     change({
                       projectId: project.id,
+                      ...destinationAfterProjectChange(draft, project.id),
                       ...(draft.editingId === null
                         ? { modelSelection: defaultModel(project.id) }
                         : {}),
@@ -1118,11 +1243,10 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
         id: "field-scheduleMode",
         label: "Schedule",
         value: SCHEDULE_LABEL[mode],
-        run: () =>
-          change({
-            scheduleMode:
-              SCHEDULE_ORDER[(SCHEDULE_ORDER.indexOf(mode) + 1) % SCHEDULE_ORDER.length]!,
-          }),
+        run: () => {
+          const order = draft.editingId === null ? NEW_SCHEDULE_ORDER : SCHEDULE_ORDER;
+          change({ scheduleMode: order[(order.indexOf(mode) + 1) % order.length]! });
+        },
       });
     }
     if (mode === "fixed") {
@@ -1143,8 +1267,21 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       items.push(
         text("intervalMinutes", "Every (minutes)", draft.intervalMinutes, "intervalMinutes", "15"),
       );
+    } else if (mode === "webhook") {
+      items.push({
+        kind: "note",
+        text: "Saving gives the task a secret URL. Open the task to copy it.",
+        tone: "dim",
+      });
     }
     items.push({ kind: "blank" });
+    items.push({
+      kind: "row",
+      id: "field-destination",
+      label: "Destination",
+      value: destinationLabel(draft),
+      run: () => pickDestination(""),
+    });
     items.push({
       kind: "row",
       id: "field-workspaceMode",
@@ -1318,10 +1455,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
         label: "Filter",
         value: filter.query === "" ? "type to narrow the list" : filter.query,
         run: () =>
-          host.ask(
-            { label: "Filter", value: filter.query, placeholder: "branch name" },
-            filter.set,
-          ),
+          host.ask({ label: "Filter", value: filter.query, placeholder: "name" }, filter.set),
       });
     }
     if (open.loading) items.push({ kind: "note", text: "Loading…" });
@@ -1422,7 +1556,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       items.push({
         kind: "note",
         indent: 2,
-        text: `${projectTitle(task.projectId)} · ${task.prompt}`,
+        text: `${projectTitle(selectedId(), task.projectId)} · ${task.prompt}`,
       });
       if (task.enabled && task.triggerError) {
         items.push({ kind: "note", indent: 2, text: task.triggerError, tone: "error" });

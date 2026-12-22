@@ -70,9 +70,14 @@ defmodule HalC2.ClaudeProviderTest do
 
     Application.put_env(:hal_c2, :home, dir)
     Application.put_env(:hal_c2, :claude_command, [claude])
+    # A Claude behind a proxy (the caller's own ANTHROPIC_BASE_URL) also lists the
+    # manifest's models; these tests are about the directly signed-in CLI.
+    base_url = System.get_env("ANTHROPIC_BASE_URL")
+    System.delete_env("ANTHROPIC_BASE_URL")
     reset()
 
     on_exit(fn ->
+      if base_url, do: System.put_env("ANTHROPIC_BASE_URL", base_url)
       Application.delete_env(:hal_c2, :claude_command)
       System.delete_env("FAKE_CLAUDE_MODELS")
       reset()
@@ -120,6 +125,17 @@ defmodule HalC2.ClaudeProviderTest do
     assert model("sonnet")["aliases"] == ["claude-sonnet-5-5"]
     assert model("claude-fable-5-1[1m]")["aliases"] == []
     assert Enum.all?(models(), &(&1["isCustom"] == false and &1["isLegacy"] == false))
+  end
+
+  test "a model picked by an alias names the model the CLI runs for it" do
+    reports(@reported)
+    :ok = Provider.load()
+
+    assert model("opus")["resolvedModel"] == "claude-opus-5-5"
+    assert model("sonnet")["resolvedModel"] == "claude-sonnet-5-5"
+    # An id that is already the model's own says nothing more.
+    refute Map.has_key?(model("claude-fable-5-1[1m]"), "resolvedModel")
+    refute Map.has_key?(model("claude-haiku-4-5-20251001"), "resolvedModel")
   end
 
   test "a listed model the manifest knows keeps the manifest's extra options" do
@@ -404,6 +420,53 @@ defmodule HalC2.ClaudeProviderTest do
 
     refute "effort" in no_effort_ids
     refute "fastMode" in no_effort_ids
+  end
+
+  test "behind a plugin's proxy, the models it serves stand in for the manifest's" do
+    start_supervised!(HalC2.Plugins.ProviderRoutes)
+    :ok = HalC2.Plugins.ProviderRoutes.mark_active("proxy")
+
+    row = fn slug, name, legacy? -> %{"slug" => slug, "name" => name, "isLegacy" => legacy?} end
+
+    served = [
+      row.("claude-opus-5-6", "Claude Opus 5.6", false),
+      row.("claude-opus-5-5-high", "Claude Opus 5.5 (High)", true)
+    ]
+
+    {:ok, _} =
+      HalC2.Plugins.ProviderRoutes.put_models("proxy", %{
+        "claudeAgent" => %{
+          "models" => served,
+          "env" => %{
+            "ANTHROPIC_DEFAULT_OPUS_MODEL" => "claude-opus-5-6",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME" => "Opus 5.6"
+          }
+        }
+      })
+
+    # Until the CLI answers, and when it cannot say, they are the list.
+    assert [
+             %{"slug" => "claude-opus-5-6", "isDefault" => true},
+             %{"slug" => "claude-opus-5-5-high", "isDefault" => false, "isLegacy" => true}
+           ] = models()
+
+    reports(@reported)
+    :ok = Provider.load()
+
+    # The CLI's rows, with "opus" the proxy's newest and its default (`[1m]`) the same
+    # model, then only what they do not name already.
+    assert Enum.map(models(), & &1["slug"]) == [
+             "opus",
+             "claude-fable-5-1[1m]",
+             "sonnet",
+             "claude-haiku-4-5-20251001",
+             "claude-opus-5-5-high"
+           ]
+
+    assert %{"name" => "Opus 5.6", "resolvedModel" => "claude-opus-5-6", "isDefault" => true} =
+             model("opus")
+
+    assert "effort" in descriptor_ids(model("claude-opus-5-5-high"))
   end
 
   test "custom-endpoint instance merges missing manifest models and keeps effort/fastMode launch parity",

@@ -1476,6 +1476,61 @@ defmodule HalC2.GitActionsTest do
     assert git!(repo, ~w(diff --name-only --diff-filter=U)) == "a.txt\n"
   end
 
+  # hal-c2#3525: a commit or push whose hook hangs past `:git_hook_timeout` fails,
+  # naming the git, and the hook goes with it.
+  describe "a hook that hangs" do
+    setup do
+      Application.put_env(:hal_c2, :git_hook_timeout, 500)
+      on_exit(fn -> Application.delete_env(:hal_c2, :git_hook_timeout) end)
+    end
+
+    @tag timeout: 20_000
+    test "stops the commit", %{repo: repo} do
+      child = hang(repo, "pre-commit")
+      File.write!(Path.join(repo, "b.txt"), "b\n")
+
+      assert {{:error, "git commit timed out after 500 ms"}, events} =
+               run(%{"cwd" => repo, "action" => "commit", "commitMessage" => "Add b"})
+
+      assert %{"kind" => "action_failed", "phase" => "commit"} = List.last(events)
+      refute alive?(String.trim(File.read!(child)))
+      assert git!(repo, ~w(log -1 --format=%s)) == "init\n"
+    end
+
+    @tag timeout: 20_000
+    test "stops the push", %{repo: repo, origin: origin} do
+      child = hang(repo, "pre-push")
+      File.write!(Path.join(repo, "b.txt"), "b\n")
+
+      assert {{:error, "git push failed: git push timed out after 500 ms"}, events} =
+               run(%{"cwd" => repo, "action" => "commit_push", "commitMessage" => "Add b"})
+
+      assert %{"kind" => "action_failed", "phase" => "push"} = List.last(events)
+      refute alive?(String.trim(File.read!(child)))
+      assert git!(origin, ~w(log -1 --format=%s main)) == "init\n"
+    end
+  end
+
+  # A `hook` that blocks on a fifo in a child it records until the test ends; the
+  # file the child's pid is written to.
+  defp hang(repo, hook) do
+    path = Path.join([repo, ".git", "hooks", hook])
+    fifo = path <> ".fifo"
+    {_, 0} = System.cmd("mkfifo", [fifo])
+    on_exit(fn -> System.cmd("sh", ["-c", ~s(: 3<>"$1"), "sh", fifo]) end)
+
+    File.write!(path, """
+    #!/bin/sh
+    read x < '#{fifo}' & echo $! > '#{path}.child'; wait; exit 1
+    """)
+
+    File.chmod!(path, 0o755)
+    path <> ".child"
+  end
+
+  defp alive?(pid),
+    do: match?({_, 0}, System.cmd("sh", ["-c", ~s(kill -0 "$1" 2>/dev/null), "sh", pid]))
+
   defp git!(dir, args) do
     {out, 0} = System.cmd("git", args, cd: dir, stderr_to_stdout: true)
     out

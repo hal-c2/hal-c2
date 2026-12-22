@@ -183,8 +183,11 @@ function displayName(model, preferShortName, instance) {
     return stripLeadingQualifier(model.name, model.subProvider);
 }
 
+// The row's second line: its provider, the upstream vendor under a routing
+// provider, and the version an alias runs ("Claude · claude-opus-5-5").
 function providerLabel(model, instance) {
-    return model.subProvider ? instance.displayName + " · " + model.subProvider : instance.displayName;
+    var label = model.subProvider ? instance.displayName + " · " + model.subProvider : instance.displayName;
+    return model.resolvedModel ? label + " · " + model.resolvedModel : label;
 }
 
 function findInstance(instances, instanceId) {

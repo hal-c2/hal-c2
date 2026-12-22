@@ -78,9 +78,10 @@ case "$(uname -s)" in
 [Desktop Entry]
 Type=Application
 Name=HAL-C2 Ljós
-Exec=hal-c2-ljos
+Exec=hal-c2-ljos %u
 Icon=hal-c2-ljos
 Categories=Development;
+MimeType=x-scheme-handler/hal-c2;
 StartupWMClass=hal-c2-ljos
 DESKTOP
     cp assets/prod/black-universal-1024.png "$appdir/usr/share/icons/hicolor/1024x1024/apps/hal-c2-ljos.png"

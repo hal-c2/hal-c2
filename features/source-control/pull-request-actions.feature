@@ -1838,7 +1838,7 @@ Feature: Acting on a pull request
     Then the pull request head is sent owner-qualified with the fork owner and branch name so creation succeeds
 
   # Upstream #32738: fast-forward-only repositories can merge pull requests.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Forgejo accepts a fast-forward only merge
     Given a Forgejo repository permits only fast-forward merges
     When the user merges an eligible pull request

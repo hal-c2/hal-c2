@@ -193,6 +193,38 @@ defmodule HalC2.ReviewTest do
              Review.numstat("2\t0\t\u0000old.ex\u0000new.ex\u0000")
   end
 
+  # hal-c2#3525: a review diff whose git hangs past a checkout's limit fails the request,
+  # naming the git.
+  @tag timeout: 20_000
+  test "a diff whose git hangs is told which git timed out", %{repo: repo, tmp_dir: dir} do
+    script = Path.join(dir, "git-blocks")
+    gate = script <> ".fifo"
+    {_, 0} = System.cmd("mkfifo", [gate])
+
+    File.write!(script, """
+    #!/bin/sh
+    case " $* " in *" --numstat "*) read _ < '#{gate}'; exit 1;; esac
+    exec #{System.find_executable("git")} "$@"
+    """)
+
+    File.chmod!(script, 0o755)
+    Application.put_env(:hal_c2, :git_command, script)
+    Application.put_env(:hal_c2, :worktree_timeout, 500)
+
+    on_exit(fn ->
+      System.cmd("sh", ["-c", ~s(: 3<>"$1"), "sh", gate])
+      Application.delete_env(:hal_c2, :git_command)
+      Application.delete_env(:hal_c2, :worktree_timeout)
+    end)
+
+    assert {:error,
+            %{
+              "_tag" => "GitCommandError",
+              "operation" => "review.getDiffPreview",
+              "detail" => "git diff timed out after 500 ms"
+            }} = Review.diff_preview(%{"cwd" => repo, "trackedOnly" => true})
+  end
+
   defp commit!(repo, message),
     do: git!(repo, ~w(-c user.name=t -c user.email=t@t commit -q -m) ++ [message])
 

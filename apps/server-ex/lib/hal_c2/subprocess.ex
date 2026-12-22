@@ -451,7 +451,7 @@ defmodule HalC2.Subprocess do
   end
 
   # Exile's process ended before it answered. One whose spawner handshake failed
-  # (`startup failed during accept`, #1682) ended before it ran anything: the exit
+  # (`startup failed during await_ready`, say) ended before it ran anything: the exit
   # says so when it ended during the call, its `:DOWN` when it had already ended,
   # since that was sent before the `:noproc` the call saw.
   defp ended(proc, reason) do

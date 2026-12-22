@@ -51,7 +51,7 @@ const said = (id: string, threadId: string, text: string, at: unknown) => ({
 const childOf = (title: string) => WORKERS.find((worker) => worker.title === title)!.child;
 
 function subagent(
-  worker: (typeof WORKERS)[number],
+  worker: { readonly id: string; readonly title: string; readonly child: string },
   fields: Record<string, unknown>,
 ): Record<string, unknown> {
   return {
@@ -444,6 +444,79 @@ step("the agents panel is closed", async (ctx: TurnWorld) => {
   expect(hostState(ctx, "layout").rightPanel.visible).toBe(false);
   expect(screen).not.toContain("Review the docs");
 });
+
+// --- A worker with a worktree of its own (threads/fork-and-lineage.feature) ---------------
+
+step(
+  "{string} delegated {string} into a new worktree on branch {string}",
+  async (ctx: TurnWorld, parentTitle: string, title: string, branch: string) => {
+    const fixture = await turns(ctx);
+    fixture.thread = { title: parentTitle };
+    const worker = { id: "task-tax", title, child: "thread-tax" } as const;
+    // A second worker on its parent's branch, which shows none of its own.
+    const sibling = { id: "task-docs", title: "Docs sweep", child: "thread-docs" } as const;
+    fixture.subagents.push(
+      subagent(worker, { startedAt: time(180) }),
+      subagent(sibling, { startedAt: time(120) }),
+    );
+    const current = ctx.fake!.latestShell();
+    const parent = { ...current.threads[0]!, title: parentTitle, branch: "main" };
+    const lineage = {
+      rootThreadId: parent.id,
+      parentThreadId: parent.id,
+      relationshipToParent: "subagent",
+    };
+    ctx.fake!.emitShell({
+      ...current,
+      threads: [
+        parent,
+        // Its checkout was made on a temporary branch, renamed once the task was known.
+        { ...parent, id: worker.child, title, branch: "task/tmp-1234", lineage },
+        { ...parent, id: sibling.child, title: sibling.title, lineage },
+      ],
+    } as never);
+    await sync(ctx);
+    ctx.fake!.emitShell({
+      ...ctx.fake!.latestShell(),
+      threads: ctx
+        .fake!.latestShell()
+        .threads.map((thread) => (thread.id === worker.child ? { ...thread, branch } : thread)),
+    } as never);
+    await sync(ctx);
+  },
+);
+
+step("the user looks at the relatives of {string}", openPanel);
+
+step(
+  "{string} is listed with the branch {string}",
+  async (ctx: TurnWorld, title: string, branch: string) => {
+    const agents = await panelText(ctx);
+    const row = agents.rows.find(
+      (candidate: { title: string }) => candidate.title.trim() === title,
+    );
+    expect(row?.branch).toBe(branch);
+    // A worker on its parent's branch lists none of its own.
+    const sibling = agents.rows.find((candidate: { title: string }) =>
+      candidate.title.trim().startsWith("Docs sweep"),
+    );
+    expect(sibling).toBeDefined();
+    expect(sibling.branch).toBeNull();
+    // Drawn, and the temporary branch it was made on is gone.
+    const screen = await snapshot(ctx);
+    expect(screen).toContain(`⎇ ${branch}`);
+    expect(screen).not.toContain("task/tmp-1234");
+  },
+);
+
+step(
+  "a connected environment with the thread {string} whose last agent run finished",
+  async (ctx: TurnWorld, title: string) => {
+    const fixture = await turns(ctx);
+    fixture.thread = { title };
+    await sync(ctx);
+  },
+);
 
 step(
   "the client asks the MC to stop the worker {string} without a run",

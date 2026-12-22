@@ -79,6 +79,8 @@ export interface TuiUpdateNotice {
   readonly targetVersion: string;
   readonly text: string;
   readonly blockedReason?: string;
+  /** The session read is still out: the Update action is not offered yet. */
+  readonly pending?: true;
 }
 
 const dismissalKey = (machineId: string, targetVersion: string) =>
@@ -102,13 +104,20 @@ export function createUpdateNotice(ctx: {
     current = next;
     ctx.publish(next);
   };
+  /** Counts checks: a session read belongs to the check that asked it. */
+  let checking = 0;
+  /** The scopes the last session read answered, and the machine it was for. */
+  let knownScopes: { machineId: string; scopes: ReadonlyArray<string> } | null = null;
   const check = () => {
     const appVersion = ctx.appVersion;
     if (appVersion === null) return;
-    const readScopes = () =>
-      ctx.client.getSessionScopes?.().catch(() => null) ?? Promise.resolve(null);
-    const reading = Promise.all([ctx.client.getServerConfig(), readScopes()]).then(
-      ([config, sessionScopes]) => {
+    const mine = ++checking;
+    // The notice shows as soon as the server's version is known. Only its
+    // Update action waits on the session read, which can take minutes
+    // (`readSession`): until it answers the notice says so and offers none.
+    const reading = ctx.client.getServerConfig().then(
+      (config) => {
+        if (mine !== checking) return;
         const environment = config.environment as
           | {
               environmentId?: string;
@@ -128,19 +137,43 @@ export function createUpdateNotice(ctx: {
           return;
         }
         const label = environment?.label ?? "This server";
-        const blockedReason = noticeUsesServerUpdate(environment?.capabilities)
-          ? serverUpdateScopeReason(sessionScopes)
-          : null;
-        set({
-          machineId,
-          label,
-          serverVersion,
-          targetVersion: appVersion,
-          text:
-            blockedReason !== null
-              ? `${label} is on ${serverVersion}, behind this app (${appVersion}). ${blockedReason}`
-              : `${label} is on ${serverVersion}, behind this app (${appVersion}). Update it: ^K, "Updates".`,
-          ...(blockedReason !== null ? { blockedReason } : {}),
+        const offer = (sessionScopes: ReadonlyArray<string> | null, waiting: boolean) => {
+          const behind = `${label} is on ${serverVersion}, behind this app (${appVersion}).`;
+          const blockedReason = noticeUsesServerUpdate(environment?.capabilities)
+            ? serverUpdateScopeReason(sessionScopes)
+            : null;
+          const text = waiting
+            ? `${behind} Checking whether this session may update it…`
+            : blockedReason !== null
+              ? `${behind} ${blockedReason}`
+              : `${behind} Update it: ^K, "Updates".`;
+          set({
+            machineId,
+            label,
+            serverVersion,
+            targetVersion: appVersion,
+            text,
+            ...(blockedReason !== null ? { blockedReason } : {}),
+            ...(waiting ? { pending: true } : {}),
+          });
+        };
+        if (!ctx.client.getSessionScopes || !noticeUsesServerUpdate(environment?.capabilities)) {
+          offer(null, false);
+          return;
+        }
+        // A reconnection keeps the offer the last read made while it asks again.
+        const known = knownScopes?.machineId === machineId ? knownScopes.scopes : null;
+        offer(known, known === null);
+        const read = ctx.client.getSessionScopes().then(
+          (scopes) => scopes,
+          () => null,
+        );
+        // Not tracked in `pending`: the read can take minutes, and nothing waits on it.
+        void read.then((scopes) => {
+          // A newer check, or a dismissal, has the notice now.
+          if (mine !== checking) return;
+          if (scopes !== null) knownScopes = { machineId, scopes };
+          if (current?.machineId === machineId) offer(scopes, false);
         });
       },
       () => {
@@ -163,7 +196,7 @@ export function createUpdateNotice(ctx: {
     commands: (): PaletteCommand[] =>
       current
         ? [
-            ...(current.blockedReason
+            ...(current.blockedReason || current.pending
               ? []
               : [
                   {
@@ -232,6 +265,8 @@ export function updatesSection(
   const appVersion = options.appVersion;
   let machines: Machine[] = [];
   let sessionScopes: ReadonlyArray<string> | null = null;
+  /** Why the MC did not describe the session on the last read, or null. */
+  let sessionFailure: string | null = null;
   let providers: ProviderUpdate[] = [];
   let loading = true;
   const serverOutcomes = new Map<string, Outcome>();
@@ -250,6 +285,7 @@ export function updatesSection(
   const serverUpdateBlocked = (machine: Machine): string | null => {
     const path = updatePath(machine);
     if (path !== "update" && path !== "desktop") return null;
+    if (sessionFailure !== null) return `${sessionFailure} Open settings again to ask it again.`;
     return serverUpdateScopeReason(sessionScopes);
   };
 
@@ -262,15 +298,47 @@ export function updatesSection(
           }>("server.refreshProviders", {}, machine.id)
           .then((result) => result.providers);
 
+  /** Counts openings: a scope read belongs to the opening that asked it. */
+  let opening = 0;
+  /** The opening whose scope read is out, or null. */
+  let readingIn: number | null = null;
+  /**
+   * What this session may do, unless this opening's read is already out. A slow
+   * MC is not waited on: until it answers, an update goes to the MC, which
+   * checks it. Not tracked, as the read can take minutes (`readSession`). A read
+   * of an earlier opening may still be out; its answer is dropped.
+   */
+  const readScopes = () => {
+    if (readingIn === opening || !client.getSessionScopes) return;
+    const mine = opening;
+    readingIn = mine;
+    client
+      .getSessionScopes()
+      .then(
+        (scopes) => {
+          if (mine !== opening) return;
+          sessionScopes = scopes;
+          sessionFailure = null;
+        },
+        (cause: unknown) => {
+          if (mine !== opening) return;
+          sessionFailure = errorText(cause);
+        },
+      )
+      .finally(() => {
+        if (mine === opening) readingIn = null;
+        host.refresh();
+      });
+  };
+
   const load = () => {
     const asked = ++generation;
     loading = true;
-    const readScopes = () => client.getSessionScopes?.().catch(() => null) ?? Promise.resolve(null);
+    readScopes();
     void host.track(
-      Promise.all([host.machines(), readScopes()]).then(async ([next, scopes]) => {
+      host.machines().then(async (next) => {
         if (asked !== generation) return;
         machines = next;
-        sessionScopes = scopes;
         host.refresh();
         const lists = await Promise.all(
           next
@@ -482,8 +550,10 @@ export function updatesSection(
       },
     ],
     open: () => {
+      opening += 1;
       machines = [];
       sessionScopes = null;
+      sessionFailure = null;
       providers = [];
       serverOutcomes.clear();
       providerOutcomes.clear();

@@ -675,7 +675,7 @@ Feature: Pi
 
   # Upstream #17206: Pi editor dialogs prefill the answer composer. The MC sends the whole text
   # as the question's initialAnswer; the clients still have to start the composer from it.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A Pi extension's text edit starts the answer from what is there now
     When a Pi extension asks the user to edit a text that already has content
     Then the whole text fills the answer composer, ready to edit
@@ -921,6 +921,42 @@ Feature: Pi
     Then the next turn does not send that message
     And Pi's queue is cleared again once Pi takes the message
     And the stopped turn shows a notice listing the message Pi never read
+
+  # #3502: Pi took a steer the Stop left out only once the aborted run settled, idle, so
+  # the steer started a run of its own, shown as Pi waking by itself.
+  Scenario: Stopping a Pi turn drops a steer Pi takes only once it is idle
+    Given a Pi 0.84.4 or newer turn that is still working
+    When the user steers the thread with a message Pi takes only once it is idle and stops the turn
+    Then Pi's run of the message is stopped and shows in no turn
+    And the stopped turn shows a notice listing the message Pi never read
+
+  # #3502: a steer Pi answered only after the MC stopped waiting for its answer was
+  # forgotten, so Pi took it after the stopped turn ended and ran it in the next turn.
+  Scenario: Stopping a Pi turn drops a steer Pi answers only after the MC stopped waiting
+    Given a Pi 0.84.4 or newer turn that is still working
+    When the user steers the thread with a message Pi answers only after the MC stopped waiting and stops the turn
+    Then the next turn does not send that message
+    And Pi's queue is cleared again once Pi takes the message
+    And the stopped turn shows a notice listing the message Pi never read
+
+  # #3502: an MC restart forgot the steers the stopped turn left out, so Pi's answer to one
+  # after the restart went unnoticed, and Pi ran it in the next turn.
+  Scenario: Stopping a Pi turn drops a steer Pi takes only after the MC restarted
+    Given a Pi 0.84.4 or newer turn that is still working, on a Pi that outlives the MC
+    When the user steers the thread with a message Pi takes only after the stopped turn ended and stops the turn
+    And the MC restarts with Pi still running
+    Then the next turn does not send that message
+    And Pi's queue is cleared again once Pi takes the message
+    And the stopped turn shows a notice listing the message Pi never read
+
+  # #3502: clearing Pi's queue of a stopped turn's late steer takes what the running turn
+  # steered too, and HAL-C2 puts that back, but it went back without its images.
+  Scenario: A steer HAL-C2 puts back into Pi's queue keeps its images
+    Given a Pi 0.84.4 or newer turn that is still working
+    When the user steers the thread with a message Pi queues only behind the next steer and stops the turn
+    And the next turn steers Pi with an image while Pi's queue still holds the stopped turn's steer
+    Then the stopped turn shows a notice listing the message Pi never read
+    And Pi is sent the next turn's steer again with its image
 
   # #3341: Stop waited up to two seconds on a stuck Pi's answer to clearing its queue before it
   # aborted the turn, and lost what the queue held when the answer came after that.
@@ -1168,7 +1204,7 @@ Feature: Pi
     Then the pull request's context is part of what Pi is asked
 
   # Upstream #16661: discovered Pi models keep their provider identity
-  @mc @shared @plugin-pi @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @plugin-pi @backlog-desktop @backlog-mobile
   Scenario: Pi's discovered models show and search by their underlying provider
     Given Pi discovered models from the providers "openai" and "anthropic"
     When the user opens the model picker and searches for "anthropic"
@@ -1291,7 +1327,7 @@ Feature: Pi
       | a read-only tool from another MCP server         | asked for approval     |
 
   # Upstream #15368: extension notifications were a "notify" tool call folded into the work log.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared
   Scenario: A Pi extension notification shows as a notice in the thread
     When a Pi extension sends the notification "Lint finished\n3 warnings"
     Then the thread shows a notice with both lines

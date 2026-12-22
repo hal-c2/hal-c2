@@ -123,7 +123,7 @@ Feature: Unread and status in the thread list
     Then the row for "Build search" reads "Approval"
 
   # Upstream #21500: a turn blocked only on another thread showed Working.
-  @backlog @shared @mobile @mc
+  @shared @mobile @mc
   Scenario: A turn waiting only on another thread reads Waiting
     Given the agent of "Build search" is waiting on a task it delegated and doing nothing else
     When the user looks at the thread list
@@ -135,7 +135,7 @@ Feature: Unread and status in the thread list
   # it kept working; it shows Input once the run ends, and a secret request still shows Input at once.
   # Upstream #28515: reverses #15430; any question waiting for the user moves the thread out of
   # Working at once, whether or not the agent keeps working.
-  @backlog @mc @desktop @mobile @tui
+  @mc @desktop @mobile @tui
   Scenario: A question the agent does not wait on still shows the thread waiting for an answer
     Given "Build search" has an agent working that asked a question it does not wait on
     When the user looks at the thread list
@@ -435,6 +435,13 @@ Feature: Unread and status in the thread list
       | Claude   | released after its session idled |
       | Claude   | settled after its process died   |
       | Claude   | archived after its process died  |
+
+    # An imported thread's source listed work its own runtime ran, which no runtime
+    # here owns or ends (#3521).
+    Examples: imported
+      | provider                 | released |
+      | previous server's Claude | settled  |
+      | previous server's Claude | archived |
 
     # Muse ends its subagents with the turn today (#447), so it leaves no work running
     # until "A Muse Code subagent still running when its turn completes answers

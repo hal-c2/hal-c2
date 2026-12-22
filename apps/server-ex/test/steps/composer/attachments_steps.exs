@@ -422,6 +422,19 @@ defmodule HalC2.Steps.Composer.Attachments do
     send_document(context, name, "PK\x03\x04 the rest of this document is lost")
   end
 
+  # An OLE compound file as legacy Office writes it: the signature, then words in UTF-16.
+  step ~r/^the user sends a message with a legacy Office "(?<name>[^"]+)" attached$/,
+       %{args: [name]} = context do
+    words =
+      :unicode.characters_to_binary(
+        "#{name} says the launch is on Friday",
+        :utf8,
+        {:utf16, :little}
+      )
+
+    send_document(context, name, <<0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1>> <> words)
+  end
+
   step "the agent is told where {string} is", %{args: [name]} = context do
     {path, sidecar} = attached(context, name)
     assert File.exists?(path)

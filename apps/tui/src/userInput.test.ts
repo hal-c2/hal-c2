@@ -50,6 +50,16 @@ describe("derivePendingUserInputs", () => {
     expect(pending[0]!.questions[0]!.options.map((o) => o.label)).toEqual(["Postgres", "SQLite"]);
   });
 
+  it("keeps the text a question starts from, whitespace and all", () => {
+    const pending = derivePendingUserInputs([
+      activity(
+        "user-input.requested",
+        requestPayload("r1", [question({ options: [], initialAnswer: "  a\n\n" })]),
+      ),
+    ]);
+    expect(pending[0]!.questions[0]!.initialAnswer).toBe("  a\n\n");
+  });
+
   it("Given a later user-input.resolved, then the request is closed", () => {
     const pending = derivePendingUserInputs([
       activity("user-input.requested", requestPayload("r1", [question()])),

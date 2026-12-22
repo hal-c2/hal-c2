@@ -160,7 +160,7 @@ Feature: Referencing files, skills, commands and context
       | Please use /skill:re |
 
   # Upstream #19107: a slash typed after other text searches skills, so a skill can be chipped mid-sentence.
-  @shared @backlog-mobile @backlog-tui
+  @shared @backlog-mobile
   Scenario: A slash typed after other text searches skills
     Given the provider offers the skill "review"
     When the user types "Please use /rev" into the composer
@@ -170,7 +170,7 @@ Feature: Referencing files, skills, commands and context
 
   # Differs from the web on purpose: its composer opens the menu for "/thread" too, matching
   # descriptions and fuzzily, so Enter takes /model or /plan there and the message is not sent.
-  @shared @backlog-mobile @backlog-tui
+  @shared @backlog-mobile
   Scenario Outline: A slash typed after other text that starts no name is sent as typed
     Given the Build and Plan toggle setting is on
     And the provider offers the skill "template"
@@ -891,7 +891,7 @@ Feature: Referencing files, skills, commands and context
 
   # Upstream #21519: a price after a currency sign opened the skill menu, and Enter could
   # replace it with a skill whose description matched the digits.
-  @desktop @mobile @tui @backlog-mobile @backlog-tui
+  @desktop @mobile @tui @backlog-mobile
   Scenario Outline: Typing a price does not open the skill menu
     Given the provider offers a skill described as "Release 5 notes"
     When the user types "<typed>" into the composer

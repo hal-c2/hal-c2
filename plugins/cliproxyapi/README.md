@@ -34,9 +34,9 @@ API: copy the folder into an MC's `plugins` folder to install it.
   - `proxy.ex` runs `cli-proxy-api` through a Port: restarts it after a backoff
     (but not on a port another program holds), stops it by the OS pid it started
     (and one a dead MC left behind, by its pidfile), never by name.
-  - `release.ex` is the pinned release, 8.1.29: its download for this machine,
-    checked against the release's checksums. A newer release is announced on the
-    page, never installed.
+  - `release.ex` is the tested release, 8.1.35, and the newer one the user chose
+    on the page (kept in the data folder's `release` file): each downloaded for
+    this machine once, checked against the release's checksums.
   - `instances.ex` defines the 7 provider families' standalone instances and
     ephemeral takeover routes (`env` / `prependLaunchArgs`), and reconciles
     their creation, suspension, and restoration.
@@ -57,7 +57,9 @@ API: copy the folder into an MC's `plugins` folder to install it.
   - `usage_limits.ex` reads a hub's pooled accounts for Limits (usage through
     the hub's own `api-call`, mapped by the host like the provider's own) and
     redeems a Codex account's reset credit through the hub.
-  - `api.ex` is the management API's HTTP client.
+  - `models.ex` turns the ids the proxy serves (`GET /v1/models`) into the rows
+    of the Claude and Codex pickers and the variables Claude's aliases follow.
+  - `api.ex` is the HTTP client of the management API and of `/v1/models`.
 - `ui/CliProxyApiPage.ljos`: the **CLIProxyAPI** page, loaded directly by the
   desktop shell (`Ljos.Components` and `Ljos.Charts`). The phone does not yet
   show it (its scenarios are `@backlog-mobile`).
@@ -107,6 +109,10 @@ variables of the user's own are kept. One the user deletes stays deleted until t
 add it back from the page. Off or removed, the plugin's instances and ephemeral
 routes leave cleanly; on again, they come back as configured. Instances on other
 MCs of a cluster are not touched: each MC runs its own plugin.
+
+The Claude and Codex instances, standalone or taken over, list the models the proxy
+serves beside what their CLI does (`Host.provider_routes/3` `"putModels"`). Neither
+CLI asks the proxy for them. The other providers keep their agent's own list.
 
 ## Signing in across the cluster or from another device
 

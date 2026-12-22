@@ -113,9 +113,41 @@ export function makeClusterClient(
     return owners.length === 1 ? owners[0]! : current();
   };
 
+  /**
+   * Where the threads went that left these machines (by environment id) for one with no list
+   * here. A thread that moved on again is followed; one its machine here no longer lists was
+   * deleted there, and one listed here after all lives here: neither is among them.
+   */
+  const movedAway = (shells: ReadonlyMap<string, Shell>): NonNullable<Shell["movedAway"]> => {
+    const all = [...shells.values()].flatMap((shell) => shell.threads);
+    const here = new Set(all.filter((row) => !row.movedTo).map((row) => row.id));
+    const away = new Map<string, NonNullable<Shell["threads"][number]["movedTo"]>>();
+    for (const row of all) {
+      if (here.has(row.id) || away.has(row.id)) continue;
+      let target = row.movedTo;
+      const seen = new Set<string>();
+      while (target && shells.has(target.environmentId) && !seen.has(target.environmentId)) {
+        seen.add(target.environmentId);
+        target = shells.get(target.environmentId)!.threads.find((t) => t.id === row.id)?.movedTo;
+      }
+      if (!target || shells.has(target.environmentId)) continue;
+      // Named as the cluster names it now: a machine can be renamed.
+      const member = status?.members.find(({ id }) => id === target.environmentId);
+      away.set(row.id, member ? { ...target, label: member.label } : target);
+    }
+    return [...away].map(([id, movedTo]) => ({ id: id as ThreadId, movedTo }));
+  };
+
   const merged = (): Shell | null => {
     if (homeShell === null) return null;
-    if (status === null || status.members.length === 0) return homeShell;
+    if (status === null || status.members.length === 0) {
+      if (!homeShell.threads.some((thread) => thread.movedTo)) return homeShell;
+      return {
+        ...homeShell,
+        threads: homeShell.threads.filter((thread) => !thread.movedTo),
+        movedAway: movedAway(new Map([[status?.id ?? "", homeShell]])),
+      };
+    }
     const parts = [
       { id: status.id, label: status.label, shell: homeShell },
       // Named as the cluster names them now: a machine can be renamed.
@@ -150,6 +182,7 @@ export function makeClusterClient(
         })),
       ),
       threads: [...threads.values()],
+      movedAway: movedAway(new Map(parts.map(({ id, shell }) => [id, shell]))),
       machines: [
         { id: status.id, label: status.label, online: true },
         ...status.members.map(({ id, label, connected }) => ({ id, label, online: connected })),
@@ -316,6 +349,8 @@ export function makeClusterClient(
     setThreadModel: (threadId, modelSelection, selectionBase) =>
       clientForThread(threadId).setThreadModel(threadId, modelSelection, selectionBase),
     renameThread: (threadId, title) => clientForThread(threadId).renameThread(threadId, title),
+    setLimitRecovery: (threadId, recovery) =>
+      clientForThread(threadId).setLimitRecovery(threadId, recovery),
     archiveThread: (threadId) => clientForThread(threadId).archiveThread(threadId),
     unarchiveThread: (threadId) => clientForThread(threadId).unarchiveThread(threadId),
     deleteThread: (threadId) => clientForThread(threadId).deleteThread(threadId),
@@ -324,8 +359,11 @@ export function makeClusterClient(
     setThreadAutoSettle: (threadId, enabled) =>
       clientForThread(threadId).setThreadAutoSettle(threadId, enabled),
     stopSession: (threadId) => clientForThread(threadId).stopSession(threadId),
-    revertCheckpoint: (threadId, turnCount) =>
-      clientForThread(threadId).revertCheckpoint(threadId, turnCount),
+    retryWorktreeSetup: (threadId) => clientForThread(threadId).retryWorktreeSetup(threadId),
+    revertCheckpoint: (threadId, turnCount, restoreFiles) =>
+      restoreFiles === undefined
+        ? clientForThread(threadId).revertCheckpoint(threadId, turnCount)
+        : clientForThread(threadId).revertCheckpoint(threadId, turnCount, restoreFiles),
     getTurnDiff: (threadId, toTurnCount) =>
       clientForThread(threadId).getTurnDiff(threadId, toTurnCount),
     getFullThreadDiff: (threadId, toTurnCount) =>
