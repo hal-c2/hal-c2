@@ -1874,14 +1874,18 @@ defmodule HalC2.Orchestration.Delegation do
     end)
   end
 
-  # The queued run and message waking `parent_run_id`, if one still waits.
+  # The queued run and message waking `parent_run_id`, if one still waits to start. One
+  # held with the queue (a stop, a restart) starts nothing, so a result that joined it
+  # would not reach the caller: it wakes the caller itself, as anything the agent is sent
+  # does past a held queue, and the held one follows once that turn completes
+  # (`Orchestration.release_unattended/2`).
   defp queued_wake(state, parent_run_id) when is_binary(parent_run_id) do
     messages = StreamState.get(state, "message")
 
     Enum.find_value(StreamState.list(state, "run"), fn run ->
       message = messages[run["userMessageId"]]
 
-      if (run["status"] == "queued" and message) &&
+      if (run["status"] == "queued" and run["queueHeld"] != true and message) &&
            get_in(message, ["delegatedCompletion", "parentRunId"]) == parent_run_id,
          do: {run, message}
     end)

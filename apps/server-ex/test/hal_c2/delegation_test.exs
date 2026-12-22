@@ -241,6 +241,70 @@ defmodule HalC2.Orchestration.DelegationTest do
     end
   end
 
+  # The boot holds what waited in the caller's queue, a sibling's result too (review of
+  # hal-c2#3718).
+  describe "a task whose child was interrupted at boot, its sibling's result held in the queue" do
+    # The run that brings the caller the result of `task_id`, and the ids it brings.
+    defp wake_of(task_id) do
+      state = HalC2.Streams.state("p")
+
+      [message] =
+        for message <- StreamState.list(state, "message"),
+            task_id in (get_in(message, ["delegatedCompletion", "taskIds"]) || []),
+            do: message
+
+      {StreamState.get(state, "run")[message["runId"]], message["delegatedCompletion"]["taskIds"]}
+    end
+
+    defp caller_run(id), do: StreamState.get(HalC2.Streams.state("p"), "run")[id]
+
+    test "starts its caller's turn, and what was held follows it" do
+      working_provider()
+      delegate("running")
+
+      {:ok, _} =
+        HalC2.Streams.commit("c2", :thread, [
+          thread("c2", %{
+            "lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => "p"}
+          }),
+          run("c2r", 1, "completed", %{"completedAt" => @at})
+        ])
+
+      sibling = task() |> Map.merge(%{"id" => "sibling", "childThreadId" => "c2"})
+      node = %{"id" => "sibling", "kind" => "subagent", "status" => "running"}
+
+      {:ok, _} =
+        HalC2.Streams.commit("p", :thread, [
+          {"subagent", "sibling", %{"s" => sibling}},
+          {"node", "sibling", %{"s" => node}},
+          # What the user queued before either result.
+          {"message", "mine", %{"s" => %{"id" => "mine", "role" => "user", "text" => "Mine"}}},
+          run("mine-run", 2, "queued", %{"userMessageId" => "mine", "queuePosition" => 1})
+        ])
+
+      Delegation.finished("c2", "c2r", "completed")
+      assert {%{"status" => "queued", "id" => held}, ["sibling"]} = wake_of("sibling")
+
+      boot(["p", "c", "c2"])
+
+      assert {%{"status" => status, "id" => woken}, ["task"]} = wake_of("task")
+      assert status in ["starting", "running"]
+      assert %{"status" => "queued", "queueHeld" => true} = caller_run(held)
+      assert %{"status" => "queued", "queueHeld" => true} = caller_run("mine-run")
+
+      # Once that turn completes the sibling's result goes too; the user's message waits.
+      {:ok, _} =
+        HalC2.Streams.commit("p", :thread, [
+          {"run", woken,
+           %{"s" => %{"status" => "completed", "startedAt" => @at, "completedAt" => @at}}}
+        ])
+
+      HalC2.Orchestration.start_next("p")
+      assert caller_run(held)["status"] in ["starting", "running"]
+      assert %{"status" => "queued", "queueHeld" => true} = caller_run("mine-run")
+    end
+  end
+
   # The MC stopped cleanly: `shut_down/0` interrupts the child before the MC goes, so the
   # boot finds it ended already (review of hal-c2#3718).
   describe "a task whose child a clean stop interrupted" do
