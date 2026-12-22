@@ -13,6 +13,8 @@ ColumnLayout {
 
     required property Item screen
     property string tab: "backlinks"
+    // A tab's share of the bar, read off the view: the bar's own width follows its tabs.
+    readonly property real tabShare: (width - 2 * tabs.spacing) / 3
 
     objectName: "spaceLinksView"
     spacing: 0
@@ -40,7 +42,7 @@ ColumnLayout {
 
         TabButton {
             objectName: "spaceLinksTabOutgoing"
-            width: Math.max(implicitWidth, tabs.width / 3)
+            width: Math.max(implicitWidth, view.tabShare)
             font.pixelSize: Math.round(14 * Theme.fontScale)
             text: qsTr("Outgoing (%1)").arg(Spaces.links.outgoing.count)
             onClicked: view.tab = "outgoing"
@@ -48,7 +50,7 @@ ColumnLayout {
 
         TabButton {
             objectName: "spaceLinksTabBacklinks"
-            width: Math.max(implicitWidth, tabs.width / 3)
+            width: Math.max(implicitWidth, view.tabShare)
             font.pixelSize: Math.round(14 * Theme.fontScale)
             text: qsTr("Backlinks (%1)").arg(Spaces.links.backlinks.count)
             onClicked: view.tab = "backlinks"
@@ -56,7 +58,7 @@ ColumnLayout {
 
         TabButton {
             objectName: "spaceLinksTabDead"
-            width: Math.max(implicitWidth, tabs.width / 3)
+            width: Math.max(implicitWidth, view.tabShare)
             font.pixelSize: Math.round(14 * Theme.fontScale)
             text: qsTr("Dead (%1)").arg(Spaces.links.deadCount)
             onClicked: view.tab = "dead"

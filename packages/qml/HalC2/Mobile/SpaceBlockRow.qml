@@ -244,15 +244,20 @@ Rectangle {
                 }
 
                 // The text, and what the MC writes before and after it on its line.
-                RowLayout {
+                // At large text a wide tag before it goes above it instead.
+                GridLayout {
                     id: source
 
                     Layout.fillWidth: true
                     visible: row.kind !== "subpage_link" && row.kind !== "chart" && row.kind !== "generated" && !row.diagramShown
-                    spacing: 4
+                    columns: row.textShown && row.kind !== "checklist" && lead.implicitWidth > width / 2 ? 1 : 3
+                    columnSpacing: 4
+                    rowSpacing: 0
 
                     // Under the line above, as the MC writes it: a section's summary under its tag.
                     Label {
+                        id: lead
+
                         objectName: "spaceMarkdownLead:" + row.text
                         visible: text.length > 0
                         text: row.markdownLead.slice(0, row.markdownLead.length - row.marker.length)
@@ -280,8 +285,9 @@ Rectangle {
                     Item {
                         id: line
 
-                        readonly property real besideTail: width - tail.implicitWidth - source.spacing
-                        readonly property bool tailBelow: row.textShown && tail.visible && besideTail < 40
+                        readonly property real besideTail: width - tail.implicitWidth - source.columnSpacing
+                        readonly property real textWidth: Math.max(40, (row.editor?.implicitWidth ?? 0) + 2)
+                        readonly property bool tailBelow: row.textShown && tail.visible && besideTail < Math.min(textWidth, 100 * Theme.fontScale)
 
                         Layout.fillWidth: true
                         implicitHeight: tailBelow ? scroller.height + tail.implicitHeight : Math.max(row.textShown ? scroller.height : 0, tail.visible ? tail.implicitHeight : 0)
@@ -294,7 +300,7 @@ Rectangle {
                             // A divider and a section's end have no text: their Markdown is all they show.
                             visible: row.textShown
                             // Up to its text's width when something follows it on its line.
-                            width: tail.visible && !line.tailBelow ? Math.min(line.besideTail, Math.max(40, (row.editor?.implicitWidth ?? 0) + 2)) : line.width
+                            width: tail.visible && !line.tailBelow ? Math.min(line.besideTail, line.textWidth) : line.width
                             height: contentHeight
                             contentWidth: row.editor !== null ? editorLoader.width : width
                             contentHeight: row.editor !== null ? editorLoader.height : drawnLoader.height
@@ -422,7 +428,7 @@ Rectangle {
 
                             objectName: "spaceMarkdownTail:" + row.text
                             y: line.tailBelow ? scroller.height : Math.round((line.height - height) / 2)
-                            x: row.textShown && !line.tailBelow ? scroller.width + source.spacing : 0
+                            x: row.textShown && !line.tailBelow ? scroller.width + source.columnSpacing : 0
                             width: Math.min(implicitWidth, line.width - x)
                             elide: Text.ElideRight
                             visible: row.markdownTail.length > 0
