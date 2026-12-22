@@ -25,6 +25,12 @@ SettingsPage {
     readonly property var aws: Shell.state.awsSettings ?? null
     readonly property bool awsIdle: (aws?.pending ?? "") === ""
     readonly property bool awsEditable: awsIdle && (aws?.editable ?? false)
+    // Why a connection's button is off: its section cannot be changed, waits
+    // on the last change, or lacks what `missing` asks for.
+    function blocked(settings, missing) {
+        if (!(settings?.editable ?? false)) return qsTr("The environment is not connected, or does not let this device change it");
+        return (settings?.pending ?? "") !== "" ? qsTr("Wait for the last change to finish") : missing;
+    }
     readonly property bool idle: (settings?.pending ?? "") === ""
     // The Browser import plugin's page while it runs somewhere, and the
     // plugin itself where it is installed but off.
@@ -441,6 +447,7 @@ SettingsPage {
             id: slackConnect
             objectName: "slackConnect"
             enabled: page.slackIdle && (page.slack?.editable ?? false) && slackBot.text.trim().length > 0 && slackApp.text.trim().length > 0
+            disabledReason: page.blocked(page.slack, qsTr("Paste the bot token and the app token first"))
             text: page.slack?.pending === "connect" ? qsTr("Connecting…") : ((page.slack?.tokensSet ?? false) ? qsTr("Replace tokens") : qsTr("Connect"))
             onClicked: slackSection.connectSlack()
         }
@@ -701,6 +708,7 @@ SettingsPage {
                         ShellButton {
                             objectName: "saveKeys"
                             enabled: page.awsEditable && keyId.text.trim().length > 0 && secret.text.trim().length > 0
+                            disabledReason: page.blocked(page.aws, qsTr("Fill in the access key ID and the secret key first"))
                             text: qsTr("Save key")
                             onClicked: {
                                 Shell.dispatch("awsSettings.saveKeys", {
@@ -908,6 +916,7 @@ SettingsPage {
             ShellButton {
                 objectName: "awsAdd"
                 enabled: page.awsEditable && awsName.text.trim().length > 0
+                disabledReason: page.blocked(page.aws, qsTr("Name the connection first"))
                 text: page.aws?.pending === "save" ? qsTr("Adding…") : qsTr("Add")
                 onClicked: awsSection.addConnection()
             }

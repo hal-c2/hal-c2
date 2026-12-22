@@ -214,12 +214,18 @@ Rectangle {
                 }
             }
 
-            ColumnLayout {
-                id: lead
-
+            Item {
                 visible: page.scopeNotice === null
                 Layout.fillWidth: true
-                spacing: Theme.space.md
+                implicitWidth: lead.implicitWidth
+                implicitHeight: lead.implicitHeight
+
+                ColumnLayout {
+                    id: lead
+
+                    width: parent.width
+                    spacing: Theme.space.md
+                }
             }
 
             Repeater {
@@ -257,24 +263,30 @@ Rectangle {
                     Component {
                         id: heading
 
-                        ColumnLayout {
+                        Item {
                             id: sectionHeading
 
                             readonly property bool folded: entry.modelData.folded === true
                             readonly property bool open: page.openFolds[entry.modelData.section] === true
 
                             objectName: "settingsSection:" + entry.modelData.section
-                            spacing: Theme.space.sm
+                            implicitWidth: headingLine.implicitWidth
+                            implicitHeight: Theme.space.lg + headingLine.implicitHeight
 
                             RowLayout {
-                                Layout.topMargin: Theme.space.lg
+                                id: headingLine
+
+                                y: Theme.space.lg
+                                width: parent.width
                                 spacing: Theme.space.sm
 
                                 Label {
+                                    Layout.maximumWidth: sectionHeading.width
                                     text: entry.modelData.section
                                     color: page.foreground
                                     font.pixelSize: Theme.type.title.size
                                     font.weight: Font.DemiBold
+                                    wrapMode: Text.Wrap
                                 }
 
                                 ShellButton {
@@ -285,6 +297,8 @@ Rectangle {
                                     Accessible.name: sectionHeading.open ? qsTr("Hide %1").arg(entry.modelData.section) : qsTr("Show %1").arg(entry.modelData.section)
                                     onClicked: page.setFold(entry.modelData.section, !sectionHeading.open)
                                 }
+
+                                Item { Layout.fillWidth: true }
                             }
                         }
                     }
