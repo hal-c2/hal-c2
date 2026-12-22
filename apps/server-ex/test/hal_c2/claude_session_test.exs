@@ -64,6 +64,7 @@ defmodule HalC2.Claude.SessionLaunchTest do
 
   alias HalC2.Claude.{McpConfig, Session}
   alias HalC2.Orchestration.Recovery
+  alias HalC2.Test.Dispatcher
 
   @moduletag :tmp_dir
   @fake_claude Path.expand("../support/fake_claude.py", __DIR__)
@@ -156,7 +157,10 @@ defmodule HalC2.Claude.SessionLaunchTest do
 
     ref = Process.monitor(session)
     Session.send_message(session, "hello")
-    assert_receive {:DOWN, ^ref, :process, ^session, :mcp_servers_unanswered}, 5_000
+
+    assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :mcp_servers_unanswered}},
+                   5_000
+
     refute File.exists?(prompts)
   end
 
@@ -191,6 +195,31 @@ defmodule HalC2.Claude.SessionLaunchTest do
     assert said["message"]["content"] == [%{"type" => "text", "text" => "tools: hal-c2"}]
     assert length(read_lines(mcp_log)) == 1
     GenServer.stop(adopted)
+  end
+
+  # Its copies are checked as it starts, by the session itself.
+  test "a durable Claude started by a dispatcher is the copy that works", %{
+    home: home,
+    argv_log: log
+  } do
+    Application.put_env(:hal_c2, :durable_programs, true)
+    dispatcher = Dispatcher.write(home, "claude")
+    [one, two] = for name <- ["one", "two"], do: Path.join(home, name)
+    python = System.find_executable("python3")
+
+    for {dir, body} <- [{one, "exit 1"}, {two, "exec '#{python}' -u '#{@fake_claude}' \"$@\""}] do
+      File.mkdir_p!(dir)
+      File.write!(Path.join(dir, "claude"), "#!/bin/sh\n#{body}\n")
+      File.chmod!(Path.join(dir, "claude"), 0o755)
+    end
+
+    path = Dispatcher.path([Path.dirname(dispatcher), one, two])
+    HalC2.Test.Env.put_system("PATH", path)
+    HalC2.ProviderCli.forget()
+
+    session = start_session(home, log, command: [dispatcher], durable: "thread-dispatched")
+    await_initialized(session)
+    GenServer.stop(session)
   end
 
   # A durable program's stderr is a file its helper follows from when it attaches:

@@ -21,7 +21,7 @@ defmodule HalC2.WorktreeLocationTest do
       for setting <- ["D:\\worktrees", "worktrees", "./wt", "/", "~bob/wt"] do
         assert {:error, detail} = WorktreeLocation.resolve(setting)
         assert detail =~ ~s(The worktree location "#{setting}")
-        assert detail =~ "Settings → Storage"
+        assert detail =~ "Settings › Storage"
       end
     end
   end

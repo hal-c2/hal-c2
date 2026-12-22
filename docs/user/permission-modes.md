@@ -5,7 +5,7 @@ composer; it applies to that thread at once. Muse Code also applies it to a turn
 including approvals it is waiting on; other providers use it from the next turn, so answer any
 approvals still showing.
 
-Set the default for new threads in **Settings → General → New threads → Permissions**.
+Set the default for new threads in **Settings › General › New threads › Permissions**.
 Projects can override the environment default. New threads use this setting rather than the
 mode of the thread you were viewing. The initial default is **Full access**; existing threads
 and modes you choose in a draft keep their permissions.

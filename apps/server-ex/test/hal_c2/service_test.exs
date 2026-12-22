@@ -71,6 +71,35 @@ defmodule HalC2.ServiceTest do
     refute Service.status()["installed"]
   end
 
+  test "an install where no service can run names the command that runs the MC in a terminal",
+       %{log: log, tmp_dir: dir} do
+    home = Path.join(dir, "srv")
+    run = "\nTo run the MC without a service, keep a terminal open running `"
+
+    Storage.service_state(log, "no-user-manager", true)
+
+    assert {:error, "[user-manager-unavailable] " <> message} =
+             Service.command(["install", "--home-dir", home])
+
+    assert String.ends_with?(message, run <> "hal-c2-mc --home-dir #{home}`.")
+
+    # Without logind a terminal would not outlast the session either, so no hint.
+    Storage.service_state(log, "no-user-manager", false)
+    Storage.service_state(log, "no-logind", true)
+    assert {:error, "[linger-unavailable] " <> message} = Service.command(["install"])
+    refute message =~ run
+
+    Application.put_env(:hal_c2, :service_platform, {:unix, :freebsd})
+
+    assert Service.command(["install", "--lan", "--home-dir", home]) ==
+             {:error,
+              "Background services are supported on Linux (systemd), macOS and Windows only." <>
+                run <> "HAL_C2_MC_HOST=0.0.0.0 hal-c2-mc --home-dir #{home}`."}
+
+    assert Storage.service_calls(log) == []
+    refute File.exists?(home)
+  end
+
   test "status names every problem in the order systemd would hit them", %{log: log} do
     {:ok, _} = Service.install()
     for state <- ~w(linger enabled active), do: Storage.service_state(log, state, false)

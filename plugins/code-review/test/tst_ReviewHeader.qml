@@ -3,9 +3,13 @@
 //     -input plugins/code-review/test
 import QtQuick
 import QtTest
+import "../ui" as Parts
 
 Item {
     id: test
+
+    // The page has a `plugin` of its own, which hides the id below.
+    readonly property QtObject host: plugin
 
     width: 900
     height: 700
@@ -47,6 +51,15 @@ Item {
         id: loader
 
         width: test.width
+
+        active: false
+        sourceComponent: Parts.ReviewHeader {
+            plugin: test.host
+            thread: ({
+                    id: "thread-1",
+                    environmentId: "local"
+                })
+        }
     }
 
     TestCase {
@@ -58,14 +71,8 @@ Item {
         }
 
         function init() {
-            loader.source = "";
-            loader.setSource(Qt.resolvedUrl("../ui/ReviewHeader.qml"), {
-                plugin: plugin,
-                thread: {
-                    id: "thread-1",
-                    environmentId: "local"
-                }
-            });
+            loader.active = false;
+            loader.active = true;
             tryVerify(() => loader.status === Loader.Ready && find("codeReviewPublish")?.visible === true);
         }
 

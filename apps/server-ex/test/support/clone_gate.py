@@ -15,18 +15,18 @@
 #
 # "hold" first instead has a held gate outlive the git it holds, as a helper git
 # started that has not exited yet: once git is gone the gate says "gone" and waits
-# for the test to close the connection. It keeps the descriptors 3 and 4 it got from
-# git (Exile's, as it runs git), so until then git's exit is not reported, and it
-# leaves git's process group, so killing that does not end it.
+# for the test to close the connection. It leaves git's process group, so killing
+# that does not end it.
 import os
 import select
 import shutil
 import socket
 import sys
 
-# Only stdin, stdout, stderr and Exile's two: an inherited end of its own stdout
-# pipe would keep it from seeing git go.
-os.closerange(5, os.sysconf("SC_OPEN_MAX"))
+# Only stdin, stdout and stderr: git leaks its own ends of the gate's pipes, from
+# descriptor 3 up, and holding the one that reads its stdout would keep the gate from
+# seeing git go.
+os.closerange(3, os.sysconf("SC_OPEN_MAX"))
 
 port, token = int(sys.argv[1]), sys.argv[2]
 if token == "@cwd":
@@ -77,7 +77,6 @@ if verdict != "ok":
 
 if transport:
     service, repository = sys.argv[3], sys.argv[4]
-    os.closerange(3, 5)
     os.execvp(service, [service, repository])
 else:
     shutil.copyfileobj(sys.stdin.buffer, sys.stdout.buffer)

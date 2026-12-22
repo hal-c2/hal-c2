@@ -433,7 +433,7 @@ defmodule HalC2.Acp.ThreadRuntime do
               format(reason)
           end
 
-        # A registry agent that died starting (`exits/1`) adds what it last printed.
+        # An agent that died starting adds what it last printed.
         failure = HalC2.Acp.Stderr.last_words(start_failure(label, failure), reason)
         finish(state, "failed", failure)
         {:reply, :ok, %{state | turn: nil}}
@@ -1228,6 +1228,8 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   defp answered(state, result) do
+    result = own_words(state, result)
+
     {status, failure} =
       case result do
         _ when state.interrupted ->
@@ -1333,6 +1335,16 @@ defmodule HalC2.Acp.ThreadRuntime do
   # marks those errors `"ended"`): it is on its way out, and the next message starts
   # the agent afresh rather than waiting on it. An error the agent answers itself,
   # with or without a code, leaves it running.
+  # Only a registry agent's exit shows what it printed (`exits/1`); a built-in one's is
+  # kept for a start that failed.
+  defp own_words(state, {:error, %{"ended" => true} = ended} = result) do
+    if HalC2.Acp.driver(state.agent) == "acpRegistry",
+      do: result,
+      else: {:error, Map.delete(ended, "stderr")}
+  end
+
+  defp own_words(_state, result), do: result
+
   defp ended?({:error, :closed}), do: true
   defp ended?({:error, %{"ended" => true}}), do: true
   defp ended?(_result), do: false
@@ -1756,49 +1768,59 @@ defmodule HalC2.Acp.ThreadRuntime do
          # command to run one call with.
          mcp = HalC2.Mcp.for_agent(state.thread_id, instance),
          env = env ++ HalC2.Mcp.AcpServers.build(%{}, mcp).env,
+         agent = command,
          {command, env, server} = serve_opencode(instance, command, env),
          env = HalC2.ProjectEnvironment.for_turn(context, env, command),
          env = project_config_off(instance, trusted, env),
          :ok = project_config_notice(instance, trusted, context),
          env = opencode_permissions(instance, mcp, mode, env),
-         {:ok, conn} <-
-           Connection.start_link(
-             Keyword.merge(
-               [
-                 cmd: command,
-                 handler: self(),
-                 cd: cwd,
-                 env: env,
-                 dialect: :v2,
-                 log: state.thread_id,
-                 durable: state.thread_id,
-                 # The agent sandbox the project asks for (`HalC2.AgentSandbox`), or nil.
-                 contain: Map.get(context, :contain),
-                 program: HalC2.Acp.label(instance),
-                 stderr_prefix: Antigravity.stderr_prefix(instance)
-               ],
-               # A registry agent's own wording of its exit wins over the label.
-               exits(instance)
-             )
-           ),
-         {:ok, init} <-
-           initialize(conn, %{
-             "protocolVersion" => 1,
-             "clientCapabilities" =>
-               %{
-                 # Antigravity edits workspace files through HAL-C2 in chat
-                 # sessions; no agent gets a terminal.
-                 "fs" => %{
-                   "readTextFile" => true,
-                   "writeTextFile" => Antigravity.antigravity?(instance)
-                 },
-                 "terminal" => false,
-                 # A sign-in page the agent asks for shows on the provider (`HalC2.Acp.UrlAuth`).
-                 "elicitation" => %{"url" => %{}}
-               }
-               |> Map.merge(opencode_capabilities(instance)),
-             "clientInfo" => %{"name" => "hal-c2", "version" => "0.1.0"}
-           }) do
+         # In an agent sandbox no other copy takes over.
+         cli = if(Map.get(context, :contain) == nil, do: HalC2.Acp.starting(instance, agent)),
+         {:started, {:ok, conn}, _cli} <-
+           {:started,
+            Connection.start_link(
+              Keyword.merge(
+                [
+                  cmd: command,
+                  handler: self(),
+                  cd: cwd,
+                  env: env,
+                  cli: cli,
+                  dialect: :v2,
+                  log: state.thread_id,
+                  durable: state.thread_id,
+                  # The agent sandbox the project asks for (`HalC2.AgentSandbox`), or nil.
+                  contain: Map.get(context, :contain),
+                  program: HalC2.Acp.label(instance),
+                  # Why an agent that died as it started died (`HalC2.ProviderCli`).
+                  stderr_tail: true,
+                  stderr_prefix: Antigravity.stderr_prefix(instance)
+                ],
+                # A registry agent's own wording of its exit wins over the label.
+                exits(instance)
+              )
+            ), cli},
+         {:started, {:ok, init}, _cli} <-
+           {:started,
+            initialize(conn, %{
+              "protocolVersion" => 1,
+              "clientCapabilities" =>
+                %{
+                  # Antigravity edits workspace files through HAL-C2 in chat
+                  # sessions; no agent gets a terminal.
+                  "fs" => %{
+                    "readTextFile" => true,
+                    "writeTextFile" => Antigravity.antigravity?(instance)
+                  },
+                  "terminal" => false,
+                  # A sign-in page the agent asks for shows on the provider (`HalC2.Acp.UrlAuth`).
+                  "elicitation" => %{"url" => %{}}
+                }
+                |> Map.merge(opencode_capabilities(instance)),
+              "clientInfo" => %{"name" => "hal-c2", "version" => "0.1.0"}
+            }), cli} do
+      HalC2.ProviderCli.worked(cli)
+
       # The thread now runs on the instance's sign-in, which a sign-out closes
       # (`HalC2.Acp.Antigravity.stop_sessions/2`).
       Registry.update_value(@registry, state.thread_id, fn _ -> instance end)
@@ -1822,7 +1844,14 @@ defmodule HalC2.Acp.ThreadRuntime do
        }
        |> Map.put(:plan_prefixes, HalC2.Acp.GrokPlan.prefixes(env))}
     else
-      {:error, reason} -> {:error, reason, state}
+      # Another installed copy takes the place of one that died as it started.
+      {:started, {:error, reason}, cli} ->
+        if HalC2.Acp.failover(instance, cli, reason) == :next,
+          do: launch(state, instance, mode, context),
+          else: {:error, reason, state}
+
+      {:error, reason} ->
+        {:error, reason, state}
     end
   end
 

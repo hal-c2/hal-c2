@@ -368,6 +368,7 @@ providers/provider-instances.feature:Provider settings for a disconnected device
 providers/provider-instances.feature:Provider status headlines*
 providers/provider-instances.feature:A disabled provider says so once*
 providers/provider-instances.feature:Two clients adding the same instance*
+providers/installed-clis.feature:A provider names the CLI*
 providers/usage.feature:Usage can be filtered by environment
 providers/usage.feature:Environments still scanning*
 providers/usage-limits.feature:Automatic checks wait*
@@ -758,6 +759,7 @@ source-control/commit-and-generated-messages.feature:The running action shows*
 source-control/commit-and-generated-messages.feature:Leaving every file out*
 source-control/commit-and-generated-messages.feature:Cancelling the commit*
 source-control/commit-and-generated-messages.feature:Committing on the default branch carries*
+source-control/commit-and-generated-messages.feature:Commit finishes a merge resolved*
 source-control/errors.feature:A failed git action stays*
 source-control/errors.feature:A failure a *
 source-control/status-and-changes.feature

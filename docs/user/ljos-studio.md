@@ -2,7 +2,7 @@
 
 [Ljós Studio](https://github.com/hal-c2/ljos-studio) is the design tool for Ljós
 apps. The Ljós Studio plugin ships with every MC and is off until you turn it on
-in **Settings → Plugins**. With Studio installed on the MC's machine, it gives
+in **Settings › Plugins**. With Studio installed on the MC's machine, it gives
 your agents Studio's design tools and adds a **Studio** page.
 
 ## Install Studio

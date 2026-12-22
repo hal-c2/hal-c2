@@ -1151,7 +1151,7 @@ pub fn register(steps: &mut Steps) {
     });
 
     // Settings → Keybindings.
-    steps.step("the user is in Settings → Keybindings", |world, _, _| {
+    steps.step("the user is in Settings › Keybindings", |world, _, _| {
         ensure_shell(world)?;
         world.dispatch("keybindings.open", json!({}))?;
         expect!(

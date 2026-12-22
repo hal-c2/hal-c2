@@ -1,4 +1,4 @@
-import type { EnvironmentTheme } from "@hal-c2/contracts";
+import type { EnvironmentTheme, ServerSettings } from "@hal-c2/contracts";
 
 import { usesNerdFont } from "../../icons.ts";
 import {
@@ -8,6 +8,7 @@ import {
   setColourTheme,
   setEnvironmentTheme,
 } from "../../theme.ts";
+import { defaultThemeToApply, type ColourThemeStore } from "../colourThemeSetting.ts";
 import type { Feature, FeatureKit } from "./kit.ts";
 
 /**
@@ -16,13 +17,32 @@ import type { Feature, FeatureKit } from "./kit.ts";
  * whether its icons are Nerd Fonts glyphs, how it writes times and names the effort. The host owns
  * the switch and the repaint (`theme.set`, `theme.repaint`, `icons.nerdFont.set`,
  * `timestampFormat.pick`, `effortDisplay.pick`); this offers them.
+ *
+ * The environment's default theme (`hal-c2 theme set`) is applied once per set,
+ * when connected or on the next connection; the user's later pick then stays.
+ * Only this machine's default counts, not another machine's in the cluster.
  */
-export function createAppearanceFeature(kit: FeatureKit): Feature {
+export function createAppearanceFeature(kit: FeatureKit, saved: ColourThemeStore): Feature {
   let published: ReadonlyArray<EnvironmentTheme> = [];
+  let settings: ServerSettings | null = null;
 
   const applyPublished = (theme: EnvironmentTheme) => {
     setEnvironmentTheme(theme);
     kit.dispatch("theme.repaint");
+  };
+
+  const adoptDefault = () => {
+    if (!settings || currentColourTheme() === "none") return;
+    const next = defaultThemeToApply({
+      defaultTheme: settings.defaultTheme,
+      defaultThemeSetAt: settings.defaultThemeSetAt,
+      applied: saved.load().applied,
+      published,
+    });
+    if (!next) return;
+    saved.save({ pick: environmentThemeKey(next.theme.id), applied: next.generation });
+    applyPublished(next.theme);
+    kit.status(`Theme → ${next.theme.name} (set by this environment)`, "info");
   };
 
   /** The environment's themes changed: the one in use follows its file, or is let go. */
@@ -31,7 +51,13 @@ export function createAppearanceFeature(kit: FeatureKit): Feature {
     published = themes;
     const current = currentColourTheme();
     const was = before.find((theme) => environmentThemeKey(theme.id) === current);
-    if (!was) return;
+    if (!was) {
+      // A published theme picked before a restart is painted once it is offered.
+      const { pick } = saved.load();
+      const picked = themes.find((theme) => environmentThemeKey(theme.id) === pick);
+      if (picked && current !== pick && current !== "none") applyPublished(picked);
+      return;
+    }
     const now = themes.find((theme) => theme.id === was.id);
     if (now) {
       if (JSON.stringify(now) !== JSON.stringify(was)) applyPublished(now);
@@ -73,6 +99,7 @@ export function createAppearanceFeature(kit: FeatureKit): Feature {
       onChoose: (id) => {
         const theme = published.find((entry) => environmentThemeKey(entry.id) === id);
         if (theme) {
+          saved.save({ ...saved.load(), pick: id });
           applyPublished(theme);
           kit.status(`Theme → ${theme.name}`, "success");
           return;
@@ -84,7 +111,16 @@ export function createAppearanceFeature(kit: FeatureKit): Feature {
     });
   };
 
-  const stopThemes = kit.client.subscribeEnvironmentThemes(followPublished);
+  const stopThemes = kit.client.subscribeEnvironmentThemes(
+    (themes) => {
+      followPublished(themes);
+      adoptDefault();
+    },
+    (next) => {
+      settings = next;
+      adoptDefault();
+    },
+  );
 
   return {
     commands: () => [

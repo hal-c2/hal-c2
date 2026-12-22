@@ -35,7 +35,7 @@ defmodule HalC2Plugins.BrowserImport do
     "keychainItemMissing" =>
       "No encryption key in your Keychain — sign in to that browser once, then retry.",
     "needsFullDiskAccess" =>
-      "Give HAL-C2 Full Disk Access in System Settings → Privacy & Security, then retry.",
+      "Give HAL-C2 Full Disk Access in System Settings › Privacy & Security, then retry.",
     "browserRunning" => "Quit the browser first so its cookie database can be read.",
     "unsupportedPlatform" => "Importing from this browser isn't possible on this platform.",
     "keychainUnavailable" =>

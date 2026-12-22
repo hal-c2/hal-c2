@@ -10,7 +10,7 @@ it.
 ## Start
 
 Put the `maintenance` folder from this repository's `plugins/` into your MC's
-`plugins` folder and turn it on from **Settings → Plugins**. In its settings,
+`plugins` folder and turn it on from **Settings › Plugins**. In its settings,
 pick the repositories to maintain from the MC's projects whose remote is on
 GitHub; to add another, add its checkout as a project first. Pick when it runs
 (every day, every week, or only when you ask), the agent and model, and what

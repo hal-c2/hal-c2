@@ -2,7 +2,7 @@
 
 Imports cookies from a browser already installed on the machine into a HAL-C2
 browser profile, so previews and agents are signed in to the same sites: open
-**Settings → Integrations → Browser profiles → Import cookies…**, pick a
+**Settings › Integrations › Browser profiles › Import cookies…**, pick a
 browser and one of its profiles, pick where the cookies go, and import. How to
 use it is in [docs/user/browser-import.md](../../docs/user/browser-import.md);
 what it does, scenario by scenario, is in

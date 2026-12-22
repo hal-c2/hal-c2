@@ -6,10 +6,14 @@
 //     -input plugins/browser-import/test/tst_BrowserImportPage.qml
 import QtQuick
 import QtTest
+import "../ui" as Parts
 
 // A TestCase is never visible, so what it clicks lives beside it.
 Item {
     id: test
+
+    // The page has a `plugin` of its own, which hides the id below.
+    readonly property QtObject host: plugin
 
     width: 800
     height: 700
@@ -98,6 +102,11 @@ Item {
 
         width: test.width
         height: test.height
+
+        active: false
+        sourceComponent: Parts.BrowserImportPage {
+            plugin: test.host
+        }
     }
 
     TestCase {
@@ -112,10 +121,8 @@ Item {
             plugin.calls = [];
             plugin.refusal = "";
             plugin.environments = ["local"];
-            loader.source = "";
-            loader.setSource(Qt.resolvedUrl("../ui/BrowserImportPage.qml"), {
-                plugin: plugin
-            });
+            loader.active = false;
+            loader.active = true;
             tryVerify(() => loader.status === Loader.Ready && find("browserImportRun") !== null);
             waitForRendering(loader.item);
         }

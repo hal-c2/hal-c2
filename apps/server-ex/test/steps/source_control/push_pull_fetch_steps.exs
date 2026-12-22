@@ -323,11 +323,14 @@ defmodule HalC2.Steps.SourceControl.PushPullFetch do
 
     assert refreshed
     assert head(context.cwd) == target
-    Map.put(context, :git_opts, [pull, merge])
+    Map.put(context, :git_opts, %{pull: pull, merge: merge})
   end
 
   step "the Git command is allowed to finish instead of being aborted at 30 seconds", context do
-    for opts <- context.git_opts, do: assert(opts[:timeout] in [nil, :infinity])
+    # A pull has a checkout's minutes, so a hung one still ends; the refresh has no limit.
+    assert context.git_opts.pull[:timeout] == HalC2.Vcs.worktree_timeout()
+    assert HalC2.Vcs.worktree_timeout() >= 300_000
+    assert context.git_opts.merge[:timeout] in [nil, :infinity]
     assert File.read!(Path.join(context.cwd, "asset.bin")) == "3\n"
     context
   end
