@@ -119,6 +119,8 @@ export function resolveThreadStatus(thread: OrchestrationThreadShell): ThreadSta
   if (thread.hasPendingApprovals) return PENDING_APPROVAL;
   if (thread.hasPendingUserInput) return AWAITING_INPUT;
   if (thread.hasActionableProposedPlan) return PLAN_READY;
+  // Background work the agent waits on holds a finished thread Working; the MC decides which.
+  if (thread.backgroundLiveness != null && thread.session?.status !== "error") return WORKING;
   switch (thread.session?.status) {
     case "running":
       return WORKING;

@@ -54,9 +54,14 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     readonly limitRecovery?: OrchestrationV2ThreadShell["limitRecovery"];
     /** ChatGPT's code for a plan limit: which recovery the thread offers. */
     readonly lastErrorCode?: string | null;
+    /**
+     * The last message the user typed, not an agent's, a wake's or a delegated result
+     * (the Working section's order). Absent from older MCs.
+     */
+    readonly latestUserAuthoredMessageAt?: string | null;
     /** The machine an MC is moving the thread to, until it arrives. */
     readonly moving?: OrchestrationV2ThreadMoveTarget | null;
-    /** Set on the row a machine keeps for a thread that moved away (clusterClient.ts drops it). */
+    /** Set on the row a machine keeps for a thread that left (clusterClient.ts: `movedAway`). */
     readonly movedTo?: OrchestrationV2ThreadMoveTarget | null;
     /** The plugin that started it, such as a code review. */
     readonly plugin?: ThreadPluginMark | null;
@@ -78,6 +83,14 @@ export type TuiShellSnapshot = Omit<OrchestrationShellSnapshot, "threads" | "pro
   readonly threads: ReadonlyArray<TuiThreadShell>;
   /** The cluster's machines, this one first; absent while this machine is alone. */
   readonly machines?: ReadonlyArray<TuiMachine>;
+  /**
+   * Threads that moved to a machine this client has no list from, and where each went:
+   * not rows (nothing here can open them), but a link to one can say where it is.
+   */
+  readonly movedAway?: ReadonlyArray<{
+    readonly id: TuiThreadShell["id"];
+    readonly movedTo: OrchestrationV2ThreadMoveTarget;
+  }>;
 };
 
 function legacyRunState(
@@ -203,6 +216,9 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
     ...(thread.limitRecovery ? { limitRecovery: thread.limitRecovery } : {}),
     ...(thread.lastErrorCode ? { lastErrorCode: thread.lastErrorCode } : {}),
     latestUserMessageAt: nullableIso(thread.latestUserMessageAt),
+    ...(thread.latestUserAuthoredMessageAt === undefined
+      ? {}
+      : { latestUserAuthoredMessageAt: nullableIso(thread.latestUserAuthoredMessageAt) }),
     hasPendingApprovals:
       thread.pendingRuntimeRequest !== null &&
       thread.pendingRuntimeRequest.kind !== "user_input" &&
@@ -861,6 +877,53 @@ function storedNoticeActivities(
   });
 }
 
+/**
+ * The notification rows of results still waiting to wake the agent: the MC has queued the
+ * run that delivers them but no turn item exists yet. The row names the worker and, as the
+ * notification row does once the run starts, opens the worker's thread.
+ */
+function waitingNoticeActivities(
+  projection: OrchestrationV2ThreadProjection,
+): OrchestrationThreadActivity[] {
+  const queued = new Set(
+    projection.runs.filter((run) => run.status === "queued").map((run) => run.id as string),
+  );
+  return projection.messages.flatMap((message, index) => {
+    const notification = message.notification;
+    if (notification == null || message.runId === null || !queued.has(message.runId)) return [];
+    const item = {
+      id: `turn-item:waiting-notice:${message.id}`,
+      threadId: message.threadId,
+      runId: message.runId,
+      nodeId: message.nodeId,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 0,
+      status: "completed",
+      title: null,
+      startedAt: message.createdAt,
+      completedAt: message.createdAt,
+      updatedAt: message.updatedAt,
+      type: "notification",
+      ...notification,
+      summary: `${notification.summary} · waiting to wake the agent`,
+    } as unknown as OrchestrationV2TurnItem;
+    const activity = presentActivity(
+      {
+        position: projection.visibleTurnItems.length + index,
+        visibility: "local",
+        sourceThreadId: message.threadId,
+        sourceItemId: item.id,
+        item,
+      },
+      projection,
+    );
+    return activity === null ? [] : [activity];
+  });
+}
+
 const isActiveRun = (run: OrchestrationV2ThreadProjection["runs"][number]) =>
   run.status === "preparing" ||
   run.status === "starting" ||
@@ -1065,6 +1128,8 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       updatedAt: iso(message.updatedAt),
       // Another agent's thread sent this message (a subagent reporting to its parent).
       ...(message.senderThreadId ? { senderThreadId: message.senderThreadId } : {}),
+      // HAL-C2 sent this itself (the /compact of an idle Claude thread).
+      ...(message.role === "user" && message.createdBy === "system" ? { sentByHalC2: true } : {}),
       ...(intents.has(message.id) ? { intent: intents.get(message.id)! } : {}),
       ...(cutOff.has(message.id) ? { cutOff: true } : {}),
       // Still waiting for its turn.
@@ -1086,6 +1151,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
         return activity === null ? [] : [activity];
       }),
       ...storedNoticeActivities(projection),
+      ...waitingNoticeActivities(projection),
       // The header's context meter reads the newest of these (src/contextWindow.ts).
       ...(contextUsage && providerThread
         ? [

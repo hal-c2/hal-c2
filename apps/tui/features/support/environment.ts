@@ -74,6 +74,10 @@ export interface EnvThread {
   autoSettleDisabledAt?: string | null;
   session: { status: string } | null;
   latestUserMessageAt: string | null;
+  /** The last message the user typed, which the MC reports apart from wakes and agents' own. */
+  latestUserAuthoredMessageAt?: string | null;
+  /** Background work the MC says holds the thread Working once its turn ended. */
+  backgroundLiveness?: "working" | "monitoring" | null;
   hasPendingApprovals: boolean;
   hasPendingUserInput: boolean;
   hasActionableProposedPlan: boolean;
@@ -98,6 +102,8 @@ export interface Environment {
   refs: VcsRef[];
   /** The cluster's machines, this one first; empty while this machine is alone. */
   machines: EnvMachine[];
+  /** Threads that moved to a machine with no client here, and where each went (clusterClient.ts). */
+  movedAway: Array<{ id: string; movedTo: { label: string; environmentId: string } }>;
   /** How each machine is doing, by label; one not named is idle. */
   loads: Record<string, EnvLoad>;
   /** The home MC's settings document and its version (`hal-c2.readSettings`). */
@@ -135,6 +141,7 @@ export function env(ctx: World): Environment {
       defaultThreadEnvMode: null,
       refs: [{ name: "main", current: true, isDefault: true, worktreePath: null } as VcsRef],
       machines: [],
+      movedAway: [],
       loads: {},
       settings: {},
       settingsVersion: 0,
@@ -237,6 +244,7 @@ function snapshotOf(environment: Environment): OrchestrationShellSnapshot {
     ...(environment.machines.length > 0
       ? { machines: environment.machines.map((machine) => ({ ...machine })) }
       : {}),
+    ...(environment.movedAway.length > 0 ? { movedAway: [...environment.movedAway] } : {}),
     updatedAt: new Date().toISOString(),
   } as unknown as OrchestrationShellSnapshot;
 }

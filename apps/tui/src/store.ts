@@ -15,6 +15,7 @@ import {
   SIDEBAR_SETTLED_PAGE,
   SIDEBAR_SETTLED_SECTION_ID,
   SIDEBAR_SNOOZED_SECTION_ID,
+  SIDEBAR_WORKING_SECTION_ID,
   type Row,
   type SidebarSection,
   type Selection,
@@ -43,6 +44,8 @@ export interface StoreState {
   readonly showSettledPluginThreads: boolean;
   /** The snooze choices the user keeps (`snoozeOptions`), read when a snooze menu opens. */
   readonly snoozeOptions: ReadonlyArray<SnoozeOption>;
+  /** Whether busy threads fold into the Working section (a per-device setting, not synced to the MC; on by default). */
+  readonly workingShelf: boolean;
   readonly selection: Selection | null;
   readonly detail: OrchestrationThread | null;
   /** Pagination state for the selected thread's bounded server snapshot. */
@@ -106,6 +109,8 @@ export interface Store {
   readonly toggleProject: (id: string) => void;
   readonly loadMore: (id: string) => void;
   readonly toggleSection: (section: Exclude<SidebarSection, "active">) => void;
+  /** Set whether busy threads fold into the Working section (per device, not synced to the MC). */
+  readonly setWorkingShelf: (on: boolean) => void;
   readonly setProjectScope: (projectId: string | null) => void;
   readonly setStatus: (status: string, kind?: StatusKind) => void;
   readonly setFilter: (filter: string) => void;
@@ -147,6 +152,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     settledShown: SIDEBAR_SETTLED_INITIAL_COUNT,
     showSettledPluginThreads: false,
     snoozeOptions: DEFAULT_SNOOZE_OPTIONS,
+    workingShelf: true,
     selection: null,
     detail: null,
     threadPage: null,
@@ -178,6 +184,8 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       state.projectScopeId,
       now(),
       state.showSettledPluginThreads,
+      undefined,
+      state.workingShelf,
     );
 
   const emit = () => {
@@ -341,7 +349,12 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       set({ settledShown: state.settledShown + SIDEBAR_SETTLED_PAGE });
     },
     toggleSection: (section) => {
-      const id = section === "snoozed" ? SIDEBAR_SNOOZED_SECTION_ID : SIDEBAR_SETTLED_SECTION_ID;
+      const id =
+        section === "working"
+          ? SIDEBAR_WORKING_SECTION_ID
+          : section === "snoozed"
+            ? SIDEBAR_SNOOZED_SECTION_ID
+            : SIDEBAR_SETTLED_SECTION_ID;
       const expanded = new Set(state.expanded);
       if (expanded.has(id)) expanded.delete(id);
       else expanded.add(id);
@@ -357,6 +370,12 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     setStatus: (status, kind = "info") => set({ status, statusKind: kind }),
     setFilter: (filter) => {
       state = { ...state, filter };
+      ensureValidSelection(rowsNow());
+      emit();
+    },
+    setWorkingShelf: (workingShelf) => {
+      if (workingShelf === state.workingShelf) return;
+      state = { ...state, workingShelf };
       ensureValidSelection(rowsNow());
       emit();
     },

@@ -27,6 +27,7 @@ import { textGenerationSection } from "./textGeneration.ts";
 import { storageSection } from "./storage.ts";
 import { pullRequestWakesSection } from "./pullRequestWakes.ts";
 import { subagentsSection } from "./subagents.ts";
+import { idleCompactionSection } from "./idleCompaction.ts";
 import { updatesSection } from "./updates.ts";
 import type { UsageViewStore } from "../usageViewSetting.ts";
 import { usageSection } from "./usage.ts";
@@ -72,6 +73,7 @@ export function registerSettingsSections(
   sections.register("sourceControl", sourceControlSection);
   sections.register("backgroundActivity", backgroundActivitySection);
   sections.register("subagents", subagentsSection);
+  sections.register("idleCompaction", idleCompactionSection);
   sections.register("pullRequestWakes", pullRequestWakesSection);
   sections.register("autoSettle", autoSettleSection);
   sections.register("snoozeOptions", snoozeOptionsSection);

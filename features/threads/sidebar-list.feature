@@ -1029,7 +1029,7 @@ Feature: The thread list
 
   # Upstream #24610: background shells never held a thread in Working and monitors always did,
   # but either can be a wait or a process left running, and only the agent knows which.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario Outline: Only background work the agent waits on keeps a finished thread Working
     Given the Working section is on
     And "Fix login" ended its turn leaving <work> running
@@ -1075,7 +1075,7 @@ Feature: The thread list
     Then the sidebar sorts projects that way
     And Restore defaults resets it
 
-  @shared @backlog-mobile @backlog-tui @priority-high
+  @shared @backlog-mobile @priority-high
   Scenario: Working threads keep their order while agents finish and wake
     Given several threads are in the Working section
     When an agent run ends, or a subagent result or pull request watch wakes a thread

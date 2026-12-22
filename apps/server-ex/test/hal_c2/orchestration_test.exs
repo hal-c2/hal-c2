@@ -6994,9 +6994,24 @@ defmodule HalC2.OrchestrationTest do
   # writes, so that message closes it once the agent gets it; a message the MC or
   # another agent sends does not.
   test "only a message the user writes closes the questions asked in the background" do
-    thread_id = launch("hello")
-    state = await_run(thread_id, "completed")
-    [%{"id" => run_id}] = StreamState.list(state, "run")
+    # The MC's resume at a usage limit's reset is sent as the user. It continues a run
+    # held at the limit with the resume chosen (the MC refuses one no such hold stands
+    # behind), chosen before the question was asked: none is armed over a pending one.
+    thread_id = launch("usage limit")
+    state = await_run(thread_id, "failed")
+    shell = HalC2.Projection.Shell.thread_shell(state)
+    assert %{"lastErrorClass" => "usage_limit", "latestRunId" => stopped} = shell
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.metadata.update",
+        "threadId" => thread_id,
+        "limitRecovery" => %{
+          "runId" => stopped,
+          "resetAt" => shell["usageLimitResetAt"],
+          "autoResume" => true
+        }
+      })
 
     {:ok, _} =
       HalC2.Streams.commit(thread_id, :thread, [
@@ -7025,31 +7040,32 @@ defmodule HalC2.OrchestrationTest do
     request = fn -> StreamState.get(current(thread_id), "runtime-request")["q1"] end
 
     {:ok, _} =
+      send_message(thread_id, "m-limit", "hello", %{
+        "usageLimitContinuationOfRunId" => stopped,
+        "createdBy" => "user",
+        "creationSource" => "server"
+      })
+
+    _ = await_statuses(thread_id, ["failed", "completed"])
+    assert %{"status" => "pending"} = request.()
+
+    {:ok, _} =
       send_message(thread_id, "m-agent", "hello", %{
         "senderThreadId" => "thread-elsewhere",
         "createdBy" => "agent",
         "creationSource" => "mcp"
       })
 
-    _ = await_statuses(thread_id, ["completed", "completed"])
-
-    {:ok, _} =
-      send_message(thread_id, "m-limit", "hello", %{
-        "usageLimitContinuationOfRunId" => run_id,
-        "createdBy" => "user",
-        "creationSource" => "server"
-      })
-
-    _ = await_statuses(thread_id, ["completed", "completed", "completed"])
+    _ = await_statuses(thread_id, ~w(failed completed completed))
     assert %{"status" => "pending"} = request.()
 
     # Nor does one the provider never takes: the agent did not get it.
     {:ok, _} = send_message(thread_id, "m-refused", "refuse to start")
-    _ = await_statuses(thread_id, ~w(completed completed completed failed))
+    _ = await_statuses(thread_id, ~w(failed completed completed failed))
     assert %{"status" => "pending"} = request.()
 
     {:ok, _} = send_message(thread_id, "m-user", "hello")
-    _ = await_statuses(thread_id, ~w(completed completed completed failed completed))
+    _ = await_statuses(thread_id, ~w(failed completed completed failed completed))
 
     _ =
       await_state(

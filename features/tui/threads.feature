@@ -19,7 +19,8 @@ Feature: Thread list and thread actions in the terminal
 
   @tui
   Scenario: The thread list is flat and stable by creation time
-    Given threads were created in the order "Alpha", "Beta", "Gamma"
+    Given the Working section is off
+    And threads were created in the order "Alpha", "Beta", "Gamma"
     When "Alpha" receives a new message
     Then the thread list order does not change
 

@@ -52,7 +52,7 @@ defmodule HalC2.Projection.Shell do
         turn_items: turn_items,
         active_provider_thread_id: get(thread, "activeProviderThreadId"),
         runs: runs
-      )
+      ) ++ BackgroundWork.thread_waits(active_run, turn_items)
 
     user_messages =
       state |> StreamState.list("message") |> Enum.filter(&(get(&1, "role") == "user"))
@@ -143,7 +143,8 @@ defmodule HalC2.Projection.Shell do
         state
         |> StreamState.list("plan")
         |> Enum.any?(&(get(&1, "kind") == "proposed_plan" and get(&1, "status") == "active")),
-      # What holds the thread Working; `runningBackgroundTasks` is all of it still running.
+      # What holds the thread Working, its turn ended or blocked on another thread (the
+      # Waiting pill); `runningBackgroundTasks` is all of it still running.
       "pendingBackgroundTasks" => BackgroundWork.holding(background),
       "runningBackgroundTasks" => background,
       "providerInstanceHistory" => provider_instance_history(get(thread, "id"), provider_threads),
