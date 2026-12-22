@@ -63,6 +63,8 @@ export function textGenerationSection(host: SectionHost): SettingsSection {
   let error: string | null = null;
   let generation = 0;
   let saves: Promise<void> = Promise.resolve();
+  let pendingSaves = 0;
+  let reloadWhenDrained = false;
 
   const machine = () =>
     machines.find((candidate) => candidate.id === machineId) ??
@@ -104,6 +106,12 @@ export function textGenerationSection(host: SectionHost): SettingsSection {
         .then(
           (document) => {
             if (asked !== generation || document === null) return;
+            // A save queued after this read may store another value: show
+            // the stored one only once the saves have settled (as autoSettle).
+            if (pendingSaves > 0) {
+              reloadWhenDrained = true;
+              return;
+            }
             settings = document.settings;
             error = null;
             host.refresh();
@@ -124,18 +132,27 @@ export function textGenerationSection(host: SectionHost): SettingsSection {
     generation += 1;
     settings = withTitleInstructions(settings ?? {}, projectId, value);
     host.refresh();
+    pendingSaves += 1;
     // One save behind the other, in press order.
-    saves = saves.then(() =>
-      changeSettings(client, target, (current) =>
-        withTitleInstructions(current, projectId, value),
-      ).then(
-        () => host.status(`${saved} saved.`, "success"),
-        (cause: unknown) => {
-          host.status(`Could not save ${saved.toLowerCase()}: ${errorText(cause)}`, "error");
+    saves = saves
+      .then(() =>
+        changeSettings(client, target, (current) =>
+          withTitleInstructions(current, projectId, value),
+        ).then(
+          () => host.status(`${saved} saved.`, "success"),
+          (cause: unknown) => {
+            host.status(`Could not save ${saved.toLowerCase()}: ${errorText(cause)}`, "error");
+            reloadWhenDrained = true;
+          },
+        ),
+      )
+      .then(() => {
+        pendingSaves -= 1;
+        if (pendingSaves === 0 && reloadWhenDrained) {
+          reloadWhenDrained = false;
           load();
-        },
-      ),
-    );
+        }
+      });
     void host.track(saves);
   };
 
