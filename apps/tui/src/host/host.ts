@@ -679,8 +679,10 @@ export function createHost(options: HostOptions): Host {
       prev.shell !== next.shell
     ) {
       publishPage();
+      // A header goes with the conversation: not before the thread's detail has loaded, when the
+      // pane still shows the "Select a thread" hint.
       const open =
-        next.selection?.kind === "thread"
+        next.selection?.kind === "thread" && next.detail?.id === next.selection.id
           ? next.shell?.threads.find((thread) => thread.id === next.selection!.id)
           : undefined;
       pluginParts.showThread(
