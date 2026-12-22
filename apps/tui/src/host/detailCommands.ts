@@ -20,6 +20,12 @@ export function detailCommands(input: {
             keywords: "undo checkpoint restore",
             action: "checkpoint.revert.open",
           },
+          {
+            id: "edit",
+            title: "Edit from a message…",
+            keywords: "rewind undo prompt",
+            action: "checkpoint.edit.open",
+          },
         ]
       : []),
     {

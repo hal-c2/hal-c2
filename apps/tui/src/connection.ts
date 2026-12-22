@@ -757,7 +757,11 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly snoozeThread: (threadId: ThreadId, snoozedUntil: string) => Promise<void>;
   readonly unsnoozeThread: (threadId: ThreadId) => Promise<void>;
   readonly stopSession: (threadId: ThreadId) => Promise<void>;
-  readonly revertCheckpoint: (threadId: ThreadId, turnCount: number) => Promise<void>;
+  readonly revertCheckpoint: (
+    threadId: ThreadId,
+    turnCount: number,
+    restoreFiles?: boolean,
+  ) => Promise<void>;
   /** Live git status for a worktree (folded from the snapshot/local/remote stream). */
   readonly subscribeVcsStatus: (
     cwd: string,
@@ -1404,11 +1408,13 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     stopSession: (threadId) =>
       runtime.runPromise(stopThreadSession({ threadId }).pipe(Effect.asVoid)),
 
-    revertCheckpoint: (threadId, turnCount) =>
+    revertCheckpoint: (threadId, turnCount, restoreFiles) =>
       runtime.runPromise(
-        revertThreadCheckpoint({ threadId, turnCount: NonNegativeInt.make(turnCount) }).pipe(
-          Effect.asVoid,
-        ),
+        revertThreadCheckpoint({
+          threadId,
+          turnCount: NonNegativeInt.make(turnCount),
+          ...(restoreFiles === undefined ? {} : { restoreFiles }),
+        }).pipe(Effect.asVoid),
       ),
 
     subscribeTerminalMetadata: (onEvent) => {

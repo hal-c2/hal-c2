@@ -106,6 +106,7 @@ import {
 import type { Selection } from "../sidebar.logic.ts";
 import type { Store } from "../store.ts";
 import { THEME, type Palette } from "../theme.ts";
+import { promptAfter } from "../rewind.ts";
 import { isWorking } from "../timeline.ts";
 import { derivePendingUserInputs } from "../userInput.ts";
 import { composerSurfaceWidth, type TuiMode } from "./layoutState.ts";
@@ -498,6 +499,25 @@ export interface Composer {
     /** The draft holds text or an image (an empty one is not listed in the sidebar). */
     readonly hasContent: boolean;
   } | null;
+  /** What "Edit from here" asks of the composer. */
+  readonly rewind: {
+    /** The thread's provider cannot forget what came after the rewind point. */
+    readonly forgetsHistory: (instanceId: string | undefined) => boolean;
+    /** An image is still being read or decoded into a prompt. */
+    readonly pending: () => boolean;
+    /** The images the thread's prompt holds. */
+    readonly attachments: (threadId: string) => number;
+    /** Add a rewound message's prompt (after what the prompt holds) and images to the thread's draft. */
+    readonly restore: (
+      threadId: string,
+      prompt: string,
+      images: ReadonlyArray<{
+        readonly name: string;
+        readonly mimeType: string;
+        readonly bytes: Uint8Array;
+      }>,
+    ) => Promise<void>;
+  };
   /** Re-derive after a store change (selection, detail, shell). */
   readonly sync: () => void;
   /** Re-derive after a layout change (compact footer). */
@@ -3783,6 +3803,32 @@ export function createComposer(options: ComposerOptions): Composer {
             hasContent: drafts.has(NEW_TARGET),
           }
         : null,
+    rewind: {
+      forgetsHistory: (instanceId) =>
+        providers.some(
+          (provider) =>
+            provider.instanceId === instanceId && provider.supportsConversationRollback === false,
+        ),
+      pending: () => imageLoads > 0,
+      attachments: (threadId) => draftFor(threadTarget(threadId)).images.length,
+      restore: async (threadId, prompt, images) => {
+        const key = threadTarget(threadId);
+        setDraft(key, (draft) => ({ ...draft, text: promptAfter(draft.text, prompt) }));
+        imageLoads += images.length;
+        for (const file of images) {
+          try {
+            addImage(
+              key,
+              await prepareComposerImageBytes(file.name, file.mimeType, file.bytes, decode),
+            );
+          } catch (error) {
+            store.setStatus(`${file.name}: ${errorText(error)}`, "warning");
+          } finally {
+            imageLoads = Math.max(0, imageLoads - 1);
+          }
+        }
+      },
+    },
     sync,
     relayout: publish,
     chromeRows: (overlay) =>
