@@ -39,7 +39,7 @@ ShellWindow {
 
         function cleanup() {
             Theme.fontScale = 1;
-            Shell.reset();
+            Shell.state = { connection: null };
         }
 
         function test_a_lost_connection_moves_nothing_data() {
