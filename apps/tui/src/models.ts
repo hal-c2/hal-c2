@@ -29,11 +29,23 @@ export interface ModelOption {
   /** The name the user would say, as the composer's model control shows it. */
   readonly buttonLabel?: string;
   readonly providerLabel: string;
+  /**
+   * Who the model is billed by, as the picker names it under the model: the provider,
+   * with the upstream one an aggregator (OpenCode, Pi) lists it from.
+   */
+  readonly sourceLabel?: string;
   readonly capabilities: ModelCapabilities | null;
   /** The provider cannot change models once a conversation has started. */
   readonly requiresNewThreadForModelChange?: boolean;
   /** An older model the picker keeps behind its provider's "Show more" row. */
   readonly isLegacy?: boolean;
+}
+
+/** "OpenCode · OpenRouter", "Pi · anthropic"; a sub-provider that already says the provider stands alone. */
+export function modelSourceLabel(providerLabel: string, subProvider: string | undefined): string {
+  const sub = subProvider?.trim() ?? "";
+  if (sub === "") return providerLabel;
+  return sub.startsWith(providerLabel) ? sub : `${providerLabel} · ${sub}`;
 }
 
 export function flattenModelOptions(providers: ReadonlyArray<ServerProvider>): ModelOption[] {
@@ -48,6 +60,9 @@ export function flattenModelOptions(providers: ReadonlyArray<ServerProvider>): M
         label: modelFullName(model),
         buttonLabel: modelButtonName(model, provider.driver),
         providerLabel,
+        ...(model.subProvider?.trim()
+          ? { sourceLabel: modelSourceLabel(providerLabel, model.subProvider) }
+          : {}),
         capabilities: model.capabilities,
         ...(provider.requiresNewThreadForModelChange === true
           ? { requiresNewThreadForModelChange: true }

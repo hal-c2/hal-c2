@@ -351,6 +351,13 @@ function cutCells(word: ReadonlyArray<TextChunk>, width: number): [TextChunk[], 
   return [head, []];
 }
 
+/** The `width` cells of a styled line that start `from` cells in. */
+export function sliceChunks(text: StyledText, from: number, width: number): StyledText {
+  const [, rest] = cutCells(text.chunks, from);
+  const [head] = cutCells(rest, width);
+  return { chunks: head };
+}
+
 const FENCE = /^[ \t]{0,3}(`{3,}|~{3,})/;
 const HEADING = /^[ \t]{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
 const LIST_ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
