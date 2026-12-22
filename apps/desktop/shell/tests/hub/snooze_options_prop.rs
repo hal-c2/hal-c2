@@ -13,7 +13,7 @@
 use std::collections::BTreeSet;
 
 use hal_c2_shell::controllers::settings::Settings;
-use hal_c2_shell::controllers::snooze_options::{GONE, LAST, already};
+use hal_c2_shell::controllers::snooze_options::{GONE, LAST, RESET, already};
 use hal_c2_shell::json::Json;
 use hal_c2_shell::mc::McError;
 use hal_c2_shell::sidebar_model::snooze_options::{self, SnoozeOption};
@@ -82,7 +82,8 @@ struct World {
     added: u32,
     /// The other client's options that must survive.
     kept: BTreeSet<u32>,
-    /// A reset not yet saved removes whatever is there when it is.
+    /// A reset not yet saved removes whatever is there when it is. It holds
+    /// while the page saves anything, since two resets may be in flight.
     resetting: bool,
 }
 
@@ -104,6 +105,10 @@ impl World {
             "env-1",
             json!({"t": "config", "config": {"settings": world.document}}),
         );
+        // The page is open on settings it has read, as it is once Settings
+        // shows; what it does before then is not what these tests are about.
+        let mut world = world;
+        world.answer(READ).expect("the first read");
         world
     }
 
@@ -151,9 +156,6 @@ impl World {
             }
             self.document = settings;
             self.version += 1;
-            if !self.document.contains_key(KEY) {
-                self.resetting = false;
-            }
             Ok(json!({"version": self.version}))
         } else {
             Err(stale())
@@ -163,7 +165,22 @@ impl World {
         if written {
             self.push();
         }
+        self.resetting &= self.busy();
         Ok(true)
+    }
+
+    /// Whether the page has a save in flight.
+    fn busy(&self) -> bool {
+        self.hub.published(KEY)["busy"] == json!(true)
+    }
+
+    /// Another client saves `options`, and the page reads them.
+    fn load(&mut self, options: &[SnoozeOption]) {
+        let list = options.iter().map(snooze_options::to_json).collect();
+        self.document.insert(KEY.into(), Json::Array(list));
+        self.version += 1;
+        self.push();
+        self.answer(READ).expect("the read the push asks for");
     }
 
     fn row(&mut self, index: u8) {
@@ -194,8 +211,8 @@ impl World {
             }
             Op::Reset => {
                 self.kept.clear();
-                self.resetting = true;
                 self.hub.dispatch("snoozeOptions.reset", json!({}));
+                self.resetting = self.busy();
             }
             Op::Cancel => {
                 self.hub.dispatch("snoozeOptions.add", json!({}));
@@ -287,6 +304,20 @@ fn a_remove_made_again_keeps_the_option_another_client_added() {
     assert_eq!(held.len(), 5);
 }
 
+/// A change that leaves the list as it is, a reset of the defaults, is
+/// answered at once while the page is still handling it, and says so.
+#[test]
+fn a_reset_of_the_defaults_saves_nothing_and_says_so() {
+    let mut world = World::new();
+    world.step(&Op::Reset).unwrap();
+    assert_eq!(world.hub.mc.pending(WRITE), None, "a save was sent");
+    let page = world.hub.published(KEY);
+    assert_eq!(page["status"], json!(RESET), "{page}");
+    assert_eq!(page["busy"], json!(false), "{page}");
+    world.settle().unwrap();
+    world.check_settled().unwrap();
+}
+
 /// An option already kept is not added again: nothing is saved and the page
 /// says why.
 #[test]
@@ -361,11 +392,7 @@ fn a_remove_of_a_row_that_moved_removes_nothing() {
 #[test]
 fn the_last_option_is_not_removed() {
     let mut world = World::new();
-    world
-        .document
-        .insert(KEY.into(), json!([snooze_options::to_json(&foreign(1))]));
-    world.version += 1;
-    world.push();
+    world.load(&[foreign(1)]);
     world.step(&Op::Remove(0)).unwrap();
     assert_eq!(world.hub.mc.pending(WRITE), None, "a save was sent");
     world.settle().unwrap();
@@ -381,13 +408,7 @@ fn the_last_option_is_not_removed() {
 #[test]
 fn a_remove_made_again_keeps_the_last_option() {
     let mut world = World::new();
-    let two = [foreign(1), foreign(2)]
-        .iter()
-        .map(snooze_options::to_json)
-        .collect();
-    world.document.insert(KEY.into(), Json::Array(two));
-    world.version += 1;
-    world.push();
+    world.load(&[foreign(1), foreign(2)]);
     world.step(&Op::Remove(0)).unwrap();
     world
         .document

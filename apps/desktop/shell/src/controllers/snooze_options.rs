@@ -204,8 +204,10 @@ impl SnoozeOptions {
                     settings.clone()
                 }
             },
+            // A change that leaves the list as it is answers at once, while
+            // this controller is still running.
             move |engine, error| {
-                me.run(engine, move |c, engine| {
+                me.run_after(engine, move |c, engine| {
                     c.saving = c.saving.saturating_sub(1);
                     match error.or_else(|| refused.borrow_mut().take()) {
                         Some(error) => c.say(engine, error, true),

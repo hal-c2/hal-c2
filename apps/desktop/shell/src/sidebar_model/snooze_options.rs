@@ -125,9 +125,9 @@ fn unit_phrase(count: u32, unit: &str) -> String {
 
 /// How a span reads: "In 1 hour", "In 90 minutes", "In 2 days".
 pub fn after_label(minutes: u32) -> String {
-    if minutes % (24 * 60) == 0 {
+    if minutes.is_multiple_of(24 * 60) {
         format!("In {}", unit_phrase(minutes / (24 * 60), "day"))
-    } else if minutes % 60 == 0 {
+    } else if minutes.is_multiple_of(60) {
         format!("In {}", unit_phrase(minutes / 60, "hour"))
     } else {
         format!("In {}", unit_phrase(minutes, "minute"))
