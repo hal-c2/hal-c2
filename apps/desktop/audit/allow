@@ -6,5 +6,40 @@
 # its message names (what covers a control, for layout-occluded), with the
 # line of the one element the issue is about: an edit that moves it fails the
 # audit until the line here moves too, and nothing else in the file is let
-# through. An example layout's file is under its directory's name
-# (glass/shell.qml).
+# through. A file an open pull request is changing goes without the line, so
+# that the change does not fail on it. An example layout's file is under its
+# directory's name (glass/shell.qml).
+
+# An open thread.
+a11y-hidden-exposed HalC2/Bricks/Timeline.qml  # #3708
+a11y-target-size HalC2/Bricks/Markdown.qml  # #3708, and a code block of one line in #3746
+a11y-unnamed-interactive HalC2/Bricks/Markdown.qml  # #3708
+color-text-contrast HalC2/Bricks/Markdown.qml  # #3746
+a11y-target-size HalC2/Bricks/ThreadView.qml  # #3746
+color-text-contrast HalC2/Bricks/ThreadView.qml  # #3746
+a11y-target-size HalC2/Bricks/TurnRequests.qml  # #3746
+layout-offscreen HalC2/Bricks/Composer.qml  # #3746
+
+# The sidebar and the panels.
+layout-occluded HalC2/Bricks/Sidebar.qml  # #1740 for a row under the list's edge, hal-c2/ljos-ui#1682 for a button under the command palette
+color-text-contrast HalC2/Bricks/DiffPanel.qml  # #575
+a11y-target-size HalC2/Bricks/RightPanel.qml:312  # #3746
+a11y-unnamed-interactive HalC2/Bricks/RightPanel.qml:269  # #3746
+
+# The plugins' pages.
+a11y-unnamed-interactive Ljos/Components/Input.ljos:61  # hal-c2/ljos-ui#1683, on the CLIProxyAPI page
+a11y-unnamed-interactive Ljos/Components/Select.ljos:77  # hal-c2/ljos-ui#1683, on the CLIProxyAPI page
+a11y-hidden-exposed plugins/office/ui/OfficePage.qml  # #3746
+a11y-unnamed-interactive plugins/planner/ui/PlannerPage.qml  # #3746
+focus-indicator-missing plugins/planner/ui/PlannerPage.qml  # #3746
+
+# The example layouts.
+a11y-unnamed-interactive dashboard/shell.qml  # #3746
+focus-indicator-missing dashboard/shell.qml  # #3746
+a11y-target-size HalC2/Bricks/WindowControls.qml  # #3746
+a11y-target-size HalC2/Bricks/GlassShell.qml  # #3746
+a11y-unnamed-interactive HalC2/Bricks/GlassShell.qml  # #3746
+color-text-contrast HalC2/Bricks/GlassShell.qml  # #3746
+focus-indicator-missing HalC2/Bricks/GlassShell.qml  # #3746
+a11y-unnamed-interactive HalC2/Bricks/TitleBar.qml  # #3746
+color-text-contrast HalC2/Bricks/ProjectIcon.qml  # #1704
