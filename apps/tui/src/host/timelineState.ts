@@ -188,7 +188,8 @@ export interface TimelineItem {
     | "fold"
     | "files"
     | "stamp"
-    | "background";
+    | "background"
+    | "goal";
   readonly align: "left" | "right";
   readonly boxed: boolean;
   /** Width of the item's box (the column width unless boxed). */
@@ -478,6 +479,40 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
                 task.description !== undefined &&
                   chunk(` · ${task.description}`, { fg: palette.dim }),
               ),
+            ),
+          ),
+        ],
+        { marginTop: 1 },
+      ),
+    );
+  }
+
+  // The provider's own goal for the thread: what it works toward, and whether it is done.
+  const goal = (detail as OrchestrationThread & TuiThreadExtras).goal;
+  if (showingLatest && goal) {
+    items.push(
+      item(
+        "goal",
+        "goal",
+        width,
+        [
+          line(
+            styled(
+              chunk("◎ ", { fg: palette.accent }),
+              chunk(`Goal ${goal.status.replaceAll("_", " ")}`, {
+                fg:
+                  goal.status === "active" || goal.status === "complete"
+                    ? palette.text
+                    : palette.warning,
+              }),
+              chunk(` · ${goal.objective}`, { fg: palette.dim }),
+              ...(goal.checks === undefined
+                ? []
+                : [
+                    chunk(` · ${`${goal.checks} check${goal.checks === 1 ? "" : "s"}`}`, {
+                      fg: palette.dim,
+                    }),
+                  ]),
             ),
           ),
         ],

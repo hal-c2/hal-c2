@@ -34,6 +34,8 @@ interface WireProvider {
   readonly auth?: {
     readonly status?: string;
     readonly type?: string;
+    /** The plan the account is on, as the MC words it ("Claude Max Subscription"). */
+    readonly label?: string;
     /** The signed-in account, apart from every text shown as is: shown only on request. */
     readonly email?: string;
   };
@@ -527,6 +529,9 @@ export function providersSection(host: SectionHost): SettingsSection {
       });
       if (provider.status === "warning" && provider.message) {
         items.push({ kind: "note", text: provider.message, tone: "warning" });
+      }
+      if (provider.auth?.status === "authenticated" && provider.auth.label) {
+        items.push({ kind: "note", text: `Plan: ${provider.auth.label}` });
       }
       if (provider.driver === "codex") items.push(...codexAccountRows(provider, config));
       if (fields.length === 0) {

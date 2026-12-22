@@ -34,7 +34,14 @@ describe("deriveContextWindow", () => {
       maxTokens: 200_000,
       remainingTokens: 56_000,
       usedPercentage: 72,
+      autoCompactThreshold: null,
     });
+  });
+
+  it("Given a compaction threshold in the payload, then the snapshot carries it", () => {
+    const activity = ctxActivity(1000, 1_000_000, "2026-06-19T00:00:00.000Z");
+    (activity.payload as Record<string, unknown>).autoCompactThreshold = 617_000;
+    expect(deriveContextWindow([activity])?.autoCompactThreshold).toBe(617_000);
   });
 
   it("Given no max, then the percentage and remaining are null", () => {
@@ -72,6 +79,7 @@ describe("formatting", () => {
         maxTokens: 200_000,
         remainingTokens: 56_000,
         usedPercentage: 72,
+        autoCompactThreshold: null,
       }),
     ).toContain("72% · 144k/200k");
     expect(
@@ -80,7 +88,17 @@ describe("formatting", () => {
         maxTokens: null,
         remainingTokens: null,
         usedPercentage: null,
+        autoCompactThreshold: null,
       }),
     ).toBe("1.2k used");
+    expect(
+      formatContextWindow({
+        usedTokens: 144_000,
+        maxTokens: 1_000_000,
+        remainingTokens: 856_000,
+        usedPercentage: 14.4,
+        autoCompactThreshold: 617_000,
+      }),
+    ).toEndWith("14% · 144k/1m · compacts ~617k");
   });
 });
