@@ -98,6 +98,10 @@ struct FakeCliProxyApi {
     requests: Vec<Json>,
     in_flight: u64,
     routing: String,
+    /// The release the proxy runs, as the MC part downloaded it.
+    version: String,
+    /// The newest release out, which the page offers while it is newer.
+    released: Option<String>,
 }
 
 impl Default for FakeCliProxyApi {
@@ -123,8 +127,19 @@ impl Default for FakeCliProxyApi {
             requests: Vec::new(),
             in_flight: 0,
             routing: "round-robin".into(),
+            version: TESTED.into(),
+            released: None,
         }
     }
+}
+
+/// The release the plugin was tested with (`plugins/cliproxyapi/mc/release.ex`).
+const TESTED: &str = "8.1.35";
+
+/// Whether release `a` is newer than `b`, both plain `x.y.z`.
+fn newer(a: &str, b: &str) -> bool {
+    let parts = |v: &str| -> Vec<u64> { v.split('.').map(|n| n.parse().unwrap_or(0)).collect() };
+    parts(a) > parts(b)
 }
 
 fn state(mc: &mut FakeMc) -> &mut FakeCliProxyApi {
@@ -195,10 +210,15 @@ fn status(mc: &mut FakeMc) -> Json {
         .iter()
         .map(|(id, label)| json!({"id": id, "label": label}))
         .collect();
+    let latest = fake
+        .released
+        .clone()
+        .filter(|released| newer(released, &fake.version));
     json!({"mode": fake.mode, "state": fake.state, "message": fake.message,
-           "pid": 4242, "restarts": 0, "output": [], "version": "8.1.29",
-           "pinned": "8.1.29", "latest": null,
-           "binary": "/data/cliproxyapi/bin/cli-proxy-api", "source": "download",
+           "pid": 4242, "restarts": 0, "output": [], "version": fake.version,
+           "pinned": TESTED, "latest": latest, "update": null,
+           "binary": format!("/data/cliproxyapi/bin/{}/cli-proxy-api", fake.version),
+           "source": "download",
            "address": fake.address, "error": null,
            "oauthProviders": oauth_providers(fake),
            "keyProviders": families,
@@ -469,6 +489,13 @@ fn answer(mc: &mut FakeMc, rpc: &Rpc) -> Outcome {
         mc.reply(rpc, answer);
         return publish(mc);
     }
+    if method == "useRelease" {
+        // The MC part downloads and checks a release it has not got before it runs it.
+        state(mc).version = text(&input["version"]);
+        let answer = view(mc);
+        mc.reply(rpc, answer);
+        return publish(mc);
+    }
     if state(mc).state != "running" {
         mc.refuse(rpc, "CLIProxyAPI is not running.");
         return Ok(());
@@ -633,6 +660,30 @@ fn wait_says(world: &mut World, object_name: &str, part: &str) -> Outcome {
     )
 }
 
+/// Waits until `inner` is drawn within `outer`'s left and right edges, as a
+/// button among an alert's actions is.
+fn wait_inside(world: &mut World, inner: &str, outer: &str) -> Outcome {
+    let brick = shell(world)?;
+    let edges = |w: &World, name: &str| {
+        named(w, brick, name).and_then(|item| {
+            let left = brick.at(w, item, 0.0, 0.0).ok()?.0;
+            let right = brick.at(w, item, 1.0, 0.0).ok()?.0;
+            Some((left, right))
+        })
+    };
+    let inside = |w: &World| match (edges(w, inner), edges(w, outer)) {
+        (Some((l, r)), Some((ol, or))) => l >= ol && r <= or,
+        _ => false,
+    };
+    world.wait_for_with(inside, |w| {
+        format!(
+            "{inner} {:?} to lie within {outer} {:?}",
+            edges(w, inner),
+            edges(w, outer)
+        )
+    })
+}
+
 /// Waits until the shown `object_name`, or a visible item under it, draws
 /// `wanted`.
 fn wait_draws(world: &mut World, object_name: &str, wanted: &str) -> Outcome {
@@ -755,12 +806,12 @@ pub fn register(steps: &mut Steps) {
     );
 
     steps.step(
-        "the page shows the proxy running CLIProxyAPI 8.1.29",
+        "the page shows the proxy running CLIProxyAPI 8.1.35",
         |world, _, _| {
             wait_says(
                 world,
                 "cliproxyapiState",
-                "Running CLIProxyAPI 8.1.29 at http://127.0.0.1:8317",
+                "Running CLIProxyAPI 8.1.35 at http://127.0.0.1:8317",
             )
         },
     );
@@ -856,9 +907,10 @@ pub fn register(steps: &mut Steps) {
     });
     steps.step("the page asked the MC to retry", |world, _, _| {
         wait_asked(world, "retry")?;
-        wait_says(world, "cliproxyapiState", "Running CLIProxyAPI 8.1.29")
+        wait_says(world, "cliproxyapiState", "Running CLIProxyAPI 8.1.35")
     });
 
+    register_releases(steps);
     register_sign_in(steps);
     register_account_health(steps);
     register_keys(steps);
@@ -887,6 +939,93 @@ fn wait_gone(world: &mut World, object_name: &str) -> Outcome {
         |w| matches!(brick.find_visible(w, object_name), Ok(None)),
         |_| format!("{object_name} to be hidden"),
     )
+}
+
+/// The page's update to a newer release and its way back to the tested one.
+/// Downloading and checking the release is the MC part's; here the page shows
+/// what it is given and asks for the switch.
+fn register_releases(steps: &mut Steps) {
+    steps.step(
+        &format!("the CLIProxyAPI page with the proxy running and CLIProxyAPI {Q} released"),
+        |world, c, _| {
+            state(&mut world.mc).released = Some(c[0].clone());
+            open_page(world)
+        },
+    );
+    steps.step(
+        &format!("the page says CLIProxyAPI {Q} is out and offers to update to it"),
+        |world, c, _| {
+            wait_says(
+                world,
+                "cliproxyapiUpdate",
+                &format!(
+                    "CLIProxyAPI {} is out. This plugin was tested with {TESTED}.",
+                    c[0]
+                ),
+            )?;
+            wait_says(
+                world,
+                "cliproxyapiUpdateButton",
+                &format!("Update to {}", c[0]),
+            )?;
+            wait_inside(world, "cliproxyapiUpdateButton", "cliproxyapiUpdate")
+        },
+    );
+    steps.step(
+        "the user updates to the newer release on the page",
+        |world, _, _| click(world, "cliproxyapiUpdateButton"),
+    );
+    steps.step(
+        "the user goes back to the tested release on the page",
+        |world, _, _| click(world, "cliproxyapiBackToTested"),
+    );
+    steps.step(
+        &format!("the page asked the MC to run CLIProxyAPI {Q}"),
+        |world, c, _| {
+            let wanted = json!({"version": c[0]});
+            world.wait_for_with(
+                |w| asked(&w.mc, "useRelease").contains(&wanted),
+                |w| {
+                    format!(
+                        "the page to ask for {wanted}, not {:?}",
+                        asked(&w.mc, "useRelease")
+                    )
+                },
+            )
+        },
+    );
+    steps.step(
+        &format!("the page shows the proxy running CLIProxyAPI {Q}, not the tested release"),
+        |world, c, _| {
+            wait_says(
+                world,
+                "cliproxyapiState",
+                &format!("Running CLIProxyAPI {}", c[0]),
+            )?;
+            wait_says(
+                world,
+                "cliproxyapiUntested",
+                &format!("newer than {TESTED}, the release this plugin was tested with"),
+            )?;
+            wait_says(
+                world,
+                "cliproxyapiBackToTested",
+                &format!("Back to {TESTED} (tested)"),
+            )?;
+            wait_gone(world, "cliproxyapiUpdate")
+        },
+    );
+    steps.step(
+        &format!("the page shows the proxy running CLIProxyAPI {Q}"),
+        |world, c, _| {
+            wait_says(
+                world,
+                "cliproxyapiState",
+                &format!("Running CLIProxyAPI {}", c[0]),
+            )?;
+            wait_gone(world, "cliproxyapiUntested")
+        },
+    );
 }
 
 fn label_of(world: &mut World, provider: &str) -> String {
@@ -1747,7 +1886,7 @@ fn register_activity(steps: &mut Steps) {
             wait_says(
                 world,
                 "cliproxyapiState",
-                &format!("Running CLIProxyAPI 8.1.29 at {address}"),
+                &format!("Running CLIProxyAPI 8.1.35 at {address}"),
             )?;
             wait_draws(world, "cliproxyapiRoutingStrategy", label)
         },

@@ -79,6 +79,8 @@ export interface TuiUpdateNotice {
   readonly targetVersion: string;
   readonly text: string;
   readonly blockedReason?: string;
+  /** The session read is still out: the Update action is not offered yet. */
+  readonly pending?: true;
 }
 
 const dismissalKey = (machineId: string, targetVersion: string) =>
@@ -102,13 +104,20 @@ export function createUpdateNotice(ctx: {
     current = next;
     ctx.publish(next);
   };
+  /** Counts checks: a session read belongs to the check that asked it. */
+  let checking = 0;
+  /** The scopes the last session read answered, and the machine it was for. */
+  let knownScopes: { machineId: string; scopes: ReadonlyArray<string> } | null = null;
   const check = () => {
     const appVersion = ctx.appVersion;
     if (appVersion === null) return;
-    const readScopes = () =>
-      ctx.client.getSessionScopes?.().catch(() => null) ?? Promise.resolve(null);
-    const reading = Promise.all([ctx.client.getServerConfig(), readScopes()]).then(
-      ([config, sessionScopes]) => {
+    const mine = ++checking;
+    // The notice shows as soon as the server's version is known. Only its
+    // Update action waits on the session read, which can take minutes
+    // (`readSession`): until it answers the notice says so and offers none.
+    const reading = ctx.client.getServerConfig().then(
+      (config) => {
+        if (mine !== checking) return;
         const environment = config.environment as
           | {
               environmentId?: string;
@@ -128,19 +137,43 @@ export function createUpdateNotice(ctx: {
           return;
         }
         const label = environment?.label ?? "This server";
-        const blockedReason = noticeUsesServerUpdate(environment?.capabilities)
-          ? serverUpdateScopeReason(sessionScopes)
-          : null;
-        set({
-          machineId,
-          label,
-          serverVersion,
-          targetVersion: appVersion,
-          text:
-            blockedReason !== null
-              ? `${label} is on ${serverVersion}, behind this app (${appVersion}). ${blockedReason}`
-              : `${label} is on ${serverVersion}, behind this app (${appVersion}). Update it: ^K, "Updates".`,
-          ...(blockedReason !== null ? { blockedReason } : {}),
+        const offer = (sessionScopes: ReadonlyArray<string> | null, waiting: boolean) => {
+          const behind = `${label} is on ${serverVersion}, behind this app (${appVersion}).`;
+          const blockedReason = noticeUsesServerUpdate(environment?.capabilities)
+            ? serverUpdateScopeReason(sessionScopes)
+            : null;
+          const text = waiting
+            ? `${behind} Checking whether this session may update it…`
+            : blockedReason !== null
+              ? `${behind} ${blockedReason}`
+              : `${behind} Update it: ^K, "Updates".`;
+          set({
+            machineId,
+            label,
+            serverVersion,
+            targetVersion: appVersion,
+            text,
+            ...(blockedReason !== null ? { blockedReason } : {}),
+            ...(waiting ? { pending: true } : {}),
+          });
+        };
+        if (!ctx.client.getSessionScopes || !noticeUsesServerUpdate(environment?.capabilities)) {
+          offer(null, false);
+          return;
+        }
+        // A reconnection keeps the offer the last read made while it asks again.
+        const known = knownScopes?.machineId === machineId ? knownScopes.scopes : null;
+        offer(known, known === null);
+        const read = ctx.client.getSessionScopes().then(
+          (scopes) => scopes,
+          () => null,
+        );
+        // Not tracked in `pending`: the read can take minutes, and nothing waits on it.
+        void read.then((scopes) => {
+          // A newer check, or a dismissal, has the notice now.
+          if (mine !== checking) return;
+          if (scopes !== null) knownScopes = { machineId, scopes };
+          if (current?.machineId === machineId) offer(scopes, false);
         });
       },
       () => {
@@ -163,7 +196,7 @@ export function createUpdateNotice(ctx: {
     commands: (): PaletteCommand[] =>
       current
         ? [
-            ...(current.blockedReason
+            ...(current.blockedReason || current.pending
               ? []
               : [
                   {

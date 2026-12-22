@@ -27,6 +27,18 @@ Item {
         if (part && part.action) Qt.callLater(row.activate, part.action, part.payload)
     }
 
+    // Over a row of an unwrapped code block, the horizontal wheel (or Shift with the vertical
+    // one) pans the block; any other wheel is left to scroll the timeline.
+    onMouseScroll: (mouse) => {
+        if (!row.line || !row.line.pan || !mouse.scroll) return
+        const d = mouse.scroll.direction
+        const shift = mouse.modifiers && mouse.modifiers.shift
+        const by = (d === "right" || (shift && d === "down")) ? 1 : ((d === "left" || (shift && d === "up")) ? -1 : 0)
+        if (by === 0) return
+        Shell.dispatch("timeline.code.pan", { key: row.line.pan, by: by })
+        mouse.accepted = true
+    }
+
     Text {
         visible: row.image === null && row.parts.length === 0
         flexGrow: 1

@@ -665,3 +665,59 @@ step(
     expectColour((await cellAt(ctx, counter.x, counter.y)).span.fg, THEME.dim);
   },
 );
+
+// --- Several questions in one request: the answer button ---------------------------------
+
+const TWO_QUESTIONS = () => [
+  DATABASE(),
+  { id: "q2", header: "Cache", question: "Which cache?", options: ["Redis", "None"] },
+];
+
+step('the agent asked "Which database?" and "Which cache?" in one request', (ctx: ThreadWorld) =>
+  ask(ctx, TWO_QUESTIONS()),
+);
+
+step(
+  'the user went on to "Which cache?" without answering "Which database?"',
+  async (ctx: ThreadWorld) => {
+    await pressKey(ctx, "Tab");
+    await settle();
+    expect(hostState(ctx, "userInput").question).toBe("Which cache?");
+  },
+);
+
+step(
+  "the user types {string} as the answer to {string}",
+  async (ctx: AnswerWorld, text: string, question: string) => {
+    expect(hostState(ctx, "userInput").question).toBe(question);
+    ctx.typedAnswer = text;
+    await typeText(ctx, text);
+    await settle();
+  },
+);
+
+step("the answer button reads {string}", async (ctx: ThreadWorld, label: string) => {
+  expect(hostState(ctx, "userInput").primaryActionLabel).toBe(label);
+  expect(plain(hostState(ctx, "composer").footer.primary)).toBe(`▸ ${label} ⏎`);
+  expect(await snapshot(ctx)).toContain(`▸ ${label}`);
+});
+
+step("the user presses Enter in the answer", async (ctx: ThreadWorld) => {
+  await pressKey(ctx, "Enter");
+  await settle();
+});
+
+step("the user presses the answer button", async (ctx: ThreadWorld) => {
+  await clickText(ctx, hostState(ctx, "userInput").primaryActionLabel);
+  await settle();
+});
+
+/** An open question's text; plugins.steps.ts's "{string} is shown" calls this first. */
+export async function expectQuestionShown(ctx: ThreadWorld, question: string) {
+  expect(hostState(ctx, "userInput").question).toBe(question);
+  expect(await snapshot(ctx)).toContain(question);
+}
+
+step("no answer has been sent", (ctx: ThreadWorld) => {
+  expect(recorded(ctx, "respondUserInput")).toEqual([]);
+});

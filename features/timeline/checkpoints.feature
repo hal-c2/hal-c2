@@ -68,7 +68,7 @@ Feature: Checkpoints and rewinding
     Then turns 2 and 3 are no longer shown
     And the agent no longer remembers turns 2 and 3
 
-  @shared @backlog-mobile @backlog-tui @priority-high
+  @shared @backlog-mobile @priority-high
   Scenario: Editing from a message returns the prompt to the composer
     Given the composer holds the draft "also check tax"
     When the user edits from the second message and reverts the files too
@@ -102,11 +102,19 @@ Feature: Checkpoints and rewinding
       | and files restored      | matches the end of turn 1                |
       | without restoring files | keeps every change made by turns 2 and 3 |
 
-  @shared @backlog-mobile @backlog-tui @priority-high
+  @shared @backlog-mobile @priority-high
   Scenario: The user cancels a rewind
     When the user starts editing from the second message
     And the user cancels
     Then the conversation and the workspace are unchanged
+
+  @shared @backlog-desktop @backlog-mobile
+  Scenario: A turn that starts while a rewind waits to be confirmed stops it
+    When the user starts editing from the second message
+    And the agent starts another turn
+    And the user confirms the rewind
+    Then the user is told "Interrupt the current turn before reverting checkpoints."
+    And the conversation and the workspace are unchanged
 
   @shared @backlog-mobile @priority-high
   Scenario: Rolling back to a checkpoint asks first because it cannot be undone
@@ -139,7 +147,7 @@ Feature: Checkpoints and rewinding
       | another thread shares the workspace     | File restore requires an isolated worktree. This workspace may contain changes from another thread. Rewind the conversation without restoring files instead. |
       | the thread has no provider conversation | No active provider thread exists for rollback.                                                                                                               |
 
-  @shared @backlog-mobile @backlog-tui @priority-high
+  @shared @backlog-mobile @priority-high
   Scenario Outline: The client explains why it cannot rewind
     Given <situation>
     When the user edits from the second message

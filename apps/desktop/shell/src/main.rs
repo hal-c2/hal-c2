@@ -6,7 +6,7 @@
 //!               [--allow-local-folder-import]
 //!               [--action NAME[=JSON]]... [--key CHORD]...
 //!               [--render PNG [--size WxH] [--settle MS]]
-//!               [--screenshot PNG [--size WxH]] [FOLDER | HOST-ARGUMENT]...
+//!               [--screenshot PNG [--size WxH]] [FOLDER | LINK | HOST-ARGUMENT]...
 //!   hal-c2-ljos --check [--qml-dir DIR]
 //!   hal-c2-ljos --version
 //!   hal-c2-ljos --audit [--matrix M] [--rules A,B] [--touch] [--act BOOL] [--load]
@@ -18,7 +18,7 @@
 //! HAL_C2_NODE_BIN, else `node`, is only what the MC runs its
 //! JavaScript sidecars on). `--url` has the host pair with the MC a
 //! pairing link names instead. What the command line passes that is
-//! not a folder goes to the host.
+//! neither a folder nor a `hal-c2:` link goes to the host.
 //!
 //! `--mc-origin` and `--mc-token` (HAL_C2_MC_ORIGIN, HAL_C2_MC_TOKEN)
 //! connect to an MC without a host, and `--pair` spends a pairing link on
@@ -26,8 +26,11 @@
 //!
 //! A folder named while the app already runs on this home goes to that
 //! window, which adds it as a project (or finds it) and starts a thread
-//! there, and this launch ends (src/single_instance.rs). The app's own
-//! folders open once the MC's first snapshot is in.
+//! there, and this launch ends (src/single_instance.rs). A `hal-c2:` link
+//! (a prompt or thread link, which the installed app's desktop entry
+//! registers for) goes the same way and opens as a link the app is shown
+//! does. The app's own folders and links open once the MC's first snapshot
+//! is in.
 //!
 //! What the shell keeps (the client cache, its drafts) is under
 //! `--home-dir`, or the XDG directories (`hal-c2-dev` ones with `--dev`),
@@ -148,6 +151,9 @@ struct Options {
     licenses_given: bool,
     /// The folders the launch names, as absolute paths.
     folders: Vec<String>,
+    /// The HAL-C2 links the launch names (`hal-c2://...`), as the desktop
+    /// passes the app it registered for the scheme.
+    links: Vec<String>,
     /// Where later launches reach this one (the home's state directory).
     state_dir: PathBuf,
 }
@@ -198,6 +204,7 @@ fn parse() -> Result<Options, String> {
         host: desktop_host::Options::default(),
         licenses_given: false,
         folders: Vec::new(),
+        links: Vec::new(),
         state_dir: PathBuf::new(),
     };
     let executable_dir = std::env::current_exe()
@@ -329,8 +336,11 @@ fn parse() -> Result<Options, String> {
     if !o.licenses_given {
         o.launch.licenses_manifest = Some(desktop_host::default_licenses(&executable_dir, RELEASE));
     }
-    // The folders are the shell's own; the rest is the host's (connect_to).
+    // The links and folders are the shell's own; the rest is the host's
+    // (connect_to).
+    let (links, positional) = hal_c2_shell::launch_links(&positional);
     let (folders, rest) = hal_c2_shell::launch_folders(&positional);
+    o.links = links;
     o.folders = folders;
     o.host.arguments = rest;
     if o.render.is_some() && o.screenshot.is_some() {
@@ -388,16 +398,14 @@ fn main() -> ExitCode {
     // A launch asked for a picture draws its own window instead, of the MC
     // as it is: it adds no projects and starts no threads.
     let picture = options.screenshot.is_some() || options.render.is_some() || options.audit.on;
-    if picture && !options.folders.is_empty() {
+    let launched = [options.folders.as_slice(), options.links.as_slice()].concat();
+    if picture && !launched.is_empty() {
         eprintln!(
-            "hal-c2-ljos: a picture opens no folders, so not {}",
-            options.folders.join(", ")
+            "hal-c2-ljos: a picture opens no folders or links, so not {}",
+            launched.join(", ")
         );
     }
-    if !picture
-        && !options.folders.is_empty()
-        && single_instance::forward(&options.state_dir, &options.folders)
-    {
+    if !picture && !launched.is_empty() && single_instance::forward(&options.state_dir, &launched) {
         return ExitCode::SUCCESS;
     }
     // A failed start still gets its picture when one was asked for.
@@ -1264,7 +1272,8 @@ fn run(app: App, options: Options) -> Result<(), String> {
             connection.open(origin, &options.mc_token)?;
         }
         let mc: Rc<dyn Mc> = connection.clone();
-        // Later launches on this home hand their folders to this window.
+        // Later launches on this home hand their folders and links to this
+        // window.
         let folders_handle = handle.clone();
         let listener = single_instance::listen(&options.state_dir, move |folders| {
             let _ = folders_handle.send_blocking(Message::Folders(folders));
@@ -1294,7 +1303,7 @@ fn run(app: App, options: Options) -> Result<(), String> {
                 // Kept for as long as messages come: the socket closes
                 // with it.
                 let _ = &listener;
-                hal_c2_shell::open_folders(engine, &folders);
+                hal_c2_shell::open_launched(engine, &folders);
             }
             Message::Quit => engine.request_quit(),
         });
@@ -1328,13 +1337,15 @@ fn run(app: App, options: Options) -> Result<(), String> {
             host.start();
             *host_slot.borrow_mut() = Some(host);
         }
-        // The app's own folders, once the MC's first snapshot is in.
+        // The app's own folders and links, once the MC's first snapshot is
+        // in.
         let folders = options.folders.clone();
         if !folders.is_empty() {
             hal_c2_shell::when_active(&engine, move |engine| {
                 hal_c2_shell::open_folders(engine, &folders)
             });
         }
+        hal_c2_shell::open_links(&engine, options.links.clone());
         // desktop-qt's ShellWindows: `window.new`, the "New window"
         // command and the saved windows each show a root of their own.
         controller::set_window_opener(&engine, hal_c2_shell::runtime::open_window);

@@ -571,7 +571,7 @@ Feature: Checkpoints, diffs and rewinding
     And the checkpoint of run 1 is still the last valid checkpoint
 
   # Upstream #11340: a restore blocked by git's index lock ended with a generic error.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A rewind blocked by git's index lock says so
     Given runs 1 and 2 of "t1" completed with checkpoints
     And another git process holds the index lock of the workspace
@@ -646,7 +646,7 @@ Feature: Checkpoints, diffs and rewinding
 
   # Upstream #28957: a git failure such as a bad .git/config read as "not a repository", so the
   # turn's checkpoints were recorded as missing and its changed files disappeared without a word.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: A git failure while checkpointing is reported instead of recording the checkpoint as missing
     Given the thread's project is a git repository whose config git cannot read
     When a turn ends
@@ -722,7 +722,7 @@ Feature: Checkpoints, diffs and rewinding
     Then temporary staging is cleared and HEAD remains unchanged
 
   # Upstream #36308: reverting restores files marked skip-worktree.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Reverting restores files marked skip-worktree
     Given a tracked file marked skip-worktree changed after a checkpoint
     When the user restores the checkpoint's files
