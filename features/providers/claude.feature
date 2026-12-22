@@ -300,6 +300,14 @@ Feature: Claude
     Then Claude Code's models are offered in its order with its default marked
     And a thread saved on a model's full id shows the model that covers it
 
+  # New models keep landing behind the same aliases, so "Opus" alone does not say which
+  # version runs. Claude Code names it as each alias row's resolvedModel.
+  Scenario: A model Claude Code lists by an alias names the version it runs
+    Given the installed Claude lists its models
+    When the MC has read the Claude model list
+    Then "opus" names "claude-opus-5-5" as the model it runs
+    And a model Claude Code lists by its own id names no other
+
   Scenario: A model Claude Code lists keeps the options the manifest adds to it
     Given the installed Claude lists its models
     When the MC has read the Claude model list

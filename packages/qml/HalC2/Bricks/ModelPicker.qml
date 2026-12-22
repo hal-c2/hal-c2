@@ -1401,6 +1401,7 @@ AbstractButton {
                         }
 
                         Text {
+                            objectName: row.instance && row.model ? "modelPickerRowDetail:" + row.instance.instanceId + ":" + row.model.slug : ""
                             Layout.fillWidth: true
                             text: row.model && row.instance ? Picker.providerLabel(row.model, row.instance) : ""
                             color: control.muted

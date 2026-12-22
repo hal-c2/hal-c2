@@ -1781,10 +1781,17 @@ export function createComposer(options: ComposerOptions): Composer {
     option: ModelOption,
     marks: { favorite: boolean; hidden: boolean },
   ): SelectOption => {
-    const source = option.sourceLabel ?? option.providerLabel;
+    // Who bills the model, the version an alias runs, and whether the model is hidden.
+    const description = [
+      option.sourceLabel ?? option.providerLabel,
+      option.resolvedModel,
+      marks.hidden ? "hidden" : undefined,
+    ]
+      .filter(Boolean)
+      .join(" · ");
     return {
       label: marks.favorite ? `★ ${option.label}` : option.label,
-      description: marks.hidden ? `${source} · hidden` : source,
+      description,
       value: JSON.stringify({ instanceId: option.instanceId, model: option.model }),
     };
   };

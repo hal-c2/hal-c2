@@ -194,6 +194,7 @@ function sidebarStatus(thread: TuiThreadShell): ShellSidebarThreadStatus {
     case "awaiting-input":
       return "input";
     case "plan-ready":
+    case "waiting":
       return "waiting";
     case "working":
     case "connecting":

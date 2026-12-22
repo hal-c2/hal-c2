@@ -141,6 +141,7 @@
 #   https://github.com/pingdotgg/t3code/pull/36223
 #   https://github.com/pingdotgg/t3code/pull/27928
 #   https://github.com/pingdotgg/t3code/pull/36501
+#   apps/server-ex/lib/hal_c2/orchestration/applied_model.ex (the model a run's provider ran)
 
 @plugin-codex @mc
 Feature: Codex
@@ -1266,6 +1267,14 @@ Feature: Codex
     When Codex reroutes the turn to "gpt-5.4-mini"
     Then the run records "gpt-5.4-mini" as the model it ran on
     And the thread shows the notice "This turn runs on gpt-5.4-mini, not the selected gpt-5.4."
+
+  # Behind a proxy (CLIProxyAPI and the like) Codex names the model it asked for, not the one
+  # the upstream answered with. The proxy's response says which, but Codex does not pass it on.
+  @backlog @mc
+  Scenario: A Codex turn behind a proxy records the model the upstream answered with
+    Given Codex runs behind a proxy that answers "gpt-5.4" with "gpt-5.4-2026-11-01"
+    When a Codex turn settles
+    Then the run records "gpt-5.4-2026-11-01" as the model it ran on
 
   @mc
   Scenario: Codex without the HAL-C2 tools is given no HAL-C2 instructions

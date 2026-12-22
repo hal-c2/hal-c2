@@ -624,6 +624,8 @@ pub fn picker_instances(
                     "name": name,
                     "shortName": or_null(text(model, "shortName")),
                     "subProvider": or_null(text(model, "subProvider")),
+                    // The version an alias slug runs (Claude's `opus`).
+                    "resolvedModel": or_null(text(model, "resolvedModel")),
                     "isFavorite": favorite(model),
                     "isCustom": flag(model, "isCustom"),
                     "isNew": text(model, "badge") == "new",
