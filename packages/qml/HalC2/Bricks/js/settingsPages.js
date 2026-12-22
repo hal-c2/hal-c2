@@ -1,10 +1,16 @@
 .pragma library
 .import "settingsRows.js" as Rows
 
-// The settings sections, in order.
+// The headings the navigation lists its sections under, in order. A section
+// joins the group of its concern; what plugins bring has one of its own.
+var groups = ["App", "Agents", "Code", "Connections", "Plugins"];
+
+// The settings sections, in order (the navigation's is by `group` first).
 // Each section's page is <brick>.qml in this module and must also be listed in
 // SettingsHost.qml (checked by shell_tree::settings_host_matches_settings_pages_js).
 //
+//   group      the heading it is listed under, one of `groups`
+//   icon       its lucide icon in the navigation (js/lucide.js)
 //   action     dispatched instead of settings.navigate
 //   prefix     the section is every route under `to` (one MC plugin's settings
 //              at /settings/plugin/<environment>/<id>); not searched or offered
@@ -19,35 +25,36 @@
 //              a project), scope ("environment": set for all projects, not one), within
 //              (what opening it shows while the setting itself is hidden)}
 //   project    the section of the project being edited: listed first while a project
-//              is, and as `others` {label, detail} while every project is
+//              is, under a heading of its own, and by the names in `project` while
+//              every project is
 var sections = [
-    { to: "/settings/general", label: "General", brick: "GeneralSettings", rows: Rows.general,
+    { to: "/settings/general", label: "General", group: "App", icon: "settings", brick: "GeneralSettings", rows: Rows.general,
       keywords: "project grouping auto-resume snooze limited threads auto-settle merged inactive notifications time format response streaming whitespace diff layout proactive panels skills slash rich text composer collapse send shortcut follow-up provider update checks continue restarts origin worktree add project unpin archive delete confirmation quit text generation model legacy plan context window sidebar" },
     { to: "/settings/diagnostics", label: "Diagnostics", brick: "DiagnosticsSettings", under: "/settings/general",
       keywords: "diagnostics processes cpu memory kill signal sigint sigkill resource history traces spans failures logs folder" },
     { to: "/settings/open-source-licenses", label: "Open source licenses", brick: "OpenSourceLicenses", under: "/settings/general",
       keywords: "open source licenses licences notices third party attribution dependencies" },
-    { to: "/settings/appearance", label: "Appearance", brick: "AppearanceSettings", rows: Rows.appearance,
+    { to: "/settings/appearance", label: "Appearance", group: "App", icon: "palette", brick: "AppearanceSettings", rows: Rows.appearance,
       settings: [{ title: "Theme", targetId: "themes", keywords: "theme themes light dark system color scheme mode" }],
       keywords: "appearance theme themes light dark system color scheme contrast glass opacity environment identification diff colors composer context panel animations font size family smoothing custom editor" },
-    { to: "/settings/projects", label: "Project", brick: "ProjectSettings", requires: "projectSettings",
+    { to: "/settings/projects", label: "Project", group: "Code", icon: "folder", brick: "ProjectSettings", requires: "projectSettings",
       detail: "Name, icon, checkouts and how new threads start",
-      project: { label: "New threads", detail: "How new threads start on the selected environments" },
+      project: { label: "New threads", icon: "square-pen", detail: "How new threads start on the selected environments" },
       settings: [{ title: "Project overview", targetId: "identity", project: true, keywords: "name rename title icon emoji favicon checkouts remove" },
                  { title: "Default model", targetId: "model", keywords: "model provider new threads automatic" },
                  { title: "Project environment", targetId: "environment", keywords: "environment variables env dotenv .env mise direnv envrc mcp" },
                  { title: "Actions", targetId: "projectActions", keywords: "actions scripts commands setup dev test run hal-c2.json import" }],
       keywords: "project projects name rename title icon emoji favicon checkout checkouts remove delete default model permissions runtime mode workspace worktree submodules environment variables dotenv mise direnv new threads" },
-    { to: "/settings/keybindings", label: "Keybindings", brick: "KeybindingsSettings", action: "keybindings.open",
+    { to: "/settings/keybindings", label: "Keybindings", group: "App", icon: "keyboard", brick: "KeybindingsSettings", action: "keybindings.open",
       detail: "Shortcuts and when they apply", keywords: "keybindings shortcuts keys hotkeys conditions when recorder" },
-    { to: "/settings/plugins", label: "Plugins", brick: "PluginsSettings", requires: "plugins",
+    { to: "/settings/plugins", label: "Plugins", group: "Plugins", icon: "package", brick: "PluginsSettings", requires: "plugins",
       detail: "Add-ons for the sidebar, composer and status bar",
       keywords: "plugins plugin extensions add-ons addons installed disable enable remove load url unsigned errors failed slots" },
     { to: "/settings/plugin", label: "Plugin", brick: "PluginSettings", under: "/settings/plugins", prefix: true },
     // Snap Shot is the bundled snapshot plugin's; its settings page is the
     // plugin's (Settings → Plugins → Snap Shot, from the package). This
     // section is the same page for a client whose MC predates the plugin.
-    { to: "/settings/snap-shot", label: "SnapShots", brick: "SnapShotSettings",
+    { to: "/settings/snap-shot", label: "SnapShots", group: "Plugins", icon: "picture-in-picture-2", brick: "SnapShotSettings",
       detail: "Capture a window into your draft",
       // The capture options show while capture is on; until then a result opens at its switch.
       settings: [{ title: "Capture sound", targetId: "snapShot:sound", within: "snapShot:enabled", keywords: "sound audio play starts" },
@@ -55,52 +62,52 @@ var sections = [
                  { title: "Capture animations", targetId: "snapShot:animations", within: "snapShot:enabled", keywords: "animations animate draft" },
                  { title: "Include app text", targetId: "snapShot:accessibility", within: "snapShot:enabled", keywords: "accessibility text controls" }],
       keywords: "snapshot snapshots snap shot capture screenshot window shortcut sound flash animation portal accessibility" },
-    { to: "/settings/providers", label: "Providers", brick: "ProvidersSettings", requires: "providerSettings",
+    { to: "/settings/providers", label: "Providers", group: "Agents", icon: "bot", brick: "ProvidersSettings", requires: "providerSettings",
       detail: "Install, sign-in, versions and models",
       settings: [{ title: "Provider health check interval", targetId: "healthInterval", connected: true, keywords: "health check probe background refresh interval seconds" },
                  { title: "Usage providers", targetId: "hubs", connected: true, keywords: "usage limits cliproxyapi cli proxy hub accounts" }],
       keywords: "providers provider codex claude cursor grok opencode antigravity pi muse acp agents sign in sign out login logout account email enable disable update version models refresh binary path executable install" },
-    { to: "/settings/integrations", label: "Integrations", brick: "IntegrationsSettings", requires: "deviceSettings",
+    { to: "/settings/integrations", label: "Integrations", group: "Agents", icon: "smartphone", brick: "IntegrationsSettings", requires: "deviceSettings",
       detail: "Simulators, emulators, agent device access and Slack",
       keywords: "integrations devices device hub simulator emulator ios android xcode agent device access tools version update slack bot token socket mode manifest" },
-    { to: "/settings/mcp-connectors", label: "MCP connectors", brick: "McpConnectorsSettings",
+    { to: "/settings/mcp-connectors", label: "MCP connectors", group: "Agents", icon: "wrench", brick: "McpConnectorsSettings",
       detail: "MCP servers every agent session gets",
       keywords: "mcp connectors connector servers model context protocol stdio http github postgres browser tokens tools agents" },
-    { to: "/settings/sandboxes", label: "Review sandboxes", brick: "SandboxSettings", requires: "sandboxSettings",
+    { to: "/settings/sandboxes", label: "Review sandboxes", group: "Code", icon: "shield", brick: "SandboxSettings", requires: "sandboxSettings",
       detail: "Whether code reviews can run in OpenShell here",
       keywords: "review sandboxes sandbox openshell code review gateway podman docker container isolation install apple silicon intel mac" },
-    { to: "/settings/scheduled-tasks", label: "Scheduled Tasks", brick: "ScheduledTasksSettings", requires: "scheduledTasks",
+    { to: "/settings/scheduled-tasks", label: "Scheduled Tasks", group: "Agents", icon: "clock", brick: "ScheduledTasksSettings", requires: "scheduledTasks",
       detail: "Prompts sent to a project on a timer",
       keywords: "scheduled tasks schedule cron timer recurring daily weekdays interval prompt run now pause resume automation" },
-    { to: "/settings/source-control", label: "Source Control", brick: "SourceControlSettings", requires: "sourceControlSettings",
+    { to: "/settings/source-control", label: "Source Control", group: "Code", icon: "git-branch", brick: "SourceControlSettings", requires: "sourceControlSettings",
       detail: "Git, hosts, fetching and writing style",
       settings: [{ title: "Automatic Git fetch interval", targetId: "fetchInterval", scope: "environment", keywords: "git fetch background refresh remote branches interval" },
                  { title: "Writing style", targetId: "writingStyle", keywords: "commit messages pull request descriptions conventional commits" },
                  { title: "Follow change request templates", targetId: "templates", keywords: "pull request merge request template templates" }],
       keywords: "source control git jujutsu github gitlab forgejo azure bitbucket authenticated account fetch interval pull merge method squash rebase writing style conventional commits instructions templates writer model" },
-    { to: "/settings/storage", label: "Storage", brick: "StorageSettings", requires: "storageSettings",
+    { to: "/settings/storage", label: "Storage", group: "Code", icon: "database", brick: "StorageSettings", requires: "storageSettings",
       detail: "Worktree, artifact and log cleanup",
       keywords: "storage cleanup disk worktrees delete inactive merged unchanged browser artifacts captures rotated logs retention days temporary files tmp tmpdir folder" },
-    { to: "/settings/connections", label: "Connections", brick: "ConnectionsSettings", action: "connections.open",
+    { to: "/settings/connections", label: "Connections", group: "Connections", icon: "link", brick: "ConnectionsSettings", action: "connections.open",
       requires: "connections", detail: "Pairing links and clients",
       settings: [{ title: "Load balancing", targetId: "load-balancing", requires: "loadBalancing",
                    keywords: "automatic machine environment resources cpu memory capacity preference weight shared projects" }],
       keywords: "connections pairing link code clients revoke access remote" },
     // Only a client that receives its MC's pushes (apps/mobile) publishes `notifications`.
-    { to: "/settings/notifications", label: "Notifications", brick: "NotificationsSettings", requires: "notifications",
+    { to: "/settings/notifications", label: "Notifications", group: "App", icon: "bell", brick: "NotificationsSettings", requires: "notifications",
       detail: "Alerts, ongoing agent activity and quiet hours",
       keywords: "notifications notification alerts push unifiedpush ntfy distributor live activity ongoing card lock screen live update quiet hours do not disturb permission" },
     // Only a client that paired itself (apps/mobile) publishes `pairing`.
-    { to: "/settings/pairing", label: "Pairing", brick: "PairingSettings", requires: "pairing",
+    { to: "/settings/pairing", label: "Pairing", group: "Connections", icon: "monitor-smartphone", brick: "PairingSettings", requires: "pairing",
       detail: "The environment this device is paired with",
       keywords: "pairing paired environment machine address connection forget unpair sign out disconnect this device" },
     // Only a client that maintains its environments itself (apps/mobile) publishes `maintenance`.
-    { to: "/settings/maintenance", label: "Maintenance", brick: "MaintenanceSettings", requires: "maintenance",
+    { to: "/settings/maintenance", label: "Maintenance", group: "Connections", icon: "refresh-cw", brick: "MaintenanceSettings", requires: "maintenance",
       detail: "Environment and provider updates",
       keywords: "maintenance update updates upgrade version release channel server environment provider providers refresh codex claude" },
-    { to: "/settings/archived", label: "Archive", brick: "ArchivedThreads", requires: "archivedThreads",
+    { to: "/settings/archived", label: "Archive", group: "Agents", icon: "archive", brick: "ArchivedThreads", requires: "archivedThreads",
       detail: "Archived threads, unarchived or deleted", keywords: "archive archived threads unarchive restore delete" },
-    { to: "/settings/cluster", label: "Cluster", brick: "ClusterSettings", action: "cluster.open", requires: "cluster",
+    { to: "/settings/cluster", label: "Cluster", group: "Connections", icon: "server", brick: "ClusterSettings", action: "cluster.open", requires: "cluster",
       detail: "Machines, invites and joining", keywords: "cluster machines invite join remove tailscale" },
 ];
 
@@ -151,9 +158,18 @@ function available(state) {
     return listed;
 }
 
-// The navigation rows: the sections there are, less those opened from another.
+// The navigation rows: the sections there are, less those opened from another,
+// group by group, each {to, label, icon, action, group (its heading)}. The
+// project being edited comes first, in a group of its own.
 function navRows(state) {
-    return available(state).filter(function (section) { return !section.under; });
+    var inProject = projectScope(state);
+    var rows = available(state).filter(function (section) { return !section.under; }).map(function (section) {
+        return { to: section.to, label: section.label, icon: section.icon, action: section.action,
+                 group: inProject && section.project ? "This project" : section.group ?? groups[0] };
+    });
+    return ["This project"].concat(groups).reduce(function (listed, group) {
+        return listed.concat(rows.filter(function (row) { return row.group === group; }));
+    }, []);
 }
 
 // The settings a section's page holds, each {title, targetId (its objectName

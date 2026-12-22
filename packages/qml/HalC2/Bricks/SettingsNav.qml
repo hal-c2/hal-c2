@@ -8,8 +8,9 @@ import "js/settingsPages.js" as Pages
 import "js/settingsRows.js" as Rows
 
 // Settings navigation: sections, search, and a way back. The sections are
-// js/settingsPages.js, each listed once the state it needs is there. Picking
-// a section with an `action` dispatches it; any other navigates the route.
+// js/settingsPages.js, each listed under its group's heading once the state it
+// needs is there. Picking a section with an `action` dispatches it; any other
+// navigates the route.
 Rectangle {
     id: nav
 
@@ -30,15 +31,13 @@ Rectangle {
         const state = Shell.state;
         const offered = section => nav.leftOut.indexOf(section.to) < 0;
         if (query.length === 0) {
-            return Pages.navRows(state).filter(offered).map(section => ({
-                        result: false,
-                        to: section.to,
-                        label: section.label,
-                        action: section.action
-                    }));
+            return Pages.navRows(state).filter(offered).map(section => Object.assign({
+                        result: false
+                    }, section));
         }
         return Pages.searchRows(query, state, Keybindings.bindings, commands).filter(offered).map(section => ({
                     result: true,
+                    group: "",
                     to: section.to,
                     title: section.label,
                     sectionLabel: section.detail ?? section.label,
@@ -60,7 +59,7 @@ Rectangle {
     readonly property color unemphasizedSelectedBackground: Theme.palette.color("unemphasizedSelectedContentBackground", Theme.palette.color("sidebarRowSelected", "#2a2a30"))
     readonly property color selectedForeground: Theme.palette.color("selectedText", Theme.palette.color("accentForeground", "#ffffff"))
 
-    implicitWidth: 260
+    implicitWidth: 256
     color: Theme.palette.color("sidebar", "#0a0a0a")
 
     // What restoring this device's defaults resets, by name: the theme choice,
@@ -100,7 +99,7 @@ Rectangle {
 
     function focusRow(index) {
         list.currentIndex = Math.max(0, Math.min(index, list.count - 1));
-        if (list.currentItem) list.currentItem.forceActiveFocus();
+        if (list.currentItem) list.currentItem.row.forceActiveFocus();
     }
 
     // macOS: its top lies under the title bar (DefaultLayout.titleBand). The
@@ -184,12 +183,14 @@ Rectangle {
             objectName: "restoreDefaults"
             Layout.leftMargin: Theme.space.sm
             Layout.bottomMargin: Theme.space.sm
+            Layout.maximumWidth: nav.width - 2 * Theme.space.sm
             subtle: true
             // A quiet way back, not a call to action.
             font.weight: Font.Normal
             tint: Theme.palette.color("inkSecondary", "#b8bdc7")
             enabled: nav.changedLabels.length > 0
-            text: qsTr("Restore device defaults")
+            disabledReason: qsTr("This device's settings are all at their defaults")
+            text: qsTr("Restore defaults")
             onClicked: restoreDialog.open()
         }
 
@@ -201,7 +202,6 @@ Rectangle {
 
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.topMargin: 8
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             model: nav.rows
@@ -216,90 +216,134 @@ Rectangle {
                 const shown = nav.rows.findIndex(entry => !entry.result && entry.to === nav.currentSection);
                 currentIndex = Math.max(0, shown);
             }
-            Keys.onReturnPressed: if (currentItem) currentItem.clicked()
-            Keys.onEnterPressed: if (currentItem) currentItem.clicked()
-            Keys.onSpacePressed: if (currentItem) currentItem.clicked()
+            Keys.onReturnPressed: if (currentItem) currentItem.row.clicked()
+            Keys.onEnterPressed: if (currentItem) currentItem.row.clicked()
+            Keys.onSpacePressed: if (currentItem) currentItem.row.clicked()
 
-            delegate: ItemDelegate {
-                id: row
+            delegate: Column {
+                id: entry
 
                 required property var modelData
                 required property int index
-                objectName: "settingsRow" + index
-
-                readonly property bool isResult: modelData.result
-                readonly property bool current: !isResult && nav.currentSection === modelData.to
-                readonly property bool emphasized: current && row.Window.active
-                // The list's keyboard cursor, drawn while the list holds focus.
-                readonly property bool cursor: ListView.isCurrentItem && ListView.view.activeFocus
+                // The group this row is the first of. In the row, not a
+                // section.delegate: Ljós groups no plain rows by
+                // section.property (hal-c2/ljos-ui#1643).
+                readonly property string heading: !modelData.result && (index === 0 || nav.rows[index - 1]?.group !== modelData.group) ? modelData.group : ""
+                readonly property alias row: row
 
                 width: ListView.view.width
-                // TODO(hal-c2/ljos-ui#1303): follow macOS NSTableViewDefaultSizeMode (24 / 28 / 32) once exposed.
-                implicitHeight: isResult ? 48 : Theme.control.md
-                topPadding: 4
-                bottomPadding: 4
-                leftPadding: 16
-                rightPadding: 16
-                Accessible.name: isResult ? modelData.title : modelData.label
-                Keys.onReturnPressed: clicked()
-                Keys.onEnterPressed: clicked()
-                Keys.onDownPressed: nav.focusRow(index + 1)
-                Keys.onUpPressed: nav.focusRow(index - 1)
-                onClicked: row.modelData.action ? Shell.dispatch(row.modelData.action) : row.isResult && row.modelData.targetId ? Shell.dispatch("settings.openResult", {
-                    to: row.modelData.to,
-                    targetId: row.modelData.targetId
-                }) : Shell.dispatch("settings.navigate", {
-                    to: row.modelData.to
-                })
 
-                background: Rectangle {
-                    objectName: "settingsRowBackground"
-                    anchors.fill: parent
-                    anchors.leftMargin: Theme.space.sm
-                    anchors.rightMargin: Theme.space.sm
-                    radius: 6
-                    color: row.current ? (row.Window.active ? nav.selectedBackground : nav.unemphasizedSelectedBackground) : row.hovered || row.visualFocus || row.cursor ? Theme.palette.color("sidebarRowHover", "#1c1c21") : "transparent"
-                    border.color: Theme.palette.color("focus", "#3b82f6")
-                    border.width: row.cursor ? 1 : 0
+                Text {
+                    objectName: "settingsGroup:" + entry.heading
+                    width: parent.width
+                    visible: entry.heading.length > 0
+                    topPadding: entry.index === 0 ? 0 : Theme.space.md
+                    bottomPadding: Theme.space.xs
+                    leftPadding: Theme.space.lg
+                    rightPadding: Theme.space.lg
+                    text: entry.heading
+                    elide: Text.ElideRight
+                    color: nav.muted
+                    font.pixelSize: Theme.type.caption.size
+                    font.weight: Font.DemiBold
+                    Accessible.role: Accessible.Heading
+                    Accessible.name: entry.heading
                 }
 
-                // The row's spare height goes evenly to its lines, each
-                // centred in its share.
-                contentItem: ColumnLayout {
-                    spacing: 1
+                ItemDelegate {
+                    id: row
 
-                    Item {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        implicitHeight: rowTitle.implicitHeight
+                    readonly property var modelData: entry.modelData
+                    objectName: "settingsRow" + entry.index
 
-                        Text {
-                            id: rowTitle
+                    readonly property bool isResult: modelData.result
+                    readonly property bool current: !isResult && nav.currentSection === modelData.to
+                    readonly property bool emphasized: current && row.Window.active
+                    // The list's keyboard cursor, drawn while the list holds focus.
+                    readonly property bool cursor: entry.ListView.isCurrentItem && list.activeFocus
 
-                            width: parent.width
-                            y: Math.round((parent.height - height) / 2)
-                            text: row.isResult ? row.modelData.title : row.modelData.label
-                            color: row.emphasized ? nav.selectedForeground : nav.foreground
-                            font.pixelSize: Theme.type.body.size
-                            elide: Text.ElideRight
-                        }
+                    width: parent.width
+                    // TODO(hal-c2/ljos-ui#1303): follow macOS NSTableViewDefaultSizeMode (24 / 28 / 32) once exposed.
+                    implicitHeight: isResult ? Math.max(Theme.control.md + Theme.type.caption.lineHeight + Theme.space.xs, implicitContentHeight + topPadding + bottomPadding) : Theme.control.md
+                    topPadding: 4
+                    bottomPadding: 4
+                    leftPadding: 16
+                    rightPadding: 16
+                    Accessible.name: isResult ? modelData.title : modelData.label
+                    Keys.onReturnPressed: clicked()
+                    Keys.onEnterPressed: clicked()
+                    Keys.onDownPressed: nav.focusRow(entry.index + 1)
+                    Keys.onUpPressed: nav.focusRow(entry.index - 1)
+                    onClicked: row.modelData.action ? Shell.dispatch(row.modelData.action) : row.isResult && row.modelData.targetId ? Shell.dispatch("settings.openResult", {
+                        to: row.modelData.to,
+                        targetId: row.modelData.targetId
+                    }) : Shell.dispatch("settings.navigate", {
+                        to: row.modelData.to
+                    })
+
+                    background: Rectangle {
+                        objectName: "settingsRowBackground"
+                        anchors.fill: parent
+                        anchors.leftMargin: Theme.space.sm
+                        anchors.rightMargin: Theme.space.sm
+                        radius: 6
+                        color: row.current ? (row.Window.active ? nav.selectedBackground : nav.unemphasizedSelectedBackground) : row.hovered || row.visualFocus || row.cursor ? Theme.palette.color("sidebarRowHover", "#1c1c21") : "transparent"
+                        border.color: Theme.palette.color("focus", "#3b82f6")
+                        border.width: row.cursor ? 1 : 0
                     }
 
-                    Item {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        implicitHeight: rowSection.implicitHeight
-                        visible: row.isResult
+                    contentItem: RowLayout {
+                        spacing: Theme.space.sm
 
-                        Text {
-                            id: rowSection
-
-                            width: parent.width
-                            y: Math.round((parent.height - height) / 2)
-                            text: row.isResult ? row.modelData.sectionLabel : ""
+                        ShellIcon {
+                            visible: !row.isResult
+                            name: row.isResult ? "" : row.modelData.icon
+                            size: Theme.icon.md
                             color: row.emphasized ? nav.selectedForeground : nav.muted
-                            font.pixelSize: Theme.type.caption.size
-                            elide: Text.ElideRight
+                            Layout.alignment: Qt.AlignVCenter
+                        }
+
+                        // The row's spare height goes evenly to its lines, each
+                        // centred in its share.
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            spacing: 1
+
+                            Item {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                implicitHeight: rowTitle.implicitHeight
+
+                                Text {
+                                    id: rowTitle
+
+                                    width: parent.width
+                                    y: Math.round((parent.height - height) / 2)
+                                    text: row.isResult ? row.modelData.title : row.modelData.label
+                                    color: row.emphasized ? nav.selectedForeground : nav.foreground
+                                    font.pixelSize: Theme.type.body.size
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            Item {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                implicitHeight: rowSection.implicitHeight
+                                visible: row.isResult
+
+                                Text {
+                                    id: rowSection
+
+                                    width: parent.width
+                                    y: Math.round((parent.height - height) / 2)
+                                    text: row.isResult ? row.modelData.sectionLabel : ""
+                                    color: row.emphasized ? nav.selectedForeground : nav.muted
+                                    font.pixelSize: Theme.type.caption.size
+                                    elide: Text.ElideRight
+                                }
+                            }
                         }
                     }
                 }
