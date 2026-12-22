@@ -192,11 +192,7 @@ defmodule HalC2.Vcs do
 
     # Status lists paths from the repository's top, which a project nested in its
     # repository is not (upstream #20175): clients resolve them against `rootPath`.
-    root =
-      case Git.ok(cwd, ~w(rev-parse --show-toplevel)) do
-        {:ok, top} -> String.trim_trailing(top, "\n")
-        _ -> nil
-      end
+    {root, merging?} = top_and_merge(cwd)
 
     # Untracked and binary files have no line counts but are still changes.
     untracked = MapSet.new(untracked_paths(status))
@@ -231,6 +227,21 @@ defmodule HalC2.Vcs do
       "workingTree" => working_tree,
       "branchChanges" => branch_changes(cwd, branch.head, untracked, working_tree)
     }
+    |> then(&if(merging?, do: Map.put(&1, "mergeInProgress", true), else: &1))
+  end
+
+  # The repository's top, and whether a merge is in progress: one resolved to HEAD's
+  # tree leaves the working tree clean, and committing still concludes it (upstream
+  # #35778). Only a merge in progress sets `mergeInProgress`, so a status without one
+  # is unchanged on the wire.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp top_and_merge(cwd) do
+    with {:ok, out} <- Git.ok(cwd, ~w(rev-parse --show-toplevel --git-path MERGE_HEAD)),
+         [top, merge_head] <- String.split(out, "\n", trim: true) do
+      {top, File.regular?(Path.expand(merge_head, cwd))}
+    else
+      _ -> {nil, false}
+    end
   end
 
   # The Changes totals: the branch's own work, from where it left its base (the merge

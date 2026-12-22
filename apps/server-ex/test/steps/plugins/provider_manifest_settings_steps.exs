@@ -217,10 +217,10 @@ defmodule HalC2.Steps.Plugins.ProviderManifestSettings do
     context
   end
 
-  step "Claude asks for its binary path, home, auto-compact window and launch arguments from its manifest",
+  step "Claude asks for its binary path, home, auto-compact window, launch arguments and when to compact idle threads from its manifest",
        context do
     assert listed_keys(context, "claudeAgent") ==
-             ["binaryPath", "homePath", "autoCompactWindow", "launchArgs"]
+             ["binaryPath", "homePath", "autoCompactWindow", "launchArgs", "idleCompaction"]
 
     context
   end
