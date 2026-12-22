@@ -148,7 +148,8 @@ defmodule HalC2.Steps.Files.RemovingAndListingProjects do
     # 1 when HEAD does not contain it, 128 when the commit was never even fetched.
     assert {_, status} =
              System.cmd("git", ["merge-base", "--is-ancestor", context.upstream_head, "HEAD"],
-               cd: root
+               cd: root,
+               stderr_to_stdout: true
              )
 
     assert status in [1, 128]
@@ -348,7 +349,7 @@ defmodule HalC2.Steps.Files.RemovingAndListingProjects do
     context
   end
 
-  # The checkout becomes a clone of a new origin that someone else pushed to since.
+  # The checkout becomes a clone of a new origin (`bare`) that someone else pushed to since.
   defp behind(context, project) do
     Mc.ensure(HalC2.Settings)
     Mc.ensure({Registry, keys: :unique, name: HalC2.Vcs.Registry})
@@ -363,7 +364,7 @@ defmodule HalC2.Steps.Files.RemovingAndListingProjects do
     World.git!(Path.dirname(other), ["clone", "-q", origin, other])
     commit(other, "upstream")
     World.git!(other, ~w(push -q origin main))
-    Map.put(context, :upstream_head, head(other))
+    Map.merge(context, %{bare: origin, upstream_head: head(other)})
   end
 
   defp commit(root, message) do
