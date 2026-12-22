@@ -3,13 +3,18 @@ defmodule HalC2.RestartNotePropTest do
   A state machine over one thread whose turns finish with background work left running
   (a command, a subagent, a monitor, a monitor that runs for the life of the session, or
   a task the thread delegated),
-  that work ending, the idle release stopping the thread's session, and the MC
-  restarting (`Recovery.run/0`), as upstream #15604 asks:
+  that work ending, the idle release stopping the thread's session, whose process had died
+  (`Orchestration.release_session/1`), and the MC restarting (`Recovery.run/0`), as
+  upstream #15604 asks:
+
+  - a release ends that work, keeping the note a restart would: after it, a restart finds
+    nothing left to name; one made while the MC stops leaves the work to the next boot,
+    and one while a run is starting is refused;
 
   - a restart ends whatever of the finished latest turn's work was still running;
   - it asks to wake the thread about that work only when its session was not released
     before the stop (a released session's work was gone already, only its records left);
-  - the next turn the thread starts hears what the restart ended, once, naming each
+  - the next turn the thread starts hears what the restart or release ended, once, naming each
     piece of that work (the `<server_restart>` section `Handoff.plan/6` builds from the
     thread's `restartNote`), and the turn after it does not; a turn the restart's own
     continuation starts, whose message says so, consumes the note without repeating it;
@@ -34,6 +39,7 @@ defmodule HalC2.RestartNotePropTest do
   use PropCheck
   use PropCheck.StateM
 
+  alias HalC2.Orchestration
   alias HalC2.Orchestration.{Handoff, Recovery}
   alias HalC2.StreamState
 
@@ -84,7 +90,7 @@ defmodule HalC2.RestartNotePropTest do
   # runs: the ordinal of the thread's last run; last: that of its last turn; open: the
   # last turn's work still running, as the agent would hear it named (nil for a
   # session-long monitor); released: the session was stopped since; note: the work the
-  # next turn hears the restart ended; wake: a wake run still starting; sent: a run of
+  # next turn hears the restart or release ended; wake: a wake run still starting; sent: a run of
   # the user's message still starting; held: the runs of such messages a restart held.
   def initial_state,
     do: %{
@@ -114,7 +120,7 @@ defmodule HalC2.RestartNotePropTest do
           do: [],
           else: [{2, {:call, __MODULE__, :wake, [state.runs + 1]}}]
         ) ++
-        if(state.runs == 0, do: [], else: [{2, {:call, __MODULE__, :release, []}}]) ++
+        if(state.runs == 0, do: [], else: [{2, {:call, __MODULE__, :release, [boolean()]}}]) ++
         if(state.open == [], do: [], else: [{2, {:call, __MODULE__, :end_work, [state.last]}}])
     )
   end
@@ -146,7 +152,14 @@ defmodule HalC2.RestartNotePropTest do
   def next_state(state, _result, {:call, _, :wake, [n]}), do: %{state | runs: n, wake: n}
   def next_state(state, _result, {:call, _, :send, [n]}), do: %{state | runs: n, sent: n}
 
-  def next_state(state, _result, {:call, _, :release, _}), do: %{state | released: true}
+  def next_state(state, _result, {:call, _, :release, [stopping?]}) do
+    cond do
+      starting?(state) -> state
+      stopping? -> %{state | released: true}
+      true -> %{state | released: true, open: [], note: noted(state)}
+    end
+  end
+
   def next_state(state, _result, {:call, _, :end_work, _}), do: %{state | open: []}
 
   def next_state(state, _result, {:call, _, :restart, _}) do
@@ -161,8 +174,16 @@ defmodule HalC2.RestartNotePropTest do
   # A run is still starting, so the thread starts no other.
   defp starting?(state), do: state.wake != nil or state.sent != nil
 
-  # The work a restart ends that the agent hears named.
+  # The work a restart or release ends that the agent hears named.
   defp ended(state), do: Enum.reject(state.open, &is_nil/1)
+
+  # What the next turn hears once that work is ended.
+  defp noted(state), do: if(ended(state) == [], do: state.note, else: ended(state))
+
+  defp noted?(nil, note), do: note == nil
+
+  defp noted?(work, note),
+    do: is_binary(note) and Enum.all?(work, &String.contains?(note, &1))
 
   def postcondition(state, {:call, _, :turn, [_, _, how]}, context) do
     case if(how == :continuation, do: nil, else: state.note) do
@@ -183,17 +204,21 @@ defmodule HalC2.RestartNotePropTest do
         sent: sent
       }) do
     work = ended(state)
-    expected_note = if work == [], do: state.note, else: work
     held = if state.sent, do: [state.sent | state.held], else: state.held
 
     running == [] and woken == (work != [] and not state.released) and
       Enum.all?(wakes, &(&1 == "cancelled")) and
       sent == Map.new(held, &{&1, {"queued", true, false}}) and
-      case expected_note do
-        nil -> note == nil
-        work -> is_binary(note) and Enum.all?(work, &String.contains?(note, &1))
-      end and
+      noted?(noted(state), note) and
       not String.contains?(note || "", "Keep the session")
+  end
+
+  def postcondition(state, {:call, _, :release, [stopping?]}, {reply, note, running}) do
+    cond do
+      starting?(state) -> reply == :busy and noted?(state.note, note)
+      stopping? -> reply == :ok and noted?(state.note, note)
+      true -> reply == :ok and noted?(noted(state), note) and running == []
+    end
   end
 
   def postcondition(_state, _call, _result), do: true
@@ -335,9 +360,16 @@ defmodule HalC2.RestartNotePropTest do
     )
   end
 
-  # The idle release stops the thread's session (`Orchestration.release_session/1`).
-  def release do
-    commit([{"provider-session", @session, %{"status" => "stopped"}}])
+  # The idle release stops the thread's session, whose process is gone, or a shutdown
+  # does (`stopping?`). Returns its answer, the note the next turn hears, and the work
+  # still marked running.
+  def release(stopping?) do
+    HalC2.Streams.flush_shell(@thread)
+    if stopping?, do: Recovery.leaving(true)
+    reply = Orchestration.release_session(@thread)
+    if stopping?, do: Recovery.leaving(false)
+    state = stream()
+    {reply, StreamState.get(state, "thread")[@thread]["restartNote"], running(state)}
   end
 
   # The MC stops and boots again. Returns whether boot kept the thread to wake about
@@ -353,13 +385,6 @@ defmodule HalC2.RestartNotePropTest do
 
     :ok = Recovery.continue()
     state = stream()
-
-    running =
-      for item <- StreamState.list(state, "turn-item"),
-          item["status"] == "running",
-          not match?(%{"persistent" => true}, item["input"]),
-          not String.starts_with?(item["nodeId"] || "", "task:"),
-          do: item["id"]
 
     items = StreamState.get(state, "turn-item")
 
@@ -377,7 +402,7 @@ defmodule HalC2.RestartNotePropTest do
           )
         ),
       note: StreamState.get(state, "thread")[@thread]["restartNote"],
-      running: running,
+      running: running(state),
       wakes:
         for(
           %{"userMessageId" => "message:wake-" <> _} = run <- StreamState.list(state, "run"),
@@ -390,7 +415,7 @@ defmodule HalC2.RestartNotePropTest do
 
   defp setup do
     {:ok, _} =
-      HalC2.Orchestration.dispatch(%{
+      Orchestration.dispatch(%{
         "type" => "thread.create",
         "threadId" => @thread,
         "projectId" => "project-1",
@@ -467,6 +492,15 @@ defmodule HalC2.RestartNotePropTest do
       )
 
     :ok
+  end
+
+  # The work still marked running that a restart or release ends.
+  defp running(state) do
+    for item <- StreamState.list(state, "turn-item"),
+        item["status"] == "running",
+        not match?(%{"persistent" => true}, item["input"]),
+        not String.starts_with?(item["nodeId"] || "", "task:"),
+        do: item["id"]
   end
 
   defp stream, do: HalC2.Streams.Server.state(HalC2.Streams.ensure(@thread))

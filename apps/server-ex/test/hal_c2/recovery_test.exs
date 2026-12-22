@@ -284,6 +284,35 @@ defmodule HalC2.Orchestration.RecoveryTest do
     assert StreamState.get(state, "thread")["t2"]["restartNote"] =~ "Review the diff"
   end
 
+  test "ending a dead process's work between boots tells the next turn what ended" do
+    at = "2026-09-23T10:00:00.000Z"
+
+    {:ok, _} =
+      HalC2.Streams.commit("t4", :thread, [
+        {"thread", "t4",
+         %{"s" => %{"id" => "t4", "title" => "Child", "createdAt" => at, "updatedAt" => at}}},
+        {"run", "r1",
+         %{"s" => %{"id" => "r1", "ordinal" => 1, "status" => "completed", "completedAt" => at}}},
+        {"turn-item", "i1",
+         %{
+           "s" => %{
+             "id" => "i1",
+             "runId" => "r1",
+             "type" => "command_execution",
+             "input" => "npm run dev",
+             "status" => "running",
+             "ordinal" => 0
+           }
+         }}
+      ])
+
+    assert Recovery.end_orphaned_work("t4") == 1
+    state = HalC2.Streams.Server.state(HalC2.Streams.ensure("t4"))
+    assert StreamState.get(state, "turn-item")["i1"]["status"] == "interrupted"
+    assert StreamState.get(state, "thread")["t4"]["restartNote"] =~ "npm run dev"
+    assert Recovery.end_orphaned_work("t4") == 0
+  end
+
   test "a delegated task is left running at boot, as it settles with its own thread" do
     :ok = HalC2.Shell.subscribe(self())
     at = "2026-09-23T10:00:00.000Z"
