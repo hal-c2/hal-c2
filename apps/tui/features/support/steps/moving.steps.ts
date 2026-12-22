@@ -378,7 +378,7 @@ step(
 );
 
 // The link opened nothing: the thread the user followed it from is still the one shown.
-step("nothing opens", async (ctx: MovingWorld) => {
+step("the thread the link was followed from stays open", async (ctx: MovingWorld) => {
   await settle(ctx);
   expect(ctx.host!.state.get("page")).toMatchObject({
     kind: "thread",

@@ -378,7 +378,7 @@ Feature: Moving a thread and its agent to another machine
       And "Alpha" has since moved to "desktop", which this client cannot reach
       When the user follows the link
       Then the user is told the thread is on "desktop", which cannot be reached from here
-      And nothing opens
+      And the thread the link was followed from stays open
 
     # A machine that is connected but has sent no list yet will list the thread in a moment.
     @shared @backlog-desktop @backlog-mobile
@@ -387,7 +387,7 @@ Feature: Moving a thread and its agent to another machine
       And "Alpha" has since moved to "desktop", which is still loading its list
       When the user follows the link
       Then the user is told "desktop" is still loading and to try again in a moment
-      And nothing opens
+      And the thread the link was followed from stays open
 
     @shared @backlog-mobile @priority-low
     Scenario: A notification from before the move opens the thread where it lives now
