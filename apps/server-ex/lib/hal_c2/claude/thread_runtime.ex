@@ -1270,6 +1270,7 @@ defmodule HalC2.Claude.ThreadRuntime do
         # it found it, as a refused turn does (`unsent/2`), and the next run resumes
         # the conversation.
         state.turn && prompt_unstarted?(state) ->
+          HalC2.ProviderCli.failover(Map.get(state, :started), reason)
           unsent(state, state.turn)
           finish(state, "failed", exit_failure(reason))
           %{state | turn: nil, items: %{}, blocks: %{}, requests: %{}}
@@ -2112,7 +2113,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp open_session(%{session: nil} = state, %{fork: %{carried: true} = fork} = turn) do
     case ensure_session(state, turn) do
       {:ok, state} ->
-        if opened?(state.session),
+        if Map.get(state, :awaited) == state.session or opened?(state.session),
           do: {:ok, state, turn},
           else: handed_over(%{state | session: nil}, turn, fork)
 
@@ -2125,16 +2126,17 @@ defmodule HalC2.Claude.ThreadRuntime do
     with {:ok, state} <- ensure_session(state, turn), do: {:ok, state, turn}
   end
 
-  defp opened?(session), do: opening(session) == :ok
+  defp opened?(session), do: not match?({:ended, _}, opening(session))
 
-  # `:ok` once Claude answers `initialize` (or has not ended by the deadline), or
-  # `{:ended, reason}` for a process that ended first.
+  # `:ok` once Claude answers `initialize`, `{:ended, reason}` for a process that ended
+  # first, or `:waiting` for one that has done neither by the deadline: the turn goes on
+  # with it, but it has not shown that it works.
   defp opening(session) do
     receive do
       {:claude, ^session, {:initialized, _reply}} -> :ok
       {:EXIT, ^session, reason} -> {:ended, reason}
     after
-      20_000 -> :ok
+      Application.get_env(:hal_c2, :claude_opening_ms, 20_000) -> :waiting
     end
   end
 
@@ -2193,7 +2195,12 @@ defmodule HalC2.Claude.ThreadRuntime do
   # The version `claude --version` reports here, as the turn would run it.
   defp claude_version(turn) do
     [command | args] = command(turn)
-    env = Enum.to_list(HalC2.Settings.instance_env(Entities.instance(turn.ids)))
+    instance_env = HalC2.Settings.instance_env(Entities.instance(turn.ids))
+
+    env =
+      [command | args]
+      |> HalC2.ProviderCli.env(Enum.to_list(instance_env))
+      |> HalC2.Subprocess.Env.overlay()
 
     case System.cmd(command, args ++ ["--version"], env: env, stderr_to_stdout: true) do
       {out, 0} -> out |> String.split() |> List.first() |> semver()
@@ -2302,29 +2309,63 @@ defmodule HalC2.Claude.ThreadRuntime do
 
     case saved_session(turn) do
       :new ->
-        start_session(state, turn)
+        start_new(state, turn)
 
       :gone ->
-        start_session(Map.put(state, :fresh_start, true), new_conversation(turn))
+        start_new(Map.put(state, :fresh_start, true), new_conversation(turn))
 
       :resume ->
-        with {:ok, state} <- start_session(state, turn) do
-          case opening(state.session) do
-            :ok ->
-              {:ok, state}
+        with {:ended, reason, state} <- start_opened(state, turn, fn _started -> true end) do
+          cond do
+            resume_gone?(reason) ->
+              start_new(Map.put(state, :fresh_start, true), new_conversation(turn))
 
-            {:ended, reason} ->
-              if resume_gone?(reason),
-                do:
-                  start_session(
-                    Map.put(%{state | session: nil}, :fresh_start, true),
-                    new_conversation(turn)
-                  ),
-                else: {:error, reason}
+            HalC2.ProviderCli.failover(state.started, reason) == :next ->
+              ensure_session(state, turn)
+
+            true ->
+              {:error, reason}
           end
         end
     end
   end
+
+  # A new conversation's prompt goes to Claude without waiting for it to answer, unless
+  # this copy of it has yet to open a session while another is installed: one that ends
+  # first gives way to the next (`HalC2.ProviderCli`).
+  defp start_new(state, turn) do
+    with {:ended, reason, state} <-
+           start_opened(state, turn, &HalC2.ProviderCli.unproven?/1) do
+      if HalC2.ProviderCli.failover(state.started, reason) == :next,
+        do: start_new(state, turn),
+        else: {:error, reason}
+    end
+  end
+
+  # Starts a session and, where `wait?` says so of the copy it runs, waits for it to
+  # open. `{:ended, reason, state}` when the process ended first, while it was written to
+  # or after. `awaited` is the session waited for, whose answer is not to be waited for again.
+  defp start_opened(state, turn, wait?) do
+    with {:ok, state} <- start_session(state, turn) do
+      case wait?.(state.started) && opening(state.session) do
+        :ok ->
+          HalC2.ProviderCli.worked(state.started)
+          {:ok, Map.put(state, :awaited, state.session)}
+
+        {:ended, reason} ->
+          {:ended, reason, %{state | session: nil}}
+
+        :waiting ->
+          {:ok, Map.put(state, :awaited, state.session)}
+
+        false ->
+          {:ok, state}
+      end
+    end
+  end
+
+  # Whether the turn's Claude runs on this machine as the user would run it, in no sandbox.
+  defp here?(turn), do: Map.get(turn, :contain) == nil and Map.get(turn, :sandbox) != true
 
   # Claude Code's account of a resume it cannot make at all: the session, or the
   # message to resume it at, is not in its transcripts.
@@ -2506,10 +2547,13 @@ defmodule HalC2.Claude.ThreadRuntime do
 
     # One read of the binary path, for both the check and the launch.
     claude = claude(turn)
+    instance = Entities.instance(turn.ids)
 
     with {:ok, opts} <- in_sandbox(opts, turn, state, claude),
          :ok <- startable(claude, opts[:env], opts[:cd], turn),
-         {:ok, session} <- Session.start_link(opts) do
+         started = if(here?(turn), do: HalC2.ProviderCli.starting(instance, claude)),
+         {:started, {:ok, session}, _} <-
+           {:started, Session.start_link([cli: started] ++ opts), started} do
       spent =
         if Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true,
           do: Budget.new(opts[:resume] != nil)
@@ -2521,7 +2565,16 @@ defmodule HalC2.Claude.ThreadRuntime do
            permission_mode: permission_mode(turn),
            launch: launch,
            sandbox_spent: spent
-       }}
+       }
+       # Which `claude` it is, for what its end says of it. A runtime adopted from before
+       # an upgrade has none.
+       |> Map.put(:started, started)}
+    else
+      {:started, {:error, reason}, started} ->
+        {:ended, reason, Map.put(state, :started, started)}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -2665,10 +2718,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # That `claude` itself, which `startable/4` checks: not the `env` it may run through.
   defp claude(turn) do
-    turn.ids
-    |> Entities.instance()
-    |> HalC2.Settings.instance_command(HalC2.Claude.Provider.default_command())
-    |> HalC2.Claude.Provider.resolve_command()
+    turn.ids |> Entities.instance() |> HalC2.Claude.Provider.command()
   end
 
   # A fork's first turn resumes the source session at the fork point, as a new session.

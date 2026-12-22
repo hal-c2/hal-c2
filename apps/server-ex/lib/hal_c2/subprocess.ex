@@ -91,17 +91,26 @@ defmodule HalC2.Subprocess do
   @doc """
   Starts `cmd`. A one-argument `cmd` receives the durable directory before launch, or
   `nil` for an owned process, and returns the argv; launch files can be made there first.
+  An Omarchy dispatcher that is to find the CLI that works must be named in a list.
+  `:cli` is that CLI, as `HalC2.ProviderCli.starting/2` gave it when the start began.
   """
   @spec start(command, keyword) :: {:ok, t} | {:error, term}
   def start(cmd, opts \\ []) do
     {durable, opts} = Keyword.pop(opts, :durable)
     {contain, opts} = Keyword.pop(opts, :contain)
+    {cli, opts} = Keyword.pop(opts, :cli)
     contain = if opts[:sandbox], do: nil, else: contain
+    # Before the agent sandbox wraps the program, which shows it what is on its PATH. A
+    # remote sandbox takes no `:env`.
+    opts = if is_list(cmd) && !opts[:sandbox], do: finding_cli(cmd, opts, cli), else: opts
 
     with {:ok, cmd, opts} <- contained(cmd, opts, contain),
          {:ok, sub} <- start(cmd, opts, durable, contain),
          do: still_open(sub, contain)
   end
+
+  defp finding_cli(cmd, opts, cli),
+    do: Keyword.put(opts, :env, HalC2.ProviderCli.env(cmd, Enum.to_list(opts[:env] || []), cli))
 
   # A review that closed after its program's listener opened, before the program ran:
   # its close deletes the binding before `kill_thread/2` lists the thread's programs, so

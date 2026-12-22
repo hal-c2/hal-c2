@@ -27,6 +27,10 @@ config :hal_c2, claude_default_command: ["hal-c2-test-no-claude"]
 # No test runs this machine's `codex`; tests that need one set `:codex_command` to a fake.
 config :hal_c2, codex_default_command: ["hal-c2-test-no-codex", "app-server"]
 
+# Nothing asks this machine's mise which CLIs it runs; tests that need it set a fake. The
+# test helpers leave the machine's own PATH out of the search (`:provider_cli_skip_dirs`).
+config :hal_c2, provider_cli_mise: false
+
 # Triage never fetches HAL-C2's source from GitHub; tests that fetch point this at a
 # local repository.
 config :hal_c2, triage_source_url: "hal-c2-test-no-triage-source"

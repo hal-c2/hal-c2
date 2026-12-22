@@ -10,10 +10,18 @@ ExUnit.start(exclude: [:slow])
 
 # Keep the MC's git include, if we run inside one, out of the tests.
 HalC2.Test.GitEnv.scrub()
+HalC2.Test.ClaudeEnv.scrub()
 
 # Before anything starts distribution: reaches the MCs a test names as members do
 # (`HalC2.Prop.Epmd`), and every other node as `:erl_epmd` does.
 Application.put_env(:kernel, :epmd_module, HalC2.Prop.Epmd)
+
+# Only the CLIs a model puts on the PATH are candidates, never this machine's own.
+Application.put_env(
+  :hal_c2,
+  :provider_cli_skip_dirs,
+  String.split(System.get_env("PATH") || "", ":")
+)
 
 # Scratch homes sit in `tmp` inside the checkout; git must not find the checkout from them.
 System.put_env("GIT_CEILING_DIRECTORIES", Path.expand("../tmp", __DIR__))
