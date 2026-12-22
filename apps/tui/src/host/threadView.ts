@@ -281,8 +281,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const resetMs = resetAt ? Date.parse(resetAt) : Number.NaN;
     // Offered only when the reset is after the run stopped: the MC refuses to arm a past reset.
     const stoppedMs = Date.parse(row.latestTurn?.completedAt ?? row.updatedAt);
-    const same =
-      row.limitRecovery?.runId === row.latestTurn?.turnId && row.limitRecovery?.resetAt === resetAt;
+    const recovery = row.limitRecovery;
+    const same = recovery?.runId === row.latestTurn?.turnId && recovery?.resetAt === resetAt;
     return {
       message,
       key,
@@ -293,7 +293,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
               code: row.lastErrorCode ?? null,
               resume:
                 row.latestTurn && resetAt && resetMs > stoppedMs
-                  ? { scheduled: same && row.limitRecovery?.autoResume === true }
+                  ? {
+                      threadId: detail.id,
+                      runId: row.latestTurn.turnId,
+                      resetAt,
+                      scheduled: same && recovery?.autoResume === true,
+                    }
                   : null,
             }
           : null,
@@ -1304,25 +1309,36 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         return true;
       }
       case "timeline.limit.resume": {
-        const turn = detail ? shellThread(detail.id)?.latestTurn : null;
-        const usage = threadError()?.usageLimit;
-        if (!detail || !turn || !usage?.resume || !usage.resetAt) return true;
-        const autoResume = !usage.resume.scheduled;
-        const id = detail.id;
-        void client
-          .setLimitRecovery(id, { runId: turn.turnId, resetAt: usage.resetAt, autoResume })
-          .then(
-            () =>
-              store.setStatus(
-                autoResume ? "Resuming when the limit resets." : "Resume at the reset cancelled.",
-                "success",
-              ),
-            (error) =>
-              store.setStatus(
-                `Not set: ${error instanceof Error ? error.message : String(error)}`,
-                "error",
-              ),
-          );
+        // The choice the line showed, for the run and reset it showed: never toggled again
+        // here, so a change another device made since cannot turn it into its opposite.
+        const threadId = field(payload, "threadId");
+        const runId = field(payload, "runId");
+        const resetAt = field(payload, "resetAt");
+        const autoResume = field(payload, "autoResume");
+        if (
+          typeof threadId !== "string" ||
+          typeof runId !== "string" ||
+          typeof resetAt !== "string" ||
+          typeof autoResume !== "boolean"
+        )
+          return true;
+        const row = shellThread(threadId);
+        if (row?.latestTurn?.turnId !== runId || row.usageLimitResetAt !== resetAt) {
+          store.setStatus("Not set: the thread has moved past that usage limit.", "error");
+          return true;
+        }
+        void client.setLimitRecovery(row.id, { runId, resetAt, autoResume }).then(
+          () =>
+            store.setStatus(
+              autoResume ? "Saved: resume at the reset." : "Saved: no resume at the reset.",
+              "success",
+            ),
+          (error) =>
+            store.setStatus(
+              `Not set: ${error instanceof Error ? error.message : String(error)}`,
+              "error",
+            ),
+        );
         return true;
       }
       case "timeline.error.recover": {

@@ -543,7 +543,7 @@ step(
     expect(callsTo(ctx, "setLimitRecovery").map((call) => call.args)).toEqual([
       ["t1", { runId: "run-limit", resetAt: ctx.limitReset, autoResume: false }],
     ]);
-    expect(statusText(ctx)).toBe("Resume at the reset cancelled.");
+    expect(statusText(ctx)).toBe("Saved: no resume at the reset.");
     // The MC drops it, and the line goes back to offering the resume.
     await showLimitRow(ctx, false);
     const screen = await snapshot(ctx);

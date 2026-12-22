@@ -112,8 +112,16 @@ export interface TimelineError {
   readonly usageLimit: {
     readonly resetAt: string | null;
     readonly code?: string | null;
-    /** Resuming at the reset: offered once the agent said when it is, `scheduled` once chosen. */
-    readonly resume?: { readonly scheduled: boolean } | null;
+    /**
+     * Resuming at `resetAt` after run `runId`: offered once the agent said when the limit
+     * resets, `scheduled` while the MC will carry the choice out.
+     */
+    readonly resume?: {
+      readonly threadId: string;
+      readonly runId: string;
+      readonly resetAt: string;
+      readonly scheduled: boolean;
+    } | null;
   } | null;
   /** The user dismissed this failure (its run and message); another one shows again. */
   readonly dismissed: boolean;
@@ -548,6 +556,12 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
                     ),
                   ),
                   "timeline.limit.resume",
+                  {
+                    threadId: error.usageLimit.resume.threadId,
+                    runId: error.usageLimit.resume.runId,
+                    resetAt: error.usageLimit.resume.resetAt,
+                    autoResume: !error.usageLimit.resume.scheduled,
+                  },
                 ),
               ]
             : []),
