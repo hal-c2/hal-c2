@@ -605,6 +605,29 @@ fn a_call_says_how_it_ended() {
     assert_eq!(entry["statusLabel"], "Declined");
     assert_eq!(entry["label"], "Approval requested");
     assert_eq!(entry["detail"], "Run rm -rf dist?");
+    assert_eq!(entry.get("preview"), None, "no reply, no preview");
+}
+
+// providers/claude.feature: "A reply to a Claude subagent's approval goes to
+// the subagent": the decline's reply shows on the approval's row.
+#[test]
+fn a_declined_approval_shows_what_the_user_told_the_agent() {
+    let mut w = World::new();
+    w.open();
+    w.start_run(Some(0), "running");
+    w.set(
+        "runtime-request",
+        "request-1",
+        json!({"id": "request-1", "status": "resolved", "decision": "decline"}),
+    );
+    w.add_item(
+        "approval_request",
+        json!({"requestId": "request-1", "prompt": "Bash: npm test",
+            "feedback": "  run it in a safer manner \n"}),
+    );
+    let entry = w.last_entry();
+    assert_eq!(entry["statusLabel"], "Declined");
+    assert_eq!(entry["preview"], "You said: run it in a safer manner");
 }
 
 // tool-calls.feature: "A tool call's icon says what kind of work it was".

@@ -90,6 +90,44 @@ defmodule HalC2.StorageCleanupTest do
     path
   end
 
+  # The thread's latest run stopped at `at` on a usage limit that resets at `reset`.
+  defp limit_stop(id, at, reset) do
+    run = %{
+      "id" => "run-1",
+      "threadId" => id,
+      "ordinal" => 1,
+      "providerInstanceId" => "codex",
+      "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+      "rootNodeId" => "node-run-1",
+      "status" => "failed",
+      "requestedAt" => at,
+      "startedAt" => at,
+      "completedAt" => at
+    }
+
+    error = %{
+      "id" => "error-1",
+      "threadId" => id,
+      "runId" => "run-1",
+      "nodeId" => "node-run-1",
+      "type" => "error",
+      "status" => "failed",
+      "ordinal" => 2,
+      "failure" => %{"class" => "usage_limit", "message" => "limit", "resetAt" => reset},
+      "startedAt" => at,
+      "completedAt" => at,
+      "updatedAt" => at
+    }
+
+    {:ok, _} =
+      HalC2.Streams.commit(id, :thread, [
+        {"run", "run-1", %{"s" => run}},
+        {"turn-item", "error-1", %{"s" => error}}
+      ])
+
+    :ok = HalC2.Streams.flush_shell(id)
+  end
+
   test "a worktree whose branch is already in main goes; one with changes stays", %{repo: repo} do
     settings(%{"worktreeUnchanged" => true})
     gone = thread(repo, "th-1", @settled)
@@ -457,40 +495,7 @@ defmodule HalC2.StorageCleanupTest do
     at = DateTime.utc_now() |> DateTime.to_iso8601()
     reset = DateTime.utc_now() |> DateTime.add(1, :day) |> DateTime.to_iso8601()
 
-    run = %{
-      "id" => "run-1",
-      "threadId" => "th-limit",
-      "ordinal" => 1,
-      "providerInstanceId" => "codex",
-      "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
-      "rootNodeId" => "node-run-1",
-      "status" => "failed",
-      "requestedAt" => at,
-      "startedAt" => at,
-      "completedAt" => at
-    }
-
-    error = %{
-      "id" => "error-1",
-      "threadId" => "th-limit",
-      "runId" => "run-1",
-      "nodeId" => "node-run-1",
-      "type" => "error",
-      "status" => "failed",
-      "ordinal" => 2,
-      "failure" => %{"class" => "usage_limit", "message" => "limit", "resetAt" => reset},
-      "startedAt" => at,
-      "completedAt" => at,
-      "updatedAt" => at
-    }
-
-    {:ok, _} =
-      HalC2.Streams.commit("th-limit", :thread, [
-        {"run", "run-1", %{"s" => run}},
-        {"turn-item", "error-1", %{"s" => error}}
-      ])
-
-    :ok = HalC2.Streams.flush_shell("th-limit")
+    limit_stop("th-limit", at, reset)
 
     # A put replaces the document, so both settings go in one.
     {_, version} = HalC2.Settings.get()
@@ -507,6 +512,41 @@ defmodule HalC2.StorageCleanupTest do
     assert kept(waiting) == "Thread is running or has pending work"
   end
 
+  # The settings leave the user's snooze be, and arm the thread without one of their own.
+  test "a limited thread snoozed by hand keeps its worktree before and after it is armed",
+       %{repo: repo} do
+    until = DateTime.utc_now() |> DateTime.add(1, :hour) |> DateTime.to_iso8601()
+    waiting = thread(repo, "th-hand", Map.put(@settled, "snoozedUntil", until))
+    at = DateTime.utc_now() |> DateTime.add(-1, :hour) |> DateTime.to_iso8601()
+
+    limit_stop(
+      "th-hand",
+      at,
+      DateTime.utc_now() |> DateTime.add(1, :day) |> DateTime.to_iso8601()
+    )
+
+    {_, version} = HalC2.Settings.get()
+
+    {:ok, _} =
+      HalC2.Settings.put(
+        %{"snoozeLimitedThreads" => true, "storageCleanup" => %{"worktreeUnchanged" => true}},
+        version
+      )
+
+    _ = :sys.get_state(HalC2.StorageCleanup, :infinity)
+    assert kept(waiting) == "Thread is running or has pending work"
+
+    assert [%{"threadId" => "th-hand"}] = HalC2.Orchestration.LimitRecovery.sweep()
+    :ok = HalC2.Streams.flush_shell("th-hand")
+    _ = :sys.get_state(HalC2.Shell)
+    {"thread", row} = HalC2.Shell.row(node(), "th-hand")
+    assert %{"snoozedUntil" => ^until, "limitRecovery" => %{"snooze" => false}} = row
+
+    :ok = HalC2.StorageCleanup.sweep()
+    assert File.exists?(waiting)
+    assert kept(waiting) == "Thread is running or has pending work"
+  end
+
   test "a usage limit whose reset is over a day past holds no worktree for auto-resume",
        %{repo: repo} do
     # Auto-resume arms only for a reset at most a day past, so this thread is never
@@ -515,40 +555,7 @@ defmodule HalC2.StorageCleanupTest do
     at = DateTime.utc_now() |> DateTime.add(-3, :day) |> DateTime.to_iso8601()
     reset = DateTime.utc_now() |> DateTime.add(-2, :day) |> DateTime.to_iso8601()
 
-    run = %{
-      "id" => "run-1",
-      "threadId" => "th-stale-limit",
-      "ordinal" => 1,
-      "providerInstanceId" => "codex",
-      "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
-      "rootNodeId" => "node-run-1",
-      "status" => "failed",
-      "requestedAt" => at,
-      "startedAt" => at,
-      "completedAt" => at
-    }
-
-    error = %{
-      "id" => "error-1",
-      "threadId" => "th-stale-limit",
-      "runId" => "run-1",
-      "nodeId" => "node-run-1",
-      "type" => "error",
-      "status" => "failed",
-      "ordinal" => 2,
-      "failure" => %{"class" => "usage_limit", "message" => "limit", "resetAt" => reset},
-      "startedAt" => at,
-      "completedAt" => at,
-      "updatedAt" => at
-    }
-
-    {:ok, _} =
-      HalC2.Streams.commit("th-stale-limit", :thread, [
-        {"run", "run-1", %{"s" => run}},
-        {"turn-item", "error-1", %{"s" => error}}
-      ])
-
-    :ok = HalC2.Streams.flush_shell("th-stale-limit")
+    limit_stop("th-stale-limit", at, reset)
 
     {_, version} = HalC2.Settings.get()
 

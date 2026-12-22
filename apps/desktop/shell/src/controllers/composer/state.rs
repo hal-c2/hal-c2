@@ -105,8 +105,12 @@ impl Composer {
         let (Some(_), Some(obj)) = (&thread, self.timeline) else {
             return state;
         };
-        let (answer_files, answer_comments) = kept::read(engine, |d| {
-            (d.answer_files.clone(), d.answer_excerpts.clone())
+        let (answer_files, answer_comments, replies) = kept::read(engine, |d| {
+            (
+                d.answer_files.clone(),
+                d.answer_excerpts.clone(),
+                d.approval_replies.clone(),
+            )
         });
         // A follow-up on its way to the MC, with what it carries.
         let on_the_way: Vec<(Obj, Vec<Json>)> = kept::read(engine, |d| {
@@ -206,14 +210,27 @@ impl Composer {
                     "detail".into(),
                     json!(if prompt.is_empty() { title } else { prompt }),
                 );
+                let options = if options.is_empty() {
+                    default_approval_options()
+                } else {
+                    Json::Array(options)
+                };
+                // A request the user can decline can be declined with a
+                // reply: what to tell the agent.
+                let declinable = options
+                    .as_array()
+                    .is_some_and(|all| all.iter().any(|o| o["decision"] == "decline"));
+                approval.insert("canReply".into(), json!(declinable));
                 approval.insert(
-                    "options".into(),
-                    if options.is_empty() {
-                        default_approval_options()
-                    } else {
-                        Json::Array(options)
-                    },
+                    "reply".into(),
+                    json!(
+                        replies
+                            .get(field(&approval, "requestId"))
+                            .cloned()
+                            .unwrap_or_default()
+                    ),
                 );
+                approval.insert("options".into(), options);
                 approvals.push(Json::Object(approval));
             }
             let mut questions = Vec::new();

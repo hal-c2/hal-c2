@@ -5,10 +5,11 @@ defmodule HalC2.ProjectClonesPropTest do
   and releases, one at the fetch and one at the checkout of the last file: a clone
   runs until it is let on, finish or fail, is cancelled, retried, or its project
   deleted; git reports progress; the user puts files of their own in a clone's folder
-  at any time; and threads are started in its project. A cancel can also be slow: a
-  helper git started outlives the killed git (a held gate, `CloneGate.hold/1`), so
-  git is not reported until the helper ends, and meanwhile threads are started in
-  the clone's project and other clones go on; none of it waits on that cancel.
+  at any time; and threads are started in its project. A cancel can also be slow: the
+  killed git is reported late (its Exile process is suspended, as for a git stuck in
+  a filesystem call) while a helper it started outlives it (a held gate,
+  `CloneGate.hold/1`), and meanwhile threads are started in the clone's project and
+  other clones go on; none of it waits on that cancel.
 
   The invariant under all of it is about the user's files: after every step each
   folder holds exactly what the model says, the user's files always and of the
@@ -111,7 +112,7 @@ defmodule HalC2.ProjectClonesPropTest do
 
   # clones: id => %{phase: :running | :stopping | :done | :failed | :cancelled |
   # :deleted, slot, stage: :fetch | :checkout}, the gate a running clone is held at;
-  # a stopping one is being cancelled, its git killed and a helper still running.
+  # a stopping one is being cancelled, its git killed but not reported yet.
   # made: the folders that exist; user: slot => the user's files in it;
   # wrote: slot => what of the clone's is in it.
   def initial_state,
@@ -421,21 +422,25 @@ defmodule HalC2.ProjectClonesPropTest do
     {{snapshot["phase"], snapshot["error"]}, listing()}
   end
 
-  # Cancels a clone whose git leaves a helper behind: the cancel waits, in a task,
-  # for that helper; this returns once git itself is gone.
+  # Cancels a clone whose git is reported late and leaves a helper behind: the cancel
+  # waits, in a task, for that report; this returns once git itself is gone.
   def slow_cancel(id) do
     gate = Process.get({:gate, id})
+    {git, _group} = :sys.get_state(ProjectClones).runs[id].git
+    :ok = :sys.suspend(git.pid)
+    Process.put({:git, id}, git.pid)
     CloneGate.hold(gate)
     Process.put({:cancel, id}, Task.async(fn -> ProjectClones.cancel(%{"projectId" => id}) end))
     CloneGate.await_gone(gate)
     {:stopping, listing()}
   end
 
-  # The helper ends; the cancel can finish.
-  # The cancel was still waiting for it.
+  # The helper ends and git is reported; the cancel can finish.
+  # The cancel was still waiting for the report.
   def let_go(id) do
     waiting = :sys.get_state(ProjectClones).runs[id].waiters != []
     CloneGate.let_go(Process.delete({:gate, id}))
+    :ok = :sys.resume(Process.delete({:git, id}))
     {{waiting, Task.await(Process.delete({:cancel, id}), 20_000)}, listing()}
   end
 

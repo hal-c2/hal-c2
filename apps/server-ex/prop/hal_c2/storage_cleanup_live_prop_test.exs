@@ -8,7 +8,8 @@ defmodule HalC2.StorageCleanupLivePropTest do
   (idle days, settled days, merged, unchanged; the choice, one of them unknown). An idle
   thread may have stopped on a usage limit, set to resume or snoozed until a reset that
   has not come, snoozed past a reset that has, or set to resume after a reset that came
-  since it stopped, which is resumed only within a day of it.
+  since it stopped, which is resumed only within a day of it; or be armed to do neither,
+  with the user's own snooze (which waits for the reset like the recovery's) or awake.
 
   A worktree is removed only when a rule applies, nothing is open or running, the
   choice counts nothing in it, no usage limit's reset waits to resume it, and its
@@ -64,19 +65,32 @@ defmodule HalC2.StorageCleanupLivePropTest do
     end
   end
 
+  # A limited thread mostly has nothing else that keeps its worktree, so what the limit
+  # says decides.
   defp scenario do
-    let {activity, settled, status, open, kinds, commit, rules, choice, limit} <-
+    let {activity, settled, status, open, kinds, commit, rules, choice, limit, only_limit?} <-
           {oneof([5, 2 * @day, 10 * @day]), oneof([nil, 10, 3 * @day]),
            frequency([{4, "idle"}, {1, "running"}]),
            frequency([{4, nil}, {1, :terminal}, {1, :session}]), subset(@kinds), boolean(),
            {oneof([nil, 1, 5]), oneof([nil, 1, 5]), boolean(), boolean()}, oneof(@choices),
-           frequency([{3, nil}, {1, :auto}, {1, :snoozed}, {1, :over}, {1, :auto_over}])} do
+           frequency([
+             {3, nil},
+             {1, :auto},
+             {1, :snoozed},
+             {1, :over},
+             {1, :auto_over},
+             {3, :by_hand},
+             {1, :by_hand_over},
+             {1, :awake}
+           ]), frequency([{3, true}, {1, false}])} do
+      only_limit? = limit != nil and only_limit?
+
       %{
         activity: activity,
         settled: settled,
-        status: status,
-        open: open,
-        kinds: kinds,
+        status: if(only_limit?, do: "idle", else: status),
+        open: if(only_limit?, do: nil, else: open),
+        kinds: if(only_limit?, do: [], else: kinds),
         commit: commit,
         rules: rules,
         choice: choice,
@@ -109,7 +123,7 @@ defmodule HalC2.StorageCleanupLivePropTest do
     cond do
       not enabled?(s) -> :untouched
       s.status != "idle" or s.open != nil -> :kept
-      s.limit in [:auto, :snoozed] -> :kept
+      s.limit in [:auto, :snoozed, :by_hand] -> :kept
       s.limit == :auto_over and auto_over_reset(s) < @day -> :kept
       Enum.any?(s.kinds, &(&1 in counted(s.choice))) -> :kept
       last != nil and last < 60 -> :kept
@@ -329,7 +343,7 @@ defmodule HalC2.StorageCleanupLivePropTest do
 
     reset =
       case s.limit do
-        :over -> ago.(div(s.activity, 2))
+        over when over in [:over, :by_hand_over] -> ago.(div(s.activity, 2))
         :auto_over -> ago.(auto_over_reset(s))
         _ -> DateTime.utc_now() |> DateTime.add(@day) |> DateTime.to_iso8601()
       end
@@ -364,11 +378,29 @@ defmodule HalC2.StorageCleanupLivePropTest do
     {:ok, _} =
       HalC2.Streams.commit("t", :thread, [
         {"run", "run-0", %{"s" => run}},
-        {"turn-item", "error-0", %{"s" => item}}
+        {"turn-item", "error-0", %{"s" => item}},
+        {"thread", "t", %{"s" => armed(s.limit, reset)}}
       ])
 
     :ok = HalC2.Streams.flush_shell("t")
   end
+
+  # Armed to neither resume nor snooze: snoozed by hand for an hour more, or awake.
+  defp armed(limit, reset) when limit in [:by_hand, :by_hand_over, :awake] do
+    until = DateTime.utc_now() |> DateTime.add(3600) |> DateTime.to_iso8601()
+
+    %{
+      "snoozedUntil" => if(limit != :awake, do: until),
+      "limitRecovery" => %{
+        "runId" => "run-0",
+        "resetAt" => reset,
+        "autoResume" => false,
+        "snooze" => false
+      }
+    }
+  end
+
+  defp armed(_limit, _reset), do: %{}
 
   defp end_case do
     if pid = Process.delete(:hub), do: Process.exit(pid, :kill)
