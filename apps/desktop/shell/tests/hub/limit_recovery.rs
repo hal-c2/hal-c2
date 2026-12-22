@@ -9,13 +9,14 @@ use crate::Hub;
 use crate::page::failure;
 
 /// The wall clock: 2026-09-21T14:13:20Z.
-const NOW_MS: f64 = 1_790_000_000_000.0;
+pub(crate) const NOW_MS: f64 = 1_790_000_000_000.0;
 const STOPPED: &str = "2026-09-21T13:13:20Z";
-const RESET: &str = "2026-09-21T15:13:20Z";
+pub(crate) const RESET: &str = "2026-09-21T15:13:20Z";
+const MOVED_ON: &str = "Not set: the thread has moved past that usage limit.";
 
 /// Thread `t1`, stopped on a usage limit that resets at `reset` (none: the
 /// agent did not say), with `extra` fields; `t2` beside it, ready.
-fn hub(reset: Option<&str>, extra: Json) -> Hub {
+pub(crate) fn hub(reset: Option<&str>, extra: Json) -> Hub {
     let hub = Hub::clustered();
     hub.engine.set_wall_clock_origin(Some(NOW_MS));
     hub.mc.set_ready(&hub.engine, true);
@@ -24,7 +25,7 @@ fn hub(reset: Option<&str>, extra: Json) -> Hub {
     hub
 }
 
-fn list(hub: &Hub, reset: Option<&str>, extra: Json, rev: i64) {
+pub(crate) fn list(hub: &Hub, reset: Option<&str>, extra: Json, rev: i64) {
     let mut limited = json!({"id": "t1", "projectId": "p1", "title": "T1", "latestRunId": "run-1",
         "status": "failed", "lastErrorClass": "usage_limit", "latestRunCompletedAt": STOPPED,
         "updatedAt": STOPPED});
@@ -48,13 +49,18 @@ fn list(hub: &Hub, reset: Option<&str>, extra: Json, rev: i64) {
     );
 }
 
-fn banner(hub: &Hub) -> Json {
+pub(crate) fn banner(hub: &Hub) -> Json {
     hub.published("limitRecovery")
+}
+
+/// A click on the resume control as the banner shows it now.
+fn resume(hub: &Hub) {
+    hub.dispatch("limitRecovery.resume", banner(hub)["resume"].clone());
 }
 
 /// The `limitRecovery` the last `thread.metadata.update` asked for, and its
 /// index in the MC's calls.
-fn last_update(hub: &Hub) -> Option<(usize, Json)> {
+pub(crate) fn last_update(hub: &Hub) -> Option<(usize, Json)> {
     hub.mc
         .calls
         .borrow()
@@ -89,6 +95,10 @@ fn a_limited_thread_offers_to_continue_or_snooze_until_the_reset() {
     assert_eq!(shown["scheduled"], false);
     assert_eq!(shown["snoozed"], false);
     assert_eq!(shown["error"], "");
+    assert_eq!(
+        shown["resume"],
+        json!({"threadKey": "env-1:t1", "runId": "run-1", "resetAt": RESET, "autoResume": true})
+    );
 
     // Another thread has no banner.
     hub.dispatch("thread.open", json!({"key": "env-1:t2"}));
@@ -98,7 +108,7 @@ fn a_limited_thread_offers_to_continue_or_snooze_until_the_reset() {
 #[test]
 fn continuing_and_snoozing_are_armed_by_the_mc_and_disarmed_again() {
     let hub = hub(Some(RESET), json!({}));
-    hub.dispatch("limitRecovery.resume", json!({}));
+    resume(&hub);
     let (index, update) = last_update(&hub).expect("the MC was asked");
     assert_eq!(
         update,
@@ -113,7 +123,7 @@ fn continuing_and_snoozing_are_armed_by_the_mc_and_disarmed_again() {
         2,
     );
     assert_eq!(banner(&hub)["scheduled"], true);
-    hub.dispatch("limitRecovery.resume", json!({}));
+    resume(&hub);
     assert_eq!(last_update(&hub).unwrap().1["autoResume"], false);
 
     hub.dispatch("limitRecovery.snooze", json!({}));
@@ -145,12 +155,12 @@ fn what_another_run_armed_is_not_this_ones() {
 #[test]
 fn a_refused_change_is_shown_until_the_next_one() {
     let hub = hub(Some(RESET), json!({}));
-    hub.dispatch("limitRecovery.resume", json!({}));
+    resume(&hub);
     let (index, _) = last_update(&hub).unwrap();
     hub.mc
         .reply(&hub.engine, index, Err(failure("The thread is gone")));
     assert_eq!(banner(&hub)["error"], "The thread is gone");
-    hub.dispatch("limitRecovery.resume", json!({}));
+    resume(&hub);
     assert_eq!(banner(&hub)["error"], "");
 }
 
@@ -164,7 +174,7 @@ fn without_a_reset_time_nothing_can_be_armed() {
     );
     assert_eq!(shown["canSchedule"], false);
     assert_eq!(shown["canSnooze"], false);
-    hub.dispatch("limitRecovery.resume", json!({}));
+    resume(&hub);
     hub.dispatch("limitRecovery.snooze", json!({}));
     assert!(last_update(&hub).is_none());
 }
@@ -181,6 +191,65 @@ fn once_the_reset_has_passed_the_thread_is_not_snoozed() {
         "The reset time has passed. Retry the thread manually."
     );
     // Continuing at the reset is still asked for.
-    hub.dispatch("limitRecovery.resume", json!({}));
+    resume(&hub);
     assert_eq!(last_update(&hub).unwrap().1["autoResume"], true);
+}
+
+#[test]
+fn a_click_sends_the_choice_shown_even_after_another_client_changed_it() {
+    let armed = json!({"runId": "run-1", "resetAt": RESET, "autoResume": true});
+    let hub = hub(Some(RESET), json!({"limitRecovery": armed}));
+    // The banner offers to cancel the resume.
+    let shown = banner(&hub)["resume"].clone();
+    assert_eq!(shown["autoResume"], false);
+    // Another client cancels it before the click is handled.
+    list(
+        &hub,
+        Some(RESET),
+        json!({"limitRecovery": {"runId": "run-1", "resetAt": RESET, "autoResume": false}}),
+        2,
+    );
+    hub.dispatch("limitRecovery.resume", shown);
+    assert_eq!(
+        last_update(&hub).expect("the MC was asked").1,
+        json!({"runId": "run-1", "resetAt": RESET, "autoResume": false})
+    );
+}
+
+#[test]
+fn a_click_for_a_limit_the_thread_has_moved_past_sends_nothing_and_says_so() {
+    let hub = hub(Some(RESET), json!({}));
+    let shown = banner(&hub)["resume"].clone();
+    // The agent reported a later reset before the click.
+    list(&hub, Some("2026-09-21T16:13:20Z"), json!({}), 2);
+    hub.dispatch("limitRecovery.resume", shown.clone());
+    assert!(last_update(&hub).is_none());
+    assert_eq!(banner(&hub)["error"], MOVED_ON);
+    // So does a later run.
+    let hub = self::hub(Some(RESET), json!({}));
+    list(&hub, Some(RESET), json!({"latestRunId": "run-2"}), 2);
+    hub.dispatch("limitRecovery.resume", shown);
+    assert!(last_update(&hub).is_none());
+    assert_eq!(banner(&hub)["error"], MOVED_ON);
+}
+
+#[test]
+fn a_resume_saved_for_another_agent_is_offered_afresh() {
+    let made_for = |instance: &str| {
+        json!({"modelSelection": {"instanceId": "codex", "model": "gpt"},
+               "limitRecovery": {"runId": "run-1", "resetAt": RESET, "autoResume": true,
+                                 "instanceId": instance}})
+    };
+    // The user switched from Claude to Codex after choosing it: the MC will not resume.
+    let hub = hub(Some(RESET), made_for("claude"));
+    assert_eq!(banner(&hub)["scheduled"], false);
+    resume(&hub);
+    assert_eq!(
+        last_update(&hub).unwrap().1,
+        json!({"runId": "run-1", "resetAt": RESET, "autoResume": true})
+    );
+    // Chosen for the agent it is on, it is scheduled.
+    let hub = self::hub(Some(RESET), made_for("codex"));
+    assert_eq!(banner(&hub)["scheduled"], true);
+    assert_eq!(banner(&hub)["resume"]["autoResume"], false);
 }

@@ -3803,6 +3803,7 @@ threads/fork-and-lineage.feature: Opening the parent of a fork
 threads/fork-and-lineage.feature: Seeing a thread's relatives
 threads/fork-and-lineage.feature: The conversation shows where a fork came from
 threads/limited-threads.feature: A limited thread says so in the thread list
+threads/limited-threads.feature: A stopped limited thread can be set to resume at the reset again
 threads/limited-threads.feature: Agents without a reset time offer a manual retry
 threads/limited-threads.feature: Snoozing a limited thread until its reset
 threads/limited-threads.feature: Snoozing and auto-resume together wake and continue the thread

@@ -59,7 +59,8 @@ Rectangle {
                 visible: banner.recovery?.canSchedule === true
                 subtle: true
                 text: banner.recovery?.scheduled === true ? qsTr("Cancel auto-resume") : qsTr("Resume at reset")
-                onClicked: Shell.dispatch("limitRecovery.resume", {})
+                // The choice it shows, for the run and reset it shows.
+                onClicked: Shell.dispatch("limitRecovery.resume", banner.recovery?.resume ?? {})
             }
             ShellButton {
                 objectName: "limitRecoverySnooze"
