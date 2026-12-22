@@ -111,6 +111,24 @@ fn without_a_user_shell_the_built_in_one_is_shown() {
 }
 
 #[test]
+fn the_same_files_elsewhere_are_compiled_from_there() {
+    // `compile_roots` shares compiles between tests, never one of files in
+    // another directory: its URLs name that one, which may be gone by now.
+    let named_beside = || {
+        let (hub, dir) = hub();
+        write(
+            &dir.path().join("app/Builtin.qml"),
+            "import QtQuick\nWindow { objectName: Qt.resolvedUrl(\"beside\") }\n",
+        );
+        open(&hub, &dir);
+        let beside = dir.path().canonicalize().unwrap().join("app/beside");
+        assert_eq!(shown(&hub), format!("file://{}", beside.display()));
+    };
+    named_beside();
+    named_beside();
+}
+
+#[test]
 fn the_users_shell_qml_replaces_the_built_in_shell() {
     let (hub, dir) = hub();
     write(

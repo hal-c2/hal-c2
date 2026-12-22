@@ -43,8 +43,10 @@ pub fn compile(files: &[(&str, &str)], qmldirs: &[(&str, &str)]) -> MapSource {
 ///
 /// A compile takes seconds of a debug build and the same files give the same
 /// result, so the tests of one binary share it: what is compiled is keyed by
-/// what the directories hold (their files' names and bytes, not where they
-/// are, as each example shell installs into a directory of its own).
+/// where the directories are and what they hold (their files' names and
+/// bytes). Where matters because each compiled file has the URL of the file
+/// it came from, so a test that wants to share must compile from the same
+/// place, as `shell_examples` does with its kept copies.
 pub fn compile_roots(roots: &Roots) -> ljos::dev::Compiled {
     use std::collections::HashMap;
     use std::hash::{Hash, Hasher};
@@ -75,7 +77,7 @@ pub fn compile_roots(roots: &Roots) -> ljos::dev::Compiled {
     let dirs = roots.dirs().unwrap_or_else(|e| panic!("{e}"));
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for dir in &dirs {
-        dir.file_name().hash(&mut hasher);
+        dir.hash(&mut hasher);
         hash_dir(dir, dir, &mut hasher);
     }
     let key = hasher.finish();
