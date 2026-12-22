@@ -244,6 +244,31 @@ defmodule HalC2.ClaudeSessionPropTest do
     end
   end
 
+  # hal-c2#3504, checked by the model on every run, rare as PropEr draws it: a runtime
+  # killed with background work running leaves none listed once the user settles the
+  # thread, and the next turn's work is listed as its own.
+  test "settling a thread whose runtime died ends the work it left" do
+    start(false, true)
+
+    try do
+      calls = [
+        {:turn, [1, "claude-opus-4-6", true, :background]},
+        {:die_and_settle, []},
+        {:turn, [2, "claude-opus-4-6", true, :background]},
+        {:stop, []}
+      ]
+
+      commands =
+        for {{name, args}, n} <- Enum.with_index(calls, 1),
+            do: {:set, {:var, n}, {:call, __MODULE__, name, args}}
+
+      {history, state, result} = run_commands(__MODULE__, commands)
+      assert result == :ok, HalC2.Prop.report(commands, history, state, result)
+    after
+      stop_case()
+    end
+  end
+
   # The upgrade found on #1736, checked by the model on every run: a prompt an older
   # MC left unstarted may have been answered, however often it is adopted since.
   test "a prompt an older MC left keeps room for an answer" do
@@ -455,7 +480,8 @@ defmodule HalC2.ClaudeSessionPropTest do
   defp cut_off(%{session: true, background: true, launch: {model, fast}, n: n}),
     do: [
       {4, {:call, __MODULE__, :exit_between_turns, []}},
-      {4, {:call, __MODULE__, :force_stop, [n, model, fast]}}
+      {4, {:call, __MODULE__, :force_stop, [n, model, fast]}},
+      {4, {:call, __MODULE__, :die_and_settle, []}}
     ]
 
   defp cut_off(_state), do: []
@@ -490,6 +516,10 @@ defmodule HalC2.ClaudeSessionPropTest do
   # Force stop and an exit between turns cut off background work the process runs. The
   # turn force stopped carries no refused messages: the fake would answer those first.
   def precondition(%{held: nil} = state, {:call, _, :exit_between_turns, []}),
+    do: state.session and state.background
+
+  # A thread the user settles has its background work cut off by a runtime that died.
+  def precondition(%{held: nil} = state, {:call, _, :die_and_settle, []}),
     do: state.session and state.background
 
   def precondition(%{held: nil} = state, {:call, _, :force_stop, [_n, model, fast]}),
@@ -559,6 +589,9 @@ defmodule HalC2.ClaudeSessionPropTest do
     do: %{state | session: false, background: false}
 
   def next_state(state, _result, {:call, _, :exit_between_turns, []}),
+    do: %{state | session: false, background: false}
+
+  def next_state(state, _result, {:call, _, :die_and_settle, []}),
     do: %{state | session: false, background: false}
 
   def next_state(state, _result, {:call, _, :force_stop, [_n, _model, _fast]}),
@@ -750,6 +783,11 @@ defmodule HalC2.ClaudeSessionPropTest do
   # (hal-c2#3319).
   def postcondition(_state, {:call, _, :exit_between_turns, []}, seen),
     do: interrupted?(seen.ended)
+
+  # Settling releases the dead runtime's session, which ends the work it left listed
+  # (hal-c2#3504).
+  def postcondition(_state, {:call, _, :die_and_settle, []}, seen),
+    do: seen == %{listed: [], running: []}
 
   def postcondition(_state, {:call, _, :force_stop, _}, seen),
     do: seen.status == "interrupted" and interrupted?(seen.ended)
@@ -1058,6 +1096,35 @@ defmodule HalC2.ClaudeSessionPropTest do
     [pid | _] = for %{"argv" => _, "pid" => pid} <- Enum.reverse(trace()), do: pid
     {_, 0} = System.cmd("kill", ["-9", to_string(pid)])
     %{ended: settled(running)}
+  end
+
+  # Claude's runtime dies without its terminate/2 (killed) while the background work
+  # it ran still runs, so nothing ended that work, and the user settles the thread:
+  # what the thread still lists and marks running.
+  def die_and_settle do
+    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, @tid)
+    # The release reads the sidebar row, which has long caught up with the turn's end.
+    HalC2.Streams.flush_shell(@tid)
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+
+    receive do
+      {:DOWN, ^ref, :process, _, _} -> :ok
+    after
+      @wait_ms -> raise "the runtime did not die"
+    end
+
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.settle", "threadId" => @tid})
+    HalC2.Streams.flush_shell(@tid)
+    {"thread", row} = HalC2.Shell.row(node(), @tid)
+
+    running =
+      for %{"type" => type, "status" => status} = item <-
+            StreamState.list(current(@tid), "turn-item"),
+          type in ~w(command_execution subagent) and status in ~w(pending running waiting),
+          do: item["id"]
+
+    %{listed: row["runningBackgroundTasks"], running: running}
   end
 
   # The user force stops a turn Claude holds open on the process up while background

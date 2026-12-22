@@ -420,7 +420,7 @@ Feature: Unread and status in the thread list
     And only subagents and work the agent waits on read "Waiting on" with a pulse
     And Stop is still offered
 
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: A thread whose session was released stops reading Waiting
     Given a <provider> thread ended its turn with background work running in its session
     When the thread is <released>
@@ -433,7 +433,16 @@ Feature: Unread and status in the thread list
       | Claude   | settled                          |
       | Claude   | archived                         |
       | Claude   | released after its session idled |
-      | Muse     | settled                          |
+      | Claude   | settled after its process died   |
+      | Claude   | archived after its process died  |
+
+    # Muse ends its subagents with the turn today (#447), so it leaves no work running
+    # until "A Muse Code subagent still running when its turn completes answers
+    # afterwards" (muse.feature) lands.
+    @backlog
+    Examples:
+      | provider | released |
+      | Muse     | settled  |
 
   # OpenCode's background subagents run on a server its sessions share and can
   # outlive the session, so its list is kept.

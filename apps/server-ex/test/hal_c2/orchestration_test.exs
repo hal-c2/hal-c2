@@ -3774,6 +3774,54 @@ defmodule HalC2.OrchestrationTest do
     end
   end
 
+  # What a session with no runtime left (one killed without its terminate/2) leaves
+  # running ends as it is released (hal-c2#3504), less the work that is not its to end:
+  # a monitor that runs for the life of a session, and a task the thread delegated,
+  # which runs on in its own thread.
+  test "releasing a dead session ends its tools, not its persistent monitors or delegated tasks" do
+    {thread_id, run_id} = recorded_run("completed")
+    :ok = HalC2.Shell.subscribe(self())
+    running = &Map.merge(%{"id" => &1, "runId" => run_id, "status" => "running"}, &2)
+
+    items = [
+      running.("bg-command", %{"type" => "command_execution", "input" => "npm run dev"}),
+      running.("bg-tool", %{"type" => "dynamic_tool", "input" => %{"command" => "watch"}}),
+      running.("bg-monitor", %{"type" => "dynamic_tool", "input" => %{"persistent" => true}}),
+      running.("bg-delegated", %{"type" => "subagent", "nodeId" => "task-delegated"})
+    ]
+
+    delegated = %{
+      "id" => "task-delegated",
+      "origin" => "app_owned",
+      "status" => "running",
+      "childThreadId" => "thread-delegated-child"
+    }
+
+    {:ok, _} =
+      HalC2.Streams.commit(
+        thread_id,
+        :thread,
+        [{"subagent", "task-delegated", %{"s" => delegated}}] ++
+          for(item <- items, do: {"turn-item", item["id"], %{"s" => item}})
+      )
+
+    await_shell_row(thread_id, &(length(&1["runningBackgroundTasks"] || []) == 3))
+    assert :ok = Orchestration.release_session(thread_id)
+    await_shell_row(thread_id, &(length(&1["runningBackgroundTasks"]) == 1))
+
+    statuses =
+      for item <- StreamState.list(current(thread_id), "turn-item"),
+          into: %{},
+          do: {item["id"], item["status"]}
+
+    assert statuses == %{
+             "bg-command" => "interrupted",
+             "bg-tool" => "interrupted",
+             "bg-monitor" => "running",
+             "bg-delegated" => "running"
+           }
+  end
+
   describe "Codex background terminals" do
     setup %{tmp_dir: dir} do
       log = Path.join(dir, "codex-requests.log")

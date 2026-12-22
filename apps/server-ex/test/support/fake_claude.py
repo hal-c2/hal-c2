@@ -116,6 +116,9 @@ elif "--resume" in sys.argv and "--fork-session" not in sys.argv:
 if os.environ.get("FAKE_CLAUDE_ARGV_LOG"):
     with open(os.environ["FAKE_CLAUDE_ARGV_LOG"], "a") as f:
         f.write(json.dumps(sys.argv[1:]) + "\n")
+# FAKE_CLAUDE_PROCESS_IDS: background tool ids name the process too (agent-PID-N), unique
+# as Claude Code's are; without it every process numbers its own from agent-1.
+process_ids = f"{os.getpid()}-" if os.environ.get("FAKE_CLAUDE_PROCESS_IDS") else ""
 turn = 0
 session_rules = []  # Bash commands the session allows without asking
 asked_before_plan = False  # a "question first" turn waiting on its answer
@@ -983,7 +986,7 @@ for line in sys.stdin:
     # holds the turn's answer until the test lets it end (the gate file "turn-released"
     # in FAKE_CLAUDE_GATE), so messages can queue behind it.
     if "in the background" in text:
-        agent, bash = f"agent-{turn}", f"bash-{turn}"
+        agent, bash = f"agent-{process_ids}{turn}", f"bash-{process_ids}{turn}"
         if "only the command" not in text:
             send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}g", "role": "assistant", "content": [{"type": "tool_use", "id": agent, "name": "Agent", "input": {
                 "description": "Survey the repo", "prompt": "List what is in the repo", "subagent_type": "general-purpose", "run_in_background": True}}]}})
