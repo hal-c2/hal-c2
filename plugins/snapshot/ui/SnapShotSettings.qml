@@ -45,7 +45,7 @@ SettingsPage {
         Layout.fillWidth: true
         spacing: Theme.space.md
 
-        ColumnLayout {
+        Column {
             Layout.fillWidth: true
             spacing: Theme.space.xxs
 
@@ -57,7 +57,7 @@ SettingsPage {
             }
 
             Label {
-                Layout.fillWidth: true
+                width: parent.width
                 visible: text.length > 0
                 text: row.description
                 color: Theme.palette.color("inkTertiary", "#a1a1aa")
@@ -67,7 +67,7 @@ SettingsPage {
 
             Label {
                 objectName: "status"
-                Layout.fillWidth: true
+                width: parent.width
                 visible: text.length > 0
                 text: row.status
                 color: Theme.palette.color("inkTertiary", "#a1a1aa")
@@ -223,11 +223,27 @@ SettingsPage {
             width: parent.width - 32
             spacing: Theme.space.sm
 
-            Label {
-                text: snap.wizard?.title ?? ""
-                color: Theme.palette.color("ink", "#e4e4e7")
-                font.pixelSize: Theme.type.title.size
-                font.weight: Font.DemiBold
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.space.sm
+
+                Label {
+                    Layout.fillWidth: true
+                    text: snap.wizard?.title ?? ""
+                    color: Theme.palette.color("ink", "#e4e4e7")
+                    elide: Text.ElideRight
+                    font.pixelSize: Theme.type.title.size
+                    font.weight: Font.DemiBold
+                }
+
+                StatusIcon {
+                    objectName: "wizardBusy"
+                    visible: (snap.wizard?.busy ?? false) || (snap.wizard?.permissionsBusy ?? false) || (snap.config?.busy ?? false)
+                    name: "circle-dashed"
+                    motion: "spin"
+                    size: Theme.icon.sm
+                    color: snap.muted
+                }
             }
 
             RowLayout {
@@ -341,7 +357,7 @@ SettingsPage {
             }
 
             // Advanced: undoing what setup did.
-            ColumnLayout {
+            Column {
                 Layout.fillWidth: true
                 visible: snap.wizard?.step === "access" && (snap.wizard?.advanced ?? []).length > 0
                 spacing: Theme.space.sm
@@ -358,9 +374,9 @@ SettingsPage {
                 Repeater {
                     model: advancedToggle.open ? (snap.wizard?.advanced ?? []) : []
 
-                    delegate: ColumnLayout {
+                    delegate: Column {
                         required property var modelData
-                        Layout.fillWidth: true
+                        width: parent.width
                         spacing: Theme.space.xxs
 
                         ShellButton {
@@ -371,7 +387,7 @@ SettingsPage {
                         }
 
                         Label {
-                            Layout.fillWidth: true
+                            width: parent.width
                             visible: text.length > 0
                             text: modelData.note ?? ""
                             color: snap.muted
@@ -429,14 +445,26 @@ SettingsPage {
                     wrapMode: Text.Wrap
                 }
 
-                Label {
-                    objectName: "configConnecting"
+                RowLayout {
                     Layout.fillWidth: true
-                    visible: text.length > 0
-                    text: configPanel.config?.connecting ?? ""
-                    color: snap.muted
-                    font.pixelSize: Theme.type.meta.size
-                    wrapMode: Text.Wrap
+                    visible: (configPanel.config?.connecting ?? "").length > 0
+                    spacing: Theme.space.xs
+
+                    StatusIcon {
+                        name: "circle-dashed"
+                        motion: "pulse"
+                        size: Theme.icon.sm
+                        color: snap.muted
+                    }
+
+                    Label {
+                        objectName: "configConnecting"
+                        Layout.fillWidth: true
+                        text: configPanel.config?.connecting ?? ""
+                        color: snap.muted
+                        font.pixelSize: Theme.type.meta.size
+                        wrapMode: Text.Wrap
+                    }
                 }
 
                 Label {
