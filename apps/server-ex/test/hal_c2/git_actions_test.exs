@@ -362,6 +362,107 @@ defmodule HalC2.GitActionsTest do
     assert git!(repo, ~w(show --name-only --format= HEAD)) =~ "d.txt"
   end
 
+  # hal-c2#3658. A merge resolved to HEAD's tree leaves the working tree clean, so
+  # only the merge itself says there is something to commit first.
+  test "a pull request waits for a merge to be committed; push and commit_push_pr do not", %{
+    repo: repo,
+    origin: origin
+  } do
+    log = fake_gh!(Path.dirname(repo), "[]")
+    git!(repo, ~w(checkout -q -b topic))
+    commit!(repo, "t.txt", "topic")
+    git!(repo, ~w(push -q -u origin topic))
+    commit!(repo, "u.txt", "unpushed")
+    pushed = git!(origin, ~w(rev-parse topic))
+
+    # Started just before the click.
+    merge_to_head!(repo)
+    assert git!(repo, ~w(status --porcelain)) == ""
+
+    assert {{:error, "Commit the merge before creating a PR."}, events} =
+             run(%{"cwd" => repo, "action" => "create_pr"})
+
+    assert [%{"kind" => "action_failed", "phase" => nil}] = events
+    assert git!(origin, ~w(rev-parse topic)) == pushed
+    refute File.exists?(log)
+
+    # With changed files too, the merge is what is said.
+    File.write!(Path.join(repo, "d.txt"), "d\n")
+
+    assert {{:error, "Commit the merge before creating a PR."}, _} =
+             run(%{"cwd" => repo, "action" => "create_pr"})
+
+    File.rm!(Path.join(repo, "d.txt"))
+
+    # A plain push sends the commits there are, and leaves the merge waiting.
+    assert {{:ok, %{"push" => %{"status" => "pushed"}}}, _} =
+             run(%{"cwd" => repo, "action" => "push"})
+
+    assert git!(origin, ~w(log -1 --format=%s topic)) == "unpushed\n"
+    assert git!(repo, ~w(rev-parse -q --verify MERGE_HEAD)) != ""
+
+    # Committed just before the click.
+    git!(repo, ~w(commit -q --no-edit))
+
+    assert {{:ok, %{"push" => %{"status" => "pushed"}, "pr" => %{"status" => "created"}}}, _} =
+             run(%{"cwd" => repo, "action" => "create_pr"})
+  end
+
+  test "commit_push_pr commits the waiting merge and opens the pull request", %{
+    repo: repo,
+    origin: origin
+  } do
+    fake_gh!(Path.dirname(repo), "[]")
+    git!(repo, ~w(checkout -q -b topic))
+    commit!(repo, "t.txt", "topic")
+    merge_to_head!(repo)
+
+    assert {{:ok, result}, _} =
+             run(%{
+               "cwd" => repo,
+               "action" => "commit_push_pr",
+               "commitMessage" => "Merge theirs"
+             })
+
+    assert %{
+             "commit" => %{"status" => "created", "commitSha" => sha},
+             "push" => %{"status" => "pushed"},
+             "pr" => %{"status" => "created"}
+           } = result
+
+    assert git!(origin, ~w(rev-parse topic)) == sha <> "\n"
+    assert [_, _, _] = git!(repo, ~w(rev-list --parents -1 HEAD)) |> String.split()
+  end
+
+  # `rev-parse --git-path` answers relative to the physical folder, which expands to
+  # somewhere else from a subfolder reached through a symlink.
+  test "a merge is seen from a project opened through a symlink to a subfolder", %{repo: repo} do
+    git!(repo, ~w(checkout -q -b topic))
+    File.mkdir!(Path.join(repo, "web"))
+    commit!(repo, "web/w.txt", "web")
+    link = Path.join(Path.dirname(repo), "web-link")
+    File.ln_s!(Path.join(repo, "web"), link)
+    merge_to_head!(repo)
+
+    assert {{:error, "Commit the merge before creating a PR."}, _} =
+             run(%{"cwd" => link, "action" => "create_pr"})
+  end
+
+  defp commit!(repo, file, subject) do
+    File.write!(Path.join(repo, file), subject <> "\n")
+    git!(repo, ["add", file])
+    git!(repo, ["commit", "-q", "-m", subject])
+  end
+
+  # A merge waiting on its commit whose tree is HEAD's.
+  defp merge_to_head!(repo) do
+    branch = String.trim(git!(repo, ~w(branch --show-current)))
+    git!(repo, ~w(checkout -q -b theirs))
+    commit!(repo, "theirs.txt", "theirs")
+    git!(repo, ["checkout", "-q", branch])
+    git!(repo, ~w(merge -q --no-commit --no-ff -s ours theirs))
+  end
+
   # `rev-parse --verify MERGE_HEAD` also finds a branch of that name, which read as a
   # merge in progress and refused every partial commit.
   test "a branch named like a pseudoref is not an operation in progress", %{repo: repo} do
