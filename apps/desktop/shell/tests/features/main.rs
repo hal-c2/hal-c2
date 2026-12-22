@@ -15,6 +15,13 @@
 //! does the same. `--backlog` (or HAL_C2_BACKLOG=1) runs the @backlog and
 //! @backlog-desktop scenarios instead, as desktop-qt's runner does.
 //!
+//! The bricks are read from the checkout's packages/qml when the run starts,
+//! not built into the program, so a saved binary cannot show a QML fix
+//! failing. To see a scenario fail without the fix (the red run a brief asks
+//! for): copy packages/qml to a scratch directory, revert the QML hunk
+//! there, and run with HAL_C2_BRICKS_DIR=<that copy>; unset, the checkout's
+//! own is used. The hub tests (tests/hub) read it the same way.
+//!
 //! Every run reports each scenario as passing, failing, or undefined (a step
 //! no definition matches, or two do), with totals per domain. RATCHET holds
 //! the ids (`<file>: <name>`) of the scenarios that pass: the run fails when

@@ -38,13 +38,22 @@ pub struct Roots {
 }
 
 impl Roots {
-    /// Where they are in this checkout.
+    /// Where they are in this checkout. `HAL_C2_BRICKS_DIR` names another
+    /// copy of `packages/qml` for the bricks (the feature and hub tests read
+    /// the bricks at run time, so a saved test program shows a QML fix
+    /// failing only when pointed at a copy with the fix reverted; see
+    /// `apps/desktop/shell/tests/features/main.rs`). It is not
+    /// `HAL_C2_QML_DIR`, which holds the bricks and the entry together.
     pub fn checkout() -> Roots {
         let app = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("shell/ is in the app");
+        let bricks = std::env::var_os("HAL_C2_BRICKS_DIR")
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| app.join("../../packages/qml"));
         Roots {
-            bricks: app.join("../../packages/qml"),
+            bricks,
             shell: app.join("qml"),
             extra: Vec::new(),
             user: None,

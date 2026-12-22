@@ -41,7 +41,12 @@ pub fn roots() -> Roots {
     let apps = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("mobile is in apps/");
-    roots_at(apps)
+    let mut roots = roots_at(apps);
+    // The same override as the desktop's `Roots::checkout`.
+    if let Some(bricks) = std::env::var_os("HAL_C2_BRICKS_DIR").filter(|d| !d.is_empty()) {
+        roots.bricks = bricks.into();
+    }
+    roots
 }
 
 /// [`roots`] under an `apps/` directory, for tests.
