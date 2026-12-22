@@ -10,6 +10,7 @@ import {
 } from "../gitActions.logic.ts";
 import { clip } from "../format.ts";
 import { gitElapsed, type GitLogLine, type GitProgress } from "../store.ts";
+import { sigil } from "../linkNames.ts";
 
 /** One row of the source-control panel's action list. */
 export interface TuiGitAction {
@@ -43,7 +44,7 @@ export interface TuiGitState extends Omit<ShellGitState, "progress"> {
   readonly selectedHint: string | null;
   /** "↑2 ↓1 upstream", "up to date with upstream", or "" without an upstream. */
   readonly syncLine: string;
-  /** "◰ PR #12 " in the state's colour, then "open ↗" dimmed; "" without a PR. */
+  /** "◰ PR #12 " (GitLab: "!12") in the state's colour, then "open ↗" dimmed; "" without a PR. */
   readonly prLabel: string;
   readonly prStateLabel: string;
   readonly prState: string | null;
@@ -133,7 +134,7 @@ export function buildTuiGitState(input: {
       ? clip(`  ${actions[selectedIndex]!.hint}`, room)
       : null,
     syncLine: status ? syncLine(status) : "",
-    prLabel: pr ? `◰ PR #${pr.number} ` : "",
+    prLabel: pr ? `◰ PR ${sigil(pr.url)}${pr.number} ` : "",
     prStateLabel: pr ? `${pr.state} ↗` : "",
     prState: pr?.state ?? null,
     prUrl: pr?.url ?? null,

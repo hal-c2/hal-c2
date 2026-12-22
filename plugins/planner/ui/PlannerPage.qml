@@ -163,14 +163,14 @@ Item {
         }, environment);
     }
 
-    // The pull request the Link PR field names, as `owner/name#12` or by its web address,
-    // or null. An address `Plan.ref/2` would not keep would quietly link the pull request
-    // on github.com instead of its own host, so one is no pull request here. So is an IPv6 literal host, which only an agent can send.
     // GitLab writes a merge request `!12`, known by its link, as the MC does.
     function sigil(url) {
         return /\/-\/merge_requests\/\d+(?:[\/?#]|$)/.test(url ?? "") ? "!" : "#";
     }
 
+    // The pull request the Link PR field names, as `owner/name#12` or by its web address,
+    // or null. An address `Plan.ref/2` would not keep would quietly link the pull request
+    // on github.com instead of its own host, so one is no pull request here. So is an IPv6 literal host, which only an agent can send.
     function pullRequestRef(text) {
         const given = text.trim();
         // A `.` or `..` owner or name is no repository; the MC would refuse the link.
@@ -433,7 +433,7 @@ Item {
                 if (item.issue)
                     parts.push("#" + item.issue.number);
                 for (const pull of item.pullRequests ?? [])
-                    parts.push("PR #" + pull.number);
+                    parts.push("PR " + page.sigil(pull.url) + pull.number);
                 if ((item.threads ?? []).length > 0)
                     parts.push(item.threads.length === 1 ? qsTr("1 thread") : qsTr("%1 threads").arg(item.threads.length));
                 return parts.join(" · ");

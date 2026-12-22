@@ -2,6 +2,8 @@
 // through, the board's columns, the list's groups and the text of a field. Mirrors
 // `plugins/planner/ui/PlannerPage.qml`, whose words the terminal uses.
 
+import { sigil } from "../../linkNames.ts";
+
 export interface PlanItem {
   readonly id: string;
   readonly title: string;
@@ -24,7 +26,7 @@ export interface PlanItem {
   readonly projectId?: string | null;
   readonly order?: number | null;
   readonly issue?: { readonly number: number } | null;
-  readonly pullRequests?: ReadonlyArray<{ readonly number: number }>;
+  readonly pullRequests?: ReadonlyArray<{ readonly number: number; readonly url?: string | null }>;
   readonly threads?: ReadonlyArray<unknown>;
 }
 
@@ -206,7 +208,7 @@ export function fieldText(plan: Plan, item: PlanItem, field: string): string {
     case "links": {
       const parts: string[] = [];
       if (item.issue) parts.push(`#${item.issue.number}`);
-      for (const pull of item.pullRequests ?? []) parts.push(`PR #${pull.number}`);
+      for (const pull of item.pullRequests ?? []) parts.push(`PR ${sigil(pull.url)}${pull.number}`);
       const threads = (item.threads ?? []).length;
       if (threads > 0) parts.push(threads === 1 ? "1 thread" : `${threads} threads`);
       return parts.join(" · ");

@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import HalC2.Shell
+import "js/linkNames.js" as LinkNames
 
 // The pull requests page (PullRequestListController publishes
 // `pullRequestList`): every project's pull requests in groups, the
@@ -289,7 +290,7 @@ Rectangle {
 
                             Label {
                                 textFormat: Text.PlainText
-                                text: entry.modelData.header ? "" : "#" + entry.modelData.number
+                                text: entry.modelData.header ? "" : LinkNames.sigil(entry.modelData.url) + entry.modelData.number
                                 color: page.muted
                                 font.pixelSize: Theme.type.body.size
                             }
