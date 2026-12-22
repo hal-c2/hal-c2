@@ -69,10 +69,11 @@ defmodule HalC2.Projection.PullRequests do
   its `url`.
   """
   @spec name(map) :: String.t()
-  def name(link) do
-    sigil = if gitlab?(link), do: "!", else: "#"
-    "#{get(link, "repository")}#{sigil}#{get(link, "number")}"
-  end
+  def name(link), do: "#{get(link, "repository")}#{sigil(link)}#{get(link, "number")}"
+
+  @doc "What `link`'s host writes before its number: `!` on GitLab, `#` elsewhere."
+  @spec sigil(map) :: String.t()
+  def sigil(link), do: if(gitlab?(link), do: "!", else: "#")
 
   @doc "Whether `link` is a GitLab merge request. A self-managed GitLab is known by its link."
   @spec gitlab?(map) :: boolean

@@ -18,6 +18,7 @@ defmodule HalC2.GitActions do
   commits, pushes or opens a pull request there.
   """
 
+  alias HalC2.Projection.PullRequests, as: Links
   alias HalC2.{Git, GitHub, PullRequests, Scratch, TextGeneration, Vcs}
   alias HalC2.Vcs.CheckoutLock
   alias HalC2.SourceControl.{ChangeRequests, Forgejo, HostError}
@@ -1547,7 +1548,8 @@ defmodule HalC2.GitActions do
       cond do
         pr["status"] in ["created", "opened_existing"] ->
           verb = if pr["status"] == "created", do: "Created", else: "Opened"
-          {"#{verb} PR#{if pr["number"], do: " ##{pr["number"]}"}", pr["title"]}
+          number = if pr["number"], do: " #{Links.sigil(pr)}#{pr["number"]}"
+          {"#{verb} PR#{number}", pr["title"]}
 
         push["status"] == "pushed" ->
           target = push["upstreamBranch"] || push["branch"]
