@@ -917,3 +917,4 @@ timeline/notifications.feature:Dismissing the last notification hides the notifi
 composer/prompt-links.feature:A prompt link opens a draft and never sends it
 composer/prompt-links.feature:A prompt link cannot change how the thread runs*
 composer/prompt-links.feature:A prompt link asks before replacing*
+source-control/commit-and-generated-messages.feature:Committing only the picked files of a project inside a larger repository
