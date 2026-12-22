@@ -653,13 +653,15 @@ mod CODE-REVIEW-CLAIMS is
   eq cut(X, link(Y, X) C) = cut(X, sever(X, Y, link(Y, X) C)) .
   eq cut(X, C) = C [owise] .
 
-  --- load/0: where another machine had the review is read afresh, a post stopped in
-  --- the middle is the user's to try again, and so is a run past its claim. A run cut
-  --- short before its claim started no agent, and is queued again (#2661), unless it
-  --- was being offered again (B, its sandbox failure back): that is failed as it was.
+  --- load/0 and resume/1: where another machine had the review is read afresh, and a
+  --- post stopped in the middle is the user's to try again. A run past its claim goes on
+  --- with its agent (#3618), whose thread is no part of the plugin. A run cut short
+  --- before its claim started no agent, and is queued again (#2661), unless it was being
+  --- offered again (B, its sandbox failure back): that is failed as it was.
   op reload : Review Bool -> Review .
   eq reload(unknown, B) = unknown .
   eq reload(rv(running, false, Rd, Hd, E, Ho), false) = queued(rv(running, false, Rd, Hd, E, Ho)) .
+  eq reload(rv(running, true, Rd, Hd, E, Ho), false) = rv(running, true, Rd, Hd, nobody, Ho) .
   eq reload(rv(St, Cl, Rd, Hd, E, Ho), B) = rv(back(St), Cl, Rd, Hd, nobody, Ho) [owise] .
   op reoffered : Id Conf -> Bool .
   eq reoffered(X, sbf(X) C) = true .
@@ -970,8 +972,8 @@ mod CODE-REVIEW-CLAIMS is
     { paused(X) mc(X, true, N, R) C }
     => { pump(X, note(X, shareOf(X, R, paused(X) C), mc(X, true, N, R) C)) } .
 
-  --- handle_call {:report, ...}: the agent reported its findings (a review the plugin
-  --- restarted during still takes them).
+  --- handle_call {:report, ...}: the agent reported its findings (a review whose turn
+  --- ended before still takes them).
   crl [report] :
     { later mc(X, true, N, rv(St, true, Rd, Hd, E, Ho)) C }
     => { later set(X, rv(St, true, Rd, Hd, E, Ho), rv(waiting, true, Rd, Hd, E, Ho),
@@ -1145,8 +1147,18 @@ mod CODE-REVIEW-CLAIMS is
   --- then a first :poll, and handle_continue :announce tells the connected machines.
   rl [restart] :
     { mc(X, false, N, R) poll(X, Pl) C }
-    => { told(near(X, C), retry(X, near(X, C), hello(X, pings(near(X, C),
-           boot(X, mc(X, true, true, reload(R, reoffered(X, C))) poll(X, armed) C))))) } .
+    => { returned(X, reload(R, reoffered(X, C)), poll(X, armed) C) } .
+  --- cut_short/2: ... but where a claimed run's agent works no more (the MC took it
+  --- along, or its turn ended with no plugin to hear why), the review is queued again,
+  --- its claim given back, and the first look starts it (#3618). One found gone only at
+  --- a later look is queued again there, as by a restart just before that look.
+  crl [restart] :
+    { mc(X, false, N, rv(running, true, Rd, Hd, E, Ho)) poll(X, Pl) C }
+    => { returned(X, queued(rv(running, true, Rd, Hd, E, Ho)), poll(X, armed) giveBack(X, Rd, C)) }
+    if not reoffered(X, C) .
+  op returned : Id Review Conf -> Conf .
+  eq returned(X, R, C)
+    = told(near(X, C), retry(X, near(X, C), hello(X, pings(near(X, C), boot(X, mc(X, true, true, R) C))))) .
   --- ... and started/0 on each, as :peer_started, which only a review that failed for
   --- want of a sandbox, or is offered again, acts on (as wake/2, only in the checks of
   --- reoffer/1).

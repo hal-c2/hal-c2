@@ -136,6 +136,10 @@ it fails with the provider's last error, and **Retry** or a new push starts the
 count over. Three failed runs in a row pause the reviews for a few minutes,
 whatever failed them.
 
+Restarting the MC, or updating the plugin, does not lose a running review: it goes
+on if its agent still works, and otherwise runs again on its own, counted with the
+same three times.
+
 In a repository that publishes automatically, a review the host would not post
 because of its own rate limit is posted again at the first look for pull
 requests that the limit lets through. A review you publish yourself is not

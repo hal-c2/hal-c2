@@ -3045,6 +3045,18 @@ defmodule HalC2.CodeReviewTest do
     assert Path.wildcard(Path.join(checkouts, "*/pr-1/*")) == []
   end
 
+  # The head the list still showed was fetched for it, and refused for its new commits.
+  test "a pushed head the forge wrote no pull ref for is reviewed by a start before the next look",
+       context do
+    rules!(context, head: 1)
+    refresh()
+    rules!(context, head: 2)
+    bare = Path.join(context.dir, "remotes/acme/api.git")
+    git!(context.dir, ["--git-dir", bare, "update-ref", "-d", "refs/pull/1/head"])
+    second = context.shas[2]
+    assert %{"reviewedSha" => ^second} = start_review()
+  end
+
   # #1796: who supplied a pull request is read again at each new head, even when the
   # host gave it no new update time, so its next run is not refused for a push no
   # look read.
@@ -4244,6 +4256,152 @@ defmodule HalC2.CodeReviewTest do
 
     assert %{"unboxed" => true, "reoffer" => nil, "claimed" => false} =
              :sys.get_state(@server, Wait.ms()).reviews[@key]
+  end
+
+  # #3618: every review running when the plugin restarted was failed for good.
+  describe "a review running when code-review restarts" do
+    test "runs on while its agent works, and takes its report", _context do
+      %{"threadId" => thread_id, "checkout" => checkout} = start_review()
+      {:ok, _} = HalC2.Plugins.handle("restart", %{"id" => @id})
+      settle()
+
+      assert %{"status" => "running", "threadId" => ^thread_id} = review()
+      assert [%{"status" => "running"}] = active_runs(thread_id)
+      assert File.dir?(checkout)
+      assert {:ok, _} = report_from(thread_id)
+      assert %{"status" => "waiting", "verdict" => "approve", "threadId" => ^thread_id} = review()
+    end
+
+    test "fails as its agent's turn fails after the restart", _context do
+      %{"threadId" => thread_id} = start_review()
+      {:ok, _} = HalC2.Plugins.handle("restart", %{"id" => @id})
+      settle()
+      assert %{"status" => "running"} = review()
+      turn_failed(thread_id)
+
+      assert %{"status" => "failed", "threadId" => ^thread_id} = review()
+    end
+
+    test "runs again once its agent is gone, whose late word counts for nothing", _context do
+      %{"threadId" => old, "checkout" => checkout, "reviewedSha" => sha} = start_review()
+      away(fn -> end_run(old) end)
+      settle()
+
+      assert %{"status" => "running", "threadId" => new, "reviewedSha" => ^sha} = review()
+      assert new != old
+      assert [%{"status" => "running"}] = active_runs(new)
+      refute File.exists?(checkout)
+      # The MC wakes no settled thread to go on after a restart.
+      assert %{"settledOverride" => "settled"} = thread(old)
+
+      assert {:error, _, message, _} = report_from(old)
+      assert message =~ "replaced by a newer run"
+      turn_failed(old)
+      assert %{"status" => "running", "threadId" => ^new, "verdict" => nil} = review()
+      assert {:ok, _} = report_from(new)
+      assert %{"status" => "waiting", "threadId" => ^new} = review()
+    end
+
+    test "runs again when the end of its turn is missed as the plugin comes back", _context do
+      %{"threadId" => old} = start_review()
+      {:ok, _} = HalC2.Plugins.handle("restart", %{"id" => @id})
+      settle()
+      assert %{"status" => "running", "threadId" => ^old} = review()
+
+      end_run(old)
+      refresh()
+      assert %{"status" => "running", "threadId" => new} = review()
+      assert new != old
+    end
+
+    test "waits in the queue while reviews are paused", context do
+      %{"threadId" => old} = start_review()
+
+      away(fn ->
+        end_run(old)
+        file = Path.join([context.dir, "home", "plugin-data", "code-review", "reviews.json"])
+        until = DateTime.utc_now() |> DateTime.add(3600, :second) |> DateTime.to_iso8601()
+        saved = file |> File.read!() |> JSON.decode!()
+        File.write!(file, JSON.encode!(Map.put(saved, "pausedUntil", until)))
+      end)
+
+      settle()
+      assert %{"status" => "queued", "threadId" => nil, "error" => nil} = review()
+      assert {:error, _, message, _} = report_from(old)
+      assert message =~ "replaced by a newer run"
+    end
+
+    test "is run again a few times, then failed saying so, until the user retries", _context do
+      start_review()
+
+      threads =
+        for _ <- 1..3 do
+          %{"threadId" => thread_id} = review()
+          end_run(thread_id)
+          {:ok, _} = HalC2.Plugins.handle("restart", %{"id" => @id})
+          settle()
+          assert %{"status" => "running"} = review()
+          thread_id
+        end
+
+      %{"threadId" => last} = review()
+      assert length(Enum.uniq([last | threads])) == 4
+      end_run(last)
+      {:ok, _} = HalC2.Plugins.handle("restart", %{"id" => @id})
+      settle()
+
+      assert %{"status" => "failed", "threadId" => ^last, "error" => error} = review()
+      assert error =~ "cut short 4 times"
+
+      {:ok, _} = call("retry", %{"key" => @key})
+      settle()
+      assert %{"status" => "running"} = review()
+      assert :sys.get_state(@server, Wait.ms()).reviews[@key]["turnRetries"] == nil
+    end
+
+    test "stays stopped if the user had stopped it", _context do
+      start_review()
+      {:ok, _} = call("stop", %{"key" => @key})
+      settle()
+      {:ok, _} = HalC2.Plugins.handle("restart", %{"id" => @id})
+      settle()
+      assert %{"status" => "failed", "error" => "Stopped."} = review()
+    end
+  end
+
+  defp report_from(thread_id),
+    do:
+      HalC2.Plugins.call_tool(
+        "code_review_report",
+        %{"verdict" => "approve", "summary" => "Looks right.", "comments" => []},
+        thread_id
+      )
+
+  defp turn_failed(thread_id) do
+    event = %{"type" => "turn.finished", "threadId" => thread_id, "status" => "failed"}
+    :ok = apply(@server, :handle_event, [event, %{}])
+    settle()
+  end
+
+  # Ends the thread's run as an MC's boot ends one whose agent it took along: no plugin
+  # is told.
+  defp end_run(thread_id) do
+    HalC2.Streams.flush_shell(thread_id)
+    assert thread_id in HalC2.Orchestration.Recovery.run()
+    assert active_runs(thread_id) == []
+  end
+
+  # Runs `fun` while the plugin's server is down, then has it back.
+  defp away(fun) do
+    pid = Process.whereis(@server)
+    {:parent, sup} = Process.info(pid, :parent)
+    :sys.suspend(sup)
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :killed}, Wait.ms()
+    fun.()
+    :sys.resume(sup)
+    :sys.get_state(sup)
   end
 
   # #2661: a take the plugin restarted in the middle of, before its run claimed the
@@ -5615,6 +5773,53 @@ defmodule HalC2.CodeReviewTest do
       %{"threadId" => thread_id} = review()
       items = HalC2.StreamState.get(HalC2.Streams.state(thread_id), "turn-item") || %{}
       refute Enum.any?(Map.keys(items), &String.starts_with?(&1, "turn-item:project-environment"))
+    end
+
+    # #3618: the sandbox is the MC's, not the plugin's, and stays with its agent.
+    @tag sandbox: [hang: true]
+    test "keeps its sandbox over a restart of code-review, and takes its report", %{gateway: g} do
+      start_untrusted()
+      assert_receive {:sandbox_turn, _}, Wait.ms()
+      settle()
+      %{"threadId" => thread_id} = review()
+      {:ok, _} = HalC2.Plugins.handle("restart", %{"id" => @id})
+      settle()
+
+      assert %{"status" => "running", "sandboxed" => true, "threadId" => ^thread_id} = review()
+      assert [_] = Map.keys(FakeOpenShell.sandboxes(g))
+      assert {:ok, _} = report_from(thread_id)
+      assert %{"verdict" => "approve"} = review()
+    end
+
+    # An MC that restarts takes the sandbox and its agent along; the approval stands.
+    @tag sandbox: [hang: true]
+    test "runs again in a new sandbox when the MC restarted, its old one deleted",
+         %{gateway: g, sandbox_root: root} do
+      start_untrusted()
+      assert_receive {:sandbox_turn, _}, Wait.ms()
+      settle()
+      %{"threadId" => old} = review()
+      [name] = Map.keys(FakeOpenShell.sandboxes(g))
+
+      away(fn ->
+        stop_supervised!(HalC2.OpenShell.Review)
+        end_run(old)
+        # The fake runs every sandbox in one directory: the new one's is empty.
+        File.rm_rf!(Path.join(root, "src"))
+        start_supervised!(HalC2.OpenShell.Review)
+      end)
+
+      assert_receive {:openshell_request, "DeleteSandbox", %{name: ^name}}, Wait.ms()
+      assert_receive {:sandbox_turn, _}, Wait.ms()
+      settle()
+
+      assert %{"status" => "running", "sandboxed" => true, "threadId" => new} = review()
+      assert new != old
+      assert [other] = Map.keys(FakeOpenShell.sandboxes(g))
+      assert other != name
+      assert {:error, _, message, _} = report_from(old)
+      assert message =~ "replaced by a newer run"
+      assert %{"status" => "running", "threadId" => ^new} = review()
     end
 
     # The sandbox runs the review image's Claude, not the one installed here.
