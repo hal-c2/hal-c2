@@ -901,23 +901,43 @@ impl World {
     }
 
     /// What a screen reader is told of the inputs (text fields, combo
-    /// boxes) inside `item`: their names, in the tree's order. Turns the
-    /// accessibility tree on, as a screen reader starting up does.
+    /// boxes) inside `item`: their names, in the tree's order.
     pub fn accessible_input_names(&mut self, item: ljos::ObjectId) -> Outcome<Vec<String>> {
+        Ok(self
+            .accessible_nodes(item)?
+            .into_iter()
+            .filter(|node| {
+                matches!(
+                    node.role.as_str(),
+                    "textinput"
+                        | "multilinetextinput"
+                        | "combobox"
+                        | "editablecombobox"
+                        | "spinbutton"
+                )
+            })
+            .map(|node| node.name)
+            .collect())
+    }
+
+    /// What a screen reader is told of everything inside `item`, in the
+    /// tree's order, each node without its children. Turns the
+    /// accessibility tree on, as a screen reader starting up does.
+    pub fn accessible_nodes(
+        &mut self,
+        item: ljos::ObjectId,
+    ) -> Outcome<Vec<ljos::testing::AccessibleNode>> {
         fn walk(
-            node: &ljos::testing::AccessibleNode,
+            mut node: ljos::testing::AccessibleNode,
             within: &dyn Fn(ljos::testing::NodeKey) -> bool,
-            names: &mut Vec<String>,
+            found: &mut Vec<ljos::testing::AccessibleNode>,
         ) {
-            let input = matches!(
-                node.role.as_str(),
-                "textinput" | "multilinetextinput" | "combobox" | "editablecombobox" | "spinbutton"
-            );
-            if input && node.key.is_some_and(within) {
-                names.push(node.name.clone());
+            let children = std::mem::take(&mut node.children);
+            if node.key.is_some_and(within) {
+                found.push(node);
             }
-            for child in &node.children {
-                walk(child, within, names);
+            for child in children {
+                walk(child, within, found);
             }
         }
         let Some(shell) = &mut self.shell else {
@@ -938,9 +958,9 @@ impl World {
             }
             false
         };
-        let mut names = Vec::new();
-        walk(&window.accessibility_tree(), &within, &mut names);
-        Ok(names)
+        let mut found = Vec::new();
+        walk(window.accessibility_tree(), &within, &mut found);
+        Ok(found)
     }
 
     /// Lets `ms` pass on the shell's clock, the wall clock staying put.

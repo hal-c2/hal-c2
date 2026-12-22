@@ -9,7 +9,7 @@ use ljos::item::{MouseButtons, PointerEvent};
 use ljos::prelude::{ObjectId, Value};
 use ljos_controls::{WindowRequest, WindowShow, WindowSpec, WindowSystem};
 
-use crate::brick::Brick;
+use crate::brick::{Brick, key_event};
 use crate::harness::{Failure, Outcome, Steps};
 use crate::user_shell;
 use crate::world::World;
@@ -122,6 +122,14 @@ fn write_theme_file(world: &World, content: &str) -> Outcome {
 /// then reads the result and otherwise makes it so.
 #[derive(Default)]
 struct Chose(bool);
+
+/// What Tab did across the window: whether anything took it, and the window
+/// controls it was on.
+#[derive(Default)]
+struct TabbedOnto {
+    taken: bool,
+    controls: Vec<String>,
+}
 
 /// The opacity the shell theme asked for, which "the window is drawn at that
 /// opacity" then expects.
@@ -242,6 +250,35 @@ pub fn register(steps: &mut Steps) {
                 world,
                 &format!(r#"{{"id":"t","window":{{"opacity":{}}}}}"#, c[0]),
             )
+        },
+    );
+    steps.step("the user tabs through the whole window", |world, _, _| {
+        app_window(world)?;
+        let mut seen = TabbedOnto::default();
+        // More presses than the window has stops, so that Tab comes round.
+        for _ in 0..60 {
+            seen.taken |= world.key(&key_event("tab")?)?;
+            for (name, item) in controls(world)? {
+                if world.engine().read_by_name(item, "activeFocus") == Value::Bool(true) {
+                    seen.controls.push(name);
+                }
+            }
+        }
+        *world.part::<TabbedOnto>() = seen;
+        Ok(())
+    });
+    steps.step(
+        "the keyboard was never on a window control",
+        |world, _, _| {
+            expect!(!controls(world)?.is_empty(), "the window has no controls");
+            let seen = world.part::<TabbedOnto>();
+            expect!(seen.taken, "nothing took Tab");
+            expect!(
+                seen.controls.is_empty(),
+                "Tab was on {}",
+                seen.controls.join(", ")
+            );
+            Ok(())
         },
     );
     steps.step("the window has the system's own frame", |world, _, _| {

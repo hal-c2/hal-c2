@@ -56,6 +56,12 @@ Feature: Windows, zoom and quitting
       When the user chooses Maximize in the window controls
       Then the window returns to its previous size
 
+    # As in every other window: the system's own shortcuts minimize, maximize and close it.
+    @desktop
+    Scenario: Tab passes the window controls by
+      When the user tabs through the whole window
+      Then the keyboard was never on a window control
+
     @desktop @backlog-desktop
     Scenario Outline: Window controls follow the platform's order and side
       Given the user is on <platform>

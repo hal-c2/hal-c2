@@ -112,6 +112,7 @@ pub mod screenshot;
 pub mod scrolling;
 pub mod server_update;
 pub mod settings;
+pub mod settings_access;
 pub mod settings_background;
 pub mod settings_background_activity;
 pub mod settings_composer;
@@ -305,6 +306,7 @@ pub fn register(steps: &mut Steps) {
     scrolling::register(steps);
     server_update::register(steps);
     settings::register(steps);
+    settings_access::register(steps);
     settings_background::register(steps);
     settings_background_activity::register(steps);
     settings_composer::register(steps);

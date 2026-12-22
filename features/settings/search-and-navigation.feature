@@ -193,6 +193,19 @@ Feature: Settings search and navigation
   # HAL-C2's own sections (Cluster and the like) join the group of their concern.
   Rule: Settings are grouped by concern
 
+    @desktop
+    Scenario Outline: The settings navigation lists each section under its concern
+      When the user looks at the settings navigation
+      Then the "<heading>" heading lists <sections>
+
+      Examples:
+        | heading     | sections                                                                |
+        | App         | General, Appearance, Keybindings, Notifications                         |
+        | Agents      | Providers, Integrations, MCP connectors, Scheduled Tasks, Archive       |
+        | Code        | New threads, Review sandboxes, Source Control, Storage                  |
+        | Connections | Connections, Pairing, Maintenance, Cluster                              |
+        | Plugins     | Plugins, SnapShots                                                      |
+
     @backlog @desktop @mobile
     Scenario Outline: Each settings group holds the sections of one concern
       When the user opens settings
@@ -238,10 +251,10 @@ Feature: Settings search and navigation
 
     # Upstream #35101: the first and last Settings navigation groups had no heading and left
     # their group unlabeled for screen readers.
-    @backlog @desktop @priority-low
+    @desktop
     Scenario: Every settings navigation group has an accessible name for screen readers
-      When the user navigates Settings with a screen reader
-      Then every navigation group exposes a heading name, including visually hidden headings for the unnamed groups
+      When the user looks at the settings navigation
+      Then a screen reader finds a named heading for every group, in the order they are listed
 
   Rule: Searching settings
 
@@ -545,6 +558,7 @@ Feature: Settings search and navigation
       Given every setting the restore covers is at its default
       When the user looks at the settings page
       Then restoring default settings cannot be chosen
+      And a screen reader hears why restoring cannot be chosen
 
     # Legacy: apps/web/src/components/settings/SettingsPanels.tsx (useSettingsRestore, enableAgentBrowserAccess)
     @desktop
