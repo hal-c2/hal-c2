@@ -99,6 +99,75 @@ describe("choosing the files of a commit", () => {
     expect(ctx.fake!.gitCalls).toMatchObject([{ filePaths: ["src/tax.ts"] }]);
   });
 
+  it("keeps the keys that commit and choose files at 40 columns", async () => {
+    const ctx = open(["src/cart.ts", "src/tax.ts"], 40);
+    await runFromPanel(ctx, "Commit");
+    await settle(ctx);
+    expect(gitState(ctx).commitPrompt?.hint).toBe("Enter commit · ^F files: 2 of 2");
+  });
+
+  /** Leave the first of `before` out, then commit once the changes are `after`. */
+  async function commitAfter(
+    before: ReadonlyArray<string>,
+    after: ReturnType<typeof changes>,
+    toggled?: number,
+  ): Promise<World> {
+    const ctx = open(before);
+    await runFromPanel(ctx, "Commit");
+    await leaveFirstOut(ctx);
+    setCheckout(ctx, vcsStatus(after));
+    await settle(ctx);
+    if (toggled !== undefined) {
+      await openFiles(ctx);
+      for (let i = 0; i < toggled; i += 1) await pressKey(ctx, "Down");
+      await pressKey(ctx, "Enter");
+      await pressKey(ctx, "Esc");
+      await settle(ctx);
+    }
+    await typeText(ctx, "Tax");
+    await pressKey(ctx, "Enter");
+    await settle(ctx);
+    return ctx;
+  }
+
+  // The MC lists a folder of untracked files as `new/` when they are too many to list.
+  it("keeps a file out when its folder is listed as one row", async () => {
+    const ctx = await commitAfter(["new/key.pem", "src/tax.ts"], changes("new/", "src/tax.ts"));
+    expect(ctx.fake!.gitCalls).toMatchObject([{ filePaths: ["src/tax.ts"] }]);
+  });
+
+  it("keeps a folder's files out when they are listed one by one", async () => {
+    const after = changes("new/a.ts", "new/key.pem", "src/tax.ts");
+    const ctx = await commitAfter(["new/", "src/tax.ts"], after);
+    expect(ctx.fake!.gitCalls).toMatchObject([{ filePaths: ["src/tax.ts"] }]);
+  });
+
+  it("puts one file of a folder that was left out back", async () => {
+    const after = changes("new/a.ts", "new/key.pem", "src/tax.ts");
+    const ctx = await commitAfter(["new/", "src/tax.ts"], after, 0);
+    expect(ctx.fake!.gitCalls).toMatchObject([{ filePaths: ["new/a.ts", "src/tax.ts"] }]);
+  });
+
+  it("puts a folder back with the file that was left out of it", async () => {
+    const after = changes("new/", "src/tax.ts");
+    const ctx = await commitAfter(["new/key.pem", "src/tax.ts"], after, 0);
+    expect(ctx.fake!.gitCalls).toHaveLength(1);
+    expect(ctx.fake!.gitCalls[0]).not.toHaveProperty("filePaths");
+  });
+
+  it("keeps a file out when it is renamed", async () => {
+    const after = changes("src/basket.ts", "src/tax.ts");
+    Object.assign(after.workingTree!.files[0]!, { previousPath: "src/cart.ts" });
+    const ctx = await commitAfter(["src/cart.ts", "src/tax.ts"], after);
+    expect(ctx.fake!.gitCalls).toMatchObject([{ filePaths: ["src/tax.ts"] }]);
+  });
+
+  // It could change again before the MC stages the files.
+  it("names the files when the one left out is no longer changed", async () => {
+    const ctx = await commitAfter(["src/cart.ts", "src/tax.ts"], changes("src/tax.ts"));
+    expect(ctx.fake!.gitCalls).toMatchObject([{ filePaths: ["src/tax.ts"] }]);
+  });
+
   it("closes the list with the prompt when the thread is switched under it", async () => {
     const ctx = open(["src/cart.ts", "src/tax.ts"]);
     await runFromPanel(ctx, "Commit");

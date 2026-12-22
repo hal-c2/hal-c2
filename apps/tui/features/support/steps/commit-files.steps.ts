@@ -250,6 +250,19 @@ step(
 );
 
 step(
+  "the user leaves {string} out of the commit and {string} is listed as one row",
+  async (ctx: World, out: string, folder: string) => {
+    setCheckout(ctx, vcsStatus(changes(out, "src/cart.ts", "src/tax.ts")));
+    await startCommit(ctx, MESSAGE);
+    await leaveOut(ctx, out);
+    setCheckout(ctx, vcsStatus(changes(folder, "src/cart.ts", "src/tax.ts")));
+    const screen = await openFiles(ctx);
+    expect(screen).toContain(`[ ] ${folder}`);
+    await closeFiles(ctx, 2);
+  },
+);
+
+step(
   "the commit holds {string} and {string}",
   async (ctx: World, first: string, second: string) => {
     await settle(ctx);

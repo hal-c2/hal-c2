@@ -73,7 +73,36 @@ export function createSourceControl(deps: {
   const current = () => store.getState();
 
   const changedFiles = () => current().vcsStatus?.workingTree.files ?? [];
-  const chosenFiles = () => changedFiles().filter((file) => !excluded.has(file.path));
+  /**
+   * What was left out that keeps `file` out: the file under its name or the one it was
+   * renamed from, or, as the MC lists a folder of very many new files as one row
+   * (`new/`), the folder it is in or a file in it.
+   */
+  const keptOutBy = (file: ReturnType<typeof changedFiles>[number]) =>
+    [...excluded].filter((out) =>
+      [file.path, file.previousPath].some(
+        (name) =>
+          name !== undefined &&
+          (name === out ||
+            (out.endsWith("/") && name.startsWith(out)) ||
+            (name.endsWith("/") && out.startsWith(name))),
+      ),
+    );
+  const isLeftOut = (file: Parameters<typeof keptOutBy>[0]) => keptOutBy(file).length > 0;
+  const chosenFiles = () => changedFiles().filter((file) => !isLeftOut(file));
+  /** Take a listed file out, or put it back and leave the others as they are. */
+  const toggleFile = (path: string) => {
+    const file = changedFiles().find((candidate) => candidate.path === path);
+    if (!file) return;
+    const keeping = keptOutBy(file);
+    if (keeping.length === 0) {
+      excluded.add(path);
+      return;
+    }
+    const others = changedFiles().filter((other) => other !== file && isLeftOut(other));
+    for (const out of keeping) excluded.delete(out);
+    for (const other of others) excluded.add(other.path);
+  };
 
   const commitPromptState = (): TuiGitState["commitPrompt"] => {
     if (!commitPrompt) return null;
@@ -82,9 +111,9 @@ export function createSourceControl(deps: {
     const files = `files: ${chosenFiles().length} of ${total}`;
     const hint = fitHint(
       [
-        { text: "Enter commit", rank: 0 },
-        ...(total > 0 ? [{ text: chord ? `${chord} ${files}` : files, rank: 2 }] : []),
-        { text: "Esc cancel", rank: 1 },
+        { text: "Enter commit", rank: 2 },
+        ...(total > 0 ? [{ text: chord ? `${chord} ${files}` : files, rank: 1 }] : []),
+        { text: "Esc cancel", rank: 0 },
       ],
       deps.composerWidth(),
     );
@@ -214,7 +243,7 @@ export function createSourceControl(deps: {
       title: `Commit ${chosenFiles().length} of ${files.length} files`,
       status: files.length > 0 ? ("ready" as const) : ("empty" as const),
       options: files.map((file) => ({
-        label: `${excluded.has(file.path) ? "[ ]" : "[x]"} ${clipMiddle(printable(file.path), room)}`,
+        label: `${isLeftOut(file) ? "[ ]" : "[x]"} ${clipMiddle(printable(file.path), room)}`,
         value: file.path,
       })),
     };
@@ -228,7 +257,7 @@ export function createSourceControl(deps: {
       returnMode: "commit",
       verbs: { enter: "toggle", escape: "done" },
       onChoose: (path) => {
-        if (!excluded.delete(path)) excluded.add(path);
+        toggleFile(path);
         publishGit();
         // The picker closed on the choice; it opens again on the same row.
         openFiles(changedFiles().findIndex((file) => file.path === path));
@@ -311,9 +340,10 @@ export function createSourceControl(deps: {
         }
         const message = payloadField(payload, "message");
         const text = typeof message === "string" ? message.trim() : "";
-        // With every file in, the call names none: the MC commits the tree as it is then.
+        // With nothing left out, the call names no file: the MC commits the tree as it is
+        // then. What was left out may be off the list now and change again before that.
         const filePaths =
-          chosen.length < changedFiles().length ? chosen.map((file) => file.path) : undefined;
+          excluded.size > 0 && chosen.length > 0 ? chosen.map((file) => file.path) : undefined;
         // An empty message keeps the prompt open; the store says why.
         store.runGitAction(commitPrompt.action, generate ? undefined : text, {
           ...(generate ? { generateMessage: true } : {}),

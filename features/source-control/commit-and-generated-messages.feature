@@ -135,6 +135,21 @@ Feature: Committing with written or generated messages
     And the user finishes the commit
     Then the commit holds "src/cart.ts" and "src/total.ts"
 
+  # The MC lists a folder of very many new files as one row, "new/".
+  @tui
+  Scenario: A file left out stays out when its folder is listed as one row
+    When the user leaves "new/key.pem" out of the commit and "new/" is listed as one row
+    And the user finishes the commit
+    Then the commit holds "src/cart.ts" and "src/tax.ts"
+
+  # The changes list a rename as one row, under its new name.
+  @mc
+  Scenario: A renamed file the user picked is committed as a move
+    Given the user has renamed "src/cart.ts" to "src/basket.ts" since the last commit
+    When the user leaves "src/tax.ts" out of the commit and commits
+    Then the last commit moves "src/cart.ts" to "src/basket.ts"
+    And "src/tax.ts" is still changed in the working tree
+
   # Upstream #28275: a failed index reset before committing picked files was ignored, so the commit
   # could hold files the user left out; the commit now stops with the reset's error.
   @mc @shared @backlog-desktop @backlog-mobile

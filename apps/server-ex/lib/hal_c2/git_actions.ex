@@ -458,18 +458,21 @@ defmodule HalC2.GitActions do
 
   # Stages the chosen files (or everything) and writes the message; nil when
   # nothing is staged. Picked paths are relative to the repository's top, as status
-  # lists them, whichever folder of it the project is (upstream #20175). A message
+  # lists them, whichever folder of it the project is (upstream #20175); a picked
+  # rename brings the path it left (`moved_from/2`). A message
   # the writer model writes is written from a scratch copy of the index, and the
   # real index is staged only once there is one: a writer that fails leaves the
   # user's staging as it was (upstream #15532).
   defp suggestion(cwd, branch, input, include_branch) do
     paths = with [_ | _] = paths <- input["filePaths"], do: paths, else: (_ -> nil)
     refuse_conflict_markers!(cwd, paths)
-    whole? = paths != nil and refuse_partial!(cwd, paths)
+    moved = if paths, do: moved_from(cwd, paths), else: []
+    whole? = paths != nil and refuse_partial!(cwd, paths ++ moved)
+    picks = paths && if(whole?, do: {:whole, paths ++ moved}, else: {:only, paths, moved})
 
     case custom_message(input["commitMessage"]) do
       {subject, body} ->
-        stage!(cwd, paths, whole?, [])
+        stage!(cwd, picks, [])
 
         if committable?(cwd, staged_summary(cwd, [])) do
           %{"subject" => subject, "body" => body}
@@ -481,7 +484,7 @@ defmodule HalC2.GitActions do
       nil ->
         generated =
           with_scratch_index(cwd, fn env ->
-            stage!(cwd, paths, whole?, env)
+            stage!(cwd, picks, env)
 
             summary = staged_summary(cwd, env)
 
@@ -489,7 +492,7 @@ defmodule HalC2.GitActions do
               do: write_message(cwd, branch, summary, include_branch, env)
           end)
 
-        if generated, do: stage!(cwd, paths, whole?, [])
+        if generated, do: stage!(cwd, picks, [])
         generated
     end
   end
@@ -500,15 +503,16 @@ defmodule HalC2.GitActions do
   defp committable?(cwd, ""), do: ref?(cwd, "MERGE_HEAD")
 
   # Stages everything, or the picked paths alone. During a merge, cherry-pick or
-  # revert (`whole?`) the picked paths are every changed file, and those with
+  # revert (`:whole`) the picked paths are every changed file, and those with
   # changes the index lacks are added as they are (a deletion already staged is
   # in neither the index nor the working tree, and `git add` refuses its path);
-  # otherwise the index is first reset to HEAD. The real index is reset with
+  # otherwise (`:only`) the index is first reset to HEAD, and the paths the picked
+  # renames left are taken out of it. The real index is reset with
   # `git reset`; a scratch one (`env` names it) with `read-tree`, which leaves the
   # repository's state files (`SQUASH_MSG`, `MERGE_MSG`) alone.
-  defp stage!(cwd, nil, _whole?, env), do: git!(cwd, ~w(add -A), env: env)
+  defp stage!(cwd, nil, env), do: git!(cwd, ~w(add -A), env: env)
 
-  defp stage!(cwd, paths, true, env) do
+  defp stage!(cwd, {:whole, paths}, env) do
     picked = picked(paths)
 
     add!(
@@ -518,11 +522,10 @@ defmodule HalC2.GitActions do
     )
   end
 
-  defp stage!(cwd, paths, false, env) do
+  defp stage!(cwd, {:only, paths, moved}, env) do
     cond do
       env != [] ->
-        tree = if match?({:ok, _}, Git.ok(cwd, ~w(rev-parse -q --verify HEAD))), do: "HEAD"
-        git!(cwd, ["read-tree", tree || "--empty"], env: env)
+        git!(cwd, ["read-tree", if(committed?(cwd), do: "HEAD", else: "--empty")], env: env)
 
       true ->
         # A reset that fails (another git holds the index lock) stops the commit:
@@ -534,7 +537,44 @@ defmodule HalC2.GitActions do
         end
     end
 
+    remove!(cwd, moved, env)
     add!(cwd, paths, env)
+  end
+
+  # The path each picked rename left. Status lists a rename as its new path, and that
+  # one alone would commit a copy. Read before the index is reset, which ends the
+  # rename, and as status reads it: with `diff.renames` off both paths are listed, and
+  # picked, on their own.
+  defp moved_from(cwd, paths) do
+    args = ~w(-c diff.relative=false diff HEAD --name-status -z --diff-filter=R --)
+
+    with true <- committed?(cwd),
+         {:ok, %{status: 0, truncated: false, out: out}} <- Git.run(cwd, args) do
+      picked = picked(paths)
+
+      for [_score, old, new] <- out |> String.split(<<0>>, trim: true) |> Enum.chunk_every(3),
+          covered?(new, picked),
+          do: old
+    else
+      false -> []
+      {:ok, %{status: 0}} -> fail!("Too many renamed files to commit some of them.")
+      {:ok, %{err: err}} -> fail!("git diff failed: #{last_lines(err)}")
+      {:error, reason} -> fail!("git diff failed: #{reason}")
+    end
+  end
+
+  # Whether the branch has a commit yet.
+  defp committed?(cwd), do: match?({:ok, _}, Git.ok(cwd, ~w(rev-parse -q --verify HEAD)))
+
+  # Takes exactly `paths` out of the index. `git add` of one would add what is there
+  # now: a new file of that name, or every file of a new folder.
+  defp remove!(_cwd, [], _env), do: :ok
+
+  defp remove!(cwd, paths, env) do
+    git!(top(cwd), ~w(update-index -z --force-remove --stdin),
+      env: env,
+      input: Enum.map(paths, &(&1 <> <<0>>))
+    )
   end
 
   # `git add -A` of `paths`, given on stdin: thousands of them passed as arguments
@@ -657,13 +697,17 @@ defmodule HalC2.GitActions do
   # which a project opened through a symlink is not (upstream 49b858b8), so they are
   # asked from the top it names.
   defp git_paths(cwd, names) do
-    {:ok, top} = Git.ok(cwd, ~w(rev-parse --show-toplevel))
-    top = String.replace_suffix(top, "\n", "")
+    top = top(cwd)
 
     for name <- names do
       {:ok, path} = Git.ok(top, ["rev-parse", "--git-path", name])
       Path.expand(String.replace_suffix(path, "\n", ""), top)
     end
+  end
+
+  defp top(cwd) do
+    {:ok, top} = Git.ok(cwd, ~w(rev-parse --show-toplevel))
+    String.replace_suffix(top, "\n", "")
   end
 
   @operations [

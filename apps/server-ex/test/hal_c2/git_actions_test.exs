@@ -1239,6 +1239,99 @@ defmodule HalC2.GitActionsTest do
 
   # Leaves `main` mid-merge of a branch adding b.txt, with an untracked d.txt beside
   # it; returns both sides of the merge.
+  # Review of #3764: status lists a rename as its new path, and picking that one alone
+  # committed a copy: the old file stayed in HEAD beside it.
+  for {how, message} <- [{"the user's", "Move a"}, {"a generated", ""}] do
+    test "a picked rename is committed as a move with #{how} message", %{repo: repo} do
+      git!(repo, ~w(mv a.txt moved.txt))
+      File.write!(Path.join(repo, "b.txt"), "b\n")
+
+      assert %{"path" => "moved.txt", "previousPath" => "a.txt"} =
+               HalC2.Vcs.local_status(repo)["workingTree"]["files"]
+               |> Enum.find(&(&1["path"] == "moved.txt"))
+
+      assert {{:ok, %{"commit" => %{"status" => "created"}}}, _} =
+               run(%{
+                 "cwd" => repo,
+                 "action" => "commit",
+                 "commitMessage" => unquote(message),
+                 "filePaths" => ["moved.txt"]
+               })
+
+      assert git!(repo, ~w(ls-tree --name-only HEAD)) == "moved.txt\n"
+      assert git!(repo, ~w(status --porcelain)) == "?? b.txt\n"
+    end
+  end
+
+  test "a file made again under a picked rename's old name stays out", %{repo: repo} do
+    git!(repo, ~w(mv a.txt moved.txt))
+    File.write!(Path.join(repo, "a.txt"), "secret\n")
+
+    assert {{:ok, %{"commit" => %{"status" => "created"}}}, _} =
+             run(%{
+               "cwd" => repo,
+               "action" => "commit",
+               "commitMessage" => "Move a",
+               "filePaths" => ["moved.txt"]
+             })
+
+    assert git!(repo, ~w(ls-tree --name-only HEAD)) == "moved.txt\n"
+    assert git!(repo, ~w(status --porcelain)) == "?? a.txt\n"
+  end
+
+  test "a picked rename leaves out the folder that took its old name", %{repo: repo} do
+    git!(repo, ~w(mv a.txt moved.txt))
+    File.mkdir!(Path.join(repo, "a.txt"))
+    File.write!(Path.join(repo, "a.txt/left.txt"), "secret\n")
+    # From a folder of the repository: paths are still from its top.
+    sub = Path.join(repo, "sub")
+    File.mkdir!(sub)
+
+    assert {{:ok, %{"commit" => %{"status" => "created"}}}, _} =
+             run(%{
+               "cwd" => sub,
+               "action" => "commit",
+               "commitMessage" => "Move a",
+               "filePaths" => ["moved.txt"]
+             })
+
+    assert git!(repo, ~w(ls-tree -r --name-only HEAD)) == "moved.txt\n"
+    assert git!(repo, ~w(status --porcelain)) == "?? a.txt/\n"
+  end
+
+  test "a merge with its rename picked by the new name is committed whole", %{repo: repo} do
+    {_head, merge_head} = merge_in_progress!(repo)
+    # The new name is staged and the old file only deleted: still one row.
+    File.rename!(Path.join(repo, "a.txt"), Path.join(repo, "moved.txt"))
+    git!(repo, ~w(add moved.txt))
+
+    assert {{:ok, %{"commit" => %{"status" => "created"}}}, _} =
+             run(%{
+               "cwd" => repo,
+               "action" => "commit",
+               "commitMessage" => "Merge other",
+               "filePaths" => ["b.txt", "d.txt", "moved.txt"]
+             })
+
+    assert String.trim(git!(repo, ~w(rev-parse HEAD^2))) == merge_head
+    assert git!(repo, ~w(status --porcelain)) == ""
+  end
+
+  test "a rename the user's git lists as two files is picked as two", %{repo: repo} do
+    git!(repo, ~w(config diff.renames false))
+    git!(repo, ~w(mv a.txt moved.txt))
+
+    assert {{:ok, %{"commit" => %{"status" => "created"}}}, _} =
+             run(%{
+               "cwd" => repo,
+               "action" => "commit",
+               "commitMessage" => "Copy a",
+               "filePaths" => ["moved.txt"]
+             })
+
+    assert git!(repo, ~w(status --porcelain)) == " D a.txt\n"
+  end
+
   # Review of #3293: status lists a folder of untracked files as `new/` when their
   # listing runs past its bound, and that pick covered none of them.
   test "a merge with a folder picked as status collapses it is committed whole", %{repo: repo} do
