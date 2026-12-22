@@ -2,13 +2,15 @@ defmodule HalC2.HandoffLegacyPropTest do
   @moduledoc """
   A state machine over one thread migrated from the version 1 orchestrator
   (`HalC2.Import.V1Thread`), or imported from an agent's own session
-  (`HalC2.AgentSessions`), whose runs go to four provider threads: Codex, two Claude
+  (`HalC2.AgentSessions`), or over a fork of one that went on in its source's own
+  conversation (`HalC2.Orchestration.Fork`), whose runs go to four provider threads: Codex, two Claude
   accounts with homes of their own, and an ACP agent. Any run may be the first on its
   provider, a switch, or a switch back.
 
   The promise of `Handoff.plan/6`'s imported history: once a provider has taken a run,
   its conversation holds every imported message exactly once, in order and ahead of the
-  MC's own runs (#3184). An agent session's own conversation holds them already. After a
+  MC's own runs (#3184). An agent session's own conversation holds them already, and so does the one a
+  fork continues (#3752). After a
   completed Claude `/clear` no run carries them, until a rewind takes the `/clear` back.
 
   A run ends as one of:
@@ -47,24 +49,31 @@ defmodule HalC2.HandoffLegacyPropTest do
   property "each provider's conversation holds the imported history once",
     numtests: HalC2.Prop.numtests(400),
     max_size: 25 do
-    forall own <- oneof([nil, :claude, :codex]) do
-      forall cmds <- commands(__MODULE__, initial_state()) do
+    forall start <- start() do
+      forall cmds <- commands(__MODULE__, initial_state(start)) do
         Process.put(:log, [])
         Process.put(:conversations, %{})
         put(migrated())
-        if own, do: import_session(own)
+
+        case start do
+          :migrated -> :ok
+          {:session, provider} -> import_session(provider)
+          {:fork, provider} -> fork(provider)
+        end
+
         {history, state, result} = run_commands(__MODULE__, cmds)
 
         (result == :ok)
         |> when_fail(
-          IO.puts(
-            "own session: #{inspect(own)}\n#{HalC2.Prop.report(cmds, history, state, result)}"
-          )
+          IO.puts("start: #{inspect(start)}\n#{HalC2.Prop.report(cmds, history, state, result)}")
         )
         |> aggregate(command_names(cmds))
       end
     end
   end
+
+  defp start,
+    do: oneof([:migrated | for(kind <- [:session, :fork], p <- [:claude, :codex], do: {kind, p})])
 
   # --- model ----------------------------------------------------------------------
 
@@ -73,6 +82,12 @@ defmodule HalC2.HandoffLegacyPropTest do
   # `/clear` back. A conversation that was cleared, or opened since, stays without what
   # came before the `/clear`: as in any thread, that is not handed to it later.
   def initial_state, do: %{next: 1, runs: [], emptied: []}
+
+  # A fork has its source's run 1, and has run once itself (`fork/1`).
+  defp initial_state({:fork, provider}),
+    do: %{initial_state() | next: 3, runs: [{2, provider, :completed}]}
+
+  defp initial_state(_start), do: initial_state()
 
   def command(state) do
     run =
@@ -349,6 +364,31 @@ defmodule HalC2.HandoffLegacyPropTest do
     }
 
     put([provider_thread(provider, Map.merge(fields, native(provider, "own-session")))])
+  end
+
+  # A fork at the source's run 1, after its own first run: the copied run keeps the
+  # source's provider thread, which the fork has no row of, and the conversation goes on
+  # from all the source's held (`Handoff.plan/6`, a native fork).
+  defp fork(provider) do
+    hold(provider, [{0, Enum.join(@imported ++ [text(1, nil)], "\n")}, {2, text(2, nil)}])
+    {"run", copied} = run_row(1, provider, "completed", at(1))
+    fields = %{"firstRunOrdinal" => 2, "lastRunOrdinal" => 2}
+
+    put([
+      {"run", %{copied | "providerThreadId" => "provider-thread:#{provider}:source"}},
+      message(1, text(1, nil)),
+      provider_thread(provider, Map.merge(fields, native(provider, "forked"))),
+      run_row(2, provider, "completed", at(2)),
+      message(2, text(2, nil)),
+      {"context-transfer",
+       %{
+         "id" => "transfer-1",
+         "type" => "fork",
+         "status" => "consumed",
+         "targetRunId" => "run-2",
+         "resolution" => %{"strategy" => "native_fork"}
+       }}
+    ])
   end
 
   defp thread_id(provider), do: "provider-thread:#{provider}:t"

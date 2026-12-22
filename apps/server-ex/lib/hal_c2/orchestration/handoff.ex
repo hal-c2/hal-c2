@@ -24,9 +24,10 @@ defmodule HalC2.Orchestration.Handoff do
   of the thread, and go ahead of a transcript as imported history to each provider
   conversation that holds none of the thread: a new one, or one opened without it
   (`holds_none?/3`). An imported agent session's own conversation holds them already,
-  and after a native `/clear` they are not handed back. They get what the transcript
-  leaves of its budget, at most 32,000 characters, the newest of them first: a thread
-  whose own runs fill the budget hands over none of them.
+  as does one a fork continues natively, and after a native `/clear` they are not handed
+  back. They get what the transcript leaves of its budget, at most 32,000 characters,
+  the newest of them first: a thread whose own runs fill the budget hands over none of
+  them.
 
   A thread that moved to another machine (`HalC2.ThreadMove`) continues the agent's
   carried session, keeping a transcript as its `fallback` should the copy not
@@ -727,11 +728,12 @@ defmodule HalC2.Orchestration.Handoff do
   # failed, or a rewind took it back past them all. A rewind of another provider's
   # conversation drops its runs from the thread but not from this one. With a mark,
   # whether it may hold nothing. The agent's own session a thread was imported from holds
-  # the messages imported with it.
+  # the messages imported with it, and one forked from the source's all that one held.
   defp took_none?(state, provider_thread, run_id) do
     cond do
       own_session?(provider_thread) -> false
       provider_thread["unconfirmedRunId"] -> (provider_thread["unconfirmedSince"] || 0) == 0
+      forked?(state, provider_thread) -> false
       true -> not took_run?(state, provider_thread, run_id)
     end
   end
@@ -755,6 +757,21 @@ defmodule HalC2.Orchestration.Handoff do
       provider_thread["nativeSinceRunOrdinal"] == nil and
         (provider_thread["importedTranscript"] != nil or
            provider_thread["firstRunOrdinal"] == nil)
+
+  # Whether the conversation is the one a native fork opened (`resolve_fork/5`): no run
+  # has started another since, nor is it known to hold nothing (0, `unsent_mark/2`). A
+  # rewind drops only the fork's own turns from it.
+  defp forked?(state, provider_thread) do
+    runs = StreamState.get(state, "run")
+
+    provider_thread["nativeSinceRunOrdinal"] == nil and provider_thread["lastRunOrdinal"] != 0 and
+      state
+      |> StreamState.list("context-transfer")
+      |> Enum.any?(
+        &(get_in(&1, ["resolution", "strategy"]) == "native_fork" and
+            get_in(runs, [&1["targetRunId"], "providerThreadId"]) == provider_thread["id"])
+      )
+  end
 
   # The ordinal of the run the provider thread last took part in: the runs after it are
   # what it missed. Before provider threads recorded `lastRunOrdinal`, the latest run it
@@ -1908,6 +1925,15 @@ defmodule HalC2.Orchestration.Handoff do
     |> Kernel.++(if order == :merged_first, do: [merged, history], else: [history, merged])
     |> Enum.filter(&is_binary/1)
     |> Enum.join("\n\n")
+  end
+
+  @doc """
+  Whether the thread has anything before run `ordinal` to hand a conversation that holds
+  none of it: a transcript of its runs, or the history it was imported with.
+  """
+  def conversation?(state, ordinal) do
+    {history, imported} = whole_thread(state, ordinal, @max_chars)
+    history not in [nil, ""] or imported != nil
   end
 
   # The thread for a conversation that holds none of it, in `max_chars`: the transcript

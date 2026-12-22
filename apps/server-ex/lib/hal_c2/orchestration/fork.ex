@@ -12,7 +12,8 @@ defmodule HalC2.Orchestration.Fork do
   alias HalC2.{Orchestration, Patch, StreamState}
   alias HalC2.Orchestration.Entities
 
-  # What a thread's history is made of; each belongs to a run.
+  # What a thread's history is made of; each belongs to a run, but for the messages a
+  # thread was imported with (`imported?/3`).
   @history ~w(run-attempt node message turn-item plan checkpoint mcp-app-context)
 
   @spec fork(map) :: :ok | {:error, String.t()}
@@ -332,9 +333,10 @@ defmodule HalC2.Orchestration.Fork do
     }
   end
 
-  # The source's runs through `ordinal` and everything they produced, in creation
-  # order, as the target's own, with the files they name copied (`own_files/2`):
-  # `{:ok, changes, copies}`, or `{:error, message}` when a file cannot be copied.
+  # The messages the source was imported with, then its runs through `ordinal` and
+  # everything they produced, in creation order, as the target's own, with the files
+  # they name copied (`own_files/2`): `{:ok, changes, copies}`, or `{:error, message}`
+  # when a file cannot be copied.
   # A run the provider finished but the source has not
   # settled is finished history in the copy: left "waiting" it would hold the fork's
   # first message in the queue behind a run nothing there will ever settle.
@@ -357,10 +359,13 @@ defmodule HalC2.Orchestration.Fork do
           into: MapSet.new(),
           do: checkpoint["scopeId"]
 
+    origin = Enum.find_value(StreamState.list(state, "thread"), & &1["historyOrigin"])
+
     rows =
       for {kind, id, entity} <- StreamState.rows(state),
           (kind == "run" and Map.has_key?(runs, id)) or
             (kind in @history and Map.has_key?(runs, entity["runId"])) or
+            imported?(origin, kind, entity) or
             (kind == "checkpoint-scope" and MapSet.member?(scopes, id)) do
         entity =
           cond do
@@ -391,6 +396,14 @@ defmodule HalC2.Orchestration.Fork do
       {:ok, changes, copies}
     end
   end
+
+  # The messages of a thread migrated from version 1, or imported from an agent's session,
+  # and the items that show them are in no run. They come before every run, so a fork at
+  # any run has them, for `HalC2.Orchestration.Handoff` to hand on as it does the source's.
+  defp imported?("v1_import", kind, entity) when kind in ~w(message turn-item),
+    do: entity["runId"] == nil
+
+  defp imported?(_origin, _kind, _entity), do: false
 
   # The fork's own copy of each file its messages and question answers name, so it keeps
   # them when the source is deleted: the copy's id for each source id, and the copies' ids.

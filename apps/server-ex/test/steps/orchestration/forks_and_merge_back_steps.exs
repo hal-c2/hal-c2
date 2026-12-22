@@ -916,6 +916,79 @@ defmodule HalC2.Steps.Orchestration.ForksAndMergeBack do
     context
   end
 
+  # --- forks of an imported thread ---------------------------------------------------
+
+  @imported [{"user", "Fix the cart"}, {"assistant", "Fixed the cart total"}]
+
+  step "{string} was imported with an earlier conversation and has completed run 1 on {string}",
+       %{args: [thread, driver]} = context do
+    context = World.create_thread(context, thread, nil, %{"modelSelection" => @models[driver]})
+
+    messages =
+      for {{role, text}, n} <- Enum.with_index(@imported, 1) do
+        %{
+          "messageId" => "#{thread}-imported-#{n}",
+          "role" => role,
+          "text" => text,
+          "createdAt" => "2026-09-20T10:0#{n}:00.000Z"
+        }
+      end
+
+    {reply, context} =
+      World.dispatch(context, %{
+        "type" => "thread.history.import",
+        "threadId" => id(context, thread),
+        "messages" => messages
+      })
+
+    assert {:ok, _} = reply
+
+    assert %{"status" => "completed", "providerInstanceId" => ^driver} =
+             World.finish_turn(context, thread, "write run-1.txt")
+
+    context
+  end
+
+  step "{string} shows the imported conversation ahead of the copied run",
+       %{args: [fork]} = context do
+    state = finished(context, fork)
+    copied = run(state, 1)["id"]
+    imported = for {role, text} <- @imported, do: {nil, role, text}
+
+    messages =
+      for message <- state |> StreamState.list("message") |> Enum.sort_by(& &1["createdAt"]),
+          do: {message["runId"], message["role"], message["text"]}
+
+    assert Enum.take(messages, 3) == imported ++ [{copied, "user", "write run-1.txt"}]
+    assert Enum.count(messages, &(elem(&1, 0) == nil)) == length(@imported)
+
+    # And what a client draws them from, in its order.
+    shown =
+      for %{"type" => type} = item <-
+            state |> HalC2.Projection.Timeline.local_items() |> Enum.sort_by(& &1["ordinal"]),
+          type in ~w(user_message assistant_message),
+          do: {item["runId"], String.replace_suffix(type, "_message", ""), item["text"]}
+
+    assert Enum.take(shown, 3) == Enum.take(messages, 3)
+    assert Enum.count(shown, &(elem(&1, 0) == nil)) == length(@imported)
+    context
+  end
+
+  step "the provider receives the imported conversation once, ahead of the copied run and the message",
+       context do
+    prompt = last_prompt(context, context.run_title)
+    message = last_user_text(context, context.run_title)
+    said = Enum.map(@imported, &elem(&1, 1)) ++ ["User: write run-1.txt", message]
+
+    assert for(text <- said, do: length(String.split(prompt, text)) - 1) == [1, 1, 1, 1],
+           "the provider got #{inspect(prompt)}"
+
+    places = for text <- said, do: prompt |> :binary.match(text) |> elem(0)
+    assert places == Enum.sort(places)
+    assert String.ends_with?(String.trim(prompt), message)
+    context
+  end
+
   # Consumed as context, with no native fork asked of the provider.
   step "the fork transfer is consumed as portable context", context do
     assert %{"status" => "consumed", "resolution" => %{"strategy" => "portable_context"}} =

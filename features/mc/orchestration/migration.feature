@@ -255,6 +255,14 @@ Feature: Bringing history over from the Node server
     Then "claudeAgent" receives the imported conversation once, ahead of what was said since
     And switching back to "codex" hands over only what "codex" missed
 
+  # Issue #3753: the thread was refused as empty, as if nothing had been said in it.
+  @mc
+  Scenario: Compacting a migrated thread before its first run says its history is still to be handed over
+    Given a thread was migrated from the version 1 orchestrator
+    When the user sends "/compact" to "Legacy work"
+    Then the run fails with "Nothing to compact yet" and "This agent has no conversation of its own to compact yet. The thread's conversation goes over to it with the next message."
+    And the user's next message carries the imported conversation
+
   # Upstream #35884: migration 64 skips thread payloads that are not valid JSON.
   @mc @priority-high
   Scenario: One malformed thread record does not block the upgrade

@@ -1451,6 +1451,50 @@ defmodule HalC2.Orchestration.HandoffTest do
       end
     end
 
+    # A fork (#3752) copies them, and continues the source's conversation in run 2.
+    test "is not sent to the conversation a native fork continues" do
+      transfer = fn strategy ->
+        {"context-transfer",
+         %{
+           "id" => "transfer",
+           "type" => "fork",
+           "status" => "consumed",
+           "targetRunId" => "run-2",
+           "resolution" => %{"strategy" => strategy}
+         }}
+      end
+
+      for {strategy, status, fields, times} <- [
+            # Codex opened the conversation, then refused the turn.
+            {"native_fork", "failed", %{"lastRunOrdinal" => 2}, 0},
+            # A rewind took back the fork's own run, and nothing it was forked with.
+            {"native_fork", "rolled_back", %{"lastRunOrdinal" => nil}, 0},
+            # The conversation could not be forked, and the run that opened another failed.
+            {"native_fork", "failed", %{"lastRunOrdinal" => 0}, 1},
+            {"native_fork", "failed", %{"lastRunOrdinal" => 2, "nativeSinceRunOrdinal" => 2}, 1},
+            # The fork took the transcript, not the conversation.
+            {"portable_context", "failed", %{"lastRunOrdinal" => 2}, 1}
+          ] do
+        own = provider_thread(Map.merge(%{"firstRunOrdinal" => 2}, fields))
+        ran = runs([{1, "source-pt", "completed", "one", @began}, {2, "pt", status, "two", %{}}])
+        plan = plan_run(state(cart() ++ ran ++ [own, transfer.(strategy)]), 3)
+        assert {strategy, fields, times(plan, ["Fix the cart"])} == {strategy, fields, [times]}
+      end
+    end
+
+    # What a bare `/compact` asks before it answers (#3753).
+    test "is a conversation to hand over" do
+      assert Handoff.conversation?(state(cart()), 1)
+      refute Handoff.conversation?(state(migrated([])), 1)
+
+      # The same rows in a thread that was not imported are none.
+      [_thread | items] = cart()
+      refute Handoff.conversation?(state([{"thread", %{"id" => "t"}} | items]), 1)
+
+      ran = runs([{1, "pt", "completed", "one", @began}])
+      assert Handoff.conversation?(state([{"thread", %{"id" => "t"}} | ran]), 2)
+    end
+
     # Two Claude accounts on one home go on in one conversation.
     test "is not sent again by another instance that shares the conversation" do
       native = %{"nativeThreadRef" => %{"driver" => "claudeAgent", "nativeId" => "n"}}
