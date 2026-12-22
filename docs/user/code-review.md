@@ -130,6 +130,12 @@ running on the old agent hits after the switch only puts that review back in
 the queue. **Review now** on a queued review starts it next, ahead of the rest
 of the queue, and ends a pause as well. Other queued reviews start oldest first.
 
+A review whose agent loses its connection to the provider, or gets a server
+error or a timeout from it, runs again on its own, up to three times; after that
+it fails with the provider's last error, and **Retry** or a new push starts the
+count over. Three failed runs in a row pause the reviews for a few minutes,
+whatever failed them.
+
 In a repository that publishes automatically, a review the host would not post
 because of its own rate limit is posted again at the first look for pull
 requests that the limit lets through. A review you publish yourself is not

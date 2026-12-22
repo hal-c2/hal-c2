@@ -900,8 +900,8 @@ Feature: The thread list
     Then "shop" and its 3 threads are removed
 
   # The title leads; the project and its branch sit under it, the branch losing its middle when
-  # long. The TUI still leads with the project (apps/tui/src/host/sidebarState.ts).
-  @desktop @tui @backlog-tui
+  # long.
+  @desktop @tui
   Scenario: A thread row reads its title first, then its project and branch
     Given the thread "Fix the cart" in "shop" works on the branch "feature/cart"
     When the user looks at its row in the thread list
@@ -1104,7 +1104,7 @@ Feature: The thread list
     Then releasing applies the action to every row swept in that section
     And Escape or losing focus cancels it, and a plain click keeps its single-row action
 
-  @shared @backlog-mobile @backlog-tui
+  @shared @backlog-mobile
   Scenario: A thread's status has a spoken name
     When a screen reader reaches a thread's status marker
     Then it announces Working, Awaiting input or Pending approval

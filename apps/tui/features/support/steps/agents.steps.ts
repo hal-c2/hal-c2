@@ -444,3 +444,11 @@ step("the agents panel is closed", async (ctx: TurnWorld) => {
   expect(hostState(ctx, "layout").rightPanel.visible).toBe(false);
   expect(screen).not.toContain("Review the docs");
 });
+
+step(
+  "the client asks the MC to stop the worker {string} without a run",
+  (ctx: TurnWorld, title: string) => {
+    expect(recorded(ctx, "stopWithoutRun")).toEqual([[childOf(title)]]);
+    expect(recorded(ctx, "interrupt")).toEqual([]);
+  },
+);

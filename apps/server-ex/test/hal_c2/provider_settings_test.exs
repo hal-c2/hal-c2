@@ -21,7 +21,9 @@ defmodule HalC2.ProviderSettingsTest do
 
   test "Codex and Claude declare their instance settings in their bundled manifests" do
     assert keys("codex") == ["binaryPath", "homePath", "shadowHomePath", "launchArgs"]
-    assert keys("claudeAgent") == ["binaryPath", "homePath", "autoCompactWindow", "launchArgs"]
+
+    assert keys("claudeAgent") ==
+             ["binaryPath", "homePath", "autoCompactWindow", "launchArgs", "idleCompaction"]
 
     [binary] =
       Enum.filter(HalC2.Plugins.instance_settings("codex"), &(&1["key"] == "binaryPath"))

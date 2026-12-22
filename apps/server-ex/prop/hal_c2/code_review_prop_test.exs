@@ -18,12 +18,15 @@ defmodule HalC2.CodeReviewPropTest do
   which a run that began already ignores, or is killed inside its claim's lock), refuse
   posts, refuse comments on a file too large to diff (they go into the body), look
   for pull requests, start, retry, stop (once as a run reads the pull request), report,
-  dismiss, discard and publish reviews, end turns (one of them stopped by the
+  dismiss, discard (naming the run the list shows, none, or an earlier one, which
+  is refused) and publish reviews, end turns (one of them stopped by the
   provider's usage limit, which parks its review in the queue and starts nothing else
   until the limit resets, restarts included, unless the user asks for a review, looks,
   resumes the queue, picks another model or signs in to another account of the instance
   reviews run on; a limit a run of the old model hits after
-  that only queues it; a queued review the user asks to start now starts next),
+  that only queues it; a queued review the user asks to start now starts next; one
+  whose provider connection dropped, by its class or its words, runs again three
+  times, restarts included, and then fails, until a new push or ask counts afresh),
   answer a superseded post late, comment the review command and label pull requests,
   change settings (also while a look reads GitHub), turn the plugin off and on, hand
   this machine a running review to be sandboxed (refused, as it runs outside one, and
@@ -415,6 +418,27 @@ defmodule HalC2.CodeReviewPropTest do
     end_case()
 
     assert result == :ok, HalC2.Prop.report(cmds, history, state, result)
+  end
+
+  # #3509: a review whose provider connection dropped runs again. The third drop in a
+  # row pauses the queue, the plugin restarts with the review queued and its drops
+  # still counted, so the next drop fails it; a new push counts them afresh.
+  test "a review whose connection keeps dropping runs again three times, restarts included" do
+    replay([
+      {:save, [{"reviewsPerAuthorPerDay", 0}]},
+      {:save, [{"reviewsPerRepositoryPerDay", 0}]},
+      {:save, [{"reviewNewPushes", true}]},
+      {:start, ["acme/api#1"]},
+      {:dropped, [{"acme/api#1", 1}, :class]},
+      {:dropped, [{"acme/api#1", 2}, :words]},
+      {:dropped, [{"acme/api#1", 3}, :words]},
+      {:crash, []},
+      {:resume, []},
+      {:dropped, [{"acme/api#1", 4}, :words]},
+      {:push, ["acme/api#1"]},
+      {:refresh, []},
+      {:dropped, [{"acme/api#1", 5}, :class]}
+    ])
   end
 
   # From hal-c2/hal-c2#1439: Stop came once the run had claimed its commit, as it read
@@ -819,7 +843,7 @@ defmodule HalC2.CodeReviewPropTest do
         {2, {:call, __MODULE__, :approve, [key, frequency([{4, true}, {1, false}])]}},
         {1, {:call, __MODULE__, :unapprove, [key]}},
         {2, {:call, __MODULE__, :dismiss, [commented, oneof([1, 2]), boolean()]}},
-        {2, {:call, __MODULE__, :discard, [key]}},
+        {2, {:call, __MODULE__, :discard, [key, shown()]}},
         {if(running == [], do: 1, else: 2), {:call, __MODULE__, :stop, [stopped]}},
         {1, {:call, __MODULE__, :start_stop, [key]}},
         {if(m.held_runs == [], do: 1, else: 2),
@@ -842,12 +866,13 @@ defmodule HalC2.CodeReviewPropTest do
              {:call, __MODULE__, :report,
               [run, oneof([:findings, :findings, :approve, :nothing])]}},
             # The steps that end a run without a report: a failed turn (three in a row
-            # pause the queue) and a usage limit (requeues the run and pauses). At weight
-            # 1 each they were ~0.4% of the steps, so random runs rarely reached the
-            # requeue or the pause; a dropped connection joins them as it lands.
+            # pause the queue), a usage limit (requeues the run and pauses) and a dropped
+            # connection. At weight 1 each they were ~0.4% of the steps, so random runs
+            # rarely reached the requeue or the pause.
             {16,
              {:call, __MODULE__, :turn_finished, [run, oneof(~w(completed failed interrupted))]}},
-            {5, {:call, __MODULE__, :limited, [run]}}
+            {5, {:call, __MODULE__, :limited, [run]}},
+            {5, {:call, __MODULE__, :dropped, [run, oneof([:class, :words])]}}
           ],
           else: []
         ) ++
@@ -920,6 +945,10 @@ defmodule HalC2.CodeReviewPropTest do
         {"label", oneof(~w(agent-review ship-it))}
       ])
 
+  # The run a discard names: mostly the one the list shows now, else none or an
+  # earlier one by its place among the review's runs (`run/2`).
+  defp shown, do: frequency([{6, :current}, {1, nil}, {1, choose(1, 3)}])
+
   # A setting saved while a look reads GitHub; `:relisted` takes hubot off the
   # trusted logins and puts it back.
   defp mid_read_setting,
@@ -929,7 +958,7 @@ defmodule HalC2.CodeReviewPropTest do
   # everything a review owns or a run is preparing, planted or not.
   @swept %{orphan: false, empty: false, owned: [], preparing: []}
 
-  @plugin_commands ~w(refresh poll start start_stop end_start retry resume account_changed approve unapprove dismiss discard stop relist_discard publish heading_staleness age disable report turn_finished limited late_published save_mid_read sweep)a
+  @plugin_commands ~w(refresh poll start start_stop end_start retry resume account_changed approve unapprove dismiss discard stop relist_discard publish heading_staleness age disable report turn_finished limited dropped late_published save_mid_read sweep)a
 
   def precondition(m, call), do: allowed?(m, call) and not contested?(m, call)
 
@@ -940,7 +969,7 @@ defmodule HalC2.CodeReviewPropTest do
     do: m.enabled and match?(%{status: :running}, m.reviews[key])
 
   defp allowed?(m, {:call, _, cmd, [{key, k} | _]})
-       when cmd in [:report, :turn_finished, :limited],
+       when cmd in [:report, :turn_finished, :limited, :dropped],
        do: m.enabled and Enum.at(m.runs[key] || [], k - 1) == true
 
   defp allowed?(m, {:call, _, :late_published, [{key, k}]}),
@@ -1130,11 +1159,21 @@ defmodule HalC2.CodeReviewPropTest do
   defp step(m, {:call, _, :take, [key]}),
     do: {put_review(m, key, Map.put(m.reviews[key], :sandbox, true)), :error}
 
-  defp step(m, {:call, _, :discard, [key]}) do
+  # A discard names the run the user was shown (#3481): the one the review has now, as
+  # the list shows it (none while it is queued or not started), or another, refused.
+  defp step(m, {:call, _, :discard, [key, shown]}) do
     case m.reviews[key] do
-      nil -> {m, :error}
-      %{status: s} when s in [:running, :publishing] -> {m, :error}
-      _ -> {pump(%{m | reviews: Map.delete(m.reviews, key)}), :ok}
+      nil ->
+        {m, :error}
+
+      %{status: s, run: k} = r ->
+        current = if s in [:queued, :ready], do: nil, else: k
+
+        cond do
+          shown != :current and shown != current -> {m, :error}
+          r.status in [:running, :publishing] -> {m, :error}
+          true -> {pump(%{m | reviews: Map.delete(m.reviews, key)}), :ok}
+        end
     end
   end
 
@@ -1177,7 +1216,7 @@ defmodule HalC2.CodeReviewPropTest do
 
   defp step(m, {:call, c, :relist_discard, [key, display]}) do
     {m, :ok} = step(m, {:call, c, :save, [{"display", display}]})
-    step(m, {:call, c, :discard, [key]})
+    step(m, {:call, c, :discard, [key, :current]})
   end
 
   defp step(m, {:call, _, :publish, [key, fresh]}) do
@@ -1267,16 +1306,33 @@ defmodule HalC2.CodeReviewPropTest do
   defp step(m, {:call, _, :limited, [{key, k}]}) do
     case m.reviews[key] do
       %{run: ^k, status: :running, model: model} when model != m.settings.model ->
-        {m |> queue(key, m.reviews[key].asked, m.reviews[key].pushed) |> pump(), nil}
+        {m |> requeue(key) |> pump(), nil}
 
       %{run: ^k, status: :running} ->
         {%{
-           queue(m, key, m.reviews[key].asked, m.reviews[key].pushed)
+           requeue(m, key)
            | paused: true,
              failures: 0,
              pause_text:
                "Reviews are paused: the agent hit its usage limit. Queued reviews wait instead of failing one by one."
          }, nil}
+
+      _ ->
+        {m, nil}
+    end
+  end
+
+  # A turn whose provider connection dropped: the review runs again, its retries
+  # counted on it, until it has had three; that one fails it. Each counts as a failed
+  # run all the same.
+  defp step(m, {:call, _, :dropped, [{key, k}, _how]}) do
+    case m.reviews[key] do
+      %{run: ^k, status: :running, drops: drops} when drops < 3 ->
+        m = requeue(m, key)
+        {m |> put_review(key, %{m.reviews[key] | drops: drops + 1}) |> fail() |> pump(), nil}
+
+      %{run: ^k, status: :running} = r ->
+        {m |> put_review(key, %{r | status: :failed}) |> fail() |> pump(), nil}
 
       _ ->
         {m, nil}
@@ -1473,6 +1529,14 @@ defmodule HalC2.CodeReviewPropTest do
 
   defp put_review(m, key, review), do: %{m | reviews: Map.put(m.reviews, key, review)}
 
+  # A run its provider stopped waits in the queue as it was asked for, its dropped
+  # turns still counted.
+  defp requeue(m, key) do
+    r = m.reviews[key]
+    m = queue(m, key, r.asked, r.pushed)
+    put_review(m, key, %{m.reviews[key] | drops: r.drops})
+  end
+
   # A run held at its fetch, before it claimed the commit, started no agent: the plugin
   # ended or turned off queues it again as it loads its reviews (#2661), in the order
   # of their keys, still from a new push if it was (a rebase it may carry).
@@ -1481,7 +1545,7 @@ defmodule HalC2.CodeReviewPropTest do
     |> Enum.sort()
     |> Enum.reduce(%{m | held_runs: []}, fn {key, k}, m ->
       case m.reviews[key] do
-        %{status: :running, run: ^k} = r -> queue(m, key, r.asked, r.pushed)
+        %{status: :running, run: ^k} -> requeue(m, key)
         _ -> m
       end
     end)
@@ -1545,7 +1609,10 @@ defmodule HalC2.CodeReviewPropTest do
       # carried, which left it no checkout.
       pushed: false,
       prev: nil,
-      carried: false
+      carried: false,
+      # How many of its runs' turns the provider's connection dropped since it was
+      # last queued by a push or an ask (`dropped/2`).
+      drops: 0
     }
   end
 
@@ -1657,7 +1724,8 @@ defmodule HalC2.CodeReviewPropTest do
         changed: false,
         old: false,
         pushed: pushed,
-        prev: prev
+        prev: prev,
+        drops: 0
     }
 
     %{put_review(m, key, review) | seq: m.seq + 1}
@@ -2227,7 +2295,7 @@ defmodule HalC2.CodeReviewPropTest do
   def dismiss(key, i, flag),
     do: observe(call("dismiss", %{"key" => key, "commentId" => "c#{i}", "dismissed" => flag}))
 
-  def discard(key), do: observe(discarding(key))
+  def discard(key, shown), do: observe(discarding(key, shown))
 
   # The take another machine's handoff sends this one (`take/1`) of a review that must
   # be sandboxed. `take/1` itself refuses it here before the plugin's server hears of
@@ -2400,7 +2468,7 @@ defmodule HalC2.CodeReviewPropTest do
       end
 
     Application.delete_env(:hal_c2, :streams_hook)
-    reply = discarding(key)
+    reply = discarding(key, :current)
     if listing, do: send(listing, :go)
     observe(reply)
   end
@@ -2420,10 +2488,19 @@ defmodule HalC2.CodeReviewPropTest do
 
   def hold_lister(_server, _test, _stage, _stream_id), do: :ok
 
-  # Discards the review, keeping the thread it had for `observe` to check.
-  defp discarding(key) do
+  # Discards the review, naming the run `shown` (`shown/0`), and keeps the thread it had
+  # for `observe` to check. A run never seen is one the review cannot have.
+  defp discarding(key, shown) do
     tid = GenServer.call(@server, :reviews)[key]["threadId"]
-    reply = call("discard", %{"key" => key})
+
+    named =
+      case shown do
+        :current -> tid
+        nil -> nil
+        k -> tid(key, k) || "unseen"
+      end
+
+    reply = call("discard", %{"key" => key, "threadId" => named})
     if reply == :ok and tid, do: Process.put(:cr_discarded, [tid | Process.get(:cr_discarded)])
     reply
   end
@@ -2577,6 +2654,21 @@ defmodule HalC2.CodeReviewPropTest do
       # No case runs this long: the pause stands until the user asks for a review.
       "resetAt" => "2999-01-01T00:00:00Z"
     }
+
+    apply(@server, :handle_event, [event, %{}])
+    observe(nil)
+  end
+
+  # A turn the provider's connection dropped, said by its class or only in its words.
+  def dropped({key, k}, how) do
+    event =
+      Map.merge(
+        %{"type" => "turn.finished", "threadId" => tid(key, k), "status" => "failed"},
+        case how do
+          :class -> %{"errorClass" => "transport_error", "error" => "Codex stream ended."}
+          :words -> %{"error" => "API Error: The socket connection was closed unexpectedly."}
+        end
+      )
 
     apply(@server, :handle_event, [event, %{}])
     observe(nil)
