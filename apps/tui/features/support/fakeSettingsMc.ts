@@ -59,8 +59,8 @@ export interface FakeSettingsMc {
     /** How many times the client asked. */
     asked: number;
   };
-  /** Answer the asks `hold` kept out, as the MC would now. */
-  readonly answerSessions: () => void;
+  /** Answer the asks `hold` kept out (the first `count`, else all), as the MC would now. */
+  readonly answerSessions: (count?: number) => void;
   /** Push a machine's scheduled tasks (this one's when no environment) to whoever watches them. */
   readonly emitScheduledTasks: (
     tasks: ReadonlyArray<ScheduledTask>,
@@ -228,8 +228,8 @@ export function fakeSettingsMc(): FakeSettingsMc {
       return { arrived, release };
     },
     session: { hold: false, refusal: null, timers: null, asked: 0 },
-    answerSessions: () => {
-      for (const answer of heldSessions.splice(0)) answer();
+    answerSessions: (count) => {
+      for (const answer of heldSessions.splice(0, count ?? heldSessions.length)) answer();
     },
     sessionScopes: [
       "orchestration:read",

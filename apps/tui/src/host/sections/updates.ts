@@ -265,28 +265,35 @@ export function updatesSection(
           }>("server.refreshProviders", {}, machine.id)
           .then((result) => result.providers);
 
-  let readingScopes = false;
+  /** Counts openings: a scope read belongs to the opening that asked it. */
+  let opening = 0;
+  /** The opening whose scope read is out, or null. */
+  let readingIn: number | null = null;
   /**
-   * What this session may do, unless a read is already out. A slow MC is not
-   * waited on: until it answers, an update goes to the MC, which checks it.
-   * Not tracked, as the read can take minutes (`readSession`).
+   * What this session may do, unless this opening's read is already out. A slow
+   * MC is not waited on: until it answers, an update goes to the MC, which
+   * checks it. Not tracked, as the read can take minutes (`readSession`). A read
+   * of an earlier opening may still be out; its answer is dropped.
    */
   const readScopes = () => {
-    if (readingScopes || !client.getSessionScopes) return;
-    readingScopes = true;
+    if (readingIn === opening || !client.getSessionScopes) return;
+    const mine = opening;
+    readingIn = mine;
     client
       .getSessionScopes()
       .then(
         (scopes) => {
+          if (mine !== opening) return;
           sessionScopes = scopes;
           sessionFailure = null;
         },
         (cause: unknown) => {
+          if (mine !== opening) return;
           sessionFailure = errorText(cause);
         },
       )
       .finally(() => {
-        readingScopes = false;
+        if (mine === opening) readingIn = null;
         host.refresh();
       });
   };
@@ -507,6 +514,7 @@ export function updatesSection(
       },
     ],
     open: () => {
+      opening += 1;
       machines = [];
       sessionScopes = null;
       sessionFailure = null;

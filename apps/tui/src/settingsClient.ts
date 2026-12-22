@@ -160,6 +160,32 @@ export interface TuiSettingsClient {
   ) => () => void;
 }
 
+/** How long a refusal's body is waited on for its reason, in ms. */
+const REFUSAL_BODY_MS = 2_000;
+
+/** The response's JSON body, or null if it is not JSON or does not finish within `ms` or `signal`. */
+export function readBodyWithin(
+  response: Response,
+  ms: number,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  return new Promise((resolve) => {
+    const finish = (value: unknown) => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", giveUp);
+      resolve(value);
+    };
+    const giveUp = () => {
+      finish(null);
+      void response.body?.cancel().catch(() => {});
+    };
+    const timer = setTimeout(giveUp, ms);
+    if (signal?.aborted) return giveUp();
+    signal?.addEventListener("abort", giveUp, { once: true });
+    response.json().then(finish, () => finish(null));
+  });
+}
+
 export function makeTuiSettingsClient(
   runtime: ManagedRuntime.ManagedRuntime<EnvironmentSupervisor, never>,
   origin = "",
@@ -242,16 +268,18 @@ export function makeTuiSettingsClient(
       return readSession(async (signal) => {
         // A request that fails without an answer is asked again by `readSession`.
         const response = await fetch(new URL("/api/auth/session", baseUrl), { headers, signal });
-        const body = (await response.json().catch(() => null)) as {
+        type Body = {
           authenticated?: unknown;
           scopes?: unknown;
           message?: unknown;
           error?: unknown;
-        } | null;
+        };
         if (!response.ok) {
+          const body = (await readBodyWithin(response, REFUSAL_BODY_MS, signal)) as Body | null;
           const reason = body?.message ?? body?.error;
           throw new SessionRefused(typeof reason === "string" ? reason : response.statusText);
         }
+        const body = (await response.json().catch(() => null)) as Body | null;
         if (!body || typeof body !== "object") return null;
         if (body.authenticated === false) return [];
         if (!Array.isArray(body.scopes)) return null;
