@@ -842,6 +842,22 @@ export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThrea
 });
 
 /**
+ * The user's Stop of a subagent's thread that has no run to interrupt (`run.interrupt`
+ * without a run): the MC ends the task its parent still lists as working, and what the
+ * thread delegated.
+ */
+export const stopThreadWithoutRun = Effect.fn("EnvironmentCommands.stopThreadWithoutRun")(
+  function* (input: ThreadCommandInput) {
+    return yield* dispatch({
+      type: "run.interrupt",
+      commandId: yield* allocateCommandId(input),
+      threadId: input.threadId,
+      stopDelegated: true,
+    });
+  },
+);
+
+/**
  * Force stop a run whose agent did not answer the user's Stop (`run.force-stop`): the MC
  * kills the thread's own agent and ends the run. A user action only.
  */

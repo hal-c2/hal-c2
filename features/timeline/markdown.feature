@@ -296,7 +296,7 @@ Feature: Formatted messages
     When the user chooses "Select All" from the code block's right-click menu
     Then the code block's source is selected
 
-  @shared @backlog-mobile @backlog-tui
+  @shared @backlog-mobile
   Scenario: Line wrap in a code block can be turned off and on
     Given the agent's reply has a code block with a long line
     When the user turns line wrap off for the code block

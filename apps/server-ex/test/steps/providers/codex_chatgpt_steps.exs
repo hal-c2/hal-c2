@@ -159,6 +159,98 @@ defmodule HalC2.Steps.Providers.CodexChatGpt do
     context
   end
 
+  step "the user is connecting ChatGPT to Codex", context do
+    context |> chatgpt() |> connect()
+  end
+
+  step "the ChatGPT sign-in ends as cancelled", context do
+    context = await_auth(context, "cancelled")
+    assert %{"flowId" => flow, "message" => message} = context.auth
+    assert flow == context.flow.id
+    assert message =~ "no longer signs in through HAL-C2"
+    context
+  end
+
+  step "no ChatGPT account was connected to the instance", context do
+    assert ChatGpt.record(@instance) == nil
+    refute File.exists?(Path.join(ChatGpt.home(@instance), "auth.json"))
+
+    # Nor does the provider list still show the account the sign-in wrote.
+    if context[:probed_mid_sign_in] do
+      refute listed(context)["auth"]["email"] == "other@example.com"
+      refute listed(context)["auth"]["status"] == "authenticated"
+    end
+
+    context
+  end
+
+  # --- a sign-in that ends unfinished (#3562) ---------------------------------------
+
+  # Codex wrote the login, of another account than any the user had, and reads the
+  # account, which it never answers: the sign-in stays verifying. Codex reads the hang
+  # and the account when it starts, so later probes answer, and one does meanwhile, as
+  # the periodic probe may: it shows the account the sign-in wrote. The login the
+  # instance had, if any, is kept to compare.
+  step "Codex is checking a ChatGPT account the user approved with OpenAI", context do
+    context = chatgpt(context)
+    login = Path.join(ChatGpt.home(@instance), "auth.json")
+    had = with {:ok, login} <- File.read(login), do: login, else: (_ -> nil)
+    World.put_env("FAKE_CODEX_ACCOUNT_READ_HANG", "1")
+    World.put_env("FAKE_CODEX_EMAIL", "other@example.com")
+    context = connect(context)
+    System.delete_env("FAKE_CODEX_ACCOUNT_READ_HANG")
+    System.delete_env("FAKE_CODEX_EMAIL")
+    assert browser(context, %{"code" => "other-code"}) =~ "Signed in"
+    context = await_auth(context, "verifying")
+    assert {:ok, written} = File.read(login)
+    assert written != had
+    assert %{"auth" => %{"email" => "other@example.com"}} = probed(context)
+    Map.merge(context, %{had_login: had, probed_mid_sign_in: true})
+  end
+
+  # The subscription's cancelled frame can come before the reply, which `call!` skips
+  # past, so the reply's state is what the client was told.
+  step "the user cancels the ChatGPT sign-in", context do
+    {state, context} =
+      World.call!(context, "provider.auth.cancel", %{
+        "instanceId" => @instance,
+        "flowId" => context.flow.id
+      })
+
+    assert state["phase"] == "cancelled"
+    Map.put(context, :auth, state)
+  end
+
+  # The sign-in's five minutes are up.
+  step "the ChatGPT sign-in expires", context do
+    [{server, _}] = Registry.lookup(HalC2.ProviderAuth.Registry, @instance)
+    send(server, {:expire, context.flow.id})
+    await_auth(context, "failed")
+  end
+
+  step "the ChatGPT sign-in ends saying {string}", %{args: [message]} = context do
+    assert %{"flowId" => flow, "message" => ^message, "phase" => phase} = context.auth
+    assert flow == context.flow.id
+    assert phase in ["cancelled", "failed"]
+    refute HalC2.ProviderAuth.signing_in?(@instance)
+    context
+  end
+
+  # The login file is the one the user had, owner-only as Codex keeps it, not the
+  # one the sign-in wrote, and the provider list shows its account without being
+  # checked again.
+  step "Codex is still signed in with the account it had", context do
+    login = Path.join(ChatGpt.home(@instance), "auth.json")
+    assert is_binary(context.had_login)
+    assert File.read!(login) == context.had_login
+    assert File.stat!(login).mode |> Bitwise.band(0o777) == 0o600
+    assert %{"email" => @email, "signedIn" => true} = ChatGpt.record(@instance)
+    entry = listed(context)
+    assert %{"auth" => %{"type" => "chatgpt", "email" => @email}} = entry
+    refute entry["status"] == "error"
+    context
+  end
+
   # --- the email -------------------------------------------------------------------
 
   step "the account's email is not shown", context do
@@ -342,6 +434,13 @@ defmodule HalC2.Steps.Providers.CodexChatGpt do
     :sys.get_state(HalC2.ProviderUsageLimits)
     {providers, _context} = World.provider_list(context)
     Enum.find(providers, &(&1["instanceId"] == @instance))
+  end
+
+  # Codex's provider entry as a client has it now, its account not checked again.
+  defp listed(context) do
+    # The account a sign-in's end publishes arrives as a cast; this call lands after it.
+    :sys.get_state(HalC2.ProviderUsageLimits)
+    World.provider(context, @instance)
   end
 
   defp assert_signed_in(context, email) do

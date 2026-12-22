@@ -266,6 +266,23 @@ defmodule HalC2.Plugins.Bundled.Claude do
             clear_when_empty: "omit",
             order: 3
           },
+          # `HalC2.Claude.IdleCompaction`: "default" is the global choice.
+          %{
+            key: "idleCompaction",
+            label: "Compact idle threads",
+            type: "choice",
+            description:
+              "Overrides the global Compact idle Claude threads setting for this instance: " <>
+                "when a long idle thread compacts its history, so the next message costs less.",
+            default: "default",
+            options: [
+              %{"value" => "default", "label" => "Use the global setting"},
+              %{"value" => "onReturn", "label" => "When you return"},
+              %{"value" => "beforeCacheExpires", "label" => "Before the cache expires (beta)"},
+              %{"value" => "off", "label" => "Never"}
+            ],
+            order: 4
+          },
           Bundled.hidden("enabled", "boolean"),
           Bundled.hidden("customModels")
         ]

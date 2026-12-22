@@ -18,7 +18,7 @@ if [ -f "$dir/fake-runs.log" ]; then
 fi
 printf '%s %s %s MANAGEMENT_PASSWORD=%s WRITABLE_PATH=%s\n' "$$" "$1" "$2" \
   "$([ -n "$MANAGEMENT_PASSWORD" ] && echo set || echo unset)" "$WRITABLE_PATH" >> "$dir/fake-runs.log"
-echo "CLIProxyAPI Version: 8.1.29 (fake)"
+echo "CLIProxyAPI Version: 8.1.35 (fake)"
 if [ -n "$port" ] && [ -f "$dir/fake-taken-$port" ]; then
   echo "proxy service error: failed to start HTTP server: listen tcp 127.0.0.1:$port: bind: address already in use"
   exit 1

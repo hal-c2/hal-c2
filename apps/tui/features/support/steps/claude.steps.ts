@@ -223,6 +223,37 @@ step(
   },
 );
 
+// --- Claude's settings limit Full access -------------------------------------------------------
+
+// What the MC writes when Claude's settings turn bypassing off (thread_runtime.ex's
+// `@bypass_notices`).
+const BYPASS_LIMITED =
+  "Claude's settings turn off bypassing permissions here, so this Full access thread runs in Auto mode and asks before the tools they guard run.";
+
+step("the project's or the managed Claude settings restrict bypassing permissions", () => {});
+
+step(
+  "a Claude thread in Full access wants to run a tool those settings guard",
+  async (ctx: ClaudeWorld) => {
+    await openClaudeThread(ctx, "full-access");
+    await addItem(ctx, "system_notice", { title: BYPASS_LIMITED, message: BYPASS_LIMITED });
+    await ask(ctx, "rm -rf build");
+  },
+);
+
+step("the user is asked for permission", async (ctx: ClaudeWorld) => {
+  expect(approvals(ctx).count).toBe(1);
+  expect(approvals(ctx).items[0].label).toBe("command: rm -rf build");
+  expect(await snapshot(ctx)).toContain("▸ command: rm -rf build");
+});
+
+step("the thread says Claude's settings limited Full access", async (ctx: ClaudeWorld) => {
+  // The approval after it leads the turn's work, so the notice is the one previous entry;
+  // its row clips its tail, so its lead is what the screen must carry.
+  await clickText(ctx, "+1 previous tool call");
+  expect(await snapshot(ctx)).toContain("Claude's settings turn off bypassing");
+});
+
 // --- skill calls ---------------------------------------------------------------------------------
 
 interface SkillWorld extends ClaudeWorld {

@@ -13,7 +13,9 @@
 //! thread runs the user's latest pick unless another client changed it
 //! since, and a question answered meanwhile resumes the turn on that pick
 //! too, never on an earlier one. A pick's save refused for a change made
-//! elsewhere drops that pick, never a newer one. Picks, sends, answers to
+//! elsewhere drops that pick, never a newer one, and never one the thread
+//! already runs (an MC stricter than today's, which refuses a save past a
+//! change from elsewhere that chose the same model). Picks, sends, answers to
 //! the agent's questions, this client's own
 //! access and interaction mode changes, changes made on another client,
 //! held answers, rows that come before or after an answer or lag behind
@@ -24,7 +26,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use hal_c2_shell::controllers::composer;
+use hal_c2_shell::controllers::composer::{self, kept};
 use hal_c2_shell::controllers::settings::Settings;
 use hal_c2_shell::json::Json;
 use hal_c2_shell::mc::McError;
@@ -65,6 +67,8 @@ enum Op {
     /// Another client changes the model (0), access (1) or interaction
     /// mode (2).
     Elsewhere(usize, usize),
+    /// Another client chooses the user's latest pick.
+    ElsewherePick,
     Submit(bool),
     /// The user answers the agent's question: the MC resumes the turn on
     /// what the thread holds when it takes the answer.
@@ -86,6 +90,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (0..2usize, any::<bool>()).prop_map(|(m, a)| Op::PickInteraction(m, a)),
         2 => (0..2usize, any::<bool>()).prop_map(|(m, a)| Op::PickAccess(m, a)),
         2 => (0..3usize, 0..MODELS.len()).prop_map(|(f, i)| Op::Elsewhere(f, i)),
+        1 => Just(Op::ElsewherePick),
         3 => any::<bool>().prop_map(Op::Submit),
         1 => Just(Op::Answer),
         1 => Just(Op::Hold),
@@ -125,6 +130,9 @@ struct Submission {
 struct Sut {
     hub: Hub,
     kind: Kind,
+    /// The MC refuses a pick's save made before a change from elsewhere
+    /// even when the thread already runs that pick.
+    strict: bool,
     // The MC's thread.
     selection: Json,
     runtime: String,
@@ -171,6 +179,7 @@ impl Sut {
         let mut sut = Sut {
             hub,
             kind,
+            strict: false,
             selection: selection_of("codex", "gpt-a"),
             runtime: "full-access".into(),
             interaction: "default".into(),
@@ -373,15 +382,17 @@ impl Sut {
             {
                 submission.refused = true;
             }
-            let error = McError {
-                message: "The thread's selection changed".into(),
-                detail: json!({"code": "selection-stale", "selectionRevision": self.revision,
-                    "modelSelection": self.selection,
-                    "providerInstanceId": self.selection["instanceId"],
-                    "runtimeMode": self.runtime, "interactionMode": self.interaction}),
-            };
+            let error = self.stale();
             self.hub.mc.reply(&self.hub.engine, index, Err(error));
             return;
+        }
+        if self.strict
+            && kind == "thread.model-selection.set"
+            && let Some(base) = base
+            && base != self.revision
+            && self.foreign_within(base, self.revision)
+        {
+            return self.refuse_held_pick(index, &command);
         }
         // A model that moves the thread is the user's pick, made against
         // what they saw.
@@ -444,6 +455,53 @@ impl Sut {
         } else {
             self.publish();
             self.hub.mc.reply(&self.hub.engine, index, Ok(answer));
+        }
+    }
+
+    /// The MC's refusal of a choice made against a revision the thread has
+    /// moved past: it names what the thread runs now.
+    fn stale(&self) -> McError {
+        McError {
+            message: "The thread's selection changed".into(),
+            detail: json!({"code": "selection-stale", "selectionRevision": self.revision,
+                "modelSelection": self.selection,
+                "providerInstanceId": self.selection["instanceId"],
+                "runtimeMode": self.runtime, "interactionMode": self.interaction}),
+        }
+    }
+
+    fn model_toasts(&self) -> Vec<String> {
+        self.hub.published("toasts")["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|toast| toast["title"] == "Model not changed")
+            .filter_map(|toast| toast["id"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    /// A strict MC refuses a pick's save the thread already runs: the model
+    /// was set, so nothing says it was not, and the draft keeps the pick.
+    fn refuse_held_pick(&mut self, index: usize, command: &Json) {
+        let toasts = self.model_toasts();
+        let before = kept::draft_of(&self.hub.engine, KEY).model_selection;
+        let error = self.stale();
+        self.hub.mc.reply(&self.hub.engine, index, Err(error));
+        let saved = name_of(&command["modelSelection"]);
+        if self.model_toasts().iter().any(|id| !toasts.contains(id)) {
+            self.violate(format!(
+                "a save of {saved} refused while the thread runs it said the model was not changed"
+            ));
+        }
+        let after = kept::draft_of(&self.hub.engine, KEY).model_selection;
+        if before
+            .as_ref()
+            .is_some_and(|pick| name_of(&Json::Object(pick.clone())) == saved)
+            && after != before
+        {
+            self.violate(format!(
+                "a save of {saved} refused while the thread runs it dropped the pick"
+            ));
         }
     }
 
@@ -570,6 +628,19 @@ impl Sut {
                 );
             }
             Op::Elsewhere(field, index) => self.elsewhere(field, index),
+            Op::ElsewherePick => {
+                let Some(pick) = self.last_pick.clone() else {
+                    return;
+                };
+                if pick == name_of(&self.selection) {
+                    return;
+                }
+                let (instance, model) = pick.split_once('/').unwrap_or_default();
+                self.selection = selection_of(instance, model);
+                self.revision += 1;
+                self.foreign.push(self.revision);
+                self.publish();
+            }
             Op::Submit(ack_first) => {
                 // One send on its way at a time.
                 if self.submission.is_some() {
@@ -642,7 +713,18 @@ impl Sut {
 }
 
 fn run(kind: Kind, ops: Vec<Op>) -> Result<(), TestCaseError> {
-    let mut sut = Sut::new(kind);
+    run_on(Sut::new(kind), ops)
+}
+
+/// Against an MC that refuses a pick's save past a change from elsewhere
+/// even when the thread already runs that pick.
+fn run_strict(ops: Vec<Op>) -> Result<(), TestCaseError> {
+    let mut sut = Sut::new(Kind::Named);
+    sut.strict = true;
+    run_on(sut, ops)
+}
+
+fn run_on(mut sut: Sut, ops: Vec<Op>) -> Result<(), TestCaseError> {
     for op in ops {
         sut.step(op);
         prop_assert!(sut.violations.is_empty(), "{}", sut.violations.join("\n"));
@@ -665,6 +747,19 @@ proptest! {
         ops in proptest::collection::vec(op(), 1..30)
     ) {
         run(Kind::Old, ops)?;
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
+
+    /// A refusal naming the pick itself never says the model was not
+    /// changed, nor drops the pick.
+    #[test]
+    fn a_refusal_naming_the_pick_never_says_the_model_was_not_changed(
+        ops in proptest::collection::vec(op(), 1..30)
+    ) {
+        run_strict(ops)?;
     }
 }
 
@@ -764,6 +859,31 @@ fn a_refused_save_keeps_a_newer_pick_a_send_carries() {
         Op::AnswerHeld,
     ];
     run(Kind::Named, ops).unwrap();
+}
+
+/// A pick's save held while another client chooses the same model, which
+/// the client has yet to see, then refused as stale by an MC that refuses
+/// it although the thread now runs that pick: the draft dropped the pick,
+/// showing the old model, and said the model was not changed.
+#[test]
+fn a_refused_save_keeps_a_pick_the_thread_already_runs() {
+    let mut sut = Sut::new(Kind::Named);
+    sut.strict = true;
+    for op in [
+        Op::Hold,
+        Op::PickModel(1),
+        Op::Lag,
+        Op::ElsewherePick,
+        Op::AnswerHeld,
+    ] {
+        sut.step(op);
+    }
+    assert!(sut.model_toasts().is_empty(), "{:?}", sut.model_toasts());
+    assert_eq!(sut.shown_model(), "codex/gpt-b");
+    assert!(sut.violations.is_empty(), "{}", sut.violations.join("\n"));
+    sut.finish();
+    assert!(sut.violations.is_empty(), "{}", sut.violations.join("\n"));
+    assert_eq!(sut.shown_model(), "codex/gpt-b");
 }
 
 /// Found by the property: a send refused for a change made elsewhere

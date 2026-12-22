@@ -57,6 +57,17 @@ defmodule HalC2.Upgrade.Dev do
     n = if(first?, do: 0, else: dev_number(from)) + 1
     to = "#{base_version()}-dev.#{n}"
 
+    case new_otp_apps(lib, from_libs) do
+      [] ->
+        upgrade(lib, rel_dir, from, from_libs, n, to)
+
+      apps ->
+        {:error,
+         "this needs a restart: the MC newly needs OTP applications (#{Enum.join(Enum.sort(apps), ", ")}), and a reload only swaps code"}
+    end
+  end
+
+  defp upgrade(lib, rel_dir, from, from_libs, n, to) do
     from_consolidated = consolidated_path()
     to_consolidated = Path.join([rel_dir, to, "consolidated"])
 
@@ -184,6 +195,19 @@ defmodule HalC2.Upgrade.Dev do
       end
 
     {Map.values(libs), copied}
+  end
+
+  # Applications the build's MC needs that neither run nor come from the build: OTP's
+  # own, such as `:xmerl`. A reload only swaps Elixir and Erlang code, so starting
+  # one is a restart's job.
+  @doc false
+  def new_otp_apps(lib, from_libs) do
+    running = MapSet.new(from_libs, &elem(&1, 0))
+
+    for app <- walk([:hal_c2], MapSet.new(), lib),
+        not MapSet.member?(running, app),
+        not File.dir?(Path.join([lib, to_string(app), "ebin"])),
+        do: app
   end
 
   # The applications of the build the MC runs: its own and what they need, which a

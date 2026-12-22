@@ -115,21 +115,9 @@ defmodule HalC2.Checkpoint do
     ref = ref(scope_id, ordinal)
 
     {status, files, failure} =
-      case workspace(cwd) do
-        :none ->
-          {"missing", [], nil}
-
-        {:error, reason} ->
-          capture_failed(cwd, ref, reason)
-
-        :repo ->
-          case capture(cwd, ref) do
-            :ok -> {"ready", changed_files(cwd, scope_id, ordinal, ref), nil}
-            # A workspace its repository ignores, holding nothing tracked, has
-            # nothing to capture: missing, not an error.
-            {:error, :ignored_workspace} -> {"missing", [], nil}
-            {:error, reason} -> capture_failed(cwd, ref, reason)
-          end
+      case bounded(:worktree, fn -> captured_run(cwd, scope_id, ordinal, ref) end) do
+        {:ok, captured} -> captured
+        {:error, reason} -> capture_failed(cwd, ref, reason)
       end
 
     checkpoint = %{
@@ -150,6 +138,33 @@ defmodule HalC2.Checkpoint do
     # Why the capture failed, for the thread to say; no field of the entity.
     if failure, do: Map.put(checkpoint, "failure", failure), else: checkpoint
   end
+
+  defp captured_run(cwd, scope_id, ordinal, ref) do
+    case workspace(cwd) do
+      :none ->
+        {"missing", [], nil}
+
+      {:error, reason} ->
+        capture_failed(cwd, ref, reason)
+
+      :repo ->
+        case capture(cwd, ref) do
+          :ok -> {"ready", changed_files(cwd, scope_id, ordinal, ref), nil}
+          # A workspace its repository ignores, holding nothing tracked, has
+          # nothing to capture: missing, not an error.
+          {:error, :ignored_workspace} -> {"missing", [], nil}
+          {:error, reason} -> capture_failed(cwd, ref, reason)
+        end
+    end
+  end
+
+  # Runs `fun` with every git in it that names no limit of its own given a checkout's
+  # (`HalC2.Vcs.worktree_timeout/0`: a capture stages, a restore writes and a turn's
+  # diff reads the whole workspace, through its filters) or git status's
+  # (`HalC2.Vcs.status_timeout/0`: reading and deleting refs), as `HalC2.Git.bounded/2`
+  # does: one that hangs ends `fun`, `{:error, "git <command> timed out after <ms> ms"}`.
+  defp bounded(:worktree, fun), do: HalC2.Git.bounded(HalC2.Vcs.worktree_timeout(), fun)
+  defp bounded(:status, fun), do: HalC2.Git.bounded(HalC2.Vcs.status_timeout(), fun)
 
   # The files changed since the previous checkpoint. A summary that cannot be
   # worked out leaves the checkpoint ready with none listed: the capture itself
@@ -203,10 +218,22 @@ defmodule HalC2.Checkpoint do
   belong to no run; rewinding to before the first run names ordinal 0.
   """
   def baselines(cwd, scope_id, ordinal, node_id, thread_id, at) do
-    workspace = workspace(cwd)
+    ordinals = Enum.uniq([0, max(ordinal - 1, 0)])
 
-    for n <- Enum.uniq([0, max(ordinal - 1, 0)]) do
-      found = workspace == :repo && existing(cwd, ref(scope_id, n))
+    # Git past its limit cannot tell whether the baselines were taken, as git failing.
+    {workspace, found} =
+      case bounded(:status, fn ->
+             workspace = workspace(cwd)
+
+             {workspace,
+              Map.new(ordinals, &{&1, workspace == :repo && existing(cwd, ref(scope_id, &1))})}
+           end) do
+        {:ok, read} -> read
+        {:error, reason} -> {{:error, reason}, %{}}
+      end
+
+    for n <- ordinals do
+      found = found[n]
 
       %{
         "id" => checkpoint_id(scope_id, n),
@@ -241,6 +268,14 @@ defmodule HalC2.Checkpoint do
     do: {:ok, diff_result(thread_id, same, same, "")}
 
   def turn_diff(state, thread_id, from, to, ignore_whitespace) do
+    # A git that hangs names itself ("git rev-parse timed out after …"): it may not be the diff.
+    case bounded(:worktree, fn -> diff_turns(state, thread_id, from, to, ignore_whitespace) end) do
+      {:ok, diffed} -> diffed
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp diff_turns(state, thread_id, from, to, ignore_whitespace) do
     completed =
       for run <- HalC2.StreamState.list(state, "run"),
           run["status"] == "completed",
@@ -347,9 +382,14 @@ defmodule HalC2.Checkpoint do
   Puts the worktree back to the checkpoint at `ref`: tracked files as captured,
   files the checkpoint lacks removed (ignored ones kept). The user's index and
   HEAD are never written: git stages the checkpoint in a private copy of the
-  index, so a restore stopped at any point leaves nothing of it staged.
+  index, so a restore stopped at any point leaves nothing of it staged, as one whose
+  git runs past a checkout's limit is (an error naming the git).
   """
   def restore(cwd, ref) do
+    with {:ok, restored} <- bounded(:worktree, fn -> restore_ref(cwd, ref) end), do: restored
+  end
+
+  defp restore_ref(cwd, ref) do
     ref = resolved(cwd, ref)
 
     with {:ok, commit} <- git(cwd, ["rev-parse", "--verify", "--quiet", "#{ref}^{commit}"]),
@@ -633,6 +673,16 @@ defmodule HalC2.Checkpoint do
 
   @doc "Deletes a checkpoint ref in both the current and the old namespace; a missing one is fine."
   def delete_ref(cwd, ref) do
+    # A git past its limit leaves the refs to storage cleanup, as one that fails does.
+    with {:error, reason} <- bounded(:status, fn -> delete_refs(cwd, ref) end) do
+      require Logger
+      Logger.warning("checkpoint ref #{ref} in #{cwd} was not deleted: #{reason}")
+    end
+
+    :ok
+  end
+
+  defp delete_refs(cwd, ref) do
     # The submodules the checkpoint recorded, read before it goes. One that cannot
     # be read keeps its refs until storage cleanup prunes them (`prune/2`).
     subs =
@@ -644,7 +694,7 @@ defmodule HalC2.Checkpoint do
     for target <- Enum.uniq([ref, legacy_ref(ref)]),
         do: git(cwd, ["update-ref", "-d", target])
 
-    for {_name, sub} <- subs, do: delete_ref(sub, ref)
+    for {_name, sub} <- subs, do: delete_refs(sub, ref)
     :ok
   end
 
@@ -690,6 +740,14 @@ defmodule HalC2.Checkpoint do
   The number of refs deleted; none when `cwd` is in no repository.
   """
   def prune(cwd, scope_ids) do
+    # Refs a git past its limit left stay until a later sweep, as when one fails.
+    case bounded(:status, fn -> prune_refs(cwd, scope_ids) end) do
+      {:ok, deleted} -> deleted
+      {:error, _reason} -> 0
+    end
+  end
+
+  defp prune_refs(cwd, scope_ids) do
     keys = MapSet.new(scope_ids, &scope_key/1)
 
     with :repo <- workspace(cwd),
@@ -721,7 +779,7 @@ defmodule HalC2.Checkpoint do
               else: 0
         end
 
-      deleted + Enum.sum(for {_name, sub} <- subs, do: prune(sub, scope_ids))
+      deleted + Enum.sum(for {_name, sub} <- subs, do: prune_refs(sub, scope_ids))
     else
       _ -> 0
     end
@@ -745,12 +803,19 @@ defmodule HalC2.Checkpoint do
   @doc "The namespaces checkpoint refs live under, the current one first."
   def ref_prefixes, do: [@refs_prefix, @legacy_refs_prefix]
 
-  @doc "Whether `cwd` is inside a git worktree."
+  @doc "Whether `cwd` is inside a git worktree; not when git runs past its limit."
   def repo?(cwd),
-    do: File.dir?(cwd) and git(cwd, ~w(rev-parse --is-inside-work-tree)) == {:ok, "true\n"}
+    do:
+      File.dir?(cwd) and
+        bounded(:status, fn -> git(cwd, ~w(rev-parse --is-inside-work-tree)) end) ==
+          {:ok, {:ok, "true\n"}}
 
-  @doc "Whether a checkpoint ref resolves to a commit, under either namespace."
-  def exists?(cwd, ref), do: existing(cwd, ref) != nil
+  @doc """
+  Whether a checkpoint ref resolves to a commit, under either namespace; not when git
+  runs past its limit.
+  """
+  def exists?(cwd, ref),
+    do: match?({:ok, found} when found != nil, bounded(:status, fn -> existing(cwd, ref) end))
 
   # Git refuses for a moment while another git holds a lock, or while a file it is
   # indexing is replaced under it; the capture is tried up to three times.
@@ -775,11 +840,16 @@ defmodule HalC2.Checkpoint do
 
   @doc """
   Commits the whole worktree (tracked and untracked, minus ignored) to `ref`, trying
-  again when git reports a lock or a file that vanished meanwhile.
+  again when git reports a lock or a file that vanished meanwhile. A git past a
+  checkout's limit fails it, naming the git.
   """
   def capture(cwd, ref, attempt \\ 1) do
-    with {:ok, links} <- capture_submodules(cwd, ref),
-         do: capture(cwd, ref, attempt, @durable, links)
+    with {:ok, captured} <-
+           bounded(:worktree, fn ->
+             with {:ok, links} <- capture_submodules(cwd, ref),
+                  do: capture(cwd, ref, attempt, @durable, links)
+           end),
+         do: captured
   end
 
   defp capture(cwd, ref, attempt, durable, links) do

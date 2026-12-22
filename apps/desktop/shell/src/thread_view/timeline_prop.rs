@@ -268,6 +268,9 @@ struct Run {
     /// A queued run held for the user, numbered above the run that passed
     /// it.
     held: bool,
+    /// The model the provider reported running it on; every run is picked
+    /// as `opus`.
+    applied: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -385,9 +388,13 @@ fn field(kind: &str) -> &'static str {
 }
 
 fn run_json(run: &Run) -> Json {
-    let mut entity = json!({"id": run.id, "ordinal": run.ordinal, "status": run.status});
+    let mut entity = json!({"id": run.id, "ordinal": run.ordinal, "status": run.status,
+                            "modelSelection": {"instanceId": "claudeAgent", "model": "opus"}});
     if run.held {
         entity["queueHeld"] = json!(true);
+    }
+    if !run.applied.is_empty() {
+        entity["appliedModel"] = json!(run.applied);
     }
     entity
 }
@@ -501,6 +508,8 @@ struct Row {
     summary: String,
     summary_failed: bool,
     agent_model: String,
+    /// A meta reply's: the model that answered, when not the pick.
+    served: String,
 }
 
 /// What the MC sent the agent for itself shows as a marker naming it, not
@@ -786,6 +795,10 @@ fn project(model: &Model) -> Vec<Row> {
         if terminal.get(item.run.as_str()) == Some(&item.id.as_str()) {
             row.meta = !streaming.contains(item.run.as_str())
                 && settled_status(&thread.run(&item.run).status);
+            let applied = thread.run(&item.run).applied;
+            if row.meta && applied != "opus" {
+                row.served = applied.replace("[1m]", "");
+            }
         }
         rows.push(row);
         i += 1;
@@ -964,6 +977,7 @@ impl Sut {
             summary,
             summary_failed: flag(Role::SummaryFailed),
             agent_model: text(Role::Model),
+            served: text(Role::ServedModel),
         }
     }
 
@@ -1235,6 +1249,9 @@ enum Action {
     AgentModel { agent: usize, opus: bool },
     /// The thread's `pendingBackgroundTasks` adds or drops a command's id.
     BackgroundWork(usize),
+    /// The provider reports the model a run runs on: the version the
+    /// `opus` pick ran (with its context suffix), or the pick itself.
+    Applied { run: usize, model: usize },
 }
 
 fn action() -> impl Strategy<Value = Action> {
@@ -1293,6 +1310,7 @@ fn action() -> impl Strategy<Value = Action> {
         1 => Just(Action::Restart),
         1 => (any::<usize>(), any::<bool>()).prop_map(|(agent, opus)| Action::AgentModel { agent, opus }),
         1 => any::<usize>().prop_map(Action::BackgroundWork),
+        1 => (any::<usize>(), any::<usize>()).prop_map(|(run, model)| Action::Applied { run, model }),
     ]
 }
 
@@ -1312,6 +1330,7 @@ fn change(model: &mut Model, action: &Action) -> Option<()> {
                 ordinal: start_ordinal(model),
                 status: "running".into(),
                 held: false,
+                ..Run::default()
             };
             model.mc.runs.insert(run.id.clone(), run.clone());
             let mut events = vec![event(
@@ -1364,6 +1383,7 @@ fn change(model: &mut Model, action: &Action) -> Option<()> {
                 ordinal: model.ordinal,
                 status: "queued".into(),
                 held: true,
+                ..Run::default()
             };
             model.mc.runs.insert(run.id.clone(), run.clone());
             let e = event(model, "run", &run.id, json!({"s": run_json(&run)}), "");
@@ -1580,6 +1600,26 @@ fn change(model: &mut Model, action: &Action) -> Option<()> {
             );
             commit(model, vec![e]);
         }
+        Action::Applied { run, model: name } => {
+            // Claude reports at init and again on later messages, running or
+            // settled; a report of the model it already has is not sent.
+            let runs: Vec<String> = model
+                .mc
+                .runs
+                .values()
+                .filter(|r| r.status == "running" || settled_status(&r.status))
+                .map(|r| r.id.clone())
+                .collect();
+            let run = pick(&runs, *run)?;
+            let name = pick(&["claude-opus-5-5[1m]", "claude-opus-5-5", "opus"], *name)?;
+            let entry = model.mc.runs.get_mut(&run).unwrap();
+            if entry.applied == name {
+                return None;
+            }
+            entry.applied = name.into();
+            let e = event(model, "run", &run, json!({"s": {"appliedModel": name}}), "");
+            commit(model, vec![e]);
+        }
         Action::AgentModel { agent, opus } => {
             let agent = pick(&AGENTS, *agent).unwrap();
             let name = if *opus { "opus" } else { "sonnet" };
@@ -1612,7 +1652,8 @@ fn step(model: &mut Model, sut: &mut Sut, action: &Action) -> Result<bool, TestC
         | Action::DeleteItem(_)
         | Action::Settle { .. }
         | Action::RollBack(_)
-        | Action::AgentModel { .. } => {
+        | Action::AgentModel { .. }
+        | Action::Applied { .. } => {
             // The frame this change made, if any: one not sent leaves the
             // last one standing, as the model's own apply does.
             let mut sent = model.clone();

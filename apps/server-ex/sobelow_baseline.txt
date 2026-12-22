@@ -71,8 +71,6 @@ Traversal.FileModule: Directory Traversal in `File.chmod` | lib/hal_c2/thread_ar
 Traversal.FileModule: Directory Traversal in `File.chmod` | lib/hal_c2/thread_archive.ex | path
 Traversal.FileModule: Directory Traversal in `File.copy!` | lib/hal_c2/migration.ex | from
 Traversal.FileModule: Directory Traversal in `File.copy!` | lib/hal_c2/migration.ex | to
-Traversal.FileModule: Directory Traversal in `File.cp!` | lib/hal_c2/attachments.ex | Elixir.Path
-Traversal.FileModule: Directory Traversal in `File.cp!` | lib/hal_c2/attachments.ex | source
 Traversal.FileModule: Directory Traversal in `File.cp!` | lib/hal_c2/import/previous_install.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.cp!` | lib/hal_c2/import/previous_install.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.cp!` | lib/hal_c2/portable_sessions.ex | path

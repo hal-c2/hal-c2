@@ -25,7 +25,10 @@ const tshell = (over: Partial<OrchestrationThreadShell>): OrchestrationThreadShe
 describe("resolveThreadStatus", () => {
   it("Given a pending approval, then it outranks a running session", () => {
     const status = resolveThreadStatus(
-      tshell({ hasPendingApprovals: true, session: { status: "running" } as never }),
+      tshell({
+        hasPendingApprovals: true,
+        session: { status: "running" } as never,
+      }),
     );
     expect(status.key).toBe("pending-approval");
     expect(status.color).toBe("red");
@@ -33,6 +36,23 @@ describe("resolveThreadStatus", () => {
 
   it("Given awaiting input (no approval), then it resolves to awaiting-input", () => {
     expect(resolveThreadStatus(tshell({ hasPendingUserInput: true })).key).toBe("awaiting-input");
+  });
+
+  it("Given only awaited background work, then it reads Waiting, not Working", () => {
+    const status = resolveThreadStatus(
+      tshell({
+        waitingOnBackground: true,
+        session: { status: "running" } as never,
+      }),
+    );
+    expect(status.key).toBe("waiting");
+    expect(status.label).toBe("Waiting");
+  });
+
+  it("Given a pending approval and awaited work, then the approval wins", () => {
+    expect(
+      resolveThreadStatus(tshell({ hasPendingApprovals: true, waitingOnBackground: true })).key,
+    ).toBe("pending-approval");
   });
 
   it("Given a running session and no flags, then it resolves to working", () => {
@@ -57,6 +77,14 @@ describe("resolveProjectStatus", () => {
       tshell({ hasPendingApprovals: true }), // pending-approval, rank 0
     ]);
     expect(status?.key).toBe("pending-approval");
+  });
+
+  it("Given a waiting thread before a working one, then the project reads Working", () => {
+    const status = resolveProjectStatus([
+      tshell({ waitingOnBackground: true }),
+      tshell({ session: { status: "running" } as never }),
+    ]);
+    expect(status?.key).toBe("working");
   });
 });
 

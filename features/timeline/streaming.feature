@@ -28,6 +28,7 @@
 #   apps/web/src/components/chat/MessagesTimeline.logic.ts
 #   apps/web/src/components/chat/MessageCopyButton.tsx
 #   apps/mobile/src/features/threads/ThreadFeed.tsx (empty conversation placeholder)
+#   apps/server-ex/lib/hal_c2/orchestration/applied_model.ex (the model a run's provider ran)
 #   apps/web/src/timestampFormat.ts (formatDayAwareTimestamp, formatChatTimestampTooltip)
 #   apps/tui/src/timeline.ts (Worked for, You stopped after, running turn stays expanded)
 #   apps/tui/src/orchestrationV2Adapter.ts (Thinking)
@@ -301,6 +302,19 @@ Feature: Streaming the agent's reply
     And the clipboard refuses the copy
     When the user copies the reply
     Then the user sees a "Failed to copy" message beside the copy button with the reason
+
+  # New models keep landing behind the same alias, so the pick alone does not say which model
+  # answered. The provider names the model it ran (the run's appliedModel); a settled turn's
+  # meta shows it when it says more than the pick: an alias's version, or another model.
+  @shared
+  Scenario: A settled turn names the model that answered it
+    Given the agent answered a turn picked as "opus" that ran on "claude-opus-5-5[1m]"
+    Then the reply says "claude-opus-5-5" answered it
+
+  @shared
+  Scenario: A turn that ran on the model picked names no other
+    Given the agent answered a turn picked as "claude-sonnet-5-5" that ran on "claude-sonnet-5-5"
+    Then the reply names no model that answered it
 
   # Upstream #23679: a failed copy showed only "Failed to copy" for a second, never the reason.
   @backlog @desktop

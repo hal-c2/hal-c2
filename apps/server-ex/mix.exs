@@ -66,7 +66,7 @@ defmodule HalC2.MixProject do
 
   def application do
     [
-      extra_applications: [:logger, :inets, :ssl, :public_key],
+      extra_applications: [:logger, :inets, :ssl, :public_key, :xmerl],
       mod: {HalC2.Application, []}
     ]
   end
@@ -85,11 +85,13 @@ defmodule HalC2.MixProject do
       # keeps poll(2), as 2.5 had: with 2.6's epoll loop a shell can outlive its killed
       # terminal (prop/hal_c2/terminal_prop_test.exs finds it).
       {:erlexec, "~> 2.6", system_env: [{"REBUILD_ERLEXEC", "1"}, {"USE_EPOLL", "0"}]},
-      # v0.15.0 plus akash-akya/exile#61: a spawn's accept can fail with
-      # {:invalid, :select_sent} (erlang/otp#12421), and a slow helper with :timeout.
-      # Back to {:exile, "~> 0.15"} from hex once a release carries the fix.
+      # Upstream master with akash-akya/exile#63: startup waits on the helper's port, not
+      # on an accept that can fail with {:invalid, :select_sent} (erlang/otp#12421) or a
+      # slow helper's :timeout (hal-c2/hal-c2#1682). Back to {:exile, "~> 0.15"} (or the
+      # release that carries #63) from hex once one does.
       {:exile,
-       git: "https://github.com/hal-c2/exile.git", ref: "e50a8ab4556994f18e0abd77b4a72380eda3c1b5"},
+       git: "https://github.com/akash-akya/exile.git",
+       ref: "d7b5d0340c39b83d88fe0a7c362d083a158bc72d"},
       {:exqlite, "~> 0.41"},
       # The OpenShell gateway's gRPC API (HalC2.OpenShell.Client), over Mint with mTLS.
       {:grpc, "~> 1.0"},
@@ -370,6 +372,8 @@ defmodule HalC2.MixProject do
     # Maude itself, unless MAUDE_PATH names one: where config/proof.exs looks for it.
     unless System.get_env("MAUDE_PATH") || File.exists?("_build/maude/maude") do
       Mix.Task.run("deps.loadpaths")
+      # The installer fetches over HTTPS, and a mix task has only Mix's own applications loaded.
+      Enum.each([:inets, :ssl, :public_key], &Mix.ensure_application!/1)
       Mix.Task.run("maude.install", ["--path", "_build/maude"])
     end
 

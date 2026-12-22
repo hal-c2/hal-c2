@@ -26,6 +26,8 @@
 #   apps/server-ex/lib/hal_c2/pull_requests/wakes.ex
 #   apps/server-ex/lib/hal_c2/orchestration.ex (a watch started drops a settle asked for in the turn)
 #   apps/server-ex/lib/hal_c2/pull_requests/sync.ex (the sweep that reads each link's host state)
+#   apps/server-ex/lib/hal_c2/pull_requests/gitlab.ex (summary/2: a GitLab merge request as a watch reads it)
+#   https://github.com/hal-c2/hal-c2/issues/3422
 #   apps/server-ex/lib/hal_c2/pull_requests/github.ex (@summary_selection: the review and comment marker)
 #   https://github.com/hal-c2/hal-c2/issues/662
 #   https://github.com/hal-c2/hal-c2/pull/1477 (main requires the merge queue)
@@ -463,7 +465,8 @@ Feature: A thread hears when a pull request it owns needs attention
   # Upstream #29450: repeated known permanent failures, such as access refusals, still stop
   # the watch and notify the agent. Each host refuses in its own words (#3298): GitHub with
   # FORBIDDEN, Bitbucket with a 403, Forgejo with a 404 for a repository this account cannot
-  # see (as for one that is gone), Azure DevOps with az's TF401019. A sign-in the host
+  # see (as for one that is gone), Azure DevOps with az's TF401019, GitLab with a 403 or a
+  # 404 for a project this account cannot see. A sign-in the host
   # rejects (HTTP 401) is no refusal of the pull request, and keeps the watch.
   @mc @priority-low
   Scenario Outline: A watch the host keeps refusing ends and says so
@@ -478,12 +481,7 @@ Feature: A thread hears when a pull request it owns needs attention
       | Forgejo      | acme/forge#7           |
       | Bitbucket    | acme/shop#5            |
       | Azure DevOps | acme/shop/_git/shop#42 |
-
-    # The MC reads no GitLab merge request for a watch yet.
-    @backlog
-    Examples:
-      | host   | pull request |
-      | GitLab | acme/app!12  |
+      | GitLab       | acme/app!12            |
 
   # Upstream #29450: a pull request the host refuses from its very first read has nothing to
   # show, and was read every minute for good, its agent never told.

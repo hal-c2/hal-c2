@@ -1614,6 +1614,27 @@ defmodule HalC2.Steps.Providers.Pi do
     Map.put(context, :steered, text)
   end
 
+  # The fake answers a steer saying "after the turn" only once the next prompt started a
+  # run, after the stopped turn ended, and runs it there unless a clear takes it first.
+  step "the user steers the thread with a message Pi takes only after the stopped turn ended and stops the turn",
+       context do
+    Application.put_env(:hal_c2, :pi_stop_wait_ms, 200)
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :pi_stop_wait_ms) end)
+    text = "after the turn: use the staging database"
+    steered = Task.async(fn -> steer(context, text) end)
+    await_steer_sent(context, text)
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "commandId" => "cmd-#{System.unique_integer([:positive])}",
+        "threadId" => World.thread_id(context, context.thread)
+      })
+
+    assert {:ok, _} = Task.await(steered)
+    Map.put(context, :steered, text)
+  end
+
   step "Pi's queue is cleared again once Pi takes the message", context do
     World.await_stream(World.thread_id(context, context.thread), fn state ->
       Enum.any?(StreamState.list(state, "run"), &(&1["status"] == "interrupted"))
@@ -3590,6 +3611,9 @@ defmodule HalC2.Steps.Providers.Pi do
       |> Enum.filter(&(&1["type"] in ["dynamic_tool", "command_execution", "file_change"]))
 
     refute Enum.any?(tool_items, &String.contains?(inspect(&1), "Lint finished"))
+    # Clients count a plain notice as progress in the activity group; the mark
+    # is what lets them show this one on its own.
+    assert [%{"origin" => "extension"}] = items(context, "system_notice")
     context
   end
 

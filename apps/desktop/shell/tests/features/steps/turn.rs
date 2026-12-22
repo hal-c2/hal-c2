@@ -22,6 +22,7 @@ use crate::steps::stream::{self, FakeStreams, PROJECT, THREAD};
 use crate::world::World;
 use crate::{expect, fail};
 
+mod claude;
 mod questions;
 mod queue;
 
@@ -33,7 +34,8 @@ fn thread_key(world: &World) -> String {
 
 /// The question the composer's card shows, or empty while it shows none.
 fn question_shown_now(world: &World) -> String {
-    let Some(brick) = world.peek_part::<Shown>().and_then(|shown| shown.0) else {
+    // The surface's own composer (the phone's) or the brick a step showed.
+    let Some(brick) = crate::steps::composer_brick::composer_brick_now(world) else {
         return String::new();
     };
     match composer_part_now(world, "questionTitle") {
@@ -746,6 +748,7 @@ fn register_tasks(steps: &mut Steps) {
 }
 
 pub fn register(steps: &mut Steps) {
+    claude::register(steps);
     questions::register(steps);
     queue::register(steps);
     // Threads.

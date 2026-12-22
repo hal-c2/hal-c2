@@ -356,7 +356,7 @@ Feature: Background activity and the background service
         | is waiting for a restart                 |
 
     # Upstream #36359: a repaired service can start again after systemd throttled it.
-    @backlog @mc
+    @mc
     Scenario: A repaired service can start again after systemd throttled it
       Given the MC hit systemd's start limit and the user repaired the cause
       When the user reinstalls the service before the limit expires
@@ -392,7 +392,7 @@ Feature: Background activity and the background service
       And the folders where providers are usually installed are searched as well
 
     # Upstream #22856: emulators did not boot from the service without the shell's JAVA_HOME.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario Outline: The service takes JAVA_HOME from the login shell only when it has none
       Given the user's login shell sets JAVA_HOME to "/opt/homebrew/opt/openjdk@17"
       And the service's own environment <own>
@@ -427,7 +427,7 @@ Feature: Background activity and the background service
       Then the install is refused saying an update is pending
       And the service is left as it was
 
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: Installing without starting only rewrites the service files
       When the user installs the background service without starting it
       Then the service definition is rewritten
@@ -441,7 +441,7 @@ Feature: Background activity and the background service
       When the user updates to 0.1.6 again without restarting the service
       Then the update ends saying the service is still running the version before 0.1.6
 
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: Restarting the service leaves a service for another HAL-C2 home alone
       Given a background service that serves a different HAL-C2 home
       When the user restarts the service from this home
@@ -449,7 +449,7 @@ Feature: Background activity and the background service
 
     # Upstream #29872: uninstalling the service from a test home removed the live service of
     # another home.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario Outline: Uninstalling the service leaves a service for another HAL-C2 home alone
       Given a background service that <serves>
       When the user uninstalls the service from this home
@@ -467,7 +467,7 @@ Feature: Background activity and the background service
       When the user repairs it and the repair fails
       Then the service that was running before is started again
 
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: On Linux the service gets lingering before it is installed
       Given the user's account cannot keep services running after logout
       When the user installs the background service
@@ -505,7 +505,7 @@ Feature: Background activity and the background service
     # Upstream #27996: the background service listened on the whole local network with a pairing
     # code as its only lock, and nothing said so. Setting up now asks how other devices reach the
     # machine. Its HAL-C2 Connect route is left out (Connect is not supported yet).
-    @backlog @mc @priority-high
+    @mc @priority-high
     Scenario: A new background service answers only on this machine until the local network is chosen
       Given the background service is not installed
       When the user installs the background service without choosing the local network
@@ -544,7 +544,7 @@ Feature: Background activity and the background service
       And the service restarts answering only on this machine
 
     # Upstream #27996: the status shows the service and how other devices reach it together.
-    @backlog @mc
+    @mc
     Scenario: The service status shows how other devices reach this machine
       Given the background service runs with the local network on
       When the user checks the service status

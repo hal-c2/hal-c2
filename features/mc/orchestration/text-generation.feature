@@ -75,7 +75,7 @@ Feature: Generated titles, branch names and source control text
     And with no instructions set the title request is unchanged
 
   # Upstream #21882: thread title instructions are set in the text generation settings.
-  @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
+  @desktop @mobile @tui @backlog-desktop @backlog-mobile
   Scenario: Thread title instructions are set under text generation
     When the user sets thread title instructions in the text generation settings
     Then new and regenerated titles follow them

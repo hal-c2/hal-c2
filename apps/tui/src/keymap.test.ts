@@ -5,6 +5,7 @@ import {
   chordHint,
   describeAction,
   effectiveChord,
+  fitHint,
   KEYBINDING_GROUPS,
   KEYMAP_LAYERS,
   KEYMAP_PARITY,
@@ -84,6 +85,26 @@ describe("effectiveChord", () => {
   it("spells a chord for the hint row", () => {
     expect(chordHint("ctrl+t")).toBe("^T");
     expect(chordHint("f2")).toBe("F2");
+  });
+});
+
+describe("fitHint", () => {
+  const parts = [
+    { text: "↑/↓ or click", rank: 0 },
+    { text: "Enter apply", rank: 2 },
+    { text: "^F favourite", rank: 3 },
+    { text: "Esc cancel", rank: 1 },
+  ];
+
+  it("keeps every part, in order, when the row has room", () => {
+    expect(fitHint(parts, 80)).toBe("↑/↓ or click · Enter apply · ^F favourite · Esc cancel");
+  });
+
+  it("drops the lowest-ranked parts first until the row fits", () => {
+    expect(fitHint(parts, 52)).toBe("Enter apply · ^F favourite · Esc cancel");
+    expect(fitHint(parts, 30)).toBe("Enter apply · ^F favourite");
+    expect(fitHint(parts, 12)).toBe("^F favourite");
+    expect(fitHint(parts, 5)).toBe("");
   });
 });
 

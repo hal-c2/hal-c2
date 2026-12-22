@@ -68,6 +68,7 @@
 #   https://github.com/pingdotgg/t3code/pull/25338
 #   https://github.com/pingdotgg/t3code/pull/24872
 #   https://github.com/pingdotgg/t3code/pull/24505
+#   apps/server-ex/lib/hal_c2/orchestration/applied_model.ex (the model a run's provider ran)
 
 @plugin-cursor @mc
 Feature: Cursor
@@ -133,7 +134,7 @@ Feature: Cursor
       | the Cursor model catalog request fails for another reason | Cursor SDK catalog request failed. Check server logs for details.           |
 
   # Upstream #19771: a free-plan Cursor account is told a paid plan is needed; its credentials are discarded.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A free-plan Cursor account is told it needs a paid plan
     Given the user signs in to Cursor with a free-plan account
     When Cursor rejects the account
@@ -674,7 +675,7 @@ Feature: Cursor
     And a result the server marks as an error shows the call as failed
 
   # Upstream #26065: a file with one match in a counting grep said "1 matches".
-  @shared @priority-low @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @priority-low @backlog-desktop @backlog-mobile
   Scenario: A counting search says "1 match" for a file with one match
     When Cursor counts the matches of a text search across files
     Then a file with one match says "1 match"
@@ -720,13 +721,13 @@ Feature: Cursor
 
 
   # Upstream #17419: subagent cards show Cursor's reasoning effort.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A Cursor subagent's card names its reasoning effort
     Given Cursor starts a subagent with high reasoning effort
     When the user looks at the subagent's card
     Then the card reads the effort "High"
 
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A Cursor subagent on another model does not inherit the parent's effort
     Given Cursor starts a subagent on another model than its high-effort parent
     When the user looks at the subagent's card
@@ -934,7 +935,7 @@ Feature: Cursor
     Then the Cursor prompt includes the skill's instructions with its frontmatter removed
 
   # Upstream #36323: Cursor shows token usage and context fill.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Cursor shows token usage and context fill
     Given a Cursor turn reports token counts and the model's context limit
     When the user checks the thread's usage
@@ -1029,3 +1030,11 @@ Feature: Cursor
     Given a Cursor turn runs a shell command that returns status "success" with a non-zero exit code
     When the turn item is stored and inspected through the timeline or hal_c2_thread_read
     Then the command execution is recorded as failed rather than completed
+
+  # Cursor's session reports "auto" for a turn picked on auto, never the model auto chose, so
+  # the turn cannot say which model answered it.
+  @backlog @mc
+  Scenario: A Cursor turn on auto records the model auto chose
+    Given a Cursor thread on "auto"
+    When Cursor answers a turn on a model it chose
+    Then the run records that model as the one it ran on

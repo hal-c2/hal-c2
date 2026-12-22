@@ -192,7 +192,7 @@ Item {
         // Files referenced with "@": a click on a chip drops it and its mention.
         Item {
             objectName: "composerReferences"
-            visible: dock.model.references.length + dock.model.contexts.length > 0
+            visible: dock.model.references.length + dock.model.contexts.length + dock.model.citations.length > 0
             flexDirection: "row"
             height: 1
             flexShrink: 0
@@ -207,6 +207,31 @@ Item {
                     onMouseDown: Shell.dispatch("composer.reference.remove", { path: modelData.path })
                     Span { text: "× "; color: Theme.colors.accent }
                     Span { text: modelData.label; color: Theme.colors.text }
+                }
+            }
+            // Quoted parts of earlier replies: the cross removes one, the words comment on it.
+            Repeater {
+                model: dock.model.citations
+                delegate: Item {
+                    objectName: "composerCitation-" + modelData.id
+                    flexDirection: "row"
+                    marginRight: 1
+                    flexShrink: 0
+                    height: 1
+                    Text {
+                        objectName: "composerCitationRemove-" + modelData.id
+                        wrapMode: "none"
+                        text: "× "
+                        color: Theme.colors.accent
+                        onMouseDown: Shell.dispatch("composer.citation.remove", { id: modelData.id })
+                    }
+                    Text {
+                        objectName: "composerCitationLabel-" + modelData.id
+                        wrapMode: "none"
+                        text: modelData.label
+                        color: Theme.colors.text
+                        onMouseDown: Shell.dispatch("citation.comment", { id: modelData.id })
+                    }
                 }
             }
             // Terminal output and diff notes picked as context: sent with the reply.

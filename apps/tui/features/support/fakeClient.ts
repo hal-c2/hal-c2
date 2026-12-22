@@ -187,6 +187,7 @@ const UNRECORDED = new Set([
   "subscribeUsageLimits",
   "subscribeServerSettings",
   "subscribeProviders",
+  "subscribeEnvironmentThemes",
   "subscribeAuthAccess",
   "subscribeOpenShellOperation",
   "subscribeMcStream",
@@ -222,6 +223,7 @@ export function fakeClient({
   approve = async () => {},
   setInteractionMode,
   renameThread = async () => {},
+  setLimitRecovery = async () => {},
   archiveThread = async () => {},
   unarchiveThread = async () => {},
   deleteThread = async () => {},
@@ -231,6 +233,7 @@ export function fakeClient({
   snoozeThread = async () => {},
   unsnoozeThread = async () => {},
   stopSession = async () => {},
+  retryWorktreeSetup = async () => true,
   vcsStatus,
   runGitPull,
   getAttachmentUrl = async () => null,
@@ -297,6 +300,7 @@ export function fakeClient({
   readonly approve?: TuiClient["approve"];
   readonly setInteractionMode?: TuiClient["setInteractionMode"];
   readonly renameThread?: TuiClient["renameThread"];
+  readonly setLimitRecovery?: TuiClient["setLimitRecovery"];
   readonly archiveThread?: TuiClient["archiveThread"];
   readonly unarchiveThread?: TuiClient["unarchiveThread"];
   readonly deleteThread?: TuiClient["deleteThread"];
@@ -306,6 +310,7 @@ export function fakeClient({
   readonly snoozeThread?: TuiClient["snoozeThread"];
   readonly unsnoozeThread?: TuiClient["unsnoozeThread"];
   readonly stopSession?: TuiClient["stopSession"];
+  readonly retryWorktreeSetup?: TuiClient["retryWorktreeSetup"];
   readonly vcsStatus?: VcsStatusResult;
   /** Replaces the default pull (which ends as `setGitOutcome` says). */
   readonly runGitPull?: TuiClient["runGitPull"];
@@ -381,12 +386,13 @@ export function fakeClient({
     },
     joinRefusal: null,
     version: null,
+    label: "This machine",
     updateRefusals: {},
   };
   const clusterStatus = (): ClusterStatus => ({
     clustered: true,
     id: "env-local",
-    label: "This machine",
+    label: cluster.label,
     mc: "hal-c2-env-local",
     addresses: ["192.168.1.20:47730"],
     ...(cluster.version === null ? {} : { version: cluster.version }),
@@ -626,6 +632,7 @@ export function fakeClient({
     interrupt: async () => {},
     // Every fake thread has a run to stop unless a step says otherwise.
     interruptibleRun: async (threadId: string) => `run-${threadId}`,
+    stopWithoutRun: async () => {},
     resumeQueue: async () => {},
     allowSandboxHost: async () => {},
     sendQueuedNow: async () => {},
@@ -634,6 +641,7 @@ export function fakeClient({
     forceStop: async () => {},
     resumeRun: async () => {},
     renameThread,
+    setLimitRecovery,
     archiveThread,
     unarchiveThread,
     deleteThread,
@@ -643,6 +651,7 @@ export function fakeClient({
     snoozeThread,
     unsnoozeThread,
     stopSession,
+    retryWorktreeSetup,
     terminalClose,
     approve,
     listTerminalIds,
@@ -761,6 +770,8 @@ export interface FakeCluster {
   joinRefusal: string | null;
   /** The version this machine runs, null when the MC does not say. */
   version: string | null;
+  /** The name this machine goes by (`HalC2.Environment.label/0`). */
+  label: string;
   /** Why a member cannot take this machine's version, by label. */
   updateRefusals: Record<string, string>;
 }

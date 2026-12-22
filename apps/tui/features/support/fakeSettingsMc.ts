@@ -5,6 +5,8 @@
 // unsupported. Every call is kept in `calls` with the environment it addressed.
 import type {
   AuthAccessStreamEvent,
+  AwsStatus,
+  EnvironmentTheme,
   OpenShellOperationState,
   ResourceTelemetrySnapshot,
   ProviderAuthState,
@@ -17,6 +19,7 @@ import type {
 import type { EntityStreamFrame } from "@hal-c2/client-runtime/state/stream-entities";
 
 import type { TuiSettingsClient, UsageLimitsSnapshot } from "../../src/settingsClient.ts";
+import { readSession, SessionRefused, type SessionTimers } from "../../src/sessionRead.ts";
 
 export interface FakeMcCall {
   readonly method: string;
@@ -45,6 +48,21 @@ export interface FakeSettingsMc {
   ) => { arrived: Promise<void>; release: (error?: Error) => void };
   /** Scopes `/api/auth/session` reports for this session (null: MC omits scopes). */
   sessionScopes: ReadonlyArray<string> | null;
+  /**
+   * How `/api/auth/session` answers, read through the client's own retries
+   * (`readSession`): at once by default. `hold` keeps each ask out until
+   * `answerSessions`; `refusal` is the MC's reason for refusing; `timers` is
+   * the clock the client waits on (the real one when null).
+   */
+  readonly session: {
+    hold: boolean;
+    refusal: string | null;
+    timers: SessionTimers | null;
+    /** How many times the client asked. */
+    asked: number;
+  };
+  /** Answer the asks `hold` kept out (the first `count`, else all), as the MC would now. */
+  readonly answerSessions: (count?: number) => void;
   /** Push a machine's scheduled tasks (this one's when no environment) to whoever watches them. */
   readonly emitScheduledTasks: (
     tasks: ReadonlyArray<ScheduledTask>,
@@ -68,10 +86,18 @@ export interface FakeSettingsMc {
   readonly emitUsageLimits: () => void;
   /** How many clients follow limits right now. */
   readonly usageLimitWatchers: () => number;
+  /** The themes this machine publishes; set them, then `emitEnvironmentThemes`. */
+  environmentThemes: ReadonlyArray<EnvironmentTheme>;
+  /** Tell whoever follows the published themes what `environmentThemes` holds now. */
+  readonly emitEnvironmentThemes: () => void;
   /** Push the MC's settings to whoever follows them, as when another client changes them. */
   readonly emitServerSettings: (settings: ServerSettings) => void;
   /** Push this machine's provider entries to whoever follows them (`subscribeProviders`). */
   readonly emitProviders: (providers: ReadonlyArray<unknown>) => void;
+  /** The AWS connections as the MC holds them; set them, then `emitAws`. */
+  aws: AwsStatus;
+  /** Tell whoever follows the AWS connections what `aws` holds now. */
+  readonly emitAws: () => void;
   /** Tell whoever follows the access list (pairing links, paired clients) what changed. */
   readonly emitAuthAccess: (event: AuthAccessStreamEvent) => void;
   /** Called when a client starts following the access list (send it the snapshot). */
@@ -145,8 +171,10 @@ export function fakeSettingsMc(): FakeSettingsMc {
   const telemetryWatchers = new Set<(snapshot: ResourceTelemetrySnapshot) => void>();
   const limitWatchers = new Set<(snapshot: UsageLimitsSnapshot) => void>();
   const accessWatchers = new Set<(event: AuthAccessStreamEvent) => void>();
+  const awsWatchers = new Set<(status: AwsStatus) => void>();
   const settingsWatchers = new Set<(settings: ServerSettings) => void>();
   const providerWatchers = new Set<(providers: ReadonlyArray<any>) => void>();
+  const themeWatchers = new Set<(themes: ReadonlyArray<EnvironmentTheme>) => void>();
   const openShellWatchers = new Set<(state: OpenShellOperationState) => void>();
   const storeWatchers = new Set<{
     readonly environmentId: string;
@@ -160,6 +188,7 @@ export function fakeSettingsMc(): FakeSettingsMc {
     readonly key: string;
     readonly onValue: (value: unknown) => void;
   }>();
+  const heldSessions: Array<() => void> = [];
   const fake: FakeSettingsMc = {
     pluginsOf: () => null,
     emitPlugins: (environmentId) => {
@@ -183,11 +212,19 @@ export function fakeSettingsMc(): FakeSettingsMc {
           watcher.onStatus(fake.storeSpace.get(environmentId) ?? null);
     },
     storeSpaceWatchers: () => [...storeWatchers].map((watcher) => watcher.environmentId),
+    environmentThemes: [],
+    emitEnvironmentThemes: () => {
+      for (const watcher of themeWatchers) watcher(fake.environmentThemes);
+    },
     emitServerSettings: (settings) => {
       for (const watcher of settingsWatchers) watcher(settings);
     },
     emitProviders: (providers) => {
       for (const watcher of providerWatchers) watcher(structuredClone(providers));
+    },
+    aws: { connections: [], profiles: [], signIn: null },
+    emitAws: () => {
+      for (const watcher of awsWatchers) watcher(fake.aws);
     },
     emitAuthAccess: (event) => {
       for (const watcher of accessWatchers) watcher(event);
@@ -215,6 +252,10 @@ export function fakeSettingsMc(): FakeSettingsMc {
       gate.catch(() => {});
       holds.push({ method, when, arrive, gate });
       return { arrived, release };
+    },
+    session: { hold: false, refusal: null, timers: null, asked: 0 },
+    answerSessions: (count) => {
+      for (const answer of heldSessions.splice(0, count ?? heldSessions.length)) answer();
     },
     sessionScopes: [
       "orchestration:read",
@@ -256,7 +297,16 @@ export function fakeSettingsMc(): FakeSettingsMc {
         }
         return reply;
       },
-      getSessionScopes: async () => fake.sessionScopes,
+      getSessionScopes: () =>
+        readSession(() => {
+          fake.session.asked += 1;
+          const answer = () =>
+            fake.session.refusal === null
+              ? Promise.resolve(fake.sessionScopes)
+              : Promise.reject(new SessionRefused(fake.session.refusal));
+          if (!fake.session.hold) return answer();
+          return new Promise<void>((resolve) => heldSessions.push(resolve)).then(answer);
+        }, fake.session.timers ?? undefined),
       // An upload is a call as far as a fake MC goes; `upload` answers it if it keeps the bytes.
       uploadToMc: async (relativeUrl, bytes, mimeType) => {
         calls.push({
@@ -290,12 +340,28 @@ export function fakeSettingsMc(): FakeSettingsMc {
           providerWatchers.delete(onProviders);
         };
       },
+      // Like the config stream, a subscriber gets the published set at once.
+      subscribeEnvironmentThemes: (onThemes) => {
+        themeWatchers.add(onThemes);
+        onThemes(fake.environmentThemes);
+        return () => {
+          themeWatchers.delete(onThemes);
+        };
+      },
       // Like the config stream, a subscriber gets the current state at once.
       subscribeUsageLimits: (onSnapshot) => {
         limitWatchers.add(onSnapshot);
         onSnapshot(fake.usageLimits);
         return () => {
           limitWatchers.delete(onSnapshot);
+        };
+      },
+      // Like the aws shape, a subscriber gets the status at once.
+      subscribeAws: (onStatus) => {
+        awsWatchers.add(onStatus);
+        onStatus(fake.aws);
+        return () => {
+          awsWatchers.delete(onStatus);
         };
       },
       subscribeAuthAccess: (onEvent) => {
