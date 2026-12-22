@@ -349,6 +349,36 @@ describe("modelPickerRows", () => {
   it("lists them in place once shown, and the row then shows less", () => {
     expect(names(new Set(["codex"]))).toEqual(["gpt-6", "o3", "gpt-4o", "less:2", "opus"]);
   });
+
+  const preferences = {
+    favorites: [{ provider: "claude", model: "opus" }],
+    providerModelPreferences: { codex: { hiddenModels: ["gpt-6"], modelOrder: [] } },
+  } as never;
+  const listed = (shown: boolean) =>
+    modelPickerRows(options, new Set(), preferences, shown).map((row) =>
+      row.kind === "model"
+        ? `${row.favorite ? "★" : ""}${row.hidden ? "hidden:" : ""}${row.option.model}`
+        : row.kind === "hiddenModels"
+          ? `hiddenRow:${row.count}`
+          : `more:${row.count}`,
+    );
+
+  it("puts favourites first and leaves hidden models out behind their own row", () => {
+    expect(listed(false)).toEqual(["★opus", "more:2", "hiddenRow:1"]);
+  });
+
+  it("lists the hidden models in place when asked, so one can be shown again", () => {
+    expect(listed(true)).toEqual(["★opus", "more:2", "hiddenRow:1", "hidden:gpt-6"]);
+  });
+
+  it("treats an environment that keeps no preferences as having none", () => {
+    const none = { favorites: null, providerModelPreferences: null } as never;
+    expect(modelPickerRows(options, new Set(), none).map((row) => row.kind)).toEqual([
+      "model",
+      "legacy",
+      "model",
+    ]);
+  });
 });
 
 describe("effortReadout", () => {

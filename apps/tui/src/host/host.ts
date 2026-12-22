@@ -1159,6 +1159,11 @@ export function createHost(options: HostOptions): Host {
     chatWidth: () => layout.chatWidth,
     addProject: () => void addProject.dispatch("project.add", {}),
     popover: () => popoverViewport(),
+    selectKey: (action) => {
+      const layers = (state.get("keybindings") as { layers: Record<string, KeymapLayer> }).layers;
+      const chord = effectiveChord(layers, options.keymapOverrides, "select", action);
+      return chord === null ? null : chordHint(chord);
+    },
     question: () => threadView.question(),
     inlineImages: (options.inlineImages ?? null) !== null,
     env: options.env ?? { VISUAL: process.env.VISUAL, EDITOR: process.env.EDITOR },
