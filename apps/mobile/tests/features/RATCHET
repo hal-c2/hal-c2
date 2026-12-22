@@ -706,8 +706,10 @@ providers/claude.feature: A Claude command approval shows the command, not Claud
 providers/claude.feature: A Claude whose settings restrict bypass still asks the user in Full access
 providers/claude.feature: A nested proxy error cannot set the pool's cooldown
 providers/claude.feature: A proxy cooldown uses the outer reset
+providers/claude.feature: A reply to a Claude subagent's approval goes to the subagent
 providers/claude.feature: An MCP tool on Claude asks the user before it goes on
 providers/claude.feature: An approval Claude withdraws closes as cancelled
+providers/claude.feature: An approval reply that cannot be sent keeps the draft
 providers/claude.feature: Claude reports its refusal to bypass permissions as root
 providers/codex.feature: A plan Codex marked finished can still be implemented
 providers/opencode.feature: A resumed OpenCode call gets its own completion report
@@ -796,6 +798,7 @@ source-control/agent-code-review.feature: The reviews page shows which machine r
 source-control/agent-code-review.feature: The reviews page starts a queued review now
 source-control/agent-code-review.feature: The settings offer each source control host
 source-control/agent-code-review.feature: The user starts a review from the reviews page
+source-control/commit-and-generated-messages.feature: Commit finishes a merge resolved entirely in favour of the current branch
 source-control/pull-request-review.feature: A finger resting on a link on the phone is not offered a Ctrl-click
 source-control/pull-request-review.feature: A finger resting on a pull request link on the phone brings up no hover card
 source-control/pull-request-review.feature: A link in a pull request's text shows where it goes before it opens

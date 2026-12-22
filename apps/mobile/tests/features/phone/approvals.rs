@@ -80,9 +80,9 @@ pub fn register(steps: &mut Steps) {
         );
         Ok(())
     });
-    // The phone draws its own approval card (ThreadScreen), not the
-    // desktop's TurnRequests the shared steps look at: the card is
-    // checked on the phone's screen.
+    // The phone's ThreadScreen hosts the shared Composer and its
+    // TurnRequests card; the title is checked on the phone's own screen,
+    // which opens on the thread the request arrived on.
     steps.surface_step(
         &format!("a thread recorded an approval of the native type {Q}"),
         |world, c, _| {

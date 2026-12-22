@@ -38,13 +38,28 @@ pub struct Roots {
 }
 
 impl Roots {
-    /// Where they are in this checkout.
+    /// Where they are in this checkout. `HAL_C2_BRICKS_DIR` names another
+    /// copy of `packages/qml` for the bricks (the feature and hub tests read
+    /// the bricks at run time, so a saved test program shows a QML fix
+    /// failing only when pointed at a copy with the fix reverted; see
+    /// `apps/desktop/shell/tests/features/main.rs`). It is not
+    /// `HAL_C2_QML_DIR`, which holds the bricks and the entry together.
     pub fn checkout() -> Roots {
+        Roots::checkout_with(std::env::var_os("HAL_C2_BRICKS_DIR"))
+    }
+
+    /// [`Roots::checkout`] with the bricks override given, empty meaning
+    /// none.
+    pub fn checkout_with(bricks: Option<std::ffi::OsString>) -> Roots {
         let app = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("shell/ is in the app");
+        let bricks = bricks
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| app.join("../../packages/qml"));
         Roots {
-            bricks: app.join("../../packages/qml"),
+            bricks,
             shell: app.join("qml"),
             extra: Vec::new(),
             user: None,
@@ -117,6 +132,17 @@ pub fn compile(roots: &Roots) -> Result<Compiled, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bricks_override_replaces_only_the_bricks() {
+        let plain = Roots::checkout_with(None);
+        assert!(plain.bricks.ends_with("../../packages/qml"));
+        let over = Roots::checkout_with(Some("/elsewhere/qml".into()));
+        assert_eq!(over.bricks, PathBuf::from("/elsewhere/qml"));
+        assert_eq!(over.shell, plain.shell);
+        let empty = Roots::checkout_with(Some("".into()));
+        assert_eq!(empty.bricks, plain.bricks);
+    }
 
     #[test]
     fn another_apps_roots_come_after_this_ones_and_before_the_users_shell() {

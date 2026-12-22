@@ -381,6 +381,47 @@ impl Composer {
                     "Failed to submit approval decision.",
                 );
             }
+            // The reply typed on an approval's card, kept until the MC
+            // takes the decline it goes with; not while that is on its way.
+            "composer.approval.reply.set" => {
+                let request_id = string(payload, "requestId");
+                if request_id.is_empty() || self.responding.contains(&request_id) {
+                    return true;
+                }
+                let typed = string(payload, "text");
+                kept::write(engine, |d| {
+                    if typed.is_empty() {
+                        d.approval_replies.remove(&request_id);
+                    } else {
+                        d.approval_replies.insert(request_id, typed);
+                    }
+                });
+                self.publish(engine);
+            }
+            // Declines the approval, telling the agent the reply. Only some
+            // providers can take one (the MC says which by refusing it), so
+            // the reply stays on the card until the MC took it.
+            "composer.approval.reply" => {
+                let request_id = string(payload, "requestId");
+                let reply = kept::read(engine, |d| {
+                    d.approval_replies
+                        .get(&request_id)
+                        .map(|reply| reply.trim().to_owned())
+                        .unwrap_or_default()
+                });
+                if reply.is_empty() {
+                    toast_error(
+                        engine,
+                        "Decline failed",
+                        "Type what to tell the agent first.",
+                    );
+                    return true;
+                }
+                let mut fields = Obj::new();
+                fields.insert("decision".into(), json!("decline"));
+                fields.insert("feedback".into(), json!(reply));
+                return self.respond(engine, &request_id, fields, "Decline failed");
+            }
             "composer.question.answer" => {
                 let request_id = string(payload, "requestId");
                 let mut fields = Obj::new();
@@ -685,9 +726,13 @@ impl Composer {
                             kept::write(engine, |d| {
                                 d.answer_files.remove(&request_id);
                                 d.answer_excerpts.remove(&request_id);
+                                d.approval_replies.remove(&request_id);
                             });
                         }
                         Err(error) if stale_request(&error.message) => {
+                            kept::write(engine, |d| {
+                                d.approval_replies.remove(&request_id);
+                            });
                             c.closed.insert(request_id);
                         }
                         Err(error) => toast_error(engine, &failure, &error.message),
@@ -1226,19 +1271,26 @@ impl Composer {
                         // its save is still to come or a send carried it.
                         // A thread already on the pick (a send carried it,
                         // or another client chose it too) holds it as a
-                        // saved pick: it stays, and nothing was refused.
-                        if current
-                            && c.pick_generation.get(&target).copied() == generation
-                            && !same_selection(&stale_selection(&error.detail), &pick)
-                        {
-                            kept::edit_draft(engine, &target, kept::Draft::drop_picks);
-                            kept::save(engine);
-                            c.toast_stale(
-                                engine,
-                                &error.detail,
-                                "Model not changed",
-                                "Pick again.",
-                            );
+                        // saved pick: it stays, from the revision the
+                        // refusal names on, and nothing was refused.
+                        if current && c.pick_generation.get(&target).copied() == generation {
+                            if same_selection(&stale_selection(&error.detail), &pick) {
+                                if let Some(at) = error.detail["selectionRevision"].as_i64() {
+                                    kept::edit_draft(engine, &target, |draft| {
+                                        draft.stand_at(at);
+                                    });
+                                    kept::save(engine);
+                                }
+                            } else {
+                                kept::edit_draft(engine, &target, kept::Draft::drop_picks);
+                                kept::save(engine);
+                                c.toast_stale(
+                                    engine,
+                                    &error.detail,
+                                    "Model not changed",
+                                    "Pick again.",
+                                );
+                            }
                         }
                     } else if !unanswered(error) {
                         toast_error(

@@ -2107,8 +2107,10 @@ providers/claude.feature: A Claude monitor stays listed while the next turn runs
 providers/claude.feature: A Claude whose settings restrict bypass still asks the user in Full access
 providers/claude.feature: A nested proxy error cannot set the pool's cooldown
 providers/claude.feature: A proxy cooldown uses the outer reset
+providers/claude.feature: A reply to a Claude subagent's approval goes to the subagent
 providers/claude.feature: An MCP tool on Claude asks the user before it goes on
 providers/claude.feature: An approval Claude withdraws closes as cancelled
+providers/claude.feature: An approval reply that cannot be sent keeps the draft
 providers/claude.feature: Claude reports its refusal to bypass permissions as root
 providers/codex.feature: A plan Codex marked finished can still be implemented
 providers/models.feature: A hidden model can be shown again
@@ -2165,6 +2167,7 @@ settings/agent-sandbox.feature: The user turns a project's agent sandbox on and 
 settings/background-service.feature: Clients report what the user is looking at
 settings/background-service.feature: The user sets custom background intervals
 settings/connections.feature: A copy that the clipboard refuses reveals the link instead
+settings/connections.feature: A locked vault does not hold up the MC's start
 settings/connections.feature: A machine on its own offers no choice of machine for a pairing link
 settings/connections.feature: A machine that does not say where it is reached is paired at the address this desktop reached it at
 settings/connections.feature: A pairing link can be for another machine of the cluster
@@ -2175,22 +2178,30 @@ settings/connections.feature: A pairing link needs at least one permission
 settings/connections.feature: A pairing link that arrives after the user left the page is revoked, not shown [the MC answers, the user comes back to the Connections page]
 settings/connections.feature: A pairing link that arrives after the user left the page is revoked, not shown [the user comes back to the Connections page, the MC answers]
 settings/connections.feature: A pairing link that cannot be created is reported
+settings/connections.feature: A sensitive provider variable reads its value from a secret provider
+settings/connections.feature: A session that may not maintain the environment sees secret providers read only
 settings/connections.feature: A session without administrative access cannot manage who reaches this machine
 settings/connections.feature: A session without administrative access sees this machine read-only
+settings/connections.feature: A stored secret reference is always sensitive ["sensitive" set to false]
+settings/connections.feature: A stored secret reference is always sensitive [no "sensitive" key]
 settings/connections.feature: Another machine that does not say where it is reached gets no pairing link
 settings/connections.feature: Copying a pairing link or its code
 settings/connections.feature: Creating a pairing link with chosen permissions
 settings/connections.feature: Nothing is paired yet
 settings/connections.feature: Only machines that are online are offered for a pairing link
+settings/connections.feature: Only refreshing a provider in Settings reads its secrets again
 settings/connections.feature: Other machines are added from the Cluster settings
 settings/connections.feature: Revoking a connected client signs it out
 settings/connections.feature: Revoking a pairing link stops it from pairing
 settings/connections.feature: Revoking every other client keeps the current one
 settings/connections.feature: Switching an environment off keeps it saved
 settings/connections.feature: Tailscale that cannot publish the machine leaves no pairing link
+settings/connections.feature: The <field> can come from a secret provider [Antigravity API key, Antigravity instance]
+settings/connections.feature: The <field> can come from a secret provider [OpenCode server password, OpenCode instance]
 settings/connections.feature: The QR code of a pairing link keeps a size a phone can scan [a narrow window, whole, smaller]
 settings/connections.feature: The QR code of a pairing link keeps a size a phone can scan [a wide window, whole, at its full size]
 settings/connections.feature: The QR code of a pairing link keeps a size a phone can scan [a window narrower than a code can be read, no smaller than a phone can scan]
+settings/connections.feature: The user adds a 1Password secret provider and sees it listed
 settings/diagnostics.feature: Force killing a process asks first
 settings/diagnostics.feature: The user opens the logs folder
 settings/general.feature: A changed row can be reset to its default
@@ -2992,6 +3003,7 @@ source-control/commit-and-generated-messages.feature: A commit offers to push it
 source-control/commit-and-generated-messages.feature: A failed action is reported
 source-control/commit-and-generated-messages.feature: A git action on another machine of the cluster runs there
 source-control/commit-and-generated-messages.feature: Cancelling the commit leaves everything as it was
+source-control/commit-and-generated-messages.feature: Commit finishes a merge resolved entirely in favour of the current branch
 source-control/commit-and-generated-messages.feature: Committing on a new branch
 source-control/commit-and-generated-messages.feature: Committing on the default branch carries a warning
 source-control/commit-and-generated-messages.feature: Committing only the files the user picked

@@ -3071,6 +3071,16 @@ defmodule HalC2.Steps.Threads do
     context
   end
 
+  step "the user woke {string}", %{args: [thread]} = context do
+    id = World.thread_id(context, thread)
+
+    {{:ok, _}, context} =
+      World.dispatch(context, %{"type" => "thread.unsnooze", "threadId" => id})
+
+    World.await_row(id, &(&1["snoozedUntil"] == nil))
+    context
+  end
+
   step ~r/^the user then snoozed "(?<thread>[^"]+)" until (?<time>\d{1,2}:\d{2})$/,
        %{args: [thread, time]} = context do
     id = World.thread_id(context, thread)
@@ -3174,6 +3184,14 @@ defmodule HalC2.Steps.Threads do
     Mc.ensure(HalC2.Settings)
     write_settings(context, %{"snoozeLimitedThreads" => true})
     assert HalC2.Settings.settings()["snoozeLimitedThreads"] == true
+    context
+  end
+
+  step "the user turns on auto-resume and snoozing for limited threads", context do
+    Mc.ensure(HalC2.Settings)
+    on = %{"autoResumeLimitedThreads" => true, "snoozeLimitedThreads" => true}
+    write_settings(context, on)
+    assert Map.take(HalC2.Settings.settings(), Map.keys(on)) == on
     context
   end
 

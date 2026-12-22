@@ -112,6 +112,10 @@ cd apps/desktop && mise exec -- cargo test -p hal_c2_shell
 They build the app headlessly through `ljos::App`, compile QML written in the test, and drive time with a
 virtual clock.
 
+The feature and hub tests read the bricks from the checkout's `packages/qml` when they run, so a saved test
+program passes whenever the tree has the QML fix. For a red run, copy `packages/qml` to a scratch directory,
+revert the QML hunk there and run with `HAL_C2_BRICKS_DIR=<that copy>` (the phone's `roots()` honours it too).
+
 ## Ljós
 
 The shell is an application of the `ljos` facade alone (`App`, `#[derive(QmlObject)]`, `ljos::item`,

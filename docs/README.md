@@ -25,6 +25,7 @@
 - [Usage and limits](./user/usage.md)
 - [Observability](./user/observability.md)
 - [Remote access](./user/remote-access.md)
+- [Secret providers](./user/secret-providers.md)
 - [Running in the background](./user/background-service.md)
 - [Updating HAL-C2](./user/updating.md)
 - Provider guides: [Codex](./user/providers-codex.md) · [Claude](./user/providers-claude.md) · [OpenCode](./user/opencode.md) · [Antigravity](./user/antigravity.md) · [Pi](./user/pi.md) · [Muse Code](./user/muse.md)
