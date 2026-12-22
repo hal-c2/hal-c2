@@ -5278,8 +5278,11 @@ defmodule HalC2.Orchestration do
         is_binary(id),
         not String.starts_with?(id, "pending-"),
         id not in named,
-        path = HalC2.Attachments.path(file),
-        do: File.rm(path)
+        path = HalC2.Attachments.path(file) do
+      File.rm(path)
+      # A document's text, read as it was uploaded, goes with it.
+      File.rm(path <> ".txt")
+    end
 
     :ok
   end
