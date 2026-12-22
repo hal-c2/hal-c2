@@ -261,7 +261,10 @@ export interface TuiComposerState {
   readonly placeholder: string;
   readonly canSend: boolean;
   readonly isRunning: boolean;
+  /** A send is on its way, from any draft: the composer takes no other until it lands. */
   readonly isSendBusy: boolean;
+  /** The shown draft's own send is on its way (the timeline's "Sending…"). */
+  readonly isSending: boolean;
   readonly pendingApprovalCount: number;
   readonly pendingUserInputCount: number;
   readonly primaryAction: "Send" | "Stop" | "Submit answer";
@@ -903,6 +906,8 @@ export function createComposer(options: ComposerOptions): Composer {
   /** Set by Ctrl+Up / Ctrl+Down; null follows the text. */
   let rowsOverride: number | null = null;
   let replyPending = false;
+  /** The draft whose send `replyPending` waits on. */
+  let replyKey: string | null = null;
   /** Why the last send to a thread was refused, by draft key, until it is sent again. */
   const sendFailures = new Map<string, string>();
   /** Why the MC refused the last Resume of a thread, by draft key, until the thread moves on. */
@@ -1304,6 +1309,7 @@ export function createComposer(options: ComposerOptions): Composer {
           (draft.citations?.length ?? 0) > 0),
       isRunning: working,
       isSendBusy: replyPending || createPending,
+      isSending: (replyPending && replyKey === key) || (createPending && key === NEW_TARGET),
       pendingApprovalCount,
       pendingUserInputCount,
       // The legacy footer lets Stop win, which hides Submit answer behind a
@@ -2817,6 +2823,7 @@ export function createComposer(options: ComposerOptions): Composer {
     sendFailures.delete(key);
     resumeRefusals.delete(key);
     replyPending = true;
+    replyKey = key;
     store.setStatus("Sending reply…", "busy");
     publish();
     // An MC that keeps no selection revision takes a message's model into the thread
@@ -2925,6 +2932,7 @@ export function createComposer(options: ComposerOptions): Composer {
     sendFailures.delete(key);
     resumeRefusals.delete(key);
     replyPending = true;
+    replyKey = key;
     publish();
     void track(
       page
