@@ -3885,9 +3885,14 @@ impl Timeline {
                         .collect::<Vec<_>>()
                         .join("\n")
                 };
-                // Answered: what the user said.
+                // Answered: what the user said, and what they told the agent
+                // when they declined an approval.
                 if !approval && let Some(Json::Object(answer)) = item.get("questionAnswer") {
                     entry.insert("preview".into(), Json::from(answer_preview(answer)));
+                }
+                let reply = text(item, "feedback").trim();
+                if approval && !reply.is_empty() {
+                    entry.insert("preview".into(), Json::from(format!("You said: {reply}")));
                 }
                 let request = self.entity("runtime-request", text(item, "requestId"));
                 if text(request, "decision") == "decline" {

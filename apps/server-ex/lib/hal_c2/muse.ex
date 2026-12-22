@@ -85,25 +85,44 @@ defmodule HalC2.Muse do
   @doc """
   Starts a host for `instance` in `cwd` and completes the handshake. Returns
   `{:ok, conn, granted}` (the capabilities Muse granted) or `{:error, reason}`.
-  The caller is the connection's handler. Options as `launch/2`, plus `:log` (a
+  The caller is the connection's handler, and traps exits. Options as `launch/2`, plus `:log` (a
   thread id for `HalC2.ProviderLog`), `:project` (the turn whose project
   environment the host gets, `HalC2.ProjectEnvironment`) and `:contain` (its agent
-  sandbox, `HalC2.AgentSandbox`).
+  sandbox, `HalC2.AgentSandbox`). A Muse that dies before it answers gives way to another
+  installed one (`HalC2.ProviderCli`), unless it runs in a sandbox.
   """
   def connect(instance, cwd, opts \\ []) do
     {:ok, argv, env} = launch(instance, opts)
-    env = project_env(opts[:project], env, argv)
 
+    env = project_env(opts[:project], env, argv)
+    started = if opts[:contain] == nil, do: HalC2.ProviderCli.starting(instance, argv)
+
+    case open({argv, started}, env, cwd, opts) do
+      {:error, reason} = error ->
+        if HalC2.ProviderCli.failover(started, reason) == :next,
+          do: connect(instance, cwd, opts),
+          else: error
+
+      opened ->
+        HalC2.ProviderCli.worked(started)
+        opened
+    end
+  end
+
+  defp open({argv, started}, env, cwd, opts) do
     with {:ok, conn} <-
            Connection.start_link(
              cmd: argv,
              handler: self(),
              cd: cwd,
              env: env,
+             cli: started,
              dialect: :v2,
              log: opts[:log],
              durable: opts[:durable],
-             contain: opts[:contain]
+             contain: opts[:contain],
+             program: "Muse Code",
+             stderr_tail: true
            ) do
       case handshake(conn, opts[:read_only]) do
         {:ok, %{"schema" => %{"version" => @schema_version}} = init} ->
@@ -111,15 +130,15 @@ defmodule HalC2.Muse do
           {:ok, conn, init["grantedCapabilities"] || []}
 
         {:ok, %{"schema" => %{"version" => version}}} ->
-          Connection.stop(conn)
+          Connection.close(conn)
           {:error, "Muse speaks session protocol #{inspect(version)}; HAL-C2 needs 1."}
 
         {:ok, _other} ->
-          Connection.stop(conn)
+          Connection.close(conn)
           {:error, "Muse answered initialize without a schema version."}
 
         {:error, reason} ->
-          Connection.stop(conn)
+          Connection.close(conn)
           {:error, reason}
       end
     end
@@ -142,7 +161,8 @@ defmodule HalC2.Muse do
   defp handshake(conn, read_only) do
     Connection.call(conn, "initialize", initialize_params(read_only), 15_000)
   catch
-    :exit, reason -> {:error, {:initialize, reason}}
+    :exit, {:timeout, _} = reason -> {:error, {:initialize, reason}}
+    :exit, reason -> Connection.gone(conn, reason)
   end
 
   @doc "`initialize`'s params: a read-only host asks for nothing, a full one for session MCP."
@@ -189,26 +209,24 @@ defmodule HalC2.Muse do
   that dies or times out is an error, so the provider says so.
   """
   def discover(instance, cwd) do
+    Connection.trapping(fn -> list_models(instance, cwd) end)
+  end
+
+  defp list_models(instance, cwd) do
     with {:ok, conn, _granted} <- connect(instance, cwd, read_only: true) do
       try do
         case Connection.call(conn, "model/list", %{}, 15_000) do
           {:ok, catalog} -> models(catalog)
+          {:error, %{"ended" => true}} -> {:error, "Muse Code could not list its models."}
           {:error, %{"message" => _} = reason} -> {:error, reason}
           {:error, _closed} -> {:error, "Muse Code could not list its models."}
         end
       catch
         :exit, _ -> {:error, "Muse Code could not list its models."}
       after
-        stop(conn)
+        Connection.close(conn)
       end
     end
-  end
-
-  # The host may already be gone.
-  defp stop(conn) do
-    Connection.stop(conn)
-  catch
-    :exit, _ -> :ok
   end
 
   @doc """

@@ -464,7 +464,7 @@ defmodule HalC2.WorktreeSetupTest do
     assert %{
              "status" => "skipped",
              "detail" =>
-               "the checkout's setup script was not run; import or save the setup action under Settings → Project → Actions first"
+               "the checkout's setup script was not run; import or save the setup action under Settings › Project › Actions first"
            } = Enum.find(snapshot["stages"], &(&1["id"] == "setup-script"))
 
     refute File.exists?(Path.join(snapshot["worktreePath"], "setup.txt"))

@@ -14,7 +14,7 @@ defmodule HalC2.Pair do
   the LAN or tailnet address it was bound to.
 
   The link lasts five minutes unless `--ttl` gives another life (`90s`, `30m`, `1h`, `2d`);
-  `--label` names it in Settings → Connections. The readable output is the link, then
+  `--label` names it in Settings › Connections. The readable output is the link, then
   when it expires as an ISO 8601 time; `--json` prints only a JSON document with the
   link's `id`, `label`, `token`, `scopes` and `expiresAt`.
 

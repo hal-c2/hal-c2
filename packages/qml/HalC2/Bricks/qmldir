@@ -55,6 +55,8 @@ ShellButton 1.0 ShellButton.qml
 ShellCard 1.0 ShellCard.qml
 ShellIcon 1.0 ShellIcon.qml
 StatusIcon 1.0 StatusIcon.qml
+singleton ActivityBeat 1.0 ActivityBeat.qml
+singleton AgentState 1.0 AgentState.qml
 QrCode 1.0 QrCode.qml
 ShellSplitButton 1.0 ShellSplitButton.qml
 ShellChevron 1.0 ShellChevron.qml
@@ -169,6 +171,7 @@ SettingsScopeSentence 1.0 SettingsScopeSentence.qml
 StorageSettings 1.0 StorageSettings.qml
 StoreReclaimNotice 1.0 StoreReclaimNotice.qml
 SandboxSettings 1.0 SandboxSettings.qml
+SecretsSettings 1.0 SecretsSettings.qml
 ProjectSettings 1.0 ProjectSettings.qml
 DevicePanel 1.0 DevicePanel.qml
 DeviceToolsPanel 1.0 DeviceToolsPanel.qml

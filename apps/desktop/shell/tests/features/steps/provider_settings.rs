@@ -445,11 +445,11 @@ fn extend(mc: &mut FakeMc) {
     });
 }
 
-fn panel(world: &World) -> Value {
+pub(super) fn panel(world: &World) -> Value {
     world.state("providerSettings")
 }
 
-fn entry(world: &World, name: &str) -> Value {
+pub(super) fn entry(world: &World, name: &str) -> Value {
     panel(world)["providers"]
         .as_array()
         .into_iter()
@@ -463,7 +463,7 @@ fn is_empty(value: &Value) -> bool {
     value.is_null() || value.as_object().is_some_and(|o| o.is_empty())
 }
 
-fn wait_for_entry(
+pub(super) fn wait_for_entry(
     world: &mut World,
     name: &str,
     ready: impl Fn(&World, &Value) -> bool,
@@ -489,7 +489,7 @@ fn dispatch(world: &mut World, action: &str, name: &str) -> Outcome {
     )
 }
 
-fn open_panel(world: &mut World) -> Outcome {
+pub(super) fn open_panel(world: &mut World) -> Outcome {
     if world.shell_subscriptions() == 0 && !world.unpaired() {
         world.connect()?;
         world.sync()?;
@@ -579,7 +579,7 @@ fn acp_agent(auth_status: &str) -> Value {
     )
 }
 
-fn config_providers(world: &mut World) -> Vec<Value> {
+pub(super) fn config_providers(world: &mut World) -> Vec<Value> {
     fake_config(&mut world.mc)
         .config
         .get("providers")
@@ -729,7 +729,7 @@ fn seed_work(world: &mut World, name: &str, environment: Value) -> Outcome {
     )
 }
 
-fn saved_instance(world: &mut World, instance_id: &str) -> Value {
+pub(super) fn saved_instance(world: &mut World, instance_id: &str) -> Value {
     saved_instances(world)
         .get(instance_id)
         .cloned()
@@ -755,7 +755,7 @@ fn wizard_closed(world: &World) -> bool {
     shown.is_null() || shown.as_object().is_some_and(|o| o.is_empty())
 }
 
-fn act(world: &mut World, action: &str, payload: Value) -> Outcome {
+pub(super) fn act(world: &mut World, action: &str, payload: Value) -> Outcome {
     world.dispatch(&format!("providerSettings.{action}"), payload)
 }
 
@@ -4220,7 +4220,7 @@ fn set_acp_provider(world: &mut World, base_url: &str, headers: &str) -> Outcome
 }
 
 /// The providers settings page in a brick, made when no brick is shown.
-fn pane(world: &mut World, height: f64) -> Outcome<Brick> {
+pub(super) fn pane(world: &mut World, height: f64) -> Outcome<Brick> {
     if world.part::<Shown>().0.is_none() {
         let brick = Brick::new(
             world,

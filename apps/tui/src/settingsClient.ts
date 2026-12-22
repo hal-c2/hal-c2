@@ -59,10 +59,12 @@ export interface TuiSettingsClient {
   /** Send a file to an upload address the MC signed (`attachments.createUploadUrl`). */
   readonly uploadToMc: (relativeUrl: string, bytes: Uint8Array, mimeType: string) => Promise<void>;
   /**
-   * The scopes granted to this client's session from `/api/auth/session`, or
-   * null when the MC lists no scopes or is not reachable yet. A slow MC is
-   * asked again with longer waits (`readSession`); one that refuses, or is
-   * still silent after the last, rejects with the reason to show.
+   * What this client's session may do, from `/api/auth/session`: its effective
+   * `permissions` (legacy parents with the scopes split from them), else the
+   * granted `scopes` an older MC lists, or null when the MC lists neither or is
+   * not reachable yet. A slow MC is asked again with longer waits
+   * (`readSession`); one that refuses, or is still silent after the last,
+   * rejects with the reason to show.
    */
   readonly getSessionScopes?: () => Promise<ReadonlyArray<string> | null>;
   /**
@@ -81,9 +83,11 @@ export interface TuiSettingsClient {
   /**
    * The themes this machine publishes (its `themes` folder): the whole set on
    * each (re)connection, then whenever a file is added, changed or removed.
+   * The same stream carries the settings naming its default theme.
    */
   readonly subscribeEnvironmentThemes: (
     onThemes: (themes: ReadonlyArray<EnvironmentTheme>) => void,
+    onSettings: (settings: ServerSettings) => void,
   ) => () => void;
   /**
    * This machine's providers and usage hubs, now and whenever either changes.
@@ -91,6 +95,13 @@ export interface TuiSettingsClient {
    */
   readonly subscribeUsageLimits: (
     onSnapshot: (snapshot: UsageLimitsSnapshot) => void,
+  ) => () => void;
+  /**
+   * This machine's provider entries (`getServerConfig().providers`): as they are on
+   * each (re)connection, then whenever one changes, as while it reads its secrets.
+   */
+  readonly subscribeProviders?: (
+    onProviders: (providers: ReadonlyArray<ServerProvider>) => void,
   ) => () => void;
   /**
    * This machine's pairing links and paired clients: a snapshot, then each
@@ -282,6 +293,7 @@ export function makeTuiSettingsClient(
         type Body = {
           authenticated?: unknown;
           scopes?: unknown;
+          permissions?: unknown;
           message?: unknown;
           error?: unknown;
         };
@@ -293,8 +305,9 @@ export function makeTuiSettingsClient(
         const body = (await response.json().catch(() => null)) as Body | null;
         if (!body || typeof body !== "object") return null;
         if (body.authenticated === false) return [];
-        if (!Array.isArray(body.scopes)) return null;
-        return body.scopes.filter((scope): scope is string => typeof scope === "string");
+        const listed = Array.isArray(body.permissions) ? body.permissions : body.scopes;
+        if (!Array.isArray(listed)) return null;
+        return listed.filter((scope): scope is string => typeof scope === "string");
       });
     },
     // The signed address is its own authorization, like the MC's other upload clients use it.
@@ -329,7 +342,7 @@ export function makeTuiSettingsClient(
           ),
         ),
       ),
-    subscribeEnvironmentThemes: (onThemes) =>
+    subscribeEnvironmentThemes: (onThemes, onSettings) =>
       drain(
         Stream.unwrap(
           Effect.gen(function* () {
@@ -348,6 +361,8 @@ export function makeTuiSettingsClient(
           Stream.tap((event) =>
             Effect.sync(() => {
               if (event.type === "environmentThemesUpdated") onThemes(event.payload.themes);
+              if (event.type === "snapshot") onSettings(event.config.settings);
+              if (event.type === "settingsUpdated") onSettings(event.payload.settings);
               // An MC from before published themes never sends them: it offers none.
               if (
                 event.type === "snapshot" &&
@@ -393,6 +408,17 @@ export function makeTuiSettingsClient(
         ),
       );
     },
+    subscribeProviders: (onProviders) =>
+      drain(
+        subscribe(WS_METHODS.subscribeServerConfig, {}).pipe(
+          Stream.tap((event) =>
+            Effect.sync(() => {
+              if (event.type === "snapshot") onProviders(event.config.providers);
+              if (event.type === "providerStatuses") onProviders(event.payload.providers);
+            }),
+          ),
+        ),
+      ),
     subscribeAuthAccess: (onEvent, onError) =>
       drain(
         subscribe(WS_METHODS.subscribeAuthAccess, {}).pipe(

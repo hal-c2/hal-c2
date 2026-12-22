@@ -295,6 +295,30 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     });
     steps.step(
+        "the user copies the reply with the keyboard",
+        |world, _, _| {
+            world.set_clipboard("");
+            let reply = first_reply(world);
+            let brick = timeline_brick(world)?;
+            let wanted = reply.clone();
+            world.wait_for_with(
+                move |w| copy_button(w, brick, &wanted).is_some(),
+                |w| format!("the reply's copy button; {}", describe(w)),
+            )?;
+            for _ in 0..12 {
+                world.key(&brick::key_event("tab")?)?;
+                let there = copy_button(world, brick, &reply).is_some_and(|button| {
+                    world.engine().read_by_name(button, "activeFocus") == Qml::Bool(true)
+                });
+                if there {
+                    world.key(&brick::key_event("enter")?)?;
+                    return Ok(());
+                }
+            }
+            fail!("Tab does not reach the reply's copy button");
+        },
+    );
+    steps.step(
         "the copy button shows that the reply was copied",
         |world, _, _| {
             let reply = first_reply(world);

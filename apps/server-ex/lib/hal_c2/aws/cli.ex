@@ -76,7 +76,7 @@ defmodule HalC2.Aws.Cli do
 
           _ ->
             {:error,
-             "No access key is kept for #{name(connection)}; add one in Settings → Integrations → AWS."}
+             "No access key is kept for #{name(connection)}; add one in Settings › Integrations › AWS."}
         end
 
       connection["type"] == "assumeRole" ->
@@ -208,7 +208,7 @@ defmodule HalC2.Aws.Cli do
       String.contains?(text, "sso") and
           (String.contains?(text, "expired") or String.contains?(text, "refresh failed") or
              (String.contains?(text, "token") and String.contains?(text, "invalid"))) ->
-        "The SSO sign-in of #{who} has run out. Sign in again from Settings → Integrations → AWS, or run `aws sso login --profile #{connection["profile"]}` on the MC."
+        "The SSO sign-in of #{who} has run out. Sign in again from Settings › Integrations › AWS, or run `aws sso login --profile #{connection["profile"]}` on the MC."
 
       String.contains?(text, "could not be found") and String.contains?(text, "profile") ->
         "The profile #{connection["profile"]} of #{who} is not in this MC's AWS config."

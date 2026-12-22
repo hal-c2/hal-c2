@@ -81,6 +81,10 @@ service is still installed and will start at the next login.
 
 Windows starts the service when you log in, as a Task Scheduler task.
 
+Where no service can run, such as on Linux without systemd user services,
+`<mc> install` says so and prints the command that runs the MC in a terminal
+instead, with the `--home-dir` and `--lan` you gave it.
+
 ## Troubleshooting
 
 Start with `<mc> status` on the host. It prints the log path and, on Linux,
@@ -125,7 +129,7 @@ the same files, such as the desktop app's or a previous one still stopping.
 `systemctl --user status hal-c2.service` names its process. The service comes up
 once that MC stops.
 
-On macOS, check **System Settings → General → Login Items** if the service no
+On macOS, check **System Settings › General › Login Items** if the service no
 longer starts at login. If agent work cannot access Desktop, Documents, or
 Downloads, it may need Full Disk Access for the executable listed in
 `ProgramArguments` in

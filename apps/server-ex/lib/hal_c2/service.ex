@@ -209,9 +209,13 @@ defmodule HalC2.Service do
   defp run_command("install", home, flags) do
     opts = [lan: "--lan" in flags, start: "--no-start" not in flags]
 
-    with {:ok, result} <- install(home, opts) do
-      verb = if result["previouslyInstalled"], do: "updated", else: "installed"
-      {:ok, "Background service #{verb}. Logs: #{result["logPath"]}"}
+    case install(home, opts) do
+      {:ok, result} ->
+        verb = if result["previouslyInstalled"], do: "updated", else: "installed"
+        {:ok, "Background service #{verb}. Logs: #{result["logPath"]}"}
+
+      {:error, message} ->
+        {:error, message <> foreground(message, home, opts[:lan])}
     end
   end
 
@@ -252,6 +256,19 @@ defmodule HalC2.Service do
        "The background service serves another HAL-C2 home (its state is in #{dir}), so it was left alone. #{how}"}
     else
       _ -> :ok
+    end
+  end
+
+  # Where no service can run (no service manager, or a systemd without a user manager), an
+  # install names the command that runs the MC in a terminal instead, with the home and
+  # network it was given (upstream #27996).
+  defp foreground(message, home, lan) do
+    if manager() == nil or String.starts_with?(message, "[user-manager-unavailable]") do
+      host = if lan, do: ["HAL_C2_MC_HOST=0.0.0.0"], else: []
+      command = Enum.join(host ++ ["hal-c2-mc" | home_words(home)], " ")
+      "\nTo run the MC without a service, keep a terminal open running `#{command}`."
+    else
+      ""
     end
   end
 

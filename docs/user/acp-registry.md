@@ -6,7 +6,7 @@ own models, tools, and sign-in, while HAL-C2 provides projects, threads, checkpo
 delegation.
 
 Registry agents run through the `acp-registry` plugin, which ships with HAL-C2
-and is on by default. Turning that plugin off in Settings → Plugins takes every registry agent out of the model picker, and the agents you added stay in Settings → Providers marked unavailable. Threads that ran on one
+and is on by default. Turning that plugin off in Settings › Plugins takes every registry agent out of the model picker, and the agents you added stay in Settings › Providers marked unavailable. Threads that ran on one
 stay readable, and sending in one is refused naming the missing provider until
 you turn the plugin back on or switch the thread to another provider. The
 agents you added keep their settings, so they come back as they were.
@@ -26,7 +26,7 @@ work through the same generic integration.
 
 ## Add an agent
 
-1. Open **Settings → Providers**.
+1. Open **Settings › Providers**.
 2. Select **Add provider** and search the ACP Registry.
 3. Search for the agent and select **Add** on its result.
 4. Confirm the name and instance ID, then complete the agent's sign-in step.
@@ -49,9 +49,9 @@ but keeps package installs. To use an existing local binary, set **Executable ov
 
 ## Signing in
 
-Open the agent's account section in **Settings → Providers** on desktop. Choose
+Open the agent's account section in **Settings › Providers** on desktop. Choose
 **Sign in** and, if the agent offers several methods, select one. For an installed, configured
-provider, mobile also offers **Settings → Provider accounts**.
+provider, mobile also offers **Settings › Provider accounts**.
 
 Browser sign-in shows the agent's URL and waits for you to open or copy it before telling the
 agent to proceed. The page opens on your device, while the agent runs on the environment.

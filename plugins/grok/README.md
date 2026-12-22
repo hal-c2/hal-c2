@@ -2,7 +2,7 @@
 
 Runs the local [Grok](https://x.ai) CLI (`grok agent stdio`) as an ACP agent.
 Sign-in stays with the Grok CLI (`grok login`), or with an xAI API key in the
-instance's environment. Grok is off until you enable it in Settings →
+instance's environment. Grok is off until you enable it in Settings ›
 Providers, and only offered where the `grok` command is installed. How to use
 it is in [docs/user/grok.md](../../docs/user/grok.md); what it does, scenario
 by scenario, is in
@@ -10,7 +10,7 @@ by scenario, is in
 
 It is a bundled MC plugin package: it ships with HAL-C2, and copying the
 folder into an MC's `plugins` folder replaces the bundled copy (how the Grok
-adapter is updated without a new MC version). Turning it off takes Grok out of every model picker and leaves a configured instance in Settings → Providers marked unavailable; its threads stay
+adapter is updated without a new MC version). Turning it off takes Grok out of every model picker and leaves a configured instance in Settings › Providers marked unavailable; its threads stay
 readable, and a new turn in one is refused naming the missing provider.
 
 ## The package

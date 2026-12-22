@@ -378,7 +378,7 @@ Item {
                             // closes, a blank band under the thread.
                             Layout.preferredHeight: (item as Item)?.implicitHeight ?? 0
                             active: Terminals.supported
-                            source: active ? "TerminalDrawer.qml" : ""
+                            source: "TerminalDrawer.qml"
                         }
                     }
 

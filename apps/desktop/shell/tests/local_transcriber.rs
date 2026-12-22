@@ -51,6 +51,17 @@ QtObject {
 }
 "#;
 
+/// Spawning forks, and a child forked while another test holds a helper's
+/// write fd open keeps it until it execs: the helper's own exec then fails
+/// with ETXTBSY ("Text file busy", rust-lang/rust#114554). Held across
+/// writing a helper and across starting one, so no write fd is open while
+/// any test of this binary forks.
+static FORKING: Mutex<()> = Mutex::new(());
+
+fn no_fork_while_writing() -> std::sync::MutexGuard<'static, ()> {
+    FORKING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 struct Fixture {
     engine: Engine,
     root: ObjectId,
@@ -85,6 +96,7 @@ impl Fixture {
     /// An executable script `name` with `body` under the test's directory.
     fn helper(&self, name: &str, body: &str) -> String {
         let path = self.dir.join(name);
+        let _guard = no_fork_while_writing();
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path.to_string_lossy().into_owned()
@@ -98,6 +110,7 @@ impl Fixture {
 
     fn start(&self, program: &str) -> bool {
         self.set("program", Value::string(program));
+        let _guard = no_fork_while_writing();
         call(&self.engine, self.root, "start", &[]).to_boolean()
     }
 
@@ -134,7 +147,7 @@ echo '{"type":"status","phase":"transcribing"}'
 echo '{"type":"transcript","text":"hello there"}'"#,
     );
     assert!(f.start(&helper));
-    assert_eq!(f.get("status"), "starting");
+    assert_eq!(f.get("status"), "starting", "error {:?}", f.get("error"));
     f.until("recording", |f| f.get("status") == "recording");
     assert_eq!(f.get("running"), "true");
     call(&f.engine, f.root, "finish", &[]);
@@ -293,7 +306,10 @@ fn only_an_absolute_executable_file_starts() {
         assert_eq!(f.get("running"), "false");
     }
     let plain = f.dir.join("plain");
-    std::fs::write(&plain, "#!/bin/sh\n").unwrap();
+    {
+        let _guard = no_fork_while_writing();
+        std::fs::write(&plain, "#!/bin/sh\n").unwrap();
+    }
     assert!(!f.start(&plain.to_string_lossy()));
 }
 

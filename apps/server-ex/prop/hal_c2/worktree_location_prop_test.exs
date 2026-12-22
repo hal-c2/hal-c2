@@ -48,7 +48,7 @@ defmodule HalC2.WorktreeLocationPropTest do
           Path.type(dir) == :absolute and not WorktreeLocation.filesystem_root?(dir)
 
         {:error, detail} ->
-          detail =~ "Settings → Storage"
+          detail =~ "Settings › Storage"
       end
     end
   end

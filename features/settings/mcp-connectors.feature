@@ -13,7 +13,7 @@
 # coverage lands (hal-c2/hal-c2#1939). The TUI's MCP connectors page lists the
 # project servers and edits the user's own connectors.
 Feature: Configuring MCP connectors in Settings
-  Settings → MCP connectors holds the MCP servers every agent session on the
+  Settings › MCP connectors holds the MCP servers every agent session on the
   selected environments gets. A secret value is typed once and kept by the
   machine; the page afterwards only says that it is set.
 
