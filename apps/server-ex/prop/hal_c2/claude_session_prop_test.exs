@@ -61,7 +61,10 @@ defmodule HalC2.ClaudeSessionPropTest do
   Between turns the `claude` binary can also go missing: a turn that needs a new
   process for it then fails before it begins, saying the provider could not
   start, and starts nothing; one that reuses the process up runs on as it
-  would. Restoring the binary lets turns start again.
+  would. Its message reached no Claude, so it reaches Claude with the next turn's,
+  before it, as a refused turn's does (Upstream #16287): the user wrote it in the
+  thread, and Claude answering as if it was never said would be answering another
+  conversation. Restoring the binary lets turns start again.
 
   Between turns the user can also mark the thread's project trusted or untrusted (it
   begins untrusted). Every process launches under the project's trust as it is then,
@@ -371,17 +374,17 @@ defmodule HalC2.ClaudeSessionPropTest do
 
   # launch: the selection the thread's Claude process runs ({model, fast mode on},
   #   `selection/2`), or nil before the first turn; broken: whether the `claude`
-  #   binary is missing, so a turn with no process up fails before it begins; session: whether that process
-  #   is up; background:
-  #   whether work it left running in the background still runs; refusing: whether a
-  #   process started now refuses HAL-C2's server; tools: whether the thread's process
-  #   took it; held: the turn whose message waits on Claude's answer about the
-  #   server (%{n, text, interrupted}), or nil; policy: what Claude's settings turn
-  #   off (`policy/1`); access: whether the thread's project lets agents reach
-  #   HAL-C2's server (`HalC2.Mcp.agent_access/1`); missed: the texts of turns refused
-  #   since a message last reached Claude, oldest first; lost: whether the session's
-  #   transcript lost what it held; marked: whether the last prompt handed the thread
-  #   over and Claude never started it; trusted: whether the project is trusted;
+  #   binary is missing, so a turn with no process up fails before it begins; session:
+  #   whether that process is up; background: whether work it left running in the
+  #   background still runs; refusing: whether a process started now refuses HAL-C2's
+  #   server; tools: whether the thread's process took it; held: the turn whose message
+  #   waits on Claude's answer about the server (%{n, text, interrupted, older,
+  #   handed}), or nil; policy: what Claude's settings turn off (`policy/1`); access:
+  #   whether the thread's project lets agents reach HAL-C2's server
+  #   (`HalC2.Mcp.agent_access/1`); missed: the texts of turns refused, or that could
+  #   not start, since a message last reached Claude, oldest first; lost: whether the
+  #   session's transcript lost what it held; marked: whether the last prompt handed the
+  #   thread over and Claude never started it; trusted: whether the project is trusted;
   #   launched_trusted: whether the thread's process launched trusted; unreadable:
   #   whether the project's trust cannot be read now (`unreadable/1`); said: whether
   #   the thread holds a message no Claude took, from a turn that could not start before
@@ -471,7 +474,8 @@ defmodule HalC2.ClaudeSessionPropTest do
   # fake answers a message by what it finds in it, so a refused "never start a turn"
   # would fail every turn that carries it, and a held turn's answer is checked whole.
   # Only a process handed HAL-C2's server is asked about it, so only one can hold. One
-  # that hands the thread over is not modelled.
+  # that hands the thread over is a first session after a turn that could not start
+  # (`said`) or none.
   def precondition(%{held: nil} = state, {:call, _, :held_turn, [_n, model, fast, _text]}),
     do:
       state.access and not reused?(state, model, fast) and not refused?(state, model, fast) and
@@ -525,16 +529,21 @@ defmodule HalC2.ClaudeSessionPropTest do
       empty_compact?(state, text) ->
         state
 
-      # Nothing starts, nothing runs, and the failed message is not quoted on: the
-      # turn is over, failed, before any Claude heard of it. A process up for
-      # another selection is stopped first, ending the work it ran.
-      # Its message stays in the thread, so a first session is handed it.
+      # Nothing starts and nothing runs: the turn is over, failed, before any Claude
+      # heard of it. A process up for another selection is stopped first, ending the
+      # work it ran. Its message stays in the thread: a first session is handed it
+      # with the rest, and a session Claude already has is sent it with the next
+      # turn's, as a refused turn's. A `/compact` is not passed on.
       unstartable?(state, model, fast) ->
         %{
           state
           | session: false,
             background: false,
-            missed: [],
+            missed:
+              if(state.launch != nil and text != :compact,
+                do: state.missed ++ [text],
+                else: state.missed
+              ),
             said: state.said or text != :compact
         }
 
@@ -576,8 +585,17 @@ defmodule HalC2.ClaudeSessionPropTest do
         # A new process: one up before ends with the work it ran.
         background: false,
         tools: takes_tools?(state),
-        held: %{n: n, text: text, interrupted: false, older: false}
+        held: %{n: n, text: text, interrupted: false, older: false, handed: handed?(state)}
     }
+
+  # A held turn handed the thread that Claude never started leaves the handoff
+  # unconfirmed, as any turn's does (`marks?/2`): the next turn is handed it again.
+  def next_state(
+        %{held: %{text: :never_start, handed: true}} = state,
+        _result,
+        {:call, _, :release, [_n]}
+      ),
+      do: %{state | held: nil, marked: true, missed: state.missed ++ [:never_start]}
 
   def next_state(state, _result, {:call, _, :release, [_n]}), do: %{state | held: nil}
 
