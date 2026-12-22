@@ -7,8 +7,10 @@
 //! Usage: every chosen environment is asked for `server.getUsageSummary` over
 //! the window, and the answers merge: the newest read owns a transcript
 //! directory several environments share, an environment keeps only the
-//! providers whose directories it owns, and one on an older contract is left
-//! out and named. An environment still scanning does not hold back the
+//! providers whose directories it owns, and one on another contract is left
+//! out and named (an older server, or a newer one this app must be updated
+//! for). The records the owning sources could not read are counted once, in
+//! one notice. An environment still scanning does not hold back the
 //! others. A plugin's source that other sources already count
 //! (`countsInTotals: false`, such as CLIProxyAPI's) is shown beside the
 //! totals and kept out of them, the models and the chart.
@@ -202,12 +204,15 @@ fn day_text(day: NaiveDate) -> String {
     day.format("%Y-%m-%d").to_string()
 }
 
-fn compatible(summary: &Json) -> bool {
-    let version = summary
+fn contract_of(summary: &Json) -> i64 {
+    summary
         .get("contractVersion")
         .and_then(Json::as_i64)
-        .unwrap_or(0);
-    (CONTRACT_SINCE..=CONTRACT).contains(&version)
+        .unwrap_or(0)
+}
+
+fn compatible(summary: &Json) -> bool {
+    (CONTRACT_SINCE..=CONTRACT).contains(&contract_of(summary))
 }
 
 fn fingerprint(source: &Json) -> String {
@@ -219,6 +224,15 @@ fn fingerprint(source: &Json) -> String {
         text(&print, "volumeId"),
     ]
     .join(" ")
+}
+
+/// The one notice for the session records the merged sources skipped.
+fn skipped_notice(records: f64) -> String {
+    if records == 1.0 {
+        "Skipped 1 session record that could not be read.".into()
+    } else {
+        format!("Skipped {records} session records that could not be read.")
+    }
 }
 
 /// reasoningTokens are a part of outputTokens.
@@ -915,10 +929,14 @@ impl Usage {
                 continue;
             }
             if !compatible(&answer.summary) {
-                notices.push(format!(
-                    "{} runs an older server version and is excluded from totals.",
-                    self.label(engine, id)
-                ));
+                // A newer environment is left out too; then this app is the
+                // one behind.
+                let label = self.label(engine, id);
+                notices.push(if contract_of(&answer.summary) > CONTRACT {
+                    format!("{label} reports usage in a newer format. Update this app to show it.")
+                } else {
+                    format!("{label} runs an older server version and is excluded from totals.")
+                });
                 continue;
             }
             current.push(Contribution {
@@ -982,6 +1000,8 @@ impl Usage {
         // Their accounts, by name: a proxy pooling several says what each used.
         let mut beside_accounts: BTreeMap<String, BTreeMap<String, Sum>> = BTreeMap::new();
         let hourly = self.window_days == 1;
+        // Records the owning reads could not understand, said once for all.
+        let mut skipped = 0.0;
         for contribution in &current {
             let mut owned: HashSet<String> = HashSet::new();
             let mut aside: HashSet<String> = HashSet::new();
@@ -991,6 +1011,7 @@ impl Usage {
                 {
                     continue;
                 }
+                skipped += number(&source, "malformedRecords");
                 let provider = text(&object(&source, "fingerprint"), "provider");
                 let label = text(&source, "label");
                 if !label.is_empty() {
@@ -1067,6 +1088,10 @@ impl Usage {
                 creation += number(&totals, "cacheCreationTokens");
                 output += number(&totals, "outputTokens");
             }
+        }
+
+        if skipped > 0.0 {
+            notices.push(skipped_notice(skipped));
         }
 
         let mut provider_rows = Vec::new();

@@ -208,34 +208,50 @@ Item {
                 const x = t % cols, y = (t - x) / cols;
                 return y * w.cols + (x >= xd ? x + w.xd - xd : x);
             };
+            // Run after every tick of a long walk, so a check that holds only
+            // calls verify() or compare() (and builds its message) when it fails.
             const stopped = {};
             const stood = {};
-            const everyone = Object.assign({}, page.game.actors, page.crew.members);
-            for (const id of Object.keys(everyone)) {
-                const a = everyone[id];
-                if (page.outside.includes(id))
+            const grid = page.game.plan().grid;
+            const actors = page.game.actors, claims = page.game.claims;
+            const members = page.crew.members;
+            const outside = page.outside;
+            const ids = Object.keys(actors).concat(Object.keys(members).filter(id => !(id in actors)));
+            for (const id of ids) {
+                const a = id in members ? members[id] : actors[id];
+                if (outside.length > 0 && outside.includes(id))
                     continue;
-                verify(a.tx >= 0 && a.ty >= 0 && a.tx < w.cols && a.ty < w.rows, id + " is off the floor at " + a.tx + "," + a.ty);
-                const here = a.ty * w.cols + a.tx;
+                // Each property of a person is read once: a read costs a call into C++.
+                const tx = a.tx, ty = a.ty, next = a.next, goal = a.goal;
+                if (!(tx >= 0 && ty >= 0 && tx < w.cols && ty < w.rows))
+                    fail(id + " is off the floor at " + tx + "," + ty);
+                const here = ty * w.cols + tx;
                 const tiles = [here];
-                if (a.next >= 0) {
-                    const nx = a.next % w.cols, ny = (a.next - nx) / w.cols;
-                    compare(Math.abs(nx - a.tx) + Math.abs(ny - a.ty), 1, id + " steps from " + a.tx + "," + a.ty + " to " + nx + "," + ny);
-                    tiles.push(a.next);
+                if (next >= 0) {
+                    const nx = next % w.cols, ny = (next - nx) / w.cols;
+                    if (Math.abs(nx - tx) + Math.abs(ny - ty) !== 1)
+                        compare(Math.abs(nx - tx) + Math.abs(ny - ty), 1, id + " steps from " + tx + "," + ty + " to " + nx + "," + ny);
+                    tiles.push(next);
                 }
                 for (const t of tiles) {
+                    const cell = grid[t];
+                    if (cell === 0)
+                        continue;
                     const x = t % w.cols, y = (t - x) / w.cols;
-                    const cell = page.game.plan().grid[t];
-                    const goal = a.goal && a.goal.x === x && a.goal.y === y;
+                    const atGoal = goal && goal.x === x && goal.y === y;
                     const stayed = (this.stood[id] ?? []).map(moved).includes(t);
-                    verify(cell === 0 || cell === 2 && (goal || stayed), id + " stands on furniture at " + x + "," + y);
+                    verify(cell === 2 && (atGoal || stayed), id + " stands on furniture at " + x + "," + y);
                 }
-                if (a.next < 0 && a.path.length === 0) {
-                    verify(stopped[here] === undefined, id + " and " + stopped[here] + " stop on one tile at " + a.tx + "," + a.ty);
+                if (next < 0 && a.path.length === 0) {
+                    if (stopped[here] !== undefined)
+                        fail(id + " and " + stopped[here] + " stop on one tile at " + tx + "," + ty);
                     stopped[here] = id;
                 }
-                if (page.game.actors[id] && a.goal)
-                    compare(page.game.claims[a.goal.y * w.cols + a.goal.x], id, id + " claims the tile it stops at, " + a.goal.x + "," + a.goal.y);
+                if (id in actors && goal) {
+                    const claimed = claims[goal.y * w.cols + goal.x];
+                    if (claimed !== id)
+                        compare(claimed, id, id + " claims the tile it stops at, " + goal.x + "," + goal.y);
+                }
                 stood[id] = tiles;
             }
             this.stood = stood;

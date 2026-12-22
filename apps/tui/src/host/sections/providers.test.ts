@@ -204,6 +204,57 @@ describe("providers settings", () => {
     return { ...world, streams, waiting };
   }
 
+  it("names Cursor, not OpenAI, in a Cursor sign-in's link", async () => {
+    const fake = fakeClient({
+      getServerConfig: (async () => ({
+        settings: {},
+        providers: [
+          {
+            instanceId: "cursor",
+            driver: "cursor",
+            displayName: "Cursor",
+            enabled: true,
+            auth: { status: "unauthenticated" },
+            models: [],
+          },
+        ],
+        environment: { environmentId: "here", label: "Here", capabilities: {} },
+      })) as never,
+    });
+    fake.settings.on("hal-c2.readSettings", () => ({ settings: {}, version: 1 }));
+    fake.settings.on("provider.auth.start", () => ({}));
+    let push: (state: Record<string, unknown>) => void = () => {};
+    fake.settings.providerAuth = (_id, onState) => {
+      push = (state) => onState(state as never);
+      return () => {};
+    };
+    const host = createHost({
+      client: fake.client,
+      size: { columns: 160, rows: 40 },
+      log: () => {},
+    });
+    fake.connect();
+    host.dispatch("section.open", { id: "providers" });
+    await host.settled();
+    host.dispatch("section.activate", { id: "provider-cursor" });
+    await host.settled();
+    host.dispatch("section.activate", { id: "connect-cursor" });
+    await host.settled();
+    push({
+      instanceId: "cursor",
+      phase: "waiting",
+      flowId: "flow-1",
+      authorizationUrl: "https://cursor.example/login",
+    });
+    await host.settled();
+    const page = (host.state.get("settingsSection") as TuiSettingsSectionState).lines.join(" ");
+    expect(page.replace(/\s+/g, " ")).toContain(
+      "Open https://cursor.example/login to sign in with Cursor.",
+    );
+    expect(page).not.toContain("OpenAI");
+    host.destroy();
+  });
+
   it("lets only the latest Connect press's sign-in report", async () => {
     const { host, fake, streams } = await openCodex();
     const save = fake.settings.hold("hal-c2.writeSettings");

@@ -348,6 +348,51 @@ struct Offered {
 }
 
 pub fn register(steps: &mut Steps) {
+    // Upstream #36621: a model's traits are its own.
+    steps.step(
+        "the current model uses high effort and another model has no remembered traits",
+        |world, _, _| {
+            let provider = provider(
+                "codex",
+                "codex",
+                "Codex",
+                vec![
+                    model("gpt-5.4", "GPT-5.4", efforts("medium")),
+                    model("gpt-5.3", "GPT-5.3", efforts("low")),
+                ],
+            );
+            on_model(world, vec![provider], "codex", "gpt-5.4")?;
+            world.dispatch(
+                "composer.option.set",
+                json!({"id": "reasoningEffort", "value": "high"}),
+            )?;
+            world.wait_for_with(
+                |w| effort_value(w) == "high",
+                |w| format!("the effort to be high; it is {}", effort_value(w)),
+            )
+        },
+    );
+    steps.step("the user switches to that other model", |world, _, _| {
+        world.dispatch(
+            "composer.model.select",
+            json!({"instanceId": "codex", "model": "gpt-5.3"}),
+        )?;
+        world.wait_for_with(
+            |w| composer(w)["selectedModel"] == json!("gpt-5.3"),
+            |w| format!("the composer on GPT-5.3; it shows {}", show(&composer(w))),
+        )
+    });
+    steps.step(
+        "the composer uses the new model's defaults",
+        |world, _, _| {
+            expect!(
+                effort_value(world) == "low",
+                "the new model's effort is {}, not its default low",
+                effort_value(world)
+            );
+            Ok(())
+        },
+    );
     // Ultrathink is typed, not picked: what the picker lists and the steps
     // reach.
     steps.step(

@@ -159,6 +159,24 @@ defmodule HalC2.Steps.Providers.CodexChatGpt do
     context
   end
 
+  step "the user is connecting ChatGPT to Codex", context do
+    context |> chatgpt() |> connect()
+  end
+
+  step "the ChatGPT sign-in ends as cancelled", context do
+    context = await_auth(context, "cancelled")
+    assert %{"flowId" => flow, "message" => message} = context.auth
+    assert flow == context.flow.id
+    assert message =~ "no longer signs in through HAL-C2"
+    context
+  end
+
+  step "no ChatGPT account was connected to the instance", context do
+    assert ChatGpt.record(@instance) == nil
+    refute File.exists?(Path.join(ChatGpt.home(@instance), "auth.json"))
+    context
+  end
+
   # --- the email -------------------------------------------------------------------
 
   step "the account's email is not shown", context do
