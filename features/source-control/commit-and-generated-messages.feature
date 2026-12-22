@@ -236,7 +236,7 @@ Feature: Committing with written or generated messages
       | Conventional Commits   | keep the title concise without forcing Conventional Commit syntax         |
       | Custom instructions    | follow the user's own instructions                                        |
 
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A pull request title the writer leaves empty falls back to a generic title
     When the writer model answers the pull request title with nothing
     Then the pull request title is "Update project changes"
@@ -274,7 +274,7 @@ Feature: Committing with written or generated messages
     Then the action fails with "Cannot create a pull request from detached HEAD."
 
   # Legacy: apps/server/src/git/GitManager.ts (resolveBaseBranch)
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario Outline: The pull request goes to the branch the checkout was set up to target
     Given <situation>
     When the user runs "Create PR"
@@ -289,7 +289,7 @@ Feature: Committing with written or generated messages
       | nothing records a default branch                                                       | main    |
 
   # Upstream #18754: configured pull request bases resolve to branch names
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A recorded base that is not a branch gives way to the default branch
     Given "feature/tax" has the recorded merge base <ref> and the host's default is "main"
     When the user runs "Create PR"
@@ -302,7 +302,7 @@ Feature: Committing with written or generated messages
       | the revision "HEAD~2"   |
 
   # Upstream #18754: configured pull request bases resolve to branch names
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A recorded base names the branch the pull request targets
     Given "feature/tax" has the recorded merge base "<ref>"
     When the user runs "Create PR"
@@ -542,7 +542,7 @@ Feature: Committing with written or generated messages
     Then the file shows one addition and no deletions
 
   # Upstream #36817: refuse unresolved UTF-16 merge commits.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Commit all detects unresolved conflicts in UTF-16 files
     Given Git decodes a UTF-16 working file containing unresolved merge markers
     When the user tries to commit all changes
