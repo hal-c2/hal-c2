@@ -61,6 +61,21 @@ defmodule HalC2.SubprocessFdsTest do
     assert said(["env", "-u", "HAL_C2_NOT_SET"], scope: false) == "fds 0 1 2"
   end
 
+  # Without a shell in between, no program starts at all: a refused start, which the device
+  # hub and a sandbox report, not a program that exits 127 or 126 (nor a raise or an exit
+  # of the caller, which is the hub's own server).
+  test "a program that is not there, or may not be run, is a refused start", %{home: home} do
+    File.mkdir_p!(home)
+    plain = Path.join(home, "plain")
+    File.write!(plain, "#!/bin/sh\n")
+    File.chmod!(plain, 0o644)
+
+    for program <- [Path.join(home, "absent"), "hal-c2-absent", plain] do
+      assert Subprocess.start([program, "an argument"], scope: false) ==
+               {:error, "command not found: #{inspect(program)}"}
+    end
+  end
+
   defp stdio_alone(opts, scopes?) do
     Env.put_app(:durable_programs, true)
     assert said([], opts, scopes? and Keyword.get(opts, :scope, true)) == "fds 0 1 2"
