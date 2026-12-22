@@ -225,10 +225,44 @@ defmodule HalC2.CodeReviewPropTest do
             (result == :ok)
             |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
             |> aggregate(command_names(cmds))
+            |> aggregate(reached(cmds, history, state))
           end,
           fn -> %{cmds: cmds} end
         )
       end
+    end
+  end
+
+  # Which run-ending paths a case reached, for the `aggregate` table of a verbose run
+  # (`PROPCHECK_VERBOSE=1 mix prop`): a usage limit hitting a running run (which is
+  # requeued), and the queue paused by a usage limit or by three failed runs in a row.
+  # A table where these never show means the generator no longer gets there.
+  defp reached(cmds, history, state) do
+    commands = for {:set, _, {:call, _, name, args}} <- cmds, do: {name, args}
+    models = Enum.map(history, &elem(&1, 0)) ++ [state]
+
+    requeued =
+      commands
+      |> Enum.zip(models)
+      |> Enum.any?(fn
+        {{:limited, [{key, k}]}, %{reviews: reviews}} ->
+          match?(%{run: ^k, status: :running}, reviews[key])
+
+        _ ->
+          false
+      end)
+
+    pauses = for %{pause_text: text} when is_binary(text) <- models, do: text
+
+    [
+      if(requeued, do: :limit_requeued),
+      if(Enum.any?(pauses, &(&1 =~ "usage limit")), do: :paused_by_limit),
+      if(Enum.any?(pauses, &(&1 =~ "repeated failures")), do: :paused_by_failures)
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> case do
+      [] -> [:none]
+      reached -> reached
     end
   end
 
@@ -417,6 +451,12 @@ defmodule HalC2.CodeReviewPropTest do
   # the view was read while that git still showed as held, so the run counted as parked.
   test "a run held at its fetch that exits fails its review" do
     replay([{:hold, [true]}, {:start, ["acme/api#2"]}, {:end_start, ["acme/api#2", :exit]}])
+  end
+
+  # From hal-c2/hal-c2#3494: GitHub never wrote refs/pull/N/head, so the run fetches the
+  # head by its commit and reviews it instead of failing.
+  test "a head GitHub wrote no pull ref for is fetched by its commit and reviewed" do
+    replay([{:break, ["acme/api#1"]}, {:start, ["acme/api#1"]}, {:refresh, []}])
   end
 
   # #2584 (#2333's fix): a review handed over to be sandboxed while it runs here
@@ -825,10 +865,14 @@ defmodule HalC2.CodeReviewPropTest do
             {6,
              {:call, __MODULE__, :report,
               [run, oneof([:findings, :findings, :approve, :nothing])]}},
-            {1,
+            # The steps that end a run without a report: a failed turn (three in a row
+            # pause the queue), a usage limit (requeues the run and pauses) and a dropped
+            # connection. At weight 1 each they were ~0.4% of the steps, so random runs
+            # rarely reached the requeue or the pause.
+            {16,
              {:call, __MODULE__, :turn_finished, [run, oneof(~w(completed failed interrupted))]}},
-            {1, {:call, __MODULE__, :limited, [run]}},
-            {1, {:call, __MODULE__, :dropped, [run, oneof([:class, :words])]}}
+            {5, {:call, __MODULE__, :limited, [run]}},
+            {5, {:call, __MODULE__, :dropped, [run, oneof([:class, :words])]}}
           ],
           else: []
         ) ++
@@ -1921,8 +1965,9 @@ defmodule HalC2.CodeReviewPropTest do
          end))
   end
 
-  # Run `k` of `key` gets past the fetch: a broken head fails it, any other is checked
-  # out as it is now and gets the run's thread. `seen`: whether a snapshot showed the
+  # Run `k` of `key` gets past the fetch: a head whose refs/pull ref GitHub never wrote
+  # (`broken`) is fetched by its commit instead, so it is checked out as any other is,
+  # as it is now, and gets the run's thread. `seen`: whether a snapshot showed the
   # run, held at its fetch.
   defp resolve(m, key, k, seen) do
     case m.reviews[key] do
@@ -1934,7 +1979,7 @@ defmodule HalC2.CodeReviewPropTest do
           # Nobody trusted, it is checked out only at the head the user approved.
           # Trusted, only at a head whose suppliers a look read: the one it began at, or
           # one a look read as it fetched while the review is still trusted (#1796).
-          m.prs[key].broken or (not trusted and approved != m.prs[key].head) or
+          (not trusted and approved != m.prs[key].head) or
               (trusted and head != read and not (head == r.read and r.trusted)) ->
             m |> put_review(key, %{r | status: :failed}) |> fail() |> pump()
 

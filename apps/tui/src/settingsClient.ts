@@ -9,6 +9,7 @@
 // as it was sent. The pages read plain objects; nothing here is decoded.
 import {
   type AuthAccessStreamEvent,
+  type AwsStatus,
   type EnvironmentTheme,
   type OpenShellOperationState,
   type PluginEntry,
@@ -132,6 +133,8 @@ export interface TuiSettingsClient {
     onStatus: (status: StoreSpaceStatus | null) => void,
     environmentId?: string,
   ) => () => void;
+  /** This machine's AWS connections: the status now and on every change (a sign-in's code too). */
+  readonly subscribeAws: (onStatus: (status: AwsStatus) => void) => () => void;
   /**
    * A machine's plugins (`environmentId` as for `subscribeStoreSpace`): the whole
    * list now, then again on every change.
@@ -414,6 +417,12 @@ export function makeTuiSettingsClient(
     subscribeStoreSpace: (onStatus, environmentId) =>
       drain(
         onMachine(environmentId, (member) => member.subscribeStoreSpace?.() ?? Stream.empty).pipe(
+          Stream.tap((status) => Effect.sync(() => onStatus(status))),
+        ),
+      ),
+    subscribeAws: (onStatus) =>
+      drain(
+        onMachine(undefined, (member) => member.subscribeAws?.() ?? Stream.empty).pipe(
           Stream.tap((status) => Effect.sync(() => onStatus(status))),
         ),
       ),
