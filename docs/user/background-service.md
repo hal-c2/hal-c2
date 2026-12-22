@@ -131,8 +131,8 @@ Downloads, it may need Full Disk Access for the executable listed in
 `ProgramArguments` in
 `~/Library/LaunchAgents/io.github.halc2.service.plist`.
 
-The service has no SSH agent, so an SSH key with a passphrase cannot reach your
-remotes from it. GitHub still works when the GitHub CLI is signed in
+The service uses the SSH agent your login shell names, if it names one. Without
+one, an SSH key with a passphrase cannot reach your remotes from it. GitHub still works when the GitHub CLI is signed in
 (`gh auth login`): HAL-C2 and its agents reach `git@github.com:` remotes over HTTPS
 with that sign-in, even if your own git config sends all of `https://github.com/`
 to SSH or a mirror. A rule of yours for one owner, such as `https://github.com/acme/`,
