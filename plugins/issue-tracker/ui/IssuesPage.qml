@@ -24,6 +24,9 @@ Item {
     // "" follows every repository in the list.
     property string repository: ""
     readonly property var repositories: tracker?.repositories ?? []
+    // The repository Prioritise ranks: the one picked, else the only one
+    // followed, whose picker is not shown.
+    readonly property string ranking: repository !== "" ? repository : repositories.length === 1 ? repositories[0].repository : ""
     // What the list is ordered by: "priority" (its `priority:` label, then
     // newest activity), "updated" (newest activity), "newest" or "oldest"
     // (when opened).
@@ -334,11 +337,11 @@ Item {
                     ShellButton {
                         objectName: "issueTrackerPrioritise"
                         // The whole repository's queue, whatever the search shows.
-                        enabled: page.repository !== "" && (page.tracker?.issues ?? []).some(issue => issue.repository === page.repository)
+                        enabled: page.ranking !== "" && (page.tracker?.issues ?? []).some(issue => issue.repository === page.ranking)
                         text: qsTr("Prioritise")
                         Accessible.description: qsTr("Starts the prioritising agent on this repository's queue")
                         onClicked: page.start("prioritise", {
-                            repository: page.repository
+                            repository: page.ranking
                         })
                     }
                 }

@@ -362,7 +362,7 @@ Feature: Usage and limits
 
   Rule: Reading usage
 
-    @shared @backlog-mobile @backlog-tui
+    @shared @backlog-mobile
     Scenario Outline: The user reads usage over a window
       When the user views <metric> for the past <window>
       Then the numbers cover that window
@@ -373,7 +373,7 @@ Feature: Usage and limits
         | tokens | 7 days  |
         | cost   | 90 days |
 
-    @shared @backlog-mobile @backlog-tui
+    @shared @backlog-mobile
     Scenario: Usage from several environments arrives as each finishes scanning
       Given "laptop" is still scanning and "server" has finished
       When the user views usage for all environments
@@ -386,19 +386,19 @@ Feature: Usage and limits
       When the user views usage for the cost metric
       Then "Reading session history…" is the only thing shown, with no empty breakdown headings
 
-    @shared @backlog-mobile @backlog-tui
+    @shared @backlog-mobile
     Scenario: An environment that cannot report usage is named
       Given "server" is offline
       When the user views usage for all environments
       Then the user is told some environments could not report usage
 
-    @shared @backlog-mobile @backlog-tui
+    @shared @backlog-mobile
     Scenario: Usage remembers the view the user last chose
       Given the user switched usage to tokens
       When the user opens usage again
       Then it shows tokens
 
-    @shared @backlog-mobile @backlog-tui @priority-low
+    @shared @backlog-mobile @priority-low
     Scenario: An environment on an older server is left out of the totals
       Given "server" runs an older server version
       When the user views usage for all environments
@@ -407,7 +407,7 @@ Feature: Usage and limits
 
     # Upstream #8208: an environment on a newer usage contract than this app is left out, and the
     # notice says the app is the side that is behind.
-    @shared @backlog @priority-low
+    @shared @backlog-desktop @backlog-mobile @priority-low
     Scenario: An environment on a newer usage format is left out and the app is named as behind
       Given "server" reports usage in a newer format than this app reads
       When the user views usage for all environments
@@ -457,7 +457,7 @@ Feature: Usage and limits
       Then the MC is asked for the latest model prices
       And usage is read again
 
-    @shared @backlog-mobile @backlog-tui
+    @shared @backlog-mobile
     Scenario: Usage of one environment leaves the others out
       Given "laptop" is still scanning and "server" has finished
       When the user views usage for "server"

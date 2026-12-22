@@ -1137,8 +1137,11 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     And picking "gpt-5-codex" again offers high effort
 
   # Upstream #31739: a model picked in the composer stayed in the draft until a composer send, so
-  # an answered question or a message from another agent ran on the old model.
-  @shared @mc @priority-high @backlog-desktop @backlog-mobile
+  # an answered question or a message from another agent ran on the old model. The pick governs
+  # the turns that start once the MC has taken its save: an answer waits for the save, but another
+  # agent's message that starts the turn first, while the save is still on its way, runs on the
+  # previous selection.
+  @shared @mc @priority-high
   Scenario Outline: A model picked in the composer runs the next turn however it starts
     Given the thread runs on "gpt-5.4"
     When the user picks "gpt-5.5" in the composer without sending
@@ -1201,7 +1204,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     And the selected models and worktree base are preserved
 
   # Upstream #36621: model picks no longer inherit another model’s traits.
-  @shared @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: A newly chosen model starts with its own traits
     Given the current model uses high effort and another model has no remembered traits
     When the user switches to that other model

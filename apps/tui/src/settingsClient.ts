@@ -9,6 +9,7 @@
 // as it was sent. The pages read plain objects; nothing here is decoded.
 import {
   type AuthAccessStreamEvent,
+  type EnvironmentTheme,
   type OpenShellOperationState,
   type PluginEntry,
   type ProviderInstanceId,
@@ -72,6 +73,13 @@ export interface TuiSettingsClient {
    * whenever any client changes them.
    */
   readonly subscribeServerSettings: (onSettings: (settings: ServerSettings) => void) => () => void;
+  /**
+   * The themes this machine publishes (its `themes` folder): the whole set on
+   * each (re)connection, then whenever a file is added, changed or removed.
+   */
+  readonly subscribeEnvironmentThemes: (
+    onThemes: (themes: ReadonlyArray<EnvironmentTheme>) => void,
+  ) => () => void;
   /**
    * This machine's providers and usage hubs, now and whenever either changes.
    * The MC reads its hubs only for clients that follow them, so unsubscribe on leaving.
@@ -278,6 +286,35 @@ export function makeTuiSettingsClient(
             Effect.sync(() => {
               if (event.type === "snapshot") onSettings(event.config.settings);
               if (event.type === "settingsUpdated") onSettings(event.payload.settings);
+            }),
+          ),
+        ),
+      ),
+    subscribeEnvironmentThemes: (onThemes) =>
+      drain(
+        Stream.unwrap(
+          Effect.gen(function* () {
+            const supervisor = yield* EnvironmentSupervisor;
+            return SubscriptionRef.changes(supervisor.session);
+          }),
+        ).pipe(
+          // A new connection has a new session: its config stream sends the set again.
+          Stream.switchMap((session) =>
+            Option.isNone(session)
+              ? Stream.empty
+              : session.value
+                  .subscribeServerConfig({ environmentThemes: true })
+                  .pipe(Stream.catchCause(() => Stream.empty)),
+          ),
+          Stream.tap((event) =>
+            Effect.sync(() => {
+              if (event.type === "environmentThemesUpdated") onThemes(event.payload.themes);
+              // An MC from before published themes never sends them: it offers none.
+              if (
+                event.type === "snapshot" &&
+                !event.config.environment.capabilities.environmentThemes
+              )
+                onThemes([]);
             }),
           ),
         ),

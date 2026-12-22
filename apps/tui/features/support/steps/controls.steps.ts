@@ -1027,39 +1027,10 @@ step("settings open", async (ctx: World) => {
   expect(ctx.dispatched!.map((entry) => entry.action)).toContain("settings.open");
 });
 
-// --- A model's own traits (upstream #36621, #16546) ------------------------
+// --- A model's own traits (upstream #16546; #36621's steps are in fallback-accounts) ---
 
 const effortOf = (selection: { options?: ReadonlyArray<{ id: string; value: unknown }> }) =>
   selection.options?.find((option) => option.id === "reasoningEffort")?.value;
-
-step(
-  "the current model uses high effort and another model has no remembered traits",
-  async (ctx: World) => {
-    // GPT-5 Codex at high; GPT-5, whose default is medium, was never given options.
-    await updateThread(ctx, (detail) => ({
-      ...detail,
-      modelSelection: {
-        instanceId: "codex",
-        model: "gpt-5-codex",
-        options: [{ id: "reasoningEffort", value: "high" }],
-      } as unknown as OrchestrationThread["modelSelection"],
-    }));
-    expect(composer(ctx)).toMatchObject({ selectedModel: "gpt-5-codex", effort: "high" });
-  },
-);
-
-step("the user switches to that other model", async (ctx: World) => {
-  await openModelPicker(ctx);
-  const option = flattenModelOptions(PROVIDERS).find((candidate) => candidate.model === "gpt-5");
-  await chooseInPicker(ctx, option!.label);
-});
-
-step("the composer uses the new model's defaults", async (ctx: World) => {
-  expect(composer(ctx)).toMatchObject({ selectedModel: "gpt-5", effort: "medium" });
-  const { model } = await sendNextTurn(ctx);
-  expect(model).toMatchObject({ instanceId: "codex", model: "gpt-5" });
-  expect([undefined, "medium"] as unknown[]).toContain(effortOf(model));
-});
 
 /** GPT-6 on Codex, its effort defaulting to medium like GPT-5's. */
 const withGpt6 = () => {

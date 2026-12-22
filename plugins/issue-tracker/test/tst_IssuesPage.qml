@@ -313,7 +313,28 @@ Item {
             ]);
         }
 
-        function test_prioritising_needs_a_repository_picked() {
+        // With one repository followed there is no picker: Prioritise ranks it.
+        function test_prioritising_the_only_repository() {
+            verify(find("issueTrackerPrioritise").enabled);
+            mouseClick(find("issueTrackerPrioritise"));
+            compare(plugin.calls, [
+                {
+                    method: "prioritise",
+                    input: {
+                        repository: "acme/api"
+                    }
+                }
+            ]);
+        }
+
+        function test_prioritising_needs_a_repository_picked_from_several() {
+            plugin.publish(Object.assign({}, test.tracker, {
+                repositories: test.tracker.repositories.concat([{
+                        repository: "acme/web",
+                        project: "web",
+                        truncated: false
+                    }])
+            }));
             verify(!find("issueTrackerPrioritise").enabled);
             loader.item.repository = "acme/api";
             verify(find("issueTrackerPrioritise").enabled);

@@ -983,50 +983,6 @@ fn ran_on(world: &World, commands: &[Value]) -> Value {
 }
 
 fn register_traits(steps: &mut Steps) {
-    // A newly chosen model starts with its own traits (upstream #36621).
-    steps.step(
-        "the current model uses high effort and another model has no remembered traits",
-        |world, _, _| {
-            let id = effort_id(world);
-            world.dispatch("composer.option.set", json!({"id": id, "value": "high"}))?;
-            world.wait_for_with(
-                |w| effort_value(w) == "high",
-                |w| format!("high effort; the composer shows {}", show(&composer(w))),
-            )
-        },
-    );
-    steps.step("the user switches to that other model", |world, _, _| {
-        world.dispatch(
-            "composer.model.select",
-            json!({"instanceId": "codex", "model": "gpt-5-codex"}),
-        )?;
-        world.wait_for_with(
-            |w| composer(w)["selectedModel"] == json!("gpt-5-codex"),
-            |w| format!("gpt-5-codex; the composer shows {}", show(&composer(w))),
-        )
-    });
-    steps.step(
-        "the composer uses the new model's defaults",
-        |world, _, _| {
-            // Every model here defaults to medium.
-            world.wait_for_with(
-                |w| effort_value(w) == "medium",
-                |w| format!("medium effort; the composer shows {}", show(&composer(w))),
-            )?;
-            let commands = send_turn(world)?;
-            let selection = commands
-                .last()
-                .map_or(Value::Null, |m| m["modelSelection"].clone());
-            let sent = sent_effort(world, &selection);
-            expect!(
-                selection["model"] == json!("gpt-5-codex") && (sent.is_empty() || sent == "medium"),
-                "the message runs with {}",
-                show(&selection)
-            );
-            Ok(())
-        },
-    );
-
     // A thread saved without options keeps the model's (upstream #16546).
     steps.step(
         &format!("{Q} uses {Q} with no options of its own, and Settings default to high effort"),

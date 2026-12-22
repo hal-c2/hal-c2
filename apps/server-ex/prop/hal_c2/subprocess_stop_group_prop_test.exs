@@ -21,10 +21,12 @@ defmodule HalC2.SubprocessStopGroupPropTest do
   given the id of a later program signals nothing: git's through a claim with the run's
   mark that names it.
 
-  A program may also exit on its own, its owner taking the exit as the MC's owners do
-  (`Subprocess.exit_status/2`): what it left in its group goes then, as after a login
-  shell's exit, so a helper that kept its stdout no longer keeps its reader going
-  (hal-c2/hal-c2#3441). A stop after either exit returns at once (hal-c2/hal-c2#3444).
+  A program may also exit on its own, its owner taking the exit as the MC's owners do,
+  from its mailbox (`Subprocess.exit_status/2`) or by waiting for it
+  (`Subprocess.exited/2`): what it left in its group goes then either way, as after a
+  login shell's exit, so a helper that kept its stdout no longer keeps its reader going
+  (hal-c2/hal-c2#3441, hal-c2/hal-c2#3486). A stop after any of these exits returns at
+  once (hal-c2/hal-c2#3444).
   """
 
   use ExUnit.Case, async: false
@@ -56,7 +58,7 @@ defmodule HalC2.SubprocessStopGroupPropTest do
     numtests: HalC2.Prop.numtests(10) do
     forall {helpers, pick, how} <-
              {resize(3, non_empty(list({boolean(), boolean(), boolean(), boolean()}))), nat(),
-              oneof([:stop, :git, :clone, :login, :exits])} do
+              oneof([:stop, :git, :clone, :login, :exits, :exited])} do
       HalC2.Prop.scratch_home("stop-group")
       programs = Enum.map(helpers, &start/1)
       stopped = rem(pick, length(programs))
@@ -73,7 +75,7 @@ defmodule HalC2.SubprocessStopGroupPropTest do
       started_before_seen = Orphans.older?(Orphans.started(helper), handle.seen)
 
       kept =
-        if how in [:login, :exits] and scrubbed and not started_before_seen,
+        if how in [:login, :exits, :exited] and scrubbed and not started_before_seen,
           do: [helper],
           else: []
 
@@ -126,9 +128,17 @@ defmodule HalC2.SubprocessStopGroupPropTest do
     Subprocess.group_gone?(sub.group, System.monotonic_time(:millisecond) + 5_000)
   end
 
+  # `HalC2.LoginShell` takes its port's exit itself, so its stop alone ends the group.
   defp stop(:login, sub, _pid, kept) do
+    ref = sub.proc.exit_ref
     Exile.Process.close_stdin(sub.proc)
-    with :running <- Subprocess.exited(sub, 5_000), do: raise("the shell did not exit")
+
+    receive do
+      {^ref, {:ok, _}} -> :ok
+    after
+      5_000 -> raise "the shell did not exit"
+    end
+
     Subprocess.signal_group(Subprocess.confirm_group(sub.group), :sigkill)
 
     if kept == [],
@@ -136,19 +146,13 @@ defmodule HalC2.SubprocessStopGroupPropTest do
   end
 
   # The program ends once its input does, and its owner takes the exit as the MC's owners
-  # do; its reader then ends, unless a helper that is not provably the program's (`kept`)
-  # keeps its stdout.
-  defp stop(:exits, sub, _pid, kept) do
-    ref = sub.proc.exit_ref
+  # do, from its mailbox (`:exits`) or by waiting for it (`:exited`); its reader then
+  # ends, unless a helper that is not provably the program's (`kept`) keeps its stdout.
+  defp stop(how, sub, _pid, kept) when how in [:exits, :exited] do
     reader = sub.reader
     Subprocess.ack(sub)
     Exile.Process.close_stdin(sub.proc)
-
-    receive do
-      {^ref, _} = exit -> {:ok, _} = Subprocess.exit_status(sub, exit)
-    after
-      5_000 -> raise "the program did not exit"
-    end
+    {:ok, _} = take_exit(how, sub)
 
     if kept == [] do
       receive do
@@ -158,6 +162,20 @@ defmodule HalC2.SubprocessStopGroupPropTest do
       end
 
       Subprocess.group_gone?(sub.group, System.monotonic_time(:millisecond) + 5_000)
+    end
+  end
+
+  defp take_exit(:exited, sub) do
+    with :running <- Subprocess.exited(sub, 5_000), do: raise("the program did not exit")
+  end
+
+  defp take_exit(:exits, sub) do
+    ref = sub.proc.exit_ref
+
+    receive do
+      {^ref, _} = exit -> Subprocess.exit_status(sub, exit)
+    after
+      5_000 -> raise "the program did not exit"
     end
   end
 

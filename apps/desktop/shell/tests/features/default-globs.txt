@@ -194,6 +194,7 @@ composer/drafting-and-sending.feature:One prompt starts a thread*
 composer/model-and-mode.feature:A new thread can run on a machine*
 composer/model-and-mode.feature:A new thread on another machine shows*
 composer/qt-shell-backlog.feature
+composer/model-and-mode.feature:A newly chosen model starts with its own traits
 composer/model-and-mode.feature:Ultrathink*
 composer/model-and-mode.feature:The last model used*
 composer/model-and-mode.feature:New threads start with the default permissions
@@ -225,7 +226,6 @@ composer/model-and-mode.feature:A short name the model manifest gives*
 composer/model-and-mode.feature:Each model keeps the options the user last gave it
 composer/model-and-mode.feature:An existing thread offers every account*
 composer/model-and-mode.feature:A thread saved without model options*
-composer/model-and-mode.feature:A newly chosen model starts with its own traits
 composer/model-and-mode.feature:Seeded default models yield*
 composer/model-and-mode.feature:A prompt that says ultrathink in its own words*
 composer/model-and-mode.feature:The user steps the effort from the keyboard*
@@ -243,6 +243,7 @@ composer/model-and-mode.feature:The user's own access change keeps their unsent 
 composer/model-and-mode.feature:In a cluster, each machine's answers decide only its own threads' picks
 composer/model-and-mode.feature:A thread whose account is off keeps it rather than move to another
 composer/model-and-mode.feature:A new thread on another machine shows that machine's defaults
+composer/model-and-mode.feature:A model picked in the composer runs the next turn however it starts*
 composer/model-and-mode.feature:A thread saved under a model alias keeps its effort
 composer/model-and-mode.feature:At the default chat width*
 composer/model-and-mode.feature:A project that is not a Git repository*

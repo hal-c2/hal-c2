@@ -620,15 +620,10 @@ defmodule HalC2.Subprocess do
   """
   @spec exit_status(t, term) :: {:ok, non_neg_integer} | :error
   def exit_status(
-        %__MODULE__{durable: nil, proc: %Proc{exit_ref: ref}, scope: scope, group: group},
+        %__MODULE__{durable: nil, proc: %Proc{exit_ref: ref}} = sub,
         {ref, {:ok, status}}
       ) do
-    cond do
-      scope -> Scopes.stop(scope, :no_block)
-      group && group_alive?(group.id) -> Task.start(fn -> end_group(group) end)
-      true -> :ok
-    end
-
+    end_left(sub)
     {:ok, status}
   end
 
@@ -637,16 +632,29 @@ defmodule HalC2.Subprocess do
 
   def exit_status(_sub, _message), do: :error
 
+  # Ends, without waiting, what an owned program that has exited left: its scope, or its
+  # process group, however its owner learnt of the exit (hal-c2/hal-c2#3486).
+  defp end_left(%__MODULE__{scope: scope}) when is_binary(scope),
+    do: Scopes.stop(scope, :no_block)
+
+  defp end_left(%__MODULE__{group: %{id: id} = group}) do
+    if group_alive?(id), do: Task.start(fn -> end_group(group) end)
+    :ok
+  end
+
+  defp end_left(_sub), do: :ok
+
   @doc """
   An owned program's exit status if it exits within `timeout`, else `:running`. For a
   program the MC keeps across its own stop, the status it reported once it ended; one
   still running has closed its stdout or failed a write, and is waited on as an owned
   one is; else `:unknown`: its output is a file, whose end says the program has ended.
+  An owned program's exit ends what it left as `exit_status/2` does.
   """
   @spec exited(t, timeout) :: {:ok, non_neg_integer} | :running | :unknown
-  def exited(%__MODULE__{durable: nil, proc: %Proc{exit_ref: ref}}, timeout) do
+  def exited(%__MODULE__{durable: nil, proc: %Proc{exit_ref: ref}} = sub, timeout) do
     receive do
-      {^ref, {:ok, status}} -> {:ok, status}
+      {^ref, {:ok, _}} = exit -> exit_status(sub, exit)
     after
       timeout -> :running
     end

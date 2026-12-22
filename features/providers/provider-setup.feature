@@ -57,6 +57,7 @@
 #   https://github.com/pingdotgg/t3code/pull/24338
 #   https://github.com/pingdotgg/t3code/pull/33275
 #   https://github.com/hal-c2/hal-c2/issues/3412 (an ACP call outside a thread said nothing of why its agent died)
+#   https://github.com/hal-c2/hal-c2/issues/3460 (ACP sign-in, the Antigravity model refresh and a failed thread launch said nothing of why the agent died)
 
 @mc
 Feature: Provider setup, updates and sign-in
@@ -425,6 +426,26 @@ Feature: Provider setup, updates and sign-in
     When the agent dies printing a key as the MC refreshes them
     Then the earlier methods stay listed
     And the user is told the agent exited with code 3 and printed "panic: refused key [redacted]"
+
+  # hal-c2#3460: an agent that dies as the user signs in says how it ended and what it printed,
+  # its keys redacted.
+  Scenario Outline: A sign-in an agent dies during says why
+    Given an ACP agent's sign-in methods were listed
+    When the user signs in and the agent dies printing a key when it is sent "<method>"
+    Then the sign-in fails saying "<failure>" and the agent printed "panic: refused key [redacted]"
+
+    Examples:
+      | method       | failure                                                                                  |
+      | initialize   | Could not initialize the selected ACP agent. Grok process exited with code 3.            |
+      | authenticate | The ACP agent could not complete sign-in. Grok process exited with code 3.               |
+      | session/new  | The provider could not create a session after sign-in. Grok process exited with code 3.  |
+
+  # hal-c2#3460: a sign-in link or device code the agent printed is for the sign-in
+  # interaction only, so a failure leaves out everything it printed.
+  Scenario: A sign-in an agent dies during after printing its sign-in code keeps it out
+    Given an ACP agent's sign-in methods were listed
+    When the user signs in and the agent dies after printing a sign-in code
+    Then the sign-in shows "The ACP agent could not complete sign-in. Grok process exited with code 3."
 
   Scenario: A sign-in cannot start while the provider is signing out
     Given the provider is signing out

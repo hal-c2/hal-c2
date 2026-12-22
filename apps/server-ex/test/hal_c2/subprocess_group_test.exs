@@ -132,6 +132,22 @@ defmodule HalC2.SubprocessGroupTest do
     assert Subprocess.stop(sub) == :exited
   end
 
+  # hal-c2/hal-c2#3486: an owner that waited for the exit (`exited/2`) left the group, and
+  # the helper kept the reader reading.
+  test "a program whose owner waits for its exit ends the helper holding its stdout, and its reader" do
+    {sub, helper} = start(@stdout_helper)
+    on_exit(fn -> Exile.Process.Nif.nif_kill(helper, :sigkill) end)
+    reader = sub.reader
+
+    Exile.Process.close_stdin(sub.proc)
+    assert Subprocess.exited(sub, 5_000) == {:ok, 0}
+
+    assert_receive {:subprocess_eof, ^reader}, 5_000
+    assert Subprocess.group_gone?(sub.group, System.monotonic_time(:millisecond) + 5_000)
+    assert Orphans.gone?(helper)
+    assert Subprocess.stop(sub) == :exited
+  end
+
   test "a handle is taken for the program a port runs, and a stop sees it still leads" do
     {sub, pid} = start(@holds)
     assert %{id: ^pid, leader: leader, mark: mark, seen: seen} = sub.group

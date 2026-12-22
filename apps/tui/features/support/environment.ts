@@ -79,6 +79,9 @@ export interface EnvThread {
   plugin?: { id: string; kind: string; listed: boolean } | null;
 }
 
+/** The id the fake environment's server config reports for itself. */
+export const ENVIRONMENT_ID = "env-local";
+
 export interface Environment {
   readonly projects: EnvProject[];
   threads: EnvThread[];
@@ -299,6 +302,7 @@ function installClient(ctx: World): void {
           defaultThreadEnvMode: environment.defaultThreadEnvMode ?? undefined,
         },
         environment: {
+          environmentId: ENVIRONMENT_ID,
           capabilities: {
             threadSettlement: environment.settlement,
             threadAutoSettleOptOut: environment.autoSettleOptOut,
