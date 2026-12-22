@@ -1,4 +1,5 @@
 import type { PreviewSessionSnapshot, ProjectScript, ThreadId } from "@hal-c2/contracts";
+import { isPreviewUrlNormalizationError, normalizePreviewUrl } from "@hal-c2/shared/preview";
 import { createComputed, createRoot } from "opentui-qml";
 
 import { plainText, type StyledText } from "../styledText.ts";
@@ -217,6 +218,11 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
         { label: "Copy link", description: "To open in your own browser.", value: "copy" },
         ...(tabId !== null
           ? [
+              {
+                label: "Open in browser",
+                description: "The page opens in your own browser, never in the terminal.",
+                value: "browser",
+              },
               { label: "Refresh", description: "Load the page again.", value: "refresh" },
               { label: "Close preview", description: "Remove it from the list.", value: "close" },
             ]
@@ -228,6 +234,15 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
           kit.status(
             copied ? "Link copied." : "This terminal has no clipboard access.",
             copied ? "success" : "warning",
+          );
+          return;
+        }
+        if (choice === "browser") {
+          // As "View PR": the terminal hands the link over (clipboard, then Ctrl-click).
+          const copied = kit.copy(url);
+          kit.status(
+            copied ? "Link copied. Open it in your browser." : `Open in your browser: ${url}`,
+            copied ? "success" : "info",
           );
           return;
         }
@@ -255,6 +270,38 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
         void kit.track(
           request.then(
             (message) => kit.status(message, "success"),
+            (error: unknown) => kit.status(`Preview failed: ${errorText(error)}`, "error"),
+          ),
+        );
+      },
+    });
+  };
+
+  /** Ask for an address and open it as a tab on the MC, with the scheme the host calls for. */
+  const openBrowserTab = () => {
+    const workspace = kit.workspace();
+    if (!workspace) return;
+    const threadId = workspace.threadId as ThreadId;
+    kit.ask({
+      label: "browser tab address",
+      placeholder: "localhost:5173",
+      onSubmit: (typed) => {
+        if (typed === "") return;
+        let url: string;
+        try {
+          url = normalizePreviewUrl(typed);
+        } catch (error) {
+          kit.status(
+            isPreviewUrlNormalizationError(error)
+              ? "That address cannot be opened: only http and https pages open in a browser tab."
+              : `That address cannot be opened: ${errorText(error)}`,
+            "error",
+          );
+          return;
+        }
+        void kit.track(
+          client.openPreview(threadId, url).then(
+            () => kit.status(`Preview opened: ${url}`, "success"),
             (error: unknown) => kit.status(`Preview failed: ${errorText(error)}`, "error"),
           ),
         );
@@ -390,6 +437,12 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
                 keywords: "url dev server browser link localhost",
                 action: "previews.open",
               },
+              {
+                id: "previews.openTab",
+                title: "Open browser tab…",
+                keywords: "url address page localhost web",
+                action: "previews.openTab",
+              },
             ]
           : []),
         {
@@ -449,6 +502,9 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
         }
         case "previews.open":
           openPreviews();
+          return true;
+        case "previews.openTab":
+          openBrowserTab();
           return true;
         default:
           return false;
