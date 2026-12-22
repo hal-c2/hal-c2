@@ -86,6 +86,15 @@ Row {
         }
     }
 
+    StatusIcon {
+        Layout.alignment: Align.VCenter
+        visible: root.running
+        name: "circle-dashed"
+        motion: root.status === "transcribing" ? "spin" : "pulse"
+        size: Theme.icon.sm
+        color: root.status === "transcribing" ? Theme.palette.color("textMuted", "#a1a1aa") : Theme.palette.color("error", "#ef4444")
+    }
+
     ShellButton {
         objectName: "dictationCancel"
         visible: root.running
