@@ -57,6 +57,17 @@ defmodule HalC2.Upgrade.Dev do
     n = if(first?, do: 0, else: dev_number(from)) + 1
     to = "#{base_version()}-dev.#{n}"
 
+    case new_otp_apps(lib, from_libs) do
+      [] ->
+        upgrade(lib, rel_dir, from, from_libs, n, to)
+
+      apps ->
+        {:error,
+         "this needs a restart: the MC newly needs OTP applications (#{Enum.join(Enum.sort(apps), ", ")}), and a reload only swaps code"}
+    end
+  end
+
+  defp upgrade(lib, rel_dir, from, from_libs, n, to) do
     from_consolidated = consolidated_path()
     to_consolidated = Path.join([rel_dir, to, "consolidated"])
 
@@ -174,51 +185,36 @@ defmodule HalC2.Upgrade.Dev do
           source = Path.join(lib, to_string(app))
           ebin = Path.join(source, "ebin")
 
-          cond do
-            File.dir?(ebin) and
-                (not Map.has_key?(running, app) or changed?(app, ebin, protocols)) ->
-              {vsn, dir} = copy_app(source, rel_dir, app, n)
-              {Map.put(libs, app, {app, vsn, dir}), [dir | copied]}
-
-            not Map.has_key?(running, app) and otp_lib(app) != nil ->
-              {Map.put(libs, app, otp_lib(app)), copied}
-
-            true ->
-              {libs, copied}
+          if File.dir?(ebin) and
+               (not Map.has_key?(running, app) or changed?(app, ebin, protocols)) do
+            {vsn, dir} = copy_app(source, rel_dir, app, n)
+            {Map.put(libs, app, {app, vsn, dir}), [dir | copied]}
+          else
+            {libs, copied}
           end
       end
 
     {Map.values(libs), copied}
   end
 
-  # The applications of the build the MC runs: its own and what they need, which a
-  # new dependency (from the build, or OTP's own such as `:xmerl`) joins.
-  # Development tools compiled alongside stay out.
-  defp needed(lib, running) do
-    walk([:hal_c2], MapSet.new(), lib)
-    |> Enum.filter(
-      &(&1 in running or File.dir?(Path.join([lib, to_string(&1), "ebin"])) or
-          otp_lib(&1) != nil)
-    )
+  # Applications the build's MC needs that neither run nor come from the build: OTP's
+  # own, such as `:xmerl`. A reload only swaps Elixir and Erlang code, so starting
+  # one is a restart's job.
+  @doc false
+  def new_otp_apps(lib, from_libs) do
+    running = MapSet.new(from_libs, &elem(&1, 0))
+
+    for app <- walk([:hal_c2], MapSet.new(), lib),
+        not MapSet.member?(running, app),
+        not File.dir?(Path.join([lib, to_string(app), "ebin"])),
+        do: app
   end
 
-  # An application of the OTP the node runs, as a release lists it: the relup loads
-  # and starts it like any new dependency.
-  @doc false
-  def otp_lib(app) do
-    root = to_string(:code.root_dir())
-
-    with dir when is_list(dir) <- :code.lib_dir(app),
-         dir = to_string(dir),
-         true <- String.starts_with?(dir, root <> "/"),
-         {:ok, [{:application, ^app, keys}]} <-
-           :file.consult(String.to_charlist(Path.join([dir, "ebin", "#{app}.app"]))),
-         vsn = to_string(keys[:vsn]),
-         true <- Path.basename(dir) == "#{app}-#{vsn}" do
-      {app, vsn, dir}
-    else
-      _ -> nil
-    end
+  # The applications of the build the MC runs: its own and what they need, which a
+  # new dependency joins. Development tools compiled alongside stay out.
+  defp needed(lib, running) do
+    walk([:hal_c2], MapSet.new(), lib)
+    |> Enum.filter(&(&1 in running or File.dir?(Path.join([lib, to_string(&1), "ebin"]))))
   end
 
   defp walk([], seen, _lib), do: MapSet.to_list(seen)
