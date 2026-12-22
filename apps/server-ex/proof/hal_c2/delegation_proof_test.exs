@@ -117,6 +117,8 @@ defmodule HalC2.DelegationProofTest do
         "tells the MC is shutting down; the model has crash",
       "HalC2.Orchestration.Recovery.cut_off?/1" =>
         "reads whether a restart ended an item, which names a task that ended as interrupted rather than completed; the model's task ends without telling the two apart",
+      "HalC2.Orchestration.Recovery.background_note/2" =>
+        "builds the note the next turn reads about background work that ended; touches no task, run or delivery",
       "HalC2.Orchestration.Recovery.end_orphaned_work/1" =>
         "ends the background work of a child whose provider process went without ending it, as recover-settle does at boot; the model's child process lives as long as the MC, so its work ends by bg-end or crash, and the sweep that follows is sweep",
       "HalC2.Orchestration.Recovery.deliverable?/2" =>
