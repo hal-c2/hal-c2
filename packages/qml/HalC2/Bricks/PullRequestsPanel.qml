@@ -79,6 +79,13 @@ Rectangle {
             elide: Text.ElideRight
             color: root.muted
             font.pixelSize: Theme.type.meta.size
+            ToolTip.visible: countsHover.hovered && truncated
+            ToolTip.delay: 400
+            ToolTip.text: text
+
+            HoverHandler {
+                id: countsHover
+            }
         }
 
         Row {
@@ -148,6 +155,7 @@ Rectangle {
                 anchors.right: linkButton.left
                 anchors.rightMargin: Theme.space.sm
                 placeholderText: qsTr("Pull request URL or #123")
+                Accessible.name: placeholderText
                 text: root.source?.reference ?? ""
                 enabled: !root.source || !root.source.linking
                 onVisibleChanged: {
@@ -169,6 +177,7 @@ Rectangle {
                 primary: true
                 text: root.source && root.source.linking ? qsTr("Linking...") : qsTr("Link")
                 enabled: root.source !== null && !root.source.linking && (root.source.canLink ?? linkField.text.trim().length > 0)
+                Accessible.description: enabled || root.source?.linking ? "" : qsTr("Enter a pull request's URL or number first")
                 onClicked: root.source.link(linkField.text)
             }
         }
@@ -427,10 +436,15 @@ Rectangle {
 
             objectName: "pullRequestRow-" + number
             width: ListView.view.width - 12
-            height: 62
+            // Three lines at the usual text size; larger or wrapped text makes it taller.
+            height: Math.max(62, status.y + status.height + Theme.space.xs)
             hoverEnabled: true
             Accessible.role: Accessible.Button
             Accessible.name: qsTr("%1 #%2, %3").arg(row.repository).arg(row.number).arg(row.stateLabel)
+            Accessible.description: row.title
+            ToolTip.visible: hovered && titleText.truncated
+            ToolTip.delay: 400
+            ToolTip.text: row.title
             onClicked: root.source.open(row.linkKey)
             background: Rectangle {
                 radius: Theme.radiusSm
@@ -492,7 +506,7 @@ Rectangle {
                 anchors.left: titleText.left
                 anchors.right: menuButton.left
                 anchors.rightMargin: 4
-                y: 25
+                y: Math.max(25, titleText.y + titleText.height)
                 spacing: Theme.space.sm
 
                 Text {
@@ -581,10 +595,15 @@ Rectangle {
                 }
             }
 
-            Row {
+            // Under the menu button, so it has the row's whole width.
+            Flow {
+                id: status
+
                 anchors.left: titleText.left
-                y: 42
-                spacing: 8
+                anchors.right: parent.right
+                anchors.rightMargin: 4
+                y: Math.max(42, meta.y + meta.height)
+                spacing: Theme.space.sm
 
                 Text {
                     objectName: "pullRequestState"

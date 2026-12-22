@@ -83,6 +83,7 @@ Item {
             Layout.topMargin: Theme.space.sm
             Layout.maximumWidth: 360
             Layout.fillWidth: true
+            // Two lines at the usual text size; larger text takes the lines it needs.
             text: root.description
             color: Theme.palette.color("inkSecondary", "#b8bdc7")
             font.pixelSize: Theme.type.body.size
@@ -90,8 +91,6 @@ Item {
             lineHeightMode: Text.FixedHeight
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
-            maximumLineCount: 2
-            elide: Text.ElideRight
         }
 
         RowLayout {
