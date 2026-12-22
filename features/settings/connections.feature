@@ -1444,14 +1444,14 @@ Feature: Connections settings
   @priority-low
   Rule: Secret providers
 
-    @shared @mc @backlog-desktop @backlog-mobile @backlog-tui
+    @shared @mc @backlog-mobile
     Scenario: The user adds a 1Password secret provider and sees it listed
       Given secret providers are turned on in this build
       When the user adds a 1Password secret provider named "Work" for the account "team.1password.com"
       Then Settings > Connections > Secrets lists "Work" with its account hidden until clicked
       And the user can edit or remove "Work"
 
-    @shared @mc @backlog-desktop @backlog-mobile @backlog-tui
+    @shared @mc @backlog-mobile
     Scenario: A session that may not maintain the environment sees secret providers read only
       Given the user's session on "laptop" may not change its provider settings
       When the user opens the Secrets settings for "laptop"
@@ -1489,7 +1489,7 @@ Feature: Connections settings
       Then the page says to update HAL-C2 on "laptop" instead of showing an empty list
 
     # Upstream #27115: a sensitive provider variable can point at a secret provider instead of holding a value
-    @shared @mc @backlog-desktop @backlog-mobile @backlog-tui
+    @shared @mc @backlog-mobile
     Scenario: A sensitive provider variable reads its value from a secret provider
       Given the 1Password secret provider "Work" is set up
       When the user points the Claude instance's "ANTHROPIC_API_KEY" at "op://vault/item/field" in "Work"
@@ -1504,7 +1504,7 @@ Feature: Connections settings
       Then it reads both references in one 1Password call
       And usage polling, reconnects and model lists never ask 1Password again
 
-    @shared @mc @backlog-desktop @backlog-mobile @backlog-tui
+    @shared @mc @backlog-mobile
     Scenario: Only refreshing a provider in Settings reads its secrets again
       Given the reference behind "ANTHROPIC_API_KEY" now holds a new value
       When the user refreshes the Claude provider in Settings
@@ -1533,7 +1533,7 @@ Feature: Connections settings
       When the user refreshes the provider and 1Password cannot be read
       Then the Claude instance keeps running with its previous value
 
-    @shared @mc @backlog-desktop @backlog-mobile @backlog-tui
+    @shared @mc @backlog-mobile
     Scenario: A locked vault does not hold up the MC's start
       Given 1Password is locked when the MC starts
       Then the MC starts without waiting on it
@@ -1541,7 +1541,7 @@ Feature: Connections settings
 
     # Upstream #31403: a reference saved by hand without "sensitive" showed a blank value, and
     # saving that row could clear it.
-    @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+    @mc @shared @priority-high @backlog-mobile
     Scenario Outline: A stored secret reference is always sensitive
       Given the settings file holds "ANTHROPIC_API_KEY" as a reference to "Work" with <sensitive>
       When the user opens the Claude instance in Settings
@@ -1564,7 +1564,7 @@ Feature: Connections settings
       Then the Claude instance reads its secret and becomes available
 
     # Upstream #31652: three credential fields still took only plain text.
-    @shared @mc @backlog-desktop @backlog-mobile @backlog-tui
+    @shared @mc @backlog-mobile
     Scenario Outline: The <field> can come from a secret provider
       Given the 1Password secret provider "Work" is set up
       When the user points the <field> at "op://vault/item/field" in "Work"

@@ -8,10 +8,10 @@
 //! {key, value}`, `.wizardStep {step, label?, instanceId?}` (moving on past
 //! Identity needs a valid id; going back always works), `.wizardSubmit
 //! {label?, instanceId?}`; `.rename {instanceId, name}`, `.accent
-//! {instanceId, color}`, `.field {instanceId, key, value}`, `.secret
+//! {instanceId, color}`, `.field {instanceId, key, value | secret}`, `.secret
 //! {instanceId, name, value}` (a driver's own variable, such as Cursor's API
 //! key; empty removes it), `.addVariable {instanceId}`, `.variable
-//! {instanceId, index, name | value | sensitive}`, `.removeVariable
+//! {instanceId, index, name | value | sensitive | secret}`, `.removeVariable
 //! {instanceId, index}`, `.delete {instanceId}` (an added instance), `.reset
 //! {instanceId}` (a built-in's own slot); `.addModel {instanceId, slug}`,
 //! `.editModel {instanceId, slug}` (opens its draft; empty closes it),
@@ -23,12 +23,18 @@
 //! custom (added, so deletable), resettable, label (its own name, "" for
 //! none), placeholder, accentColor, fields [{key, label, description,
 //! placeholder, control: text | password | select, options [{value, label}],
-//! value}], secrets [{name, label, description, placeholder, stored}],
-//! variables [{name, value, sensitive, redacted, invalid, placeholder}],
+//! value, secret}], secrets [{name, label, description, placeholder, stored}],
+//! variables [{name, value, sensitive, redacted, invalid, placeholder,
+//! secret}],
 //! pending (added but not yet reported by the environment), takesModels,
 //! customModels [{slug, name, options}], modelPresets and copyFrom [{slug,
 //! name, options}] (options to start from), modelDraft (null | {slug, name,
 //! options}, the model being edited) and modelError.
+//!
+//! A `secret` is where a sensitive value comes from instead of being held:
+//! null, or a `SecretReference` {provider (a `secretProviders` id),
+//! reference}. Setting one (null to hold a value again) is the secret source
+//! picker; a variable that has one is always sensitive.
 //!
 //! `wizard`: {step, steps, drivers [{id, label, badge}], driver,
 //! driverLabel, label, accentColor, instanceId, instanceIdError ("" until
@@ -217,7 +223,13 @@ fn fields(form: &[FormField], config: &Map<String, Json>) -> Vec<Json> {
                 .iter()
                 .map(|(value, label)| json!({"value": value, "label": label}))
                 .collect();
-            let mut value = config_text(config.get(&field.key).unwrap_or(&NULL));
+            let stored = config.get(&field.key).unwrap_or(&NULL);
+            let secret = if field.control == "password" {
+                secret_reference(stored)
+            } else {
+                None
+            };
+            let mut value = config_text(stored);
             if value.is_empty()
                 && let Some((first, _)) = field.options.first()
             {
@@ -231,6 +243,7 @@ fn fields(form: &[FormField], config: &Map<String, Json>) -> Vec<Json> {
                 "control": field.control,
                 "options": options,
                 "value": value,
+                "secret": secret.unwrap_or(Json::Null),
             })
         })
         .collect()
@@ -249,12 +262,22 @@ fn dedicated(driver: &str) -> HashSet<&'static str> {
         .unwrap_or_default()
 }
 
+/// A `SecretReference` as the picker sets it: both parts, trimmed; None for
+/// anything else (null holds a value again).
+pub(super) fn secret_reference(value: &Json) -> Option<Json> {
+    let provider = str_at(value, "provider").trim();
+    let reference = str_at(value, "reference").trim();
+    (!provider.is_empty() && !reference.is_empty())
+        .then(|| json!({"provider": provider, "reference": reference}))
+}
+
 /// A row just added and left alone, which is not saved.
 fn blank(row: &Json) -> bool {
     str_at(row, "name").trim().is_empty()
         && str_at(row, "value").is_empty()
         && super::bool_at(row, "sensitive")
         && row.get("valueRedacted").is_none()
+        && secret_reference(at(row, "secret")).is_none()
 }
 
 fn invalid(row: &Json) -> bool {
@@ -368,8 +391,15 @@ impl ProviderSettings {
             if blank(row) {
                 continue;
             }
+            let name = str_at(row, "name").trim();
+            // A reference is always sensitive and holds no value of its own.
+            if let Some(secret) = secret_reference(at(row, "secret")) {
+                environment
+                    .push(json!({"name": name, "value": "", "sensitive": true, "secret": secret}));
+                continue;
+            }
             let mut variable = json!({
-                "name": str_at(row, "name").trim(),
+                "name": name,
                 "value": str_at(row, "value"),
                 "sensitive": super::bool_at(row, "sensitive"),
             });
@@ -449,7 +479,14 @@ impl ProviderSettings {
                     return true;
                 };
                 let value = input_string(payload, "value");
-                let typed = field_value(&found, &value);
+                let typed = if has(payload, "secret") {
+                    if found.control != "password" {
+                        return true;
+                    }
+                    secret_reference(at(payload, "secret")).unwrap_or(Json::Null)
+                } else {
+                    field_value(&found, &value)
+                };
                 let key = found.key;
                 let keep_empty = found.keep_empty && !found.boolean && !found.number;
                 self.edit_instance(
@@ -544,7 +581,22 @@ impl ProviderSettings {
                         row.insert("value".into(), Json::String(input_string(payload, "value")));
                         row.insert("valueRedacted".into(), Json::Bool(false));
                     }
-                    if has(payload, "sensitive") {
+                    if has(payload, "secret") {
+                        // Pointing at a secret provider drops a value held
+                        // before; null holds a value again, asked for anew.
+                        match secret_reference(at(payload, "secret")) {
+                            Some(secret) => {
+                                row.insert("secret".into(), secret);
+                                row.insert("sensitive".into(), Json::Bool(true));
+                                row.insert("value".into(), Json::String(String::new()));
+                            }
+                            None => {
+                                row.remove("secret");
+                            }
+                        }
+                        row.insert("valueRedacted".into(), Json::Bool(false));
+                    }
+                    if has(payload, "sensitive") && row.get("secret").is_none() {
                         let sensitive = input_bool(payload, "sensitive");
                         row.insert("sensitive".into(), Json::Bool(sensitive));
                         // A secret made plain text needs its value again.
@@ -1029,14 +1081,16 @@ impl ProviderSettings {
         let variables: Vec<Json> = rows
             .iter()
             .map(|row| {
-                let redacted = super::bool_at(row, "valueRedacted");
+                let secret = secret_reference(at(row, "secret"));
+                let redacted = secret.is_none() && super::bool_at(row, "valueRedacted");
                 json!({
                     "name": str_at(row, "name"),
-                    "value": if redacted { "" } else { str_at(row, "value") },
-                    "sensitive": super::bool_at(row, "sensitive"),
+                    "value": if redacted || secret.is_some() { "" } else { str_at(row, "value") },
+                    "sensitive": secret.is_some() || super::bool_at(row, "sensitive"),
                     "redacted": redacted,
                     "invalid": invalid(row),
                     "placeholder": if redacted { "Stored secret, enter a new value to replace" } else { "value" },
+                    "secret": secret.unwrap_or(Json::Null),
                 })
             })
             .collect();

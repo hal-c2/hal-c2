@@ -107,6 +107,7 @@ pub mod sandbox_settings;
 pub mod scheduled_tasks;
 pub mod screenshot;
 pub mod scrolling;
+pub mod secret_providers;
 pub mod server_update;
 pub mod settings;
 pub mod settings_background;
@@ -294,6 +295,7 @@ pub fn register(steps: &mut Steps) {
     run_resume::register(steps);
     sandbox_settings::register(steps);
     scheduled_tasks::register(steps);
+    secret_providers::register(steps);
     screenshot::register(steps);
     scrolling::register(steps);
     server_update::register(steps);

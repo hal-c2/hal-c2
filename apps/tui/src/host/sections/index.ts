@@ -16,6 +16,7 @@ import { providersSection } from "./providers.ts";
 import { resourceMonitorSection } from "./resourceMonitor.ts";
 import { sandboxesSection } from "./sandboxes.ts";
 import { scheduledTasksSection } from "./scheduledTasks.ts";
+import { secretsSection } from "./secrets.ts";
 import { sourceControlSection } from "./sourceControl.ts";
 
 /** The settings pages the terminal has, in the order the palette lists them. */
@@ -61,6 +62,7 @@ export function registerSettingsSections(
   );
   sections.register("flows", (host) => flowsSection(host, { diagrams: options.diagrams }));
   sections.register("connections", connectionsSection);
+  sections.register("secrets", secretsSection);
   sections.register("scheduledTasks", scheduledTasksSection);
   sections.register("storage", storageSection);
   sections.register("sourceControl", sourceControlSection);

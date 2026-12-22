@@ -55,8 +55,10 @@ export interface TuiSettingsClient {
   /** Send a file to an upload address the MC signed (`attachments.createUploadUrl`). */
   readonly uploadToMc: (relativeUrl: string, bytes: Uint8Array, mimeType: string) => Promise<void>;
   /**
-   * The scopes granted to this client's session from `/api/auth/session`, or
-   * null when the MC lists no scopes or is not reachable yet.
+   * What this client's session may do, from `/api/auth/session`: its effective
+   * `permissions` (legacy parents with the scopes split from them), else the
+   * granted `scopes` an older MC lists, or null when the MC lists neither or is
+   * not reachable yet.
    */
   readonly getSessionScopes?: () => Promise<ReadonlyArray<string> | null>;
   /**
@@ -78,6 +80,13 @@ export interface TuiSettingsClient {
    */
   readonly subscribeUsageLimits: (
     onSnapshot: (snapshot: UsageLimitsSnapshot) => void,
+  ) => () => void;
+  /**
+   * This machine's provider entries (`getServerConfig().providers`): as they are on
+   * each (re)connection, then whenever one changes, as while it reads its secrets.
+   */
+  readonly subscribeProviders?: (
+    onProviders: (providers: ReadonlyArray<ServerProvider>) => void,
   ) => () => void;
   /**
    * This machine's pairing links and paired clients: a snapshot, then each
@@ -241,11 +250,13 @@ export function makeTuiSettingsClient(
         const body = (await response.json()) as {
           authenticated?: unknown;
           scopes?: unknown;
+          permissions?: unknown;
         } | null;
         if (!body || typeof body !== "object") return null;
         if (body.authenticated === false) return [];
-        if (!Array.isArray(body.scopes)) return null;
-        return body.scopes.filter((scope): scope is string => typeof scope === "string");
+        const listed = Array.isArray(body.permissions) ? body.permissions : body.scopes;
+        if (!Array.isArray(listed)) return null;
+        return listed.filter((scope): scope is string => typeof scope === "string");
       } catch {
         return null;
       }
@@ -317,6 +328,17 @@ export function makeTuiSettingsClient(
         ),
       );
     },
+    subscribeProviders: (onProviders) =>
+      drain(
+        subscribe(WS_METHODS.subscribeServerConfig, {}).pipe(
+          Stream.tap((event) =>
+            Effect.sync(() => {
+              if (event.type === "snapshot") onProviders(event.config.providers);
+              if (event.type === "providerStatuses") onProviders(event.payload.providers);
+            }),
+          ),
+        ),
+      ),
     subscribeAuthAccess: (onEvent, onError) =>
       drain(
         subscribe(WS_METHODS.subscribeAuthAccess, {}).pipe(

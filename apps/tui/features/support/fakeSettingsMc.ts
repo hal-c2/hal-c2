@@ -70,6 +70,8 @@ export interface FakeSettingsMc {
   readonly usageLimitWatchers: () => number;
   /** Push the MC's settings to whoever follows them, as when another client changes them. */
   readonly emitServerSettings: (settings: ServerSettings) => void;
+  /** Push this machine's provider entries to whoever follows them (`subscribeProviders`). */
+  readonly emitProviders: (providers: ReadonlyArray<unknown>) => void;
   /** Tell whoever follows the access list (pairing links, paired clients) what changed. */
   readonly emitAuthAccess: (event: AuthAccessStreamEvent) => void;
   /** Called when a client starts following the access list (send it the snapshot). */
@@ -144,6 +146,7 @@ export function fakeSettingsMc(): FakeSettingsMc {
   const limitWatchers = new Set<(snapshot: UsageLimitsSnapshot) => void>();
   const accessWatchers = new Set<(event: AuthAccessStreamEvent) => void>();
   const settingsWatchers = new Set<(settings: ServerSettings) => void>();
+  const providerWatchers = new Set<(providers: ReadonlyArray<any>) => void>();
   const openShellWatchers = new Set<(state: OpenShellOperationState) => void>();
   const storeWatchers = new Set<{
     readonly environmentId: string;
@@ -182,6 +185,9 @@ export function fakeSettingsMc(): FakeSettingsMc {
     storeSpaceWatchers: () => [...storeWatchers].map((watcher) => watcher.environmentId),
     emitServerSettings: (settings) => {
       for (const watcher of settingsWatchers) watcher(settings);
+    },
+    emitProviders: (providers) => {
+      for (const watcher of providerWatchers) watcher(structuredClone(providers));
     },
     emitAuthAccess: (event) => {
       for (const watcher of accessWatchers) watcher(event);
@@ -275,6 +281,13 @@ export function fakeSettingsMc(): FakeSettingsMc {
         settingsWatchers.add(onSettings);
         return () => {
           settingsWatchers.delete(onSettings);
+        };
+      },
+      // Nothing at once either: the page reads its first list with `getServerConfig`.
+      subscribeProviders: (onProviders) => {
+        providerWatchers.add(onProviders);
+        return () => {
+          providerWatchers.delete(onProviders);
         };
       },
       // Like the config stream, a subscriber gets the current state at once.
