@@ -296,6 +296,31 @@ navigation/qt-shell-backlog.feature:A device tab streams a device screen
 navigation/qt-shell-backlog.feature:Opening a folder*
 desktop/shell-host.feature:A screenshot taken without a display shows the app's window
 desktop/shell-host.feature:A screenshot of a desktop app that fails to start*
+desktop/shell-host.feature:Starting the desktop app starts an MC with the desktop's HAL-C2 home*
+desktop/shell-host.feature:The desktop's own client is given the MC and its access token*
+desktop/shell-host.feature:A configured MC release is the MC the desktop app runs*
+desktop/shell-host.feature:A development shell does not start an MC release without a home of its own*
+desktop/shell-host.feature:An MC home the MC would not use stops the start*
+desktop/shell-host.feature:An old home as the HAL-C2 home stops the start*
+desktop/shell-host.feature:In a checkout without a release the MC runs from source*
+desktop/shell-host.feature:An MC run from source runs in the development environment*
+desktop/shell-host.feature:An MC run from source keeps its access token in the development profile*
+desktop/shell-host.feature:The MC's JavaScript sidecars run on the desktop app's Node*
+desktop/shell-host.feature:Without a configured port the MC takes the next free one*
+desktop/shell-host.feature:An MC already running on the desktop's files is used instead of starting another*
+desktop/shell-host.feature:An MC that takes the desktop's files while the desktop's own MC starts is used instead*
+desktop/shell-host.feature:A running MC whose access token cannot be read stops the start*
+desktop/shell-host.feature:Restarting the desktop app connects to the same environment again*
+desktop/shell-host.feature:Attaching to an MC with its pairing link*
+desktop/shell-host.feature:An attached desktop's own client is given the token of an MC on this machine*
+desktop/shell-host.feature:An attached desktop's own client pairs with an MC it has no files for*
+desktop/shell-host.feature:Attaching with a pairing link the MC refuses*
+desktop/shell-host.feature:An address that is not an MC is refused*
+desktop/shell-host.feature:Attaching to an MC that is not running*
+desktop/shell-host.feature:Quitting the desktop app stops its MC*
+desktop/shell-host.feature:Quitting an attached desktop app leaves the MC running*
+desktop/shell-host.feature:The MC fails to start*
+desktop/shell-host.feature:The MC's port the desktop app was told to use is taken*
 navigation/qt-shell-backlog.feature:The previous worktree shortcut works in the native composer
 navigation/qt-shell-backlog.feature:Thread number shortcuts work in the native desktop shell
 navigation/qt-scenarios.feature
