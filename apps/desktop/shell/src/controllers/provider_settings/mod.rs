@@ -11,7 +11,8 @@
 //! label, local, online}], status (none | offline | loading | ready), title,
 //! description, refreshing, checkedAt (ISO, "" for never), providers [entry],
 //! health (null | {seconds, defaultSeconds, step}), wizard (null | see
-//! [`instances`])}.
+//! [`instances`]), secretProviders [{id, label}] (what a sensitive field can
+//! read from, see [`instances`])}.
 //!
 //! An entry: {instanceId, driver, name, version, enabled, installed, status,
 //! headline, detail, email, models [{slug, name, labels, favorite, hidden}],
@@ -353,6 +354,16 @@ pub fn summary(provider: &Json) -> (String, String) {
     }
     if !bool_at(provider, "installed") {
         return ("Not found".into(), or("CLI not detected on PATH."));
+    }
+    // An instance whose credentials come from a secret provider waits on
+    // them: "Reading secrets…" while a locked vault holds them back, and the
+    // read's failure after.
+    if str_at(provider, "availability") == "unavailable" {
+        let reason = text(provider, "unavailableReason");
+        return (
+            "Unavailable".into(),
+            if reason.is_empty() { message } else { reason },
+        );
     }
     if auth_status == "unauthenticated" {
         return (labelled("Not authenticated"), message);
@@ -1285,7 +1296,8 @@ impl ProviderSettings {
         self.mc.call(
             &self.followed,
             "server.refreshProviders",
-            json!({"refreshModels": true}),
+            // The user's refresh is the one that reads secret references again.
+            json!({"refreshModels": true, "reloadSecrets": true}),
             Box::new(move |engine, result| {
                 me.run(engine, move |c, engine| {
                     c.refreshing -= 1;
@@ -2112,8 +2124,28 @@ impl ProviderSettings {
                 "providers": providers,
                 "health": self.health(),
                 "wizard": self.wizard_entry(),
+                "secretProviders": self.secret_providers(engine, &environment),
             }),
         );
+    }
+
+    /// What the secret source picker offers on the shown environment, [{id,
+    /// label}] by label: none where it takes no secret references.
+    fn secret_providers(&self, engine: &Engine, environment: &str) -> Json {
+        if environment.is_empty()
+            || !store::with(engine, |s| s.supports(environment, "secretReferences"))
+        {
+            return json!([]);
+        }
+        let mut listed: Vec<Json> = self
+            .shown_settings()
+            .map(|settings| object_at(&settings, "secretProviders"))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(id, provider)| json!({"id": id, "label": str_at(&provider, "label")}))
+            .collect();
+        listed.sort_by(|a, b| str_at(a, "label").cmp(str_at(b, "label")));
+        Json::Array(listed)
     }
 }
 

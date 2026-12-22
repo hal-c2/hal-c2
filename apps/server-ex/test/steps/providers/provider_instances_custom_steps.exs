@@ -268,7 +268,9 @@ defmodule HalC2.Steps.Providers.ProviderInstancesCustom do
 
     Map.merge(context, %{
       providers: frame["config"]["providers"],
-      viewed: {settings, version}
+      viewed: {settings, version},
+      # What is stored: a client reads it with the idle compaction choice filled in.
+      stored: HalC2.Settings.get()
     })
   end
 
@@ -298,7 +300,7 @@ defmodule HalC2.Steps.Providers.ProviderInstancesCustom do
       end)
 
     # Nothing changed.
-    assert HalC2.Settings.get() == {settings, version}
+    assert HalC2.Settings.get() == context.stored
     Map.put(context, :refusals, refusals)
   end
 

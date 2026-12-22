@@ -69,6 +69,7 @@ const ICONS = [
   "globe",
   "hammer",
   "hash",
+  "hourglass",
   "house",
   "image",
   "info",
