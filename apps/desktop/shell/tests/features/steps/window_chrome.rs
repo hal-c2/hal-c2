@@ -123,6 +123,11 @@ fn write_theme_file(world: &World, content: &str) -> Outcome {
 #[derive(Default)]
 struct Chose(bool);
 
+/// The opacity the shell theme asked for, which "the window is drawn at that
+/// opacity" then expects.
+#[derive(Default)]
+struct ThemeOpacity(Option<f64>);
+
 /// Whether the user chose a window control and the window then closed: what
 /// "the window closes" (shortcut.rs) also accepts.
 pub fn closed_by_control(world: &mut World) -> bool {
@@ -229,6 +234,10 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         "the shell theme sets the window opacity to ([0-9.]+)",
         |world, c, _| {
+            let opacity: f64 = c[0]
+                .parse()
+                .map_err(|e| Failure(format!("opacity {}: {e}", c[0])))?;
+            world.part::<ThemeOpacity>().0 = Some(opacity);
             write_theme_file(
                 world,
                 &format!(r#"{{"id":"t","window":{{"opacity":{}}}}}"#, c[0]),
@@ -244,10 +253,14 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     });
     steps.step("the window is drawn at that opacity", |world, _, _| {
+        let wanted = world
+            .part::<ThemeOpacity>()
+            .0
+            .ok_or_else(|| Failure("the shell theme set no opacity".into()))?;
         let opacity = spec(world)?.opacity;
         expect!(
-            (opacity - 0.9).abs() < 1e-6,
-            "the window's opacity is {opacity}"
+            (opacity - wanted).abs() < 1e-6,
+            "the window's opacity is {opacity}, not {wanted}"
         );
         Ok(())
     });
