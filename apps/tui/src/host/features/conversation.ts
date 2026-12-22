@@ -1,3 +1,4 @@
+import { citationOf, renderedReply, replyParts } from "../../citation.ts";
 import { clip } from "../../format.ts";
 import { parseThreadLink } from "../../threadLinks.ts";
 import { threadKey } from "../sidebarState.ts";
@@ -75,6 +76,89 @@ export function createConversationFeature(kit: FeatureKit): Feature {
           copied ? "success" : "warning",
         );
       },
+    });
+  };
+
+  /** A sentence of an agent reply, chosen to quote in the next message. */
+  const citeReply = () => {
+    const replies = messages()
+      .filter(
+        (message) =>
+          message.role === "assistant" && replyParts(renderedReply(message.text)).length > 0,
+      )
+      .toReversed();
+    const detail = kit.store.getState().detail;
+    if (!detail || replies.length === 0) {
+      kit.status("No reply to quote.", "info");
+      return;
+    }
+    kit.menu({
+      title: "quote from reply",
+      searchable: true,
+      options: replies.map((message) => ({
+        label: clip(message.text.trim().split("\n")[0]!, 120),
+        value: message.id as string,
+      })),
+      onChoose: (id) => {
+        const reply = replies.find((candidate) => candidate.id === id);
+        if (!reply) return;
+        const rendered = renderedReply(reply.text);
+        const parts = replyParts(rendered);
+        kit.menu({
+          title: "quote",
+          searchable: true,
+          options: parts.map((part, at) => ({
+            label: clip(part.text, 120),
+            value: String(at),
+          })),
+          onChoose: (at) => {
+            const part = parts[Number(at)];
+            if (!part) return;
+            void kit.track(
+              kit.client
+                .getServerConfig()
+                .then(
+                  (config) => config.environment?.environmentId,
+                  () => undefined,
+                )
+                .then((environmentId) => {
+                  // The lookup takes a moment: a quote of this thread's reply does not belong
+                  // in the prompt of the thread the user has moved to since.
+                  if (kit.store.getState().detail?.id !== detail.id) {
+                    kit.status("The quote was dropped: the thread changed.", "warning");
+                    return;
+                  }
+                  const added = kit.addCitation(
+                    citationOf(
+                      {
+                        environmentId: environmentId ?? "local",
+                        threadId: detail.id as string,
+                        messageId: reply.id as string,
+                      },
+                      rendered,
+                      part,
+                    ),
+                  );
+                  if (added)
+                    kit.status("Quote added to the prompt. Click it to comment.", "success");
+                  else kit.status("Open a thread to quote a reply in its prompt.", "warning");
+                }),
+            );
+          },
+        });
+      },
+    });
+  };
+
+  /** The comment on a quote in the prompt: empty clears it. */
+  const commentOnCitation = (id: string) => {
+    const held = kit.citations().find((entry) => entry.id === id);
+    if (!held) return;
+    kit.ask({
+      label: "comment",
+      placeholder: "What about this quote?",
+      value: held.citation.comment ?? "",
+      onSubmit: (comment) => kit.commentCitation(id, comment),
     });
   };
 
@@ -178,6 +262,29 @@ export function createConversationFeature(kit: FeatureKit): Feature {
               action: "message.copy",
             },
             {
+              id: "reply.cite",
+              title: "Quote part of a reply in the prompt…",
+              keywords: "cite citation selection comment",
+              action: "reply.cite",
+            },
+            // The quote chips' click targets, for the keyboard: they act on the last chip.
+            ...(kit.citations().length === 0
+              ? []
+              : [
+                  {
+                    id: "citation.comment",
+                    title: "Comment on the last quote…",
+                    keywords: "cite citation chip words",
+                    action: "citation.comment",
+                  },
+                  {
+                    id: "citation.remove",
+                    title: "Remove last quote",
+                    keywords: "cite citation chip",
+                    action: "composer.citation.remove",
+                  },
+                ]),
+            {
               id: "reference.open",
               title: "Open a file reference in $EDITOR…",
               keywords: "file location line editor",
@@ -204,6 +311,15 @@ export function createConversationFeature(kit: FeatureKit): Feature {
         case "message.copy":
           copyMessage();
           return true;
+        case "reply.cite":
+          citeReply();
+          return true;
+        case "citation.comment": {
+          // A palette run has no id: it means the last chip.
+          const id = payloadField(payload, "id") ?? kit.citations().at(-1)?.id;
+          if (typeof id === "string") commentOnCitation(id);
+          return true;
+        }
         case "reference.open":
           openReference();
           return true;

@@ -1313,9 +1313,9 @@ export function createHost(options: HostOptions): Host {
       case "flows.open":
         return handle("section.open", { id: "flows" });
       case "timeline.pageUp":
-        return handle("timeline.scroll", { by: -10 });
+        return handle("timeline.scroll", { page: -1 });
       case "timeline.pageDown":
-        return handle("timeline.scroll", { by: 10 });
+        return handle("timeline.scroll", { page: 1 });
       case "terminal.focus":
         // Ctrl+P in the prompt reaches the terminal only while it is open.
         if (!terminal.visible()) return false;
@@ -1854,6 +1854,9 @@ export function createHost(options: HostOptions): Host {
       nowMs: () => Date.parse(now()),
       showDiff: (review) => threadView.showReview(review),
       addContext: (record) => composer!.addContext(record),
+      addCitation: (citation) => composer!.addCitation(citation),
+      citations: () => composer!.citations(),
+      commentCitation: (id, comment) => composer!.commentCitation(id, comment),
       terminalText: () => terminal.viewportText(),
       dispatch: (action, payload) => dispatch(action, payload),
       commandsChanged: () => palette.sync(),
