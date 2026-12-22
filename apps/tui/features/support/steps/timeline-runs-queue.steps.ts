@@ -5,7 +5,7 @@ import * as DateTime from "effect/DateTime";
 
 import { step } from "../../steps.ts";
 import { project, shell, thread } from "../fakeClient.ts";
-import { clickText } from "../threadUi.ts";
+import { clickText, statusText } from "../threadUi.ts";
 import {
   hostState,
   message,
@@ -499,5 +499,55 @@ step(
     expect(screen).toContain("Resumes at");
     expect(screen).toContain(formatDayAwareTimestamp(ctx.limitReset!, "locale", Date.now()));
     expect(screen).not.toContain("⧉ Resume at the reset");
+  },
+);
+
+// --- A scheduled resume is cancelled ---------------------------------------------------
+
+/** The MC's row once it has armed the resume, or dropped it again. */
+const showLimitRow = (ctx: ThreadWorld, armed: boolean) =>
+  showError(ctx, "You've hit your usage limit", {
+    lastErrorClass: "usage_limit",
+    usageLimitResetAt: ctx.limitReset,
+    ...(armed
+      ? { limitRecovery: { runId: "run-limit", resetAt: ctx.limitReset, autoResume: true } }
+      : {}),
+    latestTurn: {
+      turnId: "run-limit",
+      state: "interrupted",
+      requestedAt: ctx.limitReset,
+      startedAt: ctx.limitReset,
+      completedAt: new Date(Date.parse(ctx.limitReset!) - 3_600_000).toISOString(),
+      assistantMessageId: null,
+    },
+  });
+
+step("the user chose to resume at the reset", async (ctx: ThreadWorld) => {
+  await clickText(ctx, "Resume at the reset");
+  await settleWorld(ctx);
+  await showLimitRow(ctx, true);
+  expect(await snapshot(ctx)).toContain("· cancel");
+  ctx.fake!.calls.length = 0;
+});
+
+step("the user cancels the scheduled resume", async (ctx: ThreadWorld) => {
+  await clickText(ctx, "· cancel");
+  await settleWorld(ctx);
+});
+
+step(
+  "{string} does not continue at {word}",
+  async (ctx: ThreadWorld, _title: string, time: string) => {
+    expect(time).toBe("14:00");
+    // The MC is told to stop resuming this run at this reset.
+    expect(callsTo(ctx, "setLimitRecovery").map((call) => call.args)).toEqual([
+      ["t1", { runId: "run-limit", resetAt: ctx.limitReset, autoResume: false }],
+    ]);
+    expect(statusText(ctx)).toBe("Resume at the reset cancelled.");
+    // The MC drops it, and the line goes back to offering the resume.
+    await showLimitRow(ctx, false);
+    const screen = await snapshot(ctx);
+    expect(screen).toContain("Resume at the reset");
+    expect(screen).not.toContain("Resumes at");
   },
 );

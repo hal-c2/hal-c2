@@ -220,6 +220,15 @@ Feature: Threads stopped by a usage limit
     When the user chooses to resume at the reset
     Then "Port tests" continues on its own at 14:00
 
+  # The way back out of the scenario above: the scheduled line is the control that cancels it.
+  # The MC side is "Cancelling a scheduled resume" below, so this one is not tagged @mc.
+  @shared @backlog-desktop @backlog-mobile
+  Scenario: A stopped limited thread's scheduled resume can be cancelled
+    Given the user stopped "Port tests" after it stopped on a usage limit that resets at 14:00
+    And the user chose to resume at the reset
+    When the user cancels the scheduled resume
+    Then "Port tests" does not continue at 14:00
+
   @mc
   Scenario: An overdue resume runs after a restart
     Given "Port tests" was scheduled to resume at 14:00
