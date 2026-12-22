@@ -23,6 +23,8 @@ defmodule HalC2.UnrecordedTurnsProofTest do
 
   @partway "keeps the end a run's first abandon chose, which the store refused after a subagent's thread took it, for the ends after it; abandon/5 is one step here, so no end is ever partway"
 
+  @stop_watch "marks a stop's request unanswered once its time is up, for the Force stop offer; changes no run"
+
   use HalC2.Proof,
     model: "unrecorded_turns.maude",
     module: "UNRECORDED-TURNS",
@@ -110,6 +112,13 @@ defmodule HalC2.UnrecordedTurnsProofTest do
       "HalC2.Codex.ThreadRuntime handle_call _" => ~w(take hold refuse-start interrupt-driven)
     },
     abstracts: %{
+      "HalC2.Orchestration.TurnWatch.watch_stop/3" => @stop_watch,
+      "HalC2.Orchestration.TurnWatch handle_call {:watch_stop, _, _, _}" => @stop_watch,
+      "HalC2.Orchestration.TurnWatch handle_info {:stop_due, _, _, _}" => @stop_watch,
+      "HalC2.Orchestration.TurnWatch handle_info {{:stop_tried, _, _, _}, _, :process, _, :normal}" =>
+        @stop_watch,
+      "HalC2.Orchestration.TurnWatch handle_info {{:stop_tried, _, _, _}, _, :process, _, _}" =>
+        @stop_watch,
       "HalC2.Orchestration.TurnWatch.drivers/0" =>
         "lists the claims for Force stop to find a plugin runtime; changes no run",
       "HalC2.Orchestration.TurnWatch handle_call :drivers" =>
