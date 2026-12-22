@@ -411,6 +411,8 @@ ShellWindow {
                 }
                 // One of the three shows; the room under the bars is always theirs.
                 Item {
+                    id: pageArea
+
                     Layout.fillHeight: true
                     Layout.fillWidth: true
 
@@ -898,8 +900,8 @@ ShellWindow {
             objectName: "glassConversationDrop"
             visible: conversationRow.visible && threadArea.composer?.visible === true && !root.overlayActive
             width: detailsView.visible && root.detailsSheet ? Math.min(threadArea.conversationWidth, Math.max(0, detailsView.x - threadArea.x)) : threadArea.conversationWidth
-            x: content.x + contentColumn.x + conversationRow.x + threadArea.x
-            y: content.y + contentColumn.y + conversationRow.y + threadArea.y + threadArea.conversationTop
+            x: content.x + contentColumn.x + pageArea.x + conversationRow.x + threadArea.x
+            y: content.y + contentColumn.y + pageArea.y + conversationRow.y + threadArea.y + threadArea.conversationTop
         }
         // A device floated over the chat, in the content's corner.
         FloatingDevice {
