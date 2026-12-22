@@ -53,7 +53,14 @@ defmodule HalC2.CodexChatGptPropTest do
     File.mkdir_p!(shared)
     HalC2.Prop.put_system_env("FAKE_CODEX_CHATGPT", "1")
     HalC2.Prop.put_env(:codex_command, ["python3", @fake_codex])
-    HalC2.Prop.start_services([Settings, Limits])
+    # An adoption waits out any sign-in of its instance (`HalC2.ProviderAuth.hold/2`).
+    HalC2.Prop.start_services([
+      Settings,
+      Limits,
+      {Registry, keys: :unique, name: HalC2.Acp.Registry},
+      {Registry, keys: :unique, name: HalC2.ProviderAuth.Registry},
+      {DynamicSupervisor, name: HalC2.ProviderAuth.Supervisor, strategy: :one_for_one}
+    ])
 
     {:ok, _} =
       Settings.put(

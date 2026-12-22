@@ -4,6 +4,7 @@ defmodule HalC2.Codex.ChatGptTest do
   use ExUnit.Case, async: false
 
   alias HalC2.Codex.ChatGpt
+  alias HalC2.ProviderUsageLimits.Codex, as: Usage
   alias HalC2.Settings
 
   @moduletag :tmp_dir
@@ -339,6 +340,97 @@ defmodule HalC2.Codex.ChatGptTest do
       assert %{"email" => "old@example.com", "signedIn" => false} = ChatGpt.record("codex")
     end
 
+    # #3619: an account moved while a sign-in of its instance ran came back to the
+    # source with the sign-in's cancel, which put back the login it had found.
+    test "an account is not moved away while a sign-in of its instance runs" do
+      had = had_login()
+      # Another environment of the cluster: this node stands in for it.
+      if :ets.whereis(HalC2.Shell.Mcs) == :undefined,
+        do: :ets.new(HalC2.Shell.Mcs, [:named_table, :public])
+
+      :ets.insert(HalC2.Shell.Mcs, {node(), %{"environmentId" => "env-other"}})
+      {:ok, _} = HalC2.ProviderAuth.subscribe("codex", self())
+      {:ok, %{"flowId" => flow}} = HalC2.ProviderAuth.start(%{"instanceId" => "codex"})
+      await_phase(flow, "waiting")
+
+      assert {:error, %{"detail" => detail}} =
+               ChatGpt.move(%{"instanceId" => "codex", "environmentId" => "env-other"})
+
+      assert detail =~ "A ChatGPT sign-in of this Codex is running here."
+
+      {:ok, _} = HalC2.ProviderAuth.cancel(%{"instanceId" => "codex", "flowId" => flow})
+      assert File.read!(login_file()) == had
+      assert %{"email" => "old@example.com", "signedIn" => true} = ChatGpt.record("codex")
+    end
+
+    # #3619: a login moved here while a sign-in of the instance ran was taken, and the
+    # sign-in's cancel then put back the login it had found, after the source let go.
+    test "a login moved here while a sign-in runs is refused; one moved after it stays" do
+      had = had_login()
+      moved = ~s({"fake_account":{"email":"moved@example.com"}})
+      {:ok, _} = HalC2.ProviderAuth.subscribe("codex", self())
+      {:ok, %{"flowId" => flow}} = HalC2.ProviderAuth.start(%{"instanceId" => "codex"})
+      await_phase(flow, "waiting")
+
+      assert {:error, detail} = ChatGpt.adopt("codex", moved, %{"email" => "moved@example.com"})
+      assert detail =~ "A ChatGPT sign-in of this Codex is running on that environment."
+
+      {:ok, _} = HalC2.ProviderAuth.cancel(%{"instanceId" => "codex", "flowId" => flow})
+      assert File.read!(login_file()) == had
+
+      # Taken while no sign-in runs, it stays, through a later sign-in's cancel too.
+      assert :ok = ChatGpt.adopt("codex", moved, %{"email" => "moved@example.com"})
+      {:ok, %{"flowId" => flow}} = HalC2.ProviderAuth.start(%{"instanceId" => "codex"})
+      await_phase(flow, "waiting")
+      {:ok, _} = HalC2.ProviderAuth.cancel(%{"instanceId" => "codex", "flowId" => flow})
+      assert File.read!(login_file()) == moved
+      assert %{"email" => "moved@example.com", "signedIn" => true} = ChatGpt.record("codex")
+    end
+
+    # #3619: a login that could not be read was noted as none, so a cancel removed it.
+    test "a sign-in does not start over a login it cannot read" do
+      File.mkdir_p!(login_file())
+
+      assert {:error, %{"detail" => detail}} =
+               HalC2.ProviderAuth.start(%{"instanceId" => "codex"})
+
+      assert detail =~ "could not read this Codex's ChatGPT login"
+      refute HalC2.ProviderAuth.signing_in?("codex")
+      assert File.dir?(login_file())
+    end
+
+    # #3619: each write of the login stages its own file, so another write's staging
+    # cannot swap the bytes it puts in place.
+    test "a login write stages its own file" do
+      File.mkdir_p!(login_file() <> ".writing")
+      moved = ~s({"fake_account":{"email":"moved@example.com"}})
+      assert :ok = ChatGpt.adopt("codex", moved, %{"email" => "moved@example.com"})
+      assert File.read!(login_file()) == moved
+      assert Bitwise.band(File.stat!(login_file()).mode, 0o777) == 0o600
+    end
+
+    # #3619: a probe while the sign-in ran showed its account, and the cancel left it shown.
+    test "a sign-in's rollback shows the account it put back" do
+      start_supervised!(HalC2.ProviderUsageLimits)
+      :ok = HalC2.ProviderUsageLimits.refresh([])
+      other = %{"type" => "chatgpt", "email" => "other@example.com", "planType" => "pro"}
+      had = %{"email" => "old@example.com", "planType" => "plus", "signedIn" => true}
+
+      for {before, shown} <- [
+            {%{login: "{}", record: had}, %{"email" => "old@example.com", "type" => "chatgpt"}},
+            {%{login: nil, record: had}, %{"status" => "unauthenticated"}},
+            {%{login: nil, record: nil}, %{"status" => "unauthenticated"}}
+          ] do
+        HalC2.ProviderUsageLimits.remember_account("codex", Usage.account(other))
+        :ok = ChatGpt.discard("codex", nil, before)
+        # The account arrives as a cast; this call lands after it.
+        :sys.get_state(HalC2.ProviderUsageLimits)
+        entry = HalC2.ProviderUsageLimits.put(%{"instanceId" => "codex", "auth" => %{}})
+        assert Map.take(entry["auth"], Map.keys(shown)) == shown
+        refute entry["auth"]["email"] == "other@example.com"
+      end
+    end
+
     # #3540: a sign-in worker running `login/4` from before #3533 saved its account
     # itself and exited `:normal`, or `{:shutdown, {:succeeded, message}}`. New code
     # never ends that way, so the old worker is faked inside the sign-in's process.
@@ -417,6 +509,14 @@ defmodule HalC2.Codex.ChatGptTest do
 
     defp remember_old_account,
       do: ChatGpt.seen("codex", %{"type" => "chatgpt", "email" => "old@example.com"})
+
+    # The instance is signed in with the old account; its login's contents.
+    defp had_login do
+      File.write!(login_file(), ~s({"fake_account":{"email":"old@example.com"}}))
+      File.chmod!(login_file(), 0o600)
+      remember_old_account()
+      File.read!(login_file())
+    end
 
     defp login_file, do: Path.join(ChatGpt.home("codex"), "auth.json")
 

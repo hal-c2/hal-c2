@@ -15,6 +15,11 @@ defmodule HalC2.ProviderAuthModePropTest do
   only what its ended worker left. The state names the mode's
   credential owner and methods, flow or not. A release upgrade from before flows
   kept their kind (`code_change/3`) changes none of this.
+
+  A ChatGPT account moved away (`ChatGpt.move/1`) or moved here (`adopt/3`) goes
+  through `ProviderAuth.hold/2`, so no sign-in's rollback undoes it: neither is
+  committed while a sign-in runs, and no sign-in starts while one is. A login moved
+  away never comes back, and one moved here stays until a sign-in saves another.
   """
 
   use ExUnit.Case, async: false
@@ -28,6 +33,7 @@ defmodule HalC2.ProviderAuthModePropTest do
   @not_here "This provider does not sign in here."
   @not_active "This sign-in is no longer active in this client."
   @gone "This sign-in interaction is no longer available."
+  @in_progress "Provider setup is already in progress."
 
   defmodule Stub do
     @moduledoc false
@@ -67,11 +73,24 @@ defmodule HalC2.ProviderAuthModePropTest do
 
     def signed_in(_instance, _result), do: count(1)
 
-    def before(_instance), do: %{login: login()}
+    def before(_instance), do: {:ok, %{login: login()}}
 
     def discard(_instance, _result, before) do
       :counters.put(counters(), 3, (before && before.login) || 0)
       count(2)
+    end
+
+    # A ChatGPT account moved away: its login leaves the home.
+    def move_out do
+      :counters.put(counters(), 3, 0)
+      :ok
+    end
+
+    # One moved here: a new login, numbered with the ones the stub writes.
+    def adopt do
+      :counters.add(counters(), 4, 1)
+      :counters.put(counters(), 3, :counters.get(counters(), 4))
+      :ok
     end
 
     def logout(_instance, _session), do: :ok
@@ -126,7 +145,9 @@ defmodule HalC2.ProviderAuthModePropTest do
   # `flow` is nil, `:waiting` or `:verifying`; `saved` and `discarded` count the
   # accounts the server saved and dropped, and `login` is which login is written (the
   # `written`th the stub wrote), or nil. `had` is the login the instance had when the
-  # flow started, `:unknown` for a flow carried across a release upgrade.
+  # flow started, `:unknown` for a flow carried across a release upgrade. `gone` are
+  # the logins moved away, and `adopted` the one moved here, until a sign-in saves
+  # another (or a flow from before an upgrade, which knows of none, ends).
   def initial_state,
     do: %{
       mode: "managed",
@@ -136,7 +157,9 @@ defmodule HalC2.ProviderAuthModePropTest do
       discarded: 0,
       login: nil,
       written: 0,
-      had: nil
+      had: nil,
+      gone: [],
+      adopted: nil
     }
 
   # Mostly what a flow can meet while one runs, and starting one when none does.
@@ -146,7 +169,10 @@ defmodule HalC2.ProviderAuthModePropTest do
       {1, {:call, __MODULE__, :finish, [elements(~w(accept hold))]}},
       {2, {:call, __MODULE__, :set_mode, [elements(~w(managed existing))]}},
       {1, {:call, __MODULE__, :cancel, []}},
-      {1, {:call, __MODULE__, :upgrade, []}}
+      {1, {:call, __MODULE__, :upgrade, []}},
+      {1, {:call, __MODULE__, :move, []}},
+      {1, {:call, __MODULE__, :adopt, []}},
+      {1, {:call, __MODULE__, :start_during_move, []}}
     ])
   end
 
@@ -160,7 +186,9 @@ defmodule HalC2.ProviderAuthModePropTest do
       {2, {:call, __MODULE__, :cancel, []}},
       {2, {:call, __MODULE__, :finish_then_cancel, []}},
       {2, {:call, __MODULE__, :expire, []}},
-      {1, {:call, __MODULE__, :upgrade, []}}
+      {1, {:call, __MODULE__, :upgrade, []}},
+      {1, {:call, __MODULE__, :move, []}},
+      {1, {:call, __MODULE__, :adopt, []}}
     ])
   end
 
@@ -171,6 +199,7 @@ defmodule HalC2.ProviderAuthModePropTest do
       do: state.flow == :waiting
 
   def precondition(state, {:call, _, :expire, []}), do: state.flow != nil
+  def precondition(state, {:call, _, :start_during_move, []}), do: state.flow == nil
 
   def precondition(_state, _call), do: true
 
@@ -181,6 +210,8 @@ defmodule HalC2.ProviderAuthModePropTest do
 
     result == reply and auth["phase"] == next.phase and
       Stub.counts() == {next.saved, next.discarded} and Stub.login() == next.login and
+      Stub.login() not in next.gone and
+      (next.flow != nil or next.adopted == nil or Stub.login() == next.adopted) and
       ProviderAuth.changing?(@instance) == (next.flow != nil) and
       {auth["credentialOwner"], auth["methods"]} == idle(next.mode)
   end
@@ -203,7 +234,8 @@ defmodule HalC2.ProviderAuthModePropTest do
 
   defp expect(%{flow: :waiting} = state, {:call, _, :finish, ["accept"]}),
     do:
-      {{:ok, "waiting"}, %{wrote(state) | flow: nil, phase: "succeeded", saved: state.saved + 1}}
+      {{:ok, "waiting"},
+       %{wrote(state) | flow: nil, phase: "succeeded", saved: state.saved + 1, adopted: nil}}
 
   defp expect(%{flow: :waiting} = state, {:call, _, :finish, ["hold"]}),
     do: {{:ok, "waiting"}, %{wrote(state) | flow: :verifying, phase: "verifying"}}
@@ -221,7 +253,25 @@ defmodule HalC2.ProviderAuthModePropTest do
   defp expect(state, {:call, _, :set_mode, [mode]}), do: {:ok, %{state | mode: mode}}
 
   defp expect(%{flow: nil} = state, {:call, _, :upgrade, []}), do: {:ok, state}
-  defp expect(state, {:call, _, :upgrade, []}), do: {:ok, %{state | had: :unknown}}
+
+  defp expect(state, {:call, _, :upgrade, []}),
+    do: {:ok, %{state | had: :unknown, adopted: nil}}
+
+  # An account is not moved in or out while a sign-in runs, and no sign-in starts
+  # while a move is being committed.
+  defp expect(%{flow: flow} = state, {:call, _, op, []})
+       when flow != nil and op in [:move, :adopt],
+       do: {{:error, :signing_in}, state}
+
+  defp expect(state, {:call, _, :move, []}), do: {:ok, moved(state)}
+
+  defp expect(state, {:call, _, :adopt, []}),
+    do: {:ok, %{wrote(state) | adopted: state.written + 1}}
+
+  defp expect(state, {:call, _, :start_during_move, []}) do
+    refused = if state.mode == "managed", do: @in_progress, else: @not_here
+    {{{:error, refused}, true, :ok}, moved(state)}
+  end
 
   defp expect(%{mode: "existing"} = state, {:call, _, :cancel, []}),
     do: {{:error, @not_here}, state}
@@ -252,6 +302,14 @@ defmodule HalC2.ProviderAuthModePropTest do
     had = if state.had == :unknown, do: nil, else: state.had
     %{state | flow: nil, phase: phase, discarded: state.discarded + 1, login: had}
   end
+
+  defp moved(state),
+    do: %{
+      state
+      | login: nil,
+        gone: Enum.reject([state.login | state.gone], &is_nil/1),
+        adopted: nil
+    }
 
   # The stub wrote a new login.
   defp wrote(state), do: %{state | written: state.written + 1, login: state.written + 1}
@@ -338,6 +396,40 @@ defmodule HalC2.ProviderAuthModePropTest do
     {short(ProviderAuth.cancel(%{"instanceId" => @instance, "flowId" => flow_id()})), auth()}
   end
 
+  def move, do: {short(ProviderAuth.hold(@instance, &Stub.move_out/0)), auth()}
+  def adopt, do: {short(ProviderAuth.hold(@instance, &Stub.adopt/0)), auth()}
+
+  # A sign-in asked to start while a move is being committed, and whether the
+  # instance counts as changing meanwhile.
+  def start_during_move do
+    test = self()
+
+    mover =
+      Task.async(fn ->
+        ProviderAuth.hold(@instance, fn ->
+          send(test, {:holding, self()})
+
+          receive do
+            :go -> Stub.move_out()
+          after
+            5_000 -> :timeout
+          end
+        end)
+      end)
+
+    holder =
+      receive do
+        {:holding, holder} -> holder
+      after
+        5_000 -> raise "the move did not start"
+      end
+
+    started = short(ProviderAuth.start(%{"instanceId" => @instance}))
+    changing = ProviderAuth.changing?(@instance)
+    send(holder, :go)
+    {{started, changing, short(Task.await(mover))}, auth()}
+  end
+
   # The sign-in's time is up.
   def expire do
     flow = flow_id()
@@ -398,6 +490,8 @@ defmodule HalC2.ProviderAuthModePropTest do
       )
   end
 
+  defp short(:ok), do: :ok
+  defp short({:error, reason}) when is_atom(reason), do: {:error, reason}
   defp short({:ok, %{"phase" => phase}}), do: {:ok, phase}
   defp short({:error, %{"detail" => detail}}), do: {:error, detail}
 
