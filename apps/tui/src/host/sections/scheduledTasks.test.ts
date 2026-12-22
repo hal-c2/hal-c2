@@ -75,6 +75,53 @@ describe("saving a task whose trigger has no form here", () => {
   });
 });
 
+describe("saving a task's destination", () => {
+  const task = {
+    id: "t",
+    title: "T",
+    prompt: "P",
+    enabled: true,
+    schedule: { type: "interval", everyMs: 3_600_000 },
+    projectId: "api",
+    threadId: "thread-old",
+    threadMode: "continue",
+    workspaceStrategy: { type: "root" },
+    modelSelection: { instanceId: "codex", model: "gpt-x" },
+  } as unknown as ScheduledTask;
+  const inputOf = (draft: ReturnType<typeof taskToDraft>) => {
+    const saved = draftToUpsert(draft);
+    return "input" in saved ? (saved.input as Record<string, unknown>) : {};
+  };
+
+  it("sends the mode but not the thread it was read with", () => {
+    const input = inputOf(taskToDraft(task));
+    expect(input.threadMode).toBe("continue");
+    expect("threadId" in input).toBe(false);
+  });
+
+  it("sends the thread that was picked", () => {
+    const input = inputOf({ ...taskToDraft(task), pickedThreadId: "thread-new" });
+    expect(input.threadId).toBe("thread-new");
+  });
+
+  it("unbinds the thread for a new thread each run", () => {
+    const input = inputOf({ ...taskToDraft(task), threadMode: "new_thread" });
+    expect(input.threadMode).toBe("new_thread");
+    expect(input.threadId).toBeNull();
+  });
+
+  it("keeps the fields the editor does not show", () => {
+    const once = { ...task, schedule: { type: "once", at: "2027-01-01T09:00:00.000Z" } };
+    const input = inputOf(taskToDraft(once as unknown as ScheduledTask));
+    expect("schedule" in input).toBe(false);
+  });
+
+  it("offers a webhook as a new task's trigger", () => {
+    const input = inputOf({ ...taskToDraft(task), scheduleMode: "webhook" });
+    expect(input.schedule).toEqual({ type: "webhook" });
+  });
+});
+
 describe("the webhook address row", () => {
   /** A host on a fake MC whose settings document is `document`; `fail` makes a write refuse. */
   function addressHost(document: { settings: Record<string, unknown>; version: number }) {
