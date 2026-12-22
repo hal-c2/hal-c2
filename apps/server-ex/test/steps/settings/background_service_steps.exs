@@ -890,6 +890,47 @@ defmodule HalC2.Steps.Settings.BackgroundService do
     assert context.service_boot[:host] == nil
     refute System.get_env("PATH") =~ "/nowhere"
     assert System.get_env("HAL_C2_MC_HOST") == nil
+
+    # Nor can the file move the folders of a service whose home is the default one.
+    for name <- ~w(HAL_C2_WAIT_FOR_HOME HAL_C2_MC_HOME), do: World.put_os_env(name, nil)
+    context = Storage.service(context, "install")
+    folders = Storage.as_release(&HalC2.Paths.dirs/0)
+    file = Path.join(folders.config, "service.env")
+    File.mkdir_p!(Path.dirname(file))
+    lines = for name <- ["HOME", "XDG_DATA_HOME"], do: "#{name}=/nowhere\n"
+    File.write!(file, ["#{context.env_name}=http://default.example\n" | lines])
+
+    boot = boot_service(context)
+    assert System.get_env(context.env_name) == "http://default.example"
+    env = System.get_env()
+    assert HalC2.Paths.mc_dirs(boot[:home], env, HalC2.Paths.user_home()) == folders
+    context
+  end
+
+  # A PEM key, as upstream #35976 split it, with both kinds of quote and a line that looks
+  # like a setting.
+  step "service.env contains a quoted multiline variable alongside another setting", context do
+    home = Mc.tmp_dir(context.mc, "srv-home")
+    file = Path.join([home, "config", "service.env"])
+    File.mkdir_p!(Path.dirname(file))
+    key = "-----BEGIN KEY-----\nit's \"quoted\" # here\nHTTPS_PROXY=no\n-----END KEY-----\n"
+    quoted = String.replace(key, ~s("), ~S(\"))
+    text = "SIGNING_KEY=\"#{quoted}\"\nHTTPS_PROXY=http://proxy.example:3128\n"
+    File.write!(file, text)
+
+    context = Storage.service(context, ["install", "--home-dir", home])
+    vars = %{"SIGNING_KEY" => key, "HTTPS_PROXY" => "http://proxy.example:3128"}
+    Map.merge(context, %{env_file: file, env_text: text, env_vars: vars})
+  end
+
+  step "the MC starts as the background service", context do
+    for name <- Map.keys(context.env_vars), do: World.put_os_env(name, nil)
+    boot_service(context)
+    context
+  end
+
+  step "it has both variables, the multiline one with its newlines and quotes intact", context do
+    assert Map.take(System.get_env(), Map.keys(context.env_vars)) == context.env_vars
     context
   end
 
@@ -951,7 +992,7 @@ defmodule HalC2.Steps.Settings.BackgroundService do
   end
 
   # The config a release boots with under the installed unit: its variables, and the home
-  # its command names, which `hal-c2-data-dir` puts in the environment.
+  # its command names, if any, which `hal-c2-data-dir` puts in the environment.
   defp boot_service(context) do
     unit = File.read!(unit_path(context))
     env = unit |> Storage.unit_env() |> Map.new()
@@ -960,7 +1001,13 @@ defmodule HalC2.Steps.Settings.BackgroundService do
         do: World.put_os_env(name, env[name])
 
     [exec] = SystemdUnit.values(unit, "ExecStart")
-    ["--home-dir", home] = exec |> SystemdUnit.exec() |> Enum.take(-2)
+
+    home =
+      case exec |> SystemdUnit.exec() |> Enum.take(-2) do
+        ["--home-dir", home] -> home
+        _ -> nil
+      end
+
     World.put_os_env("HAL_C2_MC_HOME", home)
     Storage.boot_config(:prod)
   end

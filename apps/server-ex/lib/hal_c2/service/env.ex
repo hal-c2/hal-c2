@@ -14,9 +14,13 @@ defmodule HalC2.Service.Env do
 
   # What the unit, the service manager and the release's scripts set for the MC. The
   # address is `install --lan`'s to choose, so `status` never says "this machine only" of
-  # an MC the network reaches.
+  # an MC the network reaches. The folders are the user's (every variable `HalC2.Paths`
+  # reads one from), so the MC of a default home finds its files, this one among them,
+  # where `status`, `doctor` and the next MC look for them.
   @own ~w(PATH HAL_C2_HOME HAL_C2_MC_HOME HAL_C2_MC_HOST HAL_C2_HOST HAL_C2_SERVICE
-          HAL_C2_WAIT_FOR_HOME NOTIFY_SOCKET)
+          HAL_C2_WAIT_FOR_HOME NOTIFY_SOCKET
+          HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME XDG_RUNTIME_DIR
+          USERPROFILE APPDATA LOCALAPPDATA HAL_C2_TMPDIR T3CODE_HOME T3_HOME)
 
   @doc "Where the file of the MC of `home` (`HalC2.Paths`) is."
   def path(home) do

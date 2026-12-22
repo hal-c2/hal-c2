@@ -19,6 +19,10 @@ defmodule HalC2.ServicePropTest do
   nobody is logged in at the Mac fails at its last step, and the agent it wrote starts at
   the next login.
 
+  Each home's `service.env` is the user's: no command changes it, and the MC of that home
+  reads from it what they wrote, except what the service sets for itself, so no file moves
+  the folders of a default home.
+
   A unit T3 Code left is any home's to remove or replace, and says nothing about who can
   reach it. The other home's name ends in a space, which every command keeps.
   """
@@ -99,7 +103,8 @@ defmodule HalC2.ServicePropTest do
   # service manager runs it; `throttled` whether systemd refuses starts until reset;
   # `pending` the homes marked as waiting for a restart, with the version they wait for;
   # `ran` the version each home's service last ran; `updating` the homes an update is
-  # restarting.
+  # restarting; `env` the `service.env` the user wrote for a home, as `{name, quote, value}`
+  # lines.
   def initial_state, do: initial_state(:linux)
 
   def initial_state(platform),
@@ -110,7 +115,8 @@ defmodule HalC2.ServicePropTest do
       throttled: false,
       pending: %{},
       ran: %{},
-      updating: MapSet.new()
+      updating: MapSet.new(),
+      env: %{}
     }
 
   def command(state) do
@@ -139,12 +145,31 @@ defmodule HalC2.ServicePropTest do
       {2, {:call, __MODULE__, :uninstall, [home]}},
       {3, {:call, __MODULE__, :status, [home]}},
       {1, {:call, __MODULE__, :crash, []}},
-      {2, {:call, __MODULE__, :t3_code, [state.platform]}}
+      {2, {:call, __MODULE__, :t3_code, [state.platform]}},
+      {2, {:call, __MODULE__, :write_env, [home, list(env_line())]}},
+      {3, {:call, __MODULE__, :read_env, [home]}}
       | own
     ])
   end
 
   defp version, do: oneof(["1.3.0", "1.4.0", "1.10.0"])
+
+  # Variables of the user's, and ones the service or `HalC2.Paths` would read.
+  @users ~w(HTTPS_PROXY SIGNING_KEY)
+  @services ~w(PATH HAL_C2_HOME HAL_C2_MC_HOST RELEASE_COOKIE HOME XDG_CONFIG_HOME
+               XDG_DATA_HOME LOCALAPPDATA HAL_C2_TMPDIR)
+
+  defp env_line do
+    name = oneof(@users ++ @services)
+    plain = oneof(["/nowhere", "http://proxy:3128/a#b", "two words"])
+    key = oneof(["-----BEGIN-----\nPATH=/x\n-----END-----\n", "a \"b\" \\ c\n# d", ""])
+
+    oneof([
+      {name, "", plain},
+      {name, "'", oneof([plain, key])},
+      {name, "\"", oneof([plain, key])}
+    ])
+  end
 
   defp unit_version(%{unit: nil}), do: nil
   defp unit_version(%{unit: unit}), do: unit.version
@@ -238,6 +263,9 @@ defmodule HalC2.ServicePropTest do
 
   def next_state(state, _result, {:call, _, :update, [home, false]}),
     do: %{state | updating: MapSet.delete(state.updating, home)}
+
+  def next_state(state, _result, {:call, _, :write_env, [home, lines]}),
+    do: %{state | env: Map.put(state.env, home, lines)}
 
   def next_state(state, _result, {:call, _, :crash, []}), do: %{state | active: false}
   def next_state(state, _result, {:call, _, :throttle, []}), do: %{state | throttled: true}
@@ -350,8 +378,15 @@ defmodule HalC2.ServicePropTest do
       String.contains?(text, says)
   end
 
+  def postcondition(state, {:call, _, :read_env, [home]}, {vars, text, moved}) do
+    lines = state.env[home]
+    users = for {name, _quote, value} <- lines || [], name in @users, into: %{}, do: {name, value}
+
+    vars == {:ok, users} and text == (lines && env_text(lines)) and moved == []
+  end
+
   def postcondition(_state, {:call, _, event, _}, _result)
-      when event in [:crash, :throttle, :login, :boot, :update, :t3_code],
+      when event in [:crash, :throttle, :login, :boot, :update, :t3_code, :write_env],
       do: true
 
   defp refusal?(:update_pending, _state, _home, _version, result),
@@ -410,6 +445,35 @@ defmodule HalC2.ServicePropTest do
   def update(home, false), do: File.rm(outcome(home))
 
   defp outcome(home), do: Path.join([dir(home), "data", "upgrades", "outcome.json"])
+
+  # The user edits the `service.env` of `home`.
+  def write_env(home, lines) do
+    path = HalC2.Service.Env.path({:mc, dir(home)})
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, env_text(lines))
+  end
+
+  # What `home`'s MC reads from its file, the file as it is, and the default homes whose
+  # folders those variables would move.
+  def read_env(home) do
+    {:ok, vars} = read = HalC2.Service.Env.vars({:mc, dir(home)})
+
+    text =
+      case File.read(HalC2.Service.Env.path({:mc, dir(home)})) do
+        {:ok, text} -> text
+        {:error, :enoent} -> nil
+      end
+
+    folders = &HalC2.Paths.mc_dirs(&1, &2, "/home/sam")
+    {read, text, for(at <- [nil, :dev], folders.(at, vars) != folders.(at, %{}), do: at)}
+  end
+
+  defp env_text(lines) do
+    Enum.map_join(lines, "# the user's\n", fn
+      {name, "\"", value} -> "#{name}=\"#{String.replace(value, ["\\", "\""], &"\\#{&1}")}\"\n"
+      {name, quote, value} -> "export #{name}=#{quote}#{value}#{quote}\n"
+    end)
+  end
 
   # An install on a systemd without a user manager, which it then has again.
   def install_without_user_manager(home, lan) do

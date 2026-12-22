@@ -624,13 +624,13 @@ Feature: Background activity and the background service
 
   # Upstream #34524: Windows hosts can install and run the background service via Task Scheduler so remote Update reaches them.
     # Upstream #35976: updating service.env split or corrupted quoted multiline values (such as
-    # PEM keys or certificates) when rewriting the file line by line.
-    @backlog @mc @priority-low
-    Scenario: Updating service.env preserves quoted multiline environment values intact
+    # PEM keys or certificates) when rewriting the file line by line. The MC only reads it.
+    @mc @priority-low
+    Scenario: A quoted multiline value in service.env reaches the MC intact
       Given service.env contains a quoted multiline variable alongside another setting
-      When the MC updates another key in service.env
-      Then the quoted multiline value is preserved intact without corrupting its newlines or quotes
-
+      When the MC starts as the background service
+      Then it has both variables, the multiline one with its newlines and quotes intact
+      And the file is left as it was
 
     # Upstream #25237: after another server claimed the home directory, the background service launcher stayed idle forever even after the other server exited.
     @backlog @mc

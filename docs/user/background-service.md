@@ -73,7 +73,9 @@ CA_CERT="-----BEGIN CERTIFICATE-----
 ```
 
 A quoted value may span lines. The service's own `PATH`, its home and the address it
-answers on cannot be set there; use `--home-dir` and `--lan` for the last two.
+answers on cannot be set there; use `--home-dir` and `--lan` for the last two. Nor can
+variables that choose a folder, such as `HOME`, `XDG_DATA_HOME` or `HAL_C2_TMPDIR`; the
+folder for temporary files is in Settings > Storage.
 
 ## Drive threads from a script
 
