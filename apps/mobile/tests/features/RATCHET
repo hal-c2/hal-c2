@@ -7,6 +7,7 @@ composer/model-and-mode.feature: A model picked in the composer runs the next tu
 composer/model-and-mode.feature: A new thread says which permissions its first message uses
 composer/model-and-mode.feature: A newly chosen model starts with its own traits
 composer/model-and-mode.feature: A started thread always names its permissions
+composer/model-and-mode.feature: The model picker says which version an alias runs
 composer/model-and-mode.feature: The phone's back leaves the permissions menu before the model control
 composer/model-and-mode.feature: Typing after choosing a new thread's permissions writes the prompt
 composer/prompt-links.feature: A prompt link asks before replacing what the user already wrote
@@ -1273,6 +1274,7 @@ timeline/streaming.feature: A message says when it was sent, in the time format 
 timeline/streaming.feature: A message says when it was sent, in the time format the user chose [locale, 9:05 AM]
 timeline/streaming.feature: A reply that finishes while the connection is down is caught up
 timeline/streaming.feature: A running turn shows how long the agent has been working
+timeline/streaming.feature: A settled turn names the model that answered it
 timeline/streaming.feature: A stopped turn says who stopped it [after 40 seconds, You stopped after 40s]
 timeline/streaming.feature: A stopped turn says who stopped it [before it did any work, You stopped this response]
 timeline/streaming.feature: A thread that falls behind is caught up from the MC
@@ -1281,6 +1283,7 @@ timeline/streaming.feature: A thread with no conversation yet suggests what to a
 timeline/streaming.feature: A turn interrupted in this session stays open
 timeline/streaming.feature: A turn that is still streaming a reply is not folded
 timeline/streaming.feature: A turn that only compacted the context has nothing to fold
+timeline/streaming.feature: A turn that ran on the model picked names no other
 timeline/streaming.feature: Finished reasoning is labelled by what was thought
 timeline/streaming.feature: Only a turn's last reply carries its time and actions
 timeline/streaming.feature: Reasoning shows while it is written
