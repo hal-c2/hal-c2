@@ -80,7 +80,8 @@ Rectangle {
         property bool recording: false
         signal recorded(string key)
 
-        implicitWidth: 150
+        // Wide enough for the longest chord it shows, at any text size.
+        implicitWidth: Math.max(150, Math.ceil(chord.implicitWidth) + 2 * Theme.space.sm)
         implicitHeight: Theme.control.md
         radius: Theme.radiusMd
         color: Theme.palette.color("inputSurface", "#18181b")
@@ -94,6 +95,8 @@ Rectangle {
             recording = false
 
         Label {
+            id: chord
+
             anchors.fill: parent
             anchors.leftMargin: Theme.space.sm
             anchors.rightMargin: Theme.space.sm
@@ -488,9 +491,13 @@ Rectangle {
                     width: parent.width - 2 * Theme.space.sm
                     spacing: Theme.space.xs
 
-                    RowLayout {
+                    GridLayout {
+                        id: mainLine
+
                         Layout.fillWidth: true
-                        spacing: Theme.space.sm
+                        columns: Pages.stacks(rowColumn.width, controls.lineWidth, Theme.type.body.size) ? 1 : 2
+                        columnSpacing: Theme.space.sm
+                        rowSpacing: Theme.space.xs
 
                         Item {
                             Layout.fillWidth: true
@@ -546,55 +553,62 @@ Rectangle {
                             }
                         }
 
-                        KeyRecorder {
-                            id: keyField
-                            objectName: "keyField"
-                            activeFocusOnTab: row.inside
-                            // Before the first control is the list again.
-                            Keys.onBacktabPressed: row.leave()
-                            bindingName: row.binding
-                            key: row.keyDraft
-                            label: row.labelDraft
-                            onRecorded: next => {
-                                row.keyDraft = next;
-                                row.labelDraft = Keybindings.keyLabel(next);
+                        SettingsControls {
+                            id: controls
+
+                            Layout.fillWidth: mainLine.columns === 1
+                            Layout.preferredWidth: lineWidth
+
+                            KeyRecorder {
+                                id: keyField
+                                objectName: "keyField"
+                                activeFocusOnTab: row.inside
+                                // Before the first control is the list again.
+                                Keys.onBacktabPressed: row.leave()
+                                bindingName: row.binding
+                                key: row.keyDraft
+                                label: row.labelDraft
+                                onRecorded: next => {
+                                    row.keyDraft = next;
+                                    row.labelDraft = Keybindings.keyLabel(next);
+                                }
                             }
-                        }
 
-                        ShellButton {
-                            id: save
-                            objectName: "save"
-                            activeFocusOnTab: row.inside
-                            visible: row.dirty
-                            primary: true
-                            enabled: disabledReason.length === 0
-                            disabledReason: page.unsavable(row.keyDraft, rowWhen.problem)
-                            text: Keybindings.saving ? qsTr("Saving") : qsTr("Save")
-                            onClicked: Keybindings.save(row.modelData.command, row.keyDraft, rowWhen.text, row.modelData)
-                        }
+                            ShellButton {
+                                id: save
+                                objectName: "save"
+                                activeFocusOnTab: row.inside
+                                visible: row.dirty
+                                primary: true
+                                enabled: disabledReason.length === 0
+                                disabledReason: page.unsavable(row.keyDraft, rowWhen.problem)
+                                text: Keybindings.saving ? qsTr("Saving") : qsTr("Save")
+                                onClicked: Keybindings.save(row.modelData.command, row.keyDraft, rowWhen.text, row.modelData)
+                            }
 
-                        ShellButton {
-                            id: reset
-                            objectName: "reset"
-                            activeFocusOnTab: row.inside
-                            visible: row.modelData.canReset
-                            subtle: true
-                            enabled: !Keybindings.saving
-                            disabledReason: page.savingReason
-                            text: qsTr("Reset to default")
-                            onClicked: Keybindings.reset(row.modelData)
-                        }
+                            ShellButton {
+                                id: reset
+                                objectName: "reset"
+                                activeFocusOnTab: row.inside
+                                visible: row.modelData.canReset
+                                subtle: true
+                                enabled: !Keybindings.saving
+                                disabledReason: page.savingReason
+                                text: qsTr("Reset to default")
+                                onClicked: Keybindings.reset(row.modelData)
+                            }
 
-                        ShellButton {
-                            id: remove
-                            objectName: "remove"
-                            activeFocusOnTab: row.inside
-                            visible: row.modelData.canRemove
-                            subtle: true
-                            enabled: !Keybindings.saving
-                            disabledReason: page.savingReason
-                            text: qsTr("Remove")
-                            onClicked: Keybindings.remove(row.modelData)
+                            ShellButton {
+                                id: remove
+                                objectName: "remove"
+                                activeFocusOnTab: row.inside
+                                visible: row.modelData.canRemove
+                                subtle: true
+                                enabled: !Keybindings.saving
+                                disabledReason: page.savingReason
+                                text: qsTr("Remove")
+                                onClicked: Keybindings.remove(row.modelData)
+                            }
                         }
                     }
 

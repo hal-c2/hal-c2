@@ -78,23 +78,18 @@ Item {
                     width: parent.width
                     spacing: Theme.space.xxs
 
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: Theme.space.xs
+                    SettingsTitle {
+                        id: titleLine
 
-                        Label {
-                            Layout.fillWidth: true
-                            Layout.maximumWidth: Math.ceil(implicitWidth)
-                            text: row.spec.title
-                            color: row.foreground
-                            font.pixelSize: Theme.type.body.size
-                            font.weight: Font.Medium
-                            wrapMode: Text.Wrap
-                        }
+                        Layout.fillWidth: true
+                        text: row.spec.title
+                        color: row.foreground
 
                         Label {
                             objectName: "mixed"
                             visible: row.mixed
+                            height: titleLine.lineHeight
+                            verticalAlignment: Text.AlignVCenter
                             text: qsTr("Mixed")
                             color: row.muted
                             font.pixelSize: Theme.type.meta.size
@@ -113,8 +108,6 @@ Item {
                             ToolTip.text: qsTr("Reset to default")
                             onClicked: Settings.reset(row.spec.key)
                         }
-
-                        Item { Layout.fillWidth: true }
                     }
 
                     Label {

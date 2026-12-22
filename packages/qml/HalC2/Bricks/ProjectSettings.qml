@@ -68,21 +68,13 @@ SettingsPage {
                 width: parent.width
                 spacing: Theme.space.xxs
 
-                RowLayout {
+                SettingsTitle {
                     id: heading
 
                     Layout.fillWidth: true
                     spacing: Theme.space.sm
-
-                    Label {
-                        Layout.fillWidth: true
-                        Layout.maximumWidth: Math.ceil(implicitWidth)
-                        text: row.title
-                        color: row.project.foreground
-                        font.pixelSize: Theme.type.body.size
-                        font.weight: Font.Medium
-                        wrapMode: Text.Wrap
-                    }
+                    text: row.title
+                    color: row.project.foreground
 
                     ShellButton {
                         objectName: "reset"
@@ -91,8 +83,6 @@ SettingsPage {
                         text: row.project.projectScope ? qsTr("Inherit") : qsTr("Reset")
                         onClicked: row.project.send("reset", { key: row.resetKey })
                     }
-
-                    Item { Layout.fillWidth: true }
                 }
 
                 Label {

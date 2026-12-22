@@ -142,7 +142,6 @@ Rectangle {
 
                     Label {
                         Layout.fillWidth: true
-                        Layout.maximumWidth: 560
                         text: page.settings?.message ?? ""
                         color: page.muted
                         font.pixelSize: Theme.type.body.size

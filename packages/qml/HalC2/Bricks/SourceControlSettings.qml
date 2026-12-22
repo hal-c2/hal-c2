@@ -81,20 +81,11 @@ SettingsPage {
                 Layout.fillWidth: true
                 spacing: Theme.space.xxs
 
-                RowLayout {
-                    id: titleLine
-
+                SettingsTitle {
                     Layout.fillWidth: true
                     spacing: Theme.space.sm
-
-                    Label {
-                        Layout.maximumWidth: titleLine.width
-                        text: row.title
-                        color: row.sourceControl.foreground
-                        font.pixelSize: Theme.type.body.size
-                        font.weight: Font.Medium
-                        wrapMode: Text.Wrap
-                    }
+                    text: row.title
+                    color: row.sourceControl.foreground
 
                     ShellButton {
                         objectName: "reset"
@@ -103,12 +94,12 @@ SettingsPage {
                         text: row.sourceControl.projectScope ? qsTr("Inherit") : qsTr("Reset")
                         onClicked: row.sourceControl.send("reset", { key: row.resetKey })
                     }
-
-                    Item { Layout.fillWidth: true }
                 }
 
                 Label {
                     objectName: "mixed"
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
                     visible: row.mixed
                     text: qsTr("Mixed across selected machines")
                     color: row.sourceControl.warning

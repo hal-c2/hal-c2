@@ -133,7 +133,7 @@ SettingsPage {
     }
 
     // Figures in columns, `figureWidth` each.
-    component Figures: RowLayout {
+    component Figures: Row {
         id: figures
 
         property var values: []
@@ -148,7 +148,7 @@ SettingsPage {
             Label {
                 required property var modelData
 
-                Layout.preferredWidth: figures.figureWidth
+                width: figures.figureWidth
                 text: modelData
                 elide: Text.ElideRight
                 color: figures.tint

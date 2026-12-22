@@ -14,7 +14,7 @@ Item {
     default property alias actions: controls.data
     readonly property string text: qsTr("Settings / %1").arg(section)
 
-    readonly property real titleWidth: prefix.implicitWidth + Theme.space.sm + sectionLabel.implicitWidth
+    readonly property real titleWidth: Math.ceil(prefix.implicitWidth) + Theme.space.sm + sectionLabel.implicitWidth
     readonly property bool wraps: controls.lineWidth > 0 && width < titleWidth + Theme.space.sm + controls.lineWidth
 
     objectName: "settingsBreadcrumb"
@@ -38,7 +38,7 @@ Item {
     Label {
         id: sectionLabel
 
-        x: prefix.visible ? prefix.implicitWidth + Theme.space.sm : 0
+        x: prefix.visible ? Math.ceil(prefix.implicitWidth) + Theme.space.sm : 0
         width: crumb.width - x - (crumb.wraps || controls.lineWidth === 0 ? 0 : controls.lineWidth + Theme.space.sm)
         text: crumb.section
         color: Theme.palette.color("ink", "#e4e4e7")

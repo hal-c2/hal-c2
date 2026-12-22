@@ -25,19 +25,10 @@ GridLayout {
         Layout.fillWidth: true
         spacing: Theme.space.xxs
 
-        RowLayout {
+        SettingsTitle {
             Layout.fillWidth: true
-            spacing: Theme.space.xs
-
-            Label {
-                Layout.fillWidth: true
-                Layout.maximumWidth: Math.ceil(implicitWidth)
-                text: row.spec.title
-                color: Theme.palette.color("ink", "#e4e4e7")
-                font.pixelSize: Theme.type.body.size
-                font.weight: Font.Medium
-                wrapMode: Text.Wrap
-            }
+            text: row.spec.title
+            color: Theme.palette.color("ink", "#e4e4e7")
 
             ShellButton {
                 objectName: "reset"
@@ -50,8 +41,6 @@ GridLayout {
                 Accessible.name: qsTr("Reset text generation model to default")
                 onClicked: Shell.dispatch("textGeneration.reset")
             }
-
-            Item { Layout.fillWidth: true }
         }
 
         Label {

@@ -8,7 +8,8 @@ import HalC2.Shell
 // for a solid error fill (a destructive confirm); `iconName` is a
 // lucide id drawn before the text, `chevron` appends the menu chevron. A
 // button with only an icon or only the chevron names itself on hover from its
-// accessible name; `toolTip` says something else, or names a button that has text.
+// accessible name, and one whose text is cut says it whole; `toolTip` says
+// something else, or names a button that has text.
 // `disabledReason` says why it cannot be pressed: while it is disabled, the tip
 // on hover and what a screen reader adds to its name.
 Button {
@@ -59,7 +60,7 @@ Button {
     scale: down ? 0.97 : 1
     opacity: enabled ? 1 : 0.64
     ToolTip.visible: hovered && ToolTip.text.length > 0
-    ToolTip.text: !enabled && disabledReason.length > 0 ? disabledReason : toolTip.length > 0 ? toolTip : iconOnly || chevronOnly ? Accessible.name : ""
+    ToolTip.text: !enabled && disabledReason.length > 0 ? disabledReason : toolTip.length > 0 ? toolTip : iconOnly || chevronOnly ? Accessible.name : label.truncated ? text : ""
     ToolTip.delay: 400
     Accessible.description: enabled ? "" : disabledReason
     // A press puts the tip away until the pointer leaves and comes back.
@@ -103,6 +104,8 @@ Button {
             }
 
             Text {
+                id: label
+
                 text: control.keptEnd.length > 0 ? control.text.slice(0, -control.keptEnd.length).trim() : control.text
                 font: control.font
                 color: control.tint

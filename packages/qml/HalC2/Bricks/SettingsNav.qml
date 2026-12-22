@@ -273,7 +273,7 @@ Rectangle {
 
                     width: parent.width
                     // TODO(hal-c2/ljos-ui#1303): follow macOS NSTableViewDefaultSizeMode (24 / 28 / 32) once exposed.
-                    implicitHeight: isResult ? Math.max(nav.controlHeight + Theme.type.caption.lineHeight + Theme.space.xs, implicitContentHeight + topPadding + bottomPadding) : nav.controlHeight
+                    implicitHeight: Math.max(nav.controlHeight + (isResult ? Theme.type.caption.lineHeight + Theme.space.xs : 0), implicitContentHeight + topPadding + bottomPadding)
                     topPadding: 4
                     bottomPadding: 4
                     leftPadding: 16
@@ -332,7 +332,8 @@ Rectangle {
                                     text: row.isResult ? row.modelData.title : row.modelData.label
                                     color: row.emphasized ? nav.selectedForeground : nav.foreground
                                     font.pixelSize: Theme.type.body.size
-                                    elide: Text.ElideRight
+                                    // Larger text takes a second line, not an ellipsis.
+                                    wrapMode: Text.Wrap
                                 }
                             }
 
@@ -350,7 +351,7 @@ Rectangle {
                                     text: row.isResult ? row.modelData.sectionLabel : ""
                                     color: row.emphasized ? nav.selectedForeground : nav.muted
                                     font.pixelSize: Theme.type.caption.size
-                                    elide: Text.ElideRight
+                                    wrapMode: Text.Wrap
                                 }
                             }
                         }
