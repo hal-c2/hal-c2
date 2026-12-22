@@ -425,7 +425,9 @@ Item {
                     Layout.fillHeight: true
                     clip: true
                     model: page.issues
-                    currentIndex: page.issues.findIndex(each => each.key === page.selected)
+                    // Picked once the list has room to show it: a list without any would
+                    // scroll the row's end into view, and open past it.
+                    currentIndex: height > 0 ? page.issues.findIndex(each => each.key === page.selected) : -1
                     keyNavigationEnabled: true
                     boundsBehavior: Flickable.StopAtBounds
                     onCurrentIndexChanged: if (currentIndex >= 0 && activeFocus)
@@ -726,10 +728,8 @@ Item {
 
                                 StatusIcon {
                                     visible: run.modelData.status === "running" || run.modelData.status === "applying"
-                                    name: "circle-dashed"
-                                    motion: "spin"
+                                    agentState: "working"
                                     size: Theme.icon.sm
-                                    color: Theme.palette.color("info", "#3b82f6")
                                 }
 
                                 Text {

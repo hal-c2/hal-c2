@@ -88,7 +88,6 @@ Item {
     readonly property color muted: Theme.palette.color("textMuted", "#a1a1aa")
     readonly property color border: Theme.palette.color("border", "#27272a")
     readonly property color errorColor: Theme.palette.color("error", "#ef4444")
-    readonly property color infoColor: Theme.palette.color("info", "#3b82f6")
     readonly property color warningColor: Theme.palette.color("warning", "#f59e0b")
 
     function follow() {
@@ -522,7 +521,9 @@ Item {
                         Layout.fillHeight: true
                         clip: true
                         model: page.shown
-                        currentIndex: page.shown.findIndex(review => review.id === page.selected)
+                        // Picked once the list has room to show it: a list without any would
+                        // scroll the row's end into view, and open past it.
+                        currentIndex: height > 0 ? page.shown.findIndex(review => review.id === page.selected) : -1
                         keyNavigationEnabled: true
                         boundsBehavior: Flickable.StopAtBounds
                         onCurrentIndexChanged: if (currentIndex >= 0 && activeFocus)
@@ -563,10 +564,8 @@ Item {
                                     x: stateName.width + 6
                                     y: stateName.topPadding + (stateName.height - stateName.topPadding - stateName.bottomPadding - height) / 2
                                     visible: ["running", "queued", "publishing"].includes(entry.modelData.status)
-                                    name: "circle-dashed"
-                                    motion: entry.modelData.status === "queued" ? "pulse" : "spin"
+                                    agentState: entry.modelData.status === "queued" ? "queued" : "working"
                                     size: Theme.icon.sm
-                                    color: entry.modelData.status === "queued" ? page.muted : page.infoColor
                                 }
                             }
 

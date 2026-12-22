@@ -145,7 +145,7 @@ Item {
             const walk = item => {
                 if (!item.visible)
                     return;
-                if (item.motion !== undefined && item.name === "circle-dashed")
+                if (item.motion !== undefined && item.agentState !== undefined)
                     found.push(item.motion);
                 for (const child of item.children)
                     walk(child);
@@ -165,6 +165,35 @@ Item {
                 reviews: []
             });
             tryVerify(() => motions().length === 0);
+        }
+
+        function test_a_picked_review_shows_when_the_list_gets_its_height_late() {
+            load(page);
+            loader.item.anchors.fill = undefined;
+            loader.item.width = 900;
+            loader.item.height = 0;
+            loader.item.selected = "laptop|acme/api#1";
+            tryVerify(() => plugin.watchers["reviews"] !== undefined);
+            plugin.watchers["reviews"]({
+                watching: ["acme/api"],
+                unwatched: [],
+                activation: "selective",
+                reviews: Array.from({
+                    length: 20
+                }, (_, i) => Object.assign(review("waiting"), {
+                        key: "acme/api#" + (i + 1),
+                        number: i + 1
+                    }))
+            });
+            const list = find("codeReviewList");
+            tryCompare(list, "count", 20);
+            wait(0);
+            loader.item.height = 500;
+            tryVerify(() => list.currentItem !== null && list.height > 0);
+            compare(list.currentIndex, 0);
+            waitForRendering(list);
+            const top = list.currentItem.mapToItem(list, 0, 0).y;
+            verify(top >= 0 && top < list.height, "the picked review is at " + top);
         }
 
         function answers() {
