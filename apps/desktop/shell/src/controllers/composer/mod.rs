@@ -1593,34 +1593,6 @@ impl MissingLog {
     }
 }
 
-#[cfg(test)]
-mod missing_log_tests {
-    use super::MissingLog;
-
-    #[test]
-    fn a_missing_composer_logs_once_per_thread() {
-        let mut log = MissingLog::default();
-        assert!(log.due("env:a", true));
-        assert!(!log.due("env:a", true));
-        assert!(!log.due("env:a", true));
-        // Another thread missing its composer is its own line.
-        assert!(log.due("env:b", true));
-        assert!(!log.due("env:b", true));
-    }
-
-    #[test]
-    fn a_published_composer_or_a_route_away_rearms_the_log() {
-        let mut log = MissingLog::default();
-        assert!(log.due("env:a", true));
-        // A composer was published for it.
-        assert!(!log.due("env:a", false));
-        assert!(log.due("env:a", true));
-        // The route left the thread (a draft, or no thread at all).
-        assert!(!log.due("", false));
-        assert!(log.due("env:a", true));
-    }
-}
-
 /// The model a `selection-stale` refusal says the thread runs now.
 pub(super) fn stale_selection(detail: &Json) -> Obj {
     let now = as_object(&detail["modelSelection"]);
@@ -1648,4 +1620,32 @@ pub(super) fn same_selection(a: &Obj, b: &Obj) -> bool {
         (instance, field(selection, "model"), options)
     }
     normal(a) == normal(b)
+}
+
+#[cfg(test)]
+mod missing_log_tests {
+    use super::MissingLog;
+
+    #[test]
+    fn a_missing_composer_logs_once_per_thread() {
+        let mut log = MissingLog::default();
+        assert!(log.due("env:a", true));
+        assert!(!log.due("env:a", true));
+        assert!(!log.due("env:a", true));
+        // Another thread missing its composer is its own line.
+        assert!(log.due("env:b", true));
+        assert!(!log.due("env:b", true));
+    }
+
+    #[test]
+    fn a_published_composer_or_a_route_away_rearms_the_log() {
+        let mut log = MissingLog::default();
+        assert!(log.due("env:a", true));
+        // A composer was published for it.
+        assert!(!log.due("env:a", false));
+        assert!(log.due("env:a", true));
+        // The route left the thread (a draft, or no thread at all).
+        assert!(!log.due("", false));
+        assert!(log.due("env:a", true));
+    }
 }
