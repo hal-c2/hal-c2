@@ -1317,6 +1317,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       case "timeline.table.toggle":
         setView({ collapsedTables: toggled(view.collapsedTables, String(field(payload, "key"))) });
         return true;
+      case "timeline.code.wrap":
+        setView({ unwrappedCode: toggled(view.unwrappedCode, String(field(payload, "key"))) });
+        return true;
       case "timeline.diagram.toggle":
         setView({ diagramSources: toggled(view.diagramSources, String(field(payload, "key"))) });
         return true;

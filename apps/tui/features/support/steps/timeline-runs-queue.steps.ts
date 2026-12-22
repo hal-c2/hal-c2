@@ -11,6 +11,7 @@ import {
   message,
   openThread,
   plain,
+  recorded,
   settle,
   updateThread,
   type ThreadWorld,
@@ -166,6 +167,53 @@ step(
     expect(await snapshot(ctx)).toContain(`▤ ${name} · PDF · 2.0 MB`);
   },
 );
+
+// A kind a newer environment added: the projection carries it with its name and nothing else we use.
+step(
+  "the message carries an attachment of a kind a newer environment added",
+  async (ctx: ThreadWorld) => {
+    await openThread(ctx, {
+      ...thread(),
+      messages: [
+        message("m-1", "user", "Here it is", 1, {
+          attachments: [
+            {
+              type: "hologram",
+              id: "att-holo",
+              name: "scan.holo",
+              mimeType: "x/holo",
+              sizeBytes: 4096,
+            },
+          ],
+        } as never),
+      ],
+    } as never);
+  },
+);
+
+step("the message lists the attachment by its name", async (ctx: ThreadWorld) => {
+  const rows = itemsOf(ctx, "message").flatMap(linesOf);
+  expect(rows.some((row) => row.includes("scan.holo"))).toBe(true);
+  expect(await snapshot(ctx)).toContain("scan.holo");
+});
+
+step("there is nothing to open", async (ctx: ThreadWorld) => {
+  const entry = itemsOf(ctx, "message")
+    .flatMap((item) => item.lines)
+    .find((candidate) => plain(candidate.text).includes("scan.holo"));
+  expect(entry).toMatchObject({
+    action: null,
+    payload: null,
+    image: null,
+    parts: null,
+    right: null,
+  });
+  // A click on its name opens nothing.
+  const before = ctx.dispatched?.length ?? 0;
+  await clickText(ctx, "scan.holo");
+  expect(ctx.dispatched?.slice(before) ?? []).toEqual([]);
+  expect(recorded(ctx, "getAttachmentUrl")).toEqual([]);
+});
 
 // The size a sent attachment reads, for a file and for an image alike.
 const SIZED = new WeakMap<object, number>();

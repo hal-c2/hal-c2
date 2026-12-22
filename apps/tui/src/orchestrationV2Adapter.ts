@@ -844,6 +844,53 @@ function storedNoticeActivities(
   });
 }
 
+/**
+ * The notification rows of results still waiting to wake the agent: the MC has queued the
+ * run that delivers them but no turn item exists yet. The row names the worker and, as the
+ * notification row does once the run starts, opens the worker's thread.
+ */
+function waitingNoticeActivities(
+  projection: OrchestrationV2ThreadProjection,
+): OrchestrationThreadActivity[] {
+  const queued = new Set(
+    projection.runs.filter((run) => run.status === "queued").map((run) => run.id as string),
+  );
+  return projection.messages.flatMap((message, index) => {
+    const notification = message.notification;
+    if (notification == null || message.runId === null || !queued.has(message.runId)) return [];
+    const item = {
+      id: `turn-item:waiting-notice:${message.id}`,
+      threadId: message.threadId,
+      runId: message.runId,
+      nodeId: message.nodeId,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 0,
+      status: "completed",
+      title: null,
+      startedAt: message.createdAt,
+      completedAt: message.createdAt,
+      updatedAt: message.updatedAt,
+      type: "notification",
+      ...notification,
+      summary: `${notification.summary} · waiting to wake the agent`,
+    } as unknown as OrchestrationV2TurnItem;
+    const activity = presentActivity(
+      {
+        position: projection.visibleTurnItems.length + index,
+        visibility: "local",
+        sourceThreadId: message.threadId,
+        sourceItemId: item.id,
+        item,
+      },
+      projection,
+    );
+    return activity === null ? [] : [activity];
+  });
+}
+
 const isActiveRun = (run: OrchestrationV2ThreadProjection["runs"][number]) =>
   run.status === "preparing" ||
   run.status === "starting" ||
@@ -1050,6 +1097,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
         return activity === null ? [] : [activity];
       }),
       ...storedNoticeActivities(projection),
+      ...waitingNoticeActivities(projection),
       // The header's context meter reads the newest of these (src/contextWindow.ts).
       ...(contextUsage && providerThread
         ? [

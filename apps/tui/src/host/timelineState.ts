@@ -49,6 +49,7 @@ import { tableToCsv, tableToMarkdown } from "../markdownTable.ts";
 import { threadKey } from "./sidebarState.ts";
 import {
   chunk,
+  clipChunks,
   markdownBlockLines,
   type CodeColouring,
   markdownLines,
@@ -92,11 +93,14 @@ export interface TimelineView {
   readonly collapsedTables: ReadonlySet<string>;
   /** Mermaid diagrams shown as their source, as `<message id>:diagram:<n>`. */
   readonly diagramSources: ReadonlySet<string>;
+  /** Code blocks with line wrap off, their long lines cut at the edge, as `<message id>:code:<n>`. */
+  readonly unwrappedCode: ReadonlySet<string>;
 }
 
 export const EMPTY_TIMELINE_VIEW: TimelineView = {
   collapsedTables: new Set(),
   diagramSources: new Set(),
+  unwrappedCode: new Set(),
   expandedGroups: new Set(),
   expandedFolds: new Set(),
   expandedMessages: new Set(),
@@ -273,6 +277,9 @@ export interface TimelineInput {
   /** How this device writes times (default: the locale's). */
   readonly timestampFormat?: TimestampFormat;
 }
+
+const textCells = (text: StyledText) =>
+  text.chunks.reduce((sum, part) => sum + Bun.stringWidth(part.text), 0);
 
 const line = (
   text: StyledText,
@@ -771,6 +778,13 @@ export function attachmentLabel(attachment: Pick<ImageAttachment, "name" | "size
   return `${TOOL_ICONS.imageView.glyph} ${attachment.name} · ${attachmentSize(Math.max(1024, attachment.sizeBytes))}`;
 }
 
+/** What a sent attachment is called in its row; a kind this build does not know, just its name. */
+function attachmentRowLabel(attachment: ImageAttachment | FileAttachment): string {
+  if (attachment.type === "file") return fileLabel(attachment as FileAttachment);
+  if (attachment.type === "image") return attachmentLabel(attachment);
+  return `${FILE_GLYPH} ${(attachment as { name: string }).name}`;
+}
+
 /** The attachment's link part: its URL, or why there is none yet. */
 function attachmentLinkText(link: AttachmentPreview["link"]): string {
   if (link.state === "ready") return link.url;
@@ -808,6 +822,9 @@ function attachmentLines(
   lineWidth: number,
   ctx: RowContext,
 ): TimelineLine[] {
+  if (attachment.type !== "image" && attachment.type !== "file") {
+    return [line(styled(chunk(attachmentRowLabel(attachment), { fg: ctx.palette.dim })))];
+  }
   const file = attachment.type === "file";
   const { link, image } = ctx.attachments(attachment.id, file ? "file" : "image");
   const label = file ? fileLabel(attachment as FileAttachment) : attachmentLabel(attachment);
@@ -882,10 +899,14 @@ function pushFoldable(
   const message = row.message;
   const rawBody = message.text.trim().length > 0 ? message.text : "…";
   const body = linkifyTimelineUrls(rawBody);
-  // Images draw (when the terminal can) and files list; a kind this build does not know has nothing to show.
+  // Images draw (when the terminal can) and files list; a kind this build does not know is
+  // listed by its name alone, with nothing to open.
   const images: Array<ImageAttachment | FileAttachment> = [
     ...(message.attachments ?? []).filter((attachment) => attachment.type === "image"),
     ...(message.attachments ?? []).filter((attachment) => attachment.type === "file"),
+    ...(message.attachments ?? []).filter(
+      (attachment) => attachment.type !== "image" && attachment.type !== "file",
+    ),
   ] as never;
 
   if (message.role === "user") {
@@ -901,15 +922,7 @@ function pushFoldable(
             maxBubble,
             Math.max(
               images.reduce(
-                (max, attachment) =>
-                  Math.max(
-                    max,
-                    Bun.stringWidth(
-                      attachment.type === "file"
-                        ? fileLabel(attachment as FileAttachment)
-                        : attachmentLabel(attachment),
-                    ),
-                  ),
+                (max, attachment) => Math.max(max, Bun.stringWidth(attachmentRowLabel(attachment))),
                 0,
               ) +
                 2 +
@@ -1094,7 +1107,8 @@ function replyMetaLine(
 /**
  * A reply's Markdown as lines. A click on a code block copies its source; a
  * table is followed by a row that copies it as Markdown or CSV and cuts its
- * cells to one line or wraps them again. A Mermaid diagram is drawn in
+ * cells to one line or wraps them again. A code block with a line wider than the timeline
+ * wraps it, or with wrap off cuts it at the edge (the copy keeps the whole line). A Mermaid diagram is drawn in
  * characters when the MC can, its title switching to its source and back; a
  * click on it copies its source. What was just copied shows it. A finished one-line
  * shell block offers to run its command in the thread's terminal (shellRun.ts).
@@ -1122,13 +1136,21 @@ function replyLines(
     ctx.codeColours,
   );
   const lines: TimelineLine[] = [];
+  // Code blocks with a line wider than the timeline: the only ones wrap makes a difference to.
+  const wide = new Set(
+    blocks
+      .filter((block) => block.code && !block.diagram && textCells(block.text) > width)
+      .map((block) => block.code!.index),
+  );
   blocks.forEach((block, position) => {
     if (block.code) {
       const key = `${messageId}:code:${block.code.index}`;
+      const unwrapped = !block.diagram && ctx.view.unwrappedCode.has(key);
+      const shown = unwrapped ? clipChunks(block.text, width) : block.text;
       const text =
         ctx.copied === key
-          ? { chunks: block.text.chunks.map((part) => ({ ...part, fg: palette.success })) }
-          : block.text;
+          ? { chunks: shown.chunks.map((part) => ({ ...part, fg: palette.success })) }
+          : shown;
       const label = block.diagram ? "Diagram source" : "Code block";
       const command = runnableShellCommand(block.code, streaming);
       const toggle = command
@@ -1152,6 +1174,19 @@ function replyLines(
             }
           : null;
       lines.push(line(text, "timeline.copy", { key, text: block.code.source, label }, toggle));
+      // Under a code block with a line past the edge: whether that line wraps or is cut.
+      if (wide.has(block.code.index) && blocks[position + 1]?.code?.index !== block.code.index) {
+        lines.push({
+          ...line(styled(chunk(""))),
+          parts: [
+            {
+              text: styled(chunk(unwrapped ? "⇥ Wrap: off" : "↩ Wrap: on", { fg: palette.dim })),
+              action: "timeline.code.wrap",
+              payload: { key },
+            },
+          ],
+        });
+      }
       return;
     }
     lines.push(line(block.text));

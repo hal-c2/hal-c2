@@ -349,6 +349,15 @@ function cutCells(word: ReadonlyArray<TextChunk>, width: number): [TextChunk[], 
   return [head, []];
 }
 
+/** A styled line cut to `width` cells, an ellipsis marking what lies past the edge. */
+export function clipChunks(text: StyledText, width: number): StyledText {
+  const cells = text.chunks.reduce((sum, part) => sum + Bun.stringWidth(part.text), 0);
+  if (cells <= width) return text;
+  const [head] = cutCells(text.chunks, Math.max(0, width - 1));
+  const last = head.at(-1) ?? text.chunks[0]!;
+  return { chunks: [...head, { ...last, text: "…" }] };
+}
+
 const FENCE = /^[ \t]{0,3}(`{3,}|~{3,})/;
 const HEADING = /^[ \t]{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
 const LIST_ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;

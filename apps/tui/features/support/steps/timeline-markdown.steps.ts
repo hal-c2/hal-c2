@@ -163,6 +163,66 @@ step("the code block shows it was copied", async (ctx: MarkdownWorld) => {
   expect(await snapshot(ctx)).toContain("Code block copied.");
 });
 
+// Line wrap: a block with a line wider than the timeline wraps it, or with wrap off cuts it at
+// the edge (the toggle on the block's first line names the state; the copy keeps the whole line).
+const WORDS = Array.from({ length: 40 }, (_, index) => `word${String(index).padStart(2, "0")}`);
+const LONG_LINE = `const words = [${WORDS.map((word) => `"${word}"`).join(", ")}];`;
+
+/** The screen's rows that draw the long line: from its first word to its last. */
+async function longLineRows(ctx: MarkdownWorld): Promise<string[]> {
+  const rows = (await snapshot(ctx)).split("\n");
+  const start = rows.findIndex((row) => row.includes("const words"));
+  expect(start).toBeGreaterThan(-1);
+  const end = rows.findLastIndex((row) => row.includes("word"));
+  return rows.slice(start, end + 1).map((row) => row.trimEnd());
+}
+
+step("the agent's reply has a code block with a long line", async (ctx: MarkdownWorld) => {
+  await answer(ctx, `Here it is:\n\n\`\`\`ts\n${LONG_LINE}\nreturn words;\n\`\`\``);
+  // It starts wrapped, and says so.
+  const rows = await longLineRows(ctx);
+  expect(rows.length).toBeGreaterThan(1);
+  expect(await snapshot(ctx)).toContain("Wrap: on");
+});
+
+step("the user turns line wrap off for the code block", async (ctx: MarkdownWorld) => {
+  await clickText(ctx, "Wrap: on");
+});
+
+step("the long line scrolls sideways", async (ctx: MarkdownWorld) => {
+  const screen = await snapshot(ctx);
+  // The block says which state it is in.
+  expect(screen).toContain("Wrap: off");
+  expect(screen).not.toContain("Wrap: on");
+  // The long line is one row cut at the edge, the rest of the block under it.
+  const [long, ...rest] = screen.split("\n").filter((row) => row.includes("const words"));
+  expect(long).toContain("…");
+  expect(long).not.toContain("word39");
+  expect(rest).toEqual([]);
+  // Nothing of the line spills onto a row of its own.
+  expect(screen.split("\n").filter((row) => row.includes('"word')).length).toBe(1);
+  expect(screen).toContain("return words;");
+  // Cut on screen only: the code block still copies whole.
+  const code = codeLines(ctx);
+  expect(copyOf(code[0]!)!.text).toBe(`${LONG_LINE}\nreturn words;`);
+});
+
+step("the user turns line wrap on for the code block", async (ctx: MarkdownWorld) => {
+  await clickText(ctx, "Wrap: off");
+});
+
+step("the long line wraps", async (ctx: MarkdownWorld) => {
+  const screen = await snapshot(ctx);
+  expect(screen).toContain("Wrap: on");
+  expect(screen).not.toContain("Wrap: off");
+  // Every word of the line is drawn, over more than one row, and none is cut.
+  const rows = await longLineRows(ctx);
+  expect(rows.length).toBeGreaterThan(1);
+  for (const word of WORDS) expect(rows.join(" ")).toContain(`"${word}"`);
+  expect(rows.join("")).not.toContain("…");
+  expect(screen).toContain("return words;");
+});
+
 // --- code colours (OpenTUI's tree-sitter, host/codeColours.ts) ------------------------
 
 // Code in each language, opening with a keyword the language colours.
