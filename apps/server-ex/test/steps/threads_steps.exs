@@ -3187,6 +3187,14 @@ defmodule HalC2.Steps.Threads do
     context
   end
 
+  step "the user turns on auto-resume and snoozing for limited threads", context do
+    Mc.ensure(HalC2.Settings)
+    on = %{"autoResumeLimitedThreads" => true, "snoozeLimitedThreads" => true}
+    write_settings(context, on)
+    assert Map.take(HalC2.Settings.settings(), Map.keys(on)) == on
+    context
+  end
+
   step ~r/^the thread that delegated it is (?<state>archived|deleted|settled)$/,
        %{args: [put_away]} = context do
     id = World.thread_id(context, context.caller)

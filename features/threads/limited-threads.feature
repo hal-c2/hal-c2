@@ -475,6 +475,15 @@ Feature: Threads stopped by a usage limit
     When the user turns off snoozing until the reset for "Port tests"
     Then "Port tests" stays snoozed until 18:00
 
+  # Turning on "Snooze limited threads" moved every such snooze to the limit's reset.
+  @mc
+  Scenario: Snoozing limited threads by default leaves a snooze the user set by hand
+    Given "Port tests" stopped on a usage limit that resets at 14:00
+    And the user then snoozed "Port tests" until 18:00
+    When the user turns on auto-resume and snoozing for limited threads
+    Then "Port tests" is scheduled to resume at 14:00
+    And "Port tests" stays snoozed until 18:00
+
   # The other option is forgotten only when the choice is for a different stop, reset time or
   # agent.
   @mc

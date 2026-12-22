@@ -6034,9 +6034,10 @@ defmodule HalC2.Orchestration do
   # Choices about resuming a thread stopped on a usage limit (`HalC2.Orchestration.LimitRecovery`)
   # apply to the latest failed run and its reset only; snoozing to the reset sets the
   # thread's wake time, and turning it off, or leaving out one made for another agent,
-  # clears a wake time it set. The messages the
-  # stop held in the queue wait behind it and do not stand in the way; one queued since
-  # (it would start on its own) does.
+  # clears a wake time it set. The settings (`armedBySettings`) yield to the user: they
+  # change nothing about a stop that has a choice, and arm one whose snooze is still
+  # running without snoozing it. The messages the stop held in the queue wait behind it
+  # and do not stand in the way; one queued since (it would start on its own) does.
   defp limit_recovery(
          state,
          %{"type" => "thread.metadata.update", "limitRecovery" => update} = command,
@@ -6045,11 +6046,26 @@ defmodule HalC2.Orchestration do
        ) do
     previous = thread["limitRecovery"]
     now = JS.epoch_ms(at)
+    by_settings? = command["armedBySettings"] == true
+    until = JS.epoch_ms(thread["snoozedUntil"])
 
-    with :ok <- valid_limit_recovery(state, update, thread, now) do
+    # The thread's snooze is the one its recovery set, not one of the user's own.
+    own_snooze? =
+      previous["snooze"] == true and until != nil and until == JS.epoch_ms(previous["resetAt"])
+
+    same_stop? =
+      previous != nil and update != nil and previous["runId"] == update["runId"] and
+        previous["resetAt"] == update["resetAt"]
+
+    with :ok <- valid_limit_recovery(state, update, thread, now),
+         false <- by_settings? and same_stop? do
+      update =
+        if by_settings? and until != nil and until > now and not own_snooze?,
+          do: Map.put(update, "snooze", false),
+          else: update
+
       keep? =
-        previous != nil and update != nil and previous["runId"] == update["runId"] and
-          previous["resetAt"] == update["resetAt"] and
+        same_stop? and
           not HalC2.Orchestration.LimitRecovery.switched_agent?(previous, thread)
 
       recovery =
@@ -6066,14 +6082,16 @@ defmodule HalC2.Orchestration do
         recovery && recovery["snooze"] == true && JS.epoch_ms(recovery["resetAt"]) > now ->
           %{"snoozedUntil" => recovery["resetAt"], "snoozedAt" => at}
 
-        previous["snooze"] == true and thread["snoozedUntil"] != nil and
-            JS.epoch_ms(thread["snoozedUntil"]) == JS.epoch_ms(previous["resetAt"]) ->
+        own_snooze? ->
           %{"snoozedUntil" => nil, "snoozedAt" => nil}
 
         true ->
           %{}
       end
       |> Map.put("limitRecovery", recovery)
+    else
+      true -> %{}
+      {:error, _} = error -> error
     end
   end
 

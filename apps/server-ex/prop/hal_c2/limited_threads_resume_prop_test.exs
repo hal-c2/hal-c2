@@ -8,7 +8,9 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   sweep runs now or just after the reset; the MC stops after a sweep sent the resume
   and before the agent started it (its start held at the provider turn's start
   effect, as the MC records the run in that moment); the user cancels the resume at
-  the reset after a sweep decided on it and before it dispatched it; the user switches
+  the reset after a sweep decided on it and before it dispatched it; the user snoozes the
+  subagent, or makes a choice for its stop, after a sweep decided to arm it and before it
+  dispatched that; the user switches
   the subagent between two agents; the user chooses to resume or snooze until the
   reset, naming one option or both; the user snoozes the subagent until a time of their
   own past the reset, or wakes it by unsnoozing, pinning or settling and unsettling it;
@@ -24,8 +26,10 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   an update that leaves an option out keeps it only while the subagent is on that agent
   (#3680). The subagent is snoozed until the reset exactly while the choice that stands
   says so, so no wake time outlives its choice. A wake ends the choice's snooze for good,
-  and so does a snooze to another time, which only a new choice to snooze (the user's, or
-  the settings arming a stop that had none) moves and which a resume waits out.
+  and so does a snooze to another time, which only the user's own choice to snooze until
+  the reset moves and which a resume waits out: the settings arm a stop snoozed by hand
+  without snoozing it. They never replace a choice of the user's, one made since the sweep
+  decided to arm the stop included.
   """
 
   use ExUnit.Case, async: false
@@ -174,6 +178,8 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   # A choice made for the agent switched away from is where leaving an option out
   # matters, so an armed subagent is switched, and then mostly given a new choice. So is
   # a choice whose snooze the user ended, so a snoozed subagent is woken or moved often.
+  # A stop snoozed by hand before the settings arm it is where they must yield, so an
+  # unarmed one is snoozed often and seldom woken, and acted on as the sweep arms it.
   def command(state) do
     frequency(
       [
@@ -186,10 +192,18 @@ defmodule HalC2.LimitedThreadsResumePropTest do
         {1, {:call, __MODULE__, :restart, []}},
         {if(state.limited and state.armed != nil and not switched?(state), do: 5, else: 1),
          {:call, __MODULE__, :switch, [other(state.agent)]}},
-        {if(state.wake == nil, do: 1, else: 5),
+        {if(state.wake == nil or state.armed == nil, do: 1, else: 5),
          {:call, __MODULE__, :wake, [oneof([:unsnooze, :pin, :settle])]}},
-        {if(state.wake == :reset, do: 2, else: 1), {:call, __MODULE__, :snooze_by_hand, []}}
+        {cond do
+           state.limited and state.armed == nil and state.wake == nil -> 5
+           state.wake == :reset -> 2
+           true -> 1
+         end, {:call, __MODULE__, :snooze_by_hand, []}}
       ] ++
+        if(armable?(state),
+          do: [{4, {:call, __MODULE__, :act_between, [oneof([:snooze_by_hand, choice()])]}}],
+          else: []
+        ) ++
         if(state.limited,
           do: [
             {cond do
@@ -220,7 +234,7 @@ defmodule HalC2.LimitedThreadsResumePropTest do
 
   # A limited, unarmed subagent that the settings would arm on a sweep now.
   defp armable?(state),
-    do: state.limited and state.armed == nil and state.auto and state.caller == :live
+    do: match?({:arm, _, _}, expect(state, :now))
 
   # At least one of the two options, each on or off.
   defp choice do
@@ -249,6 +263,7 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   def precondition(state, {:call, _, :cancel_between, []}),
     do: expect(state, :reset) == :resume
 
+  def precondition(state, {:call, _, :act_between, [_]}), do: armable?(state)
   def precondition(_state, _call), do: true
 
   def next_state(state, _result, {:call, _, :limit, []}),
@@ -264,7 +279,7 @@ defmodule HalC2.LimitedThreadsResumePropTest do
 
   def next_state(state, _result, {:call, _, :sweep, [at]}) do
     case expect(state, at) do
-      {:arm, auto, snooze} -> armed(state, auto, snooze)
+      {:arm, auto, snooze} -> armed_by_settings(state, auto, snooze)
       :resume -> resumed(state)
       nil -> state
     end
@@ -274,6 +289,13 @@ defmodule HalC2.LimitedThreadsResumePropTest do
 
   def next_state(state, _result, {:call, _, :cancel_between, []}),
     do: next_state(state, nil, {:call, __MODULE__, :choose, [%{"autoResume" => false}]})
+
+  # The arm lands on what the user did first: a choice of theirs stands as it is.
+  def next_state(state, _result, {:call, _, :act_between, [act]}) do
+    {:arm, auto, snooze} = expect(state, :now)
+    acted = next_state(state, nil, act_call(act))
+    if acted.armed, do: acted, else: armed_by_settings(acted, auto, snooze)
+  end
 
   def next_state(state, _result, {:call, _, :switch, [agent]}), do: %{state | agent: agent}
 
@@ -302,6 +324,13 @@ defmodule HalC2.LimitedThreadsResumePropTest do
     wake = if snooze, do: :reset, else: if(state.wake == :hand, do: :hand)
     %{state | armed: %{auto: auto, snooze: snooze, agent: state.agent}, wake: wake}
   end
+
+  # The settings leave a snooze of the user's own running and add none to it.
+  defp armed_by_settings(state, auto, snooze),
+    do: armed(state, auto, snooze and state.wake != :hand)
+
+  defp act_call(:snooze_by_hand), do: {:call, __MODULE__, :snooze_by_hand, []}
+  defp act_call(choice), do: {:call, __MODULE__, :choose, [choice]}
 
   # The user woke the subagent, or snoozed it until a time of their own: the snooze the
   # standing choice asked for is over, and its resume stands.
@@ -338,6 +367,11 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   # The cancel that committed after the sweep decided wins: its resume is refused.
   def postcondition(state, {:call, _, :cancel_between, []} = call, seen) do
     seen.decided == :resume and seen.answer == {:error, "limit-resume-withdrawn"} and
+      seen?(next_state(state, nil, call), seen)
+  end
+
+  def postcondition(state, {:call, _, :act_between, [_]} = call, seen) do
+    seen.decided == expect(state, :now) and seen.answer == :ok and
       seen?(next_state(state, nil, call), seen)
   end
 
@@ -501,6 +535,17 @@ defmodule HalC2.LimitedThreadsResumePropTest do
     Map.merge(observed(), %{decided: decided && summary(decided), answer: answer})
   end
 
+  # A sweep now decides to arm the stop; the user snoozes the subagent or makes a choice of
+  # their own; then the sweep dispatches the arm.
+  def act_between(act) do
+    flush_rows()
+    decided = LimitRecovery.decide(@sub, clock(:now))
+    {:call, _, name, args} = act_call(act)
+    apply(__MODULE__, name, args)
+    answer = with {:ok, _} <- decided && Orchestration.dispatch(decided), do: :ok
+    Map.merge(observed(), %{decided: decided && summary(decided), answer: answer})
+  end
+
   def restart do
     Recovery.leaving(true)
     boot()
@@ -539,9 +584,12 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   defp sweep_at(at) when is_atom(at), do: sweep_at(clock(at))
 
   defp sweep_at(clock) do
-    for tid <- [@caller, @sub], do: HalC2.Streams.flush_shell(tid)
+    flush_rows()
     for %{"threadId" => @sub} = command <- LimitRecovery.sweep(clock), do: command
   end
+
+  # The recovery reads the caller, and finds limited threads, by their sidebar rows.
+  defp flush_rows, do: for(tid <- [@caller, @sub], do: HalC2.Streams.flush_shell(tid))
 
   # Now, or a minute past the latest limit's reset.
   defp clock(:now), do: System.system_time(:millisecond)
