@@ -98,6 +98,7 @@ function gantt() {
     views: [
       { id: "w", name: "W", layout: "gantt", zoom: "week" },
       { id: "m", name: "M", layout: "gantt", zoom: "month" },
+      { id: "w2", name: "W2", layout: "gantt", zoom: "week" },
     ],
     items: [
       { id: "t", title: "T", kind: "task", status: "todo", after: [], start: "2026-01-05" },
@@ -203,6 +204,15 @@ describe("sliding the gantt window", () => {
     g.row("view:w");
     expect(g.range().from).not.toBe(slid);
     expect(g.range().from).toBe(gantt().range().from);
+  });
+
+  test("another view with the same filter, sort, zoom and lines opens on its start too", () => {
+    const g = gantt();
+    const opened = g.range().from;
+    for (let n = 0; n < 5; n++) g.slide("section.scrollRight");
+    expect(g.range().from).not.toBe(opened);
+    g.row("view:w2");
+    expect(g.range().from).toBe(opened);
   });
 
   test("with a pane, choice, edit page or task open ←/→ are left to the page's own scroll", () => {

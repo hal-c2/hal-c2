@@ -342,7 +342,13 @@ export function plannerSection(host: SectionHost): SettingsSection {
     return clampLeft(chart, left ?? startCell(current, chart));
   };
   const ganttItems = (current: Plan, view: PlanView): SectionItem[] => {
-    const key = JSON.stringify([view.filter, view.sortBy, view.zoom, view.showDependencies]);
+    const key = JSON.stringify([
+      view.id,
+      view.filter,
+      view.sortBy,
+      view.zoom,
+      view.showDependencies,
+    ]);
     const at = windowOf(current, view, key);
     if (drawn === null || drawn.plan !== current || drawn.key !== key || drawn.chart.left !== at)
       drawn = {
