@@ -5,8 +5,8 @@
 //!               [--qml-dir DIR] [--node PATH]
 //!               [--allow-local-folder-import]
 //!               [--action NAME[=JSON]]... [--key CHORD]...
-//!               [--render PNG [--size WxH] [--settle MS] [--load]]
-//!               [--screenshot PNG [--size WxH] [--load]]
+//!               [--render PNG [--size WxH] [--settle MS] [--load[=new]]]
+//!               [--screenshot PNG [--size WxH] [--load[=new]]]
 //!               [FOLDER | LINK | HOST-ARGUMENT]...
 //!   hal-c2-ljos --check [--qml-dir DIR]
 //!   hal-c2-ljos --version
@@ -63,7 +63,8 @@
 //! `--load` has a picture or an audit show the shell busy (src/design_audit/loaded.rs):
 //! under an MC of its own with a working day's threads and a plugin, whose
 //! news comes on the picture's clock. The shell keeps those threads as any
-//! MC's, so it takes a `--home-dir` of its own.
+//! MC's, so it takes a `--home-dir` of its own. `--load=new` is that MC on a
+//! computer nobody has used yet, where the first-run wizard shows.
 //!
 //! `--audit` runs Ljós's design audit (`ljos audit`, which cannot load the
 //! bricks: they need HalC2.Shell's native types) on what `--render` would
@@ -144,8 +145,8 @@ struct Options {
     screenshot: Option<PathBuf>,
     audit: Audit,
     /// `--load`: a picture or an audit under an MC of its own ([`loaded`]),
-    /// busy as on a working day, rather than with none.
-    load: bool,
+    /// busy as on a working day or new (`--load=new`), rather than with none.
+    load: Option<loaded::Load>,
     size: (u32, u32),
     settle_ms: u64,
     home_dir: Option<PathBuf>,
@@ -173,8 +174,8 @@ fn usage() -> ExitCode {
          \x20                  [--home-dir DIR] [--dev] [--app-id ID] [--config-dir DIR]\n\
          \x20                  [--qml-dir DIR] [--node PATH] [--licenses MANIFEST]\n\
          \x20                  [--allow-local-folder-import] [--action NAME[=JSON]]... [--key CHORD]...\n\
-         \x20                  [--render PNG [--size WxH] [--settle MS] [--load]]\n\
-         \x20                  [--screenshot PNG [--size WxH] [--load]] [FOLDER | HOST-ARGUMENT]...\n\
+         \x20                  [--render PNG [--size WxH] [--settle MS] [--load[=new]]]\n\
+         \x20                  [--screenshot PNG [--size WxH] [--load[=new]]] [FOLDER | HOST-ARGUMENT]...\n\
          \x20      hal-c2-ljos --check [--qml-dir DIR]\n\
          \x20      hal-c2-ljos --audit [--matrix M] [--rules A,B] [--touch] [--act BOOL]\n\
          \x20                  [--json] [--allow FILE] [--render options]..."
@@ -203,7 +204,7 @@ fn parse() -> Result<Options, String> {
         render: None,
         screenshot: None,
         audit: Audit::default(),
-        load: false,
+        load: None,
         size: (1280, 800),
         settle_ms: 1500,
         home_dir: None,
@@ -277,7 +278,7 @@ fn parse() -> Result<Options, String> {
             }
             "--check" => o.check = true,
             "--touch" => o.audit.touch = true,
-            "--load" => o.load = true,
+            "--load" => o.load = Some(loaded::Load::named(inline.as_deref())?),
             "--render" => o.render = Some(value()?.into()),
             "--screenshot" => o.screenshot = Some(value()?.into()),
             "--size" => {
@@ -348,7 +349,7 @@ fn parse() -> Result<Options, String> {
                 .into(),
         );
     }
-    if o.load {
+    if o.load.is_some() {
         let elsewhere = o.launch.mc_origin.is_some() || o.pair.is_some() || o.url.is_some();
         load_fits(o.picture(), elsewhere, o.home_dir.is_some())?;
     }
@@ -843,8 +844,8 @@ fn settle_and_output(
             scripted_run::run(engine, step);
         }
     };
-    let (loader, root) = match connection {
-        Some(connection) => {
+    let (loader, root) = match (connection, options.load) {
+        (Some(connection), _) => {
             hal_c2_shell::start(&engine, &launch, connection.clone());
             hal_c2_shell::controllers::threads::set_wake(&engine, wired.local_cache.waker());
             hal_c2_shell::theme::set_application_font(&engine);
@@ -887,10 +888,10 @@ fn settle_and_output(
             }
             (loader, root)
         }
-        None if options.load => {
+        (None, Some(load)) => {
             // `--load`'s MC: the store waits on its snapshot as on any.
             launch.mc_origin = Some(loaded::ORIGIN.into());
-            let mc = loaded::Loaded::new()?;
+            let mc = loaded::Loaded::new(load)?;
             hal_c2_shell::start(&engine, &launch, mc.clone());
             hal_c2_shell::controllers::threads::set_wake(&engine, wired.local_cache.waker());
             hal_c2_shell::theme::set_application_font(&engine);
@@ -910,7 +911,7 @@ fn settle_and_output(
             }
             (loader, root)
         }
-        None => {
+        (None, None) => {
             let mc = Rc::new(Disconnected::default());
             hal_c2_shell::start(&engine, &launch, mc.clone());
             if let Some(why) = &capture.failure {

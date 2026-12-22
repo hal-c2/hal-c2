@@ -287,6 +287,17 @@ impl Day {
         })
     }
 
+    /// What a computer nobody has used yet says instead of [`Day::shell`]: it
+    /// is up, alone, and has no project, which is when the wizard shows.
+    pub fn new_shell(&self) -> Json {
+        let mut shell = self.shell(0);
+        shell["rows"] = json!([]);
+        if let Some(mcs) = shell["mcs"].as_array_mut() {
+            mcs.truncate(1);
+        }
+        shell
+    }
+
     /// The tick's news: a few threads moved along, never a [`FIXED`] one.
     pub fn moved(&self, tick: usize) -> Json {
         let rows: Vec<Json> = (0..MOVED)
@@ -332,6 +343,35 @@ impl Day {
         })
     }
 
+    /// [`Day::config`] of a computer nobody has used yet: Codex is signed in
+    /// and Claude is not.
+    pub fn new_config(&self) -> Json {
+        let mut config = self.config();
+        config["config"]["providers"][0]["auth"] =
+            json!({"status": "authenticated", "label": "ChatGPT Plus"});
+        config["config"]["providers"][1]["auth"] = json!({"status": "unauthenticated"});
+        config
+    }
+
+    /// What the wizard finds to import: a repository, two clones of another,
+    /// and a folder that is not one.
+    fn sessions(&self) -> Json {
+        let candidate = |path: &str, git: Json, threads: usize, days: usize, sources: Json| {
+            json!({"path": format!("/home/ada/{path}"), "title": path, "git": git,
+                   "threadCount": threads, "lastActiveAt": self.ago(days * 86_400),
+                   "sources": sources})
+        };
+        let git = |repository: &str| {
+            json!({"remoteKey": format!("github.com/{repository}"), "repository": repository})
+        };
+        json!({"truncated": false, "candidates": [
+            candidate("api", git("acme/api"), 14, 1, json!(["codex", "claudeAgent"])),
+            candidate("web", git("acme/web"), 9, 3, json!(["claudeAgent"])),
+            candidate("web-next", git("acme/web"), 1, 60, json!(["codex"])),
+            candidate("notes", Json::Null, 2, 12, json!(["codex"])),
+        ]})
+    }
+
     /// The stream of the thread `id`: a snapshot, then `live`, which is what
     /// ends a timeline's "Loading…". The news doesn't touch it. Nothing for
     /// a thread there isn't.
@@ -372,10 +412,12 @@ impl Day {
     pub fn topic(&self, id: &str, topic: &str, tick: usize) -> Option<Json> {
         Some(match (id, topic) {
             ("code-review", "threads") => review_threads(tick),
+            ("cliproxyapi", topic) => return self.proxy(topic),
             ("code-review", "reviews") => self.reviews(),
             ("issue-tracker", "tracker") => self.tracker(),
             ("maintenance", "maintenance") => self.maintenance(),
             ("memory", "memory") => self.memory(),
+            ("office", "office") => self.office(),
             ("planner", "plan") => self.plan(),
             ("planner", "runs") => json!({"runs": [self.plan_run()]}),
             ("planner" | "maintenance", "threads") => json!({}),
@@ -539,6 +581,68 @@ impl Day {
         })
     }
 
+    /// The office plugin's people: a thread in each state, and a worker.
+    fn office(&self) -> Json {
+        let people: Vec<Json> = [
+            (AGENTS, "working", json!("typing"), Json::Null),
+            (BACKGROUND, "working", json!("reading"), json!(format!("t{AGENTS}"))),
+            (APPROVAL, "asking", Json::Null, Json::Null),
+            (FAILED, "failed", Json::Null, Json::Null),
+            (CHANGED, "idle", Json::Null, Json::Null),
+        ]
+        .into_iter()
+        .map(|(t, state, activity, parent)| {
+            let question = (state == "asking")
+                .then(|| json!({"kind": "approval", "since": self.ago(120)}));
+            json!({"id": format!("t{t}"), "title": format!("Work on part {t}"),
+                   "projectId": project_of(t), "project": format!("Project {}", t % PROJECTS),
+                   "parentId": parent, "provider": "claudeAgent", "model": "claude-opus",
+                   "state": state, "activity": activity, "question": question,
+                   "since": self.ago(120)})
+        })
+        .collect();
+        json!({"people": people, "talks": []})
+    }
+
+    /// The CLIProxyAPI plugin's topics: a proxy that runs, with an account
+    /// that works and one to sign in again.
+    fn proxy(&self, topic: &str) -> Option<Json> {
+        let account = |provider: &str, email: &str, status: &str, message: &str| {
+            json!({"id": format!("{provider}.json"), "name": format!("{provider}.json"),
+                   "provider": provider, "email": email, "status": status, "message": message,
+                   "disabled": false, "unavailable": status != "active"})
+        };
+        Some(match topic {
+            "status" => json!({
+                "mode": "run", "state": "running", "message": "", "pid": 4242, "restarts": 0,
+                "output": [], "version": "8.1.35", "pinned": "8.1.35", "latest": null,
+                "binary": "/data/cliproxyapi/bin/cli-proxy-api", "source": "download",
+                "address": "http://127.0.0.1:8317", "error": null,
+                "instances": [
+                    {"name": "claude", "instanceId": "plugin_cliproxyapi_claude",
+                     "label": "Claude via CLIProxyAPI", "state": "added"},
+                    {"name": "codex", "instanceId": "plugin_cliproxyapi_codex",
+                     "label": "Codex via CLIProxyAPI", "state": "dismissed"},
+                ],
+            }),
+            "accounts" => json!({"signIn": null, "accounts": [
+                account("claude", "ada@example.com", "active", ""),
+                account("codex", "ada@example.com", "error", "Sign in again"),
+            ]}),
+            "usage" => json!({"rows": [
+                {"day": self.day(0), "account": "ada@example.com", "model": "claude-opus",
+                 "requests": 31, "failed": 1, "inputTokens": 91_000, "outputTokens": 12_500,
+                 "cachedTokens": 0, "reasoningTokens": 0, "totalTokens": 103_500},
+            ]}),
+            "keys" => json!({"keys": [
+                {"provider": "claude", "id": "k1", "name": "", "baseUrl": "",
+                 "keys": ["sk-a…mnop"]},
+            ]}),
+            "logs" => json!({"lines": ["POST /v1/messages 200", "POST /v1/messages 429"]}),
+            _ => return None,
+        })
+    }
+
     fn plan(&self) -> Json {
         let view = |id: &str, name: &str, layout: &str, group: &str| {
             json!({"id": id, "name": name, "layout": layout,
@@ -596,6 +700,7 @@ impl Day {
                 {"kind": "branch-range", "diff": DIFF, "baseRef": "main",
                  "headRef": "feature/work-5", "truncated": false},
             ]}),
+            "agentSessions.scan" => self.sessions(),
             "vcs.listRefs" => json!({"refs": []}),
             "pullRequests.list" => self.pull_requests(),
             "pullRequests.invalidate" => json!({}),

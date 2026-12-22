@@ -9,6 +9,9 @@
 //! The news is made from the tick's number and runs on the engine's clock,
 //! so the load is the same on every run and on every machine; it ends when
 //! the run stops letting time pass.
+//!
+//! `--load=new` is the same MC on a computer nobody has used yet
+//! ([`Load::New`]), where the first-run wizard shows.
 
 use std::cell::{Cell, RefCell};
 use std::path::{Component, Path, PathBuf};
@@ -191,6 +194,26 @@ impl Plugin {
     }
 }
 
+/// How much the MC has to say.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Load {
+    /// `--load`: a working day.
+    Busy,
+    /// `--load=new`: no project yet and no news, only what the wizard asks.
+    New,
+}
+
+impl Load {
+    /// The load `--load=NAME` names, or `--load` with no name.
+    pub fn named(name: Option<&str>) -> Result<Load, String> {
+        match name {
+            None => Ok(Load::Busy),
+            Some("new") => Ok(Load::New),
+            Some(other) => Err(format!("--load={other}: it is --load or --load=new")),
+        }
+    }
+}
+
 struct Subscription {
     id: SubId,
     shape: Json,
@@ -202,6 +225,7 @@ type TickWork = dyn Fn(&Engine);
 
 /// The loaded MC; [`Loaded::start`] after the shell starts.
 pub struct Loaded {
+    load: Load,
     plugins: Vec<Plugin>,
     /// The day it tells of, up to the shell's clock at [`Loaded::start`].
     day: Cell<Day>,
@@ -217,14 +241,15 @@ pub struct Loaded {
 }
 
 impl Loaded {
-    pub fn new() -> Result<Rc<Loaded>, String> {
+    pub fn new(load: Load) -> Result<Rc<Loaded>, String> {
         let plugins =
             Plugin::all(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../plugins"))?;
-        Ok(Rc::new(Loaded::with(plugins)))
+        Ok(Rc::new(Loaded::with(load, plugins)))
     }
 
-    fn with(plugins: Vec<Plugin>) -> Loaded {
+    fn with(load: Load, plugins: Vec<Plugin>) -> Loaded {
         Loaded {
+            load,
             plugins,
             day: Cell::new(Day::new(0)),
             next: Cell::new(0),
@@ -277,16 +302,21 @@ impl Loaded {
         let tick = self.tick.get();
         let day = self.day.get();
         let here = shape["environment"] == ENVIRONMENT;
+        let new = self.load == Load::New;
         let word = |name: &str| shape[name].as_str().unwrap_or_default();
         match word("type") {
             "stream" if here => day.timeline(word("stream")),
+            "shell" if new => vec![day.new_shell()],
             "shell" => vec![day.shell(tick)],
-            "config" if here => vec![day.config(), json!({"t": "config.themes", "themes": []})],
+            "config" if here => {
+                let config = if new { day.new_config() } else { day.config() };
+                vec![config, json!({"t": "config.themes", "themes": []})]
+            }
             "plugins" => {
                 let plugins: Vec<Json> = self.plugins.iter().map(Plugin::listed).collect();
                 vec![json!({"t": "plugins", "plugins": plugins})]
             }
-            "plugin" => day
+            "plugin" if !new => day
                 .topic(word("id"), word("topic"), tick)
                 .map(|value| json!({"t": "plugin", "value": value}))
                 .into_iter()
@@ -297,6 +327,9 @@ impl Loaded {
 
     /// The tick's news: a few threads moved along, and the reviews again.
     fn news(&self, engine: &Engine) {
+        if self.load == Load::New {
+            return;
+        }
         let tick = self.tick.get();
         let moved = self.day.get().moved(tick);
         self.send(engine, |shape| shape["type"] == "shell", &moved);
@@ -430,7 +463,41 @@ mod tests {
     use super::*;
 
     fn loaded() -> Rc<Loaded> {
-        Rc::new(Loaded::with(Vec::new()))
+        Rc::new(Loaded::with(Load::Busy, Vec::new()))
+    }
+
+    #[test]
+    fn a_load_is_named_or_refused() {
+        assert_eq!(Load::named(None), Ok(Load::Busy));
+        assert_eq!(Load::named(Some("new")), Ok(Load::New));
+        assert!(Load::named(Some("empty")).is_err());
+    }
+
+    /// What the wizard needs to be shown at all, and to go past its first step.
+    #[test]
+    fn a_new_computer_is_up_with_nothing_on_it_and_has_no_news() {
+        let engine = ljos::engine();
+        let mut window = ljos::testing::TestWindow::new(&engine, 100.0, 100.0);
+        let mc = Rc::new(Loaded::with(Load::New, Vec::new()));
+        mc.start(&engine);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let record = seen.clone();
+        mc.subscribe(
+            json!({"type": "shell"}),
+            Box::new(move |_, frame| record.borrow_mut().push(Json::Object(frame.clone()))),
+            None,
+        );
+        window.advance(1000).unwrap();
+        let seen = seen.borrow();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0]["rows"], json!([]));
+        assert_eq!(seen[0]["mcs"].as_array().map(Vec::len), Some(1));
+        assert_eq!(seen[0]["mcs"][0]["online"], true);
+        let found = mc.answer("agentSessions.scan", &json!({})).ok();
+        assert_eq!(
+            found.and_then(|f| f["candidates"].as_array().map(Vec::len)),
+            Some(4)
+        );
     }
 
     #[test]

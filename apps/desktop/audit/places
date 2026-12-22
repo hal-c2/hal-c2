@@ -4,7 +4,8 @@
 # for `--first-run`. `--load` is the shell busy under the audit's own MC
 # (shell/src/design_audit/): threads in every state on two machines, one of
 # them down, and the checkout's plugins, with news every 250 ms while the
-# health checks let time pass. `--shell DIR` is a layout of the user's.
+# health checks let time pass; `--load=new` is a computer with no project yet,
+# where the wizard shows. `--shell DIR` is a layout of the user's.
 #
 # `--matrix` is the looks a place is judged in, `current` (light, normal
 # contrast, 1280x800) when it has none. They share the place's one run, so a
@@ -16,8 +17,8 @@
 
 # The first-run wizard's steps: the connection, the agents, the import.
 --first-run --settle 500 --matrix 'current; scheme=dark; font-scale=2 size=640x480'
---load --first-run --settle 1500 --action onboarding.continue
---load --first-run --settle 1500 --action onboarding.continue --action onboarding.continue
+--load=new --first-run --settle 1500 --action onboarding.continue --matrix 'current; scheme=dark; font-scale=2 size=640x480'
+--load=new --first-run --settle 1500 --action onboarding.continue --action onboarding.continue --matrix 'current; scheme=dark; font-scale=2 size=640x480'
 
 # Threads: the list, then one open in each state that draws its own.
 --load --settle 1500 --matrix 'current; scheme=dark; font-scale=2 size=640x480'

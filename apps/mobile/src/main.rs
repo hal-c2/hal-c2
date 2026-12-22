@@ -51,7 +51,7 @@ use std::time::{Duration, Instant};
 
 use hal_c2_mobile::start::{self, Start};
 use hal_c2_shell::bridge::Bridge;
-use hal_c2_shell::design_audit::loaded::{self, Loaded};
+use hal_c2_shell::design_audit::loaded::{self, Load, Loaded};
 use hal_c2_shell::design_audit::{self, Audit};
 use hal_c2_shell::mc::{Connection, Mc};
 #[cfg(feature = "dev-qml")]
@@ -430,7 +430,7 @@ fn settle_and_output(engine: &Engine, options: &Options) -> Result<(bool, Object
     let wired = hal_c2_shell::streams::wire(engine, &mut pump);
     let load = if options.load {
         paired_with_the_load(options)?;
-        Some(Loaded::new()?)
+        Some(Loaded::new(Load::Busy)?)
     } else {
         None
     };

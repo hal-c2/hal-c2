@@ -51,7 +51,8 @@ only name the Node the MC runs its JavaScript sidecars on). `--mc-origin URL --m
 one. `--home-dir DIR` keeps the client cache under `DIR` instead of the XDG directories. A render waits for the MC's first snapshot, or shows
 what the cache kept; `--action` dispatches shell actions first to show a given place (`usage.open` by default).
 `--load` renders the shell busy, under an MC of its own with a day's threads, in a scratch home unless given one:
-`mise run desktop:render -- --load --action 'thread.open={"key":"env-audit:t0"}'`. `--config-dir DIR` renders the
+`mise run desktop:render -- --load --action 'thread.open={"key":"env-audit:t0"}'`. `--load=new` is a
+computer with no project yet, where the first-run wizard shows. `--config-dir DIR` renders the
 layout in `DIR` (`--config-dir examples/minimal`), and fails when it does not load.
 
 `qml/Main.ljos` is Ljós's `ShellLoader`: it shows the config dir's `shell.qml`, or the built-in shell when
