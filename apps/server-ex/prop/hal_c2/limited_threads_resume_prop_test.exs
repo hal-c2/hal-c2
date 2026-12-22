@@ -135,14 +135,21 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   def initial_state,
     do: %{caller: :live, auto: false, snooze: false, limited: false, armed: nil, sent: 0}
 
-  # Weighted by what the state allows, so a resume due at the reset is often cut off or
-  # cancelled; auto-resume is mostly on, or few cases reach one.
+  # Weighted toward the states that matter: a resume due at the reset is the only place
+  # `cut_off` and `cancel_between` apply, and getting there takes a limit, auto-resume
+  # on, and a sweep that arms it. So an unlimited subagent is limited soon, a limited
+  # one gets auto-resume turned on and swept at `:now` to arm it, and once armed to
+  # resume the reset sweep's interruptions (`cancel_between`, `cut_off`) dominate. The
+  # rest stay reachable at a lower weight, and a put-away caller is still brought back.
   def command(state) do
     frequency(
       [
-        {2, {:call, __MODULE__, :limit, []}},
-        {2, {:call, __MODULE__, :settings, [frequency([{3, true}, {1, false}]), boolean()]}},
-        {4, {:call, __MODULE__, :sweep, [oneof([:now, :reset])]}},
+        {if(state.limited, do: 1, else: 8), {:call, __MODULE__, :limit, []}},
+        {if(state.limited and not (state.auto and state.caller == :live), do: 8, else: 1),
+         {:call, __MODULE__, :settings, [frequency([{4, true}, {1, false}]), boolean()]}},
+        {if(armable?(state), do: 10, else: 2), {:call, __MODULE__, :sweep, [:now]}},
+        {if(expect(state, :reset) == :resume, do: 2, else: 1),
+         {:call, __MODULE__, :sweep, [:reset]}},
         {1, {:call, __MODULE__, :restart, []}}
       ] ++
         if(state.caller == :live,
@@ -155,13 +162,17 @@ defmodule HalC2.LimitedThreadsResumePropTest do
         ) ++
         if(expect(state, :reset) == :resume,
           do: [
-            {4, {:call, __MODULE__, :cut_off, []}},
-            {3, {:call, __MODULE__, :cancel_between, []}}
+            {8, {:call, __MODULE__, :cancel_between, []}},
+            {4, {:call, __MODULE__, :cut_off, []}}
           ],
           else: []
         )
     )
   end
+
+  # A limited, unarmed subagent that the settings would arm on a sweep now.
+  defp armable?(state),
+    do: state.limited and state.armed == nil and state.auto and state.caller == :live
 
   def precondition(state, {:call, _, :put_away, [_]}), do: state.caller == :live
   def precondition(state, {:call, _, :bring_back, []}), do: state.caller in [:archived, :settled]
