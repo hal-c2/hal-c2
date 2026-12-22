@@ -2789,20 +2789,46 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     }
   };
 
+  /** Value of the link menu's "New subpage…" option; page ids never look like it. */
+  const NEW_SUBPAGE = "new-subpage";
+
+  /**
+   * Links a subpage of the open page, or makes one from the menu's last option and links it
+   * straight away: the page is made inside this one, then a link block to it is added.
+   */
   const link = () => {
-    if (view !== "page" || pageId === null) return;
-    const children = pages().filter((page) => page.parentPageId === pageId && isLive(page));
-    if (children.length === 0) {
-      options.status(
-        "This page has no subpages to link; make one with a in the page list.",
-        "info",
-      );
-      return;
-    }
+    const parent = pageId;
+    if (view !== "page" || parent === null) return;
+    const children = pages().filter((page) => page.parentPageId === parent && isLive(page));
     options.menu({
       title: "Link a subpage",
-      options: children.map((page) => ({ label: page.title, value: page.id })),
-      onChoose: (linkedPageId) => insertBlock({ kind: "subpage_link", linkedPageId }),
+      options: [
+        ...children.map((page) => ({ label: page.title, value: page.id })),
+        { label: "New subpage…", value: NEW_SUBPAGE },
+      ],
+      onChoose: (linkedPageId) => {
+        if (linkedPageId !== NEW_SUBPAGE) {
+          insertBlock({ kind: "subpage_link", linkedPageId });
+          return;
+        }
+        const id = spaceId;
+        if (id === null) return;
+        options.ask({
+          label: "new subpage",
+          placeholder: "title",
+          onSubmit: (title) => {
+            send<{ page: SpacePage }>(WS_METHODS.spacePageCreate, {
+              spaceId: id,
+              title,
+              parentPageId: parent,
+            }).then((result) => {
+              if (result && pageId === parent && spaceId === id) {
+                insertBlock({ kind: "subpage_link", linkedPageId: result.page.id });
+              }
+            });
+          },
+        });
+      },
     });
   };
 
