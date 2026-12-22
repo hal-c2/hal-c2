@@ -3097,6 +3097,60 @@ Feature: Reviewing a pull request
     When a client asks for the code of that merge request at the commit "0ddba11cafe"
     Then the user is told "is not one of this merge request's"
 
+  # hal-c2#3081: GitHub answers for any commit of the repository.
+  @mc @priority-low
+  Scenario: A commit that is not one of the pull request's is refused
+    Given pull request 42 has the commit "abc1234def"
+    When a client asks for the code of pull request 42 at the commit "0ddba11cafe"
+    Then the user is told "is not one of this pull request's"
+    And GitHub was not asked for the changes of "0ddba11cafe"
+
+  @mc @priority-low
+  Scenario: A commit of the pull request is read by its short id
+    Given pull request 42 has the commit "abc1234def"
+    When the user opens the code of pull request 42 at the commit "ABC1234"
+    Then the changes of commit "abc1234def" are shown
+
+  # GitHub lists 250 of a pull request's commits at most.
+  @mc @priority-low
+  Scenario: A commit past those GitHub lists is still read
+    Given pull request 42 has more commits than GitHub lists, "fee1600d" among the unlisted
+    When the user opens the code of pull request 42 at the commit "fee1600"
+    Then the changes of commit "fee1600d" are shown
+
+  @mc @priority-low
+  Scenario Outline: A commit GitHub does not list is refused unless the pull request added it
+    Given pull request 42 has more commits than GitHub lists, and "<commit>" <where>
+    When a client asks for the code of pull request 42 at the commit "<commit>"
+    Then the user is told "is not one of this pull request's"
+    And GitHub was not asked for the changes of "<commit>"
+
+    Examples:
+      | commit      | where                      |
+      | 0ddba11cafe | is on another branch       |
+      | ba5eba11    | is in the base branch      |
+      | deadbeef    | is no commit of the project |
+
+  @mc @priority-low
+  Scenario: A commit the conversation just listed is not looked up again
+    Given the user has read the conversation of pull request 42
+    When the user opens the code of a commit it lists
+    Then that commit's changes are shown without reading the commits again
+
+  @mc @priority-low
+  Scenario: A pull request whose commits cannot be read says why
+    Given GitHub fails to list the commits of pull request 42 with "HTTP 502: Bad Gateway"
+    When a client asks for the code of pull request 42 at the commit "abc1234def"
+    Then the user is told "HTTP 502: Bad Gateway"
+    And GitHub was not asked for the changes of "abc1234def"
+
+  @mc @priority-low
+  Scenario: A file cannot be expanded at a commit that is not one of the pull request's
+    Given pull request 42 has the commit "abc1234def"
+    When a client expands "src/cart.ts" of pull request 42 at the commit "0ddba11cafe"
+    Then the user is told "is not one of this pull request's"
+    And no contents of "src/cart.ts" were read
+
   # hal-c2#3057 review: the number goes into GitLab's API paths.
   @mc @priority-low
   Scenario Outline: A GitLab merge request is read only by its number

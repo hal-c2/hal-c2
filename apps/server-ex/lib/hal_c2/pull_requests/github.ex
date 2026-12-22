@@ -10,6 +10,8 @@ defmodule HalC2.PullRequests.GitHub do
   listings show. The executable is `Application.get_env(:hal_c2, :gh_command, "gh")`.
   """
 
+  alias HalC2.PullRequests.Held
+
   require Logger
 
   @page 100
@@ -1930,6 +1932,8 @@ defmodule HalC2.PullRequests.GitHub do
   thread read leaves a conversation marked truncated rather than none.
   """
   def activity(ctx) do
+    token = Held.token()
+
     [view, threads] =
       Task.await_many(
         [
@@ -1971,6 +1975,13 @@ defmodule HalC2.PullRequests.GitHub do
           |> Map.merge(t.stats[commit["oid"]] || %{})
           |> Map.update!("authors", &Enum.map(&1, fn author -> avatar.(author) end))
         end
+
+      Held.put_commits(
+        held_key(ctx),
+        for(%{"oid" => "" <> oid} <- commits, do: oid),
+        now(),
+        token
+      )
 
       {:ok,
        %{
@@ -2296,6 +2307,7 @@ defmodule HalC2.PullRequests.GitHub do
   @diff_timeout 60_000
   @diff_max_bytes 8 * 1024 * 1024
   @files_page 100
+  @listed_commits 250
 
   @doc """
   `PullRequestDiffResult`: a slice of the patch. The whole change comes from `gh pr
@@ -2313,8 +2325,11 @@ defmodule HalC2.PullRequests.GitHub do
       cursor != nil and not is_integer(page) ->
         {:error, {:failed, "The diff cursor was not one this pull request handed out."}}
 
-      cursor != nil or commit != nil ->
-        files_page(ctx, page || 1, commit)
+      commit != nil ->
+        with {:ok, commit} <- member(ctx, commit), do: files_page(ctx, page || 1, commit)
+
+      cursor != nil ->
+        files_page(ctx, page, nil)
 
       true ->
         args = ["pr", "diff", "#{ctx.number}"] ++ repo_args(ctx) ++ ["--color", "never"]
@@ -2444,9 +2459,105 @@ defmodule HalC2.PullRequests.GitHub do
     if escaped == path, do: path, else: ~s("#{escaped}")
   end
 
+  # The full sha of `commit`, or a refusal when it is not one of the pull request's:
+  # GitHub answers for any commit of the repository. Ids read a moment ago (by the
+  # conversation, or an earlier check) are not asked for again.
+  defp member(ctx, commit) do
+    sha = String.downcase(commit)
+
+    case named(Held.commits(held_key(ctx), now()), sha) do
+      nil -> listed_member(ctx, sha, Held.token(), 1, [])
+      oid -> {:ok, oid}
+    end
+  end
+
+  # GitHub lists 250 of a pull request's commits at most, so one missing from a full
+  # list is compared with the pull request's ends instead.
+  defp listed_member(ctx, sha, token, page, read) do
+    {owner, name} = split(ctx.repository)
+    path = "repos/#{owner}/#{name}/pulls/#{ctx.number}/commits?per_page=100&page=#{page}"
+
+    with {:ok, oids} when is_list(oids) <- api_json(ctx, path, "[.[].sha]") do
+      read = read ++ oids
+      Held.put_commits(held_key(ctx), read, now(), token)
+
+      cond do
+        oid = named(oids, sha) -> {:ok, oid}
+        length(read) >= @listed_commits -> compared_member(ctx, sha)
+        length(oids) == 100 -> listed_member(ctx, sha, token, page + 1, read)
+        true -> not_its_commit()
+      end
+    else
+      {:ok, _} -> decoded(:error)
+      error -> error
+    end
+  end
+
+  defp named(oids, sha), do: Enum.find(oids, &String.starts_with?(&1, sha))
+
+  # A commit of the pull request is in its head's history and not in its base's.
+  defp compared_member(ctx, sha) do
+    {owner, name} = split(ctx.repository)
+
+    # A later page of a comparison leaves out its files.
+    compare = fn from, to ->
+      api_json(
+        ctx,
+        "repos/#{owner}/#{name}/compare/#{from}...#{to}?per_page=1&page=2",
+        "[.ahead_by, .merge_base_commit.sha]"
+      )
+    end
+
+    with {:ok, [base, head]} <-
+           api_json(ctx, "repos/#{owner}/#{name}/pulls/#{ctx.number}", "[.base.sha, .head.sha]"),
+         # The head holds the commit only when their merge base is the commit itself,
+         # which also gives its full id.
+         {:ok, [_, oid]} <- compare.(head, sha),
+         true <- String.starts_with?(oid, sha),
+         {:ok, [ahead, _]} when ahead > 0 <- compare.(base, oid) do
+      {:ok, oid}
+    else
+      {:error, {:not_found, _}} -> not_its_commit()
+      {:error, _} = error -> error
+      _ -> not_its_commit()
+    end
+  end
+
+  defp api_json(ctx, path, jq) do
+    with {:ok, out} <- gh(ctx.cwd, ["api", "--hostname", ctx.host, path, "--jq", jq]),
+         do: decoded(JSON.decode(out))
+  end
+
+  defp not_its_commit,
+    do: {:error, {:failed, "The named commit is not one of this pull request's."}}
+
+  defp held_key(ctx),
+    do: {String.downcase(ctx.host), String.downcase(ctx.repository), ctx.number, ctx.cwd}
+
+  # `HalC2.PullRequests`' clock, which tests move.
+  defp now,
+    do:
+      (Application.get_env(:hal_c2, :pull_requests_clock) ||
+         fn -> System.system_time(:millisecond) end).()
+
   @doc "Both sides of one file of the pull request (or of one of its commits)."
   def file_contents(ctx, input) do
-    commit = input["commit"]
+    case input["commit"] do
+      nil ->
+        contents(ctx, input, nil)
+
+      commit ->
+        with true <- sha?(commit),
+             {:ok, oid} <- member(ctx, commit) do
+          contents(ctx, input, oid)
+        else
+          false -> {:error, {:failed, "The named commit was not a commit sha."}}
+          error -> error
+        end
+    end
+  end
+
+  defp contents(ctx, input, commit) do
     {owner, name} = split(ctx.repository)
 
     {path, jq} =
@@ -2460,8 +2571,7 @@ defmodule HalC2.PullRequests.GitHub do
 
     # The revisions and the changed-file guard are independent reads; neither
     # waits on the other.
-    with true <- commit == nil or sha?(commit),
-         [revisions, changed] <-
+    with [revisions, changed] <-
            Task.await_many(
              [Task.async(revisions), Task.async(fn -> changed_file(ctx, commit, input) end)],
              :infinity

@@ -1764,6 +1764,125 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
 
   # --- code ----------------------------------------------------------------------------------
 
+  step "pull request {int} has the commit {string}", %{args: [number, sha]} = context do
+    assert number == context.pr_number
+    full = String.pad_trailing(sha, 40, "0")
+
+    context
+    |> commit_list(number, [[full]])
+    |> commit_changes(full)
+  end
+
+  step "pull request {int} has more commits than GitHub lists, {string} among the unlisted",
+       %{args: [number, sha]} = context do
+    assert number == context.pr_number
+    full = String.pad_trailing(sha, 40, "0")
+
+    context
+    |> over_listed_commits(number)
+    |> compared(String.slice(sha, 0, 7), full, 0, 3)
+    |> commit_changes(full)
+  end
+
+  step ~r/^pull request (?<number>\d+) has more commits than GitHub lists, and "(?<sha>[0-9a-f]+)" (?<where>.+)$/,
+       %{args: [number, sha, where]} = context do
+    assert String.to_integer(number) == context.pr_number
+    full = String.pad_trailing(sha, 40, "0")
+    context = over_listed_commits(context, context.pr_number)
+
+    case String.trim(where) do
+      # Not in the head's history: the comparison finds commits of its own.
+      "is on another branch" ->
+        compared(context, sha, full, 2, 1)
+
+      # In the head's history, and in the base's too.
+      "is in the base branch" ->
+        compared(context, sha, full, 0, 0)
+
+      "is no commit of the project" ->
+        World.cli_rules(context, %{
+          "args" => ["compare/#{Shared.pr_sha()}...#{sha}?"],
+          "exit" => 1,
+          "stderr" => "gh: Not Found (HTTP 404)"
+        })
+    end
+  end
+
+  step "the user has read the conversation of pull request {int}", %{args: [number]} = context do
+    assert number == context.pr_number
+    read_activity(context)
+  end
+
+  step "the user opens the code of a commit it lists", context do
+    assert [_, %{"oid" => commit}] = context.activity["commits"]
+    context = commit_changes(context, commit)
+    Map.put(context, :slices, diff_slices(context, %{"commit" => commit}))
+  end
+
+  step "that commit's changes are shown without reading the commits again", context do
+    assert [%{"patch" => patch}] = context.slices
+    assert patch_counts(patch) == [{"src/tax.ts", {1, 0}}]
+    assert World.cli_calls(context, "/commits?per_page") == []
+    context
+  end
+
+  step "GitHub fails to list the commits of pull request {int} with {string}",
+       %{args: [number, message]} = context do
+    assert number == context.pr_number
+
+    World.cli_rules(context, %{
+      "args" => ["pulls/#{number}/commits?"],
+      "exit" => 1,
+      "stderr" => message
+    })
+  end
+
+  step "the user opens the code of pull request {int} at the commit {string}",
+       %{args: [number, commit]} = context do
+    assert number == context.pr_number
+    Map.put(context, :slices, diff_slices(context, %{"commit" => commit}))
+  end
+
+  step "the changes of commit {string} are shown", %{args: [sha]} = context do
+    full = String.pad_trailing(sha, 40, "0")
+    assert [%{"patch" => patch, "nextCursor" => nil}] = context.slices
+    assert patch_counts(patch) == [{"src/tax.ts", {1, 0}}]
+    # Asked by the full id: a short one could name a commit of another branch too.
+    assert [_] = World.cli_calls(context, "repos/acme/shop/commits/#{full}?")
+    context
+  end
+
+  step "GitHub was not asked for the changes of {string}", %{args: [sha]} = context do
+    assert World.cli_calls(context, "repos/acme/shop/commits/#{sha}") == []
+    context
+  end
+
+  step "a client expands {string} of pull request {int} at the commit {string}",
+       %{args: [path, number, commit]} = context do
+    assert number == context.pr_number
+
+    {reply, context} =
+      World.call(
+        context,
+        "pullRequests.diffFileContents",
+        Map.merge(Shared.pr_ref(context), %{
+          "commit" => commit,
+          "changeType" => "change",
+          "oldPath" => path,
+          "newPath" => path
+        })
+      )
+
+    assert {:error, _, %{"detail" => detail}} = reply
+    Map.put(context, :told, detail)
+  end
+
+  step "no contents of {string} were read", %{args: [path]} = context do
+    assert World.cli_calls(context, "contents/#{path}") == []
+    assert World.cli_calls(context, "repos/acme/shop/commits/") == []
+    context
+  end
+
   step "pull request {int} changes {int} files", %{args: [number, count]} = context do
     assert number == context.pr_number
     files = for i <- 1..count, do: changed_file(i)
@@ -2773,6 +2892,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
        %{args: [path]} = context do
     context
     |> Map.merge(%{root_path: path, root_commit: @root_commit, pr_ref: Shared.pr_ref(context)})
+    |> commit_list(context.pr_number, [[@root_commit]])
     |> World.cli_rules([
       %{
         "args" => ["commits/#{@root_commit}", "parents[0].sha"],
@@ -3676,6 +3796,54 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
           "deletions" => 1
         }
     end
+  end
+
+  # The pages of commit ids GitHub lists for the pull request.
+  defp commit_list(context, number, pages) do
+    World.cli_rules(
+      context,
+      for {ids, page} <- Enum.with_index(pages, 1) do
+        %{"args" => ["pulls/#{number}/commits?per_page=100&page=#{page}"], "stdout" => ids}
+      end
+    )
+  end
+
+  # 250 listed, which is GitHub's most, and the pull request's ends to compare with.
+  defp over_listed_commits(context, number) do
+    ids = for i <- 1..250, do: String.pad_leading(Integer.to_string(i), 40, "1")
+
+    context
+    |> commit_list(number, Enum.chunk_every(ids, 100))
+    |> World.cli_rules(%{
+      "args" => ["repos/acme/shop/pulls/#{number} --jq"],
+      "stdout" => [@base, Shared.pr_sha()]
+    })
+  end
+
+  # What GitHub answers of `head...commit` and `base...commit`, as `[ahead_by, merge base]`.
+  defp compared(context, sha, full, ahead_of_head, ahead_of_base) do
+    World.cli_rules(context, [
+      %{
+        "args" => ["compare/#{Shared.pr_sha()}...#{sha}?"],
+        "stdout" => [ahead_of_head, if(ahead_of_head == 0, do: full, else: @base)]
+      },
+      %{"args" => ["compare/#{@base}...#{full}?"], "stdout" => [ahead_of_base, @base]}
+    ])
+  end
+
+  defp commit_changes(context, sha) do
+    World.cli_rules(context, %{
+      "args" => ["commits/#{sha}?per_page=100&page=1", "--jq"],
+      "stdout" => [
+        %{
+          "filename" => "src/tax.ts",
+          "status" => "added",
+          "patch" => "@@ -0,0 +1 @@\n+export const rate = 0.2",
+          "additions" => 1,
+          "deletions" => 0
+        }
+      ]
+    })
   end
 
   defp diff_slices(context, extra, cursor \\ nil) do
