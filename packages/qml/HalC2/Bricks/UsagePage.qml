@@ -726,6 +726,7 @@ Rectangle {
                         // under it in its provider's colour.
                         delegate: Column {
                             id: modelRow
+                            objectName: "usageModelRow"
 
                             required property var modelData
                             readonly property bool unpriced: page.metric === "cost" && modelData.unpriced

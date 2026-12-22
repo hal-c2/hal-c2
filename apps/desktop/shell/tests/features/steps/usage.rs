@@ -584,6 +584,18 @@ fn usage_brick(world: &mut World) -> Outcome<Brick> {
     Ok(brick)
 }
 
+/// A model's part of the cost as its row words it.
+fn share_text(model: &Value, whole: f64) -> String {
+    if model["unpriced"] == json!(true) {
+        return "Unpriced".into();
+    }
+    let part = model["costUsd"].as_f64().unwrap_or(0.0) / whole;
+    if part > 0.0 && part < 0.0005 {
+        return "<0.1%".into();
+    }
+    format!("{:.1}%", part * 100.0)
+}
+
 /// An account's requests as the page words them, from the table's row for it.
 fn requests_text(table: &[Vec<String>], account: &str) -> String {
     let n = table
@@ -1570,12 +1582,15 @@ pub fn register(steps: &mut Steps) {
             let whole = summary["costUsd"].as_f64().unwrap_or(0.0);
             let brick = usage_brick(world)?;
             for model in summary["models"].as_array().into_iter().flatten() {
-                let part = model["costUsd"].as_f64().unwrap_or(0.0) / whole;
-                let percent = format!("{:.1}%", part * 100.0);
+                let name = text(&model["model"]);
+                let want = share_text(model, whole);
+                // In the model's own row: a provider's share may read the same.
+                let Some(row) = brick.find_holding(world, "usageModelRow", &name)? else {
+                    fail!("the page has no row for {name}");
+                };
                 expect!(
-                    part > 0.0 && brick.shows(world, &percent)?,
-                    "{} to show {percent} of the cost; the page is {}",
-                    text(&model["model"]),
+                    brick.shows_under(world, row, &want)?,
+                    "{name} to show {want} of the cost; the page is {}",
                     show(&usage(world))
                 );
             }
