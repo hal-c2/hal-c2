@@ -1065,6 +1065,10 @@ pub fn register(steps: &mut Steps) {
             "the group \"{}\" is not marked failed",
             summary(world)?
         );
+        // In words beside the icon, not by a tint alone.
+        let mark = drawn(world, "workGroupStatus")?;
+        let word = timeline_brick(world)?.text_of(world, mark, "text");
+        expect!(word == "Has a failure", "the group's mark reads \"{word}\"");
         Ok(())
     });
     steps.step(
