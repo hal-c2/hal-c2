@@ -103,22 +103,22 @@ the page and the file both change.
 ## Keyboard
 
 `mod+Alt+P` opens Spaces on the desktop, outside a terminal; change it under **Space: Open** in
-**Settings → Keybindings**. In the terminal client, press `Ctrl+X` and then `p`.
+**Settings › Keybindings**. In the terminal client, press `Ctrl+X` and then `p`.
 
 An ask about the open page can start from the page's menu, the command palette, or a key. It
 keeps whatever you had written in the prompt, with `@agent` in front of it.
 
 On the desktop the command is `space.agent.focus`, listed as **Space: Ask an Agent About the
-Page**. It has no default key; bind one in **Settings → Keybindings**. In the terminal client,
+Page**. It has no default key; bind one in **Settings › Keybindings**. In the terminal client,
 `A` on a page does the same.
 
 Search the Space, a page's links and a page's history have a palette entry and a key each on
-the desktop, listed in **Settings → Keybindings** and changeable there:
+the desktop, listed in **Settings › Keybindings** and changeable there:
 
-| Palette entry | Command | Default key |
-| --- | --- | --- |
-| Search Space | `space.search.focus` | `mod+Alt+Shift+F` |
-| Show page links | `space.links.open` | `mod+Alt+Shift+L` |
+| Palette entry     | Command              | Default key       |
+| ----------------- | -------------------- | ----------------- |
+| Search Space      | `space.search.focus` | `mod+Alt+Shift+F` |
+| Show page links   | `space.links.open`   | `mod+Alt+Shift+L` |
 | Show page history | `space.history.open` | `mod+Alt+Shift+H` |
 
 Search puts the keyboard in the Space's search field. Links and history need a page open and

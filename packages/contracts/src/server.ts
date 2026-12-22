@@ -257,6 +257,17 @@ export const ServerProvider = Schema.Struct({
   auth: ServerProviderAuth,
   checkedAt: IsoDateTime,
   message: Schema.optional(TrimmedNonEmptyString),
+  /**
+   * The installed CLI the instance runs, and in `skipped` one line on the copies passed
+   * over ahead of it: "/opt/homebrew/bin/codex: Missing optional dependency …. Using mise
+   * codex 0.177.3." Absent for an agent that runs no CLI of the machine's.
+   */
+  binary: Schema.optional(
+    Schema.Struct({
+      path: TrimmedNonEmptyString,
+      skipped: Schema.optional(TrimmedNonEmptyString),
+    }),
+  ),
   // Optional for back-compat: every legacy producer omits this field and
   // an absent value is interpreted as `"available"` by consumers (see
   // `isProviderAvailable`). New `ProviderInstanceRegistry` outputs set it

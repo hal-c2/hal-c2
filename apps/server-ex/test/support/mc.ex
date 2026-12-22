@@ -4035,6 +4035,8 @@ defmodule HalC2.Test.Mc.World do
         ],
         do: :persistent_term.erase(key)
 
+    HalC2.ProviderCli.forget()
+
     # Claude's sign-in reads live in their ETS table, emptied with the rest.
     if :ets.whereis(:hal_c2_claude_auth) != :undefined,
       do: :ets.delete_all_objects(:hal_c2_claude_auth)

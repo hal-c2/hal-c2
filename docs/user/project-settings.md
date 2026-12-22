@@ -32,7 +32,7 @@ and a project. The filter stays available in server-setting pages. With **All pr
 the **Server settings** categories and auto-settle controls in **Thread behavior** edit the
 selected environments' defaults. Choosing a project edits its overrides on the selected
 environments. Use **Use defaults** in a page to remove that page's project overrides.
-Open **Settings → Projects & threads → Overview** to rename the project across its selected
+Open **Settings › Projects & threads › Overview** to rename the project across its selected
 connected checkouts and see where those checkouts live.
 Settings that are environment-wide stay read-only while a project is selected. When selected
 targets disagree, a control shows **Mixed** until you choose one value. Appearance, keyboard,
@@ -40,7 +40,7 @@ and other phone-only settings ignore the filter.
 
 ## Scheduled tasks on mobile
 
-Open **Settings → Scheduled tasks** to create recurring tasks or manage existing
+Open **Settings › Scheduled tasks** to create recurring tasks or manage existing
 ones across your connected environments. Use the settings filter to narrow the
 list by environment or project. Each task runs on the environment you choose,
 using its project, model, and workspace settings. Fixed-time schedules use that
@@ -50,7 +50,7 @@ has no next run once it has run.
 
 A task that runs on a webhook shows its URL in its editor, ready to copy. Set
 where senders reach an environment's webhooks, such as a reverse proxy's
-address, in **Settings → General → Webhook address** for that environment (in
+address, in **Settings › General › Webhook address** for that environment (in
 the terminal, the **Webhook address** row of Scheduled Tasks). Its tasks then
 show their full URL there on every machine. Without one, a task on another
 machine shows and copies only the URL's path: send requests to that path at
@@ -92,7 +92,7 @@ on each selected environment, and reset returns to the environment's shared list
 In a trusted project, a new worktree runs the saved action marked to run on worktree creation. If only the checkout's
 `hal-c2.json` marks a setup action, HAL-C2 still creates the worktree and starts the agent, but
 skips the script and explains why in the setup details. Import or save the setup action under
-**Settings → Project → Actions** to run it in later worktrees.
+**Settings › Project › Actions** to run it in later worktrees.
 
 ### Workspace trust
 
@@ -106,10 +106,10 @@ the command does not run before that confirmation. The worktree setup details an
 project actions also offer **Trust project**. From project settings, the choice applies to every
 selected checkout of the project.
 
-To decide, inspect the checkout and the commands in **Settings → Project → Actions**. Choose
-**Trust project** under **Settings → Project → Workspace trust** only if you are comfortable with
+To decide, inspect the checkout and the commands in **Settings › Project › Actions**. Choose
+**Trust project** under **Settings › Project › Workspace trust** only if you are comfortable with
 the repository supplying commands that run with your account's permissions. Choose **Mark
-untrusted** there to reverse it. In the terminal client, use **Settings → Projects → Workspace
+untrusted** there to reverse it. In the terminal client, use **Settings › Projects › Workspace
 trust**, or the command palette's trust command.
 
 Trust does not bypass an agent's normal tool permissions or mise's and direnv's own trust checks.
@@ -126,7 +126,7 @@ built-in default. Leave a setting on **Inherit** to let the next tier decide.
 Browser access changes apply when an agent session next starts.
 
 New worktrees initialize git submodules recursively. If that step is slow because the repository
-declares many nested submodules, set **Submodules** in **Settings → General** (with the project
+declares many nested submodules, set **Submodules** in **Settings › General** (with the project
 selected to override it there) to **Top level only** to stop at the ones the repository declares
 itself, or **Skip** to leave them for a setup script. It resolves in the same order as the
 workspace default: a `"worktreeSubmodules"` value in the `hal-c2.json` of the branch being checked out
@@ -134,7 +134,7 @@ applies when the project and environment are both on **Inherit**.
 
 ## Storage cleanup
 
-Open **Settings → Storage** to enable automatic cleanup on one machine or all connected
+Open **Settings › Storage** to enable automatic cleanup on one machine or all connected
 environments. Policies are off by default and run on the server at startup, when changed, and
 hourly. Offline machines keep their existing policies.
 
@@ -179,7 +179,7 @@ from the icon palette, derived from the saved project name. For example, `Nebula
 
 In Source Control, enable **Automatically pull** to keep the default-branch checkout up to date
 with its configured upstream. Choose an environment to set the default or a project to override it.
-On mobile, use **Settings → Source control** to change selected environment defaults or project overrides.
+On mobile, use **Settings › Source control** to change selected environment defaults or project overrides.
 
 HAL-C2 only pulls when it can fast-forward and the checkout has no changed files, untracked files,
 or local commits. It skips checkouts on another branch or without an upstream. If a checkout has
@@ -195,7 +195,7 @@ the project. If the project's tools or its `.mcp.json` rely on variables that mi
   (its worktree, for a worktree thread).
 - **A dotenv file** loads one file from the checkout, `.env` unless you name another.
 
-In the terminal client, open **Settings → Projects**, pick the project and change **Project
+In the terminal client, open **Settings › Projects**, pick the project and change **Project
 environment** there.
 
 Loading runs the checkout's own configuration whenever an agent session starts, with your
@@ -212,7 +212,7 @@ to stop loading the environment for new sessions.
 ## Agent sandbox
 
 Choose a containment tier under **Agent sandbox** in a project's Project settings (in the terminal
-client, **Settings → Projects**). **Off** runs agents normally, **OS sandbox** uses the host's
+client, **Settings › Projects**). **Off** runs agents normally, **OS sandbox** uses the host's
 sandbox, and **MicroVM** runs each provider process in a Linux guest. The tier applies from the next
 session a thread starts: an idle session restarts before its next turn. The composer names the active
 tier beside the prompt.

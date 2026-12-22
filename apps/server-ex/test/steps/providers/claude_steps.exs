@@ -8797,7 +8797,7 @@ defmodule HalC2.Steps.Providers.Claude do
     state = World.await_runs(context, @thread, ["failed"])
     [run] = StreamState.list(state, "run")
     assert run["failure"] =~ "Claude could not start"
-    assert run["failure"] =~ "Settings → Providers → Claude → Binary path"
+    assert run["failure"] =~ "Settings › Providers › Claude › Binary path"
     context
   end
 
@@ -11281,7 +11281,7 @@ defmodule HalC2.Steps.Providers.Claude do
 
   # The fake exits with the code written beside its trace on SIGUSR1; a signal is sent to
   # the pid its start traced.
-  step ~r/^the Claude process (?<ends>is killed with SIGABRT|exits with code 3)$/,
+  step ~r/^the Claude process (?<ends>is killed with SIGABRT|exits with code [03])$/,
        %{args: [ends]} = context do
     trace = context.fakes.logs["claude"]
 
@@ -11296,8 +11296,8 @@ defmodule HalC2.Steps.Providers.Claude do
         "is killed with SIGABRT" ->
           "-ABRT"
 
-        "exits with code 3" ->
-          File.write!(trace <> ".exit", "3")
+        "exits with code " <> code ->
+          File.write!(trace <> ".exit", code)
           "-USR1"
       end
 

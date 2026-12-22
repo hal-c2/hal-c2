@@ -3,10 +3,14 @@
 //     -input <this plugin>/test/tst_MaintenanceSettings.qml
 import QtQuick
 import QtTest
+import "../ui" as Parts
 
 // A TestCase is never visible, so what it clicks lives beside it.
 Item {
     id: test
+
+    // The page has a `plugin` of its own, which hides the id below.
+    readonly property QtObject host: plugin
 
     width: 700
     height: 3000
@@ -104,6 +108,11 @@ Item {
         id: loader
 
         width: test.width
+
+        active: false
+        sourceComponent: Parts.MaintenanceSettings {
+            plugin: test.host
+        }
     }
 
     TestCase {
@@ -116,10 +125,8 @@ Item {
 
         function init() {
             plugin.saves = [];
-            loader.source = "";
-            loader.setSource(Qt.resolvedUrl("../ui/MaintenanceSettings.qml"), {
-                plugin: plugin
-            });
+            loader.active = false;
+            loader.active = true;
             tryVerify(() => loader.status === Loader.Ready && loader.item.loaded);
             tryVerify(() => find("maintenanceSetting:repository:acme/api").mapToItem(null, 0, 0).x < find("maintenanceSetting:repository:acme/web").mapToItem(null, 0, 0).x);
         }

@@ -1036,7 +1036,7 @@ Feature: Connections settings
     @backlog @desktop @mobile @priority-low
     Scenario: Pairing code and revoke hints point to Sharing and access
       When the user views the pairing link instructions or revoke hints on desktop or mobile
-      Then the instructions direct the user to "Settings → Sharing & access → Authorized clients → Create link"
+      Then the instructions direct the user to "Settings › Sharing & access › Authorized clients › Create link"
       And revoke hints point to "Sharing & access" on that machine
 
   Rule: Other environments

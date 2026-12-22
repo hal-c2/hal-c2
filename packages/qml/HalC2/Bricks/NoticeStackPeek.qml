@@ -1,12 +1,11 @@
 import QtQuick
 import QtQuick.Controls.Basic
-import QtQuick.Layouts
 import HalC2.Shell
 
 // What the composer says while notices wait behind the one in front
 // (Shell.state.noticeStack, NoticeStackController): asking for them draws
 // them all, Escape or asking again leaves only the front one.
-RowLayout {
+Item {
     id: peek
 
     readonly property var stack: Shell.state.noticeStack ?? null
@@ -15,12 +14,14 @@ RowLayout {
 
     objectName: "noticeStackPeek"
     visible: behind > 0
-    spacing: 6
+    implicitWidth: toggle.implicitWidth
+    implicitHeight: toggle.implicitHeight
 
     ShellButton {
         id: toggle
 
         objectName: "noticeStackToggle"
+        width: Math.min(implicitWidth, peek.width)
         subtle: true
         iconName: "layers"
         text: peek.expanded ? qsTr("Hide other notices") : peek.behind === 1 ? qsTr("1 other notice") : qsTr("%1 other notices").arg(peek.behind)
@@ -36,9 +37,5 @@ RowLayout {
             event.accepted = true;
             Shell.dispatch("noticeStack.collapse", {});
         }
-    }
-
-    Item {
-        Layout.fillWidth: true
     }
 }

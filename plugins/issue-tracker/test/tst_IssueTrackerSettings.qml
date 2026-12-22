@@ -3,10 +3,14 @@
 //     -input <this plugin>/test/tst_IssueTrackerSettings.qml
 import QtQuick
 import QtTest
+import "../ui" as Parts
 
 // A TestCase is never visible, so what it clicks lives beside it.
 Item {
     id: test
+
+    // The page has a `plugin` of its own, which hides the id below.
+    readonly property QtObject host: plugin
 
     width: 700
     height: 2400
@@ -107,6 +111,11 @@ Item {
         id: loader
 
         width: test.width
+
+        active: false
+        sourceComponent: Parts.IssueTrackerSettings {
+            plugin: test.host
+        }
     }
 
     TestCase {
@@ -119,10 +128,8 @@ Item {
 
         function init() {
             plugin.saves = [];
-            loader.source = "";
-            loader.setSource(Qt.resolvedUrl("../ui/IssueTrackerSettings.qml"), {
-                plugin: plugin
-            });
+            loader.active = false;
+            loader.active = true;
             tryVerify(() => loader.status === Loader.Ready && loader.item.loaded);
         }
 

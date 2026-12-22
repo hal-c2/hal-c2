@@ -13,6 +13,13 @@ defmodule HalC2.CommandTest do
     assert {:ok, %{code: 0, stdout: "hello\n"}} = HalC2.Command.run("bin/hello", [], cd: dir)
   end
 
+  test "a caller that traps exits is sent nothing by a command it ran" do
+    Process.flag(:trap_exit, true)
+    # The task ends some time after its answer: each run gives a late exit another chance.
+    for _ <- 1..20, do: assert({:ok, %{code: 0}} = HalC2.Command.run("true", []))
+    refute_receive _, 100
+  end
+
   # Exile would stop a program 5 s after both its streams close; the runner's deadline
   # is the only limit.
   test "a command that closed its streams runs on past Exile's exit wait" do

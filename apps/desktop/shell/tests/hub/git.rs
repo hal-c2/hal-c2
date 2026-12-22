@@ -430,7 +430,7 @@ fn publishing_walks_the_hosts_then_the_repository_and_keeps_the_dialog_on_failur
     assert_eq!(hosts[1]["ready"], false);
     assert_eq!(
         hosts[1]["hint"],
-        "Provider status unavailable. Open Settings -> Source Control and rescan."
+        "Provider status unavailable. Open Settings › Source Control and rescan."
     );
 
     hub.dispatch("git.publish.submit", json!({"repository": "nobody"}));

@@ -336,8 +336,13 @@ defmodule HalC2.Subprocess.Durable do
       scope_killer | cmd
     ]
 
+    # The shim lets go of the MC's stderr, but what starts the scope around it writes
+    # there first: kept with the program's, or a scope that could not start would leave
+    # no word of why (hal-c2/hal-c2#3631).
     [executable | args] =
-      if scope, do: Scopes.wrap_argv(shim_argv, scope), else: shim_argv
+      if scope,
+        do: [sh, "-c", ~S(exec 2>>"$0"; exec "$@"), err | Scopes.wrap_argv(shim_argv, scope)],
+        else: shim_argv
 
     look = Application.get_env(:hal_c2, :durable_look_seconds, 30)
 
@@ -352,7 +357,7 @@ defmodule HalC2.Subprocess.Durable do
 
     cd = if opts[:cd], do: [cd: to_charlist(opts[:cd])], else: []
     settings = [:binary, :exit_status, :hide, {:args, args}, {:env, env}] ++ cd
-    {runner, ref} = spawn_monitor(fn -> exit({:spawned, open(executable, settings)}) end)
+    {runner, ref} = spawn_monitor(fn -> exit(open(executable, settings)) end)
 
     receive do
       {:DOWN, ^ref, :process, ^runner, {:spawned, pid}} when is_integer(pid) -> {:ok, {pid, pid}}
@@ -360,10 +365,14 @@ defmodule HalC2.Subprocess.Durable do
     end
   end
 
+  # Caught here: raised, a port that could not be opened has the program's whole argv
+  # and environment in its stacktrace, which the VM logs and the failed turn would show.
   defp open(executable, settings) do
     port = Port.open({:spawn_executable, executable}, settings)
     {:os_pid, pid} = Port.info(port, :os_pid)
-    pid
+    {:spawned, pid}
+  rescue
+    error -> with %ErlangError{original: reason} <- error, do: reason, else: (%name{} -> name)
   end
 
   @doc "The argv of the helper that connects an MC to `dir` from byte `offset` of its output."

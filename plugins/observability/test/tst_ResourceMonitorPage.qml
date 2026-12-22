@@ -6,10 +6,14 @@
 //     -input plugins/observability/test/tst_ResourceMonitorPage.qml
 import QtQuick
 import QtTest
+import "../ui" as Parts
 
 // A TestCase is never visible, so what it clicks lives beside it.
 Item {
     id: test
+
+    // The page has a `plugin` of its own, which hides the id below.
+    readonly property QtObject host: plugin
 
     width: 900
     height: 1200
@@ -109,6 +113,11 @@ Item {
 
         width: test.width
         height: test.height
+
+        active: false
+        sourceComponent: Parts.ResourceMonitorPage {
+            plugin: test.host
+        }
     }
 
     TestCase {
@@ -124,10 +133,8 @@ Item {
             plugin.refusal = "";
             plugin.live = test.liveView();
             plugin.environments = ["local"];
-            loader.source = "";
-            loader.setSource(Qt.resolvedUrl("../ui/ResourceMonitorPage.qml"), {
-                plugin: plugin
-            });
+            loader.active = false;
+            loader.active = true;
             tryVerify(() => loader.status === Loader.Ready && find("resourceGroup:server") !== null);
             waitForRendering(loader.item);
         }
