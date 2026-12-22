@@ -1,13 +1,23 @@
 // tui/appearance.feature: nerd font icons, the client's own colour themes,
 // NO_COLOR, and the colours the client paints with at any colour depth.
 // files/project-identity.feature: the themes an environment publishes.
+// navigation/environment-themes.feature: the environment's default theme.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import { expect } from "bun:test";
 import type { CapturedSpan } from "@opentui/core";
-import type { EnvironmentTheme } from "@hal-c2/contracts";
+import { DEFAULT_SERVER_SETTINGS, type EnvironmentTheme } from "@hal-c2/contracts";
 
 import type { TuiSelectState } from "../../../src/host/composerState.ts";
 import { setNerdFont, TOOL_ICONS } from "../../../src/icons.ts";
-import { noColorRequested, setColourTheme, THEME } from "../../../src/theme.ts";
+import { COLOUR_THEME_FILE, fileColourTheme } from "../../../src/host/colourThemeSetting.ts";
+import {
+  COLOUR_THEME_CHOICES,
+  noColorRequested,
+  setColourTheme,
+  THEME,
+} from "../../../src/theme.ts";
 import { step } from "../../steps.ts";
 import { thread } from "../fakeClient.ts";
 import { chooseCommand } from "../threadUi.ts";
@@ -27,6 +37,11 @@ interface LookWorld extends ThreadWorld {
   env?: Record<string, string>;
   depth?: string;
   plainLines?: string[];
+  /** This device's theme file, kept across restarts. */
+  themeFile?: string;
+  /** How many times the default was set, and whether the client hears the MC. */
+  sets?: number;
+  offline?: boolean;
 }
 
 const select = (ctx: World) => ctx.host!.state.get("select") as TuiSelectState;
@@ -153,6 +168,29 @@ step("choosing the terminal default again borrows the terminal's colours", async
 
 // --- Environment themes -----------------------------------------------------------------
 
+/** The screen is in the palette grown from the "#1e1b2e" / "#f59e0b" seeds, all of it. */
+async function expectPaintedInSeeds(ctx: LookWorld, id: string) {
+  expect((ctx.host!.state.get("theme") as { id: string }).id).toBe(`environment:${id}`);
+  await settle(ctx);
+  const all = spans(ctx);
+  // The palette the desktop grows from the seeds (color.rs `derive`): the canvas behind
+  // everything, and its text, muted text, border and accent on it.
+  const backgrounds = new Set(
+    all.filter((span) => span.bg.intent === "rgb").map((span) => hex(span.bg)),
+  );
+  expect(backgrounds.has("#1e1b2e")).toBe(true);
+  const foregrounds = new Set(
+    all.filter((span) => inked(span) && span.fg.intent === "rgb").map((span) => hex(span.fg)),
+  );
+  for (const colour of ["#feebd6", "#b0a29b", "#5a4122", "#f59e0b"]) {
+    expect(foregrounds.has(colour), `no cell in ${colour}`).toBe(true);
+  }
+  // Nothing is left in the terminal's default foreground.
+  expect(
+    all.filter((span) => inked(span) && span.fg.intent === "default").map((s) => s.text),
+  ).toEqual([]);
+}
+
 // The terminal client is connected to "laptop": what it publishes is what the client is offered.
 step("{string} offers the theme {string}", (ctx: LookWorld, _machine: string, id: string) => {
   // A dark canvas and an amber accent: a palette the client grows from its seeds.
@@ -186,25 +224,102 @@ step("the user picks the theme {string}", async (ctx: LookWorld, id: string) => 
 step("the app uses the colours of {string}", async (ctx: LookWorld, id: string) => {
   const name = ctx.offered!.find((theme) => theme.id === id)!.name;
   expect(status(ctx)).toEqual({ kind: "success", text: `Theme → ${name}` });
-  expect((ctx.host!.state.get("theme") as { id: string }).id).toBe(`environment:${id}`);
+  await expectPaintedInSeeds(ctx, id);
+});
+
+// --- The environment's default theme ------------------------------------------------------
+
+/** Push `hal-c2 theme set <id>` as the MC writes it: a new set time each time. */
+function setDefaultTheme(ctx: LookWorld, id: string) {
+  ctx.sets = (ctx.sets ?? 0) + 1;
+  const settings = {
+    ...DEFAULT_SERVER_SETTINGS,
+    defaultTheme: id,
+    defaultThemeSetAt: `2026-12-22T00:00:0${ctx.sets}Z`,
+  };
+  const server = ctx.fake!.settings;
+  // Offline, the MC's settings change and nothing reaches the client.
+  if (ctx.offline) server.serverSettings = settings;
+  else server.emitServerSettings(settings);
+}
+
+step(
+  "the terminal client is connected and its environment publishes {string}",
+  async (ctx: LookWorld, id: string) => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "tui-theme-"));
+    ctx.cleanups.push(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+    ctx.themeFile = NodePath.join(dir, COLOUR_THEME_FILE);
+    ctx.hostOptions = { colourTheme: fileColourTheme(ctx.themeFile, "laptop") };
+    ctx.offered = [
+      { id, name: "Nightfall", appearance: "dark", canvas: "#1e1b2e", accent: "#f59e0b" },
+    ] as EnvironmentTheme[];
+    await openWorkedThread(ctx);
+    ctx.fake!.settings.environmentThemes = ctx.offered;
+    ctx.fake!.settings.emitEnvironmentThemes();
+    await settle(ctx);
+    expect((ctx.host!.state.get("theme") as { id: string }).id).toBe("terminal");
+  },
+);
+
+step("the environment's default theme is set to {string}", async (ctx: LookWorld, id: string) => {
+  setDefaultTheme(ctx, id);
   await settle(ctx);
-  const all = spans(ctx);
-  // The palette the desktop grows from the seeds (color.rs `derive`): the canvas behind
-  // everything, and its text, muted text, border and accent on it.
-  const backgrounds = new Set(
-    all.filter((span) => span.bg.intent === "rgb").map((span) => hex(span.bg)),
-  );
-  expect(backgrounds.has("#1e1b2e")).toBe(true);
-  const foregrounds = new Set(
-    all.filter((span) => inked(span) && span.fg.intent === "rgb").map((span) => hex(span.fg)),
-  );
-  for (const colour of ["#feebd6", "#b0a29b", "#5a4122", "#f59e0b"]) {
-    expect(foregrounds.has(colour), `no cell in ${colour}`).toBe(true);
-  }
-  // Nothing is left in the terminal's default foreground.
-  expect(
-    all.filter((span) => inked(span) && span.fg.intent === "default").map((s) => s.text),
-  ).toEqual([]);
+});
+
+step("the terminal client loses its connection", (ctx: LookWorld) => {
+  ctx.offline = true;
+});
+
+step("the terminal client reconnects", async (ctx: LookWorld) => {
+  // Offline until now: nothing was applied.
+  expect((ctx.host!.state.get("theme") as { id: string }).id).toBe("terminal");
+  ctx.offline = false;
+  // A new session's config stream sends the themes and the settings again.
+  ctx.fake!.settings.emitEnvironmentThemes();
+  ctx.fake!.settings.emitServerSettings(ctx.fake!.settings.serverSettings!);
+  await settle(ctx);
+});
+
+step("the terminal client is painted in {string}", expectPaintedInSeeds);
+
+step("the user switches the terminal client to {string}", async (ctx: LookWorld, label: string) => {
+  await chooseCommand(ctx, "Change theme");
+  const options = select(ctx).options;
+  const from = select(ctx).index;
+  const to = options.findIndex((option) => option.label === label);
+  expect(to).toBeGreaterThanOrEqual(0);
+  for (let at = from; at > to; at--) await pressKey(ctx, "Up");
+  for (let at = from; at < to; at++) await pressKey(ctx, "Down");
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+});
+
+step("the terminal client is restarted", async (ctx: LookWorld) => {
+  const { environmentThemes, serverSettings } = ctx.fake!.settings;
+  ctx.app!.destroy();
+  ctx.host!.destroy();
+  delete ctx.app;
+  delete ctx.host;
+  // A new process starts on the terminal's colours and reads this device's file.
+  setColourTheme("terminal");
+  ctx.hostOptions = { colourTheme: fileColourTheme(ctx.themeFile!, "laptop") };
+  await openWorkedThread(ctx);
+  // The MC still publishes the theme and still names its default.
+  ctx.fake!.settings.environmentThemes = environmentThemes;
+  ctx.fake!.settings.emitEnvironmentThemes();
+  ctx.fake!.settings.emitServerSettings(serverSettings!);
+  await settle(ctx);
+});
+
+step("the terminal client keeps {string}", async (ctx: LookWorld, label: string) => {
+  const choice = COLOUR_THEME_CHOICES.find((entry) => entry.label === label)!;
+  await settle(ctx);
+  expect((ctx.host!.state.get("theme") as { id: string }).id).toBe(choice.id);
+  // And the screen is not in the environment's theme.
+  const backgrounds = spans(ctx)
+    .filter((span) => span.bg.intent === "rgb")
+    .map((span) => hex(span.bg));
+  expect(backgrounds).not.toContain("#1e1b2e");
 });
 
 // --- NO_COLOR ---------------------------------------------------------------------------------

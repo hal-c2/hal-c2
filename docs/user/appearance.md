@@ -44,8 +44,8 @@ themes stay listed here and drawn whether it runs or not.
 
 ## Environment themes
 
-Environment themes and defaults come from the desktop app's main local environment.
-Additional connections do not use them.
+Environment themes come from the desktop app's main local environment, or the server the terminal
+client is connected to. Additional connections do not use them.
 
 Select a published theme in **Settings › Appearance** to follow its palette as the server updates
 it. With the Theme editor on, **Duplicate** makes an independent copy you can edit. A saved custom theme with the same ID
@@ -53,18 +53,19 @@ takes precedence. If the server stops publishing the selected theme, HAL-C2 fall
 standard theme.
 
 In the terminal client, **Change theme** lists the themes the connected environment publishes after
-the built-in ones. The terminal client's choice lasts until it quits, and it does not apply the
-`hal-c2 theme set` default below.
+the built-in ones. The terminal client remembers your choice.
 
-Run this on the server to set a default and switch connected clients to it:
+Run this on the server to set a default and switch a connected terminal client to it:
 
 ```bash
 hal-c2 theme set nightfall
 ```
 
-Clients that are offline apply it when they reconnect. Each client applies the setting once;
+A terminal client that is offline applies it when it reconnects. It applies the setting once;
 choosing another theme afterward sticks until the next `hal-c2 theme set`. Run the command again to
-reapply it, even if the name is unchanged.
+reapply it, even if the name is unchanged. The terminal client follows the server it is connected to,
+not other machines in the cluster, and only for a theme that server publishes: a default naming a
+built-in theme changes nothing there.
 
 `hal-c2 theme clear` removes the default without changing anyone's current theme. `hal-c2 theme show` lists
 the default and published themes.
