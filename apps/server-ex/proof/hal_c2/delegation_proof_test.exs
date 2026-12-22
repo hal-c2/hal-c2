@@ -46,7 +46,7 @@ defmodule HalC2.DelegationProofTest do
       "HalC2.Orchestration.Delegation.reconcile/2" => ~w(reconcile-boot reconcile-after),
       "HalC2.Orchestration.Recovery.run/0" => ~w(reconcile-boot recover-settle),
       "HalC2.Orchestration.Recovery.settle/2" => "recover-settle",
-      "HalC2.Orchestration.Recovery.shut_down/0" => "recover-settle",
+      "HalC2.Orchestration.Recovery.shut_down/0" => "shut-down",
       "HalC2.Orchestration.Recovery.continue/0" =>
         ~w(continue skip-continue finish-stop reconcile-after),
       "HalC2.Orchestration.Delegation hook(:reporting)" => "report-fail",
@@ -136,6 +136,8 @@ defmodule HalC2.DelegationProofTest do
     environment: %{
       "child-end" => "a run of the child thread ends, and its report starts",
       "child-start" => "the user rolls back and asks again, so the child works again",
+      "child-fail" =>
+        "a turn of the child fails or is cut short with a notice's turn owed; the runtime ends the run and stops Claude",
       "bg-start" => "a run of the child leaves a command running in the background",
       "stale-start" =>
         "a run of the child leaves a provider subagent whose end its provider never reports (upstream #32307)",
@@ -146,7 +148,11 @@ defmodule HalC2.DelegationProofTest do
       "empty-turn" =>
         "Claude's own turn about a command that ended asks nothing: another notice's turn answers it (hal-c2#3649)",
       "claude-idle" =>
-        "Claude says it is idle, with a notice no turn answered; its runtime checks the child",
+        "Claude says it is idle, with a notice no turn answered; its runtime checks the child, or ends the run it held for that turn",
+      "request" =>
+        "Claude's turn asks the model again, which tells it of a notice that turn or the last one heard",
+      "turn-held" =>
+        "Claude's turn ends with no request since a notice it heard; its runtime holds the run for the notice's own turn (hal-c2#3649)",
       "crash" => "the MC stops: its calls, reports and waits die; its store stays",
       "restart" => "the MC starts again and boots",
       "parent-idle" => "the parent's own turn ends"
@@ -180,13 +186,20 @@ defmodule HalC2.DelegationProofTest do
 
   # The faults the environment may or may not take, and what the user does, which the
   # code does not wait for.
-  @besides ~w(crash parent-idle child-start report-fail launch-failed time-out cancel stop-mark
-              stop-child)
+  @besides ~w(crash shut-down child-fail parent-idle child-start report-fail launch-failed
+              time-out cancel stop-mark stop-child)
 
-  # The code's own rules, which a rule that stays enabled takes in the end.
-  @fair ~w(record launch wait-done child-end finished bg-end wake-run notice-run claude-idle check
-           sweep reconcile-boot recover-settle continue skip-continue finish-stop reconcile-after
-           restart)
+  # The code's own rules, which a rule that stays enabled takes in the end. Not `request`:
+  # Claude may never take the turn it owes, and then only its word that it is idle comes.
+  @fair ~w(record launch wait-done child-end finished bg-end wake-run notice-run turn-held
+           claude-idle check sweep reconcile-boot recover-settle continue skip-continue
+           finish-stop reconcile-after restart)
+
+  # What Claude owes is only in its runtime, so nothing the task is settled by shows it.
+  test "a run not held for the turn Claude owes a notice settles the task before it",
+       %{proof: proof} do
+    assert_reachable(proof, "unheld-start(2)", "owing-settled")
+  end
 
   for init <- [
         "waiting-start(2, wakes-itself)",
