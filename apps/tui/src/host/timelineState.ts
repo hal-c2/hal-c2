@@ -20,6 +20,7 @@ import { runnableShellCommand } from "../shellRun.ts";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../timestampFormat.ts";
 import { fileGlyph, fileTypeColor, STATUS_ICONS, TOOL_ICONS } from "../icons.ts";
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
+import { AGENT_STATES } from "../agentStates.ts";
 import { ansi, type Palette, relativeTime, sessionStatusColor } from "../theme.ts";
 import {
   changedFilesByMessage,
@@ -758,15 +759,33 @@ function workingText(
   );
 }
 
+/** The header's word for the session, or for the approval it waits on. */
+function headerState(detail: OrchestrationThread & TuiThreadExtras, approvalCount: number) {
+  if (approvalCount > 0) return AGENT_STATES.approval.word;
+  switch (detail.session?.status) {
+    case "running":
+      return AGENT_STATES.working.word;
+    case "starting":
+      return AGENT_STATES[detail.startingAs ?? "starting"].word;
+    case "error":
+      return AGENT_STATES[detail.usageLimited ? "limited" : "failed"].word;
+    case "interrupted":
+    case "stopped":
+      return AGENT_STATES.stopped.word;
+    default:
+      return AGENT_STATES.idle.word;
+  }
+}
+
 function headerLine(
   detail: OrchestrationThread,
   approvalCount: number,
   contentWidth: number,
   palette: Palette,
 ): TimelineLine {
-  const status = detail.session?.status ?? "idle";
+  const state = headerState(detail, approvalCount);
   const reserved =
-    contentWidth >= 64 ? 32 : contentWidth >= 40 ? status.length + 10 : status.length + 2;
+    contentWidth >= 64 ? 32 : contentWidth >= 40 ? state.length + 10 : state.length + 2;
   const plan = detail.interactionMode === "plan";
   return line(
     styled(
@@ -781,7 +800,7 @@ function headerLine(
       action: "",
       payload: null,
       text: styled(
-        chunk(approvalCount > 0 ? "pending approval" : status, {
+        chunk(state, {
           fg: approvalCount > 0 ? palette.error : ansi(sessionStatusColor(detail.session?.status)),
         }),
         contentWidth >= 40 &&

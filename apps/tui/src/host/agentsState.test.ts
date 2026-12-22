@@ -106,6 +106,19 @@ describe("buildTuiAgentsState", () => {
     expect(state.live).toBe(true);
   });
 
+  it("says a worker that has not started is queued, and counts it apart", () => {
+    const state = build([agent("a", { status: "pending", startedAt: null }), agent("b")], {
+      width: 60,
+    });
+    expect(state.rows.map((row) => [row.state, row.stateLabel, row.glyph])).toContainEqual([
+      "queued",
+      "Queued",
+      "◌",
+    ]);
+    expect(state.summary).toBe("1 working · 1 queued");
+    expect(state.live).toBe(true);
+  });
+
   it("says a question needs an answer", () => {
     const state = build([agent("a")], {
       blocks: new Map([["child-a", { approval: false, question: true }]]),

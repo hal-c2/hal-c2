@@ -116,7 +116,7 @@ step("the request stays pending", async (ctx: ThreadWorld) => {
 
 step("the timeline shows that three approvals are pending", async (ctx: ThreadWorld) => {
   const screen = await snapshot(ctx);
-  expect(screen).toContain("pending approval");
+  expect(screen).toContain("Needs approval");
   expect(screen).toContain("Approval required  1/3");
   for (const command of ["rm -rf build", "git push", "npm publish"]) {
     expect(screen).toContain(`command: ${command}`);

@@ -273,6 +273,7 @@ const SUBAGENT = {
 };
 
 const SUBAGENT_STATUS: Record<string, string> = {
+  "yet to start": "pending",
   running: "running",
   "waiting on a request": "waiting",
   "idle and resumable": "idle",
