@@ -1,14 +1,17 @@
-//! Review comments while the agent waits on an answer, as a state machine
-//! (features/composer/question-answers.feature, upstream #34855): questions
-//! asked one after another, comments added and taken off, answers sent and
-//! the MC taking or refusing them, in any order. A comment added while a
-//! question waits goes with that question's answer, and with nothing else;
-//! one added with no question waiting, or while the answer is on its way,
-//! stays in the draft. An answer the MC took lets go of its comments; one it
-//! refused keeps them for the next try. A question that ends without an
-//! answer from here (the turn stopped, the question expired, another device
-//! answered it) gives what was typed and its comments back to the draft
-//! (#3511, upstream #23617), once no answer from here is on its way.
+//! Review comments and files while the agent waits on an answer, as a state
+//! machine (features/composer/question-answers.feature, upstream #34855):
+//! questions asked one after another, comments added and taken off, files
+//! attached, answers sent and the MC taking or refusing them, and a queued
+//! message edited meanwhile, in any order. A comment added while a question
+//! waits goes with that question's answer, and with nothing else; one added
+//! with no question waiting, or while the answer is on its way, stays in the
+//! draft. An answer the MC took lets go of its comments; one it refused
+//! keeps them for the next try. A question that ends unanswered (the turn
+//! stopped, the question expired) gives what was typed, its files and its
+//! comments back to the draft (#3511, upstream #23617), once no answer from
+//! here is on its way; during a queued-message edit they go to the draft the
+//! edit set aside, and show once it ends. One another device answered lets
+//! go of all of it (upstream #25457).
 
 use proptest::prelude::*;
 use serde_json::{Value as Json, json};
@@ -37,6 +40,11 @@ enum Op {
     /// The waiting question ends without an answer from here, with this
     /// status: the run stopped, it expired, or another device answered.
     End(&'static str),
+    /// A file attached to the waiting question's answer, uploaded at once.
+    Attach,
+    /// A queued message's edit opens (a new queued message, while no
+    /// question waits) or, when false, is cancelled.
+    Edit(bool),
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -48,7 +56,17 @@ fn op() -> impl Strategy<Value = Op> {
         3 => any::<bool>().prop_map(Op::Reply),
         3 => proptest::option::weighted(0.8, any::<u8>()).prop_map(Op::Type),
         2 => prop_oneof![Just("cancelled"), Just("expired"), Just("resolved")].prop_map(Op::End),
+        2 => Just(Op::Attach),
+        2 => any::<bool>().prop_map(Op::Edit),
     ]
+}
+
+/// A queued message being edited: its text, and the review comments that
+/// came back to the draft it set aside.
+struct Edit {
+    run: String,
+    text: String,
+    comments: Vec<String>,
 }
 
 #[derive(Default)]
@@ -56,6 +74,15 @@ struct Model {
     /// The question waiting, if any.
     waiting: Option<String>,
     responding: bool,
+    /// How the question ended while its answer was on its way.
+    ended: Option<&'static str>,
+    /// The files the waiting answer holds and the draft's, by name.
+    answer_files: Vec<String>,
+    files: Vec<String>,
+    attached: u32,
+    /// The queued-message edit open, and the queued messages made.
+    edit: Option<Edit>,
+    queued: u32,
     /// The waiting answer's comments and the draft's, by their text.
     answer: Vec<String>,
     draft: Vec<String>,
@@ -69,8 +96,9 @@ struct Model {
 }
 
 impl Model {
-    /// The held answer goes back to the draft: its text after the draft's,
-    /// its comments after the draft's.
+    /// The held answer goes back to the draft (the one an edit set aside):
+    /// its text after the draft's, its files and comments after the
+    /// draft's.
     fn recover(&mut self) {
         if let Some(typed) = self.typed.take() {
             self.text = if self.text.is_empty() {
@@ -79,7 +107,23 @@ impl Model {
                 format!("{}\n\n{typed}", self.text)
             };
         }
-        self.draft.append(&mut self.answer);
+        self.files.append(&mut self.answer_files);
+        match &mut self.edit {
+            Some(edit) => edit.comments.append(&mut self.answer),
+            None => self.draft.append(&mut self.answer),
+        }
+    }
+
+    /// How the question ended decides: answered elsewhere lets go of the
+    /// held answer, unanswered gives it back.
+    fn ended(&mut self, status: &str) {
+        if status == "resolved" {
+            self.typed = None;
+            self.answer.clear();
+            self.answer_files.clear();
+        } else {
+            self.recover();
+        }
     }
 }
 
@@ -218,11 +262,13 @@ impl World {
                 };
                 hub.mc.reply(&hub.engine, index, result);
                 model.responding = false;
+                let ended = model.ended.take();
                 if !take && model.waiting.is_none() {
-                    model.recover();
+                    model.ended(ended.unwrap_or("cancelled"));
                 }
                 if take {
                     model.answer.clear();
+                    model.answer_files.clear();
                     model.typed = None;
                     if let Some(request) = model.waiting.take() {
                         self.streams.set(
@@ -258,11 +304,84 @@ impl World {
                     &request,
                     json!({"status": status}),
                 );
-                if !model.responding {
-                    model.recover();
+                if model.responding {
+                    model.ended = Some(status);
+                } else {
+                    model.ended(status);
                 }
             }
+            Op::Attach => {
+                let Some(request) = model.waiting.clone() else {
+                    return;
+                };
+                if model.responding {
+                    return;
+                }
+                model.attached += 1;
+                let name = format!("f{}.txt", model.attached);
+                hub.dispatch(
+                    "composer.question.attach",
+                    json!({"requestId": request, "questionId": "why",
+                        "files": [{"name": name, "text": "x"}]}),
+                );
+                Self::upload(hub, model.attached);
+                model.answer_files.push(name);
+            }
+            Op::Edit(true) => {
+                // A waiting question keeps the queue from being edited.
+                if model.edit.is_some() || model.waiting.is_some() {
+                    return;
+                }
+                let message = self.streams.enqueue(hub, THREAD, false, false);
+                model.queued += 1;
+                let run = format!("run-{}", model.queued);
+                hub.dispatch("composer.queue.edit", json!({"runId": run}));
+                model.edit = Some(Edit {
+                    run,
+                    text: message["text"].as_str().unwrap_or_default().to_owned(),
+                    comments: Vec::new(),
+                });
+            }
+            Op::Edit(false) => {
+                let Some(edit) = model.edit.take() else {
+                    return;
+                };
+                hub.dispatch("composer.queue.edit.cancel", json!({}));
+                let added = std::mem::take(&mut model.draft);
+                model.draft = edit.comments;
+                model.draft.extend(added);
+            }
         }
+    }
+
+    /// The MC answers the file's upload: where to put it, and that it took it.
+    fn upload(hub: &Hub, n: u32) {
+        loop {
+            if let Some(i) = hub.mc.pending("attachments.createUploadUrl") {
+                let id = format!("file-{n}");
+                hub.mc.reply(
+                    &hub.engine,
+                    i,
+                    Ok(json!({"attachmentId": id,
+                        "relativeUrl": format!("/api/attachments/upload/{id}"),
+                        "expiresAt": 4102444800000u64})),
+                );
+                continue;
+            }
+            if let Some(i) = hub.mc.pending("http.upload") {
+                hub.mc.reply(&hub.engine, i, Ok(json!({})));
+                continue;
+            }
+            break;
+        }
+    }
+
+    fn names(list: &Json) -> Vec<String> {
+        list.as_array()
+            .into_iter()
+            .flatten()
+            .map(|a| a["name"].as_str().unwrap_or_default().to_owned())
+            .collect()
     }
 
     fn check(&self) {
@@ -283,15 +402,39 @@ impl World {
             shown_answer,
             "the answer's comments"
         );
+        let composer = hub.published("composer");
+        // An edit shows its message; the draft it set aside waits.
+        let (text, files) = match &model.edit {
+            Some(edit) => (edit.text.clone(), Vec::new()),
+            None => (model.text.clone(), model.files.clone()),
+        };
         assert_eq!(
-            hub.published("composer")["text"]
-                .as_str()
-                .unwrap_or_default(),
-            model.text,
-            "the draft's text"
+            composer["editingQueuedRunId"].as_str(),
+            model.edit.as_ref().map(|e| e.run.as_str()),
+            "the queued message being edited"
         );
         assert_eq!(
-            Self::texts(&hub.published("composer")["reviewComments"]),
+            composer["text"].as_str().unwrap_or_default(),
+            text,
+            "the composer's text"
+        );
+        assert_eq!(
+            Self::names(&composer["attachments"]),
+            files,
+            "the composer's files"
+        );
+        let answer_files = if model.waiting.is_some() {
+            model.answer_files.clone()
+        } else {
+            Vec::new()
+        };
+        assert_eq!(
+            Self::names(&shown["questions"][0]["attachments"]),
+            answer_files,
+            "the answer's files"
+        );
+        assert_eq!(
+            Self::texts(&composer["reviewComments"]),
             model.draft,
             "the draft's comments"
         );
@@ -348,4 +491,49 @@ fn typing_after_sending_waits_for_the_reply() {
         world.step(op);
         world.check();
     }
+}
+
+/// A question that ends unanswered while a queued message is edited: its
+/// review comment waits in the draft the edit set aside, not in the edit on
+/// screen, and shows once the edit ends (#3659).
+#[test]
+fn comments_of_an_ended_answer_wait_for_the_edit_to_end() {
+    let mut world = World::new();
+    let ops = [
+        Op::Edit(true),
+        Op::Ask,
+        Op::Comment,
+        Op::Attach,
+        Op::End("cancelled"),
+        Op::Edit(false),
+    ];
+    for op in ops {
+        world.step(op);
+        world.check();
+    }
+    let composer = world.hub.published("composer");
+    assert_eq!(World::texts(&composer["reviewComments"]), ["c1"]);
+    assert_eq!(World::names(&composer["attachments"]), ["f1.txt"]);
+}
+
+/// Another device answers a question whose answer holds typed text, a file
+/// and a review comment: none of it comes to the draft (upstream #25457).
+#[test]
+fn an_answer_from_another_device_lets_go_of_what_was_held() {
+    let mut world = World::new();
+    let ops = [
+        Op::Ask,
+        Op::Type(Some(1)),
+        Op::Comment,
+        Op::Attach,
+        Op::End("resolved"),
+    ];
+    for op in ops {
+        world.step(op);
+        world.check();
+    }
+    let composer = world.hub.published("composer");
+    assert_eq!(composer["text"].as_str().unwrap_or_default(), "");
+    assert!(World::texts(&composer["reviewComments"]).is_empty());
+    assert!(World::names(&composer["attachments"]).is_empty());
 }

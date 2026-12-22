@@ -1557,13 +1557,13 @@ impl Composer {
 }
 
 impl Composer {
-    /// Each answer whose request ended without it (the turn was stopped, the
-    /// question expired, or another device answered it) returns to its
-    /// thread's draft: what was typed after the draft's text, in the order
-    /// the questions were asked, and its files and review comments with the
-    /// draft's. A queued message being edited keeps its text; the draft it
-    /// set aside gets the answer. True when one came back, which has
-    /// published already.
+    /// Each answer whose question ended unanswered (the turn was stopped, or
+    /// the question expired) returns to its thread's draft: what was typed
+    /// after the draft's text, in the order the questions were asked, and
+    /// its files and review comments with the draft's. A queued message
+    /// being edited stays as it is on screen; the draft it set aside gets the
+    /// answer. One another device answered is let go of (upstream #25457).
+    /// True when one came back, which has published already.
     pub(super) fn recover_answers(&mut self, engine: &Engine) -> bool {
         let held: Vec<(String, String)> = kept::read(engine, |d| {
             d.answers
@@ -1583,18 +1583,24 @@ impl Composer {
                 continue;
             }
             // The questions in the order they were asked, once the thread's
-            // stream says the request no longer waits.
+            // stream says the request no longer waits, and whether it was
+            // answered: the MC resolves an answered one, and cancels one a
+            // stop or expiry ended.
             let ended = threads::timeline_of(engine, &thread).and_then(|obj| {
                 TimelineModel::read(engine, obj, |t| {
                     if t.status() != "live" {
                         return None;
                     }
-                    let waits = t
+                    let status = t
                         .entities("runtime-request")
                         .get(&request)
-                        .is_some_and(|r| field(r, "status") == "pending");
-                    if waits && !self.closed.contains(&request) {
+                        .map(|r| field(r, "status").to_owned())
+                        .unwrap_or_default();
+                    if status == "pending" && !self.closed.contains(&request) {
                         return None;
+                    }
+                    if status == "resolved" {
+                        return Some(None);
                     }
                     let asked = items_of(t.entities("turn-item"), "user_input_request")
                         .into_iter()
@@ -1605,14 +1611,17 @@ impl Composer {
                         .filter_map(|q| q.get("id").and_then(Json::as_str))
                         .map(str::to_owned)
                         .collect::<Vec<_>>();
-                    Some(asked)
+                    Some(Some(asked))
                 })
                 .flatten()
             });
-            let Some(mut asked) = ended else {
+            let Some(ended) = ended else {
                 continue;
             };
             let held = kept::write(engine, |d| d.take_answer(&request));
+            let Some(mut asked) = ended else {
+                continue;
+            };
             for id in held
                 .typed
                 .keys()
@@ -1647,16 +1656,16 @@ impl Composer {
                 (false, false) => format!("{text}\n\n{typed}"),
             };
             let editing = kept::write(engine, |d| {
-                let editing = d.queued_edits.get_mut(&thread).map(|edit| {
+                if let Some(edit) = d.queued_edits.get_mut(&thread) {
                     edit.saved = after(&edit.saved);
                     edit.saved_attachments.extend(files.iter().cloned());
-                });
-                let draft = d.drafts.entry(thread.clone()).or_default();
-                if editing.is_none() {
-                    draft.attachments.extend(files.iter().cloned());
+                    edit.saved_excerpts.extend(excerpts.iter().cloned());
+                    return true;
                 }
+                let draft = d.drafts.entry(thread.clone()).or_default();
+                draft.attachments.extend(files.iter().cloned());
                 draft.excerpts.extend(excerpts.iter().cloned());
-                editing.is_some()
+                false
             });
             if editing {
                 kept::save(engine);

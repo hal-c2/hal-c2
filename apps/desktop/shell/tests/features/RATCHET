@@ -356,11 +356,13 @@ composer/qt-shell-backlog.feature: The global Snap Shot shortcut attaches a scre
 composer/question-answers.feature: A failed answer keeps what the user wrote
 composer/question-answers.feature: A number key picks the option in that place
 composer/question-answers.feature: A proposed plan is implemented from the composer
+composer/question-answers.feature: A question answered elsewhere while its thread is not open lets go of its half-written answer
 composer/question-answers.feature: A question asked during a turn still lets the user stop the turn
 composer/question-answers.feature: A question can be dismissed without an answer
 composer/question-answers.feature: A question that allows several answers waits for the user to move on
 composer/question-answers.feature: A question that could not be dismissed stays and says why
-composer/question-answers.feature: A question that ends unanswered here returns its answer's files and review comments to the thread draft [another device answers the question]
+composer/question-answers.feature: A question that ends unanswered during a queued-message edit returns its files and review comments once the edit ends [the turn ends without an answer]
+composer/question-answers.feature: A question that ends unanswered during a queued-message edit returns its files and review comments once the edit ends [the user stops the turn]
 composer/question-answers.feature: A question that ends unanswered here returns its answer's files and review comments to the thread draft [the turn ends without an answer]
 composer/question-answers.feature: A question that ends unanswered here returns its answer's files and review comments to the thread draft [the user stops the turn]
 composer/question-answers.feature: A question with only fixed choices takes no attachments

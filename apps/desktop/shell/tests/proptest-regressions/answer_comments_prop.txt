@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 06843327f282f0fb9752ad0dc18b734849cd2b9369dde35970f96f0819c35df0 # shrinks to ops = [Ask, Answer, Type(Some(0)), End("cancelled")]
+cc 9daf12ae32952f8dfc862c1c059a35a8ae6c1bfc530e34489a4601360c6125cf # shrinks to ops = [Ask, Attach, End("resolved")]

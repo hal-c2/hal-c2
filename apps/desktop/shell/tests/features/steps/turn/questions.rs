@@ -40,6 +40,11 @@ fn ask_together(world: &mut World, texts: &[String]) -> Outcome {
         &request_id,
         json!({"status": "resolved"}),
     )?;
+    ask(world, texts).map(drop)
+}
+
+/// The questions `texts` in one new request; its id.
+fn ask(world: &mut World, texts: &[String]) -> Outcome<String> {
     let mut questions = Vec::new();
     for asked_text in texts {
         let Some((id, labels)) = asked(asked_text) else {
@@ -57,7 +62,6 @@ fn ask_together(world: &mut World, texts: &[String]) -> Outcome {
         json!({"questions": questions}),
         "live",
     )
-    .map(drop)
 }
 
 /// Whether the composer's card asks `text`, one of the questions the steps
@@ -515,6 +519,7 @@ fn register_kept_answers(steps: &mut Steps) {
 pub fn register(steps: &mut Steps) {
     register_kept_answers(steps);
     register_ended_answers(steps);
+    register_answered_elsewhere(steps);
     steps.step(
         "each question, its options and the answer button sit above the composer's editor as the user steps through them",
         |world, _, _| {
@@ -911,21 +916,43 @@ pub fn register(steps: &mut Steps) {
 }
 
 /// What the composer held before a question ended unanswered here: its
-/// ordinary draft and any queued-message edit.
-#[derive(Default)]
+/// ordinary draft, the queued-message edit it shows instead, if one is open,
+/// and what the answer held besides its text.
+#[derive(Clone, Default)]
 struct BeforeEnding {
     draft: String,
-    edit: Value,
-    editing: Value,
+    edit: Option<Value>,
+    files: Vec<String>,
+    comments: Vec<Value>,
+}
+
+/// What the composer shows of a queued-message edit: its text, which
+/// message, and the files and review comments beside it.
+fn shown_edit(world: &World) -> Value {
+    let composer = world.state("composer");
+    json!({
+        "text": composer["text"],
+        "runId": composer["editingQueuedRunId"],
+        "files": crate::steps::composer_attach::carried(world),
+        "comments": composer["reviewComments"],
+    })
 }
 
 fn remember_composer(world: &mut World) {
-    let composer = world.state("composer");
+    let editing = !world.state("composer")["editingQueuedRunId"].is_null();
     let draft = super::open_draft(world);
+    let files = crate::steps::composer_attach::answer_files(world)
+        .iter()
+        .map(|file| text(&file["name"]).to_owned())
+        .collect();
+    let comments = answer_comments(world);
     let before = world.mc.part::<BeforeEnding>();
-    before.draft = draft;
-    before.edit = composer["edit"].clone();
-    before.editing = composer["editingQueuedRunId"].clone();
+    // The draft an edit set aside was remembered when the edit opened.
+    if !editing {
+        before.draft = draft;
+    }
+    before.files = files;
+    before.comments = comments;
 }
 
 /// The request the waiting question belongs to.
@@ -940,6 +967,12 @@ fn draft_comments(world: &World) -> Vec<Value> {
         .as_array()
         .cloned()
         .unwrap_or_default()
+}
+
+/// What a review comment says, wherever it is shown.
+fn comment_of(comment: &Value) -> Value {
+    json!({"filePath": comment["filePath"], "lineStart": comment["lineStart"],
+           "lineEnd": comment["lineEnd"], "text": comment["text"]})
 }
 
 /// The thread's draft once the ended answer is back in it, failing with
@@ -973,6 +1006,30 @@ fn register_ended_answers(steps: &mut Steps) {
             let want = c[0].clone();
             world.wait_for("the draft to read it", move |w| {
                 super::open_draft(w) == want
+            })?;
+            world.mc.part::<BeforeEnding>().draft = c[0].clone();
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("the user is editing a queued message when the agent asks {Q} again"),
+        |world, c, _| {
+            // A waiting question keeps the queue from being edited
+            // (`queueEditBlocked`): the edit opens before the agent asks.
+            let request_id = waiting_request(world)?;
+            stream::set(
+                world,
+                "runtime-request",
+                &request_id,
+                json!({"status": "resolved"}),
+            )?;
+            world.wait_for("the question to go", |w| listed(w, "questions").is_empty())?;
+            super::queue::edit_queued_message(world, "then the docs")?;
+            world.mc.part::<BeforeEnding>().edit = Some(shown_edit(world));
+            ask(world, std::slice::from_ref(&c[0]))?;
+            let asked_text = c[0].clone();
+            world.wait_for("the question to be asked", move |w| {
+                question_shown_now(w) == asked_text
             })
         },
     );
@@ -1021,36 +1078,49 @@ fn register_ended_answers(steps: &mut Steps) {
         )?;
         world.sync()
     });
-    steps.step("another device answers the question", |world, _, _| {
-        let request_id = waiting_request(world)?;
-        let sent = json!({"requestId": request_id, "answers": {"database": "SQLite"}});
-        record_answer(world, &sent)?;
-        expect!(
-            commands_of(world, "runtime-request.respond")?.is_empty(),
-            "this device answered too: {}",
-            world.describe_commands()
-        );
-        Ok(())
-    });
     steps.step(
         &format!("{Q} is appended to the thread's ordinary draft without disturbing any queued-message edit"),
         |world, c, _| {
-            let before = std::mem::take(world.mc.part::<BeforeEnding>());
+            let before = world.mc.part::<BeforeEnding>().clone();
+            world.wait_for_with(
+                |w| listed(w, "questions").is_empty(),
+                |w| {
+                    format!(
+                        "the question to go; the questions are {}",
+                        show(&Value::Array(listed(w, "questions")))
+                    )
+                },
+            )?;
+            world.sync()?;
+            if let Some(edit) = &before.edit {
+                // The edit on screen is as it was; its draft, set aside,
+                // took the answer and comes back once the edit ends.
+                let now = shown_edit(world);
+                expect!(
+                    now == *edit,
+                    "the queued-message edit showed {}, now {}",
+                    show(edit),
+                    show(&now)
+                );
+                world.dispatch("composer.queue.edit.cancel", json!({}))?;
+                world.wait_for("the edit to end", |w| {
+                    w.state("composer")["editingQueuedRunId"].is_null()
+                })?;
+            }
             await_draft(world, &format!("{}\n\n{}", before.draft, c[0]))?;
-            let composer = world.state("composer");
+            let files = crate::steps::composer_attach::carried(world);
             expect!(
-                composer["edit"] == before.edit
-                    && composer["editingQueuedRunId"] == before.editing,
-                "the queued-message edit was {} ({}), now {} ({})",
-                show(&before.edit),
-                show(&before.editing),
-                show(&composer["edit"]),
-                show(&composer["editingQueuedRunId"])
+                files == before.files,
+                "the draft carries {files:?}, the answer held {:?}",
+                before.files
             );
+            let held: Vec<_> = before.comments.iter().map(comment_of).collect();
+            let comments: Vec<_> = draft_comments(world).iter().map(comment_of).collect();
             expect!(
-                listed(world, "questions").is_empty(),
-                "the question still waits: {}",
-                show(&Value::Array(listed(world, "questions")))
+                comments == held,
+                "the draft's review comments are {}, the answer held {}",
+                show(&Value::Array(comments)),
+                show(&Value::Array(held))
             );
             Ok(())
         },
@@ -1116,6 +1186,106 @@ fn register_ended_answers(steps: &mut Steps) {
                 now == draft && carried == files && draft_comments(world).len() == comments,
                 "the draft became {now:?} carrying {carried:?} and {} comments",
                 draft_comments(world).len()
+            );
+            Ok(())
+        },
+    );
+}
+
+/// What the user typed into an answer another client then gave.
+const HALF_WRITTEN: &str = "Use Postgres";
+const HALF_FILE: &str = "schema.sql";
+
+/// The request another client answers.
+#[derive(Default)]
+struct AnsweredElsewhere(String);
+
+/// Whether nothing of the half-written answer is left: not in the question,
+/// which no longer waits, and not in the thread's draft.
+fn half_answer_gone(world: &mut World, when: &str) -> Outcome {
+    let thread = thread_key(world);
+    stream::look(world, &thread, true)?;
+    world.sync()?;
+    let questions = listed(world, "questions");
+    let draft = super::open_draft(world);
+    let files = crate::steps::composer_attach::carried(world);
+    let comments = draft_comments(world);
+    expect!(
+        questions.is_empty() && draft.is_empty() && files.is_empty() && comments.is_empty(),
+        "{when}, the questions are {}, the draft reads {draft:?} carrying {files:?} and {}",
+        show(&Value::Array(questions)),
+        show(&Value::Array(comments))
+    );
+    Ok(())
+}
+
+/// A question another client answered lets go of the answer this device
+/// half wrote (upstream #25457): only one that ends unanswered gives it
+/// back to the draft.
+fn register_answered_elsewhere(steps: &mut Steps) {
+    steps.step(
+        &format!("the user typed an answer and attached a file to {Q} without sending"),
+        |world, c, _| {
+            settle_question(world)?;
+            expect_question_shown(world, &c[0])?;
+            let Some((id, _)) = asked(&c[0]) else {
+                fail!("no question \"{}\" was asked", c[0]);
+            };
+            typed_answer(world, id, HALF_WRITTEN)?;
+            crate::steps::composer_attach::attach_to_answer(world, HALF_FILE)?;
+            let request = waiting_request(world)?;
+            world.mc.part::<AnsweredElsewhere>().0 = request;
+            Ok(())
+        },
+    );
+    steps.step("the user opened another thread", |world, _, _| {
+        let other = super::thread_b(world)?;
+        stream::look(world, &other, true)
+    });
+    steps.step("another client answers the question", |world, _, _| {
+        let request = world.mc.part::<AnsweredElsewhere>().0.clone();
+        expect!(!request.is_empty(), "no question waits on an answer");
+        record_answer(
+            world,
+            &json!({"requestId": request, "answers": {"database": "SQLite"}}),
+        )?;
+        world.sync()?;
+        expect!(
+            commands_of(world, "runtime-request.respond")?.is_empty(),
+            "this device answered too: {}",
+            world.describe_commands()
+        );
+        Ok(())
+    });
+    steps.step(
+        "the typed answer and the file are gone, after a restart too",
+        |world, _, _| {
+            half_answer_gone(world, "back on the thread")?;
+            world.restart()?;
+            world.connect()?;
+            world.sync()?;
+            half_answer_gone(world, "after a restart")
+        },
+    );
+    steps.step(
+        "when the agent asks a new question it starts from its suggested answer",
+        |world, _, _| {
+            ask(world, &["Which database?".to_owned()])?;
+            // After the restart no composer is on screen until one is shown.
+            settle_question(world)?;
+            expect_question_shown(world, "Which database?")?;
+            let brick = composer_brick(world)?;
+            let field = part(world, "questionAnswer-database")?;
+            let typed = brick.text_of(world, field, "text");
+            let picked = option_picked(world, "Postgres")? || option_picked(world, "SQLite")?;
+            let files = crate::steps::composer_attach::answer_files(world);
+            expect!(
+                typed.is_empty()
+                    && !picked
+                    && files.is_empty()
+                    && answer_comments(world).is_empty(),
+                "the new question starts from \"{typed}\", picked {picked}, with files {}",
+                show(&Value::Array(files))
             );
             Ok(())
         },

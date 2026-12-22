@@ -240,6 +240,9 @@ pub struct QueuedEdit {
     pub saved: String,
     pub saved_cursor: i64,
     pub saved_attachments: Vec<Attachment>,
+    /// Review comments that came back to the set-aside draft during the edit
+    /// (an answer whose question ended unanswered), shown once it ends.
+    pub saved_excerpts: Vec<Excerpt>,
     /// Added images the MC has stored for the message, by draft id: a save
     /// the MC refused reuses them rather than storing them again.
     pub stored: HashMap<String, Json>,
