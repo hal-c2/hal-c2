@@ -111,6 +111,9 @@ defmodule HalC2.ClaudeChildTaskPropTest do
       {if(state.open == [] and state.due == [] and not state.held, do: 1, else: 12),
        {:call, __MODULE__, :answer, [state.n, state.turn, ending(state)]}},
       {12, {:call, __MODULE__, :empty_turn, [List.first(state.due)]}},
+      {2,
+       {:call, __MODULE__, :failed_empty_turn,
+        [List.first(state.due), oneof(Map.keys(@unfinished))]}},
       {if(state.held, do: 20, else: 4),
        {:call, __MODULE__, :own_turn, [oneof([true, false, false])]}},
       {4, {:call, __MODULE__, :idle, []}},
@@ -146,6 +149,9 @@ defmodule HalC2.ClaudeChildTaskPropTest do
   def precondition(state, {:call, _, :empty_turn, [id]}),
     do: state.turn == nil and id != nil and id == List.first(state.due)
 
+  def precondition(state, {:call, _, :failed_empty_turn, [id, _how]}),
+    do: precondition(state, {:call, __MODULE__, :empty_turn, [id]})
+
   def precondition(state, {:call, _, :own_turn, [_says]}),
     do: state.turn == nil and match?([_], state.due)
 
@@ -172,12 +178,8 @@ defmodule HalC2.ClaudeChildTaskPropTest do
   def next_state(state, _result, {:call, _, :request, []}), do: %{state | due: []}
 
   def next_state(state, _result, {:call, _, :answer, [n, _turn, how]})
-      when is_map_key(@unfinished, how) do
-    {_, status} = @unfinished[how]
-
-    %{state | n: n + 1, turn: nil, held: false, idle: true, open: [], due: [], silent: []}
-    |> Map.put(:ended, status)
-  end
+      when is_map_key(@unfinished, how),
+      do: unfinished(%{state | n: n + 1}, how)
 
   def next_state(state, _result, {:call, _, :answer, [n, _turn, _how]}),
     do:
@@ -192,6 +194,9 @@ defmodule HalC2.ClaudeChildTaskPropTest do
 
   def next_state(state, _result, {:call, _, :empty_turn, [id]}),
     do: %{state | idle: false, due: state.due -- [id], silent: state.silent ++ [id]}
+
+  def next_state(state, _result, {:call, _, :failed_empty_turn, [_id, how]}),
+    do: unfinished(state, how)
 
   def next_state(state, _result, {:call, _, :own_turn, [says]}),
     do: %{state | turn: :own, said: says, idle: false, due: [], silent: []}
@@ -219,6 +224,13 @@ defmodule HalC2.ClaudeChildTaskPropTest do
 
   def next_state(state, _result, {:call, _, :look, []}), do: state
 
+  defp unfinished(state, how) do
+    {_, status} = @unfinished[how]
+
+    %{state | turn: nil, held: false, idle: true, open: [], due: [], silent: []}
+    |> Map.put(:ended, status)
+  end
+
   defp settled(%{ended: nil} = state),
     do: if(owed?(state), do: state, else: %{state | ended: "completed"})
 
@@ -227,7 +239,20 @@ defmodule HalC2.ClaudeChildTaskPropTest do
   defp owed?(state),
     do: state.turn != nil or state.open != [] or state.due != [] or state.silent != []
 
+  # A turn that answered shows its own context, not that of the turn its run held on from.
+  def postcondition(state, {:call, _, :answer, [n, _turn, how]} = call, {seen, used})
+      when how in [:said, :result_only],
+      do: used == used(n, how) and seen == expected(next_state(state, seen, call))
+
+  def postcondition(state, {:call, _, :answer, _} = call, {seen, _used}),
+    do: seen == expected(next_state(state, seen, call))
+
   def postcondition(state, call, seen), do: seen == expected(next_state(state, seen, call))
+
+  # What the context holds after answer `n`: as the request that gave it says, or, with
+  # the answer only in the result, as that says.
+  defp used(n, :result_only), do: 1000 * n + 500
+  defp used(n, _how), do: 1000 * n
 
   # What `look/0` gives: the task's status, and once it ended its answer (that of a child
   # which did not finish is not promised) and the number of results its caller was sent.
@@ -277,17 +302,29 @@ defmodule HalC2.ClaudeChildTaskPropTest do
       end
 
     {extra, _} = Map.get(@unfinished, how, {%{}, nil})
-    said = if how == :result_only, do: [], else: [text(answer(n))]
-    says(said ++ [answer(n) |> result() |> Map.merge(origin) |> Map.merge(extra)])
+    said = if how == :result_only, do: [], else: [text(answer(n), usage(used(n, how)))]
+    billed = %{"usage" => usage(used(n, :result_only))}
+    end_of_turn = answer(n) |> result() |> Map.merge(billed) |> Map.merge(origin)
+    {says(said ++ [Map.merge(end_of_turn, extra)]), used_tokens()}
+  end
+
+  defp usage(input), do: %{"input_tokens" => input, "output_tokens" => 0}
+
+  # What the child's last turn shows the context to hold.
+  defp used_tokens do
+    turns = StreamState.list(stream(@child), "provider-turn")
+    get_in(List.last(turns), ["tokenUsage", "usedTokens"])
   end
 
   # A notice's own turn that asks the model nothing.
-  def empty_turn(_id) do
-    says([
-      activity("running"),
-      init(),
-      Map.merge(result(""), %{"num_turns" => 0, "origin" => %{"kind" => "task-notification"}})
-    ])
+  def empty_turn(_id), do: says(empty_turn_with(%{}))
+
+  # One that ends before it asks the model, on a limit or an error.
+  def failed_empty_turn(_id, how), do: says(empty_turn_with(elem(@unfinished[how], 0)))
+
+  defp empty_turn_with(extra) do
+    empty = %{"num_turns" => 0, "origin" => %{"kind" => "task-notification"}}
+    [activity("running"), init(), result("") |> Map.merge(empty) |> Map.merge(extra)]
   end
 
   # The last notice's own turn begins, and asks the model, which says something at once
@@ -628,6 +665,8 @@ defmodule HalC2.ClaudeChildTaskPropTest do
     }
 
   defp text(text), do: assistant(%{"type" => "text", "text" => text})
+
+  defp text(text, usage), do: put_in(text(text), ["message", "usage"], usage)
 
   defp assistant(block) do
     message = %{"id" => "m#{System.unique_integer([:positive])}", "content" => [block]}

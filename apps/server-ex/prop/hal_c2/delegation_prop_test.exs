@@ -36,7 +36,10 @@ defmodule HalC2.DelegationPropTest do
   - the caller of a task whose child a restart cut short, with nothing continuing it, is
     sent its result (hal-c2#3649), whether the MC crashed or stopped cleanly first,
     whatever the caller was doing, and though a sibling's result waits in the queue the
-    restart holds; one whose child had ended before is not;
+    restart holds, or the MC stopped again before its boot was done; one whose child had
+    ended before is not, nor for a sibling that had;
+  - a caller that is moving to another machine takes no result: the task ends with its
+    delivery pending, and the caller is sent it once the move is called off;
   - a delivery that says the caller has the result is true: a message names the task, or
     a read or a wait returned its end;
   - a delegation without a task prompt is refused, whatever the task is doing, and
@@ -150,7 +153,8 @@ defmodule HalC2.DelegationPropTest do
   # unmarked, which never owe; continuing: the run a restart interrupted and asked
   # the child to continue, while that continuation is unsent; crashes: the stream
   # registry crashes reports have injected; sibling: whether another task of the caller's
-  # run has ended, its result on its way to the caller.
+  # run has ended, `:told` with its result on its way to the caller or `:lost` with its
+  # report; moving: whether the caller is moving to another machine.
   def initial_state,
     do: %{
       runs: [],
@@ -159,7 +163,8 @@ defmodule HalC2.DelegationPropTest do
       monitors: [],
       continuing: nil,
       crashes: 0,
-      sibling: false
+      sibling: nil,
+      moving: false
     }
 
   def command(state) do
@@ -172,6 +177,8 @@ defmodule HalC2.DelegationPropTest do
     held = held_runs(state)
     unreported = for [id, _] = args <- reported, id in state.held, do: args
     open = for %{open: true} = command <- state.commands, do: command.id
+    # Mostly while the child works, so that the task ends with its caller moving.
+    move_weight = if working?(state) and not state.moving, do: 5, else: 1
 
     frequency(
       [
@@ -184,7 +191,8 @@ defmodule HalC2.DelegationPropTest do
         {1, {:call, __MODULE__, :interrupt_caller, []}},
         {1, {:call, __MODULE__, :read_status, [task_ref()]}},
         {1, {:call, __MODULE__, :restart_stopped, []}},
-        {1, {:call, __MODULE__, :stop_caller, []}}
+        {1, {:call, __MODULE__, :stop_caller, []}},
+        {move_weight, {:call, __MODULE__, :move, [not state.moving]}}
       ] ++
         if(state.runs == [], do: [{1, {:call, __MODULE__, :stop_child, []}}], else: []) ++
         case stopped_run(state) do
@@ -205,7 +213,10 @@ defmodule HalC2.DelegationPropTest do
                 {1, {:call, __MODULE__, :discard_held, [id]}}
               ]
         end ++
-        if(state.sibling, do: [], else: [{2, {:call, __MODULE__, :sibling_ends, []}}]) ++
+        if(state.sibling,
+          do: [],
+          else: [{3, {:call, __MODULE__, :sibling_ends, [oneof([:told, :lost])]}}]
+        ) ++
         if(waitable?(state),
           do: [{2, {:call, __MODULE__, :finish_waited, [hd(running), oneof(@ended)]}}],
           else: []
@@ -213,7 +224,7 @@ defmodule HalC2.DelegationPropTest do
         if(running == [],
           do: [],
           else: [
-            {3, {:call, __MODULE__, :restart_unresumed, stop()}},
+            {5, {:call, __MODULE__, :restart_unresumed, stop()}},
             {1, {:call, __MODULE__, :restart_continued, [hd(running)]}}
           ]
         ) ++
@@ -344,10 +355,12 @@ defmodule HalC2.DelegationPropTest do
   defp next(state), do: "run-#{length(state.runs) + 1}"
 
   # How the MC stops, what the caller's turn is doing then (`:rolled_back` leaves nothing
-  # of the task in the caller's row), and whether the caller waited on the task.
+  # of the task in the caller's row), and whether the caller waited on the task. The MC
+  # may stop again (the second how) once its boot settled what it found, before it acts
+  # on it.
   defp stop do
     [
-      oneof([:crash, :clean]),
+      oneof([[:crash], [:clean], [:crash, :crash], [:crash, :clean], [:clean, :crash]]),
       oneof([:working, :over, :rolled_back]),
       oneof(["always", "settled_only"])
     ]
@@ -413,6 +426,11 @@ defmodule HalC2.DelegationPropTest do
       (call in @while_starting or not Enum.any?(state.runs, &(&1.status == "starting"))) and
         admissible?(state, command)
 
+  # A move waits for the caller's turn to end, so its agent neither reads nor waits then.
+  defp admissible?(%{moving: true}, {:call, _, call, _})
+       when call in [:read_status, :finish_waited],
+       do: false
+
   defp admissible?(state, {:call, _, call, [id]}) when call in [:provider_starts, :start_lost],
     do: Enum.any?(state.runs, &(&1.id == id and &1.status == "starting"))
 
@@ -425,7 +443,8 @@ defmodule HalC2.DelegationPropTest do
 
   defp admissible?(state, {:call, _, :restart_waiting, _}), do: waiting?(state)
 
-  defp admissible?(state, {:call, _, :sibling_ends, _}), do: not state.sibling
+  defp admissible?(state, {:call, _, :sibling_ends, _}), do: state.sibling == nil
+  defp admissible?(state, {:call, _, :move, [moving]}), do: moving != state.moving
 
   defp admissible?(state, {:call, _, :finish_waited, [id, _]}),
     do: waitable?(state) and Enum.any?(state.runs, &(&1.id == id and &1.status == "running"))
@@ -523,7 +542,8 @@ defmodule HalC2.DelegationPropTest do
   def next_state(state, _result, {:call, _, :finish_waited, [id, status]}),
     do: update(state, id, &%{&1 | status: status, ended_as: status})
 
-  def next_state(state, _result, {:call, _, :sibling_ends, []}), do: %{state | sibling: true}
+  def next_state(state, _result, {:call, _, :sibling_ends, [how]}), do: %{state | sibling: how}
+  def next_state(state, _result, {:call, _, :move, [moving]}), do: %{state | moving: moving}
 
   def next_state(state, _result, {:call, _, :report, [id, _, busy]}) do
     crashes = if match?({:registry, _}, busy), do: state.crashes + 1, else: state.crashes
@@ -549,6 +569,11 @@ defmodule HalC2.DelegationPropTest do
   def next_state(state, _result, {:call, _, :restart, []}), do: state
 
   def next_state(state, _result, {:call, _, :check, []}), do: state
+
+  # The check looks at each of the caller's open tasks.
+  def next_state(%{sibling: :lost} = state, _result, {:call, _, :sweep, []}),
+    do: %{state | sibling: :told}
+
   def next_state(state, _result, {:call, _, :sweep, []}), do: state
 
   def next_state(state, _result, {:call, _, :hand_over, []}), do: state
@@ -639,6 +664,19 @@ defmodule HalC2.DelegationPropTest do
   defp update(state, id, fun),
     do: %{state | runs: Enum.map(state.runs, &if(&1.id == id, do: fun.(&1), else: &1))}
 
+  @restarts [
+    :restart,
+    :restart_unresumed,
+    :restart_waiting,
+    :restart_continued,
+    :restart_stopped
+  ]
+
+  # A sibling whose report was lost is settled by a restart without a word to the caller.
+  def postcondition(%{sibling: :lost} = state, {:call, _, call, _} = command, result)
+      when call in @restarts,
+      do: sibling_untold?() and postcondition(%{state | sibling: :told}, command, result)
+
   # A cancel ends the task at once, child working or not, and no result wakes the
   # caller; nothing the child queued is left to start and an undriven run is recorded as
   # interrupted (hal-c2#2108). One that ended stays as it was.
@@ -658,10 +696,12 @@ defmodule HalC2.DelegationPropTest do
 
   # The Stop ends a task that had not ended as the child's last run did, though a
   # provider subagent still reads as running; a background command still running keeps
-  # it open. One that ended stays as it was.
-  def postcondition(_state, {:call, _, :stop_finished, [_id]}, {before, task, child}) do
+  # it open. One that ended stays as it was. Its result names the pull request only once
+  # the caller holds it, which one that is moving cannot take.
+  def postcondition(state, {:call, _, :stop_finished, [_id]}, {before, task, child}) do
     agree?(task) and unmarked?(task) and kept?(before, task) and
-      as_ended?(before, task, child) and delivered_once?() and has_result?(task) and
+      as_ended?(before, task, child, not state.moving or holds_pull_request?()) and
+      delivered_once?() and has_result?(task) and
       pending_has_wake?() and
       wakes_agree?() and failed_stops?(task, child) and
       settled?(task) == (settled?(before) or not owing?(child, ["command_execution"]))
@@ -717,6 +757,19 @@ defmodule HalC2.DelegationPropTest do
             read["workState"] in ~w(preparing working waiting_for_children)
   end
 
+  # The end of a move changes nothing but the delivery of a task that ended meanwhile,
+  # which the caller is sent then.
+  def postcondition(_state, {:call, _, :move, [false]}, {before, task, _child}) do
+    untold = fn task ->
+      update_in(task, ["subagent"], &Map.drop(&1, ["completionDelivery", "updatedAt"]))
+    end
+
+    agree?(task) and unmarked?(task) and delivered_once?() and has_result?(task) and
+      pending_has_wake?() and
+      wakes_agree?() and
+      if(settled?(task), do: untold.(before) == untold.(task), else: before == task)
+  end
+
   # Every command returns the task before and after it, and the child's stream after.
   def postcondition(state, {:call, _, call, args} = command, {before, task, child}) do
     # A continuation still to be sent is work, however quiet the child's runs are.
@@ -727,19 +780,34 @@ defmodule HalC2.DelegationPropTest do
       as_ended?(before, task, child) and delivered_once?() and has_result?(task) and
       pending_has_wake?() and
       wakes_agree?() and failed_stops?(task, child) and cut_short_told?(call, state, before, task) and
-      expected?(call, args, before, task, child, quiet)
+      (forgotten?(call, args, state) or expected?(call, args, before, task, child, quiet))
   end
+
+  # A boot opens the threads whose rows show work. A child that had ended shows none, nor
+  # does a caller whose turn was rolled back, so a lost report between them may stay lost:
+  # nobody waits for it.
+  defp forgotten?(call, [_stops, :rolled_back, _wake], state)
+       when call in [:restart_unresumed, :restart_waiting],
+       do: not cut_short?(state)
+
+  defp forgotten?(_call, _args, _state), do: false
+
+  # Whether a stop would cut the child's work short.
+  defp cut_short?(state),
+    do:
+      Enum.any?(state.runs, &(&1.status in ~w(preparing running))) or
+        Enum.any?(state.commands, & &1.open)
 
   # The caller of a task whose child a restart cut short, with nothing continuing it, is
   # sent the result it still waited for (hal-c2#3649).
   # One whose child had ended by then, its report lost, is not.
   defp cut_short_told?(call, state, before, task)
        when call in [:restart_unresumed, :restart_waiting] do
-    working =
-      Enum.any?(state.runs, &(&1.status == "running")) or Enum.any?(state.commands, & &1.open)
+    working = cut_short?(state)
 
     cond do
       settled?(before) or not settled?(task) or delivery(before) == "disposed" -> true
+      working and state.moving -> delivery(task) in ~w(pending delivered)
       working -> delivery(task) != "disposed" and reaches_caller?()
       true -> delivery(task) == "disposed" and results() == []
     end
@@ -769,6 +837,18 @@ defmodule HalC2.DelegationPropTest do
     end
   end
 
+  # The restart sends nobody the result of the sibling, which had ended before it.
+  defp sibling_untold? do
+    parent = stream(@parent)
+    sibling = StreamState.get(parent, "subagent")["sibling"]
+
+    (not settled?(%{"subagent" => sibling}) or
+       get_in(sibling, ["completionDelivery", "state"]) == "disposed") and
+      not Enum.any?(StreamState.list(parent, "message"), fn message ->
+        "sibling" in (get_in(message, ["delegatedCompletion", "taskIds"]) || [])
+      end)
+  end
+
   # The messages that bring the caller the task's result.
   defp results do
     for message <- StreamState.list(stream(@parent), "message"),
@@ -786,20 +866,22 @@ defmodule HalC2.DelegationPropTest do
   # A task that ended with its delivery still pending is waiting on a wake already
   # with the caller (queued or running) for the run that started it; it is never
   # stranded pending with nothing in flight, which through the caller's owed work
-  # would keep the caller from ever settling.
+  # would keep the caller from ever settling. A caller that is moving takes no wake: the
+  # end of the move (`move/1`) sends it.
   defp pending_has_wake? do
     state = stream(@parent)
     messages = StreamState.get(state, "message")
     runs = StreamState.get(state, "run")
 
-    Enum.all?(StreamState.list(state, "subagent"), fn task ->
-      task["status"] not in @ended or
-        get_in(task, ["completionDelivery", "state"]) != "pending" or
-        Enum.any?(Map.values(messages), fn message ->
-          get_in(message, ["delegatedCompletion", "parentRunId"]) == task["runId"] and
-            (runs[message["runId"]] || %{})["status"] in ~w(queued preparing starting running waiting)
-        end)
-    end)
+    StreamState.get(state, "thread")[@parent]["moving"] != nil or
+      Enum.all?(StreamState.list(state, "subagent"), fn task ->
+        task["status"] not in @ended or
+          get_in(task, ["completionDelivery", "state"]) != "pending" or
+          Enum.any?(Map.values(messages), fn message ->
+            get_in(message, ["delegatedCompletion", "parentRunId"]) == task["runId"] and
+              (runs[message["runId"]] || %{})["status"] in ~w(queued preparing starting running waiting)
+          end)
+      end)
   end
 
   # Every wake names each of its tasks once, no task is in two wakes that ran or
@@ -849,7 +931,7 @@ defmodule HalC2.DelegationPropTest do
   # the pull request the child carries (setup), handed to the caller to watch,
   # whether the child still shows it or a handover already tombstoned its link
   # and left the caller its copy.
-  defp as_ended?(before, task, child) do
+  defp as_ended?(before, task, child, named? \\ true) do
     settled?(before) or not settled?(task) or
       (task["subagent"]["status"] == ended_as(child) and
          task["subagent"]["completedAt"] == ended_at(child) and
@@ -859,12 +941,20 @@ defmodule HalC2.DelegationPropTest do
                [
                  prepared(child) || with_last_word(failure_said(child), last_answer(child)) ||
                    last_answer(child) || no_answer(ended_as(child)),
-                 "Pull requests handed to you to watch: acme/app#7 at abc123 (checks pending)."
+                 if(named?,
+                   do:
+                     "Pull requests handed to you to watch: acme/app#7 at abc123 (checks pending)."
+                 )
                ],
                &is_nil/1
              ),
              "\n\n"
            ))
+  end
+
+  defp holds_pull_request? do
+    thread = StreamState.get(stream(@parent), "thread")[@parent]
+    Enum.any?(thread["pullRequests"] || [], &(&1["number"] == 7))
   end
 
   # A failure leads, and the child's last answer before it follows (upstream #34915).
@@ -1300,9 +1390,28 @@ defmodule HalC2.DelegationPropTest do
       do: Process.put(:returned, true)
   end
 
+  # The caller starts to move to another machine, which it is refused messages for, or
+  # the move is called off (`HalC2.ThreadMove` then sends it what waited).
+  def move(true),
+    do:
+      observe(fn ->
+        commit(@parent, [
+          {"thread", @parent, %{"moving" => %{"id" => "move", "label" => "desktop"}}}
+        ])
+      end)
+
+  def move(false) do
+    observe(fn ->
+      {:ok, _} =
+        HalC2.Streams.commit(@parent, :thread, [{"thread", @parent, %{"u" => ["moving"]}}])
+
+      Delegation.flush_pending(@parent)
+    end)
+  end
+
   # Another task of the caller's run ends. Its result waits in the caller's queue while
-  # that turn runs, and the task's own joins it there.
-  def sibling_ends do
+  # that turn runs, and the task's own joins it there; or the report of its end is lost.
+  def sibling_ends(how) do
     observe(fn ->
       open = %{"status" => "running", "completedAt" => nil}
 
@@ -1329,7 +1438,7 @@ defmodule HalC2.DelegationPropTest do
         {"node", "sibling", Map.put(open, "id", "sibling")}
       ])
 
-      Delegation.finished("sibling-child", "sibling-run", "completed")
+      if how == :told, do: Delegation.finished("sibling-child", "sibling-run", "completed")
     end)
   end
 
@@ -1576,8 +1685,8 @@ defmodule HalC2.DelegationPropTest do
   # The MC stops, cleanly (`Recovery.shut_down/0`) or not, and its boot interrupts what
   # still worked in the child, which the project does not continue. The caller's turn
   # works on, is over or was rolled back, and it may have waited on the task: that wait
-  # goes with the MC.
-  def restart_unresumed(how, caller, wake) do
+  # goes with the MC. With a second stop the boot is itself cut short.
+  def restart_unresumed(stops, caller, wake) do
     observe(fn ->
       waited(wake)
 
@@ -1587,10 +1696,13 @@ defmodule HalC2.DelegationPropTest do
         :rolled_back -> commit(@parent, [{"run", "parent-run", %{"status" => "rolled_back"}}])
       end
 
-      if how == :clean, do: :ok = HalC2.Orchestration.Recovery.shut_down()
-      HalC2.Prop.restart_service(HalC2.Streams)
-      for id <- [@parent, @child], do: HalC2.Streams.flush_shell(id)
-      HalC2.Orchestration.Recovery.run()
+      for how <- stops do
+        if how == :clean, do: :ok = HalC2.Orchestration.Recovery.shut_down()
+        HalC2.Prop.restart_service(HalC2.Streams)
+        for id <- [@parent, @child], do: HalC2.Streams.flush_shell(id)
+        HalC2.Orchestration.Recovery.run()
+      end
+
       HalC2.Orchestration.Recovery.continue()
     end)
   end
@@ -1631,15 +1743,16 @@ defmodule HalC2.DelegationPropTest do
 
   # The child's turn had ended to wait on its background command when the MC stopped:
   # boot ends the command, and nothing continues the child.
-  def restart_waiting(how, caller, wake), do: restart_unresumed(how, caller, wake)
+  def restart_waiting(stops, caller, wake), do: restart_unresumed(stops, caller, wake)
 
   # Boot interrupts the child's working run and asks it to continue: the continuation's
   # effect waits in the outbox (`Recovery.continue/0`), and the boot checks the caller's
-  # tasks then (`Delegation.reconcile(parent, false)`).
+  # tasks before the one and after the other (`Delegation.reconcile/2`).
   def restart_continued(id) do
     observe(fn ->
       commit(@parent, [{"run", "parent-run", %{"status" => "completed"}}])
       HalC2.Prop.restart_service(HalC2.Streams)
+      Delegation.reconcile(@parent)
       interrupt = ended(id, "interrupted")
 
       items =
