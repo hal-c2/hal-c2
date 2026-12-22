@@ -801,6 +801,12 @@ Feature: CLIProxyAPI
       When the user sets the CLIProxyAPI port to 18562
       Then the proxy config preserves user sections and the routing strategy "fill-first"
 
+    @mc
+    Scenario: A routing strategy is chosen on a proxy whose config has none yet
+      Given the CLIProxyAPI plugin runs the fake binary
+      When the user chooses the "fill-first" routing strategy
+      Then the page shows the routing strategy "fill-first"
+
   Rule: The page shows the proxy and what it holds
 
     @desktop @mobile

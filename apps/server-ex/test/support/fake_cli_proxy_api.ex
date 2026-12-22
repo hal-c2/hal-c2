@@ -32,7 +32,6 @@ defmodule HalC2.Test.FakeCliProxyApi do
           plugins: [],
           device_providers: MapSet.new(["kimi", "kimi-ai", "xai", "meta"]),
           in_flight: [],
-          routing_strategy: "round-robin",
           config: %{},
           keys: %{},
           access: [],
@@ -357,8 +356,13 @@ defmodule HalC2.Test.FakeCliProxyApi do
       else: saved(%{state | access: keys})
   end
 
-  defp management("GET", "/config/routing/strategy", _query, _body, _match, state),
-    do: {200, state.routing_strategy, [etag(state)], state}
+  # Like the proxy, a config with no `routing` section has no strategy to read.
+  defp management("GET", "/config/routing/strategy", _query, _body, _match, state) do
+    case get_in(state.config, ["routing", "strategy"]) do
+      nil -> {404, %{"error" => "not_found"}, state}
+      strategy -> {200, strategy, [etag(state)], state}
+    end
+  end
 
   defp management("PUT", "/config/routing/strategy", _query, body, match, state) do
     strategy = if is_map(body), do: body["strategy"], else: body
@@ -376,7 +380,7 @@ defmodule HalC2.Test.FakeCliProxyApi do
             Map.put(routing, "strategy", strategy)
           end)
 
-        saved(%{state | routing_strategy: strategy, config: config})
+        saved(%{state | config: config})
     end
   end
 

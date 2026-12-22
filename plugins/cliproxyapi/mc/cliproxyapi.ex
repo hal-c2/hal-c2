@@ -600,9 +600,8 @@ defmodule HalC2Plugins.CliProxyApi do
   defp handle("setRouting", %{"strategy" => strategy}, state)
        when strategy in @routing_strategies do
     with {:ok, conn} <- usable(state),
-         {:ok, _current, headers} <- api(state, Api.get(conn, "/config/routing/strategy")),
-         {:ok, _, _} <-
-           api(state, Api.put(conn, "/config/routing/strategy", strategy, Api.etag(headers))) do
+         {:ok, etag} <- routing_etag(state, conn),
+         {:ok, _, _} <- api(state, Api.put(conn, "/config/routing/strategy", strategy, etag)) do
       if mode(state) == "run", do: keep_routing_strategy(state, strategy)
       state = %{state | routing_strategy: strategy}
       {:ok, Map.put(view(state), "routingStrategy", strategy), state}
@@ -1105,6 +1104,16 @@ defmodule HalC2Plugins.CliProxyApi do
 
       {:error, kind, message} ->
         refused(state, kind, message)
+    end
+  end
+
+  # The ETag to put a routing strategy with. A config with no `routing` section has no
+  # strategy to read (404) until one is put.
+  defp routing_etag(state, conn) do
+    case Api.get(conn, "/config/routing/strategy") do
+      {:ok, _current, headers} -> {:ok, Api.etag(headers)}
+      {:error, :missing, _message} -> {:ok, nil}
+      error -> api(state, error)
     end
   end
 
