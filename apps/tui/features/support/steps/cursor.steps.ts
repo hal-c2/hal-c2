@@ -199,6 +199,28 @@ step("a Cursor turn reports token counts and the model's context limit", async (
       updatedAt: DateTime.makeUnsafe(new Date(NOW_MS)),
     },
   ];
+  // The totals the MC records on the turn (acp/thread_runtime.ex prompt_usage).
+  fixture.providerTurns = [
+    {
+      id: "provider-turn-1",
+      providerThreadId: "provider-thread-1",
+      nodeId: "node-1",
+      runAttemptId: null,
+      nativeTurnRef: null,
+      ordinal: 1,
+      status: "completed",
+      startedAt: null,
+      completedAt: null,
+      tokenUsage: {
+        usedTokens: 9150,
+        maxTokens: 200000,
+        inputTokens: 1200,
+        cachedInputTokens: 7900,
+        outputTokens: 340,
+        updatedAt: new Date(NOW_MS).toISOString(),
+      },
+    },
+  ];
   await sync(ctx);
 });
 
@@ -212,6 +234,9 @@ step(
     const meter = plain(hostState(ctx, "timeline").context);
     expect(meter).toContain("9.2k/200k");
     expect(meter).toContain("5%");
+    expect(meter).toContain("in 1.2k");
+    expect(meter).toContain("cached 7.9k");
+    expect(meter).toContain("out 340");
     expect(await snapshot(ctx)).toContain("9.2k/200k");
   },
 );
