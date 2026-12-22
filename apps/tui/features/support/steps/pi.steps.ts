@@ -69,25 +69,20 @@ step(
   },
 );
 
-step(
-  "the whole text fills the answer composer, ready to edit",
-  async (ctx: ThreadWorld) => {
-    expect(hostState(ctx, "mode")).toBe("userInput");
-    expect(hostState(ctx, "userInput").customAnswer).toBe(EDITED);
-    expect(findObject(ctx, "userInputAnswer").get("text")).toBe(EDITED);
-    const screen = await snapshot(ctx);
-    expect(screen).toContain("def run do");
-  },
-);
+step("the whole text fills the answer composer, ready to edit", async (ctx: ThreadWorld) => {
+  expect(hostState(ctx, "mode")).toBe("userInput");
+  expect(hostState(ctx, "userInput").customAnswer).toBe(EDITED);
+  expect(findObject(ctx, "userInputAnswer").get("text")).toBe(EDITED);
+  const screen = await snapshot(ctx);
+  expect(screen).toContain("def run do");
+});
 
 step(
   "the answer goes back to the extension with its spaces and line breaks as typed",
   async (ctx: ThreadWorld) => {
     await pressKey(ctx, "Enter");
     await settle();
-    expect(recorded(ctx, "respondUserInput")).toEqual([
-      ["t1", "req-1", { "edit-1": EDITED }],
-    ]);
+    expect(recorded(ctx, "respondUserInput")).toEqual([["t1", "req-1", { "edit-1": EDITED }]]);
   },
 );
 
@@ -111,10 +106,7 @@ step(
       driver: "pi",
       displayName: "Pi",
       enabled: true,
-      models: [
-        piModel(first, "gpt-x", "GPT X"),
-        piModel(second, "claude-x", "Claude X"),
-      ],
+      models: [piModel(first, "gpt-x", "GPT X"), piModel(second, "claude-x", "Claude X")],
     };
     await restartClient(ctx, {
       providers: [...PROVIDERS, pi] as unknown as ReadonlyArray<ServerProvider>,
@@ -138,20 +130,17 @@ step(
   },
 );
 
-step(
-  "the models from that provider are listed with its name",
-  async (ctx: World) => {
-    const { options, query } = select(ctx);
-    expect(query).toBe("anthropic");
-    expect(
-      options.map(({ label, description }) => [label, description]),
-    ).toEqual([["Claude X", "Pi · anthropic"]]);
-    const screen = await snapshot(ctx);
-    expect(screen).toContain("Claude X");
-    expect(screen).toContain("Pi · anthropic");
-    expect(screen).not.toContain("GPT X");
-  },
-);
+step("the models from that provider are listed with its name", async (ctx: World) => {
+  const { options, query } = select(ctx);
+  expect(query).toBe("anthropic");
+  expect(options.map(({ label, description }) => [label, description])).toEqual([
+    ["Claude X", "Pi · anthropic"],
+  ]);
+  const screen = await snapshot(ctx);
+  expect(screen).toContain("Claude X");
+  expect(screen).toContain("Pi · anthropic");
+  expect(screen).not.toContain("GPT X");
+});
 
 const NOTICE = "pi-notice";
 
@@ -159,23 +148,20 @@ const NOTICE = "pi-notice";
 
 // The MC writes Pi's `notify` dialog as a notice it marks as an extension's
 // (HalC2.Pi.ThreadRuntime), between the turn's tool calls.
-step(
-  "a Pi extension sends the notification {string}",
-  async (ctx: TurnWorld, text: string) => {
-    const message = text.replaceAll("\\n", "\n");
-    await startRun(ctx, 60);
-    await addCommand(ctx, 1);
-    await addItem(ctx, "system_notice", {
-      id: NOTICE,
-      title: message,
-      message,
-      origin: "extension",
-    });
-    await addCommand(ctx, 2);
-    await addItem(ctx, "assistant_message", { text: "Done." });
-    await settleRun(ctx, "completed", 20);
-  },
-);
+step("a Pi extension sends the notification {string}", async (ctx: TurnWorld, text: string) => {
+  const message = text.replaceAll("\\n", "\n");
+  await startRun(ctx, 60);
+  await addCommand(ctx, 1);
+  await addItem(ctx, "system_notice", {
+    id: NOTICE,
+    title: message,
+    message,
+    origin: "extension",
+  });
+  await addCommand(ctx, 2);
+  await addItem(ctx, "assistant_message", { text: "Done." });
+  await settleRun(ctx, "completed", 20);
+});
 
 const noticeLines = (ctx: TurnWorld) =>
   shownItems(ctx)
@@ -205,7 +191,5 @@ step("it is not folded into the tool calls", async (ctx: TurnWorld) => {
   expect(work).toContain("bun test cart-2");
   expect(work).not.toContain("Lint finished");
   expect(work).not.toMatch(/update/i);
-  expect(
-    itemsOf(ctx, "notice").filter((item) => item.key === NOTICE),
-  ).toHaveLength(1);
+  expect(itemsOf(ctx, "notice").filter((item) => item.key === NOTICE)).toHaveLength(1);
 });
