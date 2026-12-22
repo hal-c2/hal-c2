@@ -25,7 +25,9 @@ defmodule HalC2.PullRequestLinksPropTest do
   from `HalC2.PullRequests.Sync`): a read of a link the thread carries, tombstones
   included, records its state, except that a merged pull request stays merged, since a
   read that says otherwise started before the merge. A tombstone keeps its read; a link
-  dropped outright loses it.
+  dropped outright loses it, and one brought back from its tombstone starts unread. An
+  answer to a read of an earlier link to the pull request records nothing, and links none
+  of the stack layers it lists (hal-c2#3225).
   """
 
   use ExUnit.Case, async: false
@@ -96,7 +98,8 @@ defmodule HalC2.PullRequestLinksPropTest do
       {2, {:call, __MODULE__, :handed_in, [n, oneof(@sources)]}},
       {2, {:call, __MODULE__, :hand_over, [n]}},
       {2, {:call, __MODULE__, :roll_back, [n, boolean()]}},
-      {3, {:call, __MODULE__, :sync, [n, oneof(~w(open closed merged))]}},
+      {4, {:call, __MODULE__, :sync, [n, oneof(~w(open closed merged)), boolean()]}},
+      {2, {:call, __MODULE__, :layer, [n, oneof(@numbers), boolean()]}},
       {1, {:call, __MODULE__, :restart, []}}
     ])
   end
@@ -106,14 +109,14 @@ defmodule HalC2.PullRequestLinksPropTest do
   def next_state(links, _result, {:call, _, :link, [n, source]}) do
     case links[n] do
       nil -> Map.put(links, n, {:shown, source})
-      :tombstone -> Map.put(links, n, {:shown, source})
+      :tombstone -> links |> Map.delete({:snapshot, n}) |> Map.put(n, {:shown, source})
       {:shown, _} -> links
     end
   end
 
   def next_state(links, _result, {:call, _, :unlink, [n]}) do
     case links[n] do
-      {:shown, "created"} -> Map.put(links, n, :tombstone)
+      {:shown, source} when source in ~w(created stack) -> Map.put(links, n, :tombstone)
       {:shown, _} -> Map.drop(links, [n, {:snapshot, n}])
       _ -> links
     end
@@ -140,12 +143,20 @@ defmodule HalC2.PullRequestLinksPropTest do
     end
   end
 
-  def next_state(links, _result, {:call, _, :sync, [n, state]}) do
+  # `current?`: the read was of the link as it is now, else of an earlier one.
+  def next_state(links, _result, {:call, _, :sync, [n, state, current?]}) do
     cond do
-      links[n] == nil -> links
+      links[n] == nil or not current? -> links
       links[{:snapshot, n}] == "merged" and state != "merged" -> links
       true -> Map.put(links, {:snapshot, n}, state)
     end
+  end
+
+  # The read of `of` lists `n` as another layer of its stack.
+  def next_state(links, _result, {:call, _, :layer, [n, of, current?]}) do
+    if current? and match?({:shown, _}, links[of]),
+      do: Map.put_new(links, n, {:shown, "stack"}),
+      else: links
   end
 
   def next_state(links, _result, {:call, _, :restart, []}), do: links
@@ -160,7 +171,7 @@ defmodule HalC2.PullRequestLinksPropTest do
 
   # A link's reply says whether it wrote one, and when, which a handover rolls back by.
   defp linked_reply?({:call, _, fun, _}, {:ok, reply}, changed?)
-       when fun in [:link, :found_late, :handed_in],
+       when fun in [:link, :found_late, :handed_in, :layer],
        do: reply["linked"] == changed? and (not changed? or is_binary(reply["linkedAt"]))
 
   # An unlink says it unlinked only what was shown: never a tombstone or an absent link.
@@ -230,28 +241,45 @@ defmodule HalC2.PullRequestLinksPropTest do
 
   # What `Delegation.hand_over/3` sends the caller when the child turned busy.
   def roll_back(n, current?) do
-    linked_at =
-      if current?,
-        do: Enum.find_value(thread_links(), &(&1["number"] == n && &1["linkedAt"])),
-        else: "1970-01-01T00:00:00.000Z"
-
     observe(fn ->
       Orchestration.dispatch(
         Map.merge(key(n), %{
           "type" => "thread.pull-request.unlink",
           "tombstone" => false,
-          "expectedLinkedAt" => linked_at
+          "expectedLinkedAt" => linked_at(n, current?)
+        })
+      )
+    end)
+  end
+
+  # When the link to `n` was made, or an earlier link to it.
+  defp linked_at(n, true),
+    do: Enum.find_value(thread_links(), &(&1["number"] == n && &1["linkedAt"]))
+
+  defp linked_at(_n, false), do: "1970-01-01T00:00:00.000Z"
+
+  # A stack layer, as `HalC2.PullRequests.Sync` links it for the link whose read listed it.
+  def layer(n, of, current?) do
+    observe(fn ->
+      Orchestration.dispatch(
+        Map.merge(key(n), %{
+          "type" => "thread.pull-request.link",
+          "url" => url(n),
+          "source" => "stack",
+          "layerOf" =>
+            of |> key() |> Map.delete("threadId") |> Map.put("linkedAt", linked_at(of, current?))
         })
       )
     end)
   end
 
   # A host read of the link, as `HalC2.PullRequests.Sync` records it.
-  def sync(n, state) do
+  def sync(n, state, current?) do
     observe(fn ->
       Orchestration.dispatch(
         Map.merge(key(n), %{
           "type" => "thread.pull-request-link.sync",
+          "expectedLinkedAt" => linked_at(n, current?),
           "snapshot" => %{"state" => state},
           "stack" => nil
         })

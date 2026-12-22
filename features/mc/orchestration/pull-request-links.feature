@@ -144,6 +144,15 @@ Feature: Pull requests linked to a thread
     When the MC syncs the host state of "acme/app#99" for "t1"
     Then no event is recorded
 
+  # hal-c2#3225.
+  @mc
+  Scenario: An answer for a link that was removed and added back changes nothing on the new link
+    Given the MC is waiting for the host to answer about "acme/app#20", linked to "t1"
+    When "acme/app#20" is unlinked from "t1" and linked again before the host answers
+    And the host's answer arrives and says merged
+    Then the new link of "t1" to "acme/app#20" shows no state and "t1" is not settled
+    And the MC reads "acme/app#20" for the new link, which then shows what that read says
+
   @mc
   Scenario: Branch discovery records the branch's pull request
     When the MC discovers pull request "acme/app#7" for the branch of "t1"

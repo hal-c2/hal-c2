@@ -1101,6 +1101,83 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
     context
   end
 
+  step "the MC is waiting for the host to answer about {string}, linked to {string}",
+       %{args: [pr, thread]} = context do
+    test = self()
+
+    # Every read says it is out and answers with the state it is then given.
+    Application.put_env(:hal_c2, :pull_request_reader, fn refs ->
+      send(test, {:reading, self()})
+
+      receive do
+        {:answer, state} -> Map.new(refs, &{&1, pr_answer(&1, state)})
+      after
+        60_000 -> %{}
+      end
+    end)
+
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :pull_request_reader) end)
+    HalC2.Test.Mc.ensure({HalC2.PullRequests.Sync, interval: nil})
+    flush(context)
+    context = context |> github_checkout() |> link(thread, pr, "manual") |> ok!()
+    assert_receive {:reading, reader}, 30_000
+    Map.put(context, :reader, reader)
+  end
+
+  step "{string} is unlinked from {string} and linked again before the host answers",
+       %{args: [pr, thread]} = context do
+    [first] = Enum.filter(links(context, thread), &(PullRequests.key(&1) == full_key(pr)))
+
+    context =
+      context
+      |> command(thread, "thread.pull-request.unlink", key(pr))
+      |> ok!()
+      |> link(thread, pr, "manual")
+      |> ok!()
+
+    [second] = Enum.filter(links(context, thread), &(PullRequests.key(&1) == full_key(pr)))
+    assert second["linkedAt"] > first["linkedAt"]
+    context
+  end
+
+  step "the host's answer arrives and says merged", context do
+    send(context.reader, {:answer, "merged"})
+    # The new link's own read is out once the answer is dealt with.
+    assert_receive {:reading, reader}, 30_000
+    Map.put(context, :reader, reader)
+  end
+
+  step "the new link of {string} to {string} shows no state and {string} is not settled",
+       %{args: [thread, pr, thread]} = context do
+    [link] = Enum.filter(links(context, thread), &(PullRequests.key(&1) == full_key(pr)))
+    assert link["snapshot"] == nil
+    refute Map.has_key?(link, "accessRefused")
+    flush(context)
+    row = World.thread(context, thread)
+    assert row["settledOverride"] != "settled" and row["settledAt"] == nil
+    context
+  end
+
+  step "the MC reads {string} for the new link, which then shows what that read says",
+       %{args: [pr]} = context do
+    send(context.reader, {:answer, "closed"})
+    _ = :sys.get_state(HalC2.PullRequests.Sync, :infinity)
+
+    [link] = Enum.filter(links(context, context.thread), &(PullRequests.key(&1) == full_key(pr)))
+    assert %{"state" => "closed"} = link["snapshot"]
+    context
+  end
+
+  defp pr_answer(%{"number" => number}, state),
+    do: %{
+      "title" => "PR #{number}",
+      "state" => state,
+      "isDraft" => false,
+      "headBranch" => "feature/x",
+      "baseBranch" => "main",
+      "updatedAt" => World.iso_from_now(0)
+    }
+
   step "the MC reads {string} from the host", %{args: [pr]} = context do
     before = context[:asked_before] || 0
     await_cli(context, &(summary_calls(&1, pr) > before))

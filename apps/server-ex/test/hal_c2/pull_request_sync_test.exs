@@ -938,6 +938,153 @@ defmodule HalC2.PullRequestSyncTest do
     assert [%{"snapshot" => nil}] = thread(b)["pullRequests"]
   end
 
+  # hal-c2#3225: a read is out for a link, the link is removed and the same pull request
+  # linked again, and then the old answer arrives.
+  for {name, source, late} <- [
+        {"an open", "manual", {:ok, "open"}},
+        {"a merged", "manual", {:ok, "merged"}},
+        # Unlinking a pull request the thread created leaves a tombstone, which a user or
+        # an agent brings back.
+        {"a tombstoned", "created", {:ok, "open"}},
+        {"a refused", "manual", :forbidden}
+      ] do
+    @source source
+    @late late
+
+    test "a late answer for #{name} pull request's removed link leaves the link added back to its own first read",
+         %{dir: dir} do
+      rules!(dir, [stack_rule(404)])
+      answered!()
+      id = thread!("t-late")
+      {:ok, _} = link(id, 5, @source)
+      await_row(id, &match?([%{"number" => 5}], &1["pullRequests"]))
+      sync = start_supervised!({Sync, interval: nil})
+
+      # The eighth refusal in a row is the one written to the link.
+      if @late == :forbidden, do: for(_ <- 1..7, do: answer_sweep(@late))
+
+      sweep = Task.async(fn -> Sync.sweep() end)
+      assert_receive {:reading, reader}, 30_000
+      relinked = relink!(id, 5)
+      send(reader, {:answer, late_answer(@late)})
+      :ok = Task.await(sweep, :infinity)
+
+      assert current(id).seq == relinked.seq
+      assert [%{"snapshot" => nil, "linkedAt" => linked_at} = link] = pull_requests(id)
+      refute Map.has_key?(link, "accessRefused")
+
+      # The new link is read by itself, not at some later sweep.
+      assert_receive {:reading, reader}, 30_000
+      send(reader, {:answer, late_answer({:ok, "closed"})})
+      handled!(sync)
+
+      assert [%{"linkedAt" => ^linked_at, "snapshot" => %{"state" => "closed"}}] =
+               pull_requests(id)
+    end
+  end
+
+  test "a link added back counts its refusals from none", %{dir: dir} do
+    rules!(dir, [stack_rule(404)])
+    answered!()
+    id = thread!("t-refused-again")
+    {:ok, _} = link(id, 5, "manual")
+    await_row(id, &match?([%{"number" => 5}], &1["pullRequests"]))
+    sync = start_supervised!({Sync, interval: nil})
+    for _ <- 1..7, do: answer_sweep(:forbidden)
+
+    relink!(id, 5)
+    assert_receive {:reading, reader}, 30_000
+    send(reader, {:answer, late_answer(:forbidden)})
+    handled!(sync)
+    for _ <- 1..6, do: answer_sweep(:forbidden)
+    refute Map.has_key?(hd(pull_requests(id)), "accessRefused")
+
+    answer_sweep(:forbidden)
+    assert [%{"accessRefused" => _, "snapshot" => nil}] = pull_requests(id)
+  end
+
+  test "a late answer links no stack layers for a link removed or added back since" do
+    for {id, change} <- [
+          {"t-stack-removed", &unlink(&1, 5)},
+          {"t-stack-relinked", &relink!(&1, 5)},
+          {"t-stack-kept", fn _ -> :ok end}
+        ] do
+      thread!(id)
+      {:ok, _} = link(id, 5, "manual")
+      # Made earlier than the link that replaces it, as one with a read out is.
+      [link] = pull_requests(id)
+      read = %{link | "linkedAt" => "2026-01-01T00:00:00.000Z"}
+      written!(id, %{"s" => %{"pullRequests" => [read]}})
+      change.(id)
+      before = current(id).seq
+
+      {:ok, reply} =
+        Orchestration.dispatch(%{
+          "type" => "thread.pull-request.link",
+          "threadId" => id,
+          "host" => "github.com",
+          "repository" => "acme/widgets",
+          "number" => 6,
+          "url" => "#{@url}6",
+          "source" => "stack",
+          "layerOf" => Map.take(read, ~w(host repository number url linkedAt))
+        })
+
+      kept? = id == "t-stack-kept"
+      assert reply["linked"] == kept?
+      assert current(id).seq > before == kept?
+      assert Enum.any?(pull_requests(id), &(&1["number"] == 6)) == kept?
+    end
+  end
+
+  # A read out for a thread that leaves this machine: what it left behind is not
+  # written to, and neither is a link made elsewhere by the time the thread is back.
+  test "a late answer changes nothing on a thread that moved meanwhile, there or back again",
+       %{dir: dir} do
+    rules!(dir, [stack_rule(404)])
+    answered!()
+    test_pid = self()
+    id = thread!("t-moved")
+    {:ok, _} = link(id, 5, "manual")
+    await_row(id, &match?([%{"number" => 5}], &1["pullRequests"]))
+    sync = start_supervised!({Sync, interval: nil})
+
+    sweep = Task.async(fn -> Sync.sweep() end)
+    assert_receive {:reading, reader}, 30_000
+    written!(id, %{"s" => %{"movedTo" => %{"label" => "Laptop", "mc" => "mc@laptop"}}})
+    left = current(id).seq
+    send(reader, {:answer, late_answer({:ok, "merged"})})
+    :ok = Task.await(sweep, :infinity)
+    assert current(id).seq == left
+    assert [%{"snapshot" => nil}] = pull_requests(id)
+
+    # A thread that left is read where it went.
+    await_row(id, & &1["movedTo"])
+    waiting = Application.fetch_env!(:hal_c2, :pull_request_reader)
+
+    Application.put_env(:hal_c2, :pull_request_reader, fn _refs ->
+      send(test_pid, :read_here)
+      %{}
+    end)
+
+    :ok = Sync.sweep()
+    refute_received :read_here
+    Application.put_env(:hal_c2, :pull_request_reader, waiting)
+
+    written!(id, %{"u" => ["movedTo"]})
+    assert_receive {:reading, reader}, 30_000
+    [link] = pull_requests(id)
+    elsewhere = %{link | "linkedAt" => "2030-01-01T00:00:00.000Z"}
+    written!(id, %{"s" => %{"pullRequests" => [elsewhere]}})
+    send(reader, {:answer, late_answer({:ok, "merged"})})
+
+    assert_receive {:reading, reader}, 30_000
+    assert pull_requests(id) == [elsewhere]
+    send(reader, {:answer, late_answer({:ok, "open"})})
+    handled!(sync)
+    assert [%{"snapshot" => %{"state" => "open"}}] = pull_requests(id)
+  end
+
   # What the wakes read off the snapshot: how long a GitHub head has gone without a
   # check (upstream #23863), timed from one read to the next and told at the deadline
   # itself (upstream #25437); and a read that could not see the comments keeps the
@@ -1211,6 +1358,58 @@ defmodule HalC2.PullRequestSyncTest do
         "snapshot" => snapshot,
         "stack" => stack
       })
+
+  # Every read says it is out and waits for its answer.
+  defp answered! do
+    test_pid = self()
+
+    Application.put_env(:hal_c2, :pull_request_reader, fn refs ->
+      send(test_pid, {:reading, self()})
+
+      receive do
+        {:answer, answer} -> Map.new(refs, &{&1, answer})
+      after
+        60_000 -> %{}
+      end
+    end)
+
+    on_exit(fn -> Application.delete_env(:hal_c2, :pull_request_reader) end)
+  end
+
+  # Sync has handled the answer and every message before it, and started no other read:
+  # one would keep it from answering here.
+  defp handled!(sync), do: _ = :sys.get_state(sync, :infinity)
+
+  defp answer_sweep(answer) do
+    sweep = Task.async(fn -> Sync.sweep() end)
+    assert_receive {:reading, reader}, 30_000
+    send(reader, {:answer, late_answer(answer)})
+    :ok = Task.await(sweep, :infinity)
+  end
+
+  # Writes the thread's entity past the commands, as a move does: gone, or back as it
+  # was elsewhere.
+  defp written!(id, patch),
+    do: {:ok, _} = HalC2.Streams.commit(id, :thread, [{"thread", id, patch}])
+
+  # Removes the link and adds it back, and returns the thread as that left it.
+  defp relink!(id, number) do
+    {:ok, _} = unlink(id, number)
+    {:ok, _} = link(id, number, "manual")
+    current(id)
+  end
+
+  defp late_answer(:forbidden), do: {:error, {:forbidden, "Not yours."}}
+
+  defp late_answer({:ok, state}),
+    do: %{
+      "title" => "PR 5",
+      "state" => state,
+      "isDraft" => false,
+      "headBranch" => "feature",
+      "baseBranch" => "main",
+      "updatedAt" => "2026-03-01T00:00:00Z"
+    }
 
   defp sync_branch(id, expected, found),
     do:

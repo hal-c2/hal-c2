@@ -20,12 +20,17 @@ defmodule HalC2.PullRequests.Sync do
   what is asked for (`sweep/0`, `request/1`, a link appearing) is read.
 
   A pull request its host refuses this account (`{:forbidden, message}` from the read,
-  which each host's reader answers for its own refusal) is read again at the next sweep; after 8 refused reads in a row its watch ends: its links are
-  marked `accessRefused` (when), snapshots kept as they were or still null if it was
+  which each host's reader answers for its own refusal) is read again at the next sweep; after 8 refused reads in a row a link's watch ends: it is
+  marked `accessRefused` (when), its snapshot kept as it was or still null if it was
   never read, which `HalC2.PullRequests.Wakes` tells the thread once, and the sweep no
-  longer reads it. A request (watching it again, a refresh, an action) reads it again,
+  longer reads the pull request for it. A request (watching it again, a refresh, an action) reads it again,
   and a read the host answers clears the mark.
   Any other failure, an outage included, keeps the watch going (upstream #29450).
+
+  An answer is for the link it was asked for, known by its `linkedAt`: when that link was
+  removed while the read was out, the answer writes nothing, and a link added back
+  since is read for itself, its refusals counted from none (hal-c2#3225). A thread that
+  moved to another machine is read there, not here.
   """
 
   use GenServer
@@ -82,7 +87,9 @@ defmodule HalC2.PullRequests.Sync do
      }}
   end
 
-  # A release whose state predates the refusal count starts it empty.
+  # A release whose state predates the refusal count starts it empty. One that counted and
+  # kept `unsynced` by pull request, not by link, starts the count over (`sweep/2`) and
+  # reads the unsynced links once more when their rows next change.
   @impl true
   def code_change(_old_vsn, state, _extra), do: {:ok, Map.put_new(state, :refusals, %{})}
 
@@ -174,7 +181,7 @@ defmodule HalC2.PullRequests.Sync do
         {unsynced, keys} ->
           now = unsynced(row)
           new = MapSet.difference(now, Map.get(unsynced, id, MapSet.new()))
-          {Map.put(unsynced, id, now), MapSet.to_list(new) ++ keys}
+          {Map.put(unsynced, id, now), for({key, _linked_at} <- new, do: key) ++ keys}
       end
 
     {:noreply, request_keys(%{state | unsynced: unsynced}, keys), :hibernate}
@@ -194,16 +201,23 @@ defmodule HalC2.PullRequests.Sync do
     }
   end
 
+  # The links never read, each with when it was made: one removed and added back is
+  # another link.
+  defp unsynced(%{"movedTo" => %{}}), do: MapSet.new()
+
   defp unsynced(row) do
     for link <- Links.visible(row["pullRequests"] || []),
         link["snapshot"] == nil,
         into: MapSet.new(),
-        do: Links.key(link)
+        do: {Links.key(link), link["linkedAt"]}
   end
+
+  # One link of one thread, as `refusals` counts by.
+  defp instance({row, link}), do: {row["id"], Links.key(link), link["linkedAt"]}
 
   defp threads do
     for {{_mc, _}, {"thread", row}} <- HalC2.Shell.query(mc: :local, kind: "thread"),
-        row["deletedAt"] == nil,
+        row["deletedAt"] == nil and row["movedTo"] == nil,
         do: row
   end
 
@@ -286,7 +300,11 @@ defmodule HalC2.PullRequests.Sync do
     state = %{
       state
       | last_synced: Map.take(state.last_synced, live),
-        refusals: Map.take(state.refusals, live),
+        refusals:
+          Map.take(
+            state.refusals,
+            for({_key, entries} <- groups, entry <- entries, do: instance(entry))
+          ),
         requested: MapSet.intersection(state.requested, MapSet.new(live)),
         retry_stacks: MapSet.intersection(state.retry_stacks, MapSet.new(live))
     }
@@ -432,7 +450,7 @@ defmodule HalC2.PullRequests.Sync do
         | retry_stacks: MapSet.delete(state.retry_stacks, key),
           requested: MapSet.delete(state.requested, key),
           last_synced: Map.put(state.last_synced, key, now),
-          refusals: Map.delete(state.refusals, key)
+          refusals: Map.drop(state.refusals, Enum.map(entries, &instance/1))
       }
 
       Enum.reduce(entries, {state, linked}, fn {row, link}, {state, linked} ->
@@ -470,11 +488,13 @@ defmodule HalC2.PullRequests.Sync do
               "commandId" => "server:pr-stack-link:#{row["id"]}:#{HalC2.Environment.uuid4()}",
               "threadId" => row["id"],
               "url" => url,
-              "source" => "stack"
+              "source" => "stack",
+              "layerOf" => Map.take(link, ~w(host repository number url linkedAt))
             })
 
           case Orchestration.dispatch(command) do
-            {:ok, _} -> {ok?, MapSet.put(linked, dedupe)}
+            {:ok, %{"linked" => true}} -> {ok?, MapSet.put(linked, dedupe)}
+            {:ok, _} -> {ok?, linked}
             {:error, _} -> {false, linked}
           end
       end
@@ -493,6 +513,7 @@ defmodule HalC2.PullRequests.Sync do
           "host" => host,
           "repository" => link["repository"],
           "number" => link["number"],
+          "expectedLinkedAt" => link["linkedAt"],
           "snapshot" => Map.put(fields, "syncedAt", HalC2.Projection.JS.iso(now)),
           "stack" => next_stack
         })
@@ -501,18 +522,20 @@ defmodule HalC2.PullRequests.Sync do
     end
   end
 
-  # One more read of `key` the host refused: at the limit its links are marked
-  # `accessRefused`, snapshot and stack as they were (null for one never read), which
-  # ends their watch (`due?/4`), and the count starts again.
+  # One more read of `key` the host refused, counted for each link it was read for: those
+  # at the limit are marked `accessRefused`, snapshot and stack as they were (null for
+  # one never read), which ends their watch (`due?/4`), and their count starts again.
   defp refused({state, linked}, key, entries, now, said) do
-    count = Map.get(state.refusals, key, 0) + 1
+    counts = Map.new(entries, &{instance(&1), Map.get(state.refusals, instance(&1), 0) + 1})
+    {ended, counting} = Enum.split_with(entries, &(counts[instance(&1)] >= @refusal_limit))
+    refusals = Map.merge(state.refusals, Map.take(counts, Enum.map(counting, &instance/1)))
 
-    if count < @refusal_limit do
-      {%{state | refusals: Map.put(state.refusals, key, count)}, linked}
+    if ended == [] do
+      {%{state | refusals: refusals}, linked}
     else
       Logger.info("pull request #{key}: watch ended, the host refused access: #{inspect(said)}")
 
-      for {row, link} <- entries, link["accessRefused"] == nil do
+      for {row, link} <- ended, link["accessRefused"] == nil do
         Orchestration.dispatch(%{
           "type" => "thread.pull-request-link.sync",
           "commandId" => "server:pr-sync:#{row["id"]}:#{HalC2.Environment.uuid4()}",
@@ -520,6 +543,7 @@ defmodule HalC2.PullRequests.Sync do
           "host" => Links.normalize(link)["host"],
           "repository" => link["repository"],
           "number" => link["number"],
+          "expectedLinkedAt" => link["linkedAt"],
           "snapshot" => link["snapshot"],
           "stack" => link["stack"],
           "accessRefused" => HalC2.Projection.JS.iso(now)
@@ -528,7 +552,7 @@ defmodule HalC2.PullRequests.Sync do
 
       {%{
          state
-         | refusals: Map.delete(state.refusals, key),
+         | refusals: Map.drop(refusals, Enum.map(ended, &instance/1)),
            requested: MapSet.delete(state.requested, key)
        }, linked}
     end

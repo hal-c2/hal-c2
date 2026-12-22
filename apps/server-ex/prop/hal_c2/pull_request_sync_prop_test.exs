@@ -4,7 +4,8 @@ defmodule HalC2.PullRequestSyncPropTest do
   `HalC2.PullRequests.Sync` reading a fake `gh` (GitHub's 1 and 2), a fake Bitbucket
   REST API (Bitbucket's 3) and a fake `glab` (GitLab's merge request 4): links, the host's answer changing
   (open, merged, merged with no merge time yet, closed a moment ago, closed days ago),
-  threads settled and unsettled,
+  threads settled and unsettled, a link removed and added back while a read of its pull
+  request is out,
   `request/1`, the 15 minutes between reads passing, and the Sync process restarting.
   The model keeps what each thread's link to a pull request last showed and when the
   pull request was last read, and checks what the sweep promises:
@@ -28,10 +29,13 @@ defmodule HalC2.PullRequestSyncPropTest do
   - a read fetches the text of the newest GitHub comment (the quote a wake carries) only
     when no link to the pull request holds that comment yet, in one batch, and a read
     whose comments did not change fetches none;
+  - an answer that arrives once its link was removed and the pull request linked again
+    changes nothing on the new link, which is read at once for itself, while the links
+    that stayed take both answers (hal-c2#3225);
   - a read the host refuses (GitHub's FORBIDDEN, Bitbucket's and GitLab's HTTP 403) changes no link and is asked again at
-    the next sweep, even of a pull request read lately; after 8 refused in a row its
-    links are marked refused, those never read included, and the sweep leaves the pull
-    request alone; a request reads it again, and a read the host answers clears the
+    the next sweep, even of a pull request read lately; after 8 refused in a row for a link it
+    is marked refused, one never read included, and the sweep leaves a pull request
+    alone once every link to it is; a request reads it again, and a read the host answers clears the
     mark, except on a link the answer would take a merge away from. A restart starts
     the count over (upstream #29450);
   - a read of GitLab's merge request writes its head pipeline's checks to its links:
@@ -115,7 +119,7 @@ defmodule HalC2.PullRequestSyncPropTest do
   # :stale} for those read since the Sync process started, :stale once 15 minutes passed;
   # host: what the host answers now; settled: the threads settled; said: %{number =>
   # comments on the host}; held: %{{thread, number} => the comments its link's snapshot
-  # was written with}; refusals: %{number => refused reads in a row}; requested: the
+  # was written with}; refusals: %{{thread, number} => refused reads in a row}; requested: the
   # numbers a request asked for that no answered read has taken yet; ended: the
   # {thread, number} links marked refused; pipeline: GitLab's head pipeline for merge
   # request 4 now (:none, :failing, :pending or :passing); checks: %{thread => the
@@ -136,31 +140,56 @@ defmodule HalC2.PullRequestSyncPropTest do
       checks: %{}
     }
 
-  def command(_state) do
-    frequency([
-      {4, {:call, __MODULE__, :link, [oneof(@threads), oneof(@numbers)]}},
-      {6, {:call, __MODULE__, :sweep, []}},
-      {4,
-       {:call, __MODULE__, :host_says,
+  def command(state) do
+    frequency(
+      relinks(state) ++
         [
-          oneof(@numbers),
-          oneof([:open, :open, :merged, :merged_untimed, :closed, :old_closed, :refused])
-        ]}},
-      {2, {:call, __MODULE__, :sweeps, [@refusal_limit]}},
-      {2, {:call, __MODULE__, :request, [oneof(@numbers)]}},
-      {3, {:call, __MODULE__, :seen, [oneof(@numbers), oneof(~w(open merged closed))]}},
-      {3, {:call, __MODULE__, :comment, [oneof(@github)]}},
-      {4, {:call, __MODULE__, :pipeline_says, [oneof(@pipelines)]}},
-      {3, {:call, __MODULE__, :minutes_pass, []}},
-      {2, {:call, __MODULE__, :restart, []}},
-      {2, {:call, __MODULE__, :settle, [oneof(@threads)]}},
-      {3, {:call, __MODULE__, :unsettle, [oneof(@threads)]}},
-      {1, {:call, __MODULE__, :damage, [oneof(@threads)]}}
-    ])
+          {4, {:call, __MODULE__, :link, [oneof(@threads), oneof(@numbers)]}},
+          {6, {:call, __MODULE__, :sweep, []}},
+          {4,
+           {:call, __MODULE__, :host_says,
+            [
+              oneof(@numbers),
+              oneof([:open, :open, :merged, :merged_untimed, :closed, :old_closed, :refused])
+            ]}},
+          {2, {:call, __MODULE__, :sweeps, [@refusal_limit]}},
+          {2, {:call, __MODULE__, :request, [oneof(@numbers)]}},
+          {3, {:call, __MODULE__, :seen, [oneof(@numbers), oneof(~w(open merged closed))]}},
+          {3, {:call, __MODULE__, :comment, [oneof(@github)]}},
+          {4, {:call, __MODULE__, :pipeline_says, [oneof(@pipelines)]}},
+          {3, {:call, __MODULE__, :minutes_pass, []}},
+          {2, {:call, __MODULE__, :restart, []}},
+          {2, {:call, __MODULE__, :settle, [oneof(@threads)]}},
+          {3, {:call, __MODULE__, :unsettle, [oneof(@threads)]}},
+          {1, {:call, __MODULE__, :damage, [oneof(@threads)]}}
+        ]
+    )
+  end
+
+  # A link that is there, removed and added back while its read is out: that read answers
+  # one thing, and the host another by the time the new link is read.
+  defp relinks(state) do
+    answers = [:open, :merged, :closed, :refused]
+
+    case for {n, threads} <- state.linked, thread <- threads, do: {thread, n} do
+      [] ->
+        []
+
+      links ->
+        [
+          {8,
+           let {thread, n} <- oneof(links) do
+             {:call, __MODULE__, :relink_late, [thread, n, oneof(answers), oneof(answers)]}
+           end}
+        ]
+    end
   end
 
   def precondition(state, {:call, _, :link, [thread, n]}),
     do: thread not in Map.get(state.linked, n, [])
+
+  def precondition(state, {:call, _, :relink_late, [thread, n, _out, _later]}),
+    do: thread in Map.get(state.linked, n, [])
 
   def precondition(state, {:call, _, :settle, [thread]}), do: thread not in state.settled
   def precondition(state, {:call, _, :unsettle, [thread]}), do: thread in state.settled
@@ -172,6 +201,16 @@ defmodule HalC2.PullRequestSyncPropTest do
     |> request_read(n)
   end
 
+  # The read that is out when the link is replaced answers `out` to the links that
+  # stayed; then the new link is read, and the host answers `later`.
+  def next_state(state, _result, {:call, _, :relink_late, [thread, n, out, later]}),
+    do:
+      state
+      |> says(n, out)
+      |> request_read(n)
+      |> replaced(thread, n, later)
+      |> request_read(n)
+
   def next_state(state, _result, {:call, _, :sweep, []}),
     do: Enum.reduce(due(state), state, &read(&2, &1))
 
@@ -180,7 +219,7 @@ defmodule HalC2.PullRequestSyncPropTest do
       Enum.reduce(1..k, state, fn _, state -> next_state(state, nil, {:call, nil, :sweep, []}) end)
 
   def next_state(state, _result, {:call, _, :host_says, [n, answer]}),
-    do: %{state | host: Map.put(state.host, n, answer)}
+    do: says(state, n, answer)
 
   def next_state(state, _result, {:call, _, :pipeline_says, [pipeline]}),
     do: %{state | pipeline: pipeline}
@@ -209,9 +248,42 @@ defmodule HalC2.PullRequestSyncPropTest do
   def next_state(state, _result, {:call, _, :unsettle, [thread]}),
     do: %{state | settled: MapSet.delete(state.settled, thread)}
 
+  defp says(state, n, answer), do: %{state | host: Map.put(state.host, n, answer)}
+
+  # The link is another one, which shows nothing yet.
+  defp replaced(state, thread, n, later) do
+    link = {thread, n}
+
+    %{
+      state
+      | host: Map.put(state.host, n, later),
+        shown: Map.delete(state.shown, link),
+        held: Map.delete(state.held, link),
+        refusals: Map.delete(state.refusals, link),
+        ended: MapSet.delete(state.ended, link),
+        checks: if(n == @gitlab, do: Map.delete(state.checks, thread), else: state.checks)
+    }
+  end
+
   # What the host was asked about, in order of number, and the comments whose text was
   # read: the newest of each pull request read, unless a link to it holds it already.
-  def postcondition(state, {:call, _, :sweeps, [k]}, {asked, bodies, checks}) do
+  # The new link shows nothing while its own first read is out. That read starts as soon
+  # as the row shows the link, so the rows of the others may not hold yet what the late
+  # answer wrote them, and a comment it brought may have its text read twice.
+  def postcondition(state, {:call, _, :relink_late, [thread, n, out, later]} = call, result) do
+    {before_first_read, {asked, bodies, links}} = result
+    state_out = says(state, n, out)
+    first = news(state_out, [n])
+
+    bodies_may_be =
+      for rows <- [request_read(state_out, n), state_out],
+          do: Enum.sort(first ++ news(replaced(rows, thread, n, later), [n]))
+
+    before_first_read == {nil, nil} and asked == [n, n] and bodies in bodies_may_be and
+      links_hold?(next_state(state, nil, call), links)
+  end
+
+  def postcondition(state, {:call, _, :sweeps, [k]}, {asked, bodies, links}) do
     {expected, news, _state} =
       Enum.reduce(1..k, {[], [], state}, fn _, {expected, news, state} ->
         sweep = {:call, nil, :sweep, []}
@@ -221,27 +293,35 @@ defmodule HalC2.PullRequestSyncPropTest do
       end)
 
     asked == Enum.sort(expected) and bodies == Enum.sort(news) and
-      checks_hold?(next_state(state, nil, {:call, nil, :sweeps, [k]}), checks)
+      links_hold?(next_state(state, nil, {:call, nil, :sweeps, [k]}), links)
   end
 
-  def postcondition(state, call, {asked, bodies, checks}) do
+  def postcondition(state, call, {asked, bodies, links}) do
     expected = reads(state, call)
 
     asked == expected and bodies == Enum.sort(news(state, expected)) and
-      checks_hold?(next_state(state, nil, call), checks)
+      links_hold?(next_state(state, nil, call), links)
   end
 
-  # What each thread's link to merge request 4 shows of its checks once a call is
-  # done: none before a read wrote it, else the pipeline that read saw. A call that
-  # reads nothing (nil) has nothing to show.
-  defp checks_hold?(_state, nil), do: true
+  # What each link shows once a call is done: the state its last read wrote (nil before
+  # one), whether it is marked refused, and for merge request 4 the checks: none before
+  # a read wrote it, else the pipeline that read saw. A call that reads nothing (nil)
+  # has nothing to show.
+  defp links_hold?(_state, nil), do: true
 
-  defp checks_hold?(state, checks),
-    do:
-      checks ==
-        Map.new(Map.get(state.linked, @gitlab, []), fn thread ->
-          {thread, checks_shown(Map.get(state.checks, thread, :none))}
-        end)
+  defp links_hold?(state, links) do
+    links ==
+      for {n, threads} <- state.linked, thread <- threads, into: %{} do
+        checks = if n == @gitlab, do: checks_shown(Map.get(state.checks, thread, :none))
+        link = {thread, n}
+        {link, {state_shown(state.shown[link]), link in state.ended, checks}}
+      end
+  end
+
+  defp state_shown(nil), do: nil
+  defp state_shown(:old_closed), do: "closed"
+  defp state_shown(:merged_untimed), do: "merged"
+  defp state_shown(shown), do: Atom.to_string(shown)
 
   # The newest comment of each GitHub pull request in `reads` the host answers for,
   # unless a link to it holds it already.
@@ -270,14 +350,7 @@ defmodule HalC2.PullRequestSyncPropTest do
   # read saw.
   defp seen_differs?(state, n, seen) do
     Enum.any?(Map.get(state.linked, n, []), fn thread ->
-      shown =
-        case state.shown[{thread, n}] do
-          :old_closed -> "closed"
-          :merged_untimed -> "merged"
-          nil -> nil
-          shown -> Atom.to_string(shown)
-        end
-
+      shown = state_shown(state.shown[{thread, n}])
       shown != nil and shown != seen
     end)
   end
@@ -287,21 +360,18 @@ defmodule HalC2.PullRequestSyncPropTest do
   defp request_read(state, n),
     do: read(%{state | requested: MapSet.put(state.requested, n)}, n)
 
-  # A read the host refuses changes no link; the 8th in a row marks every link of `n`,
-  # read before or not, and drops the request.
+  # A read the host refuses changes no link; the 8th in a row for a link marks it, read
+  # before or not, and drops the request.
   defp read(%{host: host} = state, n) when :erlang.map_get(n, host) == :refused do
-    count = Map.get(state.refusals, n, 0) + 1
+    counts = Map.new(state.linked[n], &{{&1, n}, Map.get(state.refusals, {&1, n}, 0) + 1})
+    ended = for {link, @refusal_limit} <- counts, do: link
 
-    if count < @refusal_limit do
-      %{state | refusals: Map.put(state.refusals, n, count)}
-    else
-      %{
-        state
-        | refusals: Map.delete(state.refusals, n),
-          requested: MapSet.delete(state.requested, n),
-          ended: MapSet.union(state.ended, MapSet.new(state.linked[n], &{&1, n}))
-      }
-    end
+    %{
+      state
+      | refusals: state.refusals |> Map.merge(counts) |> Map.drop(ended),
+        requested: if(ended == [], do: state.requested, else: MapSet.delete(state.requested, n)),
+        ended: MapSet.union(state.ended, MapSet.new(ended))
+    }
   end
 
   # A read writes the host's answer to every link of `n`, except one that shows merged,
@@ -338,7 +408,7 @@ defmodule HalC2.PullRequestSyncPropTest do
               else: MapSet.delete(ended, {thread, n})
           end),
         read: Map.put(state.read, n, :fresh),
-        refusals: Map.delete(state.refusals, n),
+        refusals: Map.drop(state.refusals, Enum.map(state.linked[n], &{&1, n})),
         requested: MapSet.delete(state.requested, n)
     }
 
@@ -377,20 +447,85 @@ defmodule HalC2.PullRequestSyncPropTest do
     settle()
 
     asked(fn ->
-      {:ok, _} =
-        dispatch(
-          thread,
-          Map.merge(ref(n), %{
-            "type" => "thread.pull-request.link",
-            "url" => url(n),
-            "source" => "manual"
-          })
-        )
+      {:ok, _} = dispatch(thread, link_command(n))
 
       # The link is read at once; wait for that and for the snapshot to reach the rows.
       settle()
     end)
   end
+
+  # A request reads `n`, which the host answers with `out`; before that is written, the
+  # link of `thread` to it is removed and added back, and the host's answer becomes
+  # `later`. Returns what the new
+  # link shows, `{snapshot, accessRefused}`, while the read of its own that follows is
+  # out, or `:never_read`, with what `asked/1` does.
+  def relink_late(thread, n, out, later) do
+    settle()
+    host(Map.put(host_now(), n, out))
+    test = self()
+
+    HalC2.Prop.put_env(:pull_request_reader, fn refs ->
+      answers = HalC2.PullRequests.summaries(refs)
+      send(test, {:read_out, self()})
+
+      receive do
+        :answer -> answers
+      after
+        60_000 -> %{}
+      end
+    end)
+
+    result =
+      asked(fn ->
+        HalC2.PullRequests.Sync.request(ref(n))
+
+        receive do
+          {:read_out, reader} ->
+            {:ok, %{"wasLinked" => true}} =
+              dispatch(thread, Map.put(ref(n), "type", "thread.pull-request.unlink"))
+
+            {:ok, %{"linked" => true}} = dispatch(thread, link_command(n))
+            host(Map.put(host_now(), n, later))
+            send(reader, :answer)
+        after
+          60_000 -> raise "the request read nothing"
+        end
+
+        receive do
+          {:read_out, reader} ->
+            Application.delete_env(:hal_c2, :pull_request_reader)
+            link = Enum.find(links(thread), &(is_map(&1) and &1["number"] == n))
+            send(test, {:first_read, {link["snapshot"], link["accessRefused"]}})
+            send(reader, :answer)
+        after
+          30_000 ->
+            Application.delete_env(:hal_c2, :pull_request_reader)
+            send(test, {:first_read, :never_read})
+        end
+
+        settle()
+      end)
+
+    receive do
+      {:first_read, shown} -> {shown, result}
+    after
+      0 -> raise "no first read was reported"
+    end
+  end
+
+  # The thread's links as stored.
+  defp links(thread) do
+    stored = HalC2.StreamState.get(HalC2.Streams.state(thread), "thread")[thread]
+    HalC2.Projection.PullRequests.stored(stored)
+  end
+
+  defp link_command(n),
+    do:
+      Map.merge(ref(n), %{
+        "type" => "thread.pull-request.link",
+        "url" => url(n),
+        "source" => "manual"
+      })
 
   def sweep do
     settle()
@@ -420,19 +555,21 @@ defmodule HalC2.PullRequestSyncPropTest do
     {[], [], nil}
   end
 
-  # What each thread's link to merge request 4 shows of its checks,
-  # `{checksState, failedChecks}`, once the rows are up to date.
-  defp gitlab_checks do
+  # What each thread's link shows once the rows are up to date: its state, whether it is
+  # marked refused, and for merge request 4 its checks, `{checksState, failedChecks}`.
+  defp links_shown do
     settle()
 
     for thread <- @threads,
         Process.get({__MODULE__, thread}),
-        stored = HalC2.StreamState.get(HalC2.Streams.state(thread), "thread")[thread],
-        %{} = link <- HalC2.Projection.PullRequests.stored(stored),
-        link["number"] == @gitlab,
+        %{} = link <- links(thread),
         into: %{} do
       snapshot = link["snapshot"] || %{}
-      {thread, {snapshot["checksState"], snapshot["failedChecks"]}}
+
+      checks =
+        if link["number"] == @gitlab, do: {snapshot["checksState"], snapshot["failedChecks"]}
+
+      {{thread, link["number"]}, {snapshot["state"], link["accessRefused"] != nil, checks}}
     end
   end
 
@@ -504,12 +641,9 @@ defmodule HalC2.PullRequestSyncPropTest do
     settle()
 
     asked(fn ->
-      stored = HalC2.StreamState.get(HalC2.Streams.state(thread), "thread")[thread]
-      links = HalC2.Projection.PullRequests.stored(stored)
-
       {:ok, _} =
         HalC2.Streams.commit(thread, :thread, [
-          {"thread", thread, %{"s" => %{"pullRequests" => links ++ [7]}}}
+          {"thread", thread, %{"s" => %{"pullRequests" => links(thread) ++ [7]}}}
         ])
 
       settle()
@@ -580,8 +714,8 @@ defmodule HalC2.PullRequestSyncPropTest do
   end
 
   # The numbers the fake hosts were asked about while `fun` ran, in order, one per read,
-  # the comments whose text GitHub was asked for, in order, and what the links to
-  # merge request 4 show of its checks once it is done (`gitlab_checks/0`).
+  # the comments whose text GitHub was asked for, in order, and what the links show once
+  # it is done (`links_shown/0`).
   defp asked(fun) do
     before = File.stat!(log()).size
     served = length(HalC2.Test.FakeHttp.requests(http_log()))
@@ -619,7 +753,7 @@ defmodule HalC2.PullRequestSyncPropTest do
          do: request["variables"]["ids"],
          else: []
      end)
-     |> Enum.sort(), gitlab_checks()}
+     |> Enum.sort(), links_shown()}
   end
 
   defp comment_id(n, count), do: "IC_#{n}_#{count}"
