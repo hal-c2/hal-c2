@@ -40,7 +40,7 @@ export interface StoreState {
   readonly settledShown: number;
   /** Whether Settled lists threads a plugin started (`sidebarShowSettledPluginThreads`). */
   readonly showSettledPluginThreads: boolean;
-  /** Whether busy threads fold into the Working section (`sidebarWorkingShelfEnabled`, on by default). */
+  /** Whether busy threads fold into the Working section (a per-device setting, not synced to the MC; on by default). */
   readonly workingShelf: boolean;
   readonly selection: Selection | null;
   readonly detail: OrchestrationThread | null;
@@ -105,7 +105,7 @@ export interface Store {
   readonly toggleProject: (id: string) => void;
   readonly loadMore: (id: string) => void;
   readonly toggleSection: (section: Exclude<SidebarSection, "active">) => void;
-  /** Follow the MC's `sidebarWorkingShelfEnabled`. */
+  /** Set whether busy threads fold into the Working section (per device, not synced to the MC). */
   readonly setWorkingShelf: (on: boolean) => void;
   readonly setProjectScope: (projectId: string | null) => void;
   readonly setStatus: (status: string, kind?: StatusKind) => void;

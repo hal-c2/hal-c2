@@ -102,7 +102,8 @@ export async function clickText(ctx: World, text: string): Promise<void> {
 }
 
 export async function selectThread(ctx: World, title: string): Promise<void> {
-  await ui(ctx);
+  // A running thread is in the Working section, where a user opens it.
+  await openWorking(ctx);
   await click(ctx, rowPosition(ctx, title));
   expect(sidebar(ctx).activeThreadKey).toBe(listedRow(ctx, title)!.key);
 }

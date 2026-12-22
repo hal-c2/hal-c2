@@ -58,6 +58,15 @@ async function turnOn(ctx: World): Promise<void> {
 
 step("the Working section is on", turnOn);
 
+// For scenarios about the order the user arranges, which the section's inbox does not keep.
+step("the Working section is off", async (ctx: World) => {
+  await ui(ctx);
+  if ((await workingCommands(ctx)).includes("Hide the Working section")) {
+    await chooseCommand(ctx, "Hide the Working section");
+  }
+  expect(await workingCommands(ctx)).toEqual(["Show the Working section"]);
+});
+
 step(
   /^"([^"]*)" ended its turn leaving (.+) running$/,
   async (ctx: World, title: string, work: string) => {

@@ -1713,7 +1713,8 @@ step("the card for {string} has no background", async (ctx: World, title: string
 step(
   /^the first line of the card for "([^"]*)" ends with "([^"]*)" in (\w+)$/,
   async (ctx: World, title: string, text: string, name: string) => {
-    await ui(ctx);
+    // A busy thread is in the Working section, which starts folded.
+    await openWorking(ctx);
     const region = { ...rowRegion(ctx, title), height: 1 };
     const [first] = await regionRows(ctx, region);
     expect(first!.trimEnd().endsWith(text)).toBe(true);
