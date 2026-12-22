@@ -444,15 +444,7 @@ defmodule HalC2.OrchestrationQueueGuardsTest do
 
     test "leaves a wake time the user set by hand after a switch", %{thread_id: id} do
       {:ok, _} = choose(id, %{"snooze" => true})
-      by_hand = DateTime.utc_now() |> DateTime.add(1, :hour) |> DateTime.to_iso8601()
-
-      {:ok, _} =
-        Orchestration.dispatch(%{
-          "type" => "thread.snooze",
-          "threadId" => id,
-          "snoozedUntil" => by_hand
-        })
-
+      by_hand = snooze_by_hand(id)
       switch(id, "claudeAgent")
       {:ok, _} = choose(id, %{"autoResume" => true})
       assert snoozed_until(id) == by_hand
@@ -504,6 +496,81 @@ defmodule HalC2.OrchestrationQueueGuardsTest do
       {:ok, _} = choose(id, %{"snooze" => true})
       assert %{"autoResume" => true, "snooze" => true} = recovery(id)
     end
+
+    # A wake is the last word on the recovery's snooze too: left on, the next update that
+    # does not name it snoozed the thread until the reset again.
+    for {how, types} <- [
+          {"waking", ["thread.unsnooze"]},
+          {"pinning", ["thread.pin"]},
+          {"settling and unsettling", ["thread.settle", "thread.unsettle"]}
+        ] do
+      test "does not snooze the thread again after #{how} it", %{thread_id: id} do
+        {:ok, _} = choose(id, %{"autoResume" => true, "snooze" => true})
+        assert wakes_at_reset?(id)
+
+        for type <- unquote(types),
+            do: {:ok, _} = Orchestration.dispatch(%{"type" => type, "threadId" => id})
+
+        assert %{"autoResume" => true, "snooze" => false} = recovery(id)
+        assert snoozed_until(id) == nil
+
+        {:ok, _} = choose(id, %{"autoResume" => true})
+        assert %{"autoResume" => true, "snooze" => false} = recovery(id)
+        assert snoozed_until(id) == nil
+        assert %{"type" => "message.dispatch"} = decided(id)
+      end
+    end
+
+    test "leaves the time the user moved the snooze to by hand", %{thread_id: id} do
+      {:ok, _} = choose(id, %{"snooze" => true})
+      by_hand = snooze_by_hand(id)
+      {:ok, _} = choose(id, %{"autoResume" => true})
+      assert %{"autoResume" => true, "snooze" => false} = recovery(id)
+      assert snoozed_until(id) == by_hand
+    end
+
+    test "does not snooze the thread again after waking it from a snooze set by hand",
+         %{thread_id: id} do
+      {:ok, _} = choose(id, %{"snooze" => true})
+      snooze_by_hand(id)
+      {:ok, _} = Orchestration.dispatch(%{"type" => "thread.unsnooze", "threadId" => id})
+      {:ok, _} = choose(id, %{"autoResume" => true})
+      assert %{"autoResume" => true, "snooze" => false} = recovery(id)
+      assert snoozed_until(id) == nil
+    end
+  end
+
+  # A message that joins the held queue (one from a client releases it) wakes the thread
+  # without a newer run, so the limit stop and its recovery stay current.
+  test "a message held behind the limit wakes the thread for good", %{thread_id: thread_id} do
+    {:ok, _} = send_message(thread_id, "m1")
+    await_statuses(thread_id, ["running"])
+    {:ok, _} = send_message(thread_id, "m2")
+    await_statuses(thread_id, ["running", "queued"])
+    restart(thread_id)
+
+    {:ok, _} = send_message(thread_id, "m3", "usage limit m3", "start_immediately")
+    await_statuses(thread_id, ["interrupted", "failed", "queued"])
+    {:ok, _} = choose(thread_id, %{"snooze" => true})
+    assert wakes_at_reset?(thread_id)
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "message.dispatch",
+        "threadId" => thread_id,
+        "messageId" => "m4",
+        "text" => "wait m4",
+        "attachments" => [],
+        "createdBy" => "user",
+        "creationSource" => "mcp",
+        "dispatchMode" => %{"type" => "queue_after_active"}
+      })
+
+    await_statuses(thread_id, ["interrupted", "failed", "queued", "queued"])
+    assert snoozed_until(thread_id) == nil
+    {:ok, _} = choose(thread_id, %{"autoResume" => true})
+    assert %{"autoResume" => true, "snooze" => false} = recovery(thread_id)
+    assert snoozed_until(thread_id) == nil
   end
 
   # Found by the orchestration property: the second stop leaves the recovery as it is, and
@@ -668,6 +735,21 @@ defmodule HalC2.OrchestrationQueueGuardsTest do
           choice
         )
     })
+  end
+
+  # Snoozes the thread for an hour, a time of the user's own; returns it.
+  defp snooze_by_hand(thread_id) do
+    until = DateTime.utc_now() |> DateTime.add(1, :hour) |> DateTime.to_iso8601()
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.snooze",
+        "threadId" => thread_id,
+        "snoozedUntil" => until
+      })
+
+    refute wakes_at_reset?(thread_id)
+    until
   end
 
   defp switch(thread_id, instance) do

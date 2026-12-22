@@ -3071,6 +3071,16 @@ defmodule HalC2.Steps.Threads do
     context
   end
 
+  step "the user woke {string}", %{args: [thread]} = context do
+    id = World.thread_id(context, thread)
+
+    {{:ok, _}, context} =
+      World.dispatch(context, %{"type" => "thread.unsnooze", "threadId" => id})
+
+    World.await_row(id, &(&1["snoozedUntil"] == nil))
+    context
+  end
+
   step ~r/^the user then snoozed "(?<thread>[^"]+)" until (?<time>\d{1,2}:\d{2})$/,
        %{args: [thread, time]} = context do
     id = World.thread_id(context, thread)

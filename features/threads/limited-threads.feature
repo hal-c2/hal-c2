@@ -503,6 +503,15 @@ Feature: Threads stopped by a usage limit
     Then "Port tests" is scheduled to resume at 14:00
     And "Port tests" is no longer snoozed
 
+  # The wake left the recovery's snooze on, so the next choice brought the snooze back.
+  @mc
+  Scenario: Scheduling a resume after waking a limited thread does not snooze it again
+    Given "Port tests" was snoozed until its limit resets at 14:00
+    And the user woke "Port tests"
+    When the user chooses to resume at the reset
+    Then "Port tests" is scheduled to resume at 14:00
+    And "Port tests" is no longer snoozed
+
   # Upstream #36238: a limited thread with no known reset can be snoozed manually.
   @backlog @mc @shared
   Scenario: A limited thread with no known reset can be snoozed manually
