@@ -45,6 +45,7 @@
 #   https://github.com/pingdotgg/t3code/pull/31723
 #   https://github.com/pingdotgg/t3code/pull/35543
 #   https://github.com/hal-c2/hal-c2/issues/2994 (a thread mid-turn picks up a rotated secret after its turn)
+#   docs/user/secret-providers.md
 
 Feature: Connections settings
   The Connections page shows this machine's server, the devices allowed to reach it, and the
