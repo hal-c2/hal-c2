@@ -36,6 +36,7 @@
 #   apps/desktop-qt/tests/native/tst_Features.cpp (runs the desktop's scenarios against a fake cluster)
 #   apps/tui/src/host/moveState.ts (the menu's and the palette's move, asking its questions in the picker),
 #     apps/tui/src/clusterClient.ts (one list over the cluster's machines; a thread's requests follow it)
+#   apps/tui/src/host/features/conversation.ts (a link to a thread on a machine out of reach says where)
 #   Shared domain: providers/portable-sessions.feature owns how each provider's native session is
 #   carried; threads/migration-and-handoffs.feature owns the transcript handoff and its budget;
 #   connections/cluster.feature owns forming the cluster and the shared sidebar;
@@ -368,6 +369,16 @@ Feature: Moving a thread and its agent to another machine
       And "Alpha" has since moved to "desktop"
       When the user follows the link
       Then "Alpha" opens on "desktop"
+
+    # The machine it left keeps where it went, so a link to it can say where it is even while
+    # this client has no list from the machine it lives on now.
+    @shared @backlog-desktop @backlog-mobile
+    Scenario: A link to a thread on a machine the client cannot reach says where it is
+      Given the user copied a link to "Alpha" while it lived on "laptop"
+      And "Alpha" has since moved to "desktop", which this client cannot reach
+      When the user follows the link
+      Then the user is told the thread is on "desktop", which cannot be reached from here
+      And nothing opens
 
     @shared @backlog-mobile @priority-low
     Scenario: A notification from before the move opens the thread where it lives now

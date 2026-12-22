@@ -83,13 +83,19 @@ export function createConversationFeature(kit: FeatureKit): Feature {
    * cluster's, and a thread that moved is listed under its new machine only
    * (clusterClient.ts), so its id is all a link needs. Like the desktop's
    * `located`, the machine the link names is where it lived, not where to look.
+   * One that moved to a machine this terminal cannot reach is not listed, but
+   * the cluster knows where it went (`movedAway`), and the user is told.
    */
   const openThreadLink = (url: string): boolean => {
     const link = parseThreadLink(url);
     if (!link) return false;
-    const listed = kit.store.getState().shell?.threads.some((row) => row.id === link.threadId);
+    const shell = kit.store.getState().shell;
+    const listed = shell?.threads.some((row) => row.id === link.threadId);
+    const away = shell?.movedAway?.find((row) => row.id === link.threadId)?.movedTo;
     if (listed) kit.dispatch("thread.open", { key: threadKey(link.threadId) });
-    else kit.status("Thread no longer available.", "warning");
+    else if (away) {
+      kit.status(`Thread on another machine: ${away.label} can't be reached from here.`, "warning");
+    } else kit.status("Thread no longer available.", "warning");
     return true;
   };
 

@@ -47,9 +47,13 @@ interface MovingWorld extends World {
   phases?: TuiConnectionPhase[];
   /** A thread link the user copied, as the desktop writes it. */
   link?: string;
+  /** The thread the user follows that link from. */
+  from?: string;
 }
 
 const MOVE_COMMAND = "Move to another machine";
+
+const statusLabel = (ctx: World) => (ctx.host!.state.get("statusRow") as { label: string }).label;
 
 const picker = (ctx: World) => ctx.host!.state.get("select") as TuiSelectState;
 const callsTo = (ctx: World, method: string) =>
@@ -316,11 +320,31 @@ step(
     ctx.link = `hal-c2://thread/${machineId(ctx, machine)}/${alpha.id}`;
     // The link is followed from another thread, so opening it is the link's doing.
     const other = addThread(ctx, "Beta", { projectId: alpha.projectId, machine });
+    ctx.from = other.title;
     await selectThread(ctx, other.title);
   },
 );
 
 step("{string} has since moved to {string}", movedElsewhere);
+
+// The machine is out of reach, so this terminal has no list from it (clusterClient.ts):
+// the thread is not listed anywhere, and the cluster only knows where it went.
+step(
+  "{string} has since moved to {string}, which this client cannot reach",
+  async (ctx: World, title: string, machine: string) => {
+    change(ctx, (environment) => {
+      const moved = threadNamed(ctx, title);
+      environment.threads.splice(environment.threads.indexOf(moved), 1);
+      const destination = environment.machines.find(({ label }) => label === machine)!;
+      destination.online = false;
+      environment.movedAway.push({
+        id: moved.id,
+        movedTo: { label: machine, environmentId: destination.id },
+      });
+    });
+    await flush(ctx);
+  },
+);
 
 // A copied link is pasted where the palette asks for one ("Open a thread link…").
 step("the user follows the link", async (ctx: MovingWorld) => {
@@ -329,6 +353,26 @@ step("the user follows the link", async (ctx: MovingWorld) => {
   await typeText(ctx, ctx.link!);
   await pressKey(ctx, "Enter");
   await settle(ctx);
+});
+
+step(
+  "the user is told the thread is on {string}, which cannot be reached from here",
+  async (ctx: World, machine: string) => {
+    await settle(ctx);
+    const told = `Thread on another machine: ${machine} can't be reached from here.`;
+    expect(statusText(ctx)).toBe(told);
+    expect(await snapshot(ctx)).toContain(statusLabel(ctx));
+  },
+);
+
+// The link opened nothing: the thread the user followed it from is still the one shown.
+step("nothing opens", async (ctx: MovingWorld) => {
+  await settle(ctx);
+  expect(ctx.host!.state.get("page")).toMatchObject({
+    kind: "thread",
+    threadId: threadNamed(ctx, ctx.from!).id,
+  });
+  expect(sidebar(ctx).activeThreadKey).toBe(listedRow(ctx, ctx.from!)!.key);
 });
 
 step("the user opens the notification", async (ctx: World) => {

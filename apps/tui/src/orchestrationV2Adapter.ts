@@ -54,7 +54,7 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     readonly lastErrorCode?: string | null;
     /** The machine an MC is moving the thread to, until it arrives. */
     readonly moving?: OrchestrationV2ThreadMoveTarget | null;
-    /** Set on the row a machine keeps for a thread that moved away (clusterClient.ts drops it). */
+    /** Set on the row a machine keeps for a thread that left (clusterClient.ts: `movedAway`). */
     readonly movedTo?: OrchestrationV2ThreadMoveTarget | null;
     /** The plugin that started it, such as a code review. */
     readonly plugin?: ThreadPluginMark | null;
@@ -76,6 +76,14 @@ export type TuiShellSnapshot = Omit<OrchestrationShellSnapshot, "threads" | "pro
   readonly threads: ReadonlyArray<TuiThreadShell>;
   /** The cluster's machines, this one first; absent while this machine is alone. */
   readonly machines?: ReadonlyArray<TuiMachine>;
+  /**
+   * Threads that moved to a machine this client has no list from, and where each went:
+   * not rows (nothing here can open them), but a link to one can say where it is.
+   */
+  readonly movedAway?: ReadonlyArray<{
+    readonly id: TuiThreadShell["id"];
+    readonly movedTo: OrchestrationV2ThreadMoveTarget;
+  }>;
 };
 
 function legacyRunState(
