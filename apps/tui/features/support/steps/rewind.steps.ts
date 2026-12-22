@@ -133,6 +133,21 @@ step("the user starts editing from the second message", async (ctx: RewindWorld)
   expect(recorded(ctx, "revertCheckpoint")).toEqual([]);
 });
 
+step("the agent starts another turn", async (ctx: RewindWorld) => {
+  // A fourth turn, from another client or a queued message, while the question is open.
+  await updateThread(ctx, () => ({
+    session: { status: "running" } as never,
+    latestTurn: latestTurn("turn-4", 400),
+  }));
+  expect(hostState(ctx, "revert")).toMatchObject({ open: true, confirming: 2 });
+});
+
+step("the user confirms the rewind", async (ctx: RewindWorld) => {
+  await pressKey(ctx, "Enter");
+  await settle();
+  await settle();
+});
+
 step("the conversation and the workspace are unchanged", async (ctx: RewindWorld) => {
   expect(findObject(ctx, "revertPicker").get("visible")).toBe(false);
   // Nothing was sent, so the files were not touched and no turn left the thread.

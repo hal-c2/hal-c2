@@ -1013,28 +1013,17 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       closeRevert();
       store.setStatus(text, "error");
     };
+    // Asked on both presses: a turn can start, or images arrive, while the question is open.
+    // The prompt's images come back too, so a full composer refuses before the question.
+    const why =
+      whyNoRewind(current, point, rewind.forgetsHistory(current.modelSelection?.instanceId)) ??
+      whyNoRoom(point, { pending: rewind.pending(), attachments: rewind.attachments(current.id) });
+    if (why) return refuse(why);
     if (!revertConfirming) {
-      const why = whyNoRewind(
-        current,
-        point,
-        rewind.forgetsHistory(current.modelSelection?.instanceId),
-      );
-      if (why) return refuse(why);
-      // The prompt's images come back too: refuse now, not after the question.
-      const noRoom = whyNoRoom(point, {
-        pending: rewind.pending(),
-        attachments: rewind.attachments(current.id),
-      });
-      if (noRoom) return refuse(noRoom);
       revertConfirming = true;
       publishRevert();
       return;
     }
-    const noRoom = whyNoRoom(point, {
-      pending: rewind.pending(),
-      attachments: rewind.attachments(current.id),
-    });
-    if (noRoom) return refuse(noRoom);
     closeRevert();
     const turnCount = point.turnCount ?? 0;
     const restoreFiles = editFiles;

@@ -108,6 +108,14 @@ Feature: Checkpoints and rewinding
     And the user cancels
     Then the conversation and the workspace are unchanged
 
+  @shared @backlog-desktop @backlog-mobile
+  Scenario: A turn that starts while a rewind waits to be confirmed stops it
+    When the user starts editing from the second message
+    And the agent starts another turn
+    And the user confirms the rewind
+    Then the user is told "Interrupt the current turn before reverting checkpoints."
+    And the conversation and the workspace are unchanged
+
   @shared @backlog-mobile @priority-high
   Scenario: Rolling back to a checkpoint asks first because it cannot be undone
     When the user rolls back to a checkpoint
