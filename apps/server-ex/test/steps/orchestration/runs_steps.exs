@@ -1784,16 +1784,25 @@ defmodule HalC2.Steps.Orchestration.Runs do
     Map.merge(context, %{thread: "t1", watch: watch, runtime: runtime})
   end
 
+  # The Stop waits in the runtime behind the start and is answered once that completes, so
+  # it is sent from its own process, and the start goes on once the Stop is there.
   step "the user stops the thread before the start completes", context do
-    context =
-      World.command(context, %{
-        "type" => "run.interrupt",
-        "threadId" => World.thread_id(context, context.thread)
-      })
+    runtime = context.runtime
+    :erlang.trace(runtime, true, [:receive])
 
+    stop =
+      Task.async(fn ->
+        World.command(context, %{
+          "type" => "run.interrupt",
+          "threadId" => World.thread_id(context, context.thread)
+        })
+      end)
+
+    assert_receive {:trace, ^runtime, :receive, {:"$gen_call", _, {:interrupt, _, _}}}, 5_000
+    :erlang.trace(runtime, false, [:receive])
     :ok = :sys.resume(context.watch)
     assert_receive {:sent, {:ok, _}}, 5_000
-    context
+    Task.await(stop, 30_000)
   end
 
   step "the half-started provider session is cleaned up", context do
