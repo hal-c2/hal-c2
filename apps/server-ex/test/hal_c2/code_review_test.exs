@@ -4384,11 +4384,16 @@ defmodule HalC2.CodeReviewTest do
   end
 
   # Ends the thread's run as an MC's boot ends one whose agent it took along: no plugin
-  # is told.
+  # is told. The agent goes too: left at work, it would hold up the stop of its thread
+  # that the review's next run waits for.
   defp end_run(thread_id) do
     HalC2.Streams.flush_shell(thread_id)
     assert thread_id in HalC2.Orchestration.Recovery.run()
     assert active_runs(thread_id) == []
+
+    for registry <- [HalC2.Codex.Registry, HalC2.Claude.Registry],
+        {pid, _} <- Registry.lookup(registry, thread_id),
+        do: GenServer.stop(pid, :normal, Wait.ms())
   end
 
   # Runs `fun` while the plugin's server is down, then has it back.
