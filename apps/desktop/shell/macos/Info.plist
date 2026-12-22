@@ -18,6 +18,17 @@
 	<string>HAL-C2</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>HAL-C2 link</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>hal-c2</string>
+			</array>
+		</dict>
+	</array>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSSupportsAutomaticGraphicsSwitching</key>

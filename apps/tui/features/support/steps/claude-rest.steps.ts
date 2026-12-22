@@ -37,7 +37,8 @@ import { runPaletteCommand } from "./controls.steps.ts";
 interface ClaudeRestWorld extends TurnWorld, SettingsWorld {
   subscription?: string;
   compactAt?: number;
-  proxyResetAt?: string | null;
+  /** What the proxy said when it refused Claude's request. */
+  proxySaid?: string;
   goalSent?: string;
   /** The goal as the MC keeps it once the command ran. */
   goalCommand?: string;
@@ -407,9 +408,17 @@ step("no goal named {string} is set", (ctx: ClaudeRestWorld, word: string) => {
 });
 
 // --- A proxy's cooldown --------------------------------------------------------------------------
+// The MC reads only the proxy's own cooldown, never the one nested in "(last error: …)", and
+// sends the reset it read, or none (HalC2.Claude.ThreadRuntime's gateway_cooldown). The fake
+// sends what the MC does with Claude's words as the error, nested reset and all, so the TUI is
+// seen to show the MC's reset and nothing it could read from those words.
+
+/** Claude's words for a pool whose credentials all cool down, then `outer`. */
+const proxySaid = (outer: string) =>
+  `API Error: Request rejected (429) · All credentials for model claude-opus-5-5 are cooling down${outer}`;
 
 /** The thread's shell row as the MC keeps it once a usage limit ended the turn. */
-async function limitReached(ctx: ClaudeRestWorld, resetAt: string | null) {
+async function limitReached(ctx: ClaudeRestWorld, said: string, resetAt: string | null) {
   ctx.nowMs = NOW_MS;
   await updateThread(ctx, () => ({}));
   ctx.fake!.emitShell(
@@ -420,12 +429,10 @@ async function limitReached(ctx: ClaudeRestWorld, resetAt: string | null) {
           projectId: "p1",
           title: "Thread one",
           updatedAt: "2026-07-13T00:00:00.000Z",
-          session: {
-            status: "error",
-            lastError: "API Error: Request rejected (429) · All credentials are cooling down",
-          },
+          session: { status: "error", lastError: said },
           latestTurn: null,
           lastErrorClass: "usage_limit",
+          lastErrorCode: "api_error_429",
           ...(resetAt === null ? {} : { usageLimitResetAt: resetAt }),
         },
       ] as never,
@@ -436,29 +443,47 @@ async function limitReached(ctx: ClaudeRestWorld, resetAt: string | null) {
   await snapshot(ctx);
 }
 
+/** The usage limit's one line, as the timeline and the screen show it. */
+async function limitLine(ctx: ClaudeRestWorld) {
+  const [notice, ...rest] = itemsOf(ctx, "notice");
+  expect(rest).toEqual([]);
+  expect(linesOf(notice!)).toHaveLength(1);
+  const line = linesOf(notice!)[0]!;
+  expect(await snapshot(ctx)).toContain(line);
+  return line;
+}
+
 step(
   "a proxy reports that all credentials are cooling down with a reset only inside the last credential error",
   (ctx: ClaudeRestWorld) => {
-    // The MC reads only the outer reset: the nested one is not the pool's.
-    ctx.proxyResetAt = null;
+    ctx.proxySaid = proxySaid(" (last error: rate_limit_error (reset after 1h))");
   },
 );
 
-step("Claude reports that limit", (ctx: ClaudeRestWorld) => limitReached(ctx, ctx.proxyResetAt!));
+step("Claude reports that limit", (ctx: ClaudeRestWorld) => {
+  if (!ctx.proxySaid) throw new Error("no proxy said anything");
+  // The MC reads no reset from a cooldown only the last error names.
+  return limitReached(ctx, ctx.proxySaid, null);
+});
 
 step(
   "Claude reports that all credentials are cooling down for 5 minutes with a nested last error resetting in an hour",
-  (ctx: ClaudeRestWorld) => limitReached(ctx, iso(NOW_MS + 5 * 60_000)),
+  (ctx: ClaudeRestWorld) => {
+    ctx.proxySaid = proxySaid(
+      " (reset after 5m) (last error: All credentials for model upstream are cooling down (reset after 1h))",
+    );
+    return limitReached(ctx, ctx.proxySaid, iso(NOW_MS + 5 * 60_000));
+  },
 );
 
 step("the pool's reset time remains unknown", async (ctx: ClaudeRestWorld) => {
-  const [notice] = itemsOf(ctx, "notice");
-  expect(linesOf(notice!).join("\n")).toBe("⚠ Usage limit reached");
-  expect(await snapshot(ctx)).not.toContain("retry at");
+  expect(await limitLine(ctx)).toBe("⚠ Usage limit reached");
+  const screen = await snapshot(ctx);
+  expect(screen).not.toContain("retry at");
+  expect(screen).not.toContain("reset after");
 });
 
 step("the pool's cooldown ends in 5 minutes", async (ctx: ClaudeRestWorld) => {
-  const [notice] = itemsOf(ctx, "notice");
-  expect(linesOf(notice!).join("\n")).toMatch(/^⚠ Usage limit reached · retry at 9\/23 10:05 AM/);
-  expect(await snapshot(ctx)).toContain("retry at 9/23 10:05 AM");
+  // 10:00 on 9/23 plus the proxy's 5 minutes, not its last error's hour.
+  expect(await limitLine(ctx)).toBe("⚠ Usage limit reached · retry at 9/23 10:05 AM");
 });

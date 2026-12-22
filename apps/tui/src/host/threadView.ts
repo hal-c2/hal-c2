@@ -207,6 +207,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   let projectHint: string | null = null;
   let view: TimelineView = EMPTY_TIMELINE_VIEW;
   let timeline: TimelineState | null = null;
+  // Set while Ctrl+Home loads the turns before the ones held, a page at a time, to reach the first message.
+  let pendingStart: string | null = null;
   let pendingOlder: { readonly detailId: string; readonly rowCount: number } | null = null;
   let scrollSeq = 0;
 
@@ -496,6 +498,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   /** `by` rows, or `page` view-heights (the timeline knows its height, less two rows so the last rows read stay in view). */
   const requestScroll = (to: "top" | "bottom" | null, by = 0, page = 0) => {
+    // Any scroll the user makes cancels a Ctrl+Home still waiting on pages.
+    pendingStart = null;
     scrollSeq += 1;
     state.set("timelineScroll", { seq: scrollSeq, to, by, page });
   };
@@ -608,6 +612,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     if (timeline.windowStart > 0) {
       setView({ windowEnd: timeline.windowStart });
     } else if (page?.hasMore && !page.loadingOlder) {
+      pendingStart = null;
       pendingOlder = { detailId: detail.id, rowCount: timeline.rowCount };
       client.loadOlderThreadTurns(detail.id as never);
       // The page lands above the row being read; the timeline keeps that row in place.
@@ -620,6 +625,53 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const showEnd = () => {
     if (view.windowEnd !== null) setView({ windowEnd: null });
     requestScroll("bottom");
+  };
+
+  /**
+   * The thread's first message, like the desktop's Home: the turns not loaded yet are asked for
+   * (a page at a time, as "load earlier turns" does) and the view lands on the first rows once
+   * they are all here.
+   */
+  const showStart = () => {
+    pendingStart = null;
+    if (detail && page?.hasMore) {
+      // A "load earlier turns" already out is Home's first page now: Home drives it to the start.
+      pendingOlder = null;
+      pendingStart = detail.id;
+      if (!page.loadingOlder) client.loadOlderThreadTurns(detail.id as never);
+      return;
+    }
+    scrollToFirstRows();
+  };
+
+  const scrollToFirstRows = () => {
+    if (timeline && timeline.windowStart > 0) {
+      const end = Math.min(timeline.rowCount, TIMELINE_WINDOW_SIZE);
+      setView({ windowEnd: end === timeline.rowCount ? null : end });
+    }
+    requestScroll("top");
+  };
+
+  /** Keeps asking for earlier pages while Ctrl+Home waits, then shows the start. */
+  const settleStart = () => {
+    if (pendingStart === null) return;
+    if (pendingStart !== detail?.id) {
+      pendingStart = null;
+    } else if (page?.loadingOlder) {
+      return;
+    } else if (page?.error) {
+      // Starting a request clears the error (threads.ts loadEarlier), so one here means the last
+      // request failed; hasMore is still true, and asking again would loop on the same failure.
+      pendingStart = null;
+      store.setStatus(`Could not load earlier turns: ${page.error}`, "error");
+    } else if (page?.hasMore) {
+      // The last request ended with the cursor moved: ask for the next page. (One asked too early
+      // is answered "busy" by the history controller.)
+      client.loadOlderThreadTurns(detail.id as never);
+    } else {
+      pendingStart = null;
+      scrollToFirstRows();
+    }
   };
 
   const showNewer = () => {
@@ -1388,6 +1440,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     for (const id of view.openCommands) syncCommand(id);
     publishTimeline();
     settleOlderPage();
+    settleStart();
     publishInteraction();
     if (options.mode() === "revert") publishRevert();
     reconcileMode();
@@ -1497,7 +1550,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         showEnd();
         return true;
       case "timeline.showStart":
-        requestScroll("top");
+        showStart();
         return true;
       case "timeline.scroll": {
         const to = field(payload, "to");

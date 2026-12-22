@@ -2732,7 +2732,7 @@ Feature: Claude
     And a task change that failed leaves the list as it was
 
   # Upstream #21682: compact a long idle Claude thread before the prompt cache expires (beta).
-  @mc @shared @plugin-claude @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @plugin-claude @backlog-desktop @backlog-mobile
   Scenario: An idle Claude thread is compacted before its prompt cache expires
     Given idle Claude threads are set to compact "Before the cache expires"
     And a Claude thread finished a turn and Claude reported its prompt cache lasts an hour
@@ -2804,7 +2804,7 @@ Feature: Claude
     And the user is not asked
 
   # Upstream #23037: each Claude instance can override the default, or use it.
-  @mc @shared @plugin-claude @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @plugin-claude @backlog-desktop @backlog-mobile
   Scenario: A Claude instance overrides the idle compaction default
     Given idle Claude threads are set to compact "When you return"
     And the Claude instance "Work" is set to compact idle threads "Never"
@@ -3335,14 +3335,14 @@ Feature: Claude
     Then its reported effort appears alongside its model
 
   # Upstream #36642: recover Claude cooldown reset times from proxy errors.
-  @shared @priority-high @backlog-desktop @backlog-mobile
+  @shared @priority-high
   Scenario: A nested proxy error cannot set the pool's cooldown
     Given a proxy reports that all credentials are cooling down with a reset only inside the last credential error
     When Claude reports that limit
     Then the pool's reset time remains unknown
 
   # Upstream #36642: recover Claude cooldown reset times from proxy errors.
-  @shared @priority-high @backlog-desktop @backlog-mobile
+  @shared @priority-high
   Scenario: A proxy cooldown uses the outer reset
     When Claude reports that all credentials are cooling down for 5 minutes with a nested last error resetting in an hour
     Then the pool's cooldown ends in 5 minutes

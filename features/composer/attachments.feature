@@ -735,6 +735,39 @@ Feature: Attaching images and files to a message
     Then the agent reads each of its paragraphs on its own line
     And a file with Windows line endings gives one line break per paragraph, not two
 
+  # Issue #3524: legacy Word, Excel and PowerPoint files (.doc, .xls, .ppt) keep their text in an
+  # OLE compound file, not a zip of XML. No established, maintained reader the MC can bound the
+  # way it bounds the zip formats exists. Hex has a container reader with a single 0.1.0 release
+  # (each format's record parser would still be ours to write) and Calamine NIFs that read only
+  # .xls and run inside the VM, where the per-document memory limit and kill cannot reach them;
+  # no reader is a system tool the MC already requires. Dropped rather than hand-writing an OLE
+  # parser; these files reach the agent as a path (next scenario).
+  @mc @dropped
+  Scenario Outline: A legacy Office document reaches the agent as text beside the original
+    When the user sends a message with "<file>" attached
+    Then the agent is told where "<file>" is and where its text is
+    And the text holds what "<file>" says
+
+    Examples:
+      | file       |
+      | plan.doc   |
+      | budget.xls |
+      | pitch.ppt  |
+
+  # Issue #3524: with their text dropped (above), legacy Office files still reach the agent, as
+  # the path of the file it can open with its own tools.
+  @mc @priority-low
+  Scenario Outline: A legacy Office document reaches the agent as a path
+    When the user sends a message with a legacy Office "<file>" attached
+    Then the agent is told where "<file>" is
+    And the agent is not given text for it
+
+    Examples:
+      | file       |
+      | plan.doc   |
+      | budget.xls |
+      | pitch.ppt  |
+
   # Upstream #29796: a document's text kept tracked deletions, field codes and tab stops it never
   # shows, so "Fee ~~$500~~ $700" read "Fee $500$700".
   @mc @priority-low

@@ -14,6 +14,9 @@ defmodule HalC2.Attachments.DocumentText do
   text cannot be read gets no text file and is attached as it is.
   """
 
+  # Legacy .doc, .xls and .ppt (OLE compound files) are left out on purpose and reach the
+  # agent as a path: no maintained reader fits the bounds below (#3524,
+  # features/composer/attachments.feature).
   @extensions ~w(.docx .xlsx .pptx .odt .ods .odp .rtf .epub .ipynb)
   @max_input 16 * 1024 * 1024
   @max_expanded 32 * 1024 * 1024

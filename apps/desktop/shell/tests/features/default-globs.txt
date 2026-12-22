@@ -305,6 +305,8 @@ navigation/qt-shell-backlog.feature:A device tab streams a device screen
 navigation/qt-shell-backlog.feature:Opening a folder*
 desktop/shell-host.feature:A screenshot taken without a display shows the app's window
 desktop/shell-host.feature:A screenshot of a desktop app that fails to start*
+desktop/shell-host.feature:A prompt link opened from another app reaches the running desktop
+desktop/shell-host.feature:A prompt link that starts the desktop waits for the MC's projects
 desktop/shell-host.feature:Starting the desktop app starts an MC with the desktop's HAL-C2 home*
 desktop/shell-host.feature:The desktop's own client is given the MC and its access token*
 desktop/shell-host.feature:A configured MC release is the MC the desktop app runs*

@@ -43,6 +43,9 @@ if [[ $(uname -s) == Darwin ]]; then
   icon=../../assets/prod/black-universal-1024.png
   mkdir -p "$app/MacOS" "$app/Resources"
   cp shell/macos/Info.plist "$app/Info.plist"
+  # hal-c2:// links are the installed app's: a build claiming them would take
+  # them from it.
+  plutil -remove CFBundleURLTypes "$app/Info.plist"
   if [[ ! "$app/Resources/AppIcon.icns" -nt $icon ]]; then
     set="$(mktemp -d)/AppIcon.iconset"
     mkdir "$set"

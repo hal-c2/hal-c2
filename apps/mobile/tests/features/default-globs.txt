@@ -163,6 +163,8 @@ timeline/approvals-and-questions.feature
 providers/claude.feature:A Claude monitor shows as background work, not as a command
 providers/claude.feature:A Claude monitor stays listed while the next turn runs
 providers/pi.feature:A Pi extension notification*
+providers/claude.feature:A nested proxy error cannot set the pool's cooldown
+providers/claude.feature:A proxy cooldown uses the outer reset
 providers/claude.feature:A Claude command approval shows the command*
 providers/claude.feature:An approval Claude withdraws closes as cancelled
 providers/claude.feature:An MCP tool on Claude asks the user before it goes on

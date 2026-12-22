@@ -301,9 +301,13 @@ the proxy's log. What the proxy handed out also shows on **Usage**, beside the
 totals rather than in them ([why](usage.md#understand-your-usage)).
 
 - **Which proxy.** The plugin runs the `cli-proxy-api` you set in its settings,
-  or the one on PATH, or else downloads CLIProxyAPI 8.1.29, the version it was
-  tested with, and checks it against the release's checksums. A newer release is
-  shown on the page but never installed. To use a proxy you run yourself, set
+  or the one on PATH, or else downloads CLIProxyAPI 8.1.35, the release it was
+  tested with, and checks it against the release's checksums. When a newer
+  release is out, the page offers **Update to** it: the plugin downloads and
+  checks it while the proxy keeps running, then restarts the proxy on it, and
+  keeps running it after restarts. **Back to 8.1.35 (tested)** returns to the
+  tested release. A binary set in the settings or on PATH is yours to update; the
+  page only says when a newer release is out. To use a proxy you run yourself, set
   **Proxy** to **Connect** and give its address and management key. The key goes
   with every call, so a proxy on another machine needs an `https://` address with a
   valid certificate; `http://` works only for one on this machine.
