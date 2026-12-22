@@ -4,7 +4,14 @@ import { expect } from "bun:test";
 
 import { step } from "../../steps.ts";
 import { addThread, change, flush, threadNamed, ui, type EnvThread } from "../environment.ts";
-import { chooseCommand, listedRow, palette, sidebar, threadRows } from "../threadUi.ts";
+import {
+  chooseCommand,
+  listedRow,
+  openWorking,
+  palette,
+  sidebar,
+  threadRows,
+} from "../threadUi.ts";
 import { pressKey, snapshot, typeText, type World } from "../world.ts";
 
 const MINUTE_MS = 60_000;
@@ -24,16 +31,6 @@ const LEFT_RUNNING: Record<string, Pick<EnvThread, "backgroundLiveness">> = {
 
 const headers = (ctx: World) =>
   sidebar(ctx).rows.flatMap((row) => (row.kind === "section" ? [row] : []));
-
-/** The Working section as a user reads it: open, so its threads are listed. */
-async function openWorking(ctx: World): Promise<void> {
-  await ui(ctx);
-  const header = headers(ctx).find((row) => row.section === "working");
-  if (header && !header.expanded) {
-    ctx.host!.dispatch("sidebar.section.toggle", { section: "working" });
-    await flush(ctx);
-  }
-}
 
 /** The titles the Working section lists, top to bottom. */
 const workingTitles = (ctx: World) =>

@@ -43,6 +43,7 @@ import {
   findOnScreen,
   fromMenu,
   listedRow,
+  openWorking,
   listedTitles,
   openMenu,
   palette,
@@ -1246,6 +1247,8 @@ step("the agent is working in {string}", (ctx: ThreadsWorld, title: string) => {
 });
 
 step("the row for {string} reads {string}", async (ctx: World, title: string, label: string) => {
+  // A running or connecting thread is in the Working section, which starts folded.
+  await openWorking(ctx);
   expect(listedRow(ctx, title)?.thread.statusLabel).toBe(label);
   const lines = (await snapshot(ctx)).split("\n");
   expect(
@@ -1833,6 +1836,8 @@ step("a screen reader reaches a thread's status marker", async (ctx: ThreadsWorl
 
 step("it announces Working, Awaiting input or Pending approval", async (ctx: ThreadsWorld) => {
   // A terminal screen reader reads the text on screen, so each word must sit on the row itself.
+  // The working thread is in the Working section, which starts folded.
+  await openWorking(ctx);
   for (const word of Object.keys(STATUS_WORDS)) {
     const [first] = await cardLines(ctx, `Is ${word}`);
     expect(first!.endsWith(word)).toBe(true);

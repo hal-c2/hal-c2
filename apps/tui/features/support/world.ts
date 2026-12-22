@@ -111,9 +111,9 @@ export async function boot(
   ));
   ctx.cleanups.push(() => NodeFS.rmSync(downloadsDir, { recursive: true, force: true }));
   const host = createHost({
-    // Most scenarios list running threads in the thread list; the Working section's own
-    // scenarios turn it on, as a user does (threads-working.steps.ts).
-    workingSection: memoryWorkingSection(false),
+    // The product default: on. Scenarios about the order the user arranges say
+    // "the Working section is off" (threads-working.steps.ts).
+    workingSection: memoryWorkingSection(true),
     ...ctx.hostOptions,
     features: { downloadsDir, ...ctx.hostOptions?.features },
     client: fake.client,

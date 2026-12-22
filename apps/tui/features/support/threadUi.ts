@@ -25,6 +25,21 @@ export const threadRows = (ctx: World, rows = sidebar(ctx).rows): ThreadRow[] =>
 /** Titles in list order (every listed row, not only the ones on screen). */
 export const listedTitles = (ctx: World) => threadRows(ctx).map((row) => row.thread.title);
 
+/**
+ * The Working section as a user reads it: open, so its threads are listed. A scenario that
+ * needs a running thread finds it here, where the product default puts it.
+ */
+export async function openWorking(ctx: World): Promise<void> {
+  await ui(ctx);
+  const header = sidebar(ctx).rows.find(
+    (row) => row.kind === "section" && row.section === "working",
+  );
+  if (header?.kind === "section" && !header.expanded) {
+    ctx.host!.dispatch("sidebar.section.toggle", { section: "working" });
+    await flush(ctx);
+  }
+}
+
 export function listedRow(ctx: World, title: string): ThreadRow | undefined {
   return threadRows(ctx).find((row) => row.thread.title === title);
 }
@@ -99,7 +114,7 @@ export async function rightClick(ctx: World, at: { x: number; y: number }): Prom
 }
 
 export async function openMenu(ctx: World, title: string): Promise<TuiContextMenuState> {
-  await ui(ctx);
+  await openWorking(ctx);
   await rightClick(ctx, rowPosition(ctx, title));
   const menu = contextMenu(ctx);
   expect(menu?.threadKey).toBe(listedRow(ctx, title)!.key);
