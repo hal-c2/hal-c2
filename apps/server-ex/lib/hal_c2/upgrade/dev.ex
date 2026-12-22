@@ -199,15 +199,19 @@ defmodule HalC2.Upgrade.Dev do
 
   # Applications the build's MC needs that neither run nor come from the build: OTP's
   # own, such as `:xmerl`. A reload only swaps Elixir and Erlang code, so starting
-  # one is a restart's job.
+  # one is a restart's job. An application only listed as optional (Req's `:brotli`)
+  # is not needed: the MC runs without it, and so does `systools`.
   @doc false
   def new_otp_apps(lib, from_libs) do
     running = MapSet.new(from_libs, &elem(&1, 0))
 
     for app <- walk([:hal_c2], MapSet.new(), lib),
-        not MapSet.member?(running, app),
-        not File.dir?(Path.join([lib, to_string(app), "ebin"])),
-        do: app
+        keys = app_keys(lib, app),
+        dep <- deps(keys) -- Keyword.get(keys, :optional_applications, []),
+        not MapSet.member?(running, dep),
+        not File.dir?(Path.join([lib, to_string(dep), "ebin"])),
+        uniq: true,
+        do: dep
   end
 
   # The applications of the build the MC runs: its own and what they need, which a
@@ -223,18 +227,21 @@ defmodule HalC2.Upgrade.Dev do
     if MapSet.member?(seen, app) do
       walk(rest, seen, lib)
     else
-      deps =
-        case :file.consult(
-               String.to_charlist(Path.join([lib, to_string(app), "ebin", "#{app}.app"]))
-             ) do
-          {:ok, [{:application, ^app, keys}]} ->
-            Keyword.get(keys, :applications, []) ++ Keyword.get(keys, :included_applications, [])
+      walk(deps(app_keys(lib, app)) ++ rest, MapSet.put(seen, app), lib)
+    end
+  end
 
-          _ ->
-            []
-        end
+  # The applications one starts after, the optional ones among them.
+  defp deps(keys),
+    do: Keyword.get(keys, :applications, []) ++ Keyword.get(keys, :included_applications, [])
 
-      walk(deps ++ rest, MapSet.put(seen, app), lib)
+  # An application's specification in the build; none for one that is not there.
+  defp app_keys(lib, app) do
+    file = Path.join([lib, to_string(app), "ebin", "#{app}.app"])
+
+    case :file.consult(String.to_charlist(file)) do
+      {:ok, [{:application, ^app, keys}]} -> keys
+      _ -> []
     end
   end
 
