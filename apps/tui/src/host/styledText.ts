@@ -1,6 +1,7 @@
 import type { MermaidRenderResult } from "@hal-c2/contracts";
 import { TextAttributes, type RGBA, type TextChunk } from "@opentui/core";
 
+import { printable } from "../controlCharacters.ts";
 import { clipCells } from "../format.ts";
 import { parseMarkdownTable, type MarkdownTable } from "../markdownTable.ts";
 import { parseThreadLink } from "../threadLinks.ts";
@@ -614,7 +615,7 @@ export function markdownBlockLines(
     afterBlock = !tableQuoted;
     tableQuoted = false;
   };
-  for (const raw of markdown.replace(/\r\n?/g, "\n").split("\n")) {
+  for (const raw of printable(markdown).split("\n")) {
     const fenceMatch = raw.match(FENCE);
     if (fence !== null) {
       if (
@@ -719,7 +720,7 @@ const isMermaidInfo = (info: string) => info.trim().split(/\s+/)[0]?.toLowerCase
  * page keeps such a block as written), or null.
  */
 export function mermaidFenceSource(markdown: string): string | null {
-  const lines = markdown.replace(/\r\n?/g, "\n").replace(/\n+$/, "").split("\n");
+  const lines = printable(markdown).replace(/\n+$/, "").split("\n");
   const open = lines[0]?.match(FENCE);
   if (!open?.[1] || lines.length < 2 || !isMermaidInfo(lines[0]!.slice(open[0].length))) {
     return null;

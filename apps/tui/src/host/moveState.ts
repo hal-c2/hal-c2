@@ -1,6 +1,7 @@
 import type { ThreadMoveInput } from "@hal-c2/contracts";
 
 import type { TuiClient } from "../connection.ts";
+import { printable } from "../controlCharacters.ts";
 import type { TuiThreadShell } from "../orchestrationV2Adapter.ts";
 import { shellSummary, type Store } from "../store.ts";
 import type { Composer, PickRequest } from "./composerState.ts";
@@ -22,7 +23,9 @@ const errorText = (error: unknown): string =>
 const noteRows = (note: string, width: number): MoveOption[] => {
   const lines: string[] = [];
   let line = "";
-  for (const word of note.split(/\s+/).filter((part) => part !== "")) {
+  for (const word of printable(note)
+    .split(/\s+/)
+    .filter((part) => part !== "")) {
     if (line !== "" && line.length + 1 + word.length > width) {
       lines.push(line);
       line = word;

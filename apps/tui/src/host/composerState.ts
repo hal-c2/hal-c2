@@ -55,6 +55,7 @@ import {
 } from "../layout.ts";
 import type { TuiClient } from "../connection.ts";
 import { formatAssistantCitationLink } from "../citation.ts";
+import { printable } from "../controlCharacters.ts";
 import { clip, wrapCells } from "../format.ts";
 import {
   projectLabel,
@@ -1276,7 +1277,7 @@ export function createComposer(options: ComposerOptions): Composer {
     if (notice) {
       const room = Math.max(8, surfaceWidth - 6);
       let line = "";
-      for (const word of notice.split(" ")) {
+      for (const word of printable(notice).split(" ")) {
         if (line !== "" && Bun.stringWidth(`${line} ${word}`) > room) {
           noticeLines.push(line);
           line = word;

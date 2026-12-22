@@ -2,6 +2,7 @@
 #   apps/tui/src/theme.ts, theme.test.ts (indexed ANSI palette, status glyphs, relative times)
 #   apps/tui/src/icons.ts, icons.test.ts
 #   apps/tui/src/format.ts
+#   apps/tui/src/controlCharacters.ts, host/drawnTypes.ts (issue #3744: escape sequences in drawn text)
 #   apps/tui/src/mouse.ts, mouse.test.ts
 #   apps/tui/src/terminalGraphics.ts, terminalGraphics.test.ts
 #   apps/tui/src/attachmentImages.ts, attachmentImages.test.ts
@@ -23,6 +24,23 @@ Feature: Colour, icons, mouse and images in the terminal
     When the terminal client opens
     Then text uses the terminal's default foreground and background
     And accent colours come from the terminal's ANSI palette
+
+  # A tool's output and a provider's error carry the escape sequences the program wrote: one
+  # that reached the terminal could move its cursor, set its title or change its colours.
+  @tui
+  Scenario Outline: Escape sequences in <text> do not reach the terminal
+    Given <text> holds escape sequences between its words
+    When the user reads it in the terminal client
+    Then every word of it is on the screen
+    And the terminal is sent none of its escape sequences
+
+    Examples:
+      | text                        |
+      | the agent's reply           |
+      | a command's output          |
+      | a failed turn's error       |
+      | the reason a send failed    |
+      | the cluster settings' error |
 
   @tui
   Scenario: Opening the client never leaks colour queries into the prompt
@@ -250,6 +268,12 @@ Feature: Colour, icons, mouse and images in the terminal
   Scenario: Copying a message puts its text on the clipboard
     When the user copies a message from the timeline
     Then the message text is on the system clipboard
+
+  @tui
+  Scenario: A copied reply leaves its escape sequences behind
+    Given the agent's reply holds escape sequences between its words
+    When the user copies the reply
+    Then only its words are on the clipboard
 
   @tui
   Scenario: Opening an external link falls back to copying it

@@ -5,10 +5,11 @@ import type {
   TimestampFormat,
 } from "@hal-c2/contracts";
 
-import type {
-  TuiMessageIntent,
-  TuiQueuedMessage,
-  TuiThreadExtras,
+import {
+  drawnMessageText,
+  type TuiMessageIntent,
+  type TuiQueuedMessage,
+  type TuiThreadExtras,
 } from "../orchestrationV2Adapter.ts";
 import { shouldCollapseUserMessage } from "@hal-c2/shared/chatMessages";
 
@@ -1018,7 +1019,8 @@ function pushFoldable(
     return;
   }
   const message = row.message;
-  const rawBody = message.text.trim().length > 0 ? message.text : "…";
+  const text = drawnMessageText(message);
+  const rawBody = text.trim().length > 0 ? text : "…";
   const body = linkifyTimelineUrls(rawBody);
   // Images draw (when the terminal can) and files list; a kind this build does not know is
   // listed by its name alone, with nothing to open.

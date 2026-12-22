@@ -3,7 +3,7 @@
 // (exactOptionalPropertyTypes, erasableSyntaxOnly, untyped solid-js), so
 // tsconfig `paths` points here instead of at that source. Extend it as you
 // use more; delete it once opentui-qml ships declarations.
-import type { CliRenderer, CliRendererConfig } from "@opentui/core";
+import type { CliRenderer, CliRendererConfig, Renderable } from "@opentui/core";
 
 export interface PropertyMap {
   set(key: string, value: unknown): void;
@@ -63,7 +63,22 @@ export interface QmlEngine {
     },
   ): QmlObject;
   reportError(error: unknown, context?: string): void;
+  /** The registered type of that name (`Text`), which `types` may extend and replace. */
+  getType(name: string): QmlTypeFactory | undefined;
+  destroy(): void;
 }
+
+/** A native QML type: a class the engine makes its objects from. */
+export type QmlTypeFactory = new (engine: QmlEngine, typeName: string) => QmlObject;
+
+/** The class of every visual type; it makes its renderable while it is constructed. */
+export declare class Item {
+  constructor(engine: QmlEngine, typeName: string);
+  protected createRenderable(engine: QmlEngine, typeName: string): Renderable;
+}
+
+/** An engine with the built-in and OpenTUI types; it needs a renderer only to make objects. */
+export function createQmlEngine(): QmlEngine;
 
 /** A parsed QML document. */
 export interface QmlComponent {
@@ -104,6 +119,8 @@ export interface RunQmlOptions {
   basePath?: string;
   importPaths?: string[];
   singletons?: Record<string, unknown>;
+  /** Native types, registered after OpenTUI's and replacing those of the same name. */
+  types?: Readonly<Record<string, QmlTypeFactory>>;
   onWarning?: (message: string) => void;
   onError?: (error: unknown, context?: string) => void;
 }
