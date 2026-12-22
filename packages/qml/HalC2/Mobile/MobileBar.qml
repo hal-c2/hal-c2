@@ -23,8 +23,10 @@ ToolBar {
     z: 1
 
     // The Theme's bar, with the hairline the desktop's header strip ends in.
+    // At large text it is always as tall as its two lines, so a connection
+    // that drops doesn't push the screen down.
     background: Rectangle {
-        implicitHeight: 52
+        implicitHeight: Math.max(52, bar.saysConnection ? titleLabel.height + Theme.type.meta.lineHeight + Theme.space.xs : 0)
         color: Theme.palette.color("toolbar", "#0b0b0d")
 
         Rectangle {
