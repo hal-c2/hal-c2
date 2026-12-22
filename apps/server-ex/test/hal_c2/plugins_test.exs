@@ -1011,6 +1011,43 @@ defmodule HalC2.PluginsTest do
     refute_received {:tally, _, _}
   end
 
+  # A plugin of one file has its id and its kinds from its module, which are known only
+  # once it compiled: the update is a plugin still, and the one after it is not.
+  test "a plugin file's process runs only its own code, until the file is no plugin" do
+    Process.register(self(), :plugins_test)
+    tally_file("1", true, "")
+    Plugins.handle("rescan", %{})
+
+    assert {:ok, _} =
+             Plugins.handle("enable", %{"id" => "tally-file", "acceptPermissions" => []})
+
+    assert_receive {:tally, "1", old}
+    gate = gate()
+    {_, held} = gate_source(gate)
+
+    tally_file("2", true, held)
+    update = Task.async(fn -> Plugins.handle("rescan", %{}) end)
+    compiling = compiling(gate)
+    assert {"1", 1} = GenServer.call(old, :add)
+    go(compiling)
+    assert {:ok, _} = Task.await(update)
+    refute Process.alive?(old)
+    assert %{"version" => "2", "status" => "running", "restarts" => 0} = listed("tally-file")
+    assert_received {:tally, "2", new}
+
+    tally_file("3", false, held)
+    update = Task.async(fn -> Plugins.handle("rescan", %{}) end)
+    compiling = compiling(gate)
+    assert {"2", 1} = GenServer.call(new, :add)
+    go(compiling)
+    assert {:ok, _} = Task.await(update)
+    refute Process.alive?(new)
+    assert listed("tally-file") == nil
+    # Other code may call what the file has now.
+    assert "3" = apply(HalC2PluginsTest.TallyFile, :version, [])
+    refute_received {:tally, _, _}
+  end
+
   # The version that still runs declares `threadsStay`; the update that failed to load
   # does not, and its manifest is what the disk says. The declaration of the version
   # loaded is read from a table, so a host too busy to answer (suspended here) cannot
@@ -1818,6 +1855,34 @@ defmodule HalC2.PluginsTest do
        """}
       | more
     ])
+  end
+
+  # The plugin "tally-file" of one file, or that file with no plugin in it.
+  defp tally_file(version, plugin?, more) do
+    behaviour = if plugin?, do: "@behaviour HalC2.Plugins.Extension", else: ""
+    File.mkdir_p!(plugins_dir())
+
+    File.write!(Path.join(plugins_dir(), "tally.ex"), """
+    defmodule HalC2PluginsTest.TallyFile do
+      #{behaviour}
+      use GenServer
+
+      def version, do: "#{version}"
+      def manifest, do: %{id: "tally-file", name: "Tally", version: "#{version}", api_version: 1}
+      def start_link(_settings), do: GenServer.start_link(__MODULE__, nil)
+      def call(method, _input, _context), do: {:error, "no method " <> method}
+
+      def init(nil) do
+        send(:plugins_test, {:tally, "#{version}", self()})
+        {:ok, {"#{version}", 0}}
+      end
+
+      def handle_call(:add, _from, {"#{version}", count}),
+        do: {:reply, {"#{version}", count + 1}, {"#{version}", count + 1}}
+    end
+
+    #{more}
+    """)
   end
 
   # A source that tells the test it is being compiled and waits to go on, over a socket:
