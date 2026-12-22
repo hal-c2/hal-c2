@@ -1128,6 +1128,7 @@ threads/creating.feature: A new thread started while the last one sets up its wo
 threads/creating.feature: A new thread uses the project default model when the project has one
 threads/creating.feature: A thread whose start fails gets its prompt back without touching a newer draft
 threads/creating.feature: Starting a thread from another thread's branch
+threads/limited-threads.feature: A stopped limited thread's scheduled resume can be cancelled
 threads/settle.feature: A thread whose pull request merges leaves the phone's active list on its own
 threads/settle.feature: A thread's auto-settle can be turned off and back on
 threads/settle.feature: An offline environment keeps its auto-settle rules

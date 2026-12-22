@@ -33,6 +33,12 @@ defmodule HalC2.ScheduledTasks do
   stream's transaction may call this process, because it writes to those
   streams.
 
+  A file that is there but cannot be read as a list of records is never written
+  over: it holds tasks, and a page's is nowhere else. Until it can be read, or is
+  gone, what a user asks to change is refused with why (`changeable/0`), every task
+  shows the same as its `triggerError`, and flows arm and run from memory. What the
+  file held is then taken in, under what was armed and ran meanwhile (`adopted/2`).
+
   A run gets an hour. For a flow that hour ends when the flow's run does
   (`HalC2.Flows.scheduled/2` waits for it). One that has not finished by then
   is stopped, its flow run is cancelled — which stops the turn its prompt
@@ -109,7 +115,22 @@ defmodule HalC2.ScheduledTasks do
   # every caller but the settings used this process's ids.
 
   @doc "The scheduled tasks: every flow that is one, newest first."
-  def list(_input \\ %{}), do: {:ok, %{"tasks" => view_tasks()}}
+  def list(_input \\ %{}) do
+    message = file_error()
+    {:ok, %{"tasks" => Enum.map(view_tasks(), &unsaved(&1, message))}}
+  end
+
+  @doc """
+  Whether a change to a task can be saved: `:ok`, or the error saying why the saved
+  tasks could not be read. The file is looked at again on each call.
+  """
+  def changeable, do: GenServer.call(__MODULE__, :changeable)
+
+  defp file_error do
+    if Process.whereis(__MODULE__), do: GenServer.call(__MODULE__, :file_error)
+  catch
+    :exit, _ -> nil
+  end
 
   @doc """
   Saves a scheduled task, as the flow it is: a new one's flow is made (with the
@@ -132,7 +153,7 @@ defmodule HalC2.ScheduledTasks do
   """
   def upsert(input) do
     id = input["id"] || HalC2.Environment.uuid4()
-    locked(id, fn -> upsert_locked(id, input) end)
+    with :ok <- changeable(), do: locked(id, fn -> upsert_locked(id, input) end)
   end
 
   # One save of a task at a time, keyed by its id, as `HalC2.Acp.locked/2`
@@ -402,7 +423,8 @@ defmodule HalC2.ScheduledTasks do
             # Its webhook secrets first, so a delete that cannot remove them
             # leaves the task whole and can be run again. Then the timer record:
             # ending it answers whoever waits on its run.
-            with :ok <- delete_webhook_secrets(id) do
+            with :ok <- changeable(),
+                 :ok <- delete_webhook_secrets(id) do
               if parts.timer, do: GenServer.call(__MODULE__, {:delete, parts.timer["id"]})
               delete_flow(id)
             end
@@ -433,10 +455,15 @@ defmodule HalC2.ScheduledTasks do
           enabled == true and parts.flow["enabled"] != true and
             past_run?(HalC2.Flows.Nodes.Schedule.schedule(parts.schedule["config"] || %{}))
 
-        case if(resume_past_once?, do: {:error, @past_run}, else: Flows.set_enabled(id, enabled)) do
-          {:ok, _} -> {:ok, %{"task" => view_entry(id)}}
-          {:error, message} when is_binary(message) -> error(message, id)
-          other -> other
+        with :ok <- changeable() do
+          case if(resume_past_once?,
+                 do: {:error, @past_run},
+                 else: Flows.set_enabled(id, enabled)
+               ) do
+            {:ok, _} -> {:ok, %{"task" => view_entry(id)}}
+            {:error, message} when is_binary(message) -> error(message, id)
+            other -> other
+          end
         end
     end
   end
@@ -1205,31 +1232,13 @@ defmodule HalC2.ScheduledTasks do
     Process.flag(:trap_exit, true)
     path = Path.join(HalC2.Paths.data_dir(), "scheduled-tasks.json")
 
-    {stored, unreadable} = path |> load() |> Enum.split_with(&readable?/1)
-
-    tasks =
-      for task <- stored, into: %{} do
-        # A run this MC was in the middle of when it stopped did not finish.
-        task =
-          cond do
-            task["lastRunStatus"] == "running" ->
-              task
-              |> stopped_deliveries()
-              |> finished({:error, "The server stopped during this run."}, now())
-
-            task["cutShort"] ->
-              task |> Map.delete("cutShort") |> reaimed(now())
-
-            true ->
-              task
-          end
-
-        {task["id"], task}
-      end
-
     state = %{
       path: path,
-      tasks: tasks,
+      tasks: %{},
+      # Why the file cannot be read, while it cannot, and whether the records it held
+      # are in `tasks` yet: a file unreadable as the MC starts is taken in later.
+      file_error: nil,
+      loaded: false,
       runs: %{},
       watchers: %{},
       timer: nil,
@@ -1247,11 +1256,11 @@ defmodule HalC2.ScheduledTasks do
       webhook_logged: %{},
       # Records this MC cannot read: never run, and kept as they are, but no longer
       # marked running, so a repaired one is not taken for a run still going.
-      unreadable: Enum.map(unreadable, &released/1)
+      unreadable: []
     }
 
-    if unreadable != [], do: save(state)
-    {:ok, state, {:continue, :pages}}
+    state = checked(state)
+    {:ok, if(state.unreadable == [], do: state, else: save(state)), {:continue, :pages}}
   end
 
   # A page trashed or deleted as the MC stopped is settled before anything can run, and
@@ -1261,7 +1270,7 @@ defmodule HalC2.ScheduledTasks do
     # The view is rebuilt in a process of its own (it reads flows' streams),
     # so a timer restarted without the flows tells watchers the tasks again;
     # the flows' boot does the same when the whole MC starts.
-    spawn(fn -> refresh_all() end)
+    if state.file_error, do: rejoin_flows(), else: spawn(fn -> refresh_all() end)
     {:noreply, state |> reconcile(page_tasks(state)) |> changed()}
   end
 
@@ -1362,6 +1371,13 @@ defmodule HalC2.ScheduledTasks do
     end
   end
 
+  def handle_call(:file_error, _from, state), do: {:reply, state.file_error, state}
+
+  def handle_call(:changeable, _from, state) do
+    state = rechecked(state)
+    {:reply, if(state.file_error, do: error(state.file_error, nil), else: :ok), state}
+  end
+
   def handle_call(:page_tasks, _from, state), do: {:reply, page_tasks(state), state}
 
   def handle_call(:flow_tasks, _from, state),
@@ -1381,15 +1397,19 @@ defmodule HalC2.ScheduledTasks do
         # Armed, so a migrated task's flow is on: its move is finished.
         |> Map.delete("flowEnablePending")
 
-      state = state |> put(task) |> changed()
+      state = state |> put(task) |> healed(task["id"]) |> changed()
       {:reply, {:ok, %{"task" => state.tasks[task["id"]]}}, state}
     end
   end
 
   def handle_call({:put_page_task, input}, _from, state) do
+    state = rechecked(state)
     existing = state.tasks[input["id"]]
 
     cond do
+      state.file_error != nil ->
+        {:reply, error(state.file_error, input["id"]), state}
+
       invalid_schedule?(input["schedule"]) ->
         {:reply, error("The schedule is not valid.", input["id"]), state}
 
@@ -1406,7 +1426,7 @@ defmodule HalC2.ScheduledTasks do
           |> build(existing, now())
           |> Map.put("page", input["page"])
 
-        state = state |> heard(task) |> put(task) |> changed()
+        state = state |> heard(task) |> put(task) |> healed(task["id"]) |> changed()
         {:reply, {:ok, %{"task" => state.tasks[task["id"]]}}, state}
     end
   end
@@ -1414,7 +1434,7 @@ defmodule HalC2.ScheduledTasks do
   def handle_call({:start, id}, _from, state) do
     cond do
       state.tasks[id] == nil ->
-        {:reply, error("Schedule task not found.", id), state}
+        {:reply, not_found(state, id), state}
 
       running?(state, id) ->
         {:reply, error("Schedule task is already running.", id), state}
@@ -1435,10 +1455,17 @@ defmodule HalC2.ScheduledTasks do
     {:reply, {:ok, merged_view(state)}, %{state | watchers: watchers}}
   end
 
+  # A flow's own record follows its flow, whose change is already saved: only a
+  # page's, kept nowhere but in the file, waits until the file can be read.
   def handle_call({:delete, id}, _from, state) do
+    state = if flow_record?(state, id), do: state, else: rechecked(state)
+
     case Map.pop(state.tasks, id) do
       {nil, _} ->
-        {:reply, error("Schedule task not found.", id), state}
+        {:reply, not_found(state, id), state}
+
+      {%{"page" => %{}}, _} when state.file_error != nil ->
+        {:reply, error(state.file_error, id), state}
 
       {_, tasks} ->
         # Its webhook request counts go with it: a task made again gets a new timer id.
@@ -1454,9 +1481,14 @@ defmodule HalC2.ScheduledTasks do
   end
 
   def handle_call({:set_enabled, id, enabled}, _from, state) do
+    state = if flow_record?(state, id), do: state, else: rechecked(state)
+
     case state.tasks[id] do
       nil ->
-        {:reply, error("Schedule task not found.", id), state}
+        {:reply, not_found(state, id), state}
+
+      %{"page" => %{}} when state.file_error != nil ->
+        {:reply, error(state.file_error, id), state}
 
       task ->
         apply_set_enabled(task, enabled, state)
@@ -1556,7 +1588,7 @@ defmodule HalC2.ScheduledTasks do
 
   def handle_call({:run_now, id}, from, state) do
     cond do
-      state.tasks[id] == nil -> {:reply, error("Schedule task not found.", id), state}
+      state.tasks[id] == nil -> {:reply, not_found(state, id), state}
       running?(state, id) -> {:reply, error("Schedule task is already running.", id), state}
       true -> {:noreply, start_run(state, state.tasks[id], "manual", from)}
     end
@@ -1613,7 +1645,8 @@ defmodule HalC2.ScheduledTasks do
   @impl true
   def handle_info(:tick, state) do
     at = now()
-    before = state.tasks
+    %{tasks: before, file_error: file_error} = state
+    state = if file_error, do: checked(state), else: state
     state = settle_unanswered(%{state | timer: nil, silent: MapSet.new()})
 
     state =
@@ -1638,8 +1671,8 @@ defmodule HalC2.ScheduledTasks do
 
     # A tick that starts nothing (a due task still running) saves nothing, but writes what
     # a stream did not take before, and re-arms the timer.
-    {:noreply,
-     if(state.tasks == before, do: state |> show_pages() |> schedule(), else: changed(state))}
+    same? = state.tasks == before and state.file_error == file_error
+    {:noreply, if(same?, do: state |> show_pages() |> schedule(), else: changed(state))}
   end
 
   # A run finished: record it, and answer a waiting "run now".
@@ -1738,6 +1771,8 @@ defmodule HalC2.ScheduledTasks do
       |> Map.put_new(:webhook_hits, %{})
       |> Map.put_new(:webhook_logged, %{})
       |> Map.put_new(:unreadable, [])
+      |> Map.put_new(:file_error, nil)
+      |> Map.put_new(:loaded, true)
 
     {:ok, %{state | runs: runs}}
   end
@@ -2320,7 +2355,7 @@ defmodule HalC2.ScheduledTasks do
   defp ignored_entry(state, task, outcome, detail, at) do
     case skipped(state, task, outcome, detail, at) do
       {:logged, state, delivery} ->
-        save(state)
+        state = save(state)
         tell(state)
         {state, delivery}
 
@@ -2680,8 +2715,14 @@ defmodule HalC2.ScheduledTasks do
         true ->
           entry
       end
+      |> unsaved(state.file_error)
     end)
   end
+
+  # A task while the saved ones cannot be read (`message` says why): shown where a
+  # client shows why a task could not arm, unless its flow already says that.
+  defp unsaved(task, nil), do: task
+  defp unsaved(task, message), do: Map.put_new(task, "triggerError", message)
 
   # A paused task's flow is saved before its timer record is turned off with
   # it, so for a moment the record still holds a run the task will not make.
@@ -2719,7 +2760,7 @@ defmodule HalC2.ScheduledTasks do
 
   # Saves, tells watchers, shows page tasks on their pages, and re-arms the timer.
   defp changed(state) do
-    save(state)
+    state = save(state)
     tell(state)
     state |> show_pages() |> schedule()
   end
@@ -2727,6 +2768,18 @@ defmodule HalC2.ScheduledTasks do
   # Writes each page task that changed since it was last shown, and clears the page of
   # one that is gone. One the Space's stream refused stays unshown, for the next tick, and
   # one in a Space that did not answer waits for it without being asked.
+  #
+  # A file unreadable from the start leaves its pages without their tasks: each says so,
+  # and is shown its task, or cleared of it, once the file is taken in.
+  defp show_pages(%{loaded: false} = state) do
+    {told, state} =
+      by_space(state, space_ids(), & &1, fn [space] ->
+        HalC2.Space.Schedule.show_unread(space, state.file_error)
+      end)
+
+    Map.update(state, :shown, told, &Map.merge(&1, told))
+  end
+
   defp show_pages(state) do
     current = Map.new(page_tasks(state), &{&1["id"], {&1["page"], HalC2.Space.Schedule.view(&1)}})
     shown = Map.get(state, :shown, %{})
@@ -2755,6 +2808,12 @@ defmodule HalC2.ScheduledTasks do
       end)
 
     Map.put(state, :shown, kept)
+  end
+
+  defp space_ids do
+    HalC2.Space.ids()
+  catch
+    :exit, _ -> []
   end
 
   # Settles page tasks by what became of their pages. A page this MC cannot read just
@@ -2857,14 +2916,162 @@ defmodule HalC2.ScheduledTasks do
     %{state | timer: Process.send_after(self(), :tick, delay)}
   end
 
-  defp load(path) do
+  # --- the file ----------------------------------------------------------------
+
+  # The records the file holds. One that is not there, or is empty, holds none.
+  defp read(path) do
     with {:ok, text} <- File.read(path),
+         false <- String.trim(text) == "",
          {:ok, tasks} when is_list(tasks) <- JSON.decode(text) do
-      Enum.filter(tasks, &is_map/1)
+      {:ok, Enum.filter(tasks, &is_map/1)}
     else
-      _ -> []
+      {:error, :enoent} -> {:ok, []}
+      true -> {:ok, []}
+      {:error, reason} when is_atom(reason) -> {:error, "#{:file.format_error(reason)}"}
+      _ -> {:error, "it is not a list of tasks in JSON"}
     end
   end
+
+  # The state with what the file is now: unreadable, with why, or readable, its
+  # records taken in if they never were.
+  defp checked(state) do
+    case read(state.path) do
+      {:ok, records} ->
+        if state.file_error,
+          do: Logger.info("#{state.path} can be read again: scheduled tasks are saved")
+
+        # Unreadable since this process started: flows went on without its records.
+        if state.file_error && !state.loaded, do: rejoin_flows()
+        state = if state.loaded, do: state, else: adopted(state, records)
+        %{state | file_error: nil}
+
+      {:error, reason} ->
+        message =
+          "HAL-C2 could not read #{state.path} (#{reason}), so changes to scheduled tasks are not saved. " <>
+            "Fix the file, or move it elsewhere to start without the tasks in it."
+
+        if message != state.file_error, do: Logger.error(message)
+        %{state | file_error: message}
+    end
+  end
+
+  # `checked/1` for a user's change, telling the watchers if the file's state changed.
+  defp rechecked(state) do
+    now = checked(state)
+    if now.file_error == state.file_error, do: now, else: changed(now)
+  end
+
+  # Takes in the file's records under those already armed, which keep their schedule
+  # and what they ran. Their pages may have gone meanwhile: the next tick asks.
+  defp adopted(state, records) do
+    {stored, unreadable} = Enum.split_with(records, &readable?/1)
+    stored = Map.new(stored, &{&1["id"], recovered(&1)})
+
+    spaces = for {_, %{"page" => page}} when is_map(page) <- stored, do: page["spaceId"]
+
+    state = %{
+      state
+      | tasks: Map.merge(stored, state.tasks, fn _, old, armed -> with_history(armed, old) end),
+        unreadable: Enum.map(unreadable, &released/1),
+        unsettled: MapSet.union(state.unsettled, MapSet.new(spaces)),
+        loaded: true
+    }
+
+    Enum.reduce(Map.keys(state.tasks), state, &healed(&2, &1))
+  end
+
+  # A record as the MC starts: a run it was in the middle of when it stopped did not
+  # finish.
+  defp recovered(%{"lastRunStatus" => "running"} = task) do
+    task
+    |> stopped_deliveries()
+    |> finished({:error, "The server stopped during this run."}, now())
+  end
+
+  defp recovered(%{"cutShort" => cut} = task) when cut not in [nil, false],
+    do: task |> Map.delete("cutShort") |> reaimed(now())
+
+  defp recovered(task), do: task
+
+  # The freshly armed record `armed` with the history of the one saved before it,
+  # and its pending run if the schedule is the same and nothing ran since.
+  defp with_history(armed, saved) do
+    ran? = armed["lastRunStatus"] != "never"
+    last = if ran?, do: [], else: ~w(lastRunAt lastRunStatus lastRunError lastRunSentAfter)
+
+    pending? =
+      not ran? and armed["enabled"] and saved["enabled"] == true and saved["nextRunAt"] != nil and
+        same_schedule?(saved["schedule"], armed["schedule"])
+
+    armed =
+      armed
+      |> Map.merge(Map.take(saved, ["createdAt" | last]))
+      |> Map.put("runCount", (armed["runCount"] || 0) + (saved["runCount"] || 0))
+      |> then(&if(pending?, do: Map.put(&1, "nextRunAt", saved["nextRunAt"]), else: &1))
+
+    armed =
+      if saved["webhookKeys"],
+        do:
+          Map.update(
+            armed,
+            "webhookKeys",
+            saved["webhookKeys"],
+            &Map.merge(saved["webhookKeys"], &1 || %{})
+          ),
+        else: armed
+
+    for {log, cap} <- [{"webhookDeliveries", logged_runs()}, {"webhookIgnored", @webhook_ignored}],
+        saved[log] not in [nil, []],
+        reduce: armed do
+      armed -> Map.put(armed, log, Enum.take((armed[log] || []) ++ saved[log], cap))
+    end
+  end
+
+  # Once task `id` has a record again, the unreadable one it had goes, leaving it the
+  # run count and last run that could still be read.
+  defp healed(state, id) do
+    {replaced, unreadable} = Enum.split_with(state.unreadable, &(&1["id"] == id))
+
+    Enum.reduce(replaced, %{state | unreadable: unreadable}, fn record, state ->
+      update_in(state.tasks[id], &with_history(&1, readable_history(record)))
+    end)
+  end
+
+  defp readable_history(record) do
+    count = record["runCount"]
+    at = record["lastRunAt"]
+    error = record["lastRunError"]
+
+    last =
+      if record["lastRunStatus"] in ~w(succeeded failed) and (at == nil or iso?(at)),
+        do: %{
+          "lastRunAt" => at,
+          "lastRunStatus" => record["lastRunStatus"],
+          "lastRunError" => if(is_binary(error), do: error)
+        },
+        else: %{}
+
+    if is_integer(count) and count >= 0, do: Map.put(last, "runCount", count), else: last
+  end
+
+  defp iso?(text), do: is_binary(text) and match?({:ok, _, _}, DateTime.from_iso8601(text))
+
+  # Arms the flows that are on again and settles what the records taken in name, as
+  # the MC's start would have; when flows have yet to start, their start does it. In
+  # a process of its own, as it reads the flows' streams and calls this one.
+  defp rejoin_flows do
+    spawn(fn ->
+      if Flows.started() == :ok do
+        Flows.boot()
+        for flow <- Flows.list(), flow["enabled"], do: Live.rearm(flow["id"])
+      end
+    end)
+  end
+
+  defp flow_record?(state, id), do: match?(%{"flow" => %{}}, state.tasks[id])
+
+  # A task not among those held, which while the file cannot be read may be in it.
+  defp not_found(state, id), do: error(state.file_error || "Schedule task not found.", id)
 
   # A record whose fields the scheduler cannot work with: hand-edited, or written by
   # a broken build. One such record must not take the others down with it.
@@ -2894,11 +3101,11 @@ defmodule HalC2.ScheduledTasks do
   defp released(task), do: task
 
   # The readable records, then each unreadable one that no readable record has
-  # replaced (flows arm a fresh record for their task's node).
+  # replaced (`healed/2`). Nothing is written over a file that cannot be read.
   defp save(state) do
-    ids = MapSet.new(Map.keys(state.tasks))
-    kept = Enum.reject(state.unreadable, &MapSet.member?(ids, &1["id"]))
-    save(state.path, sorted(state) ++ kept)
+    state = checked(state)
+    if state.file_error == nil, do: save(state.path, sorted(state) ++ state.unreadable)
+    state
   end
 
   defp save(path, tasks) do
