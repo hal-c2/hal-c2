@@ -1,5 +1,6 @@
 import { padClip } from "../../format.ts";
 import type {
+  RowDrag,
   SectionHost,
   SectionItem,
   SectionPage,
@@ -21,9 +22,15 @@ import {
   type RunChange,
 } from "./plannerRuns.ts";
 import {
+  BAR_COLUMN,
   barLine,
+  cellOf,
+  type Chart,
   chartOf,
   clampLeft,
+  dragDates,
+  type DragKind,
+  dragKind,
   gantt,
   rangeText,
   SLIDE,
@@ -31,7 +38,9 @@ import {
   shiftDate,
   startCell,
   type Gantt,
+  WINDOW,
 } from "./plannerGantt.ts";
+import { effectiveScopes } from "./secrets.ts";
 import {
   columns,
   fieldLabel,
@@ -97,8 +106,8 @@ interface Choice {
  * settings (edited, then saved or reverted), and its tasks as a board of columns or a
  * list of the fields it picks. A column or group folds with Enter or Space; a task opens
  * a panel that edits it and, on a board, moves it to another column as a dragged card
- * would. A Gantt view is drawn in cells (`plannerGantt.ts`), its bars moved by a week from
- * the task's panel, and a proposal's change drawn beside the bar it replaces on the run's
+ * would. A Gantt view is drawn in cells (`plannerGantt.ts`), its bars dragged with the mouse
+ * or moved by a week from the task's panel, and a proposal's change drawn beside the bar it replaces on the run's
  * page. A task's panel also links a pull request by `owner/name#12` or its web address.
  * Actions start from the page
  * (on the plan) or a task's panel (on the task), and the runs page lists each run of the
@@ -186,6 +195,7 @@ export function plannerSection(host: SectionHost): SettingsSection {
     if (typeof value !== "object" || value === null) return;
     plan = value as Plan;
     problem = null;
+    pending.clear();
     adopt();
     host.refresh();
   };
@@ -195,6 +205,12 @@ export function plannerSection(host: SectionHost): SettingsSection {
   };
 
   const itemOf = (id: string) => plan?.items?.find((item) => item.id === id) ?? null;
+
+  // The bar the mouse has, the dates drops have asked for that the plan does not show yet,
+  // and whether this session may only read.
+  let dragged: { id: string; kind: DragKind; days: number } | null = null;
+  const pending = new Map<string, { start?: string; due?: string }>();
+  let readOnly = false;
 
   const choose = (next: Choice) => {
     choice = next;
@@ -235,7 +251,7 @@ export function plannerSection(host: SectionHost): SettingsSection {
     label: string,
     value?: string,
     scroll = false,
-  ): SectionItem => ({
+  ): SectionItem & { readonly kind: "row" } => ({
     kind: "row",
     id: row,
     label,
@@ -328,18 +344,61 @@ export function plannerSection(host: SectionHost): SettingsSection {
     return items;
   };
 
-  // The chart's lines, built once per plan, view and window: ←/→ slide the window by redrawing
-  // only its cells, and a new view or zoom opens it on today again.
-  let drawn: { plan: Plan; key: string; chart: Gantt } | null = null;
-  let left: number | null = null;
-  let leftKey = "";
+  // The chart's lines, built once per plan, view, window and dragged dates: ←/→ slide the
+  // window by redrawing only its cells, and a new view or zoom opens it on today again.
+  let drawn: { plan: Plan; key: string; moved: string; chart: Gantt } | null = null;
+  // The day the window starts on and the chart's first day, once the user has set the window
+  // by sliding or dragging; dates that move then leave it where it is.
+  let pinned: { grid: number; from: number } | null = null;
+  let pinnedKey = "";
   const windowOf = (current: Plan, view: PlanView, key: string) => {
-    if (leftKey !== key) {
-      left = null;
-      leftKey = key;
+    if (pinnedKey !== key) {
+      pinned = null;
+      pinnedKey = key;
     }
-    const chart = chartOf(current, view.zoom);
-    return clampLeft(chart, left ?? startCell(current, chart));
+    const chart = chartOf(current, view.zoom, [], pinned?.grid);
+    const left = pinned ? cellOf(chart, pinned.from) : startCell(current, chart);
+    return { chart, left: clampLeft(chart, left) };
+  };
+  const pin = (chart: Chart, left: number) => {
+    pinned = { grid: chart.first, from: chart.first + left * chart.cell };
+  };
+
+  // A drag of the task's bar from `column` of its line: the bar shows where it would land,
+  // and the dates are saved once, on release, moved from what the task has by then.
+  const dragBar = (item: PlanItem, chart: Chart, left: number, column: number): RowDrag | null => {
+    const cell = column - BAR_COLUMN;
+    if (cell < 0 || cell >= WINDOW) return null;
+    const kind = dragKind(chart, item, left + cell);
+    if (kind === null) return null;
+    const { id } = item;
+    return {
+      to: (columns) => {
+        if (readOnly) {
+          host.status("Planner: this session can only read the plan.", "error");
+          return;
+        }
+        pin(chart, left);
+        dragged = { id, kind, days: columns * chart.cell };
+      },
+      drop: () => {
+        const drag = dragged;
+        dragged = null;
+        const latest = drag && itemOf(id);
+        if (drag && !latest) host.status("Planner: that task is gone.", "error");
+        const fields = latest && dragDates({ ...latest, ...pending.get(id) }, kind, drag!.days);
+        if (!fields) return;
+        pending.set(id, { ...pending.get(id), ...fields });
+        void call("updateItem", { id, fields }).then((result) => {
+          if (result !== undefined) return;
+          pending.delete(id);
+          host.refresh();
+        });
+      },
+      cancel: () => {
+        dragged = null;
+      },
+    };
   };
   const ganttItems = (current: Plan, view: PlanView): SectionItem[] => {
     const key = JSON.stringify([
@@ -349,24 +408,43 @@ export function plannerSection(host: SectionHost): SettingsSection {
       view.zoom,
       view.showDependencies,
     ]);
-    const at = windowOf(current, view, key);
-    if (drawn === null || drawn.plan !== current || drawn.key !== key || drawn.chart.left !== at)
+    const { chart: whole, left: at } = windowOf(current, view, key);
+    const moved = JSON.stringify([dragged, [...pending], whole.first]);
+    if (
+      drawn === null ||
+      drawn.plan !== current ||
+      drawn.key !== key ||
+      drawn.moved !== moved ||
+      drawn.chart.left !== at
+    ) {
+      const rows = shownTasks(current, view).map((item) => {
+        const saving = { ...item, ...pending.get(item.id) };
+        return dragged?.id === item.id
+          ? { ...saving, ...dragDates(saving, dragged.kind, dragged.days) }
+          : saving;
+      });
       drawn = {
         plan: current,
         key,
-        chart: gantt(current, shownTasks(current, view), {
+        moved,
+        chart: gantt(current, rows, {
           zoom: view.zoom,
           dependencies: view.showDependencies,
           left: at,
+          grid: whole.first,
         }),
       };
+    }
     const { chart } = drawn;
     if (chart.lines.length === 0) return [{ kind: "note", text: "No task matches the view." }];
     return [
       { kind: "note", text: rangeText(chart.chart, chart.left) },
       { kind: "heading", text: chart.axis[0] },
       { kind: "heading", text: chart.axis[1] },
-      ...chart.lines.map(({ item, text }) => taskRow(item, `task::${item.id}`, null, text)),
+      ...chart.lines.map(({ item, text }) => ({
+        ...taskRow(item, `task::${item.id}`, null, text),
+        drag: (column: number) => dragBar(item, chart.chart, chart.left, column),
+      })),
     ];
   };
 
@@ -1106,7 +1184,21 @@ export function plannerSection(host: SectionHost): SettingsSection {
       pane = null;
       settings = newSettings();
       starting = null;
+      dragged = null;
+      pinned = null;
+      pending.clear();
+      readOnly = false;
       const asked = generation;
+      void host.track(
+        (host.client.getSessionScopes?.() ?? Promise.resolve(null)).then(
+          (scopes) => {
+            if (asked === generation && scopes)
+              readOnly = !effectiveScopes(scopes).has("orchestration:operate");
+          },
+          // Not known: the MC decides what a drop may save.
+          () => {},
+        ),
+      );
       unwatchRuns = host.client.subscribePluginTopic(
         PLUGIN,
         "runs",
@@ -1202,11 +1294,8 @@ export function plannerSection(host: SectionHost): SettingsSection {
       const view = working;
       if (!plan || !view || view.layout !== "gantt" || choice || pane || task || editing)
         return false;
-      const chart = chartOf(plan, view.zoom);
-      left = clampLeft(
-        chart,
-        (left ?? startCell(plan, chart)) + (action === "section.scrollLeft" ? -SLIDE : SLIDE),
-      );
+      const { chart, left } = windowOf(plan, view, pinnedKey);
+      pin(chart, clampLeft(chart, left + (action === "section.scrollLeft" ? -SLIDE : SLIDE)));
       return true;
     },
     page: () => {
