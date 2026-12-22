@@ -110,10 +110,12 @@ describe("saving a task's destination", () => {
     expect(input.threadId).toBeNull();
   });
 
-  it("keeps the fields the editor does not show", () => {
-    const once = { ...task, schedule: { type: "once", at: "2027-01-01T09:00:00.000Z" } };
+  it("resends a once task's saved run time to the second", () => {
+    // The field shows minutes only, so an unchanged field must not round 09:00:30 to 09:00.
+    const runAt = "2027-01-01T09:00:30.000Z";
+    const once = { ...task, schedule: { type: "once", runAt } };
     const input = inputOf(taskToDraft(once as unknown as ScheduledTask));
-    expect("schedule" in input).toBe(false);
+    expect(input.schedule).toEqual({ type: "once", runAt });
   });
 
   it("offers a webhook as a new task's trigger", () => {
