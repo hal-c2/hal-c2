@@ -17,16 +17,19 @@ SettingsPage {
     readonly property bool adding: model?.adding ?? false
     readonly property bool ready: model?.ready ?? false
     readonly property color muted: Theme.palette.color("inkTertiary", "#a1a1aa")
+    // What is typed into the open question. It lives here, not in the row:
+    // the rows are made again whenever the list changes, as it does when
+    // another device saves, and a half-typed option must survive that.
+    property string draft: ""
+
+    onEditingChanged: draft = options[editing]?.label ?? ""
+    onAddingChanged: if (adding) draft = ""
 
     objectName: "snoozeOptionsSettings"
     title: qsTr("Snooze options")
 
     // The question an option is written into, for a new one or a changed one.
     component Question: RowLayout {
-        id: question
-
-        property string initial: ""
-
         Layout.fillWidth: true
         spacing: Theme.space.sm
 
@@ -35,10 +38,13 @@ SettingsPage {
 
             objectName: "snoozeOptionText"
             Layout.fillWidth: true
-            text: question.initial
             placeholderText: qsTr("In 2 hours, Tomorrow at 21:00")
             Accessible.name: qsTr("Snooze option")
-            Component.onCompleted: forceActiveFocus()
+            Component.onCompleted: {
+                text = page.draft;
+                forceActiveFocus();
+            }
+            onTextEdited: page.draft = text
             onAccepted: Shell.dispatch("snoozeOptions.submit", { text: field.text })
             Keys.onEscapePressed: event => {
                 Shell.dispatch("snoozeOptions.cancel");
@@ -89,9 +95,7 @@ SettingsPage {
                 Component {
                     id: editRow
 
-                    Question {
-                        initial: row.modelData.label
-                    }
+                    Question {}
                 }
 
                 Component {
