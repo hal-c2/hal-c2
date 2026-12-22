@@ -530,6 +530,30 @@ defmodule HalC2.OrchestrationTest do
     assert [%{"status" => "interrupted"}] = StreamState.list(state, "run-attempt")
   end
 
+  # hal-c2#3636: the time a Stop has to be answered was kept on the VM's own timer, which
+  # outlives the MC's services: it asked for the thread once they were gone, or asked the
+  # next test's MC.
+  test "the watch on a Stop goes with the streams it would mark" do
+    Application.put_env(:hal_c2, :stop_unanswered_ms, 1_000)
+    on_exit(fn -> Application.delete_env(:hal_c2, :stop_unanswered_ms) end)
+    thread_id = launch("wait for me")
+    _ = await_run(thread_id, "running")
+
+    assert {:ok, _} =
+             Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => thread_id})
+
+    _ = await_run(thread_id, "interrupted")
+    :ok = stop_supervised(HalC2.Codex.Supervisor)
+    :ok = stop_supervised(HalC2.Streams)
+
+    :erlang.trace_pattern({Orchestration, :stop_unanswered, 2}, true, [])
+    :erlang.trace(:processes, true, [:call])
+    refute_receive {:trace, _, :call, {Orchestration, :stop_unanswered, _}}, 1_500
+  after
+    :erlang.trace(:processes, false, [:call])
+    :erlang.trace_pattern({Orchestration, :stop_unanswered, 2}, false, [])
+  end
+
   # An MC runs its providers as bundled plugins: the run's runtime is then the plugin's
   # module, not the built-in runtime it delegates to, and the stop still reaches it.
   test "interrupt ends the running turn of a bundled provider plugin" do

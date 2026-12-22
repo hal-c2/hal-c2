@@ -1,7 +1,8 @@
 defmodule HalC2.Streams.Tasks do
   @moduledoc """
   Runs the fire-and-forget work that writes to streams after the fact: delegated task
-  and page-agent reports, and what follows a turn's end (hal-c2/hal-c2#2123).
+  and page-agent reports, what follows a turn's end (hal-c2/hal-c2#2123), and the watch
+  on a Stop the agent may not answer.
 
   It is the first child of `HalC2.Streams` (`:rest_for_one`), so a crash of the stream
   registry or supervisor leaves it alone: a report retrying across that restart lands

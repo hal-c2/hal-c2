@@ -4967,8 +4967,14 @@ defmodule HalC2.Orchestration do
   # A stop the agent has not acted on within `:stop_unanswered_ms` (15 s) is marked
   # unanswered (`unresponsiveAt`): the clients say "Agent not responding to Stop" and
   # offer Force stop. The run keeps running meanwhile: its agent may still be at work.
+  # The wait goes with the streams it writes to; the VM's own timer (`:timer`) outlives
+  # them (hal-c2#3636).
   defp watch_stop(thread_id, run_id, after_ms \\ stop_unanswered_ms()) do
-    {:ok, _} = :timer.apply_after(after_ms, __MODULE__, :stop_unanswered, [thread_id, run_id])
+    HalC2.Streams.Tasks.start(fn ->
+      Process.sleep(after_ms)
+      __MODULE__.stop_unanswered(thread_id, run_id)
+    end)
+
     :ok
   end
 

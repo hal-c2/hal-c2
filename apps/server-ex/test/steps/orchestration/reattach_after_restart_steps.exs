@@ -305,12 +305,7 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
     do: turn_on(context, thread, provider, @wait <> "; it ignores the stop")
   )
 
-  # The earlier MC's watch on the Stop (`:stop_unanswered_ms`) went with it in a real
-  # restart. Here the VM, and the timer, outlive that MC, so the earlier MC watches for
-  # longer than the scenario runs; the restart sets what is left.
   step "the user stopped {string}", %{args: [thread]} = context do
-    World.put_app_env(:stop_unanswered_ms, 600_000)
-
     {reply, context} =
       World.dispatch(context, %{
         "type" => "run.interrupt",
