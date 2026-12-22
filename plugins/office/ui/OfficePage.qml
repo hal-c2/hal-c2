@@ -1892,6 +1892,14 @@ Item {
             Layout.fillWidth: true
             spacing: 8
 
+            StatusIcon {
+                visible: page.office === null || (page.people.length > 0 && !page.settled)
+                name: "circle-dashed"
+                motion: page.office === null ? "pulse" : "spin"
+                size: Theme.icon.sm
+                color: page.muted
+            }
+
             Text {
                 objectName: "officeSummary"
                 Layout.fillWidth: true
@@ -2888,14 +2896,14 @@ Item {
                         font.weight: Font.DemiBold
                     }
 
-                    Row {
+                    RowLayout {
                         width: parent.width
                         spacing: 5
                         visible: projectText.text.length > 0
 
                         ProjectIcon {
                             objectName: "officeCardProjectIcon"
-                            anchors.verticalCenter: parent.verticalCenter
+                            Layout.alignment: Qt.AlignVCenter
                             size: Math.round(12 * Theme.fontScale)
                             icon: card.person ? page.projectIcons?.[page.environment + ":" + card.person.projectId] ?? null : null
                             name: card.person?.project ?? ""
@@ -2905,7 +2913,7 @@ Item {
                             id: projectText
 
                             objectName: "officeCardProject"
-                            width: parent.width - parent.spacing - Math.round(12 * Theme.fontScale)
+                            Layout.fillWidth: true
                             text: [card.person?.project ?? "", card.person?.kind === "reviewer" ? qsTr("reviewing") : "", card.actor?.look.pet ? card.actor.look.breed : ""].filter(s => s).join(" · ")
                             textFormat: Text.PlainText
                             color: "#bdb6c9"
