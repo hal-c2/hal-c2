@@ -706,7 +706,7 @@ Feature: Codex
 
   # Upstream #25341: Codex reports a used-up ChatGPT sharing allowance as a stream disconnect,
   # which failed the thread with no way to recover.
-  @mc @desktop @mobile @priority-high @backlog-desktop @backlog-mobile
+  @mc @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: A sharing limit reported as a disconnect leaves the thread limited, not failed
     Given Codex is signed in with a personal ChatGPT plan
     When a turn stops with "stream disconnected before completion: The ChatGPT user has reached their Subscription Sharing usage limit."
@@ -1318,7 +1318,7 @@ Feature: Codex
     Then the image is shown under that reply
 
   # Upstream #19066: images saved on a Windows host did not load on other devices.
-  @desktop @mobile @backlog-desktop @backlog-mobile
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario Outline: A Codex image saved on a Windows MC loads on every client
     Given the MC runs on Windows
     And Codex saved a generated image at "<path>"
@@ -1810,8 +1810,7 @@ Feature: Codex
     And the turn stays completed
     And a late completion for that command does not bring it back
 
-  # The MC runs the goal and keeps its run open; no client shows more than the goal's row (#3446).
-  @mc @desktop @mobile @plugin-codex @backlog-desktop @backlog-mobile
+  @mc @shared @plugin-codex @backlog-desktop @backlog-mobile
   Scenario Outline: /goal drives Codex's own goal
     When the user sends "<input>" in a Codex thread
     Then the thread uses Codex's goal for it
@@ -2015,7 +2014,7 @@ Feature: Codex
 
   # Upstream #34871: a Codex turn refused by an org-managed requirements policy showed a generic
   # "retry" error instead of naming the rejected setting and advising a different access mode.
-  @mc @desktop @mobile @plugin-codex @backlog-desktop @backlog-mobile @priority-high
+  @mc @shared @plugin-codex @backlog-desktop @backlog-mobile @priority-high
   Scenario Outline: A Codex turn refused by a managed access policy explains why instead of saying retry
     Given a managed Codex policy forbids the thread's approval policy or sandbox mode
     When Codex refuses to <step> with a constraint error for that setting
@@ -2144,7 +2143,7 @@ Feature: Codex
       | is stopped by the user | interrupted |
 
   # Upstream #32188: proxied Codex usage limits keep their reset time.
-  @desktop @mobile @plugin-cliproxyapi @priority-high @backlog-desktop @backlog-mobile
+  @shared @plugin-cliproxyapi @priority-high @backlog-desktop @backlog-mobile
   Scenario: A proxied Codex limit can use the reset time in the failure
     Given the proxy omits the reset from its limits but Codex reports a local retry time
     When the thread reaches that limit
