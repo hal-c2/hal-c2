@@ -2881,6 +2881,7 @@ settings/usage.feature: A refresh still under way keeps every provider on the ch
 settings/usage.feature: A reset credit that cannot be used says why [no rate-limit window is in use, Nothing to reset right now.]
 settings/usage.feature: A reset credit that cannot be used says why [the account has no credit left, No reset credit left.]
 settings/usage.feature: A reset credit that cannot be used says why [the credit was redeemed on another device, That credit was already redeemed.]
+settings/usage.feature: An environment on a newer usage format is left out and the app is named as behind
 settings/usage.feature: An environment on an older server is left out of the totals
 settings/usage.feature: An environment that cannot report usage is named
 settings/usage.feature: An hour the clocks repeat says which of the two it is
@@ -2889,6 +2890,7 @@ settings/usage.feature: Limits are pooled per provider with one share per accoun
 settings/usage.feature: Opening limits checks them at most every five minutes
 settings/usage.feature: Refreshing limits checks them even within five minutes
 settings/usage.feature: Refreshing usage fetches prices and reads it again
+settings/usage.feature: Skipped session records are reported once, with the total
 settings/usage.feature: The usage chart draws each provider and reads out a day on hover
 settings/usage.feature: The user reads usage over a window [cost, 24 hours]
 settings/usage.feature: The user reads usage over a window [cost, 90 days]

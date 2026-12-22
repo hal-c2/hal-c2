@@ -149,6 +149,7 @@ mc/platform/openshell.feature:Settings*
 settings/updates.feature
 settings/scheduled-tasks.feature
 settings/storage.feature
+settings/usage.feature
 source-control/worktrees-and-setup-scripts.feature
 source-control/review-diffs.feature
 source-control/pull-request-threads.feature
