@@ -21,6 +21,8 @@ struct ProviderList {
     /// The instance whose headline the scenario reads.
     instance_id: String,
     hid_model: bool,
+    /// The CLI the scenario's provider runs, and why another was passed over.
+    binary: (String, String),
 }
 
 fn panel(world: &World) -> Value {
@@ -488,6 +490,39 @@ pub fn register(steps: &mut Steps) {
                         text(&row["detail"])
                     )
                 },
+            )
+        },
+    );
+
+    // Which installed copy runs (providers/installed-clis.feature).
+    steps.step(&format!("Codex runs {Q} because {Q}"), |world, c, _| {
+        world.mc.part::<ProviderList>().binary = (c[0].clone(), c[1].clone());
+        let codex = provider(
+            "codex",
+            "Codex",
+            json!({"binary": {"path": c[0], "skipped": c[1]}}),
+        );
+        publish_providers(&mut world.mc, vec![codex]);
+        Ok(())
+    });
+    steps.step(
+        "the user looks at Codex in the provider settings",
+        |world, _, _| {
+            open_panel(world)?;
+            world.wait_for_with(
+                |w| listed(w) == ["Codex"],
+                |w| format!("Codex to be listed; the panel is {}", show(&panel(w))),
+            )
+        },
+    );
+    steps.step(
+        "it names the CLI it runs and why the other was skipped",
+        |world, _, _| {
+            let (path, skipped) = world.mc.part::<ProviderList>().binary.clone();
+            let expected = format!("Runs {path}\n{skipped}");
+            world.wait_for_with(
+                |w| text(&panel(w)["providers"][0]["binary"]) == expected,
+                |w| format!("\"{expected}\"; the panel is {}", show(&panel(w))),
             )
         },
     );

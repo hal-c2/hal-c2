@@ -52,7 +52,7 @@ Feature: The Theme editor plugin
     Scenario: Without the plugin, themes are still picked and drawn, but not edited
       Given the user made the theme "Aurora"
       And no environment runs the Theme editor plugin
-      When the user is in Settings → Appearance
+      When the user is in Settings › Appearance
       Then "Aurora" can be picked and the app draws with it
       And Appearance offers no way to create, edit, duplicate, import, export or remove a theme
       And the command palette has no "Toggle theme editor"
@@ -62,7 +62,7 @@ Feature: The Theme editor plugin
       Given the user made the theme "Aurora"
       And the Theme editor plugin is not running
       When the Theme editor plugin starts running
-      And the user is in Settings → Appearance
+      And the user is in Settings › Appearance
       Then "Aurora" can be edited
       And the command palette has "Toggle theme editor"
 
@@ -96,7 +96,7 @@ Feature: The Theme editor plugin
     @backlog-mobile @mobile
     Scenario: On the phone the editor follows the plugin as it does on the desktop
       Given no environment runs the Theme editor plugin
-      When the user is in Settings → Appearance
+      When the user is in Settings › Appearance
       Then Appearance offers no way to create, edit, duplicate, import, export or remove a theme
       When the Theme editor plugin starts running
       Then a theme can be edited

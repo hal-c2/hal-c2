@@ -17,7 +17,7 @@ sent when they end.
 ## Turn it on
 
 Put the `web-push` folder in the MC's `plugins` directory (it ships with HAL-C2),
-then turn **Web push** on in **Settings → Plugins** for that machine and accept
+then turn **Web push** on in **Settings › Plugins** for that machine and accept
 what it asks for: reading the phones registered for push so it can deliver to
 them. Phones that registered before you turned it on start receiving alerts as
 soon as it runs — a registration belongs to the MC, not to the plugin. Turn the

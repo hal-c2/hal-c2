@@ -674,7 +674,7 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.step(
-        "Settings → Appearance names the shell theme file and where it is",
+        "Settings › Appearance names the shell theme file and where it is",
         |world, _, _| {
             Brick::show(
                 world,
@@ -735,7 +735,7 @@ pub fn register(steps: &mut Steps) {
         world.dispatch("appearance.cycle", Value::Null)
     });
     steps.step(
-        &format!("the user chooses the {Q} theme in Settings → Appearance"),
+        &format!("the user chooses the {Q} theme in Settings › Appearance"),
         |world, c, _| {
             ensure_theme(world, &c[0], BOTH)?;
             choose(world, &c[0])

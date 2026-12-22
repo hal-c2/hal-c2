@@ -55,6 +55,21 @@ defmodule HalC2.SubprocessDurableTest do
     end
   end
 
+  # The error reaches the log and the user's turn; the raise it came from holds the
+  # program's arguments and environment (hal-c2/hal-c2#3631).
+  test "a program that cannot be spawned names neither its arguments nor its environment" do
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        # A port takes no NUL in a variable.
+        assert Subprocess.start(["cat", "argument"],
+                 durable: "t1",
+                 env: [{"SECRET", "hunter2\0"}]
+               ) == {:error, {:durable, ArgumentError}}
+      end)
+
+    refute log =~ ~r/argument|hunter2|SECRET/
+  end
+
   # `survivors/0` passes over a dir kept for a scope it could not stop; the record of
   # the sandbox a thread's session started in names the one it goes on with.
   test "a thread's sandbox is its newest program's that can be stopped" do

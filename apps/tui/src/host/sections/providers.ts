@@ -45,6 +45,8 @@ interface WireProvider {
     readonly email?: string;
   };
   readonly message?: string;
+  /** The CLI the instance runs, and why each copy ahead of it was passed over. */
+  readonly binary?: { readonly path: string; readonly skipped?: string };
   /** "unavailable" while the instance cannot run, as while it reads its secrets. */
   readonly availability?: string;
   readonly unavailableReason?: string;
@@ -828,6 +830,10 @@ export function providersSection(host: SectionHost): SettingsSection {
       if (provider.availability === "unavailable") items.push(unavailableNote(provider, 0));
       if ((provider.status === "warning" || provider.status === "error") && provider.message) {
         items.push({ kind: "note", text: provider.message, tone: "warning" });
+      }
+      if (provider.binary) {
+        items.push({ kind: "note", text: `Runs ${provider.binary.path}`, tone: "dim" });
+        if (provider.binary.skipped) items.push({ kind: "note", text: provider.binary.skipped });
       }
       if (provider.auth?.status === "authenticated" && provider.auth.label) {
         items.push({ kind: "note", text: `Plan: ${provider.auth.label}` });
