@@ -6,6 +6,7 @@
 #   apps/server-ex/lib/hal_c2/claude/thread_runtime.ex, codex/thread_runtime.ex (a sandboxed turn skips this machine's checks, skills, tasks and quota)
 #   apps/server-ex/lib/hal_c2/claude/budget.ex (what a sandboxed Claude CLI spent, its subagents and side requests included)
 #   plugins/code-review/mc/code_review.ex (watching, triggers, review runs, findings, publishing, claims across machines)
+#   https://github.com/hal-c2/hal-c2/issues/3509 (a review whose provider connection drops mid-turn runs again)
 #   plugins/code-review/ui/ReviewsPage.qml, ReviewHeader.qml, ReviewRowMark.ljos, ReviewSettings.qml
 #   apps/server-ex/lib/hal_c2/pull_requests.ex (list, detail, trust, submitReview through gh)
 #   apps/server-ex/lib/hal_c2/pull_requests/github.ex (who opened a pull request, commented on it, labeled it and asked for its review, and their standing in the repository)
@@ -1327,6 +1328,31 @@ Feature: Agent code review
       Given a review of #12 is running
       When the agent's turn fails with "The provider stopped while starting the turn."
       Then the review of #12 is failed saying "The provider stopped while starting the turn."
+
+    # A dropped connection, a provider's 5xx or a timeout is the provider's hiccup, not
+    # the pull request's (#3509). Told by the failure's class where the provider gives
+    # one, by its words otherwise.
+    @mc
+    Scenario: A review whose agent's connection dropped runs again
+      Given a review of #12 is running
+      When the agent's turn fails with "API Error: The socket connection was closed unexpectedly."
+      Then the review of #12 is running again
+
+    # Each retry counts as a failed run, so the third in a row pauses the queue as any
+    # three failures do. A new push, or the user's retry, counts the retries afresh.
+    @mc
+    Scenario: A review whose agent's connection keeps dropping fails after three retries
+      Given a review of #12 is running
+      When the agent's turn fails with "API Error: The socket connection was closed unexpectedly."
+      And the review of #12 is running again
+      And the agent's turn fails with "API Error: 503 Service Unavailable"
+      And the review of #12 is running again
+      And the agent's turn fails with "API Error: The socket connection was closed unexpectedly."
+      Then the review of #12 waits in the queue
+      When the user resumes the reviews
+      And the review of #12 is running again
+      And the agent's turn fails with "API Error: The socket connection was closed unexpectedly."
+      Then the review of #12 is failed saying "The socket connection was closed unexpectedly."
 
     @mc
     Scenario: A review stopped by the agent's usage limit waits instead of failing

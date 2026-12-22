@@ -100,6 +100,10 @@ defmodule HalC2Plugins.CodeReview do
   # for a peer restart or brief blip without stalling on a silent peer or host
   # indefinitely.
   @peer_publish_retries 3
+  # How many times a run whose turn the provider cut short (a dropped connection, a
+  # 5xx, a timeout: `transient?/1`) runs again before its review is left failed: enough
+  # to ride out a blip, few enough not to loop on a provider that stays down.
+  @turn_retries 3
   # Where this machine shares the reviews started in the last day (`starts/0`).
   @starts HalC2Plugins.CodeReview.Starts
   # How long after one sweep of the checkouts no review owns the next one starts
@@ -124,7 +128,7 @@ defmodule HalC2Plugins.CodeReview do
   @unoffered ~w(status held replaced trigger pushed carried following previous queuedAt
                 askedAt startedAt finishedAt threadId verdict report summary comments general
                 validation error stopped publishError changed elsewhere limited checkout
-                sandboxed unboxed selection root mergeBase reviewedSha)
+                sandboxed unboxed selection root mergeBase reviewedSha turnRetries)
   @choices %{
     "activation" => ~w(automatic selective),
     "display" => ~w(page threads both),
@@ -759,11 +763,19 @@ defmodule HalC2Plugins.CodeReview do
   # queue only when it is the agent and model reviews start with now: one the user
   # has since moved off says nothing of the next run's.
   defp limited(state, review, failure) do
-    state = queue(state, review, review["trigger"] || "automatic", review["pushed"] == true)
+    state = requeue(state, review)
 
     if review["selection"] in [nil, selection(state.settings)],
       do: pause(state, failure),
       else: pump(state)
+  end
+
+  # A run stopped for a reason that is not the pull request's waits in the queue
+  # again as it was asked for, its transient retries still counted (`turnRetries`):
+  # only a new push or ask starts them afresh (`queue/4`).
+  defp requeue(state, review) do
+    state = queue(state, review, review["trigger"] || "automatic", review["pushed"] == true)
+    put(state, Map.put(state.reviews[review["key"]], "turnRetries", review["turnRetries"]))
   end
 
   # A queued review the user asks for is theirs from then on: it is followed, the
@@ -1840,24 +1852,43 @@ defmodule HalC2Plugins.CodeReview do
           settle(thread_id)
           {:noreply, state |> changed()}
         else
+          sandbox_ended = review["sandboxed"] && Host.sandbox_ended(@id, thread_id)
+          retries = review["turnRetries"] || 0
+
           error =
             cond do
-              why = review["sandboxed"] && Host.sandbox_ended(@id, thread_id) ->
-                why
+              sandbox_ended ->
+                sandbox_ended
 
               status == "completed" ->
                 "The agent finished without reporting its findings. If it could not reach the #{@tool} tool, check that the project lets agents use HAL-C2's tools."
+
+              # The provider's hiccup is not the pull request's: the review runs
+              # again, a few times (`@turn_retries`), then fails with this one's error.
+              status == "failed" and transient?(failure) and retries < @turn_retries ->
+                nil
 
               true ->
                 ended_early(status, failure)
             end
 
-          review =
-            Map.merge(review, %{"status" => "failed", "error" => error, "finishedAt" => now()})
-
           close_sandbox(review)
           settle(thread_id)
-          {:noreply, state |> put(review) |> failed_run() |> pump() |> changed()}
+
+          state =
+            if error,
+              do:
+                put(
+                  state,
+                  Map.merge(review, %{
+                    "status" => "failed",
+                    "error" => error,
+                    "finishedAt" => now()
+                  })
+                ),
+              else: requeue(state, Map.put(review, "turnRetries", retries + 1))
+
+          {:noreply, state |> failed_run() |> pump() |> changed()}
         end
 
       _ ->
@@ -3080,7 +3111,8 @@ defmodule HalC2Plugins.CodeReview do
         "elsewhere" => nil,
         "limited" => nil,
         "unboxed" => nil,
-        "reoffer" => nil
+        "reoffer" => nil,
+        "turnRetries" => nil
       })
 
     put(state, review)
@@ -3159,6 +3191,24 @@ defmodule HalC2Plugins.CodeReview do
     do: message =~ ~r/usage.?limit|rate.?limit|quota|429|limit reached|too many requests/i
 
   defp limited?(_failure), do: false
+
+  # Whether a failed turn is the provider's hiccup, which another try may get past: by
+  # its structured class where the provider gives one, else by its words, as
+  # `HalC2.PullRequests.transient?/1` reads a host's, and a socket or connection the
+  # provider's API dropped.
+  defp transient?(%{"class" => "transport_error"}), do: true
+
+  defp transient?(%{"class" => class})
+       when class in ~w(usage_limit permission_error validation_error),
+       do: false
+
+  defp transient?(%{"message" => message}) when is_binary(message),
+    do:
+      HalC2.PullRequests.transient?(message) or
+        message =~
+          ~r/socket (hang up|(connection )?(was )?closed)|connection (was )?(closed|dropped|lost)|ECONNRESET|EPIPE|overloaded|API Error: 5\d\d/i
+
+  defp transient?(_failure), do: false
 
   # The wait delivers `:poll`; a property that must not see a look begin on its own
   # sets `:code_review_poll_message` to a message nothing handles.

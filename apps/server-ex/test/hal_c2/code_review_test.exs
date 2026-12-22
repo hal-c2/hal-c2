@@ -4826,6 +4826,51 @@ defmodule HalC2.CodeReviewTest do
     _ = context
   end
 
+  # #3509: a dropped connection is the provider's, not the pull request's.
+  test "a review whose provider connection dropped runs again, three times, then fails",
+       _context do
+    dropped = fn thread_id, failure ->
+      event = %{"type" => "turn.finished", "threadId" => thread_id, "status" => "failed"}
+      :ok = apply(@server, :handle_event, [Map.merge(event, failure), %{}])
+      settle()
+    end
+
+    words = %{"error" => "API Error: The socket connection was closed unexpectedly."}
+    first = start_review()
+
+    # Said by its class, or only in its words, it runs again in a thread of its own.
+    last =
+      [%{"errorClass" => "transport_error", "error" => "Stream ended."}, words, words]
+      |> Enum.reduce(first, fn failure, run ->
+        dropped.(run["threadId"], failure)
+        # Three failed runs in a row pause the queue; asking to resume runs it.
+        {:ok, _} = call("resume", %{})
+        settle()
+        assert %{"status" => "running", "threadId" => thread_id} = next = review()
+        assert thread_id != run["threadId"]
+        next
+      end)
+
+    dropped.(last["threadId"], words)
+    assert %{"status" => "failed", "error" => error, "threadId" => thread_id} = review()
+    assert thread_id == last["threadId"]
+    assert error =~ "socket connection was closed"
+
+    # The user's retry counts afresh; any other failure fails at once.
+    {:ok, _} = call("retry", %{"key" => @key})
+    settle()
+    assert %{"status" => "running", "threadId" => thread_id} = review()
+    dropped.(thread_id, %{"errorClass" => "permission_error", "error" => "Connection reset."})
+    assert %{"status" => "failed", "error" => error} = review()
+    assert error =~ "Connection reset."
+    {:ok, _} = call("retry", %{"key" => @key})
+    settle()
+    assert %{"status" => "running", "threadId" => thread_id} = review()
+    dropped.(thread_id, words)
+    # Queued again, and running unless that made three failed runs in a row.
+    assert review()["status"] in ~w(queued running)
+  end
+
   @tag sandbox: [hang: true]
   test "an approval given again after a run stopped at a usage limit queues the review again",
        context do
