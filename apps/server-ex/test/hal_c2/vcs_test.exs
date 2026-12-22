@@ -1242,13 +1242,20 @@ defmodule HalC2.VcsTest do
       assert_received :asked
       refute_received :asked
 
-      # Refreshes that fail do not push the automatic reads further out: the wait is
-      # still the first failure's.
+      # Refreshes that fail late in the wait leave the automatic reads due when they were:
+      # 20 seconds after the first failure, however often the refresh is pressed.
       :atomics.put(up, 1, 0)
+      assert {:ok, _} = Vcs.refresh_status(%{"cwd" => repo})
+      assert_received :asked
+      pass.(19_000)
       for _ <- 1..4, do: assert({:ok, _} = Vcs.refresh_status(%{"cwd" => repo}))
       for _ <- 1..4, do: assert_received(:asked)
+
       :atomics.put(up, 1, 1)
-      pass.(20_000)
+      pass.(999)
+      Vcs.remote_status(repo, pr: :fresh)
+      refute_received :asked
+      pass.(1)
       assert %{"pr" => %{"number" => 7}} = Vcs.remote_status(repo, pr: :fresh)
       assert_received :asked
     end

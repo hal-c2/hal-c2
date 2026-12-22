@@ -839,10 +839,9 @@ defmodule HalC2.PullRequests.Azure do
 
   # --- policies -----------------------------------------------------------------------
 
-  # The Build and Status evaluations, a page at a time up to the most the MC reads:
-  # `{:ok, checks, complete?}`, not complete when the page at that ceiling was full.
-  # `:needed` fails with a read of the policies that fails, `:while_open` only for an open
-  # pull request, and `:none` reads none. Checks not read are not complete.
+  # A pull request's checks as its reader wants them: `:needed` fails when the policies
+  # cannot be read, `:while_open` only for an open pull request, and `:none` reads none.
+  # Checks not read are not complete.
   defp checks(_project, _pr, _state, :none), do: {:ok, [], false}
 
   defp checks(project, pr, state, wanted) do
@@ -852,6 +851,8 @@ defmodule HalC2.PullRequests.Azure do
     end
   end
 
+  # The Build and Status evaluations, a page at a time up to the most the MC reads:
+  # `{:ok, checks, complete?}`, not complete when the page at that ceiling was full.
   defp policy_checks(project, pr, skip \\ 0, acc \\ []) do
     number = Integer.to_string(pr["pullRequestId"])
     page = Integer.to_string(@policy_page)

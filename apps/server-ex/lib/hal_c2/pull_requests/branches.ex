@@ -12,10 +12,11 @@ defmodule HalC2.PullRequests.Branches do
   wait; `fresh: :hand`, for a refresh the user asked for, past a failure's wait too,
   unless a Forgejo server said to slow down (GitHub's own limit is waited out in
   `HalC2.GitHub.Limits`, under every read, until the reset GitHub gives). One that
-  fails again inside the wait makes the next wait no longer. `fresh: time` (`now/0`)
-  only past one read before `time`, so readers checking
-  the same thing since `time` share one read. Readers asking for the same branch while it is being read get that read's
-  answer rather than asking again.
+  fails again inside the wait leaves the wait as it was, except that a Forgejo server's
+  rate limit is waited out in full from that answer. `fresh: time` (`now/0`) only past
+  one read before `time`, so readers checking the same thing since `time` share one
+  read. Readers asking for the same branch while it is being read get that read's answer
+  rather than asking again.
 
   A repository's open pull requests (`open_pull_requests/4`) are held the same way, keyed
   by host and repository, so every branch and commit of it is matched from one read:
@@ -405,7 +406,7 @@ defmodule HalC2.PullRequests.Branches do
       {key, _} ->
         entries = prune(state.entries, now)
         # Read as of when it began: a change made while it ran may be missing from it.
-        entry = %{entry(answer, entries[key], started, now) | read: started}
+        entry = %{entry(key, answer, entries[key], started, now) | read: started}
 
         {:noreply,
          %{
@@ -467,7 +468,7 @@ defmodule HalC2.PullRequests.Branches do
     kind, reason -> {:error, {:failed, Exception.format_banner(kind, reason)}}
   end
 
-  defp entry({:ok, found}, _before, _started, now) do
+  defp entry(_key, {:ok, found}, _before, _started, now) do
     ttl =
       cond do
         match?(%{pulls: _}, found) or match?(%{api: _}, found) -> @open_pulls_ttl
@@ -478,36 +479,39 @@ defmodule HalC2.PullRequests.Branches do
     %{answer: {:ok, found}, failures: 0, read: now, expires: now + ttl}
   end
 
-  # A read begun inside the last failure's wait is a hand refresh: pressing it again
-  # while the host is down must not put the automatic reads off for longer.
-  defp entry(error, before, started, now) do
-    failures =
-      case before do
-        %{failures: failures, expires: expires} when failures > 0 and expires > started ->
-          failures
+  # A read begun inside the last failure's wait is a hand refresh: pressing it while the
+  # host is down leaves the automatic reads due when they were, at once if that has passed
+  # by now. A Forgejo server that answers it with a rate limit is still left alone for a
+  # full wait from that answer.
+  defp entry(key, error, before, started, now) do
+    case before do
+      %{failures: failures, expires: expires} when failures > 0 and expires > started ->
+        expires = if forgejo_limit?(key, error), do: now + failure_wait(failures), else: expires
+        %{answer: error, failures: failures, read: now, expires: expires}
 
-        _ ->
-          ((before || %{})[:failures] || 0) + 1
-      end
-
-    ttl = min(@failure_ttl * Integer.pow(2, failures - 1), @failure_max_ttl)
-    %{answer: error, failures: failures, read: now, expires: now + ttl}
+      _ ->
+        failures = ((before || %{})[:failures] || 0) + 1
+        %{answer: error, failures: failures, read: now, expires: now + failure_wait(failures)}
+    end
   end
+
+  defp failure_wait(failures),
+    do: min(@failure_ttl * Integer.pow(2, failures - 1), @failure_max_ttl)
+
+  defp forgejo_limit?({kind, _, _}, {:error, {:rate_limited, _}}), do: kind in [:list, :reader]
+  defp forgejo_limit?(_key, _answer), do: false
 
   # Whether a Forgejo server's rate limit is being waited out by this entry: nothing below
   # this process holds its requests back, so neither a hand refresh nor a forget may ask it
   # sooner. Who a remote is read as waits with its list, since looking the login up asks the
   # server too (`fj whoami`).
-  defp slowed?(_entries, {{kind, _, _}, %{answer: {:error, {:rate_limited, _}}} = entry}, now)
-       when kind in [:list, :reader],
-       do: entry.expires > now
-
   defp slowed?(entries, {{:reader, _, _}, %{answer: {:ok, remote}}}, now) do
     list = {:list, {remote.api, remote.login}, String.downcase(remote.repository)}
     is_map_key(entries, list) and slowed?(entries, {list, entries[list]}, now)
   end
 
-  defp slowed?(_entries, _held, _now), do: false
+  defp slowed?(_entries, {key, entry}, now),
+    do: entry.expires > now and forgejo_limit?(key, entry.answer)
 
   # A failure is kept past its wait, so the next one waits longer, until a long quiet.
   defp prune(entries, now) do

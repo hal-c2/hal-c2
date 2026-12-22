@@ -12,7 +12,8 @@ defmodule HalC2.PullRequestBranchesPropTest do
     past either, or past one read before a given time;
   - a failure is answered again until its wait passes (20 seconds, doubling with each
     failure in a row up to 15 minutes), fresh or not, and one followed by a long quiet
-    starts over; one a hand refresh meets inside the wait makes the next no longer;
+    starts over; one a hand refresh meets inside the wait leaves it as it was, except
+    that a Forgejo server's rate limit is waited out in full from that answer;
   - readers asking at once share one read and one answer;
   - a forgotten or removed checkout's branches are asked again, and no other's; a
     forgotten pull request's branches are asked again, and no other's;
@@ -257,37 +258,58 @@ defmodule HalC2.PullRequestBranchesPropTest do
   # `:hand`.
   def initial_state, do: %{now: 0, held: %{}, known: %{}, github: %{}}
 
-  def command(_state) do
-    frequency([
-      {4, {:call, __MODULE__, :lookup, [key(), hand_fresh(), oneof([1, 1, 2, 3])]}},
-      {4,
-       {:call, __MODULE__, :status,
-        [
-          oneof(@cwds),
-          oneof(@branches),
-          oneof(Map.keys(@urls)),
-          hand_fresh(),
-          oneof([nil, "h1", "h2"])
-        ]}},
-      {4,
-       {:call, __MODULE__, :lookup_pooled,
-        [oneof(@cwds), oneof(@branches), hand_fresh(), boolean(), oneof([:none, "h1", "h2"])]}},
-      {2, {:call, __MODULE__, :answers, [branch_key(), oneof(@answers)]}},
-      {3, {:call, __MODULE__, :answers, [@open, oneof(@open_answers)]}},
-      {3, {:call, __MODULE__, :answers, [oneof(@lists), oneof(@list_answers)]}},
-      {2,
-       {:call, __MODULE__, :resolves,
-        [oneof(@cwds), oneof(Map.keys(@urls)), oneof([:own, :other_login, :error, :limited])]}},
-      {1, {:call, __MODULE__, :forget, [oneof([nil | @cwds])]}},
-      {1, {:call, __MODULE__, :drop_checkout, [oneof(@cwds)]}},
-      {1, {:call, __MODULE__, :forget_pull_request, [oneof([1, 2, 3])]}},
-      {1, {:call, __MODULE__, :restart, []}},
-      {4, {:call, __MODULE__, :last_known, [branch_key(), oneof(["h1", "h2"])]}},
-      {3,
-       {:call, __MODULE__, :pass,
-        [oneof([1_000, 19_999, 20_000, 40_000, 59_999, 60_000, 300_000, 900_000, 1_800_000])]}}
-    ])
+  def command(state) do
+    frequency(
+      [
+        {4, {:call, __MODULE__, :lookup, [key(), hand_fresh(), oneof([1, 1, 2, 3]), takes()]}},
+        {4,
+         {:call, __MODULE__, :status,
+          [
+            oneof(@cwds),
+            oneof(@branches),
+            oneof(Map.keys(@urls)),
+            hand_fresh(),
+            oneof([nil, "h1", "h2"])
+          ]}},
+        {4,
+         {:call, __MODULE__, :lookup_pooled,
+          [oneof(@cwds), oneof(@branches), hand_fresh(), boolean(), oneof([:none, "h1", "h2"])]}},
+        {2, {:call, __MODULE__, :answers, [branch_key(), oneof(@answers)]}},
+        {3, {:call, __MODULE__, :answers, [@open, oneof(@open_answers)]}},
+        {3, {:call, __MODULE__, :answers, [oneof(@lists), oneof(@list_answers)]}},
+        {2,
+         {:call, __MODULE__, :resolves,
+          [oneof(@cwds), oneof(Map.keys(@urls)), oneof([:own, :other_login, :error, :limited])]}},
+        {1, {:call, __MODULE__, :forget, [oneof([nil | @cwds])]}},
+        {1, {:call, __MODULE__, :drop_checkout, [oneof(@cwds)]}},
+        {1, {:call, __MODULE__, :forget_pull_request, [oneof([1, 2, 3])]}},
+        {1, {:call, __MODULE__, :restart, []}},
+        {4, {:call, __MODULE__, :last_known, [branch_key(), oneof(["h1", "h2"])]}},
+        {3,
+         {:call, __MODULE__, :pass,
+          [oneof([1_000, 19_999, 20_000, 40_000, 59_999, 60_000, 300_000, 900_000, 1_800_000])]}}
+      ] ++ failing(state)
+    )
   end
+
+  # What a failure's wait promises shows only to readers of its own key, around its end.
+  defp failing(state) do
+    around =
+      for {key, {{:error, _}, _, expires, _}} <- state.held,
+          not match?({:reader, _, _}, key),
+          left = max(expires - state.now, 1),
+          command <- [
+            {:call, __MODULE__, :lookup, [key, oneof([false, :hand]), 1, takes()]},
+            {:call, __MODULE__, :pass, [oneof([max(left - 1, 1), left])]},
+            {:call, __MODULE__, :answers, [key, {:error, {:rate_limited, "slow down"}}]}
+          ],
+          do: command
+
+    if around == [], do: [], else: [{12, oneof(around)}]
+  end
+
+  # How long the host takes to answer a read.
+  defp takes, do: frequency([{4, 0}, {1, 1_000}, {1, 20_000}])
 
   defp fresh, do: oneof([false, true, {:since, oneof([0, 1_000, 30_000])}])
 
@@ -300,8 +322,8 @@ defmodule HalC2.PullRequestBranchesPropTest do
 
   def precondition(_state, _call), do: true
 
-  def next_state(state, _result, {:call, _, :lookup, [key, fresh?, _n]}) do
-    {state, _, _} = step_lookup(state, key, fresh?)
+  def next_state(state, _result, {:call, _, :lookup, [key, fresh?, _n, takes]}) do
+    {state, _, _} = step_lookup(state, key, fresh?, takes)
     state
   end
 
@@ -365,14 +387,16 @@ defmodule HalC2.PullRequestBranchesPropTest do
 
   defp repository?(key), do: tuple_size(key) == 3
 
-  defp step_lookup(state, key, fresh) do
+  # A read answers `takes` after it began, and is believed from then but read as of its start.
+  defp step_lookup(state, key, fresh, takes \\ 0) do
     if held?(state, key, fresh) do
       {answer, _, _, _} = state.held[key]
       {state, {answer, false}, 0}
     else
       answer = state.github[key] || nothing(key)
-      state = prune(state)
-      state = put_in(state.held[key], entry(state, key, answer))
+      started = state.now
+      state = prune(%{state | now: started + takes})
+      state = put_in(state.held[key], entry(state, key, answer, started))
       {%{state | known: known(state.known, key, answer)}, {answer, true}, 1}
     end
   end
@@ -511,7 +535,7 @@ defmodule HalC2.PullRequestBranchesPropTest do
     end
   end
 
-  defp entry(state, _key, {:ok, found} = answer) do
+  defp entry(state, _key, {:ok, found} = answer, started) do
     ttl =
       cond do
         match?(%{pulls: _}, found) or match?(%{api: _}, found) -> 30_000
@@ -519,22 +543,32 @@ defmodule HalC2.PullRequestBranchesPropTest do
         true -> 300_000
       end
 
-    {answer, 0, state.now + ttl, state.now}
+    {answer, 0, state.now + ttl, started}
   end
 
-  defp entry(state, key, error) do
-    failures =
-      case state.held[key] do
-        {{:error, _}, failures, expires, _} when expires > state.now -> failures
-        {{:error, _}, failures, _, _} -> failures + 1
-        _ -> 1
-      end
+  defp entry(state, key, error, started) do
+    forgejo_limit? =
+      match?({:error, {:rate_limited, _}}, error) and match?({k, _, _} when k != :open, key)
 
-    {error, failures, state.now + min(20_000 * 2 ** (failures - 1), 900_000), state.now}
+    case state.held[key] do
+      {{:error, _}, failures, expires, _} when expires > started and not forgejo_limit? ->
+        {error, failures, expires, started}
+
+      {{:error, _}, failures, expires, _} when expires > started ->
+        {error, failures, state.now + failure_wait(failures), started}
+
+      {{:error, _}, failures, _, _} ->
+        {error, failures + 1, state.now + failure_wait(failures + 1), started}
+
+      _ ->
+        {error, 1, state.now + failure_wait(1), started}
+    end
   end
 
-  def postcondition(state, {:call, _, :lookup, [key, fresh?, n]}, {answers, asked}) do
-    {_, expected, expected_asked} = step_lookup(state, key, fresh?)
+  defp failure_wait(failures), do: min(20_000 * 2 ** (failures - 1), 900_000)
+
+  def postcondition(state, {:call, _, :lookup, [key, fresh?, n, takes]}, {answers, asked}) do
+    {_, expected, expected_asked} = step_lookup(state, key, fresh?, takes)
     asked == expected_asked and answers == List.duplicate(expected, n)
   end
 
@@ -583,8 +617,8 @@ defmodule HalC2.PullRequestBranchesPropTest do
 
   # --- commands -------------------------------------------------------------------
 
-  # `n` readers ask at once: every request is in before GitHub answers.
-  def lookup(key, fresh, n) do
+  # `n` readers ask at once: every request is in before GitHub answers, `takes` later.
+  def lookup(key, fresh, n, takes) do
     fresh = real_fresh(fresh)
 
     message =
@@ -601,7 +635,9 @@ defmodule HalC2.PullRequestBranchesPropTest do
     asked =
       if Map.has_key?(:sys.get_state(Branches).reading, key) do
         receive do
-          {:fetching, _key, pid} -> send(pid, :answer)
+          {:fetching, _key, pid} ->
+            pass(takes)
+            send(pid, :answer)
         end
 
         1
