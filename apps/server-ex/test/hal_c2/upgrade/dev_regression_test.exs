@@ -37,4 +37,17 @@ defmodule HalC2.Upgrade.DevRegressionTest do
     # The test VM, like `mix hal_c2.server`, started on OTP's own boot script.
     assert boot == before
   end
+
+  # `mise run mc:reload` after the MC's applications came to need `:xmerl` failed
+  # with "Undefined applications: [xmerl]": the new release named it, but only the
+  # build's applications were given to `systools`, and OTP's are not in the build.
+  test "an OTP application the MC newly needs comes from the OTP the node runs" do
+    root = to_string(:code.root_dir())
+    assert {:xmerl, vsn, dir} = Dev.otp_lib(:xmerl)
+    assert dir == Path.join([root, "lib", "xmerl-#{vsn}"])
+    assert File.regular?(Path.join([dir, "ebin", "xmerl.app"]))
+
+    assert Dev.otp_lib(:hal_c2) == nil
+    assert Dev.otp_lib(:no_such_app) == nil
+  end
 end

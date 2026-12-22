@@ -174,12 +174,17 @@ defmodule HalC2.Upgrade.Dev do
           source = Path.join(lib, to_string(app))
           ebin = Path.join(source, "ebin")
 
-          if File.dir?(ebin) and
-               (not Map.has_key?(running, app) or changed?(app, ebin, protocols)) do
-            {vsn, dir} = copy_app(source, rel_dir, app, n)
-            {Map.put(libs, app, {app, vsn, dir}), [dir | copied]}
-          else
-            {libs, copied}
+          cond do
+            File.dir?(ebin) and
+                (not Map.has_key?(running, app) or changed?(app, ebin, protocols)) ->
+              {vsn, dir} = copy_app(source, rel_dir, app, n)
+              {Map.put(libs, app, {app, vsn, dir}), [dir | copied]}
+
+            not Map.has_key?(running, app) and otp_lib(app) != nil ->
+              {Map.put(libs, app, otp_lib(app)), copied}
+
+            true ->
+              {libs, copied}
           end
       end
 
@@ -187,10 +192,33 @@ defmodule HalC2.Upgrade.Dev do
   end
 
   # The applications of the build the MC runs: its own and what they need, which a
-  # new dependency joins. Development tools compiled alongside stay out.
+  # new dependency (from the build, or OTP's own such as `:xmerl`) joins.
+  # Development tools compiled alongside stay out.
   defp needed(lib, running) do
     walk([:hal_c2], MapSet.new(), lib)
-    |> Enum.filter(&(&1 in running or File.dir?(Path.join([lib, to_string(&1), "ebin"]))))
+    |> Enum.filter(
+      &(&1 in running or File.dir?(Path.join([lib, to_string(&1), "ebin"])) or
+          otp_lib(&1) != nil)
+    )
+  end
+
+  # An application of the OTP the node runs, as a release lists it: the relup loads
+  # and starts it like any new dependency.
+  @doc false
+  def otp_lib(app) do
+    root = to_string(:code.root_dir())
+
+    with dir when is_list(dir) <- :code.lib_dir(app),
+         dir = to_string(dir),
+         true <- String.starts_with?(dir, root <> "/"),
+         {:ok, [{:application, ^app, keys}]} <-
+           :file.consult(String.to_charlist(Path.join([dir, "ebin", "#{app}.app"]))),
+         vsn = to_string(keys[:vsn]),
+         true <- Path.basename(dir) == "#{app}-#{vsn}" do
+      {app, vsn, dir}
+    else
+      _ -> nil
+    end
   end
 
   defp walk([], seen, _lib), do: MapSet.to_list(seen)
