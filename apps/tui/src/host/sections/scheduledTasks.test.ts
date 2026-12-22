@@ -6,7 +6,13 @@ import { fakeClient } from "../../../features/support/fakeClient.ts";
 import { createHost } from "../host.ts";
 import type { TuiSettingsSectionState } from "../settingsSections.ts";
 
-import { draftToUpsert, localDateTime, parseLocalDateTime, taskToDraft } from "./scheduledTasks.ts";
+import {
+  destinationAfterProjectChange,
+  draftToUpsert,
+  localDateTime,
+  parseLocalDateTime,
+  taskToDraft,
+} from "./scheduledTasks.ts";
 
 describe("one-time run dates", () => {
   it("round-trips a date and time through the editor's text", () => {
@@ -116,6 +122,19 @@ describe("saving a task's destination", () => {
     const once = { ...task, schedule: { type: "once", runAt } };
     const input = inputOf(taskToDraft(once as unknown as ScheduledTask));
     expect(input.schedule).toEqual({ type: "once", runAt });
+  });
+
+  it("drops the bound thread when the project changes, read or picked", () => {
+    const read = taskToDraft(task);
+    const moved = { ...read, ...destinationAfterProjectChange(read, "web"), projectId: "web" };
+    expect(moved.threadMode).toBe("new_thread");
+    const input = inputOf(moved);
+    expect(input.threadMode).toBe("new_thread");
+    expect(input.threadId).toBeNull();
+
+    const picked = { ...read, pickedThreadId: "thread-new" };
+    expect(destinationAfterProjectChange(picked, "web").pickedThreadId).toBeNull();
+    expect(destinationAfterProjectChange(read, "api")).toEqual({});
   });
 
   it("offers a webhook as a new task's trigger", () => {

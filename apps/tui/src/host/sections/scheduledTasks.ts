@@ -213,6 +213,19 @@ export function toggleDay(days: ReadonlyArray<number>, day: number): number[] {
   return days.length > 1 ? days.filter((chosen) => chosen !== day) : [...days];
 }
 
+/**
+ * The destination fields to reset when the draft moves to another project. A thread of the old
+ * project is no destination there, whether it was picked here or only read with the task.
+ */
+export function destinationAfterProjectChange(
+  draft: TaskDraft,
+  projectId: string,
+): Partial<TaskDraft> {
+  if (projectId === draft.projectId) return {};
+  if (draft.pickedThreadId === null && draft.threadId === null) return {};
+  return { pickedThreadId: null, threadId: null, threadMode: "new_thread" };
+}
+
 export type DraftProblem = { readonly title: string; readonly detail: string };
 
 /** The `scheduledTasks.upsert` payload for a draft, or what is wrong with it. */
@@ -1147,10 +1160,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
                   run: () => {
                     change({
                       projectId: project.id,
-                      // A thread picked in the other project is no destination here.
-                      ...(draft.pickedThreadId === null
-                        ? {}
-                        : { pickedThreadId: null, threadId: null, threadMode: "new_thread" }),
+                      ...destinationAfterProjectChange(draft, project.id),
                       ...(draft.editingId === null
                         ? { modelSelection: defaultModel(project.id) }
                         : {}),
