@@ -31,6 +31,9 @@ defmodule HalC2.DelegationProofTest do
       "HalC2.Orchestration.Delegation.finished/3" => "finished",
       "HalC2.Orchestration.Delegation.settle_if_quiet/1" => ~w(finished check sweep),
       "HalC2.Orchestration.Delegation.report/5" => "report-fail",
+      # What a caller that was moving refused. It also wakes the caller for results that
+      # landed while a wake was with it, which one task has none of.
+      "HalC2.Orchestration.Delegation.flush_pending/1" => "move-off",
       # Whether the child's interrupt stops its own tasks too is a later cancel of theirs.
       "HalC2.Orchestration.Delegation.cancel/3" => ~w(cancel cancel-refused),
       # Stop on the caller cancels each task it has not ended; Stop on a child that
@@ -85,8 +88,6 @@ defmodule HalC2.DelegationProofTest do
       "HalC2.Orchestration.Delegation.resolve_delivery/1" => @policy,
       "HalC2.Orchestration.Delegation.acknowledge_child_read/3" =>
         "reading the child's answer in full resolves its delivery, as resolve_delivery/1 does; no part of how the task ends",
-      "HalC2.Orchestration.Delegation.flush_pending/1" =>
-        "wakes the caller for results that landed while a wake was already with it; with one task no delivery is left pending that way, and its caller finished/3 is covered",
       "HalC2.Orchestration.Delegation.stop_tasks/1" =>
         "the disposal stop_wakes does, for every run of the thread; the model has the cancel of what it returns",
       "HalC2.Orchestration.Delegation.stop_wakes/3" =>
@@ -147,13 +148,20 @@ defmodule HalC2.DelegationProofTest do
       "notice-run" => "Claude's own turn about a command that ended asks the model, a run",
       "empty-turn" =>
         "Claude's own turn about a command that ended asks nothing: another notice's turn answers it (hal-c2#3649)",
+      "notice-timeout" =>
+        "no turn of Claude's came for a notice in the time its runtime holds it, and the runtime checks the child",
+      "other-turn" =>
+        "a resumed Claude ends an empty turn about the work the restart cut off, before it starts on the prompt that continues the child",
+      "prompted" => "Claude starts on the prompt that continues the child",
+      "move" => "the user moves the caller to another machine, which takes no message meanwhile",
       "claude-idle" =>
         "Claude says it is idle, with a notice no turn answered; its runtime checks the child, or ends the run it held for that turn",
       "request" =>
         "Claude's turn asks the model again, which tells it of a notice that turn or the last one heard",
       "turn-held" =>
         "Claude's turn ends with no request since a notice it heard; its runtime holds the run for the notice's own turn (hal-c2#3649)",
-      "crash" => "the MC stops: its calls, reports and waits die; its store stays",
+      "crash" =>
+        "the MC stops, in its boot too: its calls, reports and waits die; its store stays",
       "restart" => "the MC starts again and boots",
       "parent-idle" => "the parent's own turn ends"
     },
@@ -187,18 +195,29 @@ defmodule HalC2.DelegationProofTest do
   # The faults the environment may or may not take, and what the user does, which the
   # code does not wait for.
   @besides ~w(crash shut-down child-fail parent-idle child-start report-fail launch-failed
-              time-out cancel stop-mark stop-child)
+              time-out cancel stop-mark stop-child move)
 
   # The code's own rules, which a rule that stays enabled takes in the end. Not `request`:
   # Claude may never take the turn it owes, and then only its word that it is idle comes.
   @fair ~w(record launch wait-done child-end finished bg-end wake-run notice-run turn-held
            claude-idle check sweep reconcile-boot recover-settle continue skip-continue
-           finish-stop reconcile-after restart)
+           finish-stop reconcile-after restart prompted move-off)
 
   # What Claude owes is only in its runtime, so nothing the task is settled by shows it.
   test "a run not held for the turn Claude owes a notice settles the task before it",
        %{proof: proof} do
     assert_reachable(proof, "unheld-start(2)", "owing-settled")
+  end
+
+  # Nor does the store show whose turn a resumed Claude ended.
+  test "a run that takes the end of another turn for its own settles the task before its prompt",
+       %{proof: proof} do
+    assert_reachable(proof, "any-end-start(2)", "owing-settled")
+  end
+
+  test "a result a moving caller refused reaches it once the move is called off",
+       %{proof: proof} do
+    assert_ltl(proof, "moving-start(2, grok)", "[] (waits -> <> sent)", fair: @fair)
   end
 
   for init <- [
@@ -208,6 +227,7 @@ defmodule HalC2.DelegationProofTest do
         "async-start(2, claude)",
         "waiting-start(2, grok)",
         "async-start(2, grok)",
+        "moving-start(2, grok)",
         "stopped-start(2, wakes-itself)",
         "child-stopped-start(2, wakes-itself)"
       ] do
@@ -270,11 +290,14 @@ defmodule HalC2.DelegationProofTest do
       assert_ltl(proof, unquote(init), "[] (stopped -> <> over)", fair: unquote(fair))
     end
 
-    # A child that ended before the stop is another matter: its caller's turn is long over.
+    # However often the MC stops before a boot is done. A child that ended before the stop
+    # is another matter: its caller's turn is long over.
     test "the caller of a task a restart cut short is told how it ended, from #{init}", %{
       proof: proof
     } do
-      assert_ltl(proof, unquote(init), "[] (cut-short -> ((~ untold) W crashed))", fair: [])
+      assert_ltl(proof, unquote(init), "[] (cut-short -> ((~ untold) W (booted /\\ ~ untold)))",
+        fair: []
+      )
     end
 
     # A provider subagent no report ends holds the task until the user's Stop clears it.
