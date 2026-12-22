@@ -825,6 +825,7 @@ export function createHost(options: HostOptions): Host {
     },
     interrupt: (threadId, runId) => client.interrupt(ThreadId.make(threadId), runId),
     interruptibleRun: (threadId) => client.interruptibleRun(ThreadId.make(threadId)),
+    stopWithoutRun: (threadId) => client.stopWithoutRun(ThreadId.make(threadId)),
     track: (request) => {
       const done = () => void requests.delete(request);
       requests.add(request);
