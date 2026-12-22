@@ -18,11 +18,12 @@
 # for the test to close the connection. It leaves git's process group, so killing
 # that does not end it.
 #
-# "leave" first has a held gate leave a helper behind: a process in a session of its
-# own, holding none of git's pipes, which git's end does not end. It connects as the
-# gate "helper", says its pid, and does what each line tells it, saying when it is done:
-# "write PATH" writes a file, "hide" keeps this user from reading its environment. It
-# ends with its connection, or when killed. The gate goes on as before.
+# "leave DIR" first has a held gate leave a helper behind: a process in a session of its
+# own, with DIR as its working directory, holding none of git's pipes, which git's end
+# does not end. It connects as the gate "helper", says its pid, and does what each line
+# tells it, saying when it is done: "write PATH" writes a file, "hide" keeps this user
+# from reading its environment. It ends with its connection, or when killed. The gate
+# goes on as before.
 import ctypes
 import os
 import select
@@ -53,8 +54,9 @@ def line(conn=conn):
     return got.decode().strip()
 
 
-def helper():
+def helper(dir):
     os.setsid()
+    os.chdir(dir)
     conn.close()
     null = os.open(os.devnull, os.O_RDWR)
     for fd in range(3):
@@ -90,10 +92,10 @@ while True:
             line()
         sys.exit(1)
     verdict = line()
-    if verdict == "leave":
+    if verdict.startswith("leave "):
         if os.fork() == 0:
             try:
-                helper()
+                helper(verdict.removeprefix("leave "))
             finally:
                 os._exit(0)
         continue

@@ -90,11 +90,11 @@ defmodule HalC2.Test.CloneGate do
 
   @doc """
   Has gate `socket` leave a helper behind that outlives git, in a session of its own and
-  with the clone's mark: `%{socket, pid}`, once it runs. It goes on until `end_helper/1`,
-  or until this process ends. The gate stays held.
+  with the clone's mark, whose working directory is `dir`: `%{socket, pid}`, once it
+  runs. It goes on until `end_helper/1`, or until this process ends. The gate stays held.
   """
-  def leave_helper(socket) do
-    :ok = :gen_tcp.send(socket, "leave\n")
+  def leave_helper(socket, dir) do
+    :ok = :gen_tcp.send(socket, "leave #{dir}\n")
     helper = await("helper")
     {:ok, pid} = :gen_tcp.recv(helper, 0, 5_000)
     %{socket: helper, pid: pid |> String.trim() |> String.to_integer()}

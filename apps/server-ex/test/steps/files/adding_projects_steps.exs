@@ -285,7 +285,7 @@ defmodule HalC2.Steps.Files.AddingProjects do
   end
 
   step "a helper git started goes on writing once git is gone", context do
-    helper = CloneGate.leave_helper(context.gate)
+    helper = CloneGate.leave_helper(context.gate, context.clone.dest)
     Map.merge(context, %{helper: helper, wrote: File.ls!(context.clone.dest)})
   end
 

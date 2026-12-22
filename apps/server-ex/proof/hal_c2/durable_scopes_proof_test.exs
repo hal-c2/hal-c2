@@ -85,7 +85,7 @@ defmodule HalC2.DurableScopesProofTest do
       "HalC2.Subprocess.Orphans.kill_program/1" =>
         "the user's Force stop of a program this MC runs now; no boot reap or survivor",
       "HalC2.Subprocess.Orphans.kill_args/2" => @fallback,
-      "HalC2.Subprocess.Orphans.left_behind/3" =>
+      "HalC2.Subprocess.Orphans.left_behind/4" =>
         "looks for what a cancelled clone's git left running; signals and reaps nothing",
       "HalC2.Subprocess.Orphans.member/3" => @fallback,
       "HalC2.Subprocess.Orphans.new_mark/0" => @fallback,

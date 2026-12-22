@@ -873,41 +873,58 @@ defmodule HalC2.Subprocess.OrphansTest do
     refute Orphans.older?("boot-a:1", nil)
   end
 
-  # A helper with a session of its own, as a daemon a program started has.
-  defp detached(env) do
+  # A helper with a session of its own, as a daemon a program started has, that runs
+  # `script` first.
+  defp detached(env, script) do
     {:ok, proc} =
-      Exile.Process.start_link(["setsid", "sh", "-c", "echo $$; exec sleep 600"], env: env)
+      Exile.Process.start_link(["setsid", "sh", "-c", script <> "; echo $$; exec sleep 600"],
+        env: env
+      )
 
     {:ok, line} = Exile.Process.read(proc)
     {proc, line |> String.trim() |> String.to_integer()}
   end
 
-  test "what a program left behind is found by its mark, and signalled by nobody" do
-    since = Orphans.stamp()
-    {mark, entry} = Orphans.new_mark()
-    {other, other_entry} = Orphans.new_mark()
-    {helper, pid} = detached([entry])
-    {stranger, stranger_pid} = detached([other_entry])
-
-    assert Orphans.left_behind(mark, since, 0) == {:left, pid}
-    assert Orphans.left_behind(other, since, 0) == {:left, stranger_pid}
-    refute Orphans.gone?(pid)
-    refute Orphans.gone?(stranger_pid)
-
-    exit_ref = helper.exit_ref
+  defp kill({proc, pid}) do
+    exit_ref = proc.exit_ref
     {_, 0} = System.cmd("kill", ["-KILL", "#{pid}"])
-    assert_receive {^exit_ref, _status}, 5_000
-    assert Orphans.left_behind(mark, since, 0) == :none
-    assert Orphans.left_behind(other, since, 0) == {:left, stranger_pid}
-
-    exit_ref = stranger.exit_ref
-    {_, 0} = System.cmd("kill", ["-KILL", "#{stranger_pid}"])
     assert_receive {^exit_ref, _status}, 5_000
   end
 
-  test "without a mark to look for, what a program left behind is unknown" do
-    assert Orphans.left_behind(nil, Orphans.stamp(), 0) == :unknown
-    assert Orphans.left_behind("", Orphans.stamp(), 0) == :unknown
+  test "what a program left at work in a folder is found, and signalled by nobody",
+       %{tmp_dir: tmp} do
+    # The path the kernel gives.
+    {real, 0} = System.cmd("pwd", ["-P"], cd: tmp)
+    dir = Path.join(String.trim(real), "shop")
+    for path <- [dir <> "/src", dir <> "-2"], do: File.mkdir_p!(path)
+    since = Orphans.stamp()
+
+    for {script, found?} <- [
+          {"cd #{sh(dir)}", true},
+          {"cd #{sh(dir)}/src", true},
+          {"cd /; exec 9> #{sh(dir)}/open", true},
+          {"cd /; exec 9> #{sh(dir)}/open; rm #{sh(dir)}/open", true},
+          {"mkdir #{sh(dir)}/gone; cd #{sh(dir)}/gone; rmdir #{sh(dir)}/gone", true},
+          {"cd /", false},
+          {"cd #{sh(dir)}-2", false},
+          {"cd #{sh(dir)}; rm -r #{sh(dir)}", true}
+        ] do
+      {mark, entry} = Orphans.new_mark()
+      {_, pid} = helper = detached([entry], script)
+      assert {script, Orphans.left_behind(mark, since, dir, 0)} == {script, if(found?, do: pid)}
+      refute Orphans.gone?(pid)
+
+      # Another program's is not this one's.
+      {other, _} = Orphans.new_mark()
+      assert Orphans.left_behind(other, since, dir, 0) == nil
+      kill(helper)
+      assert Orphans.left_behind(mark, since, dir, 0) == nil
+    end
+  end
+
+  test "without a mark there is nothing to look for" do
+    assert Orphans.left_behind(nil, Orphans.stamp(), "/", 0) == nil
+    assert Orphans.left_behind("", Orphans.stamp(), "/", 0) == nil
   end
 
   test "tracking a program already gone is fine, and gone? tells it from a running one" do

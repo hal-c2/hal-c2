@@ -1166,90 +1166,83 @@ defmodule HalC2.Subprocess.Orphans do
   end
 
   @doc """
-  Whether something a program started may still run once the program is gone, found by
-  its `mark` in any group: `{:left, pid}` for a process that has it, `:none`, or
-  `:unknown` where there is no way to look (no `/proc`, as on macOS; one mounted with
-  `hidepid`; no mark). Nothing is signalled. `since` (`stamp/0`) is from
-  before the program started, and passes over everything older.
+  The pid of something a program left at work in the folder `dir` (a canonical path): a
+  process with its `mark`, in any group, whose working directory or an open file is `dir`
+  or inside it. nil when there is none, and where nobody can look (no `/proc`, as on
+  macOS; no mark). Nothing is signalled. `since` (`stamp/0`) is from before the program
+  started, and passes over everything older.
 
-  A process that cannot be read is `{:left, pid}` too when it started since then in this
-  MC's cgroup, where whatever the program started is; elsewhere (another service, a
-  container, the kernel's threads) it is a stranger's. One that stripped the mark from
-  its environment is not told from a stranger, as in a sweep.
+  A process whose environment and files cannot be read counts when it started since then
+  in this MC's cgroup, where whatever the program started is.
 
-  What the first look finds has `wait` ms to go: one just killed takes a moment to.
+  What is found has about `wait` ms to go first: one just killed takes a moment to.
   """
-  @spec left_behind(String.t() | nil, String.t() | nil, non_neg_integer) ::
-          :none | {:left, pos_integer} | :unknown
-  def left_behind(mark, since, wait) do
-    # Process 1 always runs: one that does not show means others may be hidden too.
-    if is_binary(mark) and mark != "" and File.exists?("/proc/1/stat"),
-      do: look("#{@mark_var}=#{mark}", since, {:first, wait}, MapSet.new()),
-      else: :unknown
+  @spec left_behind(String.t() | nil, String.t() | nil, String.t(), integer) ::
+          pos_integer | nil
+  def left_behind(mark, since, dir, wait) do
+    if is_binary(mark) and mark != "",
+      do: look({"#{@mark_var}=#{mark}", since, dir}, wait, MapSet.new())
   end
 
-  # `strangers`: the pids known not to be the program's, not read again, so each look
-  # reads only what is new. A process gone by the time it was read may have started
-  # another since the listing, so it takes a look that meets none to say `:none`.
-  defp look(entry, since, until, strangers) do
-    names =
-      case File.ls("/proc") do
-        {:ok, names} -> Enum.filter(names, &(&1 =~ ~r/^\d+$/ and &1 not in strangers))
-        {:error, _} -> [:unlisted]
-      end
+  # `strangers`: the pids known not to count, not read again, so each look reads only
+  # what is new. A process gone by the time it was read may have started another since
+  # the listing, so it takes a look that meets none to say nil.
+  defp look(sought, wait, strangers) do
+    names = with {:ok, names} <- File.ls("/proc"), do: names, else: (_ -> [])
 
-    found = Enum.group_by(names, &trace(&1, entry, since))
+    found =
+      names
+      |> Enum.filter(&(&1 =~ ~r/^\d+$/ and &1 not in strangers))
+      |> Enum.group_by(&trace(&1, sought))
+
     strangers = MapSet.union(strangers, MapSet.new(found[:stranger] || []))
 
-    now = System.monotonic_time(:millisecond)
-    # From the first look's end, however long a busy machine made it.
-    until = with {:first, wait} <- until, do: now + wait
-
     cond do
-      !found[:left] and !found[:unknown] and !found[:gone] ->
-        :none
-
-      !found[:left] and !found[:unknown] ->
-        look(entry, since, until, strangers)
-
-      now < until ->
+      found[:left] && wait > 0 ->
         # Nothing signals an outside process's death.
         Process.sleep(10)
-        look(entry, since, until, strangers)
+        look(sought, wait - 10, strangers)
 
       left = found[:left] ->
-        {:left, left |> hd() |> String.to_integer()}
+        left |> hd() |> String.to_integer()
+
+      found[:gone] ->
+        look(sought, wait, strangers)
 
       true ->
-        :unknown
+        nil
     end
   end
 
-  defp trace(:unlisted, _entry, _since), do: :unknown
-
-  defp trace(pid, entry, since) do
-    case process_result(pid) do
-      {:ok, {state, _started, _group}} when state in ["Z", "X"] ->
-        :stranger
-
-      {:ok, {_, started, _}} ->
-        if older?(started, since), do: :stranger, else: carrier(pid, entry)
-
-      gone_or_unknown ->
-        gone_or_unknown
-    end
-  end
-
-  # `pid` is a number listed in `/proc`.
+  # `pid` is a number listed in `/proc`. One `:outside` may still move into the folder.
   # sobelow_skip ["Traversal.FileModule"]
-  defp carrier(pid, entry) do
-    case File.read("/proc/#{pid}/environ") do
+  defp trace(pid, {entry, since, dir}) do
+    with {:ok, {state, started, _}} when state not in ["Z", "X"] <- process_result(pid),
+         false <- older?(started, since),
+         {:ok, environ} <- File.read("/proc/#{pid}/environ"),
+         # Empty also for a moment while the process starts a program.
+         true <- environ == "" or has?(environ, entry),
+         {:ok, cwd} <- link("/proc/#{pid}/cwd"),
+         {:ok, fds} <- File.ls("/proc/#{pid}/fd") do
+      open = for fd <- fds, {:ok, path} <- [link("/proc/#{pid}/fd/#{fd}")], do: path
+      if Enum.any?([cwd | open], &inside?(&1, dir)), do: :left, else: :outside
+    else
+      :gone -> :gone
       {:error, reason} when reason in [:enoent, :esrch] -> :gone
-      # Empty also for a moment while the process starts a program.
-      {:ok, environ} when environ != "" -> if has?(environ, entry), do: :left, else: :stranger
-      _unreadable -> if elsewhere?(pid), do: :stranger, else: :left
+      {:error, _unreadable} -> if elsewhere?(pid), do: :stranger, else: :left
+      _ -> :stranger
     end
   end
+
+  # A name that is not UTF-8 comes as its bytes.
+  defp link(path) do
+    with {:ok, target} when is_list(target) <- :file.read_link_all(path),
+         do: {:ok, List.to_string(target)}
+  end
+
+  # The kernel marks the path of what was deleted.
+  defp inside?(path, dir),
+    do: path in [dir, dir <> " (deleted)"] or String.starts_with?(path, dir <> "/")
 
   # Whether `pid`, a number listed in `/proc`, is surely in another cgroup than this MC.
   # sobelow_skip ["Traversal.FileModule"]

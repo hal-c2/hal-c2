@@ -10,9 +10,10 @@ defmodule HalC2.ProjectClonesPropTest do
   a filesystem call) while a helper it started outlives it (a held gate,
   `CloneGate.hold/1`), and meanwhile threads are started in the clone's project and
   other clones go on; none of it waits on that cancel. And git can leave a helper
-  behind (`CloneGate.leave_helper/1`), in a session of its own, that outlives it until
-  the property ends it: while it lives nothing of the clone's is taken away, whatever
-  the user does, and a retry is refused.
+  behind (`CloneGate.leave_helper/2`), in a session of its own, that outlives it until
+  the property ends it. While one at work in the clone's folder lives nothing of the
+  clone's is taken away, whatever the user does, and a retry is refused; one at work
+  elsewhere, as an ssh or credential daemon, changes nothing.
 
   The invariant under all of it is about the user's files: after every step each
   folder holds exactly what the model says, the user's files always and of the
@@ -117,14 +118,14 @@ defmodule HalC2.ProjectClonesPropTest do
   # clones: id => %{phase: :running | :stopping | :done | :failed | :cancelled |
   # :deleted, slot, stage: :fetch | :checkout}, the gate a running clone is held at;
   # a stopping one is being cancelled, its git killed but not reported yet.
-  # helpers: the clones whose git left a helper that still runs.
+  # helpers: id => :folder | :elsewhere, where a helper that clone's git left still works.
   # made: the folders that exist; user: slot => the user's files in it;
   # wrote: slot => what of the clone's is in it.
   def initial_state,
     do: %{
       next: 1,
       clones: %{},
-      helpers: MapSet.new(),
+      helpers: %{},
       made: MapSet.new(),
       user: Map.new(@slots, &{&1, []}),
       wrote: Map.new(@slots, &{&1, []}),
@@ -138,7 +139,7 @@ defmodule HalC2.ProjectClonesPropTest do
     running = at.(:fetch) ++ at.(:checkout)
     stopping = for {id, %{phase: :stopping}} <- state.clones, do: id
     settled = ids -- stopping
-    helpers = MapSet.to_list(state.helpers)
+    helpers = Map.keys(state.helpers)
 
     always = [
       {2, {:call, __MODULE__, :start, ["p#{state.next}", oneof(@slots)]}},
@@ -158,7 +159,11 @@ defmodule HalC2.ProjectClonesPropTest do
         some.(1, stopping, &{:call, __MODULE__, :let_go, [&1]}) ++
         some.(3, stopping, &{:call, __MODULE__, :thread_create, [&1, "t#{state.threads + 1}"]}) ++
         some.(2, running, &{:call, __MODULE__, :fail, [&1]}) ++
-        some.(3, running -- helpers, &{:call, __MODULE__, :leave_helper, [&1]}) ++
+        some.(
+          3,
+          running -- helpers,
+          &{:call, __MODULE__, :leave_helper, [&1, oneof([:folder, :elsewhere])]}
+        ) ++
         some.(2, helpers, &{:call, __MODULE__, :end_helper, [&1]}) ++
         some.(2, settled, &{:call, __MODULE__, :cancel, [&1]}) ++
         some.(2, settled, &{:call, __MODULE__, :retry, [&1]}) ++
@@ -181,10 +186,10 @@ defmodule HalC2.ProjectClonesPropTest do
 
   def precondition(state, {:call, _, :let_go, [id]}), do: phase(state, id) == :stopping
 
-  def precondition(state, {:call, _, :leave_helper, [id]}),
-    do: phase(state, id) == :running and not helper?(state, id)
+  def precondition(state, {:call, _, :leave_helper, [id, _]}),
+    do: phase(state, id) == :running and not Map.has_key?(state.helpers, id)
 
-  def precondition(state, {:call, _, :end_helper, [id]}), do: helper?(state, id)
+  def precondition(state, {:call, _, :end_helper, [id]}), do: Map.has_key?(state.helpers, id)
 
   # A stopping clone's cancel is under way; nothing else stops it.
   def precondition(state, {:call, _, :delete, [id]}),
@@ -247,11 +252,11 @@ defmodule HalC2.ProjectClonesPropTest do
   def next_state(state, _result, {:call, _, :let_go, [id]}),
     do: state |> phase(id, :cancelled) |> taken_away(id)
 
-  def next_state(state, _result, {:call, _, :leave_helper, [id]}),
-    do: %{state | helpers: MapSet.put(state.helpers, id)}
+  def next_state(state, _result, {:call, _, :leave_helper, [id, where]}),
+    do: %{state | helpers: Map.put(state.helpers, id, where)}
 
   def next_state(state, _result, {:call, _, :end_helper, [id]}),
-    do: %{state | helpers: MapSet.delete(state.helpers, id)}
+    do: %{state | helpers: Map.delete(state.helpers, id)}
 
   def next_state(state, _result, {:call, _, :cancel, [id]}) do
     if phase(state, id) == :running,
@@ -260,7 +265,7 @@ defmodule HalC2.ProjectClonesPropTest do
   end
 
   # A retry takes away what the failed clone left, then starts again if nothing else is
-  # there; with a helper of that clone still running it does neither.
+  # there; with a helper of that clone still at work in the folder it does neither.
   def next_state(state, _result, {:call, _, :retry, [id]}) do
     slot = slot(state, id)
 
@@ -394,7 +399,7 @@ defmodule HalC2.ProjectClonesPropTest do
   defp phase(state, id), do: state.clones[id][:phase]
   defp phase(state, id, phase), do: put_in(state.clones[id].phase, phase)
   defp slot(state, id), do: state.clones[id].slot
-  defp helper?(state, id), do: MapSet.member?(state.helpers, id)
+  defp helper?(state, id), do: state.helpers[id] == :folder
 
   # What git wrote goes, unless a helper it left may still write there.
   defp taken_away(state, id),
@@ -479,8 +484,10 @@ defmodule HalC2.ProjectClonesPropTest do
     {{waiting, Task.await(Process.delete({:cancel, id}), 20_000)}, listing()}
   end
 
-  def leave_helper(id) do
-    Process.put({:helper, id}, CloneGate.leave_helper(Process.get({:gate, id})))
+  def leave_helper(id, where) do
+    slot = :sys.get_state(ProjectClones).clones[id]["destinationPath"]
+    dir = if where == :folder, do: slot, else: Process.get(:root)
+    Process.put({:helper, id}, CloneGate.leave_helper(Process.get({:gate, id}), dir))
     {:ok, listing()}
   end
 

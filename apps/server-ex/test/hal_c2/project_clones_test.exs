@@ -207,7 +207,7 @@ defmodule HalC2.ProjectClonesTest do
          %{origin: origin, dir: dir} do
       dest = Path.join(dir, "shop")
       gate = gated_clone(origin, "project-15", origin, dest)
-      helper = CloneGate.leave_helper(gate)
+      helper = CloneGate.leave_helper(gate, dest)
       wrote = File.ls!(dest)
       assert ".git" in wrote
 
@@ -237,7 +237,7 @@ defmodule HalC2.ProjectClonesTest do
     test "keeps them too when it cannot be read", %{origin: origin, dir: dir} do
       dest = Path.join(dir, "shop")
       gate = gated_clone(origin, "project-16", origin, dest)
-      helper = CloneGate.leave_helper(gate)
+      helper = CloneGate.leave_helper(gate, dest)
       CloneGate.order(helper, "hide")
 
       assert {:ok, %{"applied" => true}} =
@@ -251,7 +251,8 @@ defmodule HalC2.ProjectClonesTest do
 
     test "keeps a deleted project's files", %{origin: origin, dir: dir} do
       dest = Path.join(dir, "shop")
-      helper = CloneGate.leave_helper(gated_clone(origin, "project-17", origin, dest))
+      gate = gated_clone(origin, "project-17", origin, dest)
+      helper = CloneGate.leave_helper(gate, dest)
 
       assert :ok = HalC2.ProjectClones.discard("project-17")
       assert File.exists?(Path.join(dest, ".git/config"))
@@ -263,13 +264,42 @@ defmodule HalC2.ProjectClonesTest do
          %{origin: origin, dir: dir} do
       dest = Path.join(dir, "shop")
       gate = gated_clone(origin, "project-18", origin, dest)
-      helper = CloneGate.leave_helper(gate)
+      helper = CloneGate.leave_helper(gate, dest)
       fail(gate, "project-18")
 
       assert {:error, error} = HalC2.ProjectClones.retry(%{"projectId" => "project-18"})
       assert error =~ "(process #{helper.pid})"
       assert :ok = HalC2.ProjectClones.discard("project-18")
       assert File.exists?(Path.join(dest, ".git/config"))
+      CloneGate.end_helper(helper)
+    end
+
+    # As ssh's `ControlPersist` connection and git's credential cache do.
+    test "holds up no cancelled clone when it works elsewhere", %{origin: origin, dir: dir} do
+      dest = Path.join(dir, "shop")
+      helper = CloneGate.leave_helper(gated_clone(origin, "project-20", origin, dest), dir)
+
+      assert {:ok, %{"applied" => true}} =
+               HalC2.ProjectClones.cancel(%{"projectId" => "project-20"})
+
+      assert File.ls!(dest) == []
+
+      assert {:ok, %{"applied" => true}} =
+               HalC2.ProjectClones.retry(%{"projectId" => "project-20"})
+
+      CloneGate.release(CloneGate.await("shop"), "ok")
+      CloneGate.end_helper(helper)
+    end
+
+    test "holds up no failed clone when it works elsewhere", %{origin: origin, dir: dir} do
+      gate = gated_clone(origin, "project-22", origin, Path.join(dir, "shop"))
+      helper = CloneGate.leave_helper(gate, dir)
+      fail(gate, "project-22")
+
+      assert {:ok, %{"applied" => true}} =
+               HalC2.ProjectClones.retry(%{"projectId" => "project-22"})
+
+      CloneGate.release(CloneGate.await("shop"), "ok")
       CloneGate.end_helper(helper)
     end
 
@@ -282,28 +312,58 @@ defmodule HalC2.ProjectClonesTest do
     end
   end
 
-  # macOS, whose processes' environments cannot be read, and a clone from before an
-  # upgrade: neither has a mark to look for.
-  test "a cancel that cannot look for a helper removes nothing", %{origin: origin, dir: dir} do
+  # As on macOS, and for a clone from before an upgrade, which has no mark.
+  test "a cancel that cannot look for a helper removes the files", %{origin: origin, dir: dir} do
     dest = Path.join(dir, "shop")
-    gated_clone(origin, "project-19", origin, dest)
+    helper = CloneGate.leave_helper(gated_clone(origin, "project-19", origin, dest), dest)
 
     :sys.replace_state(HalC2.ProjectClones, fn state ->
-      update_in(state.runs["project-19"], &Map.drop(&1, [:mark, :since, :kept]))
+      update_in(state.runs["project-19"], &Map.drop(&1, [:mark, :since]))
     end)
 
     assert {:ok, %{"applied" => true}} =
              HalC2.ProjectClones.cancel(%{"projectId" => "project-19"})
 
-    assert File.exists?(Path.join(dest, ".git/config"))
-    assert {:error, error} = HalC2.ProjectClones.retry(%{"projectId" => "project-19"})
-    assert error =~ "Empty the folder, then retry."
-
-    File.rm_rf!(dest)
-    File.mkdir_p!(dest)
+    assert File.ls!(dest) == []
 
     assert {:ok, %{"applied" => true}} =
              HalC2.ProjectClones.retry(%{"projectId" => "project-19"})
+
+    CloneGate.release(CloneGate.await("shop"), "ok")
+    CloneGate.end_helper(helper)
+  end
+
+  # No test can hold a killed git in the kernel, so the server is told a `sleep` working
+  # elsewhere is the clone's git, whose report is held back until the stop times out.
+  test "a git that was killed and never went keeps the files until it goes",
+       %{origin: origin, dir: dir} do
+    dest = Path.join(dir, "shop")
+    gate = gated_clone(origin, "project-21", origin, dest)
+    {:ok, stuck} = Exile.Process.start_link(["sleep", "600"], cd: "/")
+    {:ok, pid} = Exile.Process.os_pid(stuck)
+    %{git: {git, _}, worker: worker} = :sys.get_state(HalC2.ProjectClones).runs["project-21"]
+    :ok = :sys.suspend(git.pid)
+    group = HalC2.Subprocess.program_group(pid, nil)
+    :sys.replace_state(HalC2.ProjectClones, &put_in(&1.runs["project-21"].git, {stuck, group}))
+
+    cancel =
+      Task.async(fn -> HalC2.ProjectClones.cancel(%{"projectId" => "project-21"}) end)
+
+    # Stopped: git and its gate are gone.
+    assert {:error, :closed} = :gen_tcp.recv(gate, 0, 5_000)
+    send(HalC2.ProjectClones, {:stop_timeout, "project-21", worker})
+    assert {:ok, %{"applied" => true}} = Task.await(cancel)
+    assert File.exists?(Path.join(dest, ".git/config"))
+
+    assert {:error, error} = HalC2.ProjectClones.retry(%{"projectId" => "project-21"})
+    assert error =~ "(process #{pid})"
+
+    exit_ref = stuck.exit_ref
+    Exile.Process.kill(stuck, :sigkill)
+    assert_receive {^exit_ref, _status}, 5_000
+
+    assert {:ok, %{"applied" => true}} =
+             HalC2.ProjectClones.retry(%{"projectId" => "project-21"})
 
     CloneGate.release(CloneGate.await("shop"), "ok")
   end
