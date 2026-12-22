@@ -8,20 +8,52 @@ Feature: The example shells behave as the built-in one does
   copies and edits. Each honours what the system asks for as the built-in shell does, and sits
   still while nothing changes.
 
-  Rule: The example shells honour reduced motion
+  Rule: Every example shell says how the agents are doing
+
+    # In an area the shell already has: the terminal's status line, the dashboard's brand pill,
+    # the glass shell's title band, the minimal shell's title bar, the folder explorer's heading.
+    # A count of nought is not shown, so a window at rest shows none.
+    @desktop @backlog-desktop
+    Scenario Outline: The <shell> example shell counts who works, who needs the user and who failed
+      Given the window is drawn by the <shell> example shell
+      And 3 threads work, 2 need the user and 1 failed, over 3 projects
+      Then the shell shows the three counts once, each with an icon or a word besides its colour
+      And a screen reader reads "3 agents working", "2 agents need you" and "1 agent failed"
+
+      Examples:
+        | shell     |
+        | dashboard |
+        | folders   |
+        | glass     |
+        | minimal   |
+        | terminal  |
 
     @desktop @backlog-desktop
-    Scenario Outline: An example shell's panels snap under reduced motion
-      Given the window is drawn by the <shell> example shell
+    Scenario: The count of who needs the user goes to them, one after the other
+      Given an example shell shows that 2 threads need the user
+      When the user presses the count
+      Then the thread that has waited longest opens
+      And pressing it again opens the other one
+
+  Rule: The example shells move only for a reason
+
+    @desktop @backlog-desktop
+    Scenario: The dashboard's sidebar snaps under reduced motion
+      Given the window is drawn by the dashboard example shell
       And the operating system asks for reduced motion
       When the user toggles the sidebar
       Then the sidebar appears without animation
 
+    @desktop @backlog-desktop
+    Scenario Outline: The <shell> example shell's sidebar opens and closes at once
+      Given the window is drawn by the <shell> example shell
+      When the user toggles the sidebar
+      Then the sidebar appears without animation, whatever the operating system asks for
+
       Examples:
-        | shell     |
-        | minimal   |
-        | terminal  |
-        | dashboard |
+        | shell    |
+        | minimal  |
+        | terminal |
 
     @desktop @backlog-desktop
     Scenario: The dashboard's drawer snaps under reduced motion
@@ -59,6 +91,29 @@ Feature: The example shells behave as the built-in one does
       When the window is hidden or minimized
       Then the clock stops
       And when the window shows again the clock has caught up
+
+  Rule: The dashboard says which project and which agent
+
+    @desktop @backlog-desktop
+    Scenario: A project on the dashboard's rail wears its most urgent state
+      Given the window is drawn by the dashboard example shell
+      And a thread of the project "hal-c2" needs an approval
+      Then the project's button on the rail shows a shield
+      And a screen reader reads "hal-c2, needs approval"
+
+    @desktop @backlog-desktop
+    Scenario: The arrow keys go along the dashboard's rail
+      Given the keyboard is on a button of the dashboard's rail
+      When the user presses the down arrow
+      Then the next button of the rail has the keyboard
+
+    @desktop @backlog-desktop
+    Scenario: The dashboard's cat says who needs the user
+      Given the dashboard's drawer is open
+      And 2 threads need the user
+      Then the cat's card reads "2 agents need you"
+      When the user presses "Go to it"
+      Then the thread that has waited longest opens and the drawer closes
 
   Rule: On macOS an example shell keeps the system's window buttons
 
@@ -107,6 +162,7 @@ Feature: The example shells behave as the built-in one does
       Given the window is drawn by the folders example shell
       When the explorer browses "/home/ada/dev/hal-c2"
       Then the explorer's heading reads "hal-c2", with "~/dev/hal-c2" as its tooltip
+      And the line below it reads "~/dev"
       And the window's title begins "~/dev/hal-c2"
 
     @desktop @backlog-desktop
@@ -115,7 +171,24 @@ Feature: The example shells behave as the built-in one does
       And the environment has no local projects
       Then the explorer shows "No folder open" and a "Choose Folder…" button
 
+    @desktop @backlog-desktop
+    Scenario: The folders example starts where the projects lie side by side
+      Given the window is drawn by the folders example shell
+      And the projects "hal-c2" and "garden-notes" are both in "~/Code"
+      Then the explorer browses "~/Code"
+
+    @desktop @backlog-desktop
+    Scenario: A project's folder says what its threads are at
+      Given the folders example browses the folder that holds the project "hal-c2"
+      And a thread of the project needs an approval
+      Then the folder's row reads "Needs approval" beside a shield
+
   Rule: The terminal example's status line reads out
+
+    @desktop @backlog-desktop
+    Scenario: The terminal example's prompt takes the colour of what is going on
+      Given the window is drawn by the terminal example shell
+      Then its prompt mark is red when a thread failed, yellow when one needs the user, and else green
 
     @desktop @backlog-desktop
     Scenario: The terminal example's status line is read as words

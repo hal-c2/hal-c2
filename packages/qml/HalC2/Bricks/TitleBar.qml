@@ -5,11 +5,13 @@ import HalC2.Shell
 
 // Frameless window chrome for rices that want a separate title row: drag
 // anywhere, double-click to maximize, window buttons on the platform's usual
-// side. DefaultShell folds these into its header strip instead.
+// side. DefaultShell folds these into its header strip instead. `status` is
+// what the shell says at the title's end, before the connection.
 Rectangle {
     id: bar
 
     required property Window window
+    property alias status: statusRow.data
 
     readonly property bool controlsOnLeft: Qt.platform.os === "osx"
     readonly property color foreground: Theme.palette.color("text", "#e4e4e7")
@@ -48,6 +50,14 @@ Rectangle {
             font.pixelSize: Theme.type.meta.size
             elide: Text.ElideRight
             horizontalAlignment: Text.AlignHCenter
+        }
+
+        RowLayout {
+            id: statusRow
+
+            Layout.alignment: Qt.AlignVCenter
+            Layout.rightMargin: implicitWidth > 0 ? Theme.space.sm : 0
+            spacing: Theme.space.sm
         }
 
         // The window's connection while no thread's header shows it.
