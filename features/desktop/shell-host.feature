@@ -584,7 +584,7 @@ Feature: The desktop app runs its own MC
     @desktop
     Scenario: A prompt link opened from another app reaches the running desktop
       Given the user's client is connected to "Workstation"
-      And "Workstation" has the project "shop" from the repository acme/shop
+      And "Workstation" has the project "shop" from the repository github.com/acme/shop
       And the app is running
       When another app opens a link to a new thread in acme/shop with the prompt "Add a dark mode"
       Then a new thread draft in "shop" holds "Add a dark mode"
@@ -595,7 +595,7 @@ Feature: The desktop app runs its own MC
     @desktop
     Scenario: A prompt link that starts the desktop waits for the MC's projects
       Given the user's client is connected to "Workstation"
-      And "Workstation" has the project "shop" from the repository acme/shop
+      And "Workstation" has the project "shop" from the repository github.com/acme/shop
       When the desktop is started with a link to a new thread in acme/shop with the prompt "Add a dark mode"
       Then a new thread draft in "shop" holds "Add a dark mode"
       And nothing is sent until the user sends it
