@@ -232,6 +232,8 @@ export function updatesSection(
   const appVersion = options.appVersion;
   let machines: Machine[] = [];
   let sessionScopes: ReadonlyArray<string> | null = null;
+  /** Why the MC did not describe the session on the last read, or null. */
+  let sessionFailure: string | null = null;
   let providers: ProviderUpdate[] = [];
   let loading = true;
   const serverOutcomes = new Map<string, Outcome>();
@@ -250,6 +252,7 @@ export function updatesSection(
   const serverUpdateBlocked = (machine: Machine): string | null => {
     const path = updatePath(machine);
     if (path !== "update" && path !== "desktop") return null;
+    if (sessionFailure !== null) return `${sessionFailure} Open settings again to ask it again.`;
     return serverUpdateScopeReason(sessionScopes);
   };
 
@@ -262,15 +265,47 @@ export function updatesSection(
           }>("server.refreshProviders", {}, machine.id)
           .then((result) => result.providers);
 
+  /** Counts openings: a scope read belongs to the opening that asked it. */
+  let opening = 0;
+  /** The opening whose scope read is out, or null. */
+  let readingIn: number | null = null;
+  /**
+   * What this session may do, unless this opening's read is already out. A slow
+   * MC is not waited on: until it answers, an update goes to the MC, which
+   * checks it. Not tracked, as the read can take minutes (`readSession`). A read
+   * of an earlier opening may still be out; its answer is dropped.
+   */
+  const readScopes = () => {
+    if (readingIn === opening || !client.getSessionScopes) return;
+    const mine = opening;
+    readingIn = mine;
+    client
+      .getSessionScopes()
+      .then(
+        (scopes) => {
+          if (mine !== opening) return;
+          sessionScopes = scopes;
+          sessionFailure = null;
+        },
+        (cause: unknown) => {
+          if (mine !== opening) return;
+          sessionFailure = errorText(cause);
+        },
+      )
+      .finally(() => {
+        if (mine === opening) readingIn = null;
+        host.refresh();
+      });
+  };
+
   const load = () => {
     const asked = ++generation;
     loading = true;
-    const readScopes = () => client.getSessionScopes?.().catch(() => null) ?? Promise.resolve(null);
+    readScopes();
     void host.track(
-      Promise.all([host.machines(), readScopes()]).then(async ([next, scopes]) => {
+      host.machines().then(async (next) => {
         if (asked !== generation) return;
         machines = next;
-        sessionScopes = scopes;
         host.refresh();
         const lists = await Promise.all(
           next
@@ -482,8 +517,10 @@ export function updatesSection(
       },
     ],
     open: () => {
+      opening += 1;
       machines = [];
       sessionScopes = null;
+      sessionFailure = null;
       providers = [];
       serverOutcomes.clear();
       providerOutcomes.clear();
