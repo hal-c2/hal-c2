@@ -18,6 +18,8 @@ Item {
     property string motion: AgentState.motion(agentState)
 
     readonly property bool moving: motion !== "none" && name.length > 0 && visible && !Terminals.reduceMotion
+    // 1 full and at rest, 0 at the end of breathing out.
+    readonly property real breath: moving && motion === "pulse" ? 0.5 + 0.5 * Math.cos(ActivityBeat.step * Math.PI / 12) : 1
     // Whether ActivityBeat counts this icon.
     property bool counted: false
 
@@ -44,7 +46,9 @@ Item {
         // 15 degrees a step: less than half the gap between circle-dashed's
         // eight dashes, so it never seems to turn backwards.
         rotation: status.moving && status.motion === "spin" ? ActivityBeat.step * 15 : 0
-        // Never fainter than a third.
-        opacity: status.moving && status.motion === "pulse" ? 0.66 + 0.34 * Math.cos(ActivityBeat.step * Math.PI / 12) : 1
+        // Never fainter than 0.8: the quiet tone is under 3:1 on the light
+        // sidebar below 0.75, so the size carries the rest of the breath.
+        opacity: 0.8 + 0.2 * status.breath
+        scale: 0.8 + 0.2 * status.breath
     }
 }

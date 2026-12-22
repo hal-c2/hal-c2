@@ -96,7 +96,10 @@ Item {
             compare(glyph(one).opacity, 1);
             one.agentState = "queued";
             tryVerify(() => glyph(one).opacity < 1);
-            verify(glyph(one).opacity > 0.3);
+            // At the end of the breath too the icon stays at 3:1 on the sidebar.
+            tryCompare(ActivityBeat, "step", 12);
+            fuzzyCompare(glyph(one).opacity, 0.8, 0.001);
+            fuzzyCompare(glyph(one).scale, 0.8, 0.001);
             compare(glyph(one).rotation, 0);
         }
 
