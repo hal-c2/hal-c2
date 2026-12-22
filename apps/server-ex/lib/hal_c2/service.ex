@@ -301,7 +301,8 @@ defmodule HalC2.Service do
         "Background service: not supported on this platform"
 
       not status["installed"] ->
-        "Background service: not installed"
+        "Background service: not installed\n" <>
+          with_home("  Next: Run `hal-c2-mc install` to install it.", home, false)
 
       true ->
         headline =
@@ -327,7 +328,7 @@ defmodule HalC2.Service do
             "  Version: #{HalC2.Upgrade.version()}",
             "  Unit: #{status["unitPath"]}",
             "  Logs: #{status["logPath"]}",
-            "  Network: #{network(lan, home)}"
+            "  Network: #{network(status["localNetwork"], home)}"
           ] ++ problems ++ next,
           "\n"
         )
@@ -343,8 +344,20 @@ defmodule HalC2.Service do
   end
 
   defp network(false, home) do
-    lan = Enum.join(["hal-c2-mc install" | home_words(home)] ++ ["--lan"], " ")
-    "this machine only. Run `#{lan}` to let other devices on the local network pair with it."
+    "this machine only. " <>
+      with_home(
+        "Run `hal-c2-mc install` to let other devices on the local network pair with it.",
+        home,
+        true
+      )
+  end
+
+  defp network(nil, home) do
+    with_home(
+      "unknown, as the service's definition does not say. Run `hal-c2-mc install` to keep it to this machine, or ",
+      home,
+      false
+    ) <> with_home("`hal-c2-mc install` for the local network too.", home, true)
   end
 
   # The port the service's MC takes: `service.env`'s, when it sets one.
@@ -403,7 +416,8 @@ defmodule HalC2.Service do
   "localNetwork"}`: whether this platform has a service manager, whether the unit
   exists, what keeps it from running (`problem_message/1`), whether it is the one this
   MC would write with nothing in its way, and whether it lets other devices reach the
-  MC over the local network (`install/2`'s `:lan`). `home` is the `--home-dir` or
+  MC over the local network (`install/2`'s `:lan`; nil when this MC did not write the
+  unit, which then does not say). `home` is the `--home-dir` or
   `--base-dir` home the unit would pass on (`install/2`).
   """
   def status(home \\ nil) do
@@ -422,7 +436,8 @@ defmodule HalC2.Service do
         path = unit_path(manager)
         installed = installed(manager)
         problems = if installed == [], do: [], else: problems(manager)
-        lan = lan?(path)
+        shown = if(installed == [], do: path, else: installed |> hd() |> elem(1))
+        lan = installed != [] and lan?(shown)
 
         %{
           "supported" => true,
@@ -431,7 +446,7 @@ defmodule HalC2.Service do
             problems == [] and installed == [{name(manager), path}] and
               File.read(path) == {:ok, render(manager, home, lan)},
           "problems" => problems,
-          "unitPath" => if(installed == [], do: path, else: installed |> hd() |> elem(1)),
+          "unitPath" => shown,
           "logPath" => log_path(),
           "localNetwork" => lan
         }
@@ -781,7 +796,14 @@ defmodule HalC2.Service do
   end
 
   # Whether the unit at `path` lets other devices reach the MC (`install/2`'s `:lan`).
-  defp lan?(path), do: read(path) |> unit_text() |> String.contains?("HAL_C2_MC_HOST")
+  # Nil for one no MC wrote, or that cannot be read: T3 Code's network choice is in a
+  # file of its own. Every unit `render/3` writes sets HAL_C2_WAIT_FOR_HOME.
+  defp lan?(path) do
+    text = path |> read() |> unit_text()
+
+    if String.contains?(text, "HAL_C2_WAIT_FOR_HOME"),
+      do: String.contains?(text, "HAL_C2_MC_HOST")
+  end
 
   defp remove(_manager, []), do: :ok
 
@@ -944,7 +966,7 @@ defmodule HalC2.Service do
         dir = System.get_env(name),
         dir not in [nil, ""],
         HalC2.Paths.root?(dir, kind, HalC2.Paths.user_home()),
-        do: {name, String.trim(dir)}
+        do: {name, dir}
   end
 
   # Lingering, which keeps the user manager and so the service running after

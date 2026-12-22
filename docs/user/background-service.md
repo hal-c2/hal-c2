@@ -34,8 +34,8 @@ Running `<mc> install` again repairs a service that `<mc> status` reports as
 broken.
 
 A service installed by T3 Code or an earlier HAL-C2 release still shows up in
-`<mc> status` and can be removed with `<mc> uninstall`. On its
-next start it copies your data once, as described in
+`<mc> status` and can be removed with `<mc> uninstall`. `status` cannot tell whether
+other devices reach it. On its next start it copies your data once, as described in
 [Coming from T3 Code](./install.md#coming-from-t3-code), and then runs from the new
 directories. Run `<mc> install` to rewrite it for the current release.
 A new service uses the [usual directories](./install.md#where-hal-c2-keeps-its-files)

@@ -504,6 +504,7 @@ defmodule HalC2.ServiceTest do
         "installed" => true,
         "current" => false,
         "problems" => ["service-disabled", "service-stopped"],
+        "localNetwork" => false,
         "unitPath" => "unit",
         "logPath" => "log"
       }

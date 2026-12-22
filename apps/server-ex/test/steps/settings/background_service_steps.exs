@@ -242,8 +242,8 @@ defmodule HalC2.Steps.Settings.BackgroundService do
     refute service_state?(context, "enabled")
     refute service_state?(context, "active")
 
-    assert Storage.service(context, "status").service_output ==
-             "Background service: not installed"
+    assert Storage.service(context, "status").service_output =~
+             ~r/\ABackground service: not installed\n/
 
     context
   end
@@ -304,9 +304,32 @@ defmodule HalC2.Steps.Settings.BackgroundService do
 
   # --- who reaches the service (upstream #27996) -----------------------------------------
 
+  step("T3 Code installed the background service", context, do: t3_code_service(context))
+
+  step "the status says it does not know whether other devices reach the service", context do
+    assert [network] = Regex.run(~r/^  Network: .*$/m, context.service_output)
+    assert network =~ ~r/^  Network: unknown/
+    Map.put(context, :network_line, network)
+  end
+
+  step "it names the installs that keep the service to this machine and open it to the network",
+       context do
+    commands =
+      for [_, command] <- Regex.scan(~r/`hal-c2-mc (.*?)`/, context.network_line), do: command
+
+    assert commands == ["install", "install --lan"]
+
+    for {command, lan} <- Enum.zip(commands, [false, true]) do
+      Storage.service(context, OptionParser.split(command))
+      assert %{"current" => true, "localNetwork" => ^lan} = status()
+    end
+
+    context
+  end
+
   step "the background service is not installed", context do
     context = Storage.service(context, "status")
-    assert context.service_output == "Background service: not installed"
+    assert context.service_output =~ ~r/\ABackground service: not installed\n/
     context
   end
 
@@ -575,12 +598,7 @@ defmodule HalC2.Steps.Settings.BackgroundService do
     context =
       case serves do
         "names no HAL-C2 home" ->
-          # T3 Code's unit, which keeps no log in a HAL-C2 home.
-          context = Storage.service(context, "status")
-          path = Storage.unit_path(context, :systemd, "t3code.service")
-          File.mkdir_p!(Path.dirname(path))
-          File.write!(path, "[Service]\nExecStart=/usr/bin/t3 serve\n")
-          context
+          t3_code_service(context)
 
         _ ->
           Storage.service(context, ["install", "--home-dir", other])
@@ -657,6 +675,70 @@ defmodule HalC2.Steps.Settings.BackgroundService do
     # Current only when the unit is the one this MC writes for that home.
     assert status =~ ~r/\ABackground service: installed\n/
     assert status =~ "\n  Logs: #{Path.join([home, "state", "logs", "boot-service.log"])}\n"
+    context
+  end
+
+  # The home the MC gets is the one the release's wrapper reads from the unit's own words.
+  step "the background service starts with a home whose name ends in a space", context do
+    home = Path.join(Mc.tmp_dir(context.mc, "spaced"), "hal c2 ")
+    context = Storage.service(context, ["install", "--home-dir", home])
+    assert [exec] = SystemdUnit.values(File.read!(unit_path(context)), "ExecStart")
+
+    {started_with, 0} =
+      System.cmd(
+        "sh",
+        [
+          "-c",
+          ~S|. "$0"; printf %s "$HAL_C2_MC_HOME"|,
+          Path.expand("rel/overlays/bin/hal-c2-data-dir")
+          | Enum.take(SystemdUnit.exec(exec), -2)
+        ],
+        env: [{"HAL_C2_MC_HOME", nil}, {"HAL_C2_HOME", nil}]
+      )
+
+    # Both the home and its name without the space wait for a restart onto this version.
+    for dir <- [home, String.trim(home)] do
+      File.mkdir_p!(Path.join(dir, "state"))
+      File.write!(Path.join([dir, "state", ".restart-pending"]), HalC2.Upgrade.version())
+    end
+
+    World.put_app_env(:home, {:mc, started_with})
+    HalC2.Service.started(HalC2.Upgrade.version())
+    Map.put(context, :service_home, home)
+  end
+
+  step "it reads service state from that exact home", context do
+    home = context.service_home
+    refute File.exists?(Path.join([home, "state", ".restart-pending"]))
+    assert File.exists?(Path.join([String.trim(home), "state", ".restart-pending"]))
+
+    # A command with no flag finds the same home in the unit.
+    status = Storage.service(context, "status").service_output
+    assert status =~ ~r/\ABackground service: installed\n/
+    assert status =~ "\n  Logs: #{Path.join([home, "state", "logs", "boot-service.log"])}\n"
+    context
+  end
+
+  step "the user requests service status for a custom HAL-C2 home", context do
+    home = Path.join(Mc.tmp_dir(context.mc, "custom"), "hal c2")
+    context = Storage.service(context, ["status", "--home-dir", home])
+    Map.put(context, :service_home, home)
+  end
+
+  step "the command suggests installing the service", context do
+    assert [_, command] =
+             Regex.run(
+               ~r/\n  Next: Run `hal-c2-mc (install.*)` to install it\.\z/,
+               context.service_output
+             )
+
+    Map.put(context, :suggested, command)
+  end
+
+  step "the suggested command selects that same home", context do
+    context = Storage.service(context, OptionParser.split(context.suggested))
+    assert context.service_output =~ ~r/^Background service installed\. Logs: /
+    assert Storage.as_release(&HalC2.Service.installed_home/0) == {:mc, context.service_home}
     context
   end
 
@@ -842,6 +924,15 @@ defmodule HalC2.Steps.Settings.BackgroundService do
   # --- helpers -------------------------------------------------------------------------------
 
   defp status, do: Storage.as_release(&HalC2.Service.status/0)
+
+  # T3 Code's unit, which keeps no log in a HAL-C2 home and does not say who can reach it.
+  defp t3_code_service(context) do
+    context = Storage.service(context, "status")
+    path = Storage.unit_path(context, :systemd, "t3code.service")
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, "[Service]\nExecStart=/usr/bin/t3 serve\n")
+    context
+  end
 
   defp unit_path(context), do: Storage.unit_path(context, :systemd, "hal-c2.service")
 

@@ -22,6 +22,7 @@
 #   apps/server-ex/lib/hal_c2/background_policy.ex (profiles, leases, host power, pause rules)
 #   apps/server-ex/lib/hal_c2/web/socket.ex (server.reportClientActivity)
 #   apps/server-ex/test/mc_parity_test.exs (reportHostPowerState, getBackgroundPolicy, reportClientActivity aligned)
+#   apps/server-ex/lib/hal_c2/service.ex, apps/server-ex/lib/hal_c2/service/env.ex
 #   apps/server-ex/rel/overlays/bin/hal-c2-service
 #   packages/contracts/src/rpc.ts (server.getBackgroundPolicy, server.reportHostPowerState, server.reportClientActivity)
 #   apps/web/src/components/settings/SettingsPanels.tsx (background activity profile and dialog)
@@ -324,7 +325,7 @@ Feature: Background activity and the background service
       Then the unit loaded by the manager points to the updated executable
 
     # Upstream #35958: service launcher keeps a T3 home that ends in a space.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: The service keeps a trailing space in its home
       When the background service starts with a home whose name ends in a space
       Then it reads service state from that exact home
@@ -577,6 +578,14 @@ Feature: Background activity and the background service
       Then the status shows the service's version and that the local network is on with a pairing code as its lock
       And it says anyone on the local network or tailnet can reach the port
 
+    # T3 Code's unit does not say who reaches its server: that choice is in a file of T3 Code's.
+    @mc
+    Scenario: The status of a service T3 Code installed does not guess who can reach it
+      Given T3 Code installed the background service
+      When the user checks the service status
+      Then the status says it does not know whether other devices reach the service
+      And it names the installs that keep the service to this machine and open it to the network
+
     # Upstream #27996: where no background service can run, setup prints the command to run instead.
     @mc @priority-low
     Scenario Outline: Without a background service install names the command to run the MC in a terminal
@@ -590,7 +599,7 @@ Feature: Background activity and the background service
         | runs systemd without a user manager       |
 
     # Upstream #31906: service hints lost the custom home passed on the command line.
-    @backlog @mc
+    @mc
     Scenario: Service instructions keep the selected home
       Given the user requests service status for a custom HAL-C2 home
       When the command suggests installing the service

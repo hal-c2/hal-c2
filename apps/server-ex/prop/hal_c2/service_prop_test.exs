@@ -18,6 +18,9 @@ defmodule HalC2.ServicePropTest do
   command that runs the MC in a terminal instead. launchd has neither: an install while
   nobody is logged in at the Mac fails at its last step, and the agent it wrote starts at
   the next login.
+
+  A unit T3 Code left is any home's to remove or replace, and says nothing about who can
+  reach it. The other home's name ends in a space, which every command keeps.
   """
 
   use ExUnit.Case, async: false
@@ -135,7 +138,8 @@ defmodule HalC2.ServicePropTest do
       {2, {:call, __MODULE__, :restart, [home]}},
       {2, {:call, __MODULE__, :uninstall, [home]}},
       {3, {:call, __MODULE__, :status, [home]}},
-      {1, {:call, __MODULE__, :crash, []}}
+      {1, {:call, __MODULE__, :crash, []}},
+      {2, {:call, __MODULE__, :t3_code, [state.platform]}}
       | own
     ])
   end
@@ -150,6 +154,7 @@ defmodule HalC2.ServicePropTest do
     do: state.active and version != nil and version == unit_version(state)
 
   def precondition(state, {:call, _, :login, [version]}), do: version == unit_version(state)
+  def precondition(state, {:call, _, :t3_code, _}), do: state.unit == nil
   def precondition(_state, _call), do: true
 
   # Why an install is refused, or nil.
@@ -209,6 +214,14 @@ defmodule HalC2.ServicePropTest do
       else: %{state | unit: %{home: home, lan: lan, version: version}, active: false}
   end
 
+  def next_state(state, _result, {:call, _, :t3_code, _}),
+    do: %{state | unit: %{home: :t3_code, lan: nil, version: nil}}
+
+  def next_state(%{unit: %{home: :t3_code}} = state, _result, {:call, _, :uninstall, _}),
+    do: %{state | unit: nil, active: false}
+
+  def next_state(state, _result, {:call, _, :login, [nil]}), do: state
+
   # The agent loads, if there is one, and its MC finds itself on the installed version.
   def next_state(%{unit: %{home: home}} = state, _result, {:call, _, event, [version]})
       when event in [:login, :boot],
@@ -244,7 +257,8 @@ defmodule HalC2.ServicePropTest do
         match?({:ok, "Background service " <> _}, result) and
           String.contains?(elem(result, 1), verb) and
           left_running?(state, home, start, version, elem(result, 1)) and
-          (start or not Enum.any?(calls, &(&1 =~ ~r/ ((re)?start|bootstrap|bootout) /)))
+          (start or match?(%{home: :t3_code}, state.unit) or
+             not Enum.any?(calls, &(&1 =~ ~r/ ((re)?start|bootstrap|bootout) /)))
 
       reason ->
         refusal?(reason, state, home, version, result) and calls == []
@@ -272,12 +286,19 @@ defmodule HalC2.ServicePropTest do
     match?({:error, "[user-manager-unavailable] " <> _}, result) and calls == [] and
       String.ends_with?(
         elem(result, 1),
-        "keep a terminal open running `#{host}hal-c2-mc --home-dir #{dir(home)}`."
+        "keep a terminal open running `#{host}hal-c2-mc #{flag(home)}`."
       )
   end
 
   def postcondition(%{unit: nil}, {:call, _, :restart, _}, {result, _calls}),
     do: result == {:ok, "Background service: not installed"}
+
+  # No command of this MC's starts T3 Code's service.
+  def postcondition(%{unit: %{home: :t3_code}}, {:call, _, :restart, _}, {result, calls}),
+    do: result == {:ok, "Background service: not installed"} and calls == []
+
+  def postcondition(%{unit: %{home: :t3_code}}, {:call, _, :uninstall, _}, {result, _calls}),
+    do: result == {:ok, "Background service removed."}
 
   def postcondition(%{unit: %{home: home}}, {:call, _, :restart, [home]}, {result, _calls}),
     do: result == {:ok, "Background service restarted."}
@@ -293,12 +314,13 @@ defmodule HalC2.ServicePropTest do
       when verb in [:restart, :uninstall] do
     match?({:error, _}, result) and calls == [] and
       String.contains?(elem(result, 1), "left alone") and
-      String.contains?(elem(result, 1), "--home-dir #{dir(other)}")
+      String.contains?(elem(result, 1), flag(other))
   end
 
   def postcondition(state, {:call, _, :status, [home]}, {status, text}) do
     unit = state.unit
     lan = unit != nil and unit.lan
+    foreign = unit != nil and unit.home == :t3_code
     pending = is_map_key(state.pending, home)
 
     problems =
@@ -308,24 +330,28 @@ defmodule HalC2.ServicePropTest do
 
         # Only systemd is asked whether the unit runs.
         true ->
-          if(state.active or state.platform == :darwin, do: [], else: ["service-stopped"]) ++
+          if(foreign and state.platform == :linux, do: ["service-disabled"], else: []) ++
+            if(state.active or state.platform == :darwin, do: [], else: ["service-stopped"]) ++
             if(pending, do: ["restart-pending"], else: [])
       end
 
     current = unit != nil and unit.home == home and problems == []
 
-    network =
-      if lan,
-        do: "Network: local network on, with a pairing code as its lock.",
-        else: "Network: this machine only."
+    says =
+      case unit && lan do
+        nil when unit == nil -> "Next: Run `hal-c2-mc install #{flag(home)}` to install it."
+        nil -> "Network: unknown"
+        true -> "Network: local network on, with a pairing code as its lock."
+        false -> "Network: this machine only."
+      end
 
     status["installed"] == (unit != nil) and status["localNetwork"] == lan and
       status["problems"] == problems and status["current"] == current and
-      (unit == nil or String.contains?(text, network))
+      String.contains?(text, says)
   end
 
   def postcondition(_state, {:call, _, event, _}, _result)
-      when event in [:crash, :throttle, :login, :boot, :update],
+      when event in [:crash, :throttle, :login, :boot, :update, :t3_code],
       do: true
 
   defp refusal?(:update_pending, _state, _home, _version, result),
@@ -337,7 +363,7 @@ defmodule HalC2.ServicePropTest do
         elem(result, 1),
         "runs #{state.ran[home]}, and this is the older #{version}"
       ) and
-      String.contains?(elem(result, 1), "--home-dir #{dir(home)}") and
+      String.contains?(elem(result, 1), flag(home)) and
       String.contains?(elem(result, 1), "--allow-downgrade`")
   end
 
@@ -357,7 +383,7 @@ defmodule HalC2.ServicePropTest do
 
     String.contains?(
       text,
-      "still running #{still}. Run `hal-c2-mc restart --home-dir #{dir(home)}`"
+      "still running #{still}. Run `hal-c2-mc restart #{flag(home)}`"
     )
   end
 
@@ -423,6 +449,19 @@ defmodule HalC2.ServicePropTest do
     HalC2.Service.started(version)
   end
 
+  # T3 Code's unit, from before HAL-C2 came to this machine.
+  def t3_code(platform) do
+    path =
+      case platform do
+        :linux -> ".config/systemd/user/t3code.service"
+        :darwin -> "Library/LaunchAgents/com.t3tools.t3code.service.plist"
+      end
+
+    path = Path.join([Process.get(:service_case).root, "user", path])
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, "ExecStart=/usr/bin/t3 serve\n")
+  end
+
   def restart(home), do: run(home, ["restart"])
   def uninstall(home), do: run(home, ["uninstall"])
 
@@ -453,7 +492,12 @@ defmodule HalC2.ServicePropTest do
   # The command is run from this or the other home's MC, which is the one `:home` names.
   defp at(home), do: Application.put_env(:hal_c2, :home, {:mc, dir(home)})
 
-  defp dir(home), do: Path.join(Process.get(:service_case).root, Atom.to_string(home))
+  defp dir(:this), do: Path.join(Process.get(:service_case).root, "this")
+  defp dir(:other), do: Path.join(Process.get(:service_case).root, "other ")
+
+  # The flag that names `home`, as a shell reads it.
+  defp flag(:this), do: "--home-dir #{dir(:this)}"
+  defp flag(:other), do: "--home-dir '#{dir(:other)}'"
   defp running_file, do: Path.join(case_bin(), Process.get(:service_case).running)
   defp case_bin, do: Process.get(:service_case).bin
 end
