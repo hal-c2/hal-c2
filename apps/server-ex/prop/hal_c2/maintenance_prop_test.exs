@@ -11,9 +11,10 @@ defmodule HalC2.MaintenancePropTest do
     starting again. After every
     step the run's status is the model's, it holds its repository exactly while it
     runs or waits on the user, it reports only once, while running or after a turn
-    ended unreported, and again while its pull request waits on a commit, a turn stopped at a usage limit leaves it running, a dismissed
-    run is never published, and a run has finished exactly when its status says its
-    turn is over;
+    ended unreported, and again from its pull request's refusal over uncommitted work
+    until that opens, whatever failed or restarted in between, a turn stopped at a usage
+    limit leaves it running, a dismissed run is never published, and a run has finished
+    exactly when its status says its turn is over;
   - the schedule's laws: a slot is at or before now and the next one after it, one
     period apart, a run is due only for a slot later than the one handled, a plan
     starts no more due repositories than there is room for, keeping the rest due for
@@ -68,18 +69,28 @@ defmodule HalC2.MaintenancePropTest do
       uncommitted: false
     }
 
-  def command(_state) do
-    oneof([
-      {:call, __MODULE__, :report, [integer(0, 2), elements(~w(local draft automatic))]},
-      {:call, __MODULE__, :turn_ends, [elements([nil, "usage_limit", "provider"])]},
-      {:call, __MODULE__, :cancel, []},
-      {:call, __MODULE__, :dismiss, []},
-      {:call, __MODULE__, :claim, []},
-      {:call, __MODULE__, :published, []},
-      {:call, __MODULE__, :publish_failed, [boolean()]},
-      {:call, __MODULE__, :revive, []}
-    ])
+  # Weighted towards the step a run in each status takes next, so that sequences
+  # reach a second and third try at its pull request.
+  def command(state) do
+    frequency(
+      for {name, args} <- [
+            report: [integer(0, 2), elements(~w(local draft automatic))],
+            turn_ends: [elements([nil, "usage_limit", "provider"])],
+            cancel: [],
+            dismiss: [],
+            claim: [],
+            published: [],
+            publish_failed: [boolean()],
+            revive: []
+          ],
+          do: {if(name in likely(state.status), do: 8, else: 1), {:call, __MODULE__, name, args}}
+    )
   end
+
+  defp likely("running"), do: [:report]
+  defp likely(status) when status in ~w(waiting kept), do: [:claim]
+  defp likely("publishing"), do: [:publish_failed, :revive]
+  defp likely(_status), do: []
 
   def precondition(_state, _call), do: true
 
@@ -168,13 +179,13 @@ defmodule HalC2.MaintenancePropTest do
 
   defp accepts(%{dismissed: false, status: status} = s, :claim, _)
        when status in ~w(waiting kept),
-       do: {:ok, %{s | status: "publishing", uncommitted: false}}
+       do: {:ok, %{s | status: "publishing"}}
 
   defp accepts(%{status: "publishing"} = s, :published, _),
     do: {:ok, %{s | status: "published", url: "https://github.com/acme/api/pull/1"}}
 
   defp accepts(%{status: "publishing"} = s, :publish_failed, [uncommitted]),
-    do: {:ok, %{s | status: "waiting", uncommitted: uncommitted}}
+    do: {:ok, %{s | status: "waiting", uncommitted: s.uncommitted or uncommitted}}
 
   defp accepts(%{status: "publishing"} = s, :revive, _), do: {:ok, %{s | status: "waiting"}}
   defp accepts(s, :revive, _), do: {:ok, s}

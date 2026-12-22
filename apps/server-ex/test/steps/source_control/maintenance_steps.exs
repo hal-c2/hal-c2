@@ -506,6 +506,16 @@ defmodule HalC2.Steps.SourceControl.Maintenance do
     context
   end
 
+  step "its worktree has a folder {string} that git may not read", %{args: [name]} = context do
+    folder = Path.join(await_worktree(context.thread), name)
+    File.mkdir_p!(folder)
+    File.write!(Path.join(folder, "output.txt"), "left here\n")
+    File.chmod!(folder, 0o000)
+    ExUnit.Callbacks.on_exit(fn -> File.chmod(folder, 0o700) end)
+    assert {:error, :eacces} = File.ls(folder)
+    context
+  end
+
   step "its worktree has a file git ignores", context do
     path = await_worktree(context.thread)
     exclude = World.git!(path, ~w(rev-parse --path-format=absolute --git-path info/exclude))

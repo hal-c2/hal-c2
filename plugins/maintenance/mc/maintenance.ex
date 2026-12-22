@@ -579,13 +579,15 @@ defmodule HalC2Plugins.Maintenance do
   # Nothing in the worktree at `path` is left out of its branch. A merge is asked
   # for apart from the files: one resolved to HEAD's tree changes none. What counts
   # as changed is what Create PR counts: untracked files too, a submodule whatever
-  # `diff.ignoreSubmodules` says, ignored files never.
+  # `diff.ignoreSubmodules` says, ignored files never. git only warns of a folder it
+  # may not read, and lists nothing for it.
   # sobelow_skip ["Traversal.FileModule"]
   defp committed(path) do
-    with {:ok, git_dir} <- read_git(path, ["rev-parse", "--absolute-git-dir"]),
-         {:ok, status} <-
-           read_git(path, ~w(--no-optional-locks status --porcelain -z --no-renames
-                             --untracked-files=normal --ignore-submodules=none)) do
+    with {:ok, git_dir, _} <- read_git(path, ["rev-parse", "--absolute-git-dir"]),
+         {:ok, status, warned} <-
+           read_git(path, ~w(status --porcelain -z --no-renames --untracked-files=normal
+                             --ignore-submodules=none)),
+         :ok <- read_whole(warned) do
       files =
         for <<_::binary-size(3), file::binary>> <- :binary.split(status, <<0>>, [:global]),
             do: file
@@ -622,18 +624,18 @@ defmodule HalC2Plugins.Maintenance do
     " (#{names}#{more})"
   end
 
-  # git's answer alone, for parsing: a warning on stderr is not part of it. A
-  # failure is asked again with stderr, to say why.
-  defp read_git(cwd, args) do
-    case System.cmd("git", args, cd: cwd, env: [{"GIT_TERMINAL_PROMPT", "0"}]) do
-      {out, 0} ->
-        {:ok, out}
+  defp read_whole(warned) do
+    if warned =~ "could not open directory",
+      do: {:error, "git could not read the whole worktree: " <> said(warned)},
+      else: :ok
+  end
 
-      {_, status} ->
-        case git(cwd, args) do
-          {:error, message} -> {:error, message}
-          {:ok, _} -> {:error, "git in #{cwd} failed with status #{status}."}
-        end
+  # git's answer for parsing, and apart from it what it warned of, in English.
+  defp read_git(cwd, args) do
+    case HalC2.Git.run(cwd, args) do
+      {:ok, %{status: 0, out: out, err: err}} -> {:ok, out, err}
+      {:ok, %{err: err}} -> {:error, "git #{hd(args)} failed: " <> said(err)}
+      {:error, reason} -> {:error, "git #{hd(args)} failed: " <> reason}
     end
   end
 
@@ -679,14 +681,11 @@ defmodule HalC2Plugins.Maintenance do
            env: [{"GIT_TERMINAL_PROMPT", "0"}]
          ) do
       {out, 0} -> {:ok, String.trim(out)}
-      {out, _} -> {:error, "git #{command(args)} failed: " <> said(out)}
+      {out, _} -> {:error, "git #{hd(args)} failed: " <> said(out)}
     end
   rescue
-    e in [ErlangError, File.Error] ->
-      {:error, "git #{command(args)} failed: " <> Exception.message(e)}
+    e in [ErlangError, File.Error] -> {:error, "git #{hd(args)} failed: " <> Exception.message(e)}
   end
-
-  defp command(args), do: Enum.find(args, &(not String.starts_with?(&1, "-")))
 
   defp said(out),
     do:

@@ -241,12 +241,27 @@ Feature: Repository maintenance
       And nothing was pushed
 
     @mc
+    Scenario: A folder git may not read keeps the pull request waiting
+      Given a maintenance run on "acme/api" waiting with a commit
+      And its worktree has a folder "private" that git may not read
+      When the user opens its pull request
+      Then the run waits again, told "git could not read the whole worktree"
+      And nothing was pushed
+
+    @mc
+    Scenario: A file git ignores does not keep the pull request waiting
+      Given a maintenance run on "acme/api" waiting with a commit
+      And its worktree has a file git ignores
+      When the user opens its pull request
+      Then its branch is pushed to "acme/api"
+      And the run is published with the pull request's address
+
+    @mc
     Scenario: The pull request opens once the work is committed
       Given a maintenance run on "acme/api" waiting with a commit
       And its worktree has an uncommitted change to "package.json"
       And the user opens its pull request
       And its agent commits what is uncommitted
-      And its worktree has a file git ignores
       When the user opens its pull request
       Then its branch is pushed to "acme/api"
       And the run is published with the pull request's address
