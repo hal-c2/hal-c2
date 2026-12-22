@@ -59,6 +59,8 @@ class Checkouts {
   readonly subscribers = new Set<Subscriber>();
   clock = 0;
   switchedAt = 0;
+  /** Reports the MC dropped for being older than the last switch; none of them reach a client. */
+  dropped = 0;
 
   real(cwd: string) {
     return this.links.get(cwd) ?? cwd;
@@ -77,7 +79,10 @@ class Checkouts {
 
   /** A report of `status`, read at `readAt`; kept unless a switch came after it. */
   publish(folder: string, status: VcsStatusResult, readAt: number) {
-    if (readAt < this.switchedAt) return;
+    if (readAt < this.switchedAt) {
+      this.dropped += 1;
+      return;
+    }
     this.status.set(folder, status);
     for (const subscriber of this.subscribers) {
       if (this.real(subscriber.cwd) === folder) subscriber.onStatus(status);
@@ -351,7 +356,12 @@ step(
     const { stale, checkouts } = { stale: ctx.stale!, checkouts: ctx.checkouts! };
     expect(stale.status.refName).toBe(old);
     const now = checkouts.status.get(stale.folder)!.refName;
+    // The status stream carries no read stamp, so ordering is the MC's job: it drops the late
+    // report (`HalC2.Vcs.Watch.publish`, tested in server-ex) and the TUI never gets an event.
+    // The TUI has no guard of its own to test; what it owns is that nothing changes on screen.
+    const dropsBefore = checkouts.dropped;
     checkouts.publish(stale.folder, stale.status, stale.readAt);
+    expect(checkouts.dropped).toBe(dropsBefore + 1);
     await settle();
     await snapshot(ctx);
     expect(checkouts.status.get(stale.folder)!.refName).toBe(now);
