@@ -151,7 +151,7 @@ Feature: Pull requests linked to a thread
     When "acme/app#20" is unlinked from "t1" and linked again before the host answers
     And the host's answer arrives and says merged
     Then the new link of "t1" to "acme/app#20" shows no state and "t1" is not settled
-    And the MC reads "acme/app#20" for the new link, which then shows what that read says
+    And the MC's read of "acme/app#20" for the new link says merged, which the link then shows and "t1" is settled
 
   @mc
   Scenario: Branch discovery records the branch's pull request

@@ -1003,6 +1003,187 @@ defmodule HalC2.PullRequestSyncTest do
     assert [%{"accessRefused" => _, "snapshot" => nil}] = pull_requests(id)
   end
 
+  # A request brings a thread's left-out link in beside one another thread shows, which
+  # the host already refused a few times: each is told, and then the reads stop.
+  test "a refused request is over once every link it reads is marked, not at the first", %{
+    dir: dir
+  } do
+    rules!(dir, [stack_rule(404)])
+    late = many_finished!("t-refused-late")
+    shown = thread!("t-refused-first")
+    {:ok, _} = link(shown, 1, "manual")
+    await_row(shown, &match?([%{"number" => 1}], &1["pullRequests"]))
+    reads = counted!({:error, {:forbidden, "Not yours."}})
+    sync = start_supervised!({Sync, interval: nil})
+
+    sweeps!(5, [shown])
+    Sync.request(%{"repository" => "acme/widgets", "number" => 1})
+    # The cast, then the read it queues.
+    handled!(sync)
+    handled!(sync)
+    assert :counters.get(reads, 1) == 6
+
+    sweeps!(2, [shown])
+    assert %{"accessRefused" => _} = numbered(shown, 1)
+    refute Map.has_key?(numbered(late, 1), "accessRefused")
+
+    sweeps!(5, [shown])
+    assert %{"accessRefused" => _, "snapshot" => %{"state" => "closed"}} = numbered(late, 1)
+    assert :counters.get(reads, 1) == 13
+
+    # Every link is marked: the request is over.
+    sweeps!(10, [shown])
+    assert :counters.get(reads, 1) == 13
+
+    # Asked for again, it is read until the limit once more, though each link is marked.
+    Sync.request(%{"repository" => "acme/widgets", "number" => 1})
+    handled!(sync)
+    handled!(sync)
+    sweeps!(12, [shown])
+    assert :counters.get(reads, 1) == 21
+  end
+
+  test "a watch the host refuses ends though the pull request's stack could not be read before",
+       %{dir: dir} do
+    rules!(dir, [
+      %{"args" => ["stacks?pull_request="], "stderr" => "HTTP 502: Bad Gateway", "exit" => 1}
+    ])
+
+    id = thread!("t-stack-refused")
+    {:ok, _} = link(id, 5, "manual")
+    await_row(id, &match?([%{"number" => 5}], &1["pullRequests"]))
+    counted!(late_answer({:ok, "open"}))
+    start_supervised!({Sync, interval: nil})
+    sweeps!(1, [id])
+    assert [%{"snapshot" => nil}] = pull_requests(id)
+
+    reads = counted!({:error, {:forbidden, "Not yours."}})
+    sweeps!(8, [id])
+    assert [%{"accessRefused" => _}] = pull_requests(id)
+    sweeps!(3, [id])
+    assert :counters.get(reads, 1) == 8
+
+    # A request reads the stack again with the rest.
+    rules!(dir, [stack_rule()])
+    counted!(late_answer({:ok, "open"}))
+    Sync.request(%{"repository" => "acme/widgets", "number" => 5})
+    sweeps!(1, [id])
+
+    assert %{"snapshot" => %{"state" => "open"}, "stack" => %{"layers" => [_, _]}} =
+             numbered(id, 5)
+  end
+
+  # A read the host answered is not a refusal, whatever became of its stack.
+  test "an answer whose stack could not be read still starts the refusals over", %{dir: dir} do
+    rules!(dir, [
+      %{"args" => ["stacks?pull_request="], "stderr" => "HTTP 502: Bad Gateway", "exit" => 1}
+    ])
+
+    id = thread!("t-stack-answered")
+    {:ok, _} = link(id, 5, "manual")
+    await_row(id, &match?([%{"number" => 5}], &1["pullRequests"]))
+    counted!({:error, {:forbidden, "Not yours."}})
+    start_supervised!({Sync, interval: nil})
+    sweeps!(7, [id])
+    counted!(late_answer({:ok, "open"}))
+    sweeps!(1, [id])
+    counted!({:error, {:forbidden, "Not yours."}})
+    sweeps!(7, [id])
+    refute Map.has_key?(numbered(id, 5), "accessRefused")
+    sweeps!(1, [id])
+    assert %{"accessRefused" => _} = numbered(id, 5)
+  end
+
+  # A handover rolled back and made again gives every link again, finished ones with
+  # their snapshot: the row carries the same links and leaves the same one out.
+  test "a refresh reads a left-out link that replaced one read before", %{dir: dir} do
+    rules!(dir, [stack_rule(404)])
+    id = many_finished!("t-replaced")
+    counted!(numbered(id, 1)["snapshot"])
+    sync = start_supervised!({Sync, interval: nil})
+    Sync.request(%{"repository" => "acme/widgets", "number" => 1})
+    handled!(sync)
+    handled!(sync)
+    row = await_row(id, & &1)
+    before = pull_requests(id)
+
+    for link <- before, do: {:ok, _} = unlink(id, link["number"])
+
+    for link <- before do
+      {:ok, %{"linked" => true}} =
+        Orchestration.dispatch(
+          link
+          |> Map.take(~w(host repository number url source snapshot stack))
+          |> Map.merge(%{
+            "type" => "thread.pull-request.link",
+            "threadId" => id,
+            "automatic" => true
+          })
+        )
+    end
+
+    :ok = HalC2.Streams.flush_shell(id)
+    again = await_row(id, & &1)
+    assert numbered(id, 1)["linkedAt"] != hd(before)["linkedAt"]
+    assert again["pullRequestsOmitted"] == row["pullRequestsOmitted"]
+
+    assert Enum.map(again["pullRequests"], &Links.key/1) ==
+             Enum.map(row["pullRequests"], &Links.key/1)
+
+    counted!(late_answer({:ok, "open"}))
+    Sync.request(%{"repository" => "acme/widgets", "number" => 1})
+    handled!(sync)
+    handled!(sync)
+    assert %{"snapshot" => %{"state" => "open"}} = numbered(id, 1)
+  end
+
+  test "a left-out link's refusal mark goes once the host answers, its snapshot unchanged", %{
+    dir: dir
+  } do
+    rules!(dir, [stack_rule(404)])
+    id = many_finished!("t-left-out-refused")
+    # As a read stores it, so the same answer later is no change.
+    snapshot = Map.put(numbered(id, 1)["snapshot"], "isDraft", false)
+    {:ok, _} = sync_link(id, 1, snapshot, nil)
+    counted!({:error, {:forbidden, "Not yours."}})
+    sync = start_supervised!({Sync, interval: nil})
+    Sync.request(%{"repository" => "acme/widgets", "number" => 1})
+    handled!(sync)
+    handled!(sync)
+    sweeps!(7, [id])
+    assert %{"accessRefused" => _} = numbered(id, 1)
+
+    counted!(snapshot)
+    Sync.request(%{"repository" => "acme/widgets", "number" => 1})
+    handled!(sync)
+    handled!(sync)
+    assert %{"snapshot" => %{"state" => "closed"}} = link = numbered(id, 1)
+    refute Map.has_key?(link, "accessRefused")
+  end
+
+  # The sidebar row a read goes by follows its thread a moment later (250 ms): the second
+  # answer is what the row still shows, and not what the first wrote.
+  test "an answer asked for is written though the row does not show the one before yet", %{
+    dir: dir
+  } do
+    rules!(dir, [stack_rule(404)])
+    answered!()
+    id = thread!("t-two-reads")
+    {:ok, _} = link(id, 5, "manual")
+    await_row(id, &match?([%{"number" => 5}], &1["pullRequests"]))
+    sync = start_supervised!({Sync, interval: nil})
+    answer_sweep({:ok, "open"})
+    await_row(id, &match?([%{"snapshot" => %{"state" => "open"}}], &1["pullRequests"]))
+
+    for state <- ["closed", "open"] do
+      Sync.request(%{"repository" => "acme/widgets", "number" => 5})
+      assert_receive {:reading, reader}, 30_000
+      send(reader, {:answer, late_answer({:ok, state})})
+      handled!(sync)
+      assert [%{"snapshot" => %{"state" => ^state}}] = pull_requests(id)
+    end
+  end
+
   test "a late answer links no stack layers for a link removed or added back since" do
     for {id, change} <- [
           {"t-stack-removed", &unlink(&1, 5)},
@@ -1386,6 +1567,30 @@ defmodule HalC2.PullRequestSyncTest do
     send(reader, {:answer, late_answer(answer)})
     :ok = Task.await(sweep, :infinity)
   end
+
+  # Every read answers `answer` at once; returns the count of them.
+  defp counted!(answer) do
+    reads = :counters.new(1, [])
+
+    Application.put_env(:hal_c2, :pull_request_reader, fn refs ->
+      :counters.add(reads, 1, 1)
+      Map.new(refs, &{&1, answer})
+    end)
+
+    on_exit(fn -> Application.delete_env(:hal_c2, :pull_request_reader) end)
+    reads
+  end
+
+  # `k` sweeps in a row, each on the rows the one before left `threads`.
+  defp sweeps!(k, threads) do
+    for _ <- 1..k do
+      for id <- threads, do: :ok = HalC2.Streams.flush_shell(id)
+      _ = :sys.get_state(HalC2.Shell, :infinity)
+      :ok = Sync.sweep()
+    end
+  end
+
+  defp numbered(id, number), do: Enum.find(pull_requests(id), &(&1["number"] == number))
 
   # Writes the thread's entity past the commands, as a move does: gone, or back as it
   # was elsewhere.

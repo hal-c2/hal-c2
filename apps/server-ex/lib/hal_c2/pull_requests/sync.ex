@@ -15,7 +15,8 @@ defmodule HalC2.PullRequests.Sync do
   runs a sweep now and returns when it is done. A sidebar row leaves out a busy thread's
   older finished links (`HalC2.Projection.PullRequests.for_row/1`); those are read from
   the thread only when a request, a read or a retry is after a pull request no row
-  shows, and kept until the row's links change. An MC without automatic actions
+  shows: which it leaves out is kept until the row's links change, but a link is read
+  for as its thread holds it by then. An MC without automatic actions
   (`HAL_C2_MC_NO_AUTO_ACTIONS`) does not poll: its timer sweeps nothing, and only
   what is asked for (`sweep/0`, `request/1`, a link appearing) is read.
 
@@ -24,7 +25,9 @@ defmodule HalC2.PullRequests.Sync do
   marked `accessRefused` (when), its snapshot kept as it was or still null if it was
   never read, which `HalC2.PullRequests.Wakes` tells the thread once, and the sweep no
   longer reads the pull request for it. A request (watching it again, a refresh, an action) reads it again,
-  and a read the host answers clears the mark.
+  and a read the host answers clears the mark. A request, or a stack still to be read,
+  that the host keeps refusing goes on until every link it is read for is marked, and
+  then ends for them all.
   Any other failure, an outage included, keeps the watch going (upstream #29450).
 
   An answer is for the link it was asked for, known by its `linkedAt`: when that link was
@@ -231,35 +234,37 @@ defmodule HalC2.PullRequests.Sync do
     end)
   end
 
-  # The links `row` leaves out, read from its thread and kept until the links the row
-  # carries change: those are finished, and one that opens again comes back to the row.
+  # The links `row` leaves out, kept until the links the row carries change: those are
+  # finished, and one that opens again comes back to the row. Only to look one up by: a
+  # link kept can be replaced or marked meanwhile.
   defp omitted(state, row) do
     if omits?(row) do
-      carried = Enum.map(row["pullRequests"] || [], &Links.key/1)
-      signature = :erlang.phash2({row["pullRequestsOmitted"], carried})
+      signature = :erlang.phash2({row["pullRequestsOmitted"], carried(row)})
 
       case state.omitted[row["id"]] do
         {^signature, links} ->
           {state, links}
 
         _ ->
-          carried = MapSet.new(carried)
-
-          # A thread whose stored links are malformed syncs the ones it can read: its
-          # row counts the unreadable ones as omitted.
-          {_, all} = HalC2.PullRequests.fetch_all_links(row)
-
-          links =
-            for link <- Links.visible(all),
-                not MapSet.member?(carried, Links.key(link)),
-                do: link
-
+          links = left_out(row)
           {%{state | omitted: Map.put(state.omitted, row["id"], {signature, links})}, links}
       end
     else
       {state, []}
     end
   end
+
+  # The links `row` leaves out, as its thread holds them now.
+  defp left_out(row) do
+    carried = MapSet.new(carried(row))
+
+    # A thread whose stored links are malformed syncs the ones it can read: its
+    # row counts the unreadable ones as omitted.
+    {_, all} = HalC2.PullRequests.fetch_all_links(row)
+    for link <- Links.visible(all), not MapSet.member?(carried, Links.key(link)), do: link
+  end
+
+  defp carried(row), do: Enum.map(row["pullRequests"] || [], &Links.key/1)
 
   defp unsettled?(row), do: row["settledOverride"] != "settled" and row["settledAt"] == nil
 
@@ -283,7 +288,16 @@ defmodule HalC2.PullRequests.Sync do
       else
         Enum.flat_map_reduce(rows, state, fn row, state ->
           {state, links} = omitted(state, row)
-          {for(link <- links, MapSet.member?(wanted, Links.key(link)), do: {row, link}), state}
+          wanted? = &MapSet.member?(wanted, Links.key(&1))
+
+          # The answer is for the link the thread has now, as it is now: it may have been
+          # replaced or marked refused since it was kept. The answer changes it again.
+          if Enum.any?(links, wanted?) do
+            {for(link <- left_out(row), wanted?.(link), do: {row, link}),
+             %{state | omitted: Map.delete(state.omitted, row["id"])}}
+          else
+            {[], state}
+          end
         end)
       end
 
@@ -433,28 +447,32 @@ defmodule HalC2.PullRequests.Sync do
   defp long_closed?(_snapshot, _now), do: false
 
   defp sync_group({state, linked}, key, ref, entries, fields, now) do
+    asked? = MapSet.member?(state.requested, key)
+
     needs_stack? =
-      MapSet.member?(state.requested, key) or MapSet.member?(state.retry_stacks, key) or
+      asked? or MapSet.member?(state.retry_stacks, key) or
         Enum.any?(entries, fn {_row, link} ->
           not same_snapshot?(link["snapshot"], carried(fields, link, now))
         end)
 
     fetched = if needs_stack?, do: stack(ref), else: :unchanged
 
+    # The host answered, whatever became of the stack: no refusal comes right after another.
+    state = %{state | refusals: Map.drop(state.refusals, Enum.map(entries, &instance/1))}
+
     if fetched == :error do
       {%{state | retry_stacks: MapSet.put(state.retry_stacks, key)}, linked}
     else
-      # The host answered, so the cadence clock ticks even if a write below is refused.
+      # The cadence clock ticks even if a write below is refused.
       state = %{
         state
         | retry_stacks: MapSet.delete(state.retry_stacks, key),
           requested: MapSet.delete(state.requested, key),
-          last_synced: Map.put(state.last_synced, key, now),
-          refusals: Map.drop(state.refusals, Enum.map(entries, &instance/1))
+          last_synced: Map.put(state.last_synced, key, now)
       }
 
       Enum.reduce(entries, {state, linked}, fn {row, link}, {state, linked} ->
-        {ok?, linked} = sync_entry(row, link, fields, fetched, now, linked)
+        {ok?, linked} = sync_entry(row, link, fields, fetched, now, linked, asked?)
 
         {if(ok?, do: state, else: %{state | retry_stacks: MapSet.put(state.retry_stacks, key)}),
          linked}
@@ -464,7 +482,7 @@ defmodule HalC2.PullRequests.Sync do
 
   # Siblings are linked before the snapshot is written, so a terminal snapshot cannot
   # settle the thread before its stack is complete.
-  defp sync_entry(row, link, fields, fetched, now, linked) do
+  defp sync_entry(row, link, fields, fetched, now, linked, asked?) do
     fields = carried(fields, link, now)
     next_stack = if fetched == :unchanged, do: link["stack"], else: elem(fetched, 1)
     host = Links.normalize(link)["host"]
@@ -500,8 +518,9 @@ defmodule HalC2.PullRequests.Sync do
       end
 
     # A read the host answered ends a refusal (`refused/4`), so it is written even when
-    # nothing else changed.
-    if link["snapshot"] != nil and same_snapshot?(link["snapshot"], fields) and
+    # nothing else changed. So is one asked for: it can come so soon after another read that
+    # `link`, from the sidebar row, does not show yet what that one wrote.
+    if not asked? and link["snapshot"] != nil and same_snapshot?(link["snapshot"], fields) and
          link["stack"] == next_stack and link["accessRefused"] == nil do
       {ok?, linked}
     else
@@ -524,7 +543,10 @@ defmodule HalC2.PullRequests.Sync do
 
   # One more read of `key` the host refused, counted for each link it was read for: those
   # at the limit are marked `accessRefused`, snapshot and stack as they were (null for
-  # one never read), which ends their watch (`due?/4`), and their count starts again.
+  # one never read), which ends their watch (`due?/4`), and their count starts again. Once
+  # every link of `key` is marked, what else had it read (a request, a stack to retry)
+  # ends too, and all counts start again; until then it is read for the links that are
+  # not. A marked link counts again while the reads go on, so it ends nothing by itself.
   defp refused({state, linked}, key, entries, now, said) do
     counts = Map.new(entries, &{instance(&1), Map.get(state.refusals, instance(&1), 0) + 1})
     {ended, counting} = Enum.split_with(entries, &(counts[instance(&1)] >= @refusal_limit))
@@ -550,11 +572,18 @@ defmodule HalC2.PullRequests.Sync do
         })
       end
 
-      {%{
-         state
-         | refusals: Map.drop(refusals, Enum.map(ended, &instance/1)),
-           requested: MapSet.delete(state.requested, key)
-       }, linked}
+      state = %{state | refusals: Map.drop(refusals, Enum.map(ended, &instance/1))}
+
+      if Enum.all?(counting, fn {_row, link} -> is_binary(link["accessRefused"]) end) do
+        {%{
+           state
+           | refusals: Map.drop(state.refusals, Enum.map(counting, &instance/1)),
+             requested: MapSet.delete(state.requested, key),
+             retry_stacks: MapSet.delete(state.retry_stacks, key)
+         }, linked}
+      else
+        {state, linked}
+      end
     end
   end
 

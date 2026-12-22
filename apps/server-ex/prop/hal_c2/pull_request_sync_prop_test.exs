@@ -4,7 +4,7 @@ defmodule HalC2.PullRequestSyncPropTest do
   `HalC2.PullRequests.Sync` reading a fake `gh` (GitHub's 1 and 2), a fake Bitbucket
   REST API (Bitbucket's 3) and a fake `glab` (GitLab's merge request 4): links, the host's answer changing
   (open, merged, merged with no merge time yet, closed a moment ago, closed days ago),
-  threads settled and unsettled, a link removed and added back while a read of its pull
+  threads settled and unsettled, archived and unarchived, a link removed and added back while a read of its pull
   request is out,
   `request/1`, the 15 minutes between reads passing, and the Sync process restarting.
   The model keeps what each thread's link to a pull request last showed and when the
@@ -19,6 +19,9 @@ defmodule HalC2.PullRequestSyncPropTest do
   - a newly linked pull request and `request/1` read at once, whatever the thread or
     the pull request shows, and a read starts the 15 minutes over;
   - settling a thread and unsettling it brings its links back to the sweep;
+  - an archived thread's links are neither read for nor written, and a pull request only
+    archived threads link is not read, not even by a request; unarchived, they are back
+    in the sweep, with their count of refusals from the start;
   - a read elsewhere that saw a linked pull request in another state than its link
     shows (`seen/1`) reads it at once, and one that saw what the link shows does not;
   - a link showing a merged pull request stays merged, whatever a later read answers,
@@ -38,6 +41,9 @@ defmodule HalC2.PullRequestSyncPropTest do
     alone once every link to it is; a request reads it again, and a read the host answers clears the
     mark, except on a link the answer would take a merge away from. A restart starts
     the count over (upstream #29450);
+  - a request the host keeps refusing goes on until every link of the pull request is
+    marked, though they reach the 8 at different times (one unarchived meanwhile), and
+    then ends;
   - a read of GitLab's merge request writes its head pipeline's checks to its links:
     failing with the failed job named, pending, passing, or none without a pipeline,
     on the same links a read writes the rest of the snapshot to.
@@ -123,7 +129,7 @@ defmodule HalC2.PullRequestSyncPropTest do
   # numbers a request asked for that no answered read has taken yet; ended: the
   # {thread, number} links marked refused; pipeline: GitLab's head pipeline for merge
   # request 4 now (:none, :failing, :pending or :passing); checks: %{thread => the
-  # pipeline its link to 4 was last written with}.
+  # pipeline its link to 4 was last written with}; archived: the threads archived.
   def initial_state,
     do: %{
       linked: %{},
@@ -131,6 +137,7 @@ defmodule HalC2.PullRequestSyncPropTest do
       read: %{},
       host: Map.new(@numbers, &{&1, :open}),
       settled: MapSet.new(),
+      archived: MapSet.new(),
       said: %{},
       held: %{},
       refusals: %{},
@@ -161,9 +168,43 @@ defmodule HalC2.PullRequestSyncPropTest do
           {2, {:call, __MODULE__, :restart, []}},
           {2, {:call, __MODULE__, :settle, [oneof(@threads)]}},
           {3, {:call, __MODULE__, :unsettle, [oneof(@threads)]}},
+          {2, {:call, __MODULE__, :archive, [oneof(@threads)]}},
+          {3, {:call, __MODULE__, :unarchive, [oneof(@threads)]}},
           {1, {:call, __MODULE__, :damage, [oneof(@threads)]}}
-        ]
+        ] ++ refused_apart(state)
     )
+  end
+
+  # A pull request both threads link, finished, is asked for and refused while one of
+  # them is archived; back, its link is the later one to be marked. Commands on their own
+  # rarely line up so.
+  defp refused_apart(%{archived: archived} = state) do
+    if MapSet.size(archived) > 0 do
+      []
+    else
+      [
+        {3,
+         let {n, away, finished, before} <-
+               {oneof(@numbers), oneof(@threads), oneof([:merged, :old_closed]), integer(1, 8)} do
+           links = for t <- @threads, t not in Map.get(state.linked, n, []), do: {:link, [t, n]}
+
+           {:call, __MODULE__, :together,
+            [
+              links ++
+                [
+                  host_says: [n, finished],
+                  request: [n],
+                  host_says: [n, :refused],
+                  archive: [away],
+                  request: [n],
+                  sweeps: [before],
+                  unarchive: [away],
+                  sweeps: [@refusal_limit + 2]
+                ]
+            ]}
+         end}
+      ]
+    end
   end
 
   # A link that is there, removed and added back while its read is out: that read answers
@@ -186,14 +227,37 @@ defmodule HalC2.PullRequestSyncPropTest do
   end
 
   def precondition(state, {:call, _, :link, [thread, n]}),
-    do: thread not in Map.get(state.linked, n, [])
+    do: thread not in state.archived and thread not in Map.get(state.linked, n, [])
 
   def precondition(state, {:call, _, :relink_late, [thread, n, _out, _later]}),
-    do: thread in Map.get(state.linked, n, [])
+    do: thread in active(state, n)
 
-  def precondition(state, {:call, _, :settle, [thread]}), do: thread not in state.settled
-  def precondition(state, {:call, _, :unsettle, [thread]}), do: thread in state.settled
+  # An archived thread is neither settled nor unsettled.
+  def precondition(state, {:call, _, :settle, [thread]}),
+    do: thread not in state.settled and thread not in state.archived
+
+  def precondition(state, {:call, _, :unsettle, [thread]}),
+    do: thread in state.settled and thread not in state.archived
+
+  def precondition(state, {:call, _, :archive, [thread]}), do: thread not in state.archived
+  def precondition(state, {:call, _, :unarchive, [thread]}), do: thread in state.archived
+
+  def precondition(state, {:call, _, :together, [steps]}) do
+    {_state, met?} =
+      Enum.reduce(steps, {state, true}, fn step, {state, met?} ->
+        met? = met? and precondition(state, call(step))
+        {if(met?, do: next_state(state, nil, call(step)), else: state), met?}
+      end)
+
+    met?
+  end
+
   def precondition(_state, _call), do: true
+
+  defp call({name, args}), do: {:call, __MODULE__, name, args}
+
+  def next_state(state, _result, {:call, _, :together, [steps]}),
+    do: Enum.reduce(steps, state, &next_state(&2, nil, call(&1)))
 
   def next_state(state, _result, {:call, _, :link, [thread, n]}) do
     state
@@ -212,7 +276,7 @@ defmodule HalC2.PullRequestSyncPropTest do
       |> request_read(n)
 
   def next_state(state, _result, {:call, _, :sweep, []}),
-    do: Enum.reduce(due(state), state, &read(&2, &1))
+    do: Enum.reduce(due(state), swept(state), &read(&2, &1))
 
   def next_state(state, _result, {:call, _, :sweeps, [k]}),
     do:
@@ -248,6 +312,29 @@ defmodule HalC2.PullRequestSyncPropTest do
   def next_state(state, _result, {:call, _, :unsettle, [thread]}),
     do: %{state | settled: MapSet.delete(state.settled, thread)}
 
+  def next_state(state, _result, {:call, _, :archive, [thread]}),
+    do: %{state | archived: MapSet.put(state.archived, thread)}
+
+  def next_state(state, _result, {:call, _, :unarchive, [thread]}),
+    do: %{state | archived: MapSet.delete(state.archived, thread)}
+
+  # The threads linking `n` a sweep sees: an archived one's links are not in it.
+  defp active(state, n),
+    do: for(t <- Map.get(state.linked, n, []), t not in state.archived, do: t)
+
+  # Any sweep, one a request starts included, forgets what it kept of the pull requests
+  # and links it no longer sees.
+  defp swept(state) do
+    seen = for n <- @numbers, active(state, n) != [], do: n
+
+    %{
+      state
+      | read: Map.take(state.read, seen),
+        requested: MapSet.intersection(state.requested, MapSet.new(seen)),
+        refusals: Map.reject(state.refusals, fn {{t, _n}, _count} -> t in state.archived end)
+    }
+  end
+
   defp says(state, n, answer), do: %{state | host: Map.put(state.host, n, answer)}
 
   # The link is another one, which shows nothing yet.
@@ -281,6 +368,15 @@ defmodule HalC2.PullRequestSyncPropTest do
 
     before_first_read == {nil, nil} and asked == [n, n] and bodies in bodies_may_be and
       links_hold?(next_state(state, nil, call), links)
+  end
+
+  def postcondition(state, {:call, _, :together, [steps]}, results) do
+    {_state, held?} =
+      Enum.zip_reduce(steps, results, {state, true}, fn step, result, {state, held?} ->
+        {next_state(state, nil, call(step)), held? and postcondition(state, call(step), result)}
+      end)
+
+    held?
   end
 
   def postcondition(state, {:call, _, :sweeps, [k]}, {asked, bodies, links}) do
@@ -331,7 +427,7 @@ defmodule HalC2.PullRequestSyncPropTest do
         state.host[n] != :refused,
         said = Map.get(state.said, n, 0),
         said > 0,
-        not Enum.any?(Map.get(state.linked, n, []), &(state.held[{&1, n}] == said)),
+        not Enum.any?(active(state, n), &(state.held[{&1, n}] == said)),
         do: comment_id(n, said)
   end
 
@@ -339,14 +435,14 @@ defmodule HalC2.PullRequestSyncPropTest do
   defp reads(_state, {:call, _, :link, [_, n]}), do: [n]
 
   defp reads(state, {:call, _, :request, [n]}),
-    do: if(Map.has_key?(state.linked, n), do: [n], else: [])
+    do: if(active(state, n) == [], do: [], else: [n])
 
   defp reads(state, {:call, _, :seen, [n, seen]}),
-    do: if(seen_differs?(state, n, seen), do: [n], else: [])
+    do: if(active(state, n) != [] and seen_differs?(state, n, seen), do: [n], else: [])
 
   defp reads(_state, _call), do: []
 
-  # Whether a link to a linked pull request, on any thread, shows another state than a
+  # Whether a link to a linked pull request, on any thread, archived or not, shows another state than a
   # read saw.
   defp seen_differs?(state, n, seen) do
     Enum.any?(Map.get(state.linked, n, []), fn thread ->
@@ -356,21 +452,29 @@ defmodule HalC2.PullRequestSyncPropTest do
   end
 
   # A request reads `n` at once, and every sweep after until the host answers or the
-  # refusals end its watch.
-  defp request_read(state, n),
-    do: read(%{state | requested: MapSet.put(state.requested, n)}, n)
+  # refusals end its watch; nothing when only archived threads link it.
+  defp request_read(state, n) do
+    state = swept(%{state | requested: MapSet.put(state.requested, n)})
+    if active(state, n) == [], do: state, else: read(state, n)
+  end
 
   # A read the host refuses changes no link; the 8th in a row for a link marks it, read
-  # before or not, and drops the request.
+  # before or not. The one that leaves no link of `n` unmarked ends the request, and the
+  # counts of all start over.
   defp read(%{host: host} = state, n) when :erlang.map_get(n, host) == :refused do
-    counts = Map.new(state.linked[n], &{{&1, n}, Map.get(state.refusals, {&1, n}, 0) + 1})
-    ended = for {link, @refusal_limit} <- counts, do: link
+    counts = Map.new(active(state, n), &{{&1, n}, Map.get(state.refusals, {&1, n}, 0) + 1})
+    marked = for {link, @refusal_limit} <- counts, do: link
+    ended = MapSet.union(state.ended, MapSet.new(marked))
+    over? = marked != [] and Enum.all?(Map.keys(counts), &(&1 in ended))
 
     %{
       state
-      | refusals: state.refusals |> Map.merge(counts) |> Map.drop(ended),
-        requested: if(ended == [], do: state.requested, else: MapSet.delete(state.requested, n)),
-        ended: MapSet.union(state.ended, MapSet.new(ended))
+      | refusals:
+          state.refusals
+          |> Map.merge(counts)
+          |> Map.drop(if(over?, do: Map.keys(counts), else: marked)),
+        requested: if(over?, do: MapSet.delete(state.requested, n), else: state.requested),
+        ended: ended
     }
   end
 
@@ -382,7 +486,7 @@ defmodule HalC2.PullRequestSyncPropTest do
     do: %{
       state
       | shown:
-          Enum.reduce(state.linked[n], state.shown, fn thread, shown ->
+          Enum.reduce(active(state, n), state.shown, fn thread, shown ->
             case {shown[{thread, n}], state.host[n]} do
               {:merged_untimed, :merged} -> Map.put(shown, {thread, n}, :merged)
               {merged, _} when merged in [:merged, :merged_untimed] -> shown
@@ -390,25 +494,25 @@ defmodule HalC2.PullRequestSyncPropTest do
             end
           end),
         checks:
-          Enum.reduce(state.linked[n], state.checks, fn thread, checks ->
+          Enum.reduce(active(state, n), state.checks, fn thread, checks ->
             if n != @gitlab or unmerges?(state.shown[{thread, n}], state.host[n]),
               do: checks,
               else: Map.put(checks, thread, state.pipeline)
           end),
         held:
-          Enum.reduce(state.linked[n], state.held, fn thread, held ->
+          Enum.reduce(active(state, n), state.held, fn thread, held ->
             if unmerges?(state.shown[{thread, n}], state.host[n]),
               do: held,
               else: Map.put(held, {thread, n}, Map.get(state.said, n, 0))
           end),
         ended:
-          Enum.reduce(state.linked[n], state.ended, fn thread, ended ->
+          Enum.reduce(active(state, n), state.ended, fn thread, ended ->
             if unmerges?(state.shown[{thread, n}], state.host[n]),
               do: ended,
               else: MapSet.delete(ended, {thread, n})
           end),
         read: Map.put(state.read, n, :fresh),
-        refusals: Map.drop(state.refusals, Enum.map(state.linked[n], &{&1, n})),
+        refusals: Map.drop(state.refusals, Enum.map(active(state, n), &{&1, n})),
         requested: MapSet.delete(state.requested, n)
     }
 
@@ -425,12 +529,15 @@ defmodule HalC2.PullRequestSyncPropTest do
   defp unmerges?(:merged_untimed, answer), do: answer not in [:merged, :merged_untimed]
   defp unmerges?(_shown, _answer), do: false
 
-  # The pull requests a sweep must ask the host about: one requested; else, unless every
+  # The pull requests a sweep must ask the host about, of those a thread not archived
+  # links, by those threads' links: one requested; else, unless every
   # link is marked refused, one with a link never read, or one an unsettled thread's
   # link shows open, or closed lately or merged with no merge time, and not read for 15
   # minutes.
   defp due(state) do
-    for {n, threads} <- Enum.sort(state.linked),
+    for n <- @numbers,
+        threads = active(state, n),
+        threads != [],
         live = for(t <- threads, t not in state.settled, do: state.shown[{t, n}]),
         n in state.requested or
           (not Enum.all?(threads, &({&1, n} in state.ended)) and
@@ -633,6 +740,25 @@ defmodule HalC2.PullRequestSyncPropTest do
       settle()
     end)
   end
+
+  def archive(thread) do
+    settle()
+
+    asked(fn ->
+      {:ok, _} = dispatch(thread, %{"type" => "thread.archive"})
+      settle()
+    end)
+  end
+
+  def unarchive(thread) do
+    asked(fn ->
+      {:ok, _} = dispatch(thread, %{"type" => "thread.unarchive"})
+      settle()
+    end)
+  end
+
+  # `steps`, `{command, arguments}`, one after another: what each returned.
+  def together(steps), do: for({name, args} <- steps, do: apply(__MODULE__, name, args))
 
   # The thread's stored links gain one that is not an object, as a damaged record
   # carries (hal-c2#2581); its row counts it as left out.

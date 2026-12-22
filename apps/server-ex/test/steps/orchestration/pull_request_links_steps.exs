@@ -1141,35 +1141,54 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
   end
 
   step "the host's answer arrives and says merged", context do
+    # Asked while the service waits for the answer, so it replies once it has dealt with it
+    # and before it reads for the new link, which then waits for an answer in turn. What
+    # `:sys.get_state/1` sends: calling it would only ask after the answer.
+    asked = make_ref()
+    send(HalC2.PullRequests.Sync, {:system, {self(), asked}, :get_state})
     send(context.reader, {:answer, "merged"})
-    # The new link's own read is out once the answer is dealt with.
-    assert_receive {:reading, reader}, 30_000
-    Map.put(context, :reader, reader)
+    assert_receive {^asked, _state}, 30_000
+    context
   end
 
   step "the new link of {string} to {string} shows no state and {string} is not settled",
        %{args: [thread, pr, thread]} = context do
+    # The settling first: a merge written to the new link settles the thread.
+    row = settlement_sweep(context, thread)
+    assert row["settledOverride"] != "settled" and row["settledAt"] == nil
     [link] = Enum.filter(links(context, thread), &(PullRequests.key(&1) == full_key(pr)))
     assert link["snapshot"] == nil
     refute Map.has_key?(link, "accessRefused")
-    flush(context)
-    row = World.thread(context, thread)
-    assert row["settledOverride"] != "settled" and row["settledAt"] == nil
     context
   end
 
-  step "the MC reads {string} for the new link, which then shows what that read says",
-       %{args: [pr]} = context do
-    send(context.reader, {:answer, "closed"})
+  step "the MC's read of {string} for the new link says merged, which the link then shows and {string} is settled",
+       %{args: [pr, thread]} = context do
+    assert_receive {:reading, reader}, 30_000
+    send(reader, {:answer, "merged"})
     _ = :sys.get_state(HalC2.PullRequests.Sync, :infinity)
 
-    [link] = Enum.filter(links(context, context.thread), &(PullRequests.key(&1) == full_key(pr)))
-    assert %{"state" => "closed"} = link["snapshot"]
+    [link] = Enum.filter(links(context, thread), &(PullRequests.key(&1) == full_key(pr)))
+    assert %{"state" => "merged", "mergedAt" => "2" <> _} = link["snapshot"]
+    assert %{"settledOverride" => "settled"} = settlement_sweep(context, thread)
     context
   end
 
+  # `thread` once the MC has settled what it settles by itself (a merged pull request's
+  # thread is, unless the user turned that off), on rows that are up to date.
+  defp settlement_sweep(context, thread) do
+    HalC2.Test.Mc.ensure(HalC2.Settings)
+    HalC2.Test.Mc.ensure({HalC2.Orchestration.Settlement, interval: nil})
+    flush(context)
+    :ok = HalC2.Orchestration.Settlement.sweep()
+    flush(context)
+    World.thread(context, thread)
+  end
+
+  # What a read of a pull request answers; one merged was merged just now.
   defp pr_answer(%{"number" => number}, state),
     do: %{
+      "mergedAt" => if(state == "merged", do: World.iso_from_now(0)),
       "title" => "PR #{number}",
       "state" => state,
       "isDraft" => false,
