@@ -3895,15 +3895,17 @@ defmodule HalC2.Codex.ThreadRuntime do
   # until the goal stops being active, or Codex does not go on within the grace.
 
   # The run Codex works toward an active goal in while one of its turns runs, unless
-  # the user stopped it. Between the goal's turns there is no turn to steer into.
+  # the user stopped it. Between the goal's turns there is no turn to steer into. A run
+  # whose goal Codex took out of active (finished, paused, out of budget) during a turn
+  # is still the goal's until that turn ends (`put_goal/2` marks it).
   defp goal_run(%{
-         turn: %{ids: %{run: run}, native_turn_id: turn},
+         turn: %{ids: %{run: run}, native_turn_id: turn} = running,
          stopped: false,
          goal_stop: false,
          goal: goal
        })
        when is_binary(turn) do
-    if Goals.active?(goal), do: run
+    if Goals.active?(goal) or Map.get(running, :goal_run, false), do: run
   end
 
   defp goal_run(_state), do: nil
@@ -4150,7 +4152,13 @@ defmodule HalC2.Codex.ThreadRuntime do
       end)
     end
 
-    %{state | goal: goal}
+    # A turn that runs while the goal is or was active works toward it to its end.
+    turn =
+      if state.turn != nil and (Goals.active?(state.goal) or Goals.active?(goal)),
+        do: Map.put(state.turn, :goal_run, true),
+        else: state.turn
+
+    %{state | goal: goal, turn: turn}
   end
 
   # A goal that stops being active (Codex finished it, or it was paused, cleared,

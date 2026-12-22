@@ -3793,7 +3793,15 @@ defmodule HalC2Plugins.CodeReview do
         do: &(&1 == get_in(review, ["trust", "headSha"]) or trusted_at?(review, &1)),
         else: approval(review)
 
-    case Checkout.prepare(clone, path, remote, review["number"], review["baseBranch"], only) do
+    case Checkout.prepare(
+           clone,
+           path,
+           remote,
+           review["number"],
+           review["baseBranch"],
+           only,
+           review["headSha"]
+         ) do
       {:error, {:head, _sha}} when trusted? ->
         {:error,
          {:stale_trust,
@@ -4126,7 +4134,7 @@ defmodule HalC2Plugins.CodeReview do
     do: is_binary(value) and Enum.any?(descriptor["options"] || [], &(&1["id"] == value))
 
   # Where the plugin's clone fetches `review`'s pull request from, and how it signs in
-  # (`Checkout.prepare/6`): GitHub over HTTPS with gh's credentials, Forgejo from the
+  # (`Checkout.prepare/7`): GitHub over HTTPS with gh's credentials, Forgejo from the
   # server and with the token the MC reads it with.
   defp remote(%{"kind" => "forgejo"} = project, review) do
     ref = %{

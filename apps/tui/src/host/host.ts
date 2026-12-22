@@ -1204,6 +1204,10 @@ export function createHost(options: HostOptions): Host {
           context.threadId !== null &&
           detail?.id === context.threadId &&
           (detail as typeof detail & TuiThreadExtras).runStop?.unresponsive === true,
+        allowableHost:
+          context.threadId !== null &&
+          detail?.id === context.threadId &&
+          (detail as typeof detail & TuiThreadExtras).allowableHost?.host,
         resumable:
           context.threadId !== null &&
           detail?.id === context.threadId &&

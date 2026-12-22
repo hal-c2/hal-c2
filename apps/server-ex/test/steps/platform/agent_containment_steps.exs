@@ -447,6 +447,56 @@ defmodule HalC2.Steps.Platform.AgentContainment do
     context
   end
 
+  # hal-c2/hal-c2#3441: the helper stays in the agent's process group and keeps its
+  # stdout, the pipe the agent's reader reads; the agent exits when told to.
+  step "an agent left a helper that holds its output", context do
+    {:ok, sub} =
+      Subprocess.start([
+        "sh",
+        "-c",
+        """
+        sh -c 'echo $$; exec sleep 60 </dev/null 2>/dev/null' &
+        while IFS= read -r line; do
+          [ "$line" = "exit" ] && exit 0
+        done
+        """
+      ])
+
+    helper = read_helper_pid!(sub)
+    assert Subprocess.scope(sub) == nil
+
+    ExUnit.Callbacks.on_exit(fn ->
+      System.cmd("kill", ["-KILL", "#{helper}"], stderr_to_stdout: true)
+      cleanup_subprocess(sub, nil)
+    end)
+
+    Map.put(context, :unscoped_agent, %{sub: sub, helper: helper})
+  end
+
+  # The owner takes the exit as the MC's owners of a program do (`Subprocess.exit_status/2`).
+  step "the agent exits on its own while the helper runs", context do
+    %{sub: sub, helper: helper} = context.unscoped_agent
+    ref = sub.proc.exit_ref
+    :ok = Subprocess.write_line(sub, "exit")
+    assert_receive {^ref, {:ok, 0}}, 5_000
+    refute Orphans.gone?(helper)
+    assert {:ok, 0} = Subprocess.exit_status(sub, {ref, {:ok, 0}})
+    context
+  end
+
+  step "the agent's output ends", context do
+    reader = context.unscoped_agent.sub.reader
+    assert_receive {:subprocess_eof, ^reader}, 5_000
+    context
+  end
+
+  step "the helper has ended", context do
+    %{sub: sub, helper: helper} = context.unscoped_agent
+    assert Subprocess.group_gone?(sub.group, System.monotonic_time(:millisecond) + 5_000)
+    assert Orphans.gone?(helper)
+    context
+  end
+
   # --- detached helpers end with the agent on Linux -----------------------------------
 
   step "a {word} agent started a browser that detached from it", %{args: [provider]} = context do

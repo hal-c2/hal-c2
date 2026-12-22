@@ -2143,7 +2143,11 @@ export function createComposer(options: ComposerOptions): Composer {
         }
         pick({
           title: trait.label.toLowerCase(),
-          options: trait.choices.map((choice) => ({ label: choice.label, value: choice.id })),
+          options: trait.choices.map((choice) => ({
+            label: choice.label,
+            ...(choice.description ? { description: choice.description } : {}),
+            value: choice.id,
+          })),
           index: Math.max(
             0,
             trait.choices.findIndex((choice) => choice.id === trait.value),
@@ -2971,6 +2975,24 @@ export function createComposer(options: ComposerOptions): Composer {
     );
   };
 
+  // A refusal notice's Allow: the project's allowed hosts gain the host, from the thread's
+  // next turn. The MC then marks the notice allowed and it stops offering.
+  const allowHost = () => {
+    const detail = selectedDetail() as (OrchestrationThread & TuiThreadExtras) | null;
+    const allowable = detail?.allowableHost;
+    if (!detail || !allowable) {
+      store.setStatus("No refused host to allow.", "info");
+      return;
+    }
+    void track(
+      client.allowSandboxHost(detail.id, allowable.itemId).then(
+        () => store.setStatus(`Allowing ${allowable.host}.`, "success"),
+        (error: unknown) =>
+          store.setStatus(`Failed to allow the host: ${errorText(error)}`, "error"),
+      ),
+    );
+  };
+
   const escape = () => {
     if (newDraft) {
       if (createPending) return;
@@ -3541,6 +3563,9 @@ export function createComposer(options: ComposerOptions): Composer {
         return true;
       case "composer.run.resume":
         resumeRun();
+        return true;
+      case "composer.notice.allowHost":
+        allowHost();
         return true;
       case "composer.paste": {
         const bytes = field(payload, "bytes");

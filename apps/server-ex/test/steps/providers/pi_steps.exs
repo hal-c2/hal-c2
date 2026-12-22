@@ -1593,6 +1593,47 @@ defmodule HalC2.Steps.Providers.Pi do
     Map.put(context, :steered, text)
   end
 
+  # The fake queues (and answers) a steer saying "late to queue" only once the abort
+  # reached it, so the Stop's wait, kept short here, runs out first.
+  step "the user steers the thread with a message Pi queues only after the abort and stops the turn",
+       context do
+    Application.put_env(:hal_c2, :pi_stop_wait_ms, 200)
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :pi_stop_wait_ms) end)
+    text = "late to queue: use the staging database"
+    steered = Task.async(fn -> steer(context, text) end)
+    await_steer_sent(context, text)
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "commandId" => "cmd-#{System.unique_integer([:positive])}",
+        "threadId" => World.thread_id(context, context.thread)
+      })
+
+    assert {:ok, _} = Task.await(steered)
+    Map.put(context, :steered, text)
+  end
+
+  step "Pi's queue is cleared again once Pi takes the message", context do
+    World.await_stream(World.thread_id(context, context.thread), fn state ->
+      Enum.any?(StreamState.list(state, "run"), &(&1["status"] == "interrupted"))
+    end)
+
+    order =
+      for line <- FakeAcp.log(context),
+          entry =
+            (case line do
+               %{"recv" => %{"type" => type}} when type in ["clear_queue", "abort"] -> type
+               %{"queued" => text} when text == context.steered -> :queued
+               _ -> nil
+             end),
+          entry != nil,
+          do: entry
+
+    assert ["clear_queue", "abort", :queued, "clear_queue"] = order
+    context
+  end
+
   # The fake holds every command it reads unanswered until an abort reaches it.
   step "Pi stops answering until the turn is aborted", context do
     FakeAcp.configure(context, &Map.put(&1, "stuck", true))

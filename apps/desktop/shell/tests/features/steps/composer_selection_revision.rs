@@ -5,8 +5,11 @@
 
 use hal_c2_shell::controllers::composer::kept;
 use hal_c2_shell::controllers::settings::Settings;
+use std::rc::Rc;
+
 use serde_json::{Value, json};
 
+use crate::fake_mc::FakeMc;
 use crate::harness::{Outcome, Q, Steps, show, text};
 use crate::steps::launch::{FakeLaunches, launch_calls};
 use crate::steps::provider_settings::publish_providers_on;
@@ -14,6 +17,7 @@ use crate::steps::settings::{fake_config, publish_providers, save_elsewhere};
 use crate::steps::stream::{
     FakeStreams, PEER, PEER_ENVIRONMENT, PEER_THREAD, PROJECT, THREAD, look,
 };
+use crate::steps::turn::{ask_question, pick_answer};
 use crate::world::World;
 use crate::{expect, fail};
 
@@ -21,6 +25,18 @@ use crate::{expect, fail};
 #[derive(Default)]
 struct Unheard {
     pending: bool,
+}
+
+/// The model the thread ran on when a turn started other than by a send.
+#[derive(Default)]
+struct Started {
+    model: Option<String>,
+}
+
+/// The MC starts (or resumes) a turn: it runs on what the thread holds now.
+fn turn_starts(mc: &mut FakeMc) {
+    let model = model_of(&mc.threads.get(THREAD).cloned().unwrap_or_default());
+    mc.part::<Started>().model = Some(model);
 }
 
 fn composer(world: &World) -> Value {
@@ -106,7 +122,9 @@ fn pick(world: &mut World, model: &str) -> Outcome {
         "composer.model.select",
         json!({"instanceId": instance_for(model), "model": model}),
     )?;
-    expect_on(world, instance_for(model), model)
+    expect_on(world, instance_for(model), model)?;
+    // The pick is saved when it is made: let the MC take it.
+    world.sync()
 }
 
 /// The runtime mode a label of the composer's access picker names.
@@ -185,6 +203,107 @@ fn peer_row(updated_at: &str, model_selection: Value, revision: i64) -> Value {
 }
 
 pub fn register(steps: &mut Steps) {
+    // A pick runs the next turn however it starts (upstream #31739).
+    steps.step(&format!("the thread runs on {Q}"), |world, c, _| {
+        let mut list = providers(world);
+        for entry in &mut list {
+            if entry["instanceId"] != json!("codex") {
+                continue;
+            }
+            let Some(models) = entry["models"].as_array_mut() else {
+                continue;
+            };
+            for slug in ["gpt-5.4", "gpt-5.5"] {
+                if !models.iter().any(|model| model["slug"] == json!(slug)) {
+                    models.push(json!({"slug": slug, "name": slug}));
+                }
+            }
+        }
+        offer(world, list)?;
+        // The phone opens the Background's thread on its own screen: the
+        // turn's events go to that thread rather than reopen it over the
+        // row set here.
+        let environment = world.mc.environment_id.clone();
+        let fake = world.mc.part::<FakeStreams>();
+        if fake.thread.is_empty() {
+            fake.thread = THREAD.into();
+            fake.environment = environment;
+        }
+        let Some(row) = world.mc.threads.get_mut(THREAD) else {
+            fail!("the MC has no thread {THREAD}");
+        };
+        row["modelSelection"] = selection(instance_for(&c[0]), &c[0]);
+        row["selectionRevision"] = json!(1);
+        let row = row.clone();
+        world.mc.send_row(THREAD, &row);
+        world.sync()?;
+        expect_on(world, instance_for(&c[0]), &c[0])
+    });
+    // A slow link (LAN, Tailscale): the pick's save is still on its way
+    // when the turn starts.
+    steps.step(
+        &format!("the user picks {Q} in the composer without sending"),
+        |world, c, _| {
+            world.mc.hold("answers");
+            world.dispatch(
+                "composer.model.select",
+                json!({"instanceId": instance_for(&c[0]), "model": c[0]}),
+            )?;
+            expect_on(world, instance_for(&c[0]), &c[0])
+        },
+    );
+    steps.step("the user answers the agent's question", |world, _, _| {
+        let labels = ["Postgres", "SQLite"].map(String::from);
+        ask_question(world, "Which database?", &labels)?;
+        // The turn resumes when the MC takes the answer.
+        world.mc.effects.push(Rc::new(|mc, command| {
+            if command["type"] == json!("runtime-request.respond") {
+                turn_starts(mc);
+            }
+        }));
+        pick_answer(world, "SQLite")?;
+        // An answer sent beside the save may be taken before it.
+        world.mc.answer_held_newest_first();
+        world.wait_for_with(
+            |w| !commands_of(w, "runtime-request.respond").is_empty(),
+            |w| format!("the answer; the MC has {}", w.describe_commands()),
+        )?;
+        world.sync()
+    });
+    steps.step(
+        "another agent sends a message to the thread",
+        |world, _, _| {
+            // The pick governs the turns started once its save is taken
+            // (model-and-mode.feature): the other agent's message reaches
+            // the MC behind the save, and its turn starts on what the MC
+            // holds when it takes the message.
+            world.mc.defer(turn_starts);
+            world.mc.answer_held();
+            world.sync()
+        },
+    );
+    steps.step(&format!("that turn runs on {Q}"), |world, c, _| {
+        let started = world.mc.part::<Started>().model.clone();
+        expect!(
+            started.as_deref() == Some(c[0].as_str()),
+            "the turn started on {started:?}; the MC has {}",
+            world.describe_commands()
+        );
+        // Saved once, when picked, against the revision the thread was on,
+        // and never sent with a message.
+        let saves = commands_of(world, "thread.model-selection.set");
+        expect!(
+            saves.len() == 1
+                && model_of(&saves[0]) == c[0]
+                && saves[0]["selectionBase"] == json!(1)
+                && commands_of(world, "message.dispatch").is_empty()
+                && commands_of(world, "provider.switch").is_empty(),
+            "the pick was not saved once on its own: {}",
+            world.describe_commands()
+        );
+        Ok(())
+    });
+
     // A thread on an MC that keeps a selection revision, Claude's Opus named as its catalogue names it.
     steps.step(&format!("a thread runs on {Q} here"), |world, c, _| {
         let mut list = providers(world);
@@ -253,11 +372,19 @@ pub fn register(steps: &mut Steps) {
                 },
             )?;
             world.sync()?;
+            // The pick was saved when made, against revision 1, moving the
+            // thread to 2; the one message then went with it against 2 and
+            // was refused, and nothing else changed the thread for the user.
+            let saves = commands_of(world, "thread.model-selection.set");
+            let messages = commands_of(world, "message.dispatch");
             expect!(
-                commands_of(world, "message.dispatch").len() == 1
-                    && commands_of(world, "thread.model-selection.set").is_empty()
+                saves.len() == 1
+                    && saves[0]["selectionBase"] == json!(1)
+                    && messages.len() == 1
+                    && messages[0]["selectionBase"] == json!(2)
+                    && model_of(&messages[0]) == model_of(&saves[0])
                     && commands_of(world, "provider.switch").is_empty(),
-                "the client sent more than the one refused message: {}",
+                "the client sent more than the pick's save and the one refused message: {}",
                 world.describe_commands()
             );
             Ok(())

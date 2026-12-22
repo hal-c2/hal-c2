@@ -9,6 +9,7 @@ import { flowsSection } from "./flows.ts";
 import type { MermaidDiagrams } from "../mermaidDiagrams.ts";
 import { projectSearchSection } from "./projectSearch.ts";
 import { plannerSection } from "./planner.ts";
+import { reviewsSection } from "./reviews.ts";
 import { pluginsSection, type PluginsPageHost } from "./plugins.ts";
 import { projectsSection } from "./projects.ts";
 import { providersSection } from "./providers.ts";
@@ -72,6 +73,7 @@ export function registerSettingsSections(
   sections.register("resourceMonitor", resourceMonitorSection);
   sections.register("plugins", (host) => pluginsSection(host, options.plugins));
   sections.register("planner", plannerSection);
+  sections.register("reviews", reviewsSection);
   sections.register("providers", providersSection);
   sections.register("usage", (host) => usageSection(host, options.usageView));
   sections.register("usageLimits", usageLimitsSection);

@@ -2326,8 +2326,11 @@ defmodule HalC2.Acp do
     end
   end
 
-  # What a connection's failures name the agent as: a thread's runtime's names.
-  defp program(id), do: if(driver(id) == @registry, do: "ACP", else: label(id))
+  @doc """
+  What a connection to instance `id`'s agent names it in its failures, as a thread's
+  runtime does (`HalC2.JsonRpc.Connection`'s `:program`): a registry agent is "ACP".
+  """
+  def program(id), do: if(driver(id) == @registry, do: "ACP", else: label(id))
 
   # An agent that dies as it starts stops its connection before the call reaches it.
   defp initialize(conn, false, timeout),
