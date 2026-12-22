@@ -8,7 +8,7 @@ const LOCAL = { id: "local", label: "This machine", local: true, online: true } 
 
 const entry = (overrides: Partial<PluginEntry> = {}) =>
   ({
-    id: "code-review",
+    id: "audit-plugin",
     name: "Code review",
     version: "1.0.0",
     revision: "r1",
@@ -62,12 +62,13 @@ function world() {
     openThread: () => {},
     selected: () => {},
     marksChanged: () => {},
+    openReview: () => undefined,
   });
   const show = async () => {
     parts.attach(port);
     await parts.settled();
     publish([entry()]);
-    parts.select("code-review/reviews@1.0.0");
+    parts.select("audit-plugin/reviews@1.0.0");
     await parts.settled();
   };
   return {

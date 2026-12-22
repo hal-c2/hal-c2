@@ -1,7 +1,7 @@
 defmodule HalC2.LoginShell do
   @moduledoc """
   The environment an MC started by a service manager or a desktop launcher is missing:
-  the search path, certificate settings, SSH agent and mise record the user's login
+  the search path, certificate settings, SSH agent, JDK and mise record the user's login
   shell sets up, a `HOME` from the user's account, and on Linux the session bus. Boot
   (`HalC2.Application`) puts it into the MC's own environment, which every command the
   MC starts inherits.
@@ -32,8 +32,9 @@ defmodule HalC2.LoginShell do
   @timeout 5_000
   @retry_timeout 20_000
 
-  # Kept when the MC has them; taken from the login shell when it has not.
-  @filled ~w(SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS SSH_AUTH_SOCK)
+  # Kept when the MC has them; taken from the login shell when it has not. JAVA_HOME is
+  # the JDK the Android emulator and Gradle need (upstream #22856).
+  @filled ~w(SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS SSH_AUTH_SOCK JAVA_HOME)
 
   @type env :: %{String.t() => String.t()}
 
