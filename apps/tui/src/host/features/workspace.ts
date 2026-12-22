@@ -1,6 +1,7 @@
 import type { PreviewSessionSnapshot, ProjectScript, ThreadId } from "@hal-c2/contracts";
 import { createComputed, createRoot } from "opentui-qml";
 
+import { checkoutsOf, removeCheckouts, renameCheckouts } from "../projectCheckouts.ts";
 import { plainText, type StyledText } from "../styledText.ts";
 import { errorText, payloadField, type Feature, type FeatureKit } from "./kit.ts";
 
@@ -45,61 +46,53 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
 
   // --- project ---------------------------------------------------------------
 
-  const rename = () => {
-    const current = project();
+  const rename = (projectId?: string) => {
+    const current = projectId === undefined ? project() : projectById(projectId);
     if (!current) return;
+    const checkouts = checkoutsOf(store.getState().shell?.projects ?? [], current);
     kit.ask({
       label: "project name",
       value: current.title,
       onSubmit: (title) => {
-        if (title === "" || title === current.title) return;
-        void kit.track(
-          client.updateProject(current.id, { title }).then(
-            () => kit.status(`Project renamed to ${title}.`, "success"),
-            (error: unknown) => kit.status(`Rename failed: ${errorText(error)}`, "error"),
-          ),
-        );
+        if (title !== "" && title === current.title) return;
+        void kit.track(renameCheckouts(kit, checkouts, title, errorText));
       },
     });
   };
 
-  /** Ask, then remove `projectId` (the current project without one). */
+  const projectById = (id: string) =>
+    store.getState().shell?.projects.find((candidate) => candidate.id === id) ?? null;
+
+  /** Ask, then remove `projectId` (the current project without one) from every machine. */
   const remove = (projectId?: string) => {
-    const current =
-      projectId === undefined
-        ? project()
-        : (store.getState().shell?.projects.find((candidate) => candidate.id === projectId) ??
-          null);
+    const current = projectId === undefined ? project() : projectById(projectId);
     if (!current) return;
-    const threads = (store.getState().shell?.threads ?? []).filter(
-      (thread) => thread.projectId === current.id,
+    const state = store.getState();
+    const checkouts = checkoutsOf(state.shell?.projects ?? [], current);
+    const ids = new Set(checkouts.map((checkout) => checkout.id));
+    const threads = (state.shell?.threads ?? []).filter((thread) =>
+      ids.has(thread.projectId),
     ).length;
+    const several = checkouts.length > 1;
+    const clears =
+      threads === 0
+        ? "It has no threads."
+        : `Clears its ${threads} thread${threads === 1 ? " and its" : "s and their"} conversation history.`;
     kit.menu({
-      title: `remove ${current.title}? its files on disk are kept`,
+      title: `remove ${current.title}${several ? " everywhere" : ""}? its files on disk are kept`,
       options: [
         { label: `Keep ${current.title}`, description: "Change nothing.", value: "keep" },
         {
-          label: `Remove ${current.title}`,
-          description:
-            threads === 0
-              ? "It has no threads."
-              : `Clears its ${threads} thread${threads === 1 ? " and its" : "s and their"} conversation history.`,
+          label: `Remove ${current.title}${several ? " everywhere" : ""}`,
+          description: several
+            ? `Removes its ${checkouts.length} checkouts on ${checkouts.map((checkout) => checkout.machine ?? "this machine").join(" and ")}. ${clears}`
+            : clears,
           value: "remove",
         },
       ],
       onChoose: (choice) => {
         if (choice !== "remove") return;
-        void kit.track(
-          client.deleteProject(current.id).then(
-            () =>
-              kit.status(
-                `Removed ${current.title}; ${current.workspaceRoot} is untouched.`,
-                "success",
-              ),
-            (error: unknown) =>
-              kit.status(`Failed to remove project: ${errorText(error)}`, "error"),
-          ),
-        );
+        void kit.track(removeCheckouts(kit, checkouts, current.title, errorText));
       },
     });
   };
