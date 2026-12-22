@@ -757,6 +757,11 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly snoozeThread: (threadId: ThreadId, snoozedUntil: string) => Promise<void>;
   readonly unsnoozeThread: (threadId: ThreadId) => Promise<void>;
   readonly stopSession: (threadId: ThreadId) => Promise<void>;
+  /**
+   * `worktreeSetup.retry`: runs a failed workspace preparation again for the same run. False
+   * when the MC has nothing to retry (the setup is gone, running, or already past the worktree).
+   */
+  readonly retryWorktreeSetup: (threadId: ThreadId) => Promise<boolean>;
   readonly revertCheckpoint: (threadId: ThreadId, turnCount: number) => Promise<void>;
   /** Live git status for a worktree (folded from the snapshot/local/remote stream). */
   readonly subscribeVcsStatus: (
@@ -1403,6 +1408,11 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
 
     stopSession: (threadId) =>
       runtime.runPromise(stopThreadSession({ threadId }).pipe(Effect.asVoid)),
+
+    retryWorktreeSetup: (threadId) =>
+      runtime
+        .runPromise(request(WS_METHODS.worktreeSetupRetry, { threadId }))
+        .then((result) => result.retried),
 
     revertCheckpoint: (threadId, turnCount) =>
       runtime.runPromise(

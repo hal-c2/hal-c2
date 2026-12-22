@@ -18,6 +18,7 @@ import type { Row } from "../sidebar.logic.ts";
 import { projectLabel, type TuiThreadShell } from "../orchestrationV2Adapter.ts";
 import type { Store } from "../store.ts";
 import { THEME } from "../theme.ts";
+import { workspacePreparationFailed } from "../workspacePreparation.ts";
 import { buildThreadContextMenuItems, type ThreadContextMenuAction } from "../threadMenu.logic.ts";
 import type { TuiMode, TuiSize } from "./layoutState.ts";
 import type { PaletteCommand } from "./paletteState.ts";
@@ -452,6 +453,17 @@ export function createThreadActions(ctx: ThreadActionsContext) {
       }
       list.push({ id: "delete", title: "Delete thread", action: "thread.delete", payload });
       list.push({ id: "stop", title: "Stop session", action: "thread.stop", payload });
+      // The failure shows in the timeline; this is the way back in. The entry goes with it.
+      const open = store.getState().detail;
+      if (open?.id === thread.id && workspacePreparationFailed(open)) {
+        list.push({
+          id: "retry-workspace",
+          title: "Retry workspace preparation",
+          keywords: "worktree setup failed again",
+          action: "thread.retry-workspace",
+          payload,
+        });
+      }
     }
     // The thread list's project scope (the old sidebar's project picker).
     const scopeId = store.getState().projectScopeId;
@@ -607,6 +619,25 @@ export function createThreadActions(ctx: ThreadActionsContext) {
         const thread = threadFromPayload(payload);
         if (thread)
           report(client.stopSession(thread.id as never), "Session stopped.", "Stop failed");
+        return true;
+      }
+      case "thread.retry-workspace": {
+        const thread = threadFromPayload(payload);
+        if (!thread) return true;
+        if (ctx.offline()) {
+          store.setStatus("Retry failed: the environment is offline.", "error");
+          return true;
+        }
+        void client.retryWorktreeSetup(thread.id as never).then(
+          (retried) =>
+            retried
+              ? store.setStatus("Retrying the preparation.", "success")
+              : store.setStatus(
+                  "Nothing to retry: the preparation is not waiting on you.",
+                  "warning",
+                ),
+          (error: unknown) => store.setStatus(`Retry failed: ${errorText(error)}`, "error"),
+        );
         return true;
       }
       case "thread.copy": {
