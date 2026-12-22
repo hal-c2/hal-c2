@@ -835,13 +835,40 @@ defmodule HalC2.PluginsTest do
     assert {:ok, %{"content" => "notes 1"}} = main_page("notes")
   end
 
-  # Loading the new version made the running one the module's old code; a process still
-  # in it keeps that code from being purged, so the refused version stayed the current
-  # code. The last good version is loaded again, and the process in it is stopped.
-  test "a refused update leaves the old version's code loaded while a process runs in it" do
+  # An update of a plugin that runs compiles without loading, so a refused one touches
+  # neither the version that runs nor what runs in it.
+  test "a refused update leaves the old version's code loaded and what runs in it alone" do
     code_package("busy", "1", [{"a.ex", busy_source("1")}])
     Plugins.handle("rescan", %{})
     assert {:ok, _} = Plugins.handle("enable", %{"id" => "busy", "acceptPermissions" => []})
+
+    me = self()
+    {waiter, ref} = spawn_monitor(fn -> busy(:wait, [me]) end)
+    assert_receive {:parked, ^waiter}
+
+    code_package("busy", "2", [
+      {"a.ex", busy_source("2")},
+      {"b.ex", "defmodule HalC2PluginsTest.Broken do\n  def broken(, do: :x\nend\n"}
+    ])
+
+    Plugins.handle("rescan", %{})
+    assert %{"version" => "1", "reloadError" => error} = listed("busy")
+    assert error =~ "b.ex"
+    assert "1" = busy(:version, [])
+    send(waiter, :go)
+    assert_receive {:DOWN, ^ref, :process, ^waiter, :normal}
+  end
+
+  # An update of a plugin that does not run compiles in the MC. Loading the new version
+  # made the last good one the module's old code; a process still in it keeps that code
+  # from being purged, so the refused version stayed the current code. The last good
+  # version is loaded again, and the process in it is stopped.
+  test "a refused update of a plugin that failed to start leaves its last good code loaded" do
+    fails = "def start_link(_settings), do: {:error, :never}"
+    code_package("busy", "1", [{"a.ex", busy_source("1", fails)}])
+    Plugins.handle("rescan", %{})
+    assert {:ok, _} = Plugins.handle("enable", %{"id" => "busy", "acceptPermissions" => []})
+    assert %{"status" => "failed"} = listed("busy")
     assert "1" = busy(:version, [])
 
     me = self()
@@ -865,6 +892,123 @@ defmodule HalC2.PluginsTest do
     Plugins.handle("rescan", %{})
     assert %{"version" => "3", "reloadError" => nil} = listed("busy")
     assert "3" = busy(:version, [])
+  end
+
+  # A message handled while the new version compiles runs the old version's code on the
+  # old version's state (hal-c2/hal-c2#3618). The new version's second source holds the
+  # compile until the test lets it go, once its first, the process's module, compiled.
+  test "a process of the version before runs only its own code until the update stops it" do
+    old = enable_tally()
+    gate = gate()
+    tally("2", [gate_source(gate)])
+    update = Task.async(fn -> Plugins.handle("rescan", %{}) end)
+    compiling = compiling(gate)
+
+    assert {"1", 1} = GenServer.call(old, :add)
+    assert {"1", 2} = GenServer.call(old, :add)
+
+    # The host answers while it compiles, and lists what runs.
+    assert %{"version" => "1", "status" => "running"} = listed("tally")
+
+    ref = Process.monitor(old)
+    go(compiling)
+    assert {:ok, _} = Task.await(update)
+
+    assert_received {:DOWN, ^ref, :process, ^old, :shutdown}
+    assert_receive {:tally, "2", new}
+    assert {"2", 1} = GenServer.call(new, :add)
+
+    assert %{"version" => "2", "status" => "running", "restarts" => 0, "reloadError" => nil} =
+             listed("tally")
+  end
+
+  test "an update that does not compile leaves the version before running where it was" do
+    old = enable_tally()
+    gate = gate()
+    assert {"1", 1} = GenServer.call(old, :add)
+
+    tally("2", [
+      gate_source(gate),
+      {"c.ex", "defmodule HalC2PluginsTest.Broken do\n  def broken(, do: :x\nend\n"}
+    ])
+
+    update = Task.async(fn -> Plugins.handle("rescan", %{}) end)
+    compiling = compiling(gate)
+    assert {"1", 2} = GenServer.call(old, :add)
+    go(compiling)
+    assert {:ok, _} = Task.await(update)
+
+    assert %{"version" => "1", "status" => "running", "restarts" => 0, "reloadError" => error} =
+             listed("tally")
+
+    assert error =~ "c.ex"
+    assert {"1", 3} = GenServer.call(old, :add)
+    refute_received {:tally, _, _}
+  end
+
+  test "a second update that comes while the first compiles is the version that runs" do
+    old = enable_tally()
+    gate = gate()
+    tally("2", [gate_source(gate)])
+    first = Task.async(fn -> Plugins.handle("rescan", %{}) end)
+    compiling = compiling(gate)
+
+    tally("3", [])
+    second = rescan_heard()
+    assert {"1", 1} = GenServer.call(old, :add)
+    go(compiling)
+
+    for update <- [first, second], do: assert({:ok, _} = Task.await(update))
+    assert_received {:tally, "3", new}
+    refute_received {:tally, _, _}
+    assert {"3", 1} = GenServer.call(new, :add)
+    assert %{"version" => "3", "restarts" => 0, "reloadError" => nil} = listed("tally")
+  end
+
+  test "a plugin turned off while its update compiles stays off, and turns on as the update" do
+    old = enable_tally()
+    gate = gate()
+    tally("2", [gate_source(gate)])
+    update = Task.async(fn -> Plugins.handle("rescan", %{}) end)
+    compiling = compiling(gate)
+
+    assert {:ok, %{"enabled" => false}} = Plugins.handle("disable", %{"id" => "tally"})
+    refute Process.alive?(old)
+    go(compiling)
+    assert {:ok, _} = Task.await(update)
+    assert %{"version" => "2", "status" => "disabled"} = listed("tally")
+    refute_received {:tally, _, _}
+
+    enabling =
+      Task.async(fn ->
+        Plugins.handle("enable", %{"id" => "tally", "acceptPermissions" => []})
+      end)
+
+    gate |> compiling() |> go()
+    assert {:ok, %{"version" => "2", "status" => "running"}} = Task.await(enabling)
+    assert_received {:tally, "2", new}
+    assert {"2", 1} = GenServer.call(new, :add)
+  end
+
+  test "a host that dies while an update compiles comes back on the update" do
+    old = enable_tally()
+    gate = gate()
+    tally("2", [gate_source(gate)])
+    {update, ref} = spawn_monitor(fn -> Plugins.handle("rescan", %{}) end)
+    compiling = compiling(gate)
+
+    Process.exit(Process.whereis(Plugins), :kill)
+    assert_receive {:DOWN, ^ref, :process, ^update, {:killed, _}}
+
+    # Its first scan compiles the update again, with nothing of the version before running.
+    again = compiling(gate)
+    refute Process.alive?(old)
+    go(again)
+    assert %{"version" => "2", "status" => "running"} = listed("tally")
+    assert_received {:tally, "2", new}
+    go(compiling)
+    assert {"2", 1} = GenServer.call(new, :add)
+    refute_received {:tally, _, _}
   end
 
   # The version that still runs declares `threadsStay`; the update that failed to load
@@ -1635,16 +1779,94 @@ defmodule HalC2.PluginsTest do
     """
   end
 
+  # The plugin "tally", version 1, running; its process, which counts the `:add` it is
+  # called with and tells the test when it starts. Version 1 keeps the bare count, a
+  # later one a map: neither's code runs on the other's state.
+  defp enable_tally do
+    Process.register(self(), :plugins_test)
+    tally("1", [])
+    Plugins.handle("rescan", %{})
+    assert {:ok, _} = Plugins.handle("enable", %{"id" => "tally", "acceptPermissions" => []})
+    assert_receive {:tally, "1", pid}
+    pid
+  end
+
+  defp tally(version, more) do
+    {state, count, next} =
+      if version == "1",
+        do: {"0", "count", "count + 1"},
+        else: {"%{count: 0}", "%{count: count} = state", "%{state | count: count + 1}"}
+
+    code_package("tally", version, [
+      {"a.ex",
+       """
+       defmodule HalC2PluginsTest.Tally do
+         @behaviour HalC2.Plugins.Extension
+         use GenServer
+
+         def start_link(_settings), do: GenServer.start_link(__MODULE__, nil)
+         def call(method, _input, _context), do: {:error, "no method " <> method}
+
+         def init(nil) do
+           send(:plugins_test, {:tally, "#{version}", self()})
+           {:ok, #{state}}
+         end
+
+         def handle_call(:add, _from, #{count}),
+           do: {:reply, {"#{version}", count + 1}, #{next}}
+       end
+       """}
+      | more
+    ])
+  end
+
+  # A source that tells the test it is being compiled and waits to go on, over a socket:
+  # it may be compiled in a VM of its own.
+  defp gate do
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    listener
+  end
+
+  defp gate_source(listener) do
+    {:ok, port} = :inet.port(listener)
+
+    {"b.ex",
+     """
+     defmodule HalC2PluginsTest.Gate do
+       {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, #{port}, [:binary, active: false])
+       {:ok, "go"} = :gen_tcp.recv(socket, 2)
+     end
+     """}
+  end
+
+  defp compiling(listener) do
+    {:ok, socket} = :gen_tcp.accept(listener, 60_000)
+    socket
+  end
+
+  defp go(socket), do: :ok = :gen_tcp.send(socket, "go")
+
+  # A rescan the host has been asked for by the time this returns.
+  defp rescan_heard do
+    host = Process.whereis(Plugins)
+    :erlang.trace(host, true, [:receive])
+    task = %{pid: pid} = Task.async(fn -> Plugins.handle("rescan", %{}) end)
+    assert_receive {:trace, ^host, :receive, {:"$gen_call", {^pid, _}, :rescan}}
+    :erlang.trace(host, false, [:receive])
+    task
+  end
+
   # Calls the package's module, which only exists once the test has loaded it.
   defp busy(function, args), do: apply(Module.concat(HalC2PluginsTest, Busy), function, args)
 
   # A plugin whose `wait/1` parks the caller in this version's own code.
-  defp busy_source(version) do
+  defp busy_source(version, more \\ "") do
     """
     defmodule HalC2PluginsTest.Busy do
       @behaviour HalC2.Plugins.Extension
 
       def version, do: #{inspect(version)}
+      #{more}
       def wait(parent) do
         send(parent, {:parked, self()})
 
