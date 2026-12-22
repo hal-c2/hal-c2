@@ -11,7 +11,7 @@ import HalC2.Bricks
 // agents, their models and the repositories come from the plugin's `settings`
 // call; everything is saved together, and what the plugin refuses stays
 // unsaved with its reason.
-ColumnLayout {
+Column {
     id: settings
 
     property var plugin
@@ -119,13 +119,26 @@ ColumnLayout {
         onPicked: value => settings.toggleRepository(value)
     }
 
-    Label {
-        Layout.fillWidth: true
+    RowLayout {
+        width: parent.width
         visible: !settings.loaded || settings.problem.length > 0
-        text: settings.problem.length > 0 ? qsTr("The settings could not be read: %1").arg(settings.problem) : qsTr("Loading…")
-        color: settings.problem.length > 0 ? settings.errorColor : settings.muted
-        wrapMode: Text.Wrap
-        font.pixelSize: Theme.type.body.size
+        spacing: Theme.space.xs
+
+        StatusIcon {
+            visible: !settings.loaded && settings.problem.length === 0
+            name: "circle-dashed"
+            motion: "spin"
+            size: Theme.icon.sm
+            color: settings.muted
+        }
+
+        Label {
+            Layout.fillWidth: true
+            text: settings.problem.length > 0 ? qsTr("The settings could not be read: %1").arg(settings.problem) : qsTr("Loading…")
+            color: settings.problem.length > 0 ? settings.errorColor : settings.muted
+            wrapMode: Text.Wrap
+            font.pixelSize: Theme.type.body.size
+        }
     }
 
     ColumnLayout {
@@ -136,7 +149,7 @@ ColumnLayout {
         readonly property var models: provider?.models ?? []
         readonly property var modelEntry: models.find(each => each.slug === settings.values.model) ?? models.find(each => each.isDefault) ?? models[0] ?? null
 
-        Layout.fillWidth: true
+        width: parent.width
         visible: settings.loaded
         spacing: Theme.space.xl
 
@@ -465,7 +478,7 @@ ColumnLayout {
             Repeater {
                 model: settings.followed
 
-                delegate: ColumnLayout {
+                delegate: Column {
                     id: own
 
                     required property string modelData
@@ -474,7 +487,7 @@ ColumnLayout {
                     spacing: Theme.space.xs
 
                     Label {
-                        Layout.fillWidth: true
+                        width: parent.width
                         color: settings.muted
                         wrapMode: Text.Wrap
                         font.pixelSize: Theme.type.meta.size
@@ -483,8 +496,8 @@ ColumnLayout {
 
                     ShellTextArea {
                         objectName: "maintenanceSetting:instructions:" + own.modelData
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: Math.max(60, implicitHeight)
+                        width: parent.width
+                        height: Math.max(60, implicitHeight)
                         text: (settings.values.instructions ?? {})[own.modelData] ?? ""
                         Accessible.name: qsTr("Instructions for %1").arg(own.modelData)
                         onTextChanged: if (activeFocus)
@@ -547,6 +560,14 @@ ColumnLayout {
                 text: qsTr("Discard changes")
                 enabled: settings.dirty && !settings.saving
                 onClicked: settings.reset()
+            }
+
+            StatusIcon {
+                visible: settings.saving
+                name: "circle-dashed"
+                motion: "spin"
+                size: Theme.icon.sm
+                color: settings.muted
             }
 
             ShellButton {

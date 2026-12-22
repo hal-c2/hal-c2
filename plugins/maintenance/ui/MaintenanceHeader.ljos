@@ -102,6 +102,15 @@ Rectangle {
             Layout.fillWidth: true
             spacing: 8
 
+            StatusIcon {
+                Layout.alignment: Align.VCenter
+                visible: header.status === "running" || header.status === "publishing" || header.publishing
+                name: "circle-dashed"
+                motion: "spin"
+                size: Theme.icon.sm
+                color: Theme.palette.color("accent", "#3b82f6")
+            }
+
             Text {
                 Layout.alignment: Align.VCenter
                 objectName: "maintenanceHeaderTitle"
