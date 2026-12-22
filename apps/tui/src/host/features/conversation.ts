@@ -84,7 +84,8 @@ export function createConversationFeature(kit: FeatureKit): Feature {
    * (clusterClient.ts), so its id is all a link needs. Like the desktop's
    * `located`, the machine the link names is where it lived, not where to look.
    * One that moved to a machine this terminal cannot reach is not listed, but
-   * the cluster knows where it went (`movedAway`), and the user is told.
+   * the cluster knows where it went (`movedAway`), and the user is told; one on a
+   * machine still loading its list is not listed yet either, and says so.
    */
   const openThreadLink = (url: string): boolean => {
     const link = parseThreadLink(url);
@@ -94,7 +95,16 @@ export function createConversationFeature(kit: FeatureKit): Feature {
     const away = shell?.movedAway?.find((row) => row.id === link.threadId)?.movedTo;
     if (listed) kit.dispatch("thread.open", { key: threadKey(link.threadId) });
     else if (away) {
-      kit.status(`Thread on another machine: ${away.label} can't be reached from here.`, "warning");
+      // A machine that is connected but has sent no list yet will list it in a moment.
+      const loading = shell?.machines?.some(
+        (machine) => machine.id === away.environmentId && machine.online,
+      );
+      kit.status(
+        loading
+          ? `Thread on another machine: ${away.label} is still loading, try again in a moment.`
+          : `Thread on another machine: ${away.label} can't be reached from here.`,
+        "warning",
+      );
     } else kit.status("Thread no longer available.", "warning");
     return true;
   };
