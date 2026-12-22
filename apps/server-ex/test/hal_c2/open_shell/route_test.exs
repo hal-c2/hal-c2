@@ -51,7 +51,7 @@ defmodule HalC2.OpenShell.RouteTest do
         bare = %{env: %{}, args: [], plugin?: false}
 
         assert {:error, named} = Route.pick(driver, Map.put(bare, :proxied, proxied), key)
-        assert named =~ "Pick #{proxied} as the review agent in Settings → Code review"
+        assert named =~ "Pick #{proxied} as the review agent in Settings › Code review"
         assert named =~ "or set #{key} in this provider's environment"
 
         assert {:error, plain} = Route.pick(driver, bare, key)

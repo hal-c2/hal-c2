@@ -12,15 +12,12 @@ defmodule HalC2.Codex.Installation do
   Subscribers get `{:hal_c2_provider_install, instance, state}`
   (`ProviderInstallState`) on every change.
 
-  An instance with a `binaryPath` runs that. Otherwise it runs the `codex` on the
-  MC's PATH, unless that is a native binary without its `codex-code-mode-host`
-  beside it, whose every Code Mode call would fail: then the managed Codex, when
-  one is installed. Launchers (scripts, version-manager shims) find their own
-  payloads and are run as they are.
+  An instance with a `binaryPath` runs that. Otherwise it runs the first installed
+  Codex that works, of which the managed one is a candidate (`HalC2.ProviderCli`).
 
-  At boot, a managed Codex older than the pin is updated in the background, unless
-  the PATH's Codex is the one in use. Threads keep running on the installed Codex
-  until the new one is verified and active; a failed update leaves it in place.
+  At boot, a managed Codex older than the pin is updated in the background when an
+  instance runs it. Threads keep running on the installed Codex until the new one is
+  verified and active; a failed update leaves it in place.
 
   Test seams (application env): `:codex_release` (a release map, or `:none`) and
   `:codex_download_timeout_ms` (45 minutes).
@@ -30,6 +27,7 @@ defmodule HalC2.Codex.Installation do
 
   require Logger
 
+  alias HalC2.ProviderCli
   alias HalC2.ProviderInstall
 
   @version "0.166.0"
@@ -69,8 +67,6 @@ defmodule HalC2.Codex.Installation do
 
   @disk "Could not install Codex. Check disk space and directory access, then try again."
   @connection "Check your internet connection"
-  # Launchers that dispatch by their own name to a Codex they install elsewhere.
-  @launchers ~w(volta-shim mise aqua-proxy)
   # Tests name a `codex` that is not there (config/test.exs), so none runs this machine's.
   @default_command Application.compile_env(
                      :hal_c2,
@@ -91,85 +87,33 @@ defmodule HalC2.Codex.Installation do
 
   @doc """
   The command instance `instance` runs Codex with: `default` (`codex app-server`
-  unless `:codex_command` says otherwise) or its `binaryPath`, with the managed
-  Codex in place of a PATH `codex` that lacks its Code Mode host.
+  unless `:codex_command` says otherwise) with the installed Codex that runs
+  (`HalC2.ProviderCli.command/2`), or its `binaryPath`.
   """
-  def command(instance, default \\ nil) do
-    default = default || default_command()
-    cmd = HalC2.Settings.instance_command(instance, default)
-
-    if HalC2.Settings.instance_setting(instance, "binaryPath") == nil,
-      do: pick(cmd),
-      else: cmd
-  end
-
-  defp pick([exe | args] = cmd) do
-    if Path.basename(exe, ".exe") == "codex" and not local_usable?(exe) do
-      case active() do
-        {:ok, found} -> [found.executable | args]
-        _ -> cmd
-      end
-    else
-      cmd
-    end
-  end
-
-  defp pick(cmd), do: cmd
-
-  # The PATH's Codex can run Code Mode: a launcher, or a native binary with its host.
-  defp local_usable?(exe) do
-    with path when is_binary(path) <- System.find_executable(exe) do
-      real = real_path(path)
-
-      not String.starts_with?(real, managed_dir() <> "/") and
-        (Path.basename(real, ".exe") in @launchers or launcher?(real) or
-           ProviderInstall.executable?(
-             Path.join(Path.dirname(real), "codex-code-mode-host" <> Path.extname(real))
-           ))
-    else
-      _ -> false
-    end
-  end
-
-  # A script (`#!`), or on Windows anything but an `.exe`, finds its own Codex. Reads
-  # two bytes of the PATH's own `codex`.
-  # sobelow_skip ["Traversal.FileModule"]
-  defp launcher?(path) do
-    if match?({"win32", _}, platform()) do
-      Path.extname(path) != ".exe"
-    else
-      case File.open(path, [:read, :binary], &IO.binread(&1, 2)) do
-        {:ok, "#!"} -> true
-        _ -> false
-      end
-    end
-  end
+  def command(instance, default \\ nil),
+    do:
+      ProviderCli.command(
+        instance,
+        HalC2.Settings.instance_command(instance, default || default_command())
+      )
 
   @doc """
-  Which file `cmd`'s executable is: its real path, size and modification time, or nil
-  when it names nothing on the PATH. A thread's app-server is replaced when this
-  changes, so a Codex upgraded in place or another one earlier on the PATH runs the
-  thread's next turn, not the copy the thread first started.
+  Which file the Codex that `cmd`, a command of `instance`, starts is: its real path, size
+  and modification time, or nil when it names nothing on the PATH. A thread's app-server
+  is replaced when this changes, so a Codex upgraded in place or another one earlier on
+  the PATH runs the thread's next turn, not the copy the thread first started.
   """
-  # sobelow_skip ["Traversal.FileModule"]
-  def fingerprint([exe | _]) do
+  def fingerprint(instance, [exe | _]) do
     with path when is_binary(path) <- System.find_executable(exe),
-         real = real_path(path),
-         {:ok, %File.Stat{size: size, mtime: mtime}} <- File.stat(real, time: :posix) do
+         {real, _inode, size, mtime, _ctime} <-
+           instance |> ProviderCli.target(path) |> ProviderCli.identity() do
       {real, size, mtime}
     else
       _ -> nil
     end
   end
 
-  def fingerprint(_cmd), do: nil
-
-  defp real_path(path) do
-    case :file.read_link_all(path) do
-      {:ok, target} -> real_path(Path.expand(to_string(target), Path.dirname(path)))
-      _ -> path
-    end
-  end
+  def fingerprint(_instance, _cmd), do: nil
 
   @doc "The active managed Codex: `{:ok, %{executable, version, dir}}`, `:none` or `{:error, detail}`."
   # `active.json` is the MC's own, and the version it names must look like one, so it
@@ -189,7 +133,7 @@ defmodule HalC2.Codex.Installation do
 
   @doc "Whether `path` is inside the managed Codex installation."
   def managed?(path) when is_binary(path),
-    do: String.starts_with?(real_path(Path.expand(path)), managed_dir() <> "/")
+    do: String.starts_with?(ProviderCli.real_path(Path.expand(path)), managed_dir() <> "/")
 
   def managed?(_path), do: false
 
@@ -356,12 +300,17 @@ defmodule HalC2.Codex.Installation do
     }
 
     # A raised pin reaches an installation in use: update it in the background.
-    default = default_command()
-
-    if release && installed && older?(installed, release.version) && managed?(hd(pick(default))),
-      do: send(self(), :update)
+    # Which Codex runs can take a check of each, so the service does not wait for it.
+    if release && installed && older?(installed, release.version) do
+      server = self()
+      Task.start(fn -> if runs_managed?(), do: send(server, :update) end)
+    end
 
     {:ok, %{state: state, watchers: %{}, op: nil}}
+  end
+
+  defp runs_managed? do
+    Enum.any?(["codex" | HalC2.Settings.instances_of("codex")], &managed?(hd(command(&1))))
   end
 
   defp older?(installed, pinned) do

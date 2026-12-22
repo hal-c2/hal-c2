@@ -798,6 +798,7 @@ source-control/agent-code-review.feature: The reviews page shows which machine r
 source-control/agent-code-review.feature: The reviews page starts a queued review now
 source-control/agent-code-review.feature: The settings offer each source control host
 source-control/agent-code-review.feature: The user starts a review from the reviews page
+source-control/commit-and-generated-messages.feature: Commit finishes a merge resolved entirely in favour of the current branch
 source-control/pull-request-review.feature: A finger resting on a link on the phone is not offered a Ctrl-click
 source-control/pull-request-review.feature: A finger resting on a pull request link on the phone brings up no hover card
 source-control/pull-request-review.feature: A link in a pull request's text shows where it goes before it opens
@@ -1396,6 +1397,11 @@ timeline/tool-calls.feature: A tool call shows how it ended [failed, Failed]
 timeline/tool-calls.feature: A tool call shows how it ended [is still running, Running]
 timeline/tool-calls.feature: A tool call shows how it ended [was declined by the user, Declined]
 timeline/tool-calls.feature: A tool call shows how it ended [was interrupted, Stopped]
+timeline/tool-calls.feature: A tool call that finished carries no mark
+timeline/tool-calls.feature: A tool call that is running, failed or stopped is told apart from a finished one [failed, failed, Failed]
+timeline/tool-calls.feature: A tool call that is running, failed or stopped is told apart from a finished one [is still running, under way, Running]
+timeline/tool-calls.feature: A tool call that is running, failed or stopped is told apart from a finished one [was declined by the user, stopped, Declined]
+timeline/tool-calls.feature: A tool call that is running, failed or stopped is told apart from a finished one [was interrupted, stopped, Stopped]
 timeline/tool-calls.feature: A tool call's icon says what kind of work it was [asked for approval, message-circle]
 timeline/tool-calls.feature: A tool call's icon says what kind of work it was [called an MCP tool, wrench]
 timeline/tool-calls.feature: A tool call's icon says what kind of work it was [changed a file, square-pen]

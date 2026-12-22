@@ -51,7 +51,7 @@ const shopProject = (ctx: EnvTurnWorld, title: string): ShopProject => {
 
 const NOTICE_TITLE = "Project environment not loaded";
 const UNTRUSTED =
-  "The project is not trusted, so mise and direnv were not run. Trust it under Settings → Project to load its environment.";
+  "The project is not trusted, so mise and direnv were not run. Trust it under Settings › Project to load its environment.";
 
 /**
  * The notice the MC puts on a run for the project's environment, or null: only mise and

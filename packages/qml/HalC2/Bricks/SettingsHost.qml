@@ -43,6 +43,8 @@ Loader {
             return mcpConnectorsSettings;
         case "SandboxSettings":
             return sandboxSettings;
+        case "SecretsSettings":
+            return secretsSettings;
         case "ScheduledTasksSettings":
             return scheduledTasksSettings;
         case "SourceControlSettings":
@@ -85,6 +87,7 @@ Loader {
     Component { id: integrationsSettings; IntegrationsSettings {} }
     Component { id: mcpConnectorsSettings; McpConnectorsSettings {} }
     Component { id: sandboxSettings; SandboxSettings {} }
+    Component { id: secretsSettings; SecretsSettings {} }
     Component { id: scheduledTasksSettings; ScheduledTasksSettings {} }
     Component { id: sourceControlSettings; SourceControlSettings {} }
     Component { id: storageSettings; StorageSettings {} }

@@ -3,7 +3,7 @@
 Adds coding agents from the official
 [ACP Registry](https://agentclientprotocol.com/get-started/registry) as
 providers: HAL-C2 installs the one you pick on the machine that runs it and
-runs it over ACP. A registry agent is on once you add it in Settings →
+runs it over ACP. A registry agent is on once you add it in Settings ›
 Providers. How to use it is in
 [docs/user/acp-registry.md](../../docs/user/acp-registry.md); what it does, scenario by
 scenario, is in
@@ -11,7 +11,7 @@ scenario, is in
 
 It is a bundled MC plugin package: it ships with HAL-C2, and copying the
 folder into an MC's `plugins` folder replaces the bundled copy. Turning it off
-takes every registry agent out of every model picker and leaves the agents you added in Settings → Providers marked unavailable; their threads stay readable, and a new turn in one is refused
+takes every registry agent out of every model picker and leaves the agents you added in Settings › Providers marked unavailable; their threads stay readable, and a new turn in one is refused
 naming the missing provider.
 
 ## The package

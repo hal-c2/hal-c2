@@ -75,7 +75,7 @@ CA_CERT="-----BEGIN CERTIFICATE-----
 A quoted value may span lines. The service's own `PATH`, its home and the address it
 answers on cannot be set there; use `--home-dir` and `--lan` for the last two. Nor can
 variables that choose a folder, such as `HOME`, `XDG_DATA_HOME` or `HAL_C2_TMPDIR`; the
-folder for temporary files is in Settings > Storage.
+folder for temporary files is in Settings › Storage.
 
 ## Drive threads from a script
 
@@ -155,7 +155,7 @@ the same files, such as the desktop app's or a previous one still stopping.
 `systemctl --user status hal-c2.service` names its process. The service comes up
 once that MC stops.
 
-On macOS, check **System Settings → General → Login Items** if the service no
+On macOS, check **System Settings › General › Login Items** if the service no
 longer starts at login. If agent work cannot access Desktop, Documents, or
 Downloads, it may need Full Disk Access for the executable listed in
 `ProgramArguments` in

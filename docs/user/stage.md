@@ -38,4 +38,4 @@ composer switches between them.
 
 Each thread keeps its own tabs in the centre, its layout, and whether the
 timeline is hidden, across restarts. All of these are commands in the command
-palette (search "Stage") and can be rebound in **Settings → Keybindings**.
+palette (search "Stage") and can be rebound in **Settings › Keybindings**.

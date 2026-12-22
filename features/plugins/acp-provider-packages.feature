@@ -142,7 +142,7 @@ Feature: The ACP providers ship as plugin packages
     @desktop @mobile @plugin-antigravity @backlog-desktop @backlog-mobile
     Scenario: Antigravity's Providers form shows its sign-in choice and its secret API key
       Given the MC reports Antigravity's instance settings from the "antigravity" package
-      When the user opens Settings → Providers
+      When the user opens Settings › Providers
       Then Antigravity's form shows the fields the package declares, in their order, on the desktop and the phone
 
     # Proved by apps/desktop/shell/tests/hub/provider_settings.rs, which builds
@@ -151,7 +151,7 @@ Feature: The ACP providers ship as plugin packages
     @desktop @mobile @plugin-opencode @backlog-desktop @backlog-mobile
     Scenario: OpenCode's Providers form keeps its server password secret
       Given the MC reports OpenCode's instance settings from the "opencode" package
-      When the user opens Settings → Providers
+      When the user opens Settings › Providers
       Then OpenCode's form shows the fields the package declares, in their order, on the desktop and the phone
 
     # Proved by apps/desktop/shell/tests/hub/provider_settings.rs, which builds
@@ -160,5 +160,5 @@ Feature: The ACP providers ship as plugin packages
     @desktop @mobile @plugin-acp-registry @backlog-desktop @backlog-mobile
     Scenario: The ACP registry's Providers form keeps its distribution choice hidden
       Given the MC reports the ACP registry's instance settings from the "acp-registry" package
-      When the user opens Settings → Providers
+      When the user opens Settings › Providers
       Then the ACP registry's form shows the fields the package declares, in their order, on the desktop and the phone

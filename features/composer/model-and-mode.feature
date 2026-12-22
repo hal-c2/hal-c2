@@ -570,7 +570,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     Given the project runs on a remote machine "server" and no other machine is connected
     When the user looks at a new thread's composer
     Then the machine "server" is shown
-    And it cannot be changed
+    And it cannot be changed, because "The project is on no other machine."
 
   # Upstream #19900: a started thread offered other machines, and picking one did nothing.
   @desktop @priority-low
@@ -579,6 +579,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     When the user looks at the thread's composer
     Then the machine "server" is shown
     And no other machine is offered, by the menu or by the machine shortcut
+    And it cannot be changed, because "Chosen when a thread starts."
 
   @desktop @priority-low
   Scenario: The machine is left out when it is the only one and it is this one

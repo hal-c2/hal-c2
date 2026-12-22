@@ -1799,6 +1799,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     assert {:fetch, _} = elapse(context)
     # The watcher has handled the fetch (and any pull) once it answers.
     _ = :sys.get_state(watcher(context))
+    assert git(context, ~w(rev-parse origin/main)) == context.upstream_head
     context
   end
 

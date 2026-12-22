@@ -15,7 +15,7 @@ stays on the machine either way.
 
 Put the `observability` folder from this repository's `plugins/` into your MC's
 `plugins` folder. With the MC running, select **Look for plugins** beside the
-machine's name in **Settings → Plugins**, then turn Observability on there.
+machine's name in **Settings › Plugins**, then turn Observability on there.
 
 If an older HAL-C2 kept OTLP endpoints in its own settings, they move into this
 plugin's settings when the MC first finds the plugin installed, and the plugin
@@ -24,7 +24,7 @@ never set an endpoint, nothing is turned on for you.
 
 ## Exporting traces
 
-In **Settings → Plugins → Observability**, set the **OTLP traces endpoint** to
+In **Settings › Plugins › Observability**, set the **OTLP traces endpoint** to
 your collector's traces address, such as `http://localhost:4318/v1/traces`.
 The spans clients send the MC are then posted there as OTLP JSON. If your
 collector wants a key or other headers, put them in **Export headers** as
@@ -41,7 +41,7 @@ to the same traces endpoint or an address the node names.
 The plugin's **Resource monitor** page shows live CPU and memory for
 everything the MC runs, grouped as server, providers and terminals, each group
 collapsible, with a timeline of the last minutes. It samples while the page is
-open and says where traces go. Settings → Diagnostics keeps its own summary of
+open and says where traces go. Settings › Diagnostics keeps its own summary of
 the same sampling, with the plugin or without it. The terminal client cannot
 show plugin pages yet, so its resource monitor section still reads the MC's
 sampling directly.

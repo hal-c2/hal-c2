@@ -47,7 +47,7 @@ defmodule HalC2.Subprocess.Priority do
   @spec binary_hint(String.t()) :: String.t()
   def binary_hint(label),
     do:
-      "Check Settings → Providers → #{label} → Binary path on the server. " <>
+      "Check Settings › Providers › #{label} › Binary path on the server. " <>
         "Make sure the configured executable exists and can be run."
 
   @doc """

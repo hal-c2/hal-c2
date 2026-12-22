@@ -1570,7 +1570,7 @@ fn register_providers(steps: &mut Steps) {
         },
     );
     steps.step(
-        &format!("Settings → Providers has {Q} named {Q}"),
+        &format!("Settings › Providers has {Q} named {Q}"),
         |world, c, _| {
             let name = c[0].strip_prefix("plugin_cliproxyapi_");
             expect!(name.is_some(), "{} is not the plugin's", c[0]);
@@ -1585,7 +1585,7 @@ fn register_providers(steps: &mut Steps) {
         },
     );
     steps.step(
-        &format!("Settings → Providers has no {Q}"),
+        &format!("Settings › Providers has no {Q}"),
         |world, c, _| {
             let name = c[0].strip_prefix("plugin_cliproxyapi_");
             expect!(name.is_some(), "{} is not the plugin's", c[0]);

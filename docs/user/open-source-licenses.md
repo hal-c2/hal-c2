@@ -3,9 +3,9 @@
 HAL-C2 includes third-party software and adapted assets. To read their license and attribution
 notices:
 
-- On desktop, open **Settings → General**, find **Open source licenses** under **About**,
+- On desktop, open **Settings › General**, find **Open source licenses** under **About**,
   and select **View licenses**.
-- On mobile, open **Settings → About HAL-C2 → Open source licenses**.
+- On mobile, open **Settings › About HAL-C2 › Open source licenses**.
 
 The page lists the version when available, license identifier, and the parts of HAL-C2 that include
 or use the item. This also covers optional device tools that HAL-C2 installs on demand instead of

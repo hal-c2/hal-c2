@@ -4,7 +4,7 @@ HAL-C2 can run Muse Code with your existing Muse installation and login. Muse Co
 beta and stays off until you enable it.
 
 Muse Code runs as the `muse` plugin, which ships with HAL-C2. Turning that
-plugin off in Settings → Plugins takes Muse Code out of the model picker, and an instance you set up stays in Settings → Providers marked unavailable, its custom models kept. Threads that ran on Muse Code stay readable, and sending in one is
+plugin off in Settings › Plugins takes Muse Code out of the model picker, and an instance you set up stays in Settings › Providers marked unavailable, its custom models kept. Threads that ran on Muse Code stay readable, and sending in one is
 refused naming the missing provider until you turn the plugin back on or
 switch the thread to another provider. Its instances keep their settings, so
 they come back as they were.
@@ -13,7 +13,7 @@ they come back as they were.
 
 1. Install Muse Code on the machine running your environment.
 2. Run `muse login` on that machine.
-3. Open **Settings > Providers**, enable Muse Code, and refresh its status.
+3. Open **Settings › Providers**, enable Muse Code, and refresh its status.
 
 If `muse` is not on the server's `PATH`, set Muse Code's **Binary path** to the executable.
 HAL-C2 cannot tell whether Muse Code is signed in. If Muse Code shows a warning and no models,
