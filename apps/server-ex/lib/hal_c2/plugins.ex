@@ -15,9 +15,11 @@ defmodule HalC2.Plugins do
 
   The directory is compiled at boot and on `plugins.rescan`; a file or package that
   changed is compiled again, and one whose new code does not load keeps the old
-  code running with the failure reported. A file with no plugin module is skipped
-  with a warning. A package's code is compiled only once the user let it run: one
-  that is off or waits for consent is compiled when it is started.
+  code running with the failure reported. An update of what runs is compiled in a VM of
+  its own (`HalC2.Plugins.CompileCheck.build/1`) and loads once the version before has
+  stopped, so no process of that version runs the new one's code. A file with no plugin
+  module is skipped with a warning. A package's code is compiled only once the user let
+  it run: one that is off or waits for consent is compiled when it is started.
 
   A plugin is off until the user enables it, except a bundled one (below) and a
   bundled package whose manifest says it is on by default (`defaultEnabled`,
@@ -88,6 +90,8 @@ defmodule HalC2.Plugins do
   @calls __MODULE__.Calls
   @heir __MODULE__.Heir
   @shapes __MODULE__.Shapes
+  # What `find/2` has to go by when it compiles what it finds itself, where it loads.
+  @here %{here: true, built: %{}, copies: %{}}
   # The tables a scan fills (`sync/1`), held by the heir across a restart of the host.
   @scanned [@stays, @node_types, @flows, @down]
   @runs __MODULE__.Runs
@@ -111,7 +115,8 @@ defmodule HalC2.Plugins do
   def child_spec(_) do
     server = %{id: __MODULE__, start: {__MODULE__, :start_link, [nil]}}
     hooks = {Registry, keys: :unique, name: HalC2.Plugins.Hooks}
-    # The plugins' answers to `shape_run/1`, unlinked from the turn that asks.
+    # The plugins' answers to `shape_run/1`, unlinked from the turn that asks, and the
+    # compiles of updates, unlinked from the host.
     shapes = {Task.Supervisor, name: @shapes}
     # What the running plugins run under. Started before the host, it stops after it
     # and is waited for: the provider runtimes in it save as they stop, and the MC
@@ -135,6 +140,8 @@ defmodule HalC2.Plugins do
   # Every call to this server queues behind such a scan (the first one runs in
   # `handle_continue`), so they all take this deadline: it only stops a call the
   # server never answers. `running?/2` alone takes a caller's short one, by design.
+  # A rescan and an install take none: they are answered once every update they found
+  # compiled, each of which has a deadline of its own.
   @compiles 60_000
 
   @doc """
@@ -142,7 +149,7 @@ defmodule HalC2.Plugins do
   look, recompiles changed ones and stops those removed. Clients ask for it, and
   the MC does it after it loads new code in place (`HalC2.Upgrade`).
   """
-  def rescan, do: GenServer.call(__MODULE__, :rescan, @compiles)
+  def rescan, do: GenServer.call(__MODULE__, :rescan, :infinity)
 
   @doc """
   Serves `plugins.<method>` (`HalC2.Rpc`) for a caller holding `scopes` (`:all` for the
@@ -310,7 +317,7 @@ defmodule HalC2.Plugins do
 
     try do
       case Zip.unpack(zip, into) do
-        {:ok, dir} -> GenServer.call(__MODULE__, {:install, dir}, @compiles)
+        {:ok, dir} -> GenServer.call(__MODULE__, {:install, dir}, :infinity)
         {:error, message} -> install_error(message)
       end
     after
@@ -1552,33 +1559,39 @@ defmodule HalC2.Plugins do
         pid = watcher(key),
         do: :ets.insert(@watchers, {key, HalC2.Watchers.monitor_entry(entry, pid)})
 
-    state = %{dir: dir, supervisor: supervisor, plugins: %{}, refs: %{}, release_retry: nil}
+    state = %{
+      dir: dir,
+      supervisor: supervisor,
+      plugins: %{},
+      refs: %{},
+      release_retry: nil,
+      # The updates being compiled (`compile_apart/5`), and who waits for them.
+      compiling: nil
+    }
 
     {:ok, state, {:continue, :scan}}
   end
 
   @impl true
   # Watchers that outlived a crash are told what this run holds.
-  def handle_continue(:scan, state), do: {:noreply, state |> scan() |> reconcile() |> push()}
+  def handle_continue(:scan, state),
+    do: {:noreply, state |> commit(find(state, @here)) |> reconcile() |> push()}
 
   @impl true
   def handle_call(:list, _from, state), do: {:reply, list(wake_sandboxes(state)), state}
   def handle_call(:installed, _from, state), do: {:reply, installed(state), state}
 
-  def handle_call(:rescan, _from, state) do
-    state = state |> scan() |> reconcile() |> push()
-    {:reply, list(state), state}
-  end
+  # Answered by `look/3` once what changed runs.
+  def handle_call(:rescan, from, state), do: {:noreply, look(state, {from, :list})}
 
   # `state.dir` is the MC's plugins directory, and `dir` a package `Zip.unpack/3` checked:
   # its folder is the manifest's id, a slug (`HalC2.Plugins.Package.read/1`).
   # sobelow_skip ["Traversal.FileModule"]
-  def handle_call({:install, dir}, _from, state) do
+  def handle_call({:install, dir}, from, state) do
     id = Path.basename(dir)
     File.mkdir_p!(state.dir)
     Package.replace(state.dir, id, &File.rename!(dir, &1))
-    state = state |> scan() |> reconcile() |> push()
-    {:reply, {:ok, %{"plugin" => Enum.find(list(state), &(&1["id"] == id))}}, state}
+    {:noreply, look(state, {from, {:installed, id}})}
   end
 
   def handle_call({:running, kind}, _from, state) do
@@ -1941,6 +1954,17 @@ defmodule HalC2.Plugins do
   def handle_info({:hal_c2_settings, _mc, _settings}, state),
     do: {:noreply, state |> reconcile() |> push()}
 
+  def handle_info({ref, built}, %{compiling: %{ref: ref}} = state) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, compiled(state, built)}
+  end
+
+  # The compile died, not the code it compiled, which the next scan tries again.
+  def handle_info({:DOWN, ref, :process, _, reason}, %{compiling: %{ref: ref} = c} = state) do
+    message = "The compile stopped: #{describe(reason)}"
+    {:noreply, compiled(state, Map.new(c.keys, &{&1, {:busy, message}}))}
+  end
+
   def handle_info({:DOWN, ref, :process, pid, reason}, state) do
     {owner, refs} = Map.pop(state.refs, ref)
     state = %{state | refs: refs}
@@ -2059,8 +2083,9 @@ defmodule HalC2.Plugins do
         entry -> entry
       end)
 
-    # One from before instances were released has no retry of a refused release.
-    state = Map.put_new(state, :release_retry, nil)
+    # One from before instances were released has no retry of a refused release, and one
+    # from before updates compiled apart is compiling none.
+    state = state |> Map.put_new(:release_retry, nil) |> Map.put_new(:compiling, nil)
     {:ok, sync(%{state | plugins: plugins, refs: refs})}
   end
 
@@ -2090,16 +2115,105 @@ defmodule HalC2.Plugins do
 
   # --- discovery ----------------------------------------------------------------------
 
-  # Compiles new and changed files and packages, keeps unchanged ones, and stops
-  # plugins whose file is gone or whose code was replaced.
-  defp scan(state) do
+  # Looks at the plugins directory again for the `{from, what}` that asked. New code never
+  # loads under a process of the version it replaces (hal-c2/hal-c2#3618), and compiling
+  # loads: with such a process running, what changed is compiled in a VM of its own
+  # meanwhile, and this one goes on serving the version that runs. One compile runs at a
+  # time: who asks during it is answered after it too, as it looks at the directory again
+  # when it ends.
+  defp look(%{compiling: %{asked: asked} = compiling} = state, who),
+    do: %{state | compiling: %{compiling | asked: [who | asked]}}
+
+  defp look(state, who), do: look(state, %{@here | here: false}, [who])
+
+  defp look(state, ready, asked) do
+    found = find(state, ready)
+    waiting = Enum.filter(found, &to_compile?/1)
+
+    cond do
+      waiting == [] ->
+        state |> commit(found) |> looked(asked)
+
+      replaces_running?(state, found, waiting) ->
+        compile_apart(state, found, waiting, ready, asked)
+
+      true ->
+        state
+        |> commit(find(state, %{ready | here: true, copies: copies(found)}))
+        |> looked(asked)
+    end
+  end
+
+  defp looked(state, asked) do
+    state = state |> reconcile() |> push()
+
+    for {from, what} <- asked do
+      GenServer.reply(
+        from,
+        case what do
+          :list -> list(state)
+          {:installed, id} -> {:ok, %{"plugin" => Enum.find(list(state), &(&1["id"] == id))}}
+        end
+      )
+    end
+
+    state
+  end
+
+  # Whether loading what `waiting` compiles to could put new code under a process that
+  # runs: this scan replaces or removes a running plugin, or finds a plugin file, whose
+  # modules and id are known only once it compiled.
+  defp replaces_running?(state, found, waiting) do
+    kept = MapSet.new(found, &{&1.id, &1.hash})
+    running = for {id, %{sup: sup} = plugin} <- state.plugins, sup != nil, do: {id, plugin.hash}
+
+    running != [] and
+      (Enum.any?(waiting, &(&1.package == nil)) or not Enum.all?(running, &(&1 in kept)))
+  end
+
+  defp compile_apart(state, found, waiting, ready, asked) do
+    targets =
+      for plugin <- waiting, do: {{plugin.file, plugin.hash}, kind(plugin), plugin.sources}
+
+    %{ref: ref} =
+      Task.Supervisor.async_nolink(@shapes, HalC2.Plugins.CompileCheck, :build, [targets])
+
+    keys = Enum.map(targets, &elem(&1, 0))
+    ready = %{ready | copies: copies(found)}
+    %{state | compiling: %{ref: ref, keys: keys, ready: ready, asked: asked}}
+  end
+
+  # The directory may have changed while it compiled, so it is looked at again: what is
+  # there now and compiled is taken, and what is newer yet compiles in turn.
+  defp compiled(%{compiling: %{ready: ready, asked: asked}} = state, built) do
+    ready = %{ready | built: Map.merge(ready.built, built)}
+    look(%{state | compiling: nil}, ready, asked)
+  end
+
+  defp kind(%{package: nil}), do: :file
+  defp kind(_plugin), do: :package
+
+  # The copies `find/2` staged, for a look that follows to take instead of its own.
+  defp copies(found),
+    do:
+      for(
+        %{files: files} = p when files != nil <- found,
+        into: %{},
+        do: {{p.file, p.hash}, files}
+      )
+
+  # What is in the plugins directory now, with the bundled plugins it leaves standing: new
+  # and changed files and packages compiled, unchanged ones as they are. Nothing stops or
+  # starts, and with `here` false in `ready` nothing loads either: `ready.built` holds
+  # what is compiled already, and what is not yet waits (`to_compile?/1`).
+  defp find(state, ready) do
     previous = Enum.group_by(Map.values(state.plugins), & &1.file)
 
     files =
       state.dir
       |> Path.join("*.ex")
       |> Path.wildcard()
-      |> Enum.flat_map(&load(&1, previous[&1] || []))
+      |> Enum.flat_map(&load(&1, previous[&1] || [], ready))
 
     # A bundled plugin stands in unless a file replaces it (an update), which then
     # counts as that bundled plugin: on by default, and run as the core knows it.
@@ -2120,7 +2234,7 @@ defmodule HalC2.Plugins do
 
     packages =
       Enum.flat_map(home, fn {dir, _} ->
-        load_package(dir, previous[dir] || [], ids, false, shipped[Path.basename(dir)])
+        load_package(dir, previous[dir] || [], ids, {false, shipped[Path.basename(dir)]}, ready)
       end)
 
     replaced = MapSet.new(files ++ packages, & &1.id)
@@ -2137,7 +2251,7 @@ defmodule HalC2.Plugins do
     bundled_packages =
       for dir <- HalC2.Plugins.Bundled.package_dirs(),
           not MapSet.member?(replaced, Path.basename(dir)),
-          plugin <- load_package(dir, previous[dir] || [], ids, true, nil),
+          plugin <- load_package(dir, previous[dir] || [], ids, {true, nil}, ready),
           do: %{plugin | passed_over: passed[plugin.id]}
 
     packages =
@@ -2145,14 +2259,31 @@ defmodule HalC2.Plugins do
 
     loaded = files ++ packages ++ bundled_packages
     loaded = Enum.map(loaded, &%{&1 | bundled: MapSet.member?(ids, &1.id)})
-    loaded = loaded ++ Enum.reject(bundled, fn b -> Enum.any?(loaded, &(&1.id == b.id)) end)
+    loaded ++ Enum.reject(bundled, fn b -> Enum.any?(loaded, &(&1.id == b.id)) end)
+  end
 
+  # Takes in what `find/2` found, in one step of this server: stops plugins whose file is
+  # gone or whose code was replaced, and only then loads the code that replaces it.
+  defp commit(state, loaded) do
     kept = MapSet.new(loaded, &{&1.id, &1.hash})
 
     state =
       Enum.reduce(state.plugins, state, fn {id, plugin}, state ->
         if MapSet.member?(kept, {id, plugin.hash}), do: state, else: stop(state, id)
       end)
+
+    {others, loaded} =
+      loaded
+      |> Enum.map(&load_code(&1, state.plugins[&1.id]))
+      |> Enum.split_with(&(&1.id == nil))
+
+    for %{file: file} <- others do
+      Logger.warning(
+        "#{Path.basename(file)} is not a plugin: none of its modules implements a plugin behaviour"
+      )
+    end
+
+    for plugin <- loaded, do: say_failed(plugin, state.plugins[plugin.id])
 
     plugins =
       Map.new(loaded, fn plugin ->
@@ -2312,32 +2443,71 @@ defmodule HalC2.Plugins do
     if kept != granted, do: update_config(id, &Map.put(&1, "granted", kept)), else: :ok
   end
 
-  defp load(file, previous) do
+  # Loads what `plugin` was compiled to elsewhere, now that `old`, the version before it,
+  # has stopped. One whose code this VM refuses (`@on_load`) leaves the old one to start
+  # again.
+  defp load_code(%{hash: hash} = plugin, %{hash: hash}), do: plugin
+
+  defp load_code(%{binaries: binaries, file: file} = plugin, old) do
+    refused =
+      Enum.find_value(binaries, fn {module, binary} ->
+        with false <- current?(module, binary),
+             {:error, reason} <- load_binary(module, file, binary),
+             do: "#{inspect(module)} could not be loaded: #{inspect(reason)}",
+             else: (_loaded -> nil)
+      end)
+
+    cond do
+      refused ->
+        previous = if old && old.file == file, do: [old], else: []
+        unload(binaries)
+        restore(previous)
+        blank = fn -> %{blank(plugin.id, file, plugin.hash) | package: plugin.package} end
+        hd(failed(previous, refused, blank))
+
+      # The manifest of a plugin file was read where it compiled, which is not this MC.
+      plugin.package == nil and plugin.module != nil and binaries != [] ->
+        case manifest(plugin.module) do
+          %{id: id} = manifest when id == plugin.manifest.id -> %{plugin | manifest: manifest}
+          _ -> plugin
+        end
+
+      true ->
+        plugin
+    end
+  end
+
+  # A process of this server's plugins that is still in code two versions old is stopped:
+  # a module has room for one version before the current.
+  defp load_binary(module, file, binary) do
+    purge(module, file)
+    :code.load_binary(module, String.to_charlist(file), binary)
+  end
+
+  defp load(file, previous, ready) do
     source = File.read!(file)
     hash = :crypto.hash(:sha256, source)
+    blank = fn -> blank(Path.basename(file, ".ex"), file, hash) end
 
     case previous do
       [%{hash: ^hash} | _] ->
         Enum.map(previous, &%{&1 | reload_error: nil})
 
       _ ->
-        case compile(file) do
-          {:ok, modules} ->
-            plugins =
-              for {module, _} <- modules,
-                  (kinds = kinds(module)) != [],
-                  do: %{plugin(module, kinds, file, hash) | binaries: modules}
+        case built(ready, %{blank.() | sources: [file]}, previous) do
+          # No plugin, so it has no id and is not listed, but other code may call it.
+          {:ok, modules, []} ->
+            [%{blank.() | id: nil, binaries: modules}]
 
-            if plugins == [],
-              do:
-                Logger.warning(
-                  "#{Path.basename(file)} is not a plugin: none of its modules implements a plugin behaviour"
-                )
+          {:ok, modules, plugins} ->
+            for {module, kinds, manifest} <- plugins,
+                do: %{plugin(module, kinds, manifest, file, hash) | binaries: modules}
 
-            plugins
+          {:waits, plugin} ->
+            previous ++ [plugin]
 
-          {:error, message} ->
-            failed(previous, message, fn -> blank(Path.basename(file, ".ex"), file, hash) end)
+          {_, message} ->
+            failed(previous, message, blank)
         end
     end
   end
@@ -2348,7 +2518,7 @@ defmodule HalC2.Plugins do
   # that is off or waits for consent compiles when it starts (`start/2`).
   # `shipped` is the version of the bundled package a package in the plugins directory
   # would replace, which it then must be newer than; nil when it replaces none.
-  defp load_package(dir, previous, bundled, bundled_package, shipped) do
+  defp load_package(dir, previous, bundled, {bundled_package, _shipped} = from, ready) do
     id = Path.basename(dir)
 
     case {Package.read(dir), previous} do
@@ -2358,10 +2528,10 @@ defmodule HalC2.Plugins do
       {{:error, _, hash}, [%{hash: hash} | _]} ->
         Enum.map(previous, &%{&1 | bundled_package: bundled_package})
 
-      {{:ok, _, _, _}, _} ->
-        case stage(id, dir) do
+      {{:ok, _, _, hash}, _} ->
+        case staged(ready, id, dir, hash) do
           {:ok, copy} ->
-            load_copy(id, dir, copy, previous, bundled, {bundled_package, shipped})
+            load_copy(id, dir, copy, previous, bundled, from, ready)
 
           # The package changed under the copy (an install replacing it), or the cache
           # could not take it: the version that ran stays, and a rescan loads it again.
@@ -2381,13 +2551,13 @@ defmodule HalC2.Plugins do
 
   # `copy` is the staged copy `stage/2` made under the MC's cache, never a client's path.
   # sobelow_skip ["Traversal.FileModule"]
-  defp load_copy(id, dir, copy, previous, bundled, {bundled_package, shipped}) do
+  defp load_copy(id, dir, copy, previous, bundled, {bundled_package, shipped}, ready) do
     case Package.read(copy) do
       # The scan read the folder's version before copying it; checked again on the copy
       # that would run, a folder changed meanwhile to a version no newer is passed over.
       {:ok, manifest, _, _} when shipped != nil ->
         if newer?(manifest.version, shipped) do
-          load_copy(id, dir, copy, previous, bundled, {bundled_package, nil})
+          load_copy(id, dir, copy, previous, bundled, {bundled_package, nil}, ready)
         else
           File.rm_rf(Path.dirname(copy))
           []
@@ -2406,9 +2576,7 @@ defmodule HalC2.Plugins do
             problem: api_problem(manifest.api_version)
         }
 
-        if runnable?(plugin) and not migration_pending?(plugin),
-          do: compile_package(plugin, previous),
-          else: [plugin]
+        if to_compile?(plugin), do: compile_package(plugin, previous, ready), else: [plugin]
 
       {:error, message, hash} ->
         File.rm_rf(Path.dirname(copy))
@@ -2419,15 +2587,23 @@ defmodule HalC2.Plugins do
     end
   end
 
+  # Whether `plugin` has sources that are to run and are not compiled: a package the user
+  # let run, or a plugin file.
+  defp to_compile?(%{sources: []}), do: false
+  defp to_compile?(%{package: nil}), do: true
+  defp to_compile?(plugin), do: runnable?(plugin) and not migration_pending?(plugin)
+
   # The package compiled; when it does not, `failed/3` keeps the version that ran.
   # One refused for a call running under it keeps that version and its hash, which
   # differs from the new package's, so the next scan tries the new one again.
-  defp compile_package(plugin, previous) do
+  defp compile_package(plugin, previous, ready) do
     with :ok <- unscoped_calls(plugin),
-         {:ok, modules} <- compile_all(plugin.sources),
-         {:ok, module, kinds} <- package_module(modules) |> unload_unless_ok(modules) do
+         {:ok, modules, {module, kinds}} <- built(ready, plugin, previous) do
       [%{plugin | module: module, kinds: kinds, binaries: modules, sources: []}]
     else
+      {:waits, plugin} ->
+        [plugin]
+
       {:busy, message} ->
         failed(previous, message, fn -> %{plugin | sources: [], hash: nil} end)
 
@@ -2436,11 +2612,54 @@ defmodule HalC2.Plugins do
     end
   end
 
+  # What `plugin` compiled to elsewhere, or compiles to here, where that loads it; else it
+  # waits.
+  defp built(%{built: built, here: here}, plugin, previous) do
+    key = {plugin.file, plugin.hash}
+
+    case built do
+      %{^key => result} ->
+        result
+
+      _ when here ->
+        with {:error, _} = failed <- build(kind(plugin), plugin.sources) do
+          restore(previous)
+          failed
+        end
+
+      _ ->
+        {:waits, plugin}
+    end
+  end
+
+  @doc false
+  # The `sources` of a `:package` or a plugin `:file` compiled in this VM, which loads
+  # them: `{:ok, modules, plugin}`, `modules` being `{module, binary}` and `plugin` the
+  # package's `{module, kinds}` or the file's list of `{module, kinds, manifest}`, or
+  # `{:error, message}`. It runs in this server or in a VM of its own
+  # (`HalC2.Plugins.CompileCheck.build/1`).
+  def build(:package, sources) do
+    with {:ok, modules} <- compile_all(sources),
+         {:ok, module, kinds} <- package_module(modules) |> unload_unless_ok(modules),
+         do: {:ok, modules, {module, kinds}}
+  end
+
+  def build(:file, [file]) do
+    with {:ok, modules} <- compile(file) do
+      {:ok, modules,
+       for(
+         {module, _} <- modules,
+         (kinds = kinds(module)) != [],
+         do: {module, kinds, manifest(module)}
+       )}
+    end
+  end
+
   # A call runs the module loaded when it dispatches, not the one the host decided on.
   # A version that marks a method exec, loaded while a call of it the host let run
   # without `terminal:operate` is under way, would run that method without the scope
-  # (hal-c2/hal-c2#1817), so it does not load until those calls end. Compiling loads,
-  # and it runs in the host, as do the decisions: none is let run meanwhile.
+  # (hal-c2/hal-c2#1817), so it does not load until those calls end. This server asks in
+  # the same step as it loads the version, and lets calls run itself: none is meanwhile.
   defp unscoped_calls(%{id: id, manifest: %{exec_calls: [_ | _] = exec}} = plugin) do
     for {ref, _, _, pid} <- :ets.tab2list(@calls),
         not Process.alive?(pid),
@@ -2463,6 +2682,15 @@ defmodule HalC2.Plugins do
   # A version of a package loads from a copy of its directory, which then serves its
   # files: clients get the version that runs, whatever the directory holds since.
   # Each copy sits in a directory named for the package, as the manifest's id must be.
+  defp staged(%{copies: copies}, id, dir, hash) do
+    key = {dir, hash}
+
+    case copies do
+      %{^key => copy} -> {:ok, copy}
+      _ -> stage(id, dir)
+    end
+  end
+
   defp stage(id, dir) do
     copy = Path.join([copies_dir(), id, "#{System.unique_integer([:positive])}", id])
 
@@ -2492,18 +2720,25 @@ defmodule HalC2.Plugins do
   # one it is listed with the reason.
   defp failed(previous, message, blank) do
     case previous do
-      [%{file: file} = old | _]
+      [old | _]
       when old.module != nil or (old.files != nil and old.sources == [] and old.problem == nil) ->
-        Logger.warning("plugin #{Path.basename(file)} did not load: #{message}")
-        restore(previous)
         Enum.map(previous, &%{&1 | reload_error: message})
 
       _ ->
-        %{file: file} = plugin = blank.()
-        Logger.warning("plugin #{Path.basename(file)} did not load: #{message}")
-        [%{plugin | problem: {:load, message}}]
+        [%{blank.() | problem: {:load, message}}]
     end
   end
+
+  # Logs why `plugin` did not load; `old` is what was listed before.
+  defp say_failed(%{reload_error: message} = plugin, _old) when message != nil,
+    do: say_failed(plugin.file, message)
+
+  defp say_failed(%{hash: hash}, %{hash: hash}) when hash != nil, do: :ok
+  defp say_failed(%{problem: {:load, message}, file: file}, _old), do: say_failed(file, message)
+  defp say_failed(%{}, _old), do: :ok
+
+  defp say_failed(file, message),
+    do: Logger.warning("plugin #{Path.basename(file)} did not load: #{message}")
 
   defp compile_all(sources) do
     Enum.reduce_while(sources, {:ok, []}, fn source, {:ok, modules} ->
@@ -2557,10 +2792,11 @@ defmodule HalC2.Plugins do
   # code, is still being run). Loading needs the old code gone, so a process still in it is
   # killed: running the last good version is worth more than finishing a call in it, and
   # its supervisor starts it again.
+  defp restore([]), do: :ok
+
   defp restore([%{file: file, binaries: binaries} | _]) do
     for {module, binary} <- binaries, not current?(module, binary) do
-      purge(module, file)
-      :code.load_binary(module, String.to_charlist(file), binary)
+      load_binary(module, file, binary)
       # The refused version is now the old code; a process still in it would keep the
       # next update from loading.
       purge(module, file)
@@ -2612,10 +2848,9 @@ defmodule HalC2.Plugins do
             result
 
           modules ->
-            for {module, binary} <- modules, not current?(module, binary) do
-              purge(module, file)
-              :code.load_binary(module, String.to_charlist(file), binary)
-            end
+            for {module, binary} <- modules,
+                not current?(module, binary),
+                do: load_binary(module, file, binary)
 
             {:ok, modules}
         end
@@ -2650,8 +2885,10 @@ defmodule HalC2.Plugins do
     Enum.uniq(for behaviour <- behaviours, kind = @kinds[behaviour], do: kind)
   end
 
-  defp plugin(module, kinds, file, hash) do
-    case safely(fn -> module.manifest() end) do
+  defp manifest(module), do: safely(fn -> module.manifest() end)
+
+  defp plugin(module, kinds, manifest, file, hash) do
+    case manifest do
       %{id: id} = manifest ->
         %{
           blank(to_string(id), file, hash)
@@ -3089,9 +3326,13 @@ defmodule HalC2.Plugins do
   defp forget_topics(id), do: :ets.match_delete(@watchers, {{:last, id, :_}, :_})
 
   defp start(state, %{sources: [_ | _]} = plugin) do
-    case compile_package(plugin, []) do
-      [%{problem: nil} = compiled] -> start(put_in(state.plugins[plugin.id], compiled), compiled)
-      [failed] -> put_in(state.plugins[plugin.id], failed)
+    case compile_package(plugin, [], @here) do
+      [%{problem: nil} = compiled] ->
+        start(put_in(state.plugins[plugin.id], compiled), compiled)
+
+      [failed] ->
+        say_failed(failed, nil)
+        put_in(state.plugins[plugin.id], failed)
     end
   end
 

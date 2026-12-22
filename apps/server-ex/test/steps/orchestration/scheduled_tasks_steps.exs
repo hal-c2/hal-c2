@@ -895,6 +895,103 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
     context
   end
 
+  step "only the next run of its stored record is corrupt", context do
+    change_stored(context, only_task(context), &Map.put(&1, "nextRunAt", 42))
+  end
+
+  step "task {string} is due again, with the run count and last run it had",
+       %{args: [name]} = context do
+    task = await_task(context, name, &(&1["nextRunAt"] != nil))
+    history = ~w(runCount lastRunAt lastRunStatus lastRunError)
+    assert Map.take(task, history) == Map.take(context.before_restart, history)
+    assert %{"runCount" => 1, "lastRunStatus" => "succeeded"} = task
+    # The fresh record took the corrupt one's place.
+    assert [%{"runCount" => 1, "nextRunAt" => next}] = stored(context, name)
+    assert next == task["nextRunAt"]
+    context
+  end
+
+  step "the file of saved tasks was cut off while the MC was {word}",
+       %{args: [state]} = context do
+    if state == "stopped", do: stop_scheduler()
+    text = File.read!(tasks_file(context))
+    cut = binary_part(text, 0, div(byte_size(text), 2))
+    assert {:error, _} = JSON.decode(cut)
+    File.write!(tasks_file(context), cut)
+    Map.merge(context, %{whole_file: text, cut_file: cut})
+  end
+
+  step "task {string} is listed as before and says the saved tasks could not be read",
+       %{args: [name]} = context do
+    task = await_task(context, name, &(&1["nextRunAt"] != nil))
+    kept = ~w(title prompt schedule enabled projectId threadId)
+    assert Map.take(task, kept) == Map.take(context.before_restart, kept)
+    assert unread?(context, task["triggerError"]), inspect(task)
+    context
+  end
+
+  step "task {string} runs on its schedule", %{args: [name]} = context do
+    run_due(context, name)
+  end
+
+  step "task {string} says the saved tasks could not be read", %{args: [name]} = context do
+    task = current(context, name)
+    assert unread?(context, task["triggerError"]), inspect(task)
+    context
+  end
+
+  step "the file of saved tasks is still as it was found", context do
+    # Whatever the scheduler was doing it has done.
+    :sys.get_state(ScheduledTasks)
+    assert File.read!(tasks_file(context)) == context.cut_file
+    context
+  end
+
+  step "a client saves a new task {string}, pauses task {string} and deletes task {string}",
+       %{args: [new, paused, deleted]} = context do
+    input =
+      context
+      |> current(paused)
+      |> Map.take(~w(prompt schedule projectId))
+      |> Map.merge(%{"id" => HalC2.Environment.uuid4(), "title" => new})
+
+    {saved, context} = World.call(context, "scheduledTasks.upsert", input)
+    context = set_enabled(context, paused, false)
+
+    {gone, context} =
+      World.call(context, "scheduledTasks.delete", %{"id" => task_id(context, deleted)})
+
+    Map.put(context, :replies, [saved, context.reply, gone])
+  end
+
+  step "each is refused, saying the saved tasks could not be read", context do
+    assert [_, _, _] = context.replies
+
+    for reply <- context.replies do
+      assert {:error, message, %{"_tag" => "ScheduledTaskError"}} = reply
+      assert unread?(context, message), message
+    end
+
+    context
+  end
+
+  step "task {string} is the only task, still on", %{args: [name]} = context do
+    assert [%{"enabled" => true, "id" => id}] = tasks()
+    assert id == task_id(context, name)
+    context
+  end
+
+  step "the user repairs the file of saved tasks", context do
+    File.write!(tasks_file(context), context.whole_file)
+    context
+  end
+
+  step "a client can save a new task {string}", %{args: [name]} = context do
+    context = task(context, name)
+    assert [%{"runCount" => 0}] = stored(context, name)
+    context
+  end
+
   step "a client watches the scheduled tasks", context do
     shape = %{"type" => "scheduledTasks", "mc" => Atom.to_string(node())}
     client = context.mc |> Mc.connect() |> Mc.sub(1, shape)
@@ -1670,24 +1767,38 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
     Map.delete(context, :suspended)
   end
 
-  # Writes `fields` and corrupt values into task `name`'s stored record, the
-  # scheduler and the flows stopped as an MC that is down.
+  # Writes `fields` and corrupt values into task `name`'s stored record.
   defp corrupt(context, name, fields) do
-    :ok = ExUnit.Callbacks.stop_supervised(HalC2.Flows.Supervisor)
-    :ok = ExUnit.Callbacks.stop_supervised(HalC2.ScheduledTasks)
-    path = Path.join(context.mc.home, "scheduled-tasks.json")
-    id = task_id(context, name)
     garbage = %{"nextRunAt" => 42, "runCount" => "many", "enabled" => "yes"}
+    change_stored(context, name, &(&1 |> Map.merge(garbage) |> Map.merge(fields)))
+  end
+
+  # Changes task `name`'s stored record, the scheduler and the flows stopped as an MC
+  # that is down.
+  defp change_stored(context, name, change) do
+    stop_scheduler()
+    path = tasks_file(context)
+    id = task_id(context, name)
 
     records =
-      for record <- path |> File.read!() |> JSON.decode!() do
-        if record["flow"]["flowId"] == id,
-          do: record |> Map.merge(garbage) |> Map.merge(fields),
-          else: record
-      end
+      for record <- path |> File.read!() |> JSON.decode!(),
+          do: if(record["flow"]["flowId"] == id, do: change.(record), else: record)
 
     File.write!(path, JSON.encode!(records))
     context
+  end
+
+  defp stop_scheduler do
+    :ok = ExUnit.Callbacks.stop_supervised(HalC2.Flows.Supervisor)
+    :ok = ExUnit.Callbacks.stop_supervised(HalC2.ScheduledTasks)
+  end
+
+  defp tasks_file(context), do: Path.join(context.mc.home, "scheduled-tasks.json")
+
+  # Whether `message` tells a user which file could not be read, and what to do.
+  defp unread?(context, message) do
+    is_binary(message) and message =~ "could not read #{tasks_file(context)}" and
+      message =~ "Fix the file"
   end
 
   defp restarted_scheduler(context) do
