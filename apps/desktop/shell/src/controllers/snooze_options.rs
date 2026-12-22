@@ -13,7 +13,8 @@
 //! Actions: `snoozeOptions.add` asks for a new option, or is refused at
 //! [`snooze_options::MAX`] before anything is asked; `snoozeOptions.edit`
 //! {index} asks to change one; `snoozeOptions.submit` {text} saves what was
-//! asked for (a text that is no option keeps the question open);
+//! asked for (a text that is no option keeps the question open, and an
+//! option another row already holds is not saved again);
 //! `snoozeOptions.cancel`; `snoozeOptions.remove` {index}, refused before
 //! anything is saved when it is the last option; `snoozeOptions.reset`.
 
@@ -53,6 +54,24 @@ pub const GONE: &str = "That option was changed elsewhere; nothing was saved.";
 pub const LAST: &str =
     "At least one snooze option must be kept; reset them to bring back the defaults.";
 
+/// Why an option already kept is not added again.
+pub fn already(option: &SnoozeOption) -> String {
+    format!(
+        "\"{}\" is already a snooze option.",
+        snooze_options::label(option)
+    )
+}
+
+/// Whether `options` holds `option`, named the same (as the TUI compares
+/// them), in a row other than `except`.
+fn holds(options: &[SnoozeOption], option: &SnoozeOption, except: Option<usize>) -> bool {
+    let label = snooze_options::label(option);
+    options
+        .iter()
+        .enumerate()
+        .any(|(index, kept)| Some(index) != except && snooze_options::label(kept) == label)
+}
+
 /// One change the page asks for, applied to the list the MC holds when it
 /// is saved, so a save another client made first is kept (a stale save is
 /// applied again to the list as it is then).
@@ -83,8 +102,13 @@ impl Change {
                 settings.remove(KEY);
                 return Ok(settings);
             }
+            // Another client added it first: kept once, nothing to save.
+            Change::Add(option) if holds(&options, option, None) => return Ok(settings),
             Change::Add(_) if options.len() >= snooze_options::MAX => return Err(full()),
             Change::Add(option) => options.push(option.clone()),
+            Change::Replace { index, now, .. } if holds(&options, now, Some(*index)) => {
+                return Err(already(now));
+            }
             Change::Replace { index, was, now } if options.get(*index) == Some(was) => {
                 options[*index] = now.clone();
             }
@@ -199,12 +223,22 @@ impl SnoozeOptions {
         };
         let label = snooze_options::label(&option);
         let change = match self.editing.clone() {
+            Some((index, _)) if holds(&held(engine), &option, Some(index)) => {
+                self.editing = None;
+                self.say(engine, already(&option), true);
+                return;
+            }
             Some((index, was)) => Change::Replace {
                 index,
                 was,
                 now: option,
             },
             None if !self.adding => return,
+            None if holds(&held(engine), &option, None) => {
+                self.adding = false;
+                self.say(engine, already(&option), true);
+                return;
+            }
             None if held(engine).len() >= snooze_options::MAX => {
                 self.adding = false;
                 self.say(engine, full(), true);

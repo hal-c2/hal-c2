@@ -13,7 +13,7 @@
 use std::collections::BTreeSet;
 
 use hal_c2_shell::controllers::settings::Settings;
-use hal_c2_shell::controllers::snooze_options::{GONE, LAST};
+use hal_c2_shell::controllers::snooze_options::{GONE, LAST, already};
 use hal_c2_shell::json::Json;
 use hal_c2_shell::mc::McError;
 use hal_c2_shell::sidebar_model::snooze_options::{self, SnoozeOption};
@@ -140,6 +140,13 @@ impl World {
                 let entries = list.as_array().cloned().unwrap_or_default();
                 prop_assert!(entries.len() <= snooze_options::MAX, "{list}");
                 prop_assert!(!entries.is_empty(), "the last option was removed");
+                // Each option once (the defaults hold "In 1 hour" and "In 3 hours", which the
+                // page also adds).
+                let labels: BTreeSet<String> = snooze_options::read(Some(list))
+                    .iter()
+                    .map(snooze_options::label)
+                    .collect();
+                prop_assert_eq!(labels.len(), entries.len(), "an option twice: {}", list);
                 prop_assert_eq!(snooze_options::read(Some(list)).len(), entries.len());
             }
             self.document = settings;
@@ -278,6 +285,54 @@ fn a_remove_made_again_keeps_the_option_another_client_added() {
         "{held:?}"
     );
     assert_eq!(held.len(), 5);
+}
+
+/// An option already kept is not added again: nothing is saved and the page
+/// says why.
+#[test]
+fn an_option_already_kept_is_not_added_again() {
+    let mut world = World::new();
+    world.step(&Op::Add(1)).unwrap();
+    assert_eq!(world.hub.mc.pending(WRITE), None, "a save was sent");
+    world.settle().unwrap();
+    world.check_settled().unwrap();
+    assert_eq!(world.held(), snooze_options::defaults());
+    let page = world.hub.published(KEY);
+    let hour = SnoozeOption::After { minutes: 60 };
+    assert_eq!(page["status"], json!(already(&hour)), "{page}");
+    assert_eq!(page["adding"], json!(false), "{page}");
+}
+
+/// A row is not changed to an option another row holds.
+#[test]
+fn a_row_is_not_changed_to_another_rows_option() {
+    let mut world = World::new();
+    world.step(&Op::Edit(0, 3)).unwrap();
+    assert_eq!(world.hub.mc.pending(WRITE), None, "a save was sent");
+    world.settle().unwrap();
+    world.check_settled().unwrap();
+    assert_eq!(world.held(), snooze_options::defaults());
+    let page = world.hub.published(KEY);
+    let three = SnoozeOption::After { minutes: 180 };
+    assert_eq!(page["status"], json!(already(&three)), "{page}");
+    assert_eq!(page["editing"], json!(-1), "{page}");
+}
+
+/// An add made again after another client added the same option first keeps
+/// it once.
+#[test]
+fn an_add_made_again_keeps_the_option_once() {
+    let mut world = World::new();
+    world.step(&Op::Add(5)).unwrap();
+    let mut options = world.held();
+    options.push(SnoozeOption::After { minutes: 300 });
+    let list = options.iter().map(snooze_options::to_json).collect();
+    world.document.insert(KEY.into(), Json::Array(list));
+    world.version += 1;
+    world.push();
+    world.settle().unwrap();
+    world.check_settled().unwrap();
+    assert_eq!(world.held(), options);
 }
 
 /// A row another client changed first is not removed in its place.

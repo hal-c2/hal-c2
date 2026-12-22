@@ -114,6 +114,10 @@ export function snoozeOptionsSection(host: SectionHost): SettingsSection {
     }
     askOption("new snooze option", "", (option) => {
       if (option === null) return;
+      if ((options ?? DEFAULT_SNOOZE_OPTIONS).some((kept) => sameOption(kept, option))) {
+        host.status(`${snoozeOptionLabel(option)} is already a snooze option.`, "error");
+        return;
+      }
       write(
         (held) =>
           held.some((kept) => sameOption(kept, option)) || held.length >= MAX_SNOOZE_OPTIONS
@@ -126,14 +130,28 @@ export function snoozeOptionsSection(host: SectionHost): SettingsSection {
 
   const edit = (old: SnoozeOption) =>
     askOption("snooze option (empty removes it)", snoozeOptionLabel(old), (option) => {
+      const shown = options ?? DEFAULT_SNOOZE_OPTIONS;
       // The last option is refused before anything is written.
-      if (option === null && (options ?? DEFAULT_SNOOZE_OPTIONS).length <= 1) {
+      if (option === null && shown.length <= 1) {
         host.status(LAST, "error");
+        return;
+      }
+      // So is a change to an option another row holds: each option is kept once.
+      if (
+        option !== null &&
+        shown.some((kept) => !sameOption(kept, old) && sameOption(kept, option))
+      ) {
+        host.status(`${snoozeOptionLabel(option)} is already a snooze option.`, "error");
         return;
       }
       write(
         (held) => {
-          if (option !== null) return held.map((kept) => (sameOption(kept, old) ? option : kept));
+          if (option !== null) {
+            // Another device kept it first: each option once, and the save says why.
+            if (held.some((kept) => !sameOption(kept, old) && sameOption(kept, option)))
+              throw new Error(`${snoozeOptionLabel(option)} is already a snooze option.`);
+            return held.map((kept) => (sameOption(kept, old) ? option : kept));
+          }
           const at = held.findIndex((kept) => sameOption(kept, old));
           if (at === -1) return held;
           // Another device removed the others first: the last one stays, and the save says why.
