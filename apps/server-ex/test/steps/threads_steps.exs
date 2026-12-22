@@ -1030,8 +1030,9 @@ defmodule HalC2.Steps.Threads do
   defp sidebar_status(context, thread),
     do: HalC2.Push.Alerts.thread("env", World.row(context, thread), "shop").status
 
-  defp status_of("Waiting"), do: "waiting"
-  defp status_of("Working"), do: "working"
+  # The row's word as the status the MC publishes: "Waiting" is "waiting". Any word maps the
+  # same way, so a status the MC does not publish fails the assertion rather than this match.
+  defp status_of(word), do: String.downcase(word)
 
   # Today at a wall-clock time, as the ISO text a client sends.
   defp clock(hour, minute),
