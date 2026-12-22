@@ -2940,6 +2940,7 @@ source-control/commit-and-generated-messages.feature: Cancelling the commit leav
 source-control/commit-and-generated-messages.feature: Committing on a new branch
 source-control/commit-and-generated-messages.feature: Committing on the default branch carries a warning
 source-control/commit-and-generated-messages.feature: Committing only the files the user picked
+source-control/commit-and-generated-messages.feature: Committing only the picked files of a project inside a larger repository
 source-control/commit-and-generated-messages.feature: Committing with a message the user wrote
 source-control/commit-and-generated-messages.feature: Leaving every file out disables committing
 source-control/commit-and-generated-messages.feature: No editor to open a changed file in
