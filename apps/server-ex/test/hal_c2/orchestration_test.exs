@@ -3840,6 +3840,34 @@ defmodule HalC2.OrchestrationTest do
            }
   end
 
+  # The release ends the work, so boot has none left to tell the agent of: the release
+  # keeps the note its next turn hears.
+  test "releasing a dead session tells the next turn what background work ended" do
+    {thread_id, run_id} = recorded_run("completed")
+    :ok = HalC2.Shell.subscribe(self())
+
+    {:ok, _} =
+      HalC2.Streams.commit(thread_id, :thread, [
+        {"turn-item", "bg-command",
+         %{
+           "s" => %{
+             "id" => "bg-command",
+             "runId" => run_id,
+             "status" => "running",
+             "type" => "command_execution",
+             "input" => "npm run dev"
+           }
+         }}
+      ])
+
+    await_shell_row(thread_id, &(length(&1["runningBackgroundTasks"] || []) == 1))
+    assert :ok = Orchestration.release_session(thread_id)
+
+    note = StreamState.get(current(thread_id), "thread")[thread_id]["restartNote"]
+    assert note =~ "The process you ran in stopped after your last turn"
+    assert note =~ "npm run dev"
+  end
+
   describe "Codex background terminals" do
     setup %{tmp_dir: dir} do
       log = Path.join(dir, "codex-requests.log")

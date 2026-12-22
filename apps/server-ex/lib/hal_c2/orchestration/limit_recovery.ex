@@ -13,7 +13,8 @@ defmodule HalC2.Orchestration.LimitRecovery do
   do not arm a delegated task's subagent whose caller was archived, deleted or settled:
   nobody would read what it does (upstream #30363, #27951). A choice the user made for
   it, or one armed before the caller was put away, still runs, and unarchiving the
-  caller lets the next sweep arm it.
+  caller lets the next sweep arm it. Nor do they move a snooze the user set that is still
+  running, or replace a choice the user made for the same stop.
   """
 
   use GenServer
@@ -115,6 +116,10 @@ defmodule HalC2.Orchestration.LimitRecovery do
   `held_queue?` (the stop held messages behind it), else it is a message of its own.
   The failed run and its reset identify one opportunity; the queue's first message
   starting is a newer run, which ends it.
+
+  An arm says what the settings ask for, marked `armedBySettings`. Its commit weighs that
+  against what the user chose, on the thread it commits on: a snooze or a choice made after
+  the sweep read the thread counts too.
   """
   def command(thread, auto_resume, now_ms, snooze \\ false, held_queue? \\ false) do
     reset_ms = epoch_ms(thread["usageLimitResetAt"])
@@ -141,6 +146,7 @@ defmodule HalC2.Orchestration.LimitRecovery do
             "type" => "thread.metadata.update",
             "commandId" => "limit-arm:#{identity(thread, reset_ms)}",
             "threadId" => thread["id"],
+            "armedBySettings" => true,
             "limitRecovery" => %{
               "runId" => thread["latestRunId"],
               "resetAt" => thread["usageLimitResetAt"],
@@ -197,6 +203,16 @@ defmodule HalC2.Orchestration.LimitRecovery do
       recovery["autoResume"] == true and not switched_agent?(recovery, thread)
   end
 
+  @doc """
+  Whether `recovery` was made for an agent other than the one `thread` is on now. Such a
+  choice is not carried out by the agent the user switched to, nor kept by an update that
+  leaves it out. A recovery naming no agent (older data) counts as made for this one.
+  """
+  def switched_agent?(%{"instanceId" => made_for}, thread) when is_binary(made_for),
+    do: get_in(thread, ["modelSelection", "instanceId"]) != made_for
+
+  def switched_agent?(_recovery, _thread), do: false
+
   # A subagent's caller that is archived, deleted or settled, as the MC it lives on has it
   # (not the record a move left behind); one no MC knows any more is gone.
   defp caller_put_away?(%{
@@ -219,12 +235,6 @@ defmodule HalC2.Orchestration.LimitRecovery do
   end
 
   defp caller_put_away?(_thread), do: false
-
-  # A choice made for one agent is not carried out by another the user switched to.
-  defp switched_agent?(%{"instanceId" => made_for}, thread) when is_binary(made_for),
-    do: get_in(thread, ["modelSelection", "instanceId"]) != made_for
-
-  defp switched_agent?(_recovery, _thread), do: false
 
   defp held_queue?(state),
     do:
