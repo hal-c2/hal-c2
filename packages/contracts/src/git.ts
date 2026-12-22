@@ -228,6 +228,11 @@ const VcsStatusLocalShape = {
   defaultRefName: Schema.optional(Schema.NullOr(TrimmedNonEmptyStringSchema)),
   refName: Schema.NullOr(TrimmedNonEmptyStringSchema),
   hasWorkingTreeChanges: Schema.Boolean,
+  /**
+   * A merge waits on its commit (`MERGE_HEAD`). Set only while one does: a merge resolved
+   * to HEAD's tree leaves the working tree clean, and a commit still concludes it.
+   */
+  mergeInProgress: Schema.optional(Schema.Boolean),
   workingTree: Schema.Struct({
     files: Schema.Array(
       Schema.Struct({

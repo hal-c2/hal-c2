@@ -87,6 +87,29 @@ defmodule HalC2.VcsTest do
     refute Vcs.local_status(plain)["isRepo"]
   end
 
+  # Every conflict resolved toward the current branch leaves the tree clean while the
+  # merge still waits on its commit (hal-c2#3548, upstream #35778).
+  test "local status says when a merge is in progress, also on a clean tree", %{repo: repo} do
+    refute Map.has_key?(Vcs.local_status(repo), "mergeInProgress")
+    git!(repo, ~w(checkout -q -b theirs))
+    File.write!(Path.join(repo, "a.txt"), "theirs\n")
+    git!(repo, ~w(add a.txt))
+    commit!(repo, "theirs")
+    git!(repo, ~w(checkout -q main))
+    File.write!(Path.join(repo, "a.txt"), "ours\n")
+    git!(repo, ~w(add a.txt))
+    commit!(repo, "ours")
+    {_, 1} = System.cmd("git", ~w(merge -q theirs), cd: repo, stderr_to_stdout: true)
+    git!(repo, ~w(checkout --ours a.txt))
+    git!(repo, ~w(add a.txt))
+
+    assert %{"hasWorkingTreeChanges" => false, "mergeInProgress" => true} =
+             Vcs.local_status(repo)
+
+    git!(repo, ~w(-c user.name=t -c user.email=t@t commit -q --no-edit))
+    refute Map.has_key?(Vcs.local_status(repo), "mergeInProgress")
+  end
+
   # An untracked text file counts its lines as inserted, as a staged one does.
   test "local status lists every change with its line counts", %{repo: repo} do
     File.write!(Path.join(repo, "a.txt"), "one\ntwo\n")

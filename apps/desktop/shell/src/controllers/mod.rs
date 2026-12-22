@@ -51,6 +51,7 @@ pub mod rewind;
 pub mod sandbox_settings;
 pub mod saved_environments;
 pub mod scheduled_tasks;
+pub mod secret_settings;
 pub mod server_updates;
 pub mod settings;
 pub mod settings_scope;
@@ -233,6 +234,11 @@ pub fn registrations() -> Vec<Registration> {
         Registration::new::<sandbox_settings::SandboxSettings>(
             "sandboxSettings",
             &["sandboxSettings"],
+            Scope::Window,
+        ),
+        Registration::new::<secret_settings::SecretSettings>(
+            "secretSettings",
+            &["secretSettings"],
             Scope::Window,
         ),
         Registration::new::<scheduled_tasks::ScheduledTasks>(

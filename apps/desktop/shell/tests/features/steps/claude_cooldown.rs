@@ -88,11 +88,9 @@ fn limit_line(world: &mut World) -> Outcome<String> {
     Ok(title)
 }
 
-/// The desktop's limit banner over the thread; the phone has none.
-fn banner(world: &mut World) -> Outcome<Option<Value>> {
-    if crate::surface::NAME != "desktop" {
-        return Ok(None);
-    }
+/// The limit banner over the thread (`Shell.state.limitRecovery`, which
+/// the shared `ThreadView` draws on the desktop and the phone alike).
+fn banner(world: &mut World) -> Outcome<Value> {
     world.wait_for_with(
         |w| w.state("limitRecovery").is_object(),
         |w| {
@@ -102,7 +100,7 @@ fn banner(world: &mut World) -> Outcome<Option<Value>> {
             )
         },
     )?;
-    Ok(Some(world.state("limitRecovery")))
+    Ok(world.state("limitRecovery"))
 }
 
 pub fn register(steps: &mut Steps) {
@@ -148,15 +146,14 @@ pub fn register(steps: &mut Steps) {
             "the usage limit shows Claude's words; {}",
             describe(world)
         );
-        if let Some(banner) = banner(world)? {
-            expect!(
-                text(&banner["description"]) == "Reset time unavailable; retry manually"
-                    && banner["canSchedule"] == json!(false)
-                    && banner["canSnooze"] == json!(false),
-                "the banner is {}",
-                show(&banner)
-            );
-        }
+        let banner = banner(world)?;
+        expect!(
+            text(&banner["description"]) == "Reset time unavailable; retry manually"
+                && banner["canSchedule"] == json!(false)
+                && banner["canSnooze"] == json!(false),
+            "the banner is {}",
+            show(&banner)
+        );
         Ok(())
     });
     steps.step("the pool's cooldown ends in 5 minutes", |world, _, _| {
@@ -178,14 +175,13 @@ pub fn register(steps: &mut Steps) {
                 && !names(now() + Duration::seconds(3600), &at),
             "the usage limit line retries at \"{at}\", not 5 minutes after the limit"
         );
-        if let Some(banner) = banner(world)? {
-            expect!(
-                text(&banner["description"]) == format!("Resets {at}")
-                    && banner["canSnooze"] == json!(true),
-                "the banner is {}",
-                show(&banner)
-            );
-        }
+        let banner = banner(world)?;
+        expect!(
+            text(&banner["description"]) == format!("Resets {at}")
+                && banner["canSnooze"] == json!(true),
+            "the banner is {}",
+            show(&banner)
+        );
         Ok(())
     });
 }

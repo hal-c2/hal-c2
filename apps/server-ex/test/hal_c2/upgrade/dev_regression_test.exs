@@ -44,24 +44,30 @@ defmodule HalC2.Upgrade.DevRegressionTest do
   test "an OTP application the MC newly needs is named, not built into the release",
        %{tmp_dir: tmp} do
     lib = Path.join(tmp, "lib")
-
-    app = fn name, deps ->
-      ebin = Path.join([lib, to_string(name), "ebin"])
-      File.mkdir_p!(ebin)
-      keys = [vsn: ~c"0.1.0", modules: [], applications: deps]
-
-      File.write!(
-        Path.join(ebin, "#{name}.app"),
-        :io_lib.format(~c"~p.~n", [{:application, name, keys}])
-      )
-    end
-
-    app.(:hal_c2, [:kernel, :xmerl, :new_dep])
-    app.(:new_dep, [:kernel])
+    write_app(lib, :hal_c2, [:kernel, :xmerl, :new_dep])
+    write_app(lib, :new_dep, [:kernel])
 
     running = [{:kernel, "10.0", "/otp/lib/kernel-10.0"}, {:hal_c2, "0.1.0", "/b/hal_c2"}]
     assert Dev.new_otp_apps(lib, running) == [:xmerl]
     assert Dev.new_otp_apps(lib, [{:xmerl, "2.0", "/otp/lib/xmerl-2.0"} | running]) == []
+  end
+
+  # Mix lists an optional dependency in `applications` too, whether or not it was
+  # fetched, so every reload was refused for Req's `:brotli` and the like.
+  test "an optional application that is absent is not newly needed, unless another requires it",
+       %{tmp_dir: tmp} do
+    lib = Path.join(tmp, "lib")
+    write_app(lib, :hal_c2, [:kernel, :req])
+    write_app(lib, :req, [:kernel, :brotli, :plug], optional_applications: [:brotli, :plug])
+    # An optional dependency the build has brings what it requires along.
+    write_app(lib, :plug, [:kernel, :xmerl, :table], optional_applications: [:table])
+
+    running = [{:kernel, "10.0", "/otp/lib/kernel-10.0"}, {:hal_c2, "0.1.0", "/b/hal_c2"}]
+    assert Dev.new_otp_apps(lib, running) == [:xmerl]
+    assert Dev.new_otp_apps(lib, [{:xmerl, "2.0", "/otp/lib/xmerl-2.0"} | running]) == []
+
+    write_app(lib, :hal_c2, [:kernel, :req, :brotli])
+    assert Enum.sort(Dev.new_otp_apps(lib, running)) == [:brotli, :xmerl]
   end
 
   test "a reload whose MC newly needs an OTP application asks for a restart",
@@ -71,17 +77,21 @@ defmodule HalC2.Upgrade.DevRegressionTest do
     on_exit(fn -> Application.put_env(:hal_c2, :home, previous) end)
 
     # A build whose MC needs two OTP applications this node has never loaded.
-    ebin = Path.join([tmp, "build", "lib", "hal_c2", "ebin"])
-    File.mkdir_p!(ebin)
-    keys = [vsn: ~c"0.1.0", modules: [], applications: [:kernel, :otp_b, :otp_a]]
-
-    File.write!(
-      Path.join(ebin, "hal_c2.app"),
-      :io_lib.format(~c"~p.~n", [{:application, :hal_c2, keys}])
-    )
+    write_app(Path.join([tmp, "build", "lib"]), :hal_c2, [:kernel, :otp_b, :otp_a])
 
     assert Dev.reload(Path.join(tmp, "build")) ==
              {:error,
               "this needs a restart: the MC newly needs OTP applications (otp_a, otp_b), and a reload only swaps code"}
+  end
+
+  defp write_app(lib, name, deps, keys \\ []) do
+    ebin = Path.join([lib, to_string(name), "ebin"])
+    File.mkdir_p!(ebin)
+    keys = [vsn: ~c"0.1.0", modules: [], applications: deps] ++ keys
+
+    File.write!(
+      Path.join(ebin, "#{name}.app"),
+      :io_lib.format(~c"~p.~n", [{:application, name, keys}])
+    )
   end
 end

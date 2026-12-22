@@ -9,7 +9,7 @@
 #   https://hex.pm/packages/slack_elixir, Slack's Web API and Socket Mode
 
 Feature: Slack for MC plugins
-  An MC connected to a Slack workspace (Settings → Integrations → Slack) lends that
+  An MC connected to a Slack workspace (Settings › Integrations › Slack) lends that
   connection to its plugins. With `slack:read` a plugin lists the channels the bot is in,
   reads a message's replies, and hears messages that mention the bot, replies in threads
   the bot started, and slash commands. With `slack:write` it posts, replies, edits what it

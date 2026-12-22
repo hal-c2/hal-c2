@@ -2,16 +2,21 @@
 //! (providers/claude.feature): the command it would run, a request Claude
 //! withdraws, an MCP tool's confirmation, why Full access still asked and an
 //! approval that may not be remembered, and what the thread says when
-//! Claude's settings limit Full access or Claude refuses it as root. The fake
+//! Claude's settings limit Full access or Claude refuses it as root, and a
+//! decline with a reply typed on the card. The fake
 //! MC sends the items the MC's Claude runtime writes
 //! (apps/server-ex/lib/hal_c2/claude/thread_runtime.ex); the TUI's halves are
 //! apps/tui/features/support/steps/claude.steps.ts.
 
 use serde_json::{Value, json};
 
+use super::questions::click_part;
 use super::{commands_of, first, listed, request, start_working, turn, update_row};
 use crate::harness::{Outcome, Q, Steps, show, text};
-use crate::steps::composer_brick::{composer_brick, composer_brick_now};
+use crate::steps::composer_brick::{
+    composer_brick, composer_brick_now, composer_part, type_in_composer,
+};
+use crate::steps::project_settings::expect_toast;
 use crate::steps::stream::{self, FakeStreams, describe, role, row_count};
 use crate::steps::timeline::{last_row_of, toggle};
 use crate::steps::timeline_activity::timeline_brick;
@@ -102,6 +107,40 @@ fn timeline_says(world: &mut World, label: &str) -> Outcome {
         }
     }
     fail!("no entry reads \"{label}\"; {}", describe(world))
+}
+
+/// What the MC says when a provider cannot take a reply
+/// (orchestration.ex's `feedback_answerable`).
+const NO_FEEDBACK: &str = "This approval cannot take feedback.";
+
+/// The user types `reply` in the card's reply box and declines with it.
+fn decline_with_reply(world: &mut World, reply: &str) -> Outcome {
+    let brick = composer_brick(world)?;
+    let Some(field) = composer_part(world, "approvalReply")? else {
+        fail!("the approval card has no reply box");
+    };
+    expect!(
+        brick.flag(world, field, "visible") && brick.flag(world, field, "enabled"),
+        "the reply box cannot be typed in"
+    );
+    let (x, y) = brick.at(world, field, 0.5, 0.5)?;
+    world.click_at(x, y)?;
+    type_in_composer(world, reply)?;
+    world.sync()?;
+    let typed = brick.text_of(world, field, "text");
+    expect!(typed == reply, "the reply box reads \"{typed}\"");
+    click_part(world, "approvalReplySend")
+}
+
+/// The reply box's text, and the reply the shell keeps for the approval.
+fn reply_held(world: &mut World) -> Outcome<(String, String)> {
+    world.sync()?;
+    let brick = composer_brick(world)?;
+    let Some(field) = composer_part(world, "approvalReply")? else {
+        fail!("the approval card has no reply box");
+    };
+    let drawn = brick.text_of(world, field, "text");
+    Ok((drawn, text(&first(world, "approvals")?["reply"])))
 }
 
 fn no_answer_sent(world: &mut World) -> Outcome {
@@ -436,6 +475,213 @@ pub fn register(steps: &mut Steps) {
             world.wait_for("the timeline to draw the refusal", |w| {
                 brick.shows(w, ROOT_REFUSAL).unwrap_or(false)
             })
+        },
+    );
+
+    // Declining with a reply (#2941's MC, #2942): a subagent's approval and
+    // the parent's wait side by side; the reply goes to the one on the card.
+    steps.step(
+        "a Claude subagent waits on approval to run a command",
+        |world, _, _| {
+            claude_thread(world, "approval-required")?;
+            ask(world, "command", "Bash: npm test", json!({}))
+        },
+    );
+    steps.step(
+        "the parent thread waits on an approval of its own",
+        |world, _, _| {
+            ask(world, "command", "Bash: git push", json!({}))?;
+            let waiting = listed(world, "approvals").len();
+            expect!(waiting == 2, "{waiting} approvals wait");
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("the user types {Q} and sends it as the answer to the subagent's approval"),
+        |world, c, _| {
+            let Some((subagent, item)) = world.part::<Asked>().requests.first().cloned() else {
+                fail!("Claude asked for nothing");
+            };
+            // The card shows the subagent's approval, the older of the two.
+            let shown = text(&first(world, "approvals")?["requestId"]);
+            expect!(shown == subagent, "the card shows {shown}");
+            decline_with_reply(world, &c[0])?;
+            // The MC declines it and keeps the reply on the request and its item.
+            let sent = commands_of(world, "runtime-request.respond")?;
+            let Some(command) = sent.last() else {
+                fail!("no answer reached the MC");
+            };
+            let feedback = command["feedback"].clone();
+            let at = stream::iso(stream::now());
+            stream::set(
+                world,
+                "runtime-request",
+                &subagent,
+                json!({"status": "resolved", "decision": "decline", "feedback": feedback,
+                       "resolvedAt": at}),
+            )?;
+            stream::set(
+                world,
+                "turn-item",
+                &item,
+                json!({"status": "completed", "feedback": feedback, "completedAt": at}),
+            )
+        },
+    );
+    steps.step(
+        "the subagent's command is declined with that feedback",
+        |world, _, _| {
+            let subagent = world.part::<Asked>().requests[0].0.clone();
+            let sent = commands_of(world, "runtime-request.respond")?;
+            expect!(
+                sent.len() == 1
+                    && text(&sent[0]["requestId"]) == subagent
+                    && text(&sent[0]["threadId"]) == stream::THREAD
+                    && text(&sent[0]["decision"]) == "decline"
+                    && text(&sent[0]["feedback"]) == "run it in a safer manner",
+                "the MC was told {}",
+                show(&json!(sent))
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        "the parent's approval still waits for an answer",
+        |world, _, _| {
+            let parent = world.part::<Asked>().requests[1].0.clone();
+            let waiting: Vec<String> = listed(world, "approvals")
+                .iter()
+                .map(|approval| text(&approval["requestId"]))
+                .collect();
+            expect!(waiting == [parent], "the approvals waiting are {waiting:?}");
+            expect_drawn(world, "approvalDetail", Some("Bash: git push"))
+        },
+    );
+    steps.step(
+        "the reply is shown in the thread without starting a parent turn",
+        |world, _, _| {
+            // The reply left the card, which now holds the parent's approval.
+            let (drawn, kept) = reply_held(world)?;
+            expect!(
+                drawn.is_empty() && kept.is_empty(),
+                "the reply box still reads \"{drawn}\" (kept \"{kept}\")"
+            );
+            // The answered approval is behind the parent's in the turn's work.
+            const SAID: &str = "You said: run it in a safer manner";
+            let work = last_row_of(world, "work")?;
+            if role(world, work, "hiddenCount").as_i64().unwrap_or(0) > 0
+                && role(world, work, "expanded") != json!(true)
+            {
+                toggle(world, "work")?;
+            }
+            world.sync()?;
+            let mut previews = Vec::new();
+            for row in 0..row_count(world)? {
+                for entry in role(world, row, "entries").as_array().into_iter().flatten() {
+                    previews.push(text(&entry["preview"]));
+                }
+            }
+            expect!(
+                previews.iter().any(|preview| preview == SAID),
+                "the timeline's entries say {previews:?}"
+            );
+            // The desktop's composer brick has the window; the timeline
+            // gets one of its own (the phone's screen holds both).
+            if crate::surface::composer_now(world).is_none()
+                && crate::steps::composer_brick::composer_brick_shown(world)
+            {
+                world.part::<crate::brick::Shown>().0 = None;
+            }
+            let brick = timeline_brick(world)?;
+            world.wait_for_with(
+                |w| brick.shows(w, SAID).unwrap_or(false),
+                |w| {
+                    format!(
+                        "the timeline to draw the reply; its work row is expanded {} with {} hidden",
+                        role(w, work, "expanded"),
+                        role(w, work, "hiddenCount")
+                    )
+                },
+            )?;
+            let started = commands_of(world, "message.dispatch")?;
+            expect!(
+                started.is_empty(),
+                "a turn was started: {}",
+                show(&json!(started))
+            );
+            Ok(())
+        },
+    );
+
+    // A provider that cannot take a reply: the MC refuses it.
+    steps.step(
+        "the user's feedback for the approval cannot be delivered",
+        |world, _, _| {
+            world.dispatch(
+                "composer.attach",
+                json!({"files": [{"name": "shot.png", "mimeType": "image/png",
+                                  "base64": "iVBORw0KGgo="}]}),
+            )?;
+            world.sync()?;
+            let attached = world.state("composer")["attachments"]
+                .as_array()
+                .map_or(0, Vec::len);
+            expect!(attached == 1, "the draft holds {attached} attachments");
+            world
+                .mc
+                .refusals
+                .insert("runtime-request.respond".into(), NO_FEEDBACK.into());
+            decline_with_reply(world, "run it in a safer manner")
+        },
+    );
+    steps.step("the composer still holds the reply", |world, _, _| {
+        let (drawn, kept) = reply_held(world)?;
+        expect!(
+            drawn == "run it in a safer manner" && kept == drawn,
+            "the reply box reads \"{drawn}\" (kept \"{kept}\")"
+        );
+        // The user is told why, and the approval still waits for an answer.
+        expect_toast(world, "Decline failed", NO_FEEDBACK)?;
+        let shown = first(world, "approvals")?;
+        expect!(
+            shown["canRespond"] == json!(true) && shown["responding"] == json!(false),
+            "the approval is {}",
+            show(&shown)
+        );
+        // Declining without the reply still works.
+        world.mc.refusals.remove("runtime-request.respond");
+        click_part(world, "approvalOption-decline")?;
+        let sent = commands_of(world, "runtime-request.respond")?;
+        expect!(
+            sent.len() == 2
+                && text(&sent[0]["feedback"]) == "run it in a safer manner"
+                && text(&sent[1]["decision"]) == "decline"
+                && sent[1].get("feedback").is_none(),
+            "the MC was told {}",
+            show(&json!(sent))
+        );
+        Ok(())
+    });
+    steps.step(
+        "attachments in the draft stay there, since feedback is text only",
+        |world, _, _| {
+            let attachments = world.state("composer")["attachments"].clone();
+            let names: Vec<String> = attachments
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|a| text(&a["name"]))
+                .collect();
+            expect!(names == ["shot.png"], "the draft holds {names:?}");
+            let sent = commands_of(world, "runtime-request.respond")?;
+            expect!(
+                sent.iter()
+                    .all(|command| command.get("attachments").is_none()
+                        && command.get("attachmentsByQuestionId").is_none()),
+                "an answer carried files: {}",
+                show(&json!(sent))
+            );
+            Ok(())
         },
     );
 }

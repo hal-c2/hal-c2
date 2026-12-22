@@ -100,7 +100,7 @@ you started the MC with, or they act on the default home.
 Agents' temporary files go in `tmp` inside the MC's cache directory, not your
 machine's `/tmp`. Each thread has its own folder, removed once the thread is
 deleted or has been idle for a week. To keep them on another disk or change how
-long they stay, use Settings > Storage. The folder there is per machine; setting
+long they stay, use Settings › Storage. The folder there is per machine; setting
 `HAL_C2_TMPDIR` in the MC's environment gives the default when it is blank. An agent
 that writes to a literal `/tmp` path still reaches the machine's `/tmp`.
 
@@ -151,7 +151,7 @@ Link a phone or another computer to an MC with
 
 ## Providers
 
-Open **Settings → Providers** in the desktop app, select the environment,
+Open **Settings › Providers** in the desktop app, select the environment,
 and enable the provider you want. Installation, login, and configuration belong
 to that environment's machine, even when you connect from a phone or another
 computer.
@@ -173,7 +173,7 @@ Cursor's executable is `cursor-agent`, although its login command is
 `agent login`. Antigravity can use its managed runtime without a `PATH` entry.
 
 HAL-C2 warns when a provider version has known compatibility problems with your
-release. Check **Settings → Providers** on that environment for the recommended
+release. Check **Settings › Providers** on that environment for the recommended
 version or range. When its package manager supports installing a specific version,
 you can install the recommendation there. Otherwise use the provider's installer
 on the environment's machine. An unlisted version is unverified.

@@ -639,10 +639,10 @@ defmodule HalC2.Codex.Provider do
   defp cannot_start(id) do
     case HalC2.Settings.instance_setting(id, "binaryPath") do
       path when is_binary(path) and path != "" ->
-        "Could not start Codex CLI (`#{String.trim(path)}`). Check Settings → Providers → Codex → Binary path on the server. Make sure the configured executable exists and can be run."
+        "Could not start Codex CLI (`#{String.trim(path)}`). Check Settings › Providers › Codex › Binary path on the server. Make sure the configured executable exists and can be run."
 
       _ ->
-        "Could not start Codex CLI (`codex`). Check Settings → Providers → Codex → Binary path on the server. Installing ChatGPT or Codex desktop may not add codex to PATH."
+        "Could not start Codex CLI (`codex`). Check Settings › Providers › Codex › Binary path on the server. Installing ChatGPT or Codex desktop may not add codex to PATH."
     end
   end
 

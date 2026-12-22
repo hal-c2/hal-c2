@@ -21,8 +21,9 @@
 //! `modelPicker` (ShellModelPickerState), `composerStash` ({entries [{id,
 //! snippet, createdAt}], open, shortcut}) and `turn`, the route thread's
 //! requests: {threadKey, kind: thread | draft, running, sending (a draft's),
-//! approvals [{requestId, title, appName, detail, options [{decision, label,
-//! warning}], canRespond, responding, problem}], questions [{requestId,
+//! approvals [{requestId, title, appName, reason, why, detail, options
+//! [{decision, label, warning}], canRespond, responding, canReply, reply (the
+//! draft that declines it), problem}], questions [{requestId,
 //! questions [{id, ..., attachments}], canRespond, responding, problem}],
 //! plan {id, title, markdown} | null, queue, waiting, queueHeld,
 //! queueResuming, resumable, resuming}: the MC keeps a held queue until it
@@ -40,7 +41,10 @@
 //! questionId, files}, composer.question.attachment.remove {id},
 //! composer.terminalContext.add / .remove, composer.reviewComment.add /
 //! .remove, composer.citation.add / .comment / .remove,
-//! composer.approval.respond {requestId, decision}, composer.question.answer
+//! composer.approval.respond {requestId, decision},
+//! composer.approval.reply.set {requestId, text}, composer.approval.reply
+//! {requestId} (declines, telling the agent the reply),
+//! composer.question.answer
 //! {requestId, answers}, composer.question.dismiss {requestId},
 //! composer.plan.implement, composer.queue.remove {runId},
 //! composer.queue.steer {runId?}, composer.queue.edit {runId?},
@@ -1534,7 +1538,12 @@ fn next_pick(draft: &mut Draft, thread: &crate::sidebar_model::Thread) -> bool {
             .is_some_and(|pick| !model::pick_matches_thread(pick, &thread.model_selection));
     };
     if revision < base {
-        return false;
+        // Behind what the MC answered (`Draft::stand_at`): the row is still
+        // to come. Any other row before the base is not one it was made on.
+        return draft
+            .pick_own
+            .iter()
+            .any(|change| change.borrow().revision == Some(base));
     }
     if revision == base {
         return true;

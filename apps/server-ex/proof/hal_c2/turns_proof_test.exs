@@ -19,6 +19,8 @@ defmodule HalC2.TurnsProofTest do
 
   @partway "keeps the end a run's first abandon chose, which the store refused after a subagent's thread took it, for the ends after it; abandon/5 is one step here, so no end is ever partway"
 
+  @stop_watch "marks a stop's request unanswered once its time is up, for the Force stop offer; changes no run"
+
   use HalC2.Proof,
     model: "turns.maude",
     module: "TURNS",
@@ -135,6 +137,13 @@ defmodule HalC2.TurnsProofTest do
         "arms the {:interrupt_deadline, _} fallback once Codex acknowledges a stop; ends no run",
       "HalC2.Orchestration.stop_unanswered/2" =>
         "marks a stop's request unanswered after its grace, for the Force stop offer; changes no run",
+      "HalC2.Orchestration.TurnWatch.watch_stop/3" => @stop_watch,
+      "HalC2.Orchestration.TurnWatch handle_call {:watch_stop, _, _, _}" => @stop_watch,
+      "HalC2.Orchestration.TurnWatch handle_info {:stop_due, _, _, _}" => @stop_watch,
+      "HalC2.Orchestration.TurnWatch handle_info {{:stop_tried, _, _, _}, _, :process, _, :normal}" =>
+        @stop_watch,
+      "HalC2.Orchestration.TurnWatch handle_info {{:stop_tried, _, _, _}, _, :process, _, _}" =>
+        @stop_watch,
       "HalC2.Orchestration.rewatch_stops/1" =>
         "arms stop_unanswered/2 again for a reattached run after a restart; changes no run",
       "HalC2.Orchestration.handle/2" =>
@@ -287,6 +296,8 @@ defmodule HalC2.TurnsProofTest do
         "a runtime stopping with the MC leaves its turn to Recovery, as restart's wipe does",
       "HalC2.Orchestration.Recovery.cut_off?/1" =>
         "reads whether a restart ended an item; changes nothing, and no run's status turns on it",
+      "HalC2.Orchestration.Recovery.background_note/2" =>
+        "builds the note the next turn reads about background work that ended; it changes no run, and what commits it is end_orphaned_work/1, release_session/1 or the settle",
       "HalC2.Orchestration.Recovery.end_orphaned_work/1" =>
         "ends the background items a finished run left marked running once no provider process is left to run them; no run's status changes",
       "HalC2.Orchestration.Recovery.deliverable?/2" =>

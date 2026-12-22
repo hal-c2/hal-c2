@@ -1375,7 +1375,7 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
     end)
   end
 
-  step "the user deletes {string} in Settings → Providers", %{args: [id]} = context do
+  step "the user deletes {string} in Settings › Providers", %{args: [id]} = context do
     write(context, &Map.update!(&1, "providerInstances", fn all -> Map.delete(all, id) end))
   end
 
@@ -1705,12 +1705,12 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
     context
   end
 
-  step "Settings → Providers has {string} named {string}", %{args: [id, label]} = context do
+  step "Settings › Providers has {string} named {string}", %{args: [id, label]} = context do
     assert %{"displayName" => ^label} = instance(id)
     context
   end
 
-  step "Settings → Providers has no {string}", %{args: [id]} = context do
+  step "Settings › Providers has no {string}", %{args: [id]} = context do
     refute instance(id)
     context
   end

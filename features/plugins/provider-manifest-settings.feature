@@ -68,7 +68,7 @@ Feature: Provider instance settings come from the provider plugin's manifest
   Scenario: Codex and Claude declare their instance settings in their bundled manifests
     When the user opens the Providers settings
     Then Codex asks for its binary path, homes and launch arguments from its manifest
-    And Claude asks for its binary path, home, auto-compact window and launch arguments from its manifest
+    And Claude asks for its binary path, home, auto-compact window, launch arguments and when to compact idle threads from its manifest
 
   @mc @plugin-grok
   Scenario: Grok is a plugin package whose manifest declares its settings
@@ -96,7 +96,7 @@ Feature: Provider instance settings come from the provider plugin's manifest
   @desktop @backlog-desktop
   Scenario: The desktop builds the Providers form from the manifest fields
     Given the MC reports instance settings for Grok from its manifest
-    When the user opens Settings → Providers on the desktop
+    When the user opens Settings › Providers on the desktop
     Then Grok's form shows the fields the manifest declares, in their order
 
   # The phone shares the desktop's Rust controller, which
@@ -105,7 +105,7 @@ Feature: Provider instance settings come from the provider plugin's manifest
   @mobile @backlog-mobile
   Scenario: The phone builds the Providers form from the manifest fields
     Given the MC reports instance settings for Grok from its manifest
-    When the user opens Settings → Providers on the phone
+    When the user opens Settings › Providers on the phone
     Then Grok's form shows the fields the manifest declares, in their order
 
   # Proved by apps/tui/features/support/steps/settings-providers.steps.ts: the Providers
@@ -113,5 +113,5 @@ Feature: Provider instance settings come from the provider plugin's manifest
   @tui
   Scenario: The terminal builds the Providers form from the manifest fields
     Given the MC reports instance settings for Grok from its manifest
-    When the user opens Settings → Providers in the terminal
+    When the user opens Settings › Providers in the terminal
     Then Grok's form shows the fields the manifest declares, in their order

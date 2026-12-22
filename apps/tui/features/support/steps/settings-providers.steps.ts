@@ -33,7 +33,7 @@ step("the MC reports instance settings for Grok from its manifest", (ctx: Settin
   ];
 });
 
-step("the user opens Settings → Providers in the terminal", async (ctx: SettingsWorld) => {
+step("the user opens Settings › Providers in the terminal", async (ctx: SettingsWorld) => {
   await connected(ctx);
   await runPaletteCommand(ctx, "Providers");
   expect(sectionState(ctx).id).toBe("providers");

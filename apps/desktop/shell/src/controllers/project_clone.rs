@@ -644,7 +644,7 @@ fn choice(found: &HashMap<String, Discovery>, environment_id: &str, source: Sour
         // opens the settings; here choosing the row is pressing that
         // button.
         let reason = if hint.is_empty() {
-            "Open Settings -> Source Control to configure this provider.".to_owned()
+            "Open Settings › Source Control to configure this provider.".to_owned()
         } else {
             plain_detail(&hint)
         };
@@ -670,7 +670,7 @@ fn readiness(
     }
     let unavailable = (
         false,
-        "Provider status unavailable. Open Settings -> Source Control and rescan.".to_owned(),
+        "Provider status unavailable. Open Settings › Source Control and rescan.".to_owned(),
     );
     let Some(discovery) = found.get(environment_id).and_then(|d| d.result.as_ref()) else {
         return unavailable;
@@ -693,7 +693,7 @@ fn readiness(
             false,
             if detail.is_empty() {
                 format!(
-                    "{} is not authenticated. Open Settings -> Source Control for setup guidance.",
+                    "{} is not authenticated. Open Settings › Source Control for setup guidance.",
                     text(provider, "label")
                 )
             } else {

@@ -13,7 +13,7 @@
 
 Feature: What a flow's nodes may do
   Some nodes reach outside the MC with the environment's own sign-ins. The first is AWS:
-  Settings → Integrations → AWS keeps how the environment signs in to AWS, and the
+  Settings › Integrations › AWS keeps how the environment signs in to AWS, and the
   aws.billing node reads billing data with those connections. A node that needs more than
   it was allowed holds its flow until the user grants it, by name, and taking the grant
   back stops that node. Credentials stay with the connection: no edge ever carries them.

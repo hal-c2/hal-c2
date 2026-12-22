@@ -12,7 +12,7 @@ Each machine keeps its own plan, for its own projects, with its own agents.
 ## Start
 
 1. Put the `planner` folder in the MC's `plugins` folder, click **Look for
-   plugins** in **Settings → Plugins** and turn it on there. It asks to read
+   plugins** in **Settings › Plugins** and turn it on there. It asks to read
    projects, pull requests and issues, change issues, start threads, use Slack and
    give agents tools to read and report on the plan.
 2. Open the **Planner** tab and add a task or a milestone, or follow GitHub
@@ -129,7 +129,7 @@ The planner looks every few minutes; **Look now** looks at once.
 
 ## Slack
 
-With Slack connected to the MC (**Settings → Integrations → Slack**) and a channel
+With Slack connected to the MC (**Settings › Integrations › Slack**) and a channel
 set under **Post to Slack channel**, the planner posts status updates there and,
 with **Announce proposals in Slack**, the proposals that wait for you. Replies in the thread of a posted update
 become feedback on the plan. Add the **Slash command** (`/planner` by default) to

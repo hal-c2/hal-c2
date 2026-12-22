@@ -7,7 +7,9 @@ defmodule HalC2.ServicePropTest do
   The unit serves the home it was last installed for, on this machine only unless
   `--lan` chose the local network. `--no-start` only rewrites the unit: what ran keeps
   running and waits for a restart. A restart or uninstall from the other home leaves
-  the service alone. An install or restart that starts the unit clears a throttle.
+  the service alone. An install or restart that starts the unit clears a throttle. An
+  install while systemd has no user manager changes nothing and names the command that
+  runs the MC in a terminal instead.
   """
 
   use ExUnit.Case, async: false
@@ -83,6 +85,7 @@ defmodule HalC2.ServicePropTest do
 
     frequency([
       {4, {:call, __MODULE__, :install, [home, boolean(), boolean()]}},
+      {1, {:call, __MODULE__, :install_without_user_manager, [home, boolean()]}},
       {2, {:call, __MODULE__, :restart, [home]}},
       {2, {:call, __MODULE__, :uninstall, [home]}},
       {3, {:call, __MODULE__, :status, [home]}},
@@ -126,6 +129,20 @@ defmodule HalC2.ServicePropTest do
     match?({:ok, "Background service " <> _}, result) and
       String.contains?(elem(result, 1), verb) and
       (start or not Enum.any?(calls, &(&1 =~ ~r/ (re)?start /)))
+  end
+
+  def postcondition(
+        _state,
+        {:call, _, :install_without_user_manager, [home, lan]},
+        {result, calls}
+      ) do
+    host = if lan, do: "HAL_C2_MC_HOST=0.0.0.0 ", else: ""
+
+    match?({:error, "[user-manager-unavailable] " <> _}, result) and calls == [] and
+      String.ends_with?(
+        elem(result, 1),
+        "keep a terminal open running `#{host}hal-c2-mc --home-dir #{dir(home)}`."
+      )
   end
 
   def postcondition(%{unit: nil}, {:call, _, :restart, _}, {result, _calls}),
@@ -183,6 +200,18 @@ defmodule HalC2.ServicePropTest do
   def install(home, lan, start) do
     flags = if(lan, do: ["--lan"], else: []) ++ if(start, do: [], else: ["--no-start"])
     run(home, ["install" | flags])
+  end
+
+  # An install on a systemd without a user manager, which it then has again.
+  def install_without_user_manager(home, lan) do
+    log = Path.join(case_bin(), "calls.log")
+    Storage.service_state(log, "no-user-manager", true)
+
+    try do
+      run(home, ["install" | if(lan, do: ["--lan"], else: [])])
+    after
+      Storage.service_state(log, "no-user-manager", false)
+    end
   end
 
   def restart(home), do: run(home, ["restart"])
