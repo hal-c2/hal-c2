@@ -6,6 +6,7 @@ import {
   buildGitPanelActions,
   gitActionNeedsCommitMessage,
   hasSomethingToCommit,
+  unchangedTreeText,
   resolveGitQuickAction,
   type GitPanelAction,
 } from "../gitActions.logic.ts";
@@ -145,9 +146,7 @@ export function buildTuiGitState(input: {
             `${fileCount} ${fileCount === 1 ? "file" : "files"} · +${status.workingTree.insertions} -${status.workingTree.deletions}`,
             room,
           )
-        : status.mergeInProgress
-          ? clip("merge in progress, ready to commit", room)
-          : "working tree clean",
+        : clip(unchangedTreeText(status, "working tree clean"), room),
     commitPrompt: input.commitPrompt,
     // The newest lines that fit a short pane; an error is always the last and stays.
     // An error's reason is the part to read, so it is not clipped: the panel wraps it.

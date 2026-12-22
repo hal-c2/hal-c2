@@ -173,9 +173,15 @@ fn default_branch_copy(action: &str, branch: &str, includes_commit: bool, terms:
 /// Why the default-branch question cannot move the action onto a feature
 /// branch, or None when it can (resolveFeatureBranchUnavailableReason): the
 /// MC names that branch from the commit it makes, so only an action that
-/// commits changes can.
-fn feature_branch_reason(action: &str, branch: &str, has_changes: bool) -> Option<String> {
-    if !has_changes {
+/// commits changes can. A merge resolved to HEAD's tree has no changes to
+/// name it from, but is not called nothing to commit.
+fn feature_branch_reason(
+    action: &str,
+    branch: &str,
+    has_changes: bool,
+    merging: bool,
+) -> Option<String> {
+    if !has_changes && !merging {
         return Some(format!(
             "There are no changes to commit, so a feature branch can't be named. Create a branch yourself or continue on {branch}."
         ));
@@ -183,6 +189,11 @@ fn feature_branch_reason(action: &str, branch: &str, has_changes: bool) -> Optio
     if matches!(action, "push" | "create_pr") {
         return Some(format!(
             "This action doesn't commit your changes, so a feature branch can't be named. Create a branch yourself or continue on {branch}."
+        ));
+    }
+    if !has_changes {
+        return Some(format!(
+            "This merge changed no files, so a feature branch can't be named. Create a branch yourself or continue on {branch}."
         ));
     }
     None
@@ -679,10 +690,12 @@ impl Git {
     /// it is now, so the question follows the tree while it is open. Until
     /// the status is known the MC stays the judge.
     fn feature_branch_reason(&self, engine: &Engine, pending: &Pending) -> Option<String> {
-        let has_changes = self
-            .status(engine)
-            .is_none_or(|s| flag(&s, "hasWorkingTreeChanges"));
-        feature_branch_reason(&pending.action, &pending.branch, has_changes)
+        let status = self.status(engine);
+        let has_changes = status
+            .as_ref()
+            .is_none_or(|s| flag(s, "hasWorkingTreeChanges"));
+        let merging = status.is_some_and(|s| flag(&s, "mergeInProgress"));
+        feature_branch_reason(&pending.action, &pending.branch, has_changes, merging)
     }
 
     /// The checkout's local and remote status as one (VcsStatusResult); none
@@ -1517,13 +1530,13 @@ mod tests {
 
     #[test]
     fn only_an_action_that_commits_changes_moves_onto_a_feature_branch() {
-        assert!(feature_branch_reason("commit_push", "main", true).is_none());
-        assert!(feature_branch_reason("commit_push_pr", "main", true).is_none());
-        let clean = feature_branch_reason("commit_push", "main", false).unwrap();
+        assert!(feature_branch_reason("commit_push", "main", true, false).is_none());
+        assert!(feature_branch_reason("commit_push_pr", "main", true, false).is_none());
+        let clean = feature_branch_reason("commit_push", "main", false, false).unwrap();
         assert!(clean.starts_with("There are no changes to commit"));
         assert!(clean.ends_with("continue on main."));
         for action in ["push", "create_pr"] {
-            let reason = feature_branch_reason(action, "main", true).unwrap();
+            let reason = feature_branch_reason(action, "main", true, false).unwrap();
             assert!(reason.starts_with("This action doesn't commit your changes"));
         }
     }

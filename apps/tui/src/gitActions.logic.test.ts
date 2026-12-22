@@ -202,6 +202,18 @@ describe("featureBranchUnavailableReason", () => {
     expect(reason("push", false)).toEndWith("continue on main.");
   });
 
+  it("does not call a clean-tree merge nothing to commit", () => {
+    const merging = (action: Parameters<typeof reason>[0]) =>
+      featureBranchUnavailableReason({
+        action,
+        branchName: "main",
+        hasWorkingTreeChanges: false,
+        mergeInProgress: true,
+      });
+    expect(merging("commit_push")).toStartWith("This merge changed no files");
+    expect(merging("push")).toStartWith("This action doesn't commit your changes");
+  });
+
   it("refuses for an action that commits nothing", () => {
     expect(reason("push", true)).toStartWith("This action doesn't commit your changes");
     expect(reason("create_pr", true)).toStartWith("This action doesn't commit your changes");

@@ -127,12 +127,16 @@ export function featureBranchUnavailableReason(input: {
   readonly action: GitStackedAction;
   readonly branchName: string;
   readonly hasWorkingTreeChanges: boolean;
+  readonly mergeInProgress?: boolean | undefined;
 }): string | null {
-  if (!input.hasWorkingTreeChanges) {
+  if (!input.hasWorkingTreeChanges && !input.mergeInProgress) {
     return `There are no changes to commit, so a feature branch can't be named. Create a branch yourself or continue on ${input.branchName}.`;
   }
   if (!gitActionNeedsCommitMessage(input.action)) {
     return `This action doesn't commit your changes, so a feature branch can't be named. Create a branch yourself or continue on ${input.branchName}.`;
+  }
+  if (!input.hasWorkingTreeChanges) {
+    return `This merge changed no files, so a feature branch can't be named. Create a branch yourself or continue on ${input.branchName}.`;
   }
   return null;
 }
@@ -143,6 +147,14 @@ export function featureBranchUnavailableReason(input: {
  */
 export function hasSomethingToCommit(status: VcsStatusResult): boolean {
   return status.hasWorkingTreeChanges || status.mergeInProgress === true;
+}
+
+/**
+ * How a working tree with no changes reads: `clean`, unless a merge still waits
+ * on its commit, which must not look like there is nothing left to do.
+ */
+export function unchangedTreeText(status: VcsStatusResult, clean: string): string {
+  return status.mergeInProgress ? "merge in progress, ready to commit" : clean;
 }
 
 /** The single most-relevant action for the current branch state. */
