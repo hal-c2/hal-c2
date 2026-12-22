@@ -25,7 +25,7 @@ Rectangle {
 
     Text {
         Span { text: overlay.model.title + " ▸ "; color: Theme.colors.accent }
-        Span { text: "↑/↓ or click · Enter apply · Esc cancel"; color: Theme.colors.dim }
+        Span { text: overlay.model.kind === "model" ? "↑/↓ or click · Enter apply · f favourite · h hide/show · Esc cancel" : "↑/↓ or click · Enter apply · Esc cancel"; color: Theme.colors.dim }
     }
 
     Item {

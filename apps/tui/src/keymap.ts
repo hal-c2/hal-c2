@@ -183,6 +183,12 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       },
       { keys: "Esc", description: "Back / close", chords: ["escape"] },
       {
+        keys: "f / h",
+        description: "Model picker: favourite / hide the highlighted model, or show a hidden one",
+        chords: ["f", "h"],
+        actions: ["select.favorite", "select.hide"],
+      },
+      {
         keys: "^P",
         description: "Back to the prompt from any pane · Spaces: the open page's prompt",
         chords: ["ctrl+p"],
@@ -419,6 +425,8 @@ export const KEYMAP_LAYERS = {
     down: "select.next",
     return: "select.confirm",
     escape: "select.close",
+    f: "select.favorite",
+    h: "select.hide",
   },
   contextMenu: {
     "up, k": "contextMenu.previous",
