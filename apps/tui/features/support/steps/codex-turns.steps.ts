@@ -7,9 +7,7 @@ import * as DateTime from "effect/DateTime";
 import { step } from "../../steps.ts";
 import {
   deferred,
-  hostState,
   openThread,
-  recorded,
   settle,
   shownText,
   timelineText,
