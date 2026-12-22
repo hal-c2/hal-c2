@@ -19,12 +19,14 @@ import { latestActionableProposedPlan } from "../proposedPlan.ts";
 import type { Store, StoreState } from "../store.ts";
 import { clip } from "../format.ts";
 import { relativeTime, THEME, type Palette } from "../theme.ts";
+import { rewindableMessages, rewindPoint, whyNoRewind, whyNoRoom } from "../rewind.ts";
 import { revertableCheckpoints } from "../timeline.ts";
 import {
   buildUserInputAnswers,
   derivePendingUserInputs,
   type PendingUserInput,
 } from "../userInput.ts";
+import type { Composer } from "./composerState.ts";
 import { createAttachmentPreviews } from "./attachmentPreviews.ts";
 import { buildImageViewerState, type TuiImageViewerState } from "./imageViewer.ts";
 import type { TuiMode, TuiSize } from "./layoutState.ts";
@@ -81,6 +83,8 @@ export interface ThreadViewOptions {
   readonly promptText?: () => string;
   /** Empty the prompt's text (its attachments stay) once a reply was sent. */
   readonly clearPromptText?: () => void;
+  /** What "Edit from a message" asks of the composer (its draft, images and provider list). */
+  readonly rewind?: () => Composer["rewind"] | undefined;
   /** The composer's width (the question panel inside it clips to it). */
   readonly composerWidth?: () => number;
   /** The open question appeared, moved, or was set aside or answered. */
@@ -209,10 +213,16 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   let toldGone: string | null = null;
   let questions: PendingUserInput[] = [];
   let question: QuestionState = NO_QUESTION;
+  /** Half-written answers by request: leaving the thread keeps what was typed, an answer sent drops it. */
+  const draftedAnswers = new Map<string, string>();
   /** The request an answer is on its way for (blocks a second submit). */
   let answering: string | null = null;
   let revertIndex = 0;
   let revertConfirming = false;
+  /** The picker lists the user's messages ("Edit from a message") instead of checkpoints. */
+  let editing = false;
+  /** An edit's rollback also puts the workspace's files back. */
+  let editFiles = true;
   let diff: DiffState = CLOSED_DIFF;
   let diffRequest = 0;
   let alerts: ReadonlyArray<ThreadAlert> = [];
@@ -886,6 +896,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       )
       .then(
         () => {
+          draftedAnswers.delete(requestId);
           if (question.requestId !== requestId) return;
           // Keep the answer until the stream resolves the request; set the
           // panel aside so it cannot be sent twice meanwhile.
@@ -917,6 +928,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   /** The revert picker as RevertMenu draws it: eight turns at most, the window ending at the selection. */
   const publishRevert = () => {
+    if (editing) return publishEdit();
     const list = checkpoints();
     const open = options.mode() === "revert";
     const index = Math.min(revertIndex, Math.max(0, list.length - 1));
@@ -962,8 +974,123 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     });
   };
 
+  const editable = () => (detail ? rewindableMessages(detail) : []);
+
+  /** The picker over the user's messages, newest last; Enter asks, then rewinds. */
+  const publishEdit = () => {
+    const list = editable();
+    const open = options.mode() === "revert";
+    const index = Math.min(revertIndex, Math.max(0, list.length - 1));
+    const windowSize = 8;
+    const windowStart = Math.min(
+      Math.max(0, index - windowSize + 1),
+      Math.max(0, list.length - windowSize),
+    );
+    const confirming = open && revertConfirming ? (list[index] ?? null) : null;
+    state.set("revert", {
+      open,
+      index,
+      confirming: confirming ? index + 1 : null,
+      title: confirming
+        ? styled(
+            chunk("edit ▸ ", { fg: palette.accent }),
+            chunk(
+              `rewind to before message ${index + 1}${editFiles ? " and revert its files" : ", keeping the files"}?`,
+              { fg: palette.text },
+            ),
+          )
+        : styled(
+            chunk("edit ▸ ", { fg: palette.accent }),
+            chunk("pick a message — its prompt returns to the composer", { fg: palette.dim }),
+          ),
+      hint: confirming
+        ? `Enter rewind · Tab ${editFiles ? "keep" : "revert"} files · Esc cancel`
+        : "↑/↓ select · Enter edit · Esc cancel",
+      emptyText: "No messages to edit yet.",
+      rows: list.slice(windowStart, windowStart + windowSize).map((message, offset) => {
+        const active = windowStart + offset === index;
+        return {
+          turnCount: windowStart + offset + 1,
+          active,
+          text: styled(
+            chunk(active ? "▸ " : "  ", { fg: active ? palette.accent : palette.dim }),
+            chunk(
+              `${windowStart + offset + 1} · ${clip(message.text.replace(/\s+/g, " ").trim(), 60)}`,
+              {
+                fg: active ? palette.text : palette.dim,
+              },
+            ),
+          ),
+        };
+      }),
+    });
+  };
+
+  const openEdit = () => {
+    if (!detail) return;
+    editing = true;
+    editFiles = true;
+    revertIndex = Math.max(0, editable().length - 1);
+    revertConfirming = false;
+    options.setMode("revert");
+    publishRevert();
+  };
+
+  const confirmEdit = () => {
+    const list = editable();
+    const message = list[revertIndex];
+    const current = detail;
+    const rewind = options.rewind?.();
+    if (!message || !current || !rewind) return closeRevert();
+    const point = rewindPoint(current, message.id);
+    if (!point) return closeRevert();
+    const refuse = (text: string) => {
+      closeRevert();
+      store.setStatus(text, "error");
+    };
+    // Asked on both presses: a turn can start, or images arrive, while the question is open.
+    // The prompt's images come back too, so a full composer refuses before the question.
+    const why =
+      whyNoRewind(current, point, rewind.forgetsHistory(current.modelSelection?.instanceId)) ??
+      whyNoRoom(point, { pending: rewind.pending(), attachments: rewind.attachments(current.id) });
+    if (why) return refuse(why);
+    if (!revertConfirming) {
+      revertConfirming = true;
+      publishRevert();
+      return;
+    }
+    closeRevert();
+    const turnCount = point.turnCount ?? 0;
+    const restoreFiles = editFiles;
+    store.setStatus("Rewinding…", "busy");
+    void (async () => {
+      try {
+        // The images come first: a rollback may drop what the server holds for them.
+        const images: Array<{ name: string; mimeType: string; bytes: Uint8Array }> = [];
+        for (const attachment of point.attachments) {
+          const url = await client.getAttachmentUrl(attachment.id);
+          if (!url) throw new Error(`${attachment.name} is not available`);
+          // @effect-diagnostics-next-line globalFetch:off
+          const response = await globalThis.fetch(url);
+          if (!response.ok) throw new Error(`${attachment.name}: ${response.status}`);
+          images.push({
+            name: attachment.name,
+            mimeType: attachment.mimeType,
+            bytes: new Uint8Array(await response.arrayBuffer()),
+          });
+        }
+        await client.revertCheckpoint(current.id as never, turnCount, restoreFiles);
+        await rewind.restore(current.id, point.text, images);
+        store.setStatus(`Rewound to before message ${point.turn}.`, "success");
+      } catch (error) {
+        store.setStatus(`rewind failed: ${errorText(error)}`, "error");
+      }
+    })();
+  };
+
   const openRevert = () => {
     if (!detail) return;
+    editing = false;
     revertIndex = 0;
     revertConfirming = false;
     options.setMode("revert");
@@ -972,12 +1099,14 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   const closeRevert = () => {
     revertConfirming = false;
+    editing = false;
     options.setMode("compose");
     publishRevert();
   };
 
   /** Enter picks a checkpoint, then asks: a rollback cannot be undone. A second Enter does it. */
   const confirmRevert = () => {
+    if (editing) return confirmEdit();
     const checkpoint = checkpoints()[revertIndex];
     if (checkpoint && !revertConfirming) {
       revertConfirming = true;
@@ -1194,7 +1323,11 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     questions = detail ? derivePendingUserInputs(detail.activities) : [];
     const requestId = activeQuestion()?.requestId ?? null;
     if (requestId !== question.requestId) {
-      question = { ...NO_QUESTION, requestId };
+      question = {
+        ...NO_QUESTION,
+        requestId,
+        customAnswer: requestId ? (draftedAnswers.get(requestId) ?? "") : "",
+      };
       answering = null;
     }
     if (threadChanged) {
@@ -1271,6 +1404,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       case "userInput.answer.set": {
         const text = field(payload, "text");
         question = { ...question, customAnswer: typeof text === "string" ? text : "" };
+        if (question.requestId) {
+          if (question.customAnswer === "") draftedAnswers.delete(question.requestId);
+          else draftedAnswers.set(question.requestId, question.customAnswer);
+        }
         publishUserInput();
         return true;
       }
@@ -1429,8 +1566,15 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       case "checkpoint.revert.open":
         openRevert();
         return true;
+      case "checkpoint.edit.open":
+        openEdit();
+        return true;
+      case "checkpoint.edit.files":
+        editFiles = !editFiles;
+        publishRevert();
+        return true;
       case "checkpoint.revert.move": {
-        const count = checkpoints().length;
+        const count = editing ? editable().length : checkpoints().length;
         if (count > 0) {
           const delta = Number(field(payload, "delta") ?? 1) < 0 ? -1 : 1;
           revertIndex = (revertIndex + delta + count) % count;

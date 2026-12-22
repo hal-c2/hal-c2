@@ -427,6 +427,7 @@ export const KEYMAP_LAYERS = {
     up: "checkpoint.revert.previous",
     down: "checkpoint.revert.next",
     return: "checkpoint.revert.confirm",
+    tab: "checkpoint.edit.files",
     escape: "checkpoint.revert.cancel",
   },
   terminal: {
