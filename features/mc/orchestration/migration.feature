@@ -245,6 +245,16 @@ Feature: Bringing history over from the Node server
     Then the provider receives the imported conversation as context again
     And once a run has completed, later messages no longer carry it
 
+  # Issue #3184: the imported messages belong to no run, so a transcript of the runs lacks
+  # them.
+  @mc
+  Scenario: Switching provider on a migrated thread keeps its imported history
+    Given a thread was migrated from the version 1 orchestrator
+    And a run on "codex" has completed since the migration
+    When the user switches the migrated thread to "claudeAgent" and sends a message
+    Then "claudeAgent" receives the imported conversation once, ahead of what was said since
+    And switching back to "codex" hands over only what "codex" missed
+
   # Upstream #35884: migration 64 skips thread payloads that are not valid JSON.
   @mc @priority-high
   Scenario: One malformed thread record does not block the upgrade
