@@ -5,6 +5,7 @@
 // unsupported. Every call is kept in `calls` with the environment it addressed.
 import type {
   AuthAccessStreamEvent,
+  AwsStatus,
   OpenShellOperationState,
   ResourceTelemetrySnapshot,
   ProviderAuthState,
@@ -70,6 +71,10 @@ export interface FakeSettingsMc {
   readonly usageLimitWatchers: () => number;
   /** Push the MC's settings to whoever follows them, as when another client changes them. */
   readonly emitServerSettings: (settings: ServerSettings) => void;
+  /** The AWS connections as the MC holds them; set them, then `emitAws`. */
+  aws: AwsStatus;
+  /** Tell whoever follows the AWS connections what `aws` holds now. */
+  readonly emitAws: () => void;
   /** Tell whoever follows the access list (pairing links, paired clients) what changed. */
   readonly emitAuthAccess: (event: AuthAccessStreamEvent) => void;
   /** Called when a client starts following the access list (send it the snapshot). */
@@ -143,6 +148,7 @@ export function fakeSettingsMc(): FakeSettingsMc {
   const telemetryWatchers = new Set<(snapshot: ResourceTelemetrySnapshot) => void>();
   const limitWatchers = new Set<(snapshot: UsageLimitsSnapshot) => void>();
   const accessWatchers = new Set<(event: AuthAccessStreamEvent) => void>();
+  const awsWatchers = new Set<(status: AwsStatus) => void>();
   const settingsWatchers = new Set<(settings: ServerSettings) => void>();
   const openShellWatchers = new Set<(state: OpenShellOperationState) => void>();
   const storeWatchers = new Set<{
@@ -182,6 +188,10 @@ export function fakeSettingsMc(): FakeSettingsMc {
     storeSpaceWatchers: () => [...storeWatchers].map((watcher) => watcher.environmentId),
     emitServerSettings: (settings) => {
       for (const watcher of settingsWatchers) watcher(settings);
+    },
+    aws: { connections: [], profiles: [], signIn: null },
+    emitAws: () => {
+      for (const watcher of awsWatchers) watcher(fake.aws);
     },
     emitAuthAccess: (event) => {
       for (const watcher of accessWatchers) watcher(event);
@@ -283,6 +293,14 @@ export function fakeSettingsMc(): FakeSettingsMc {
         onSnapshot(fake.usageLimits);
         return () => {
           limitWatchers.delete(onSnapshot);
+        };
+      },
+      // Like the aws shape, a subscriber gets the status at once.
+      subscribeAws: (onStatus) => {
+        awsWatchers.add(onStatus);
+        onStatus(fake.aws);
+        return () => {
+          awsWatchers.delete(onStatus);
         };
       },
       subscribeAuthAccess: (onEvent) => {
