@@ -215,10 +215,10 @@ ScrollView {
 
         WorkingIndicator {}
 
-        // "Sending…" from the send until the MC takes the message: a static label.
+        // "Sending…" from this thread's send until the MC takes the message: a static label.
         Text {
             objectName: "sendingIndicator"
-            visible: Shell.state.composer.isSendBusy === true && Shell.state.timeline.working === null
+            visible: Shell.state.composer.isSending === true && Shell.state.timeline.working === null
             marginBottom: 1
             color: Theme.colors.dim
             text: "Sending…"
