@@ -5,6 +5,7 @@
 #   docs/user/appearance.md (Environment themes, Publish a theme)
 #   https://github.com/pingdotgg/t3code/pull/32405
 #   apps/server-ex/lib/hal_c2/environment_themes.ex
+#   apps/tui/src/host/features/appearance.ts (the terminal client follows the default)
 #   apps/server-ex/lib/hal_c2/settings.ex (notify_themes)
 #   apps/server-ex/lib/hal_c2/web/protocol.ex (config.themes)
 #   apps/server/src/cli/theme.ts (hal-c2 theme set, clear, show)
@@ -203,6 +204,32 @@ Feature: Environment themes and the desktop shell theme
       Then no default is set
       And every client keeps its current theme
 
+    @tui
+    Scenario: The terminal client switches when the default is set while it is connected
+      Given the terminal client is connected and its environment publishes "nightfall"
+      When the environment's default theme is set to "nightfall"
+      Then the terminal client is painted in "nightfall"
+
+    @tui
+    Scenario: The terminal client applies a default set while it was offline
+      Given the terminal client is connected and its environment publishes "nightfall"
+      And the terminal client loses its connection
+      When the environment's default theme is set to "nightfall"
+      And the terminal client reconnects
+      Then the terminal client is painted in "nightfall"
+
+    @tui
+    Scenario: The terminal client keeps the user's later pick until the default is set again
+      Given the terminal client is connected and its environment publishes "nightfall"
+      And the environment's default theme is set to "nightfall"
+      When the user switches the terminal client to "Gruvbox dark"
+      And the terminal client is restarted
+      Then the terminal client keeps "Gruvbox dark"
+      When the environment's default theme is set to "nightfall"
+      Then the terminal client is painted in "nightfall"
+      When the terminal client is restarted
+      Then the terminal client is painted in "nightfall"
+
     @mc
     Scenario: Showing the default and published themes
       # A default is set first so the listing has something to show.
@@ -348,7 +375,7 @@ Feature: Environment themes and the desktop shell theme
       Then the user's saved theme choice is unchanged
 
     @desktop
-    Scenario: Settings → Appearance says a shell theme file is in charge
+    Scenario: Settings › Appearance says a shell theme file is in charge
       Given the desktop shell is using a shell theme
-      Then Settings → Appearance names the shell theme file and where it is
+      Then Settings › Appearance names the shell theme file and where it is
       And says its colors are drawn over the theme chosen there

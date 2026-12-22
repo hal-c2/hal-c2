@@ -20,11 +20,11 @@
 #   https://github.com/pingdotgg/t3code/pull/35161
 
 Feature: Keybindings settings
-  Settings → Keybindings lists every command with its shortcut and condition, and lets the
+  Settings › Keybindings lists every command with its shortcut and condition, and lets the
   user record, reset, remove and add bindings without editing the file.
 
   Background:
-    Given the user is in Settings → Keybindings
+    Given the user is in Settings › Keybindings
 
   Rule: Browsing
 

@@ -3075,6 +3075,7 @@ Feature: Claude
       | ends                        | says                        |
       | is killed with SIGABRT      | was terminated by SIGABRT   |
       | exits with code 3           | exited with code 3          |
+      | exits with code 0           | exited with code 0          |
 
   # Upstream #26649: "~" in the --settings and --append-system-prompt-file launch arguments was
   # read as a folder of the project, so the first message failed.

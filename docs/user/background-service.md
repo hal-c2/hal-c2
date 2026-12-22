@@ -129,7 +129,7 @@ the same files, such as the desktop app's or a previous one still stopping.
 `systemctl --user status hal-c2.service` names its process. The service comes up
 once that MC stops.
 
-On macOS, check **System Settings → General → Login Items** if the service no
+On macOS, check **System Settings › General › Login Items** if the service no
 longer starts at login. If agent work cannot access Desktop, Documents, or
 Downloads, it may need Full Disk Access for the executable listed in
 `ProgramArguments` in

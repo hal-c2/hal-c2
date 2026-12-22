@@ -9066,6 +9066,15 @@
                   "type": "QtObject"
                 }
               ]
+            },
+            {
+              "name": "messageReceived",
+              "parameters": [
+                {
+                  "name": "message",
+                  "type": "var"
+                }
+              ]
             }
           ],
           "methods": [
@@ -9116,6 +9125,16 @@
                 },
                 {
                   "name": "b",
+                  "type": "var"
+                }
+              ],
+              "returnType": "void"
+            },
+            {
+              "name": "postMessage",
+              "parameters": [
+                {
+                  "name": "message",
                   "type": "var"
                 }
               ],
@@ -12063,6 +12082,18 @@
               "notify": "labelRotateChanged"
             },
             {
+              "name": "labelInterval",
+              "type": "var",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "labelIntervalChanged"
+            },
+            {
               "name": "labelFormatter",
               "type": "var",
               "kind": "value",
@@ -12316,6 +12347,18 @@
               "constant": false,
               "group": false,
               "notify": "labelRotateChanged"
+            },
+            {
+              "name": "labelInterval",
+              "type": "var",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "labelIntervalChanged"
             },
             {
               "name": "labelFormatter",
@@ -12585,6 +12628,18 @@
               "notify": "labelRotateChanged"
             },
             {
+              "name": "labelInterval",
+              "type": "var",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "labelIntervalChanged"
+            },
+            {
               "name": "labelFormatter",
               "type": "var",
               "kind": "value",
@@ -12826,6 +12881,18 @@
               "constant": false,
               "group": false,
               "notify": "labelRotateChanged"
+            },
+            {
+              "name": "labelInterval",
+              "type": "var",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "labelIntervalChanged"
             },
             {
               "name": "labelFormatter",
@@ -22383,6 +22450,54 @@
               "constant": false,
               "group": false,
               "notify": "levelOfDetailBiasChanged"
+            },
+            {
+              "name": "usedInBakedLighting",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "usedInBakedLightingChanged"
+            },
+            {
+              "name": "bakedLightmap",
+              "type": "BakedLightmap",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "bakedLightmapChanged"
+            },
+            {
+              "name": "texelsPerUnit",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "texelsPerUnitChanged"
+            },
+            {
+              "name": "lightmapBaseResolution",
+              "type": "int",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "lightmapBaseResolutionChanged"
             }
           ],
           "signals": [],
@@ -23040,6 +23155,96 @@
           "methods": []
         },
         {
+          "name": "CustomCamera",
+          "since": "6.0",
+          "base": "Camera",
+          "baseModule": "QtQuick3D",
+          "singleton": false,
+          "enums": [],
+          "creatable": true,
+          "defaultProperty": null,
+          "attached": null,
+          "properties": [
+            {
+              "name": "projection",
+              "type": "var",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "projectionChanged"
+            }
+          ],
+          "signals": [],
+          "methods": []
+        },
+        {
+          "name": "FrustumCamera",
+          "since": "6.0",
+          "base": "PerspectiveCamera",
+          "baseModule": "QtQuick3D",
+          "singleton": false,
+          "enums": [],
+          "creatable": true,
+          "defaultProperty": null,
+          "attached": null,
+          "properties": [
+            {
+              "name": "top",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "topChanged"
+            },
+            {
+              "name": "bottom",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "bottomChanged"
+            },
+            {
+              "name": "left",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "leftChanged"
+            },
+            {
+              "name": "right",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "rightChanged"
+            }
+          ],
+          "signals": [],
+          "methods": []
+        },
+        {
           "name": "Light",
           "since": "6.0",
           "base": "Node",
@@ -23097,6 +23302,23 @@
                 [
                   "PCF64",
                   5
+                ]
+              ]
+            },
+            {
+              "name": "QSSGBakeMode",
+              "keys": [
+                [
+                  "BakeModeDisabled",
+                  0
+                ],
+                [
+                  "BakeModeIndirect",
+                  1
+                ],
+                [
+                  "BakeModeAll",
+                  2
                 ]
               ]
             }
@@ -23260,6 +23482,18 @@
               "constant": false,
               "group": false,
               "notify": "scopeChanged"
+            },
+            {
+              "name": "bakeMode",
+              "type": "QSSGBakeMode",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "bakeModeChanged"
             }
           ],
           "signals": [],
@@ -24424,15 +24658,15 @@
                 ],
                 [
                   "Blend",
-                  1
-                ],
-                [
-                  "Opaque",
                   2
                 ],
                 [
-                  "Mask",
+                  "Opaque",
                   3
+                ],
+                [
+                  "Mask",
+                  1
                 ]
               ]
             },
@@ -25195,6 +25429,910 @@
           "methods": []
         },
         {
+          "name": "SpecularGlossyMaterial",
+          "since": "6.0",
+          "base": "Material",
+          "baseModule": "QtQuick3D",
+          "singleton": false,
+          "enums": [
+            {
+              "name": "Lighting",
+              "keys": [
+                [
+                  "NoLighting",
+                  0
+                ],
+                [
+                  "FragmentLighting",
+                  1
+                ]
+              ]
+            },
+            {
+              "name": "AlphaMode",
+              "keys": [
+                [
+                  "Default",
+                  0
+                ],
+                [
+                  "Blend",
+                  2
+                ],
+                [
+                  "Opaque",
+                  3
+                ],
+                [
+                  "Mask",
+                  1
+                ]
+              ]
+            },
+            {
+              "name": "BlendMode",
+              "keys": [
+                [
+                  "SourceOver",
+                  0
+                ],
+                [
+                  "Screen",
+                  1
+                ],
+                [
+                  "Multiply",
+                  2
+                ]
+              ]
+            },
+            {
+              "name": "VertexColorMask",
+              "keys": [
+                [
+                  "NoMask",
+                  0
+                ],
+                [
+                  "GlossinessMask",
+                  1
+                ],
+                [
+                  "NormalStrengthMask",
+                  2
+                ],
+                [
+                  "ClearcoatAmountMask",
+                  8
+                ],
+                [
+                  "ClearcoatRoughnessAmountMask",
+                  16
+                ],
+                [
+                  "ClearcoatNormalStrengthMask",
+                  2
+                ],
+                [
+                  "HeightAmountMask",
+                  64
+                ],
+                [
+                  "OcclusionAmountMask",
+                  256
+                ],
+                [
+                  "ThicknessFactorMask",
+                  512
+                ],
+                [
+                  "TransmissionFactorMask",
+                  1024
+                ]
+              ]
+            }
+          ],
+          "creatable": true,
+          "defaultProperty": null,
+          "attached": null,
+          "properties": [
+            {
+              "name": "albedoColor",
+              "type": "color",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "albedoColorChanged"
+            },
+            {
+              "name": "albedoMap",
+              "type": "Texture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "albedoMapChanged"
+            },
+            {
+              "name": "albedoSingleChannelEnabled",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "albedoSingleChannelEnabledChanged"
+            },
+            {
+              "name": "albedoChannel",
+              "type": "TextureChannelMapping",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "albedoChannelChanged"
+            },
+            {
+              "name": "specularColor",
+              "type": "color",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "specularColorChanged"
+            },
+            {
+              "name": "specularMap",
+              "type": "Texture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "specularMapChanged"
+            },
+            {
+              "name": "specularSingleChannelEnabled",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "specularSingleChannelEnabledChanged"
+            },
+            {
+              "name": "specularChannel",
+              "type": "TextureChannelMapping",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "specularChannelChanged"
+            },
+            {
+              "name": "glossiness",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "glossinessChanged"
+            },
+            {
+              "name": "glossinessMap",
+              "type": "Texture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "glossinessMapChanged"
+            },
+            {
+              "name": "glossinessChannel",
+              "type": "TextureChannelMapping",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "glossinessChannelChanged"
+            },
+            {
+              "name": "emissiveFactor",
+              "type": "vector3d",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "emissiveFactorChanged"
+            },
+            {
+              "name": "emissiveMap",
+              "type": "Texture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "emissiveMapChanged"
+            },
+            {
+              "name": "emissiveSingleChannelEnabled",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "emissiveSingleChannelEnabledChanged"
+            },
+            {
+              "name": "emissiveChannel",
+              "type": "TextureChannelMapping",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "emissiveChannelChanged"
+            },
+            {
+              "name": "opacity",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "opacityChanged"
+            },
+            {
+              "name": "opacityMap",
+              "type": "Texture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "opacityMapChanged"
+            },
+            {
+              "name": "opacityChannel",
+              "type": "TextureChannelMapping",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "opacityChannelChanged"
+            },
+            {
+              "name": "invertOpacityMapValue",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "invertOpacityMapValueChanged"
+            },
+            {
+              "name": "alphaMode",
+              "type": "AlphaMode",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "alphaModeChanged"
+            },
+            {
+              "name": "alphaCutoff",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "alphaCutoffChanged"
+            },
+            {
+              "name": "lighting",
+              "type": "Lighting",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "lightingChanged"
+            },
+            {
+              "name": "blendMode",
+              "type": "BlendMode",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "blendModeChanged"
+            },
+            {
+              "name": "normalMap",
+              "type": "Texture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "normalMapChanged"
+            },
+            {
+              "name": "normalStrength",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "normalStrengthChanged"
+            },
+            {
+              "name": "occlusionMap",
+              "type": "Texture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "occlusionMapChanged"
+            },
+            {
+              "name": "occlusionChannel",
+              "type": "TextureChannelMapping",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "occlusionChannelChanged"
+            },
+            {
+              "name": "occlusionAmount",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "occlusionAmountChanged"
+            },
+            {
+              "name": "heightMap",
+              "type": "Texture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "heightMapChanged"
+            },
+            {
+              "name": "heightChannel",
+              "type": "TextureChannelMapping",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "heightChannelChanged"
+            },
+            {
+              "name": "heightAmount",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "heightAmountChanged"
+            },
+            {
+              "name": "minHeightMapSamples",
+              "type": "int",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "minHeightMapSamplesChanged"
+            },
+            {
+              "name": "maxHeightMapSamples",
+              "type": "int",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "maxHeightMapSamplesChanged"
+            },
+            {
+              "name": "fresnelPower",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "fresnelPowerChanged"
+            },
+            {
+              "name": "fresnelScaleBiasEnabled",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "fresnelScaleBiasEnabledChanged"
+            },
+            {
+              "name": "fresnelScale",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "fresnelScaleChanged"
+            },
+            {
+              "name": "fresnelBias",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "fresnelBiasChanged"
+            },
+            {
+              "name": "clearcoatAmount",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "clearcoatAmountChanged"
+            },
+            {
+              "name": "clearcoatMap",
+              "type": "Texture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "clearcoatMapChanged"
+            },
+            {
+              "name": "clearcoatChannel",
+              "type": "TextureChannelMapping",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "clearcoatChannelChanged"
+            },
+            {
+              "name": "clearcoatRoughnessAmount",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "clearcoatRoughnessAmountChanged"
+            },
+            {
+              "name": "clearcoatRoughnessMap",
+              "type": "Texture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "clearcoatRoughnessMapChanged"
+            },
+            {
+              "name": "clearcoatRoughnessChannel",
+              "type": "TextureChannelMapping",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "clearcoatRoughnessChannelChanged"
+            },
+            {
+              "name": "clearcoatNormalMap",
+              "type": "Texture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "clearcoatNormalMapChanged"
+            },
+            {
+              "name": "clearcoatNormalStrength",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "clearcoatNormalStrengthChanged"
+            },
+            {
+              "name": "clearcoatFresnelPower",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "clearcoatFresnelPowerChanged"
+            },
+            {
+              "name": "clearcoatFresnelScaleBiasEnabled",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "clearcoatFresnelScaleBiasEnabledChanged"
+            },
+            {
+              "name": "clearcoatFresnelScale",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "clearcoatFresnelScaleChanged"
+            },
+            {
+              "name": "clearcoatFresnelBias",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "clearcoatFresnelBiasChanged"
+            },
+            {
+              "name": "transmissionFactor",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "transmissionFactorChanged"
+            },
+            {
+              "name": "transmissionMap",
+              "type": "Texture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "transmissionMapChanged"
+            },
+            {
+              "name": "transmissionChannel",
+              "type": "TextureChannelMapping",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "transmissionChannelChanged"
+            },
+            {
+              "name": "thicknessFactor",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "thicknessFactorChanged"
+            },
+            {
+              "name": "thicknessMap",
+              "type": "Texture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "thicknessMapChanged"
+            },
+            {
+              "name": "thicknessChannel",
+              "type": "TextureChannelMapping",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "thicknessChannelChanged"
+            },
+            {
+              "name": "attenuationDistance",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "attenuationDistanceChanged"
+            },
+            {
+              "name": "attenuationColor",
+              "type": "color",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "attenuationColorChanged"
+            },
+            {
+              "name": "vertexColorsEnabled",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "vertexColorsEnabledChanged"
+            },
+            {
+              "name": "vertexColorsMaskEnabled",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "vertexColorsMaskEnabledChanged"
+            },
+            {
+              "name": "vertexColorRedMask",
+              "type": "VertexColorMask",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "vertexColorRedMaskChanged"
+            },
+            {
+              "name": "vertexColorGreenMask",
+              "type": "VertexColorMask",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "vertexColorGreenMaskChanged"
+            },
+            {
+              "name": "vertexColorBlueMask",
+              "type": "VertexColorMask",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "vertexColorBlueMaskChanged"
+            },
+            {
+              "name": "vertexColorAlphaMask",
+              "type": "VertexColorMask",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "vertexColorAlphaMaskChanged"
+            },
+            {
+              "name": "lightProbe",
+              "type": "Texture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "lightProbeChanged"
+            },
+            {
+              "name": "pointSize",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "pointSizeChanged"
+            },
+            {
+              "name": "lineWidth",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "lineWidthChanged"
+            }
+          ],
+          "signals": [],
+          "methods": []
+        },
+        {
           "name": "CustomMaterial",
           "since": "6.0",
           "base": "Material",
@@ -25464,6 +26602,127 @@
           "methods": []
         },
         {
+          "name": "SkyMaterial",
+          "since": "6.0",
+          "base": "Object3D",
+          "baseModule": "QtQuick3D",
+          "singleton": false,
+          "enums": [
+            {
+              "name": "SkyboxMode",
+              "keys": [
+                [
+                  "Cubemap",
+                  0
+                ],
+                [
+                  "ScreenSpaceFull",
+                  1
+                ],
+                [
+                  "ScreenSpaceHalf",
+                  2
+                ],
+                [
+                  "ScreenSpaceQuarter",
+                  3
+                ]
+              ]
+            }
+          ],
+          "creatable": true,
+          "defaultProperty": null,
+          "attached": null,
+          "properties": [
+            {
+              "name": "radianceMapSize",
+              "type": "int",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "radianceMapSizeChanged"
+            },
+            {
+              "name": "fragmentShader",
+              "type": "url",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "fragmentShaderChanged"
+            },
+            {
+              "name": "fragmentShaderCode",
+              "type": "string",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "fragmentShaderCodeChanged"
+            },
+            {
+              "name": "enableIBL",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "enableIBLChanged"
+            },
+            {
+              "name": "iblSampleCount",
+              "type": "int",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "iblSampleCountChanged"
+            },
+            {
+              "name": "iblRenderFrames",
+              "type": "int",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "iblRenderFramesChanged"
+            },
+            {
+              "name": "skyboxMode",
+              "type": "SkyboxMode",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "skyboxModeChanged"
+            }
+          ],
+          "signals": [],
+          "methods": []
+        },
+        {
           "name": "SceneEnvironment",
           "since": "6.0",
           "base": "Object3D",
@@ -25479,19 +26738,19 @@
                 ],
                 [
                   "Color",
-                  1
-                ],
-                [
-                  "SkyBox",
                   2
                 ],
                 [
-                  "SkyBoxCubeMap",
+                  "SkyBox",
                   3
                 ],
                 [
-                  "SkyMaterial",
+                  "SkyBoxCubeMap",
                   4
+                ],
+                [
+                  "SkyMaterial",
+                  5
                 ]
               ]
             },
@@ -25664,6 +26923,18 @@
               "notify": "skyboxBlurAmountChanged"
             },
             {
+              "name": "skyBoxCubeMap",
+              "type": "CubeMapTexture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "skyBoxCubeMapChanged"
+            },
+            {
               "name": "antialiasingMode",
               "type": "AntialiasingMode",
               "kind": "enum",
@@ -25796,6 +27067,18 @@
               "notify": "fogChanged"
             },
             {
+              "name": "skyMaterial",
+              "type": "SkyMaterial",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "skyMaterialChanged"
+            },
+            {
               "name": "specularAAEnabled",
               "type": "bool",
               "kind": "value",
@@ -25854,6 +27137,409 @@
               "constant": false,
               "group": false,
               "notify": "temporalAAStrengthChanged"
+            },
+            {
+              "name": "debugSettings",
+              "type": "DebugSettings",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "debugSettingsChanged"
+            },
+            {
+              "name": "lightmapper",
+              "type": "Lightmapper",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "lightmapperChanged"
+            }
+          ],
+          "signals": [],
+          "methods": []
+        },
+        {
+          "name": "DebugSettings",
+          "since": "6.0",
+          "base": "QtObject",
+          "baseModule": "QtQml",
+          "singleton": false,
+          "enums": [
+            {
+              "name": "MaterialOverrides",
+              "keys": [
+                [
+                  "None",
+                  0
+                ],
+                [
+                  "BaseColor",
+                  1
+                ],
+                [
+                  "Roughness",
+                  2
+                ],
+                [
+                  "Metalness",
+                  3
+                ],
+                [
+                  "Diffuse",
+                  4
+                ],
+                [
+                  "Specular",
+                  5
+                ],
+                [
+                  "ShadowOcclusion",
+                  6
+                ],
+                [
+                  "Emission",
+                  7
+                ],
+                [
+                  "AmbientOcclusion",
+                  8
+                ],
+                [
+                  "Normals",
+                  9
+                ],
+                [
+                  "Tangents",
+                  10
+                ],
+                [
+                  "Binormals",
+                  11
+                ],
+                [
+                  "F0",
+                  12
+                ]
+              ]
+            }
+          ],
+          "creatable": true,
+          "defaultProperty": null,
+          "attached": null,
+          "properties": [
+            {
+              "name": "wireframeEnabled",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "wireframeEnabledChanged"
+            },
+            {
+              "name": "materialOverride",
+              "type": "MaterialOverrides",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "materialOverrideChanged"
+            },
+            {
+              "name": "disableShadowCameraUpdate",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "disableShadowCameraUpdateChanged"
+            },
+            {
+              "name": "drawCascades",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "drawCascadesChanged"
+            },
+            {
+              "name": "drawDirectionalLightShadowBoxes",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "drawDirectionalLightShadowBoxesChanged"
+            },
+            {
+              "name": "drawPointLightShadowBoxes",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "drawPointLightShadowBoxesChanged"
+            },
+            {
+              "name": "drawSceneCascadeIntersection",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "drawSceneCascadeIntersectionChanged"
+            },
+            {
+              "name": "drawShadowCastingBounds",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "drawShadowCastingBoundsChanged"
+            },
+            {
+              "name": "drawShadowReceivingBounds",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "drawShadowReceivingBoundsChanged"
+            }
+          ],
+          "signals": [],
+          "methods": []
+        },
+        {
+          "name": "BakedLightmap",
+          "since": "6.0",
+          "base": "QtObject",
+          "baseModule": "QtQml",
+          "singleton": false,
+          "enums": [],
+          "creatable": true,
+          "defaultProperty": null,
+          "attached": null,
+          "properties": [
+            {
+              "name": "enabled",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "enabledChanged"
+            },
+            {
+              "name": "key",
+              "type": "string",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "keyChanged"
+            },
+            {
+              "name": "loadPrefix",
+              "type": "string",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "loadPrefixChanged"
+            }
+          ],
+          "signals": [],
+          "methods": []
+        },
+        {
+          "name": "Lightmapper",
+          "since": "6.0",
+          "base": "QtObject",
+          "baseModule": "QtQml",
+          "singleton": false,
+          "enums": [],
+          "creatable": true,
+          "defaultProperty": null,
+          "attached": null,
+          "properties": [
+            {
+              "name": "opacityThreshold",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "opacityThresholdChanged"
+            },
+            {
+              "name": "bias",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "biasChanged"
+            },
+            {
+              "name": "adaptiveBiasEnabled",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "adaptiveBiasEnabledChanged"
+            },
+            {
+              "name": "indirectLightEnabled",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "indirectLightEnabledChanged"
+            },
+            {
+              "name": "samples",
+              "type": "int",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "samplesChanged"
+            },
+            {
+              "name": "indirectLightWorkgroupSize",
+              "type": "int",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "indirectLightWorkgroupSizeChanged"
+            },
+            {
+              "name": "bounces",
+              "type": "int",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "bouncesChanged"
+            },
+            {
+              "name": "indirectLightFactor",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "indirectLightFactorChanged"
+            },
+            {
+              "name": "source",
+              "type": "url",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "sourceChanged"
+            },
+            {
+              "name": "denoiseSigma",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "denoiseSigmaChanged"
+            },
+            {
+              "name": "texelsPerUnit",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "texelsPerUnitChanged"
             }
           ],
           "signals": [],
@@ -26578,6 +28264,20 @@
           "methods": []
         },
         {
+          "name": "CubeMapTexture",
+          "since": "6.0",
+          "base": "Texture",
+          "baseModule": "QtQuick3D",
+          "singleton": false,
+          "enums": [],
+          "creatable": true,
+          "defaultProperty": null,
+          "attached": null,
+          "properties": [],
+          "signals": [],
+          "methods": []
+        },
+        {
           "name": "View3D",
           "since": "6.0",
           "base": "Item",
@@ -27030,6 +28730,198 @@
               "returnType": "var"
             }
           ]
+        },
+        {
+          "name": "Loader3D",
+          "since": "6.0",
+          "base": "Node",
+          "baseModule": "QtQuick3D",
+          "singleton": false,
+          "enums": [
+            {
+              "name": "Status",
+              "keys": [
+                [
+                  "Null",
+                  0
+                ],
+                [
+                  "Ready",
+                  1
+                ],
+                [
+                  "Loading",
+                  2
+                ],
+                [
+                  "Error",
+                  3
+                ]
+              ]
+            }
+          ],
+          "creatable": true,
+          "defaultProperty": null,
+          "attached": null,
+          "properties": [
+            {
+              "name": "source",
+              "type": "url",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "sourceChanged"
+            },
+            {
+              "name": "sourceComponent",
+              "type": "Component",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "sourceComponentChanged"
+            },
+            {
+              "name": "active",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "activeChanged"
+            },
+            {
+              "name": "asynchronous",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "asynchronousChanged"
+            },
+            {
+              "name": "item",
+              "type": "Object3D",
+              "kind": "object",
+              "list": false,
+              "readonly": true,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "itemChanged"
+            },
+            {
+              "name": "status",
+              "type": "Status",
+              "kind": "enum",
+              "list": false,
+              "readonly": true,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "statusChanged"
+            },
+            {
+              "name": "progress",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": true,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "progressChanged"
+            }
+          ],
+          "signals": [
+            {
+              "name": "loaded",
+              "parameters": []
+            }
+          ],
+          "methods": [
+            {
+              "name": "setSource",
+              "parameters": [
+                {
+                  "name": "source",
+                  "type": "url"
+                },
+                {
+                  "name": "properties",
+                  "type": "var"
+                }
+              ],
+              "returnType": "void"
+            }
+          ]
+        },
+        {
+          "name": "ResourceLoader",
+          "since": "6.0",
+          "base": "Object3D",
+          "baseModule": "QtQuick3D",
+          "singleton": false,
+          "enums": [],
+          "creatable": true,
+          "defaultProperty": null,
+          "attached": null,
+          "properties": [
+            {
+              "name": "textures",
+              "type": "list",
+              "kind": "list",
+              "list": true,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "texturesChanged"
+            },
+            {
+              "name": "geometries",
+              "type": "list",
+              "kind": "list",
+              "list": true,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "geometriesChanged"
+            },
+            {
+              "name": "meshSources",
+              "type": "var",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "meshSourcesChanged"
+            }
+          ],
+          "signals": [],
+          "methods": []
         },
         {
           "name": "RuntimeLoader",
@@ -27595,6 +29487,87 @@
           ],
           "signals": [],
           "methods": []
+        },
+        {
+          "name": "LightmapperOutputWindow",
+          "since": "6.0",
+          "base": "Window",
+          "baseModule": "QtQuick",
+          "singleton": false,
+          "enums": [],
+          "creatable": true,
+          "defaultProperty": null,
+          "attached": null,
+          "properties": [
+            {
+              "name": "stage",
+              "type": "string",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": false,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "stageChanged"
+            },
+            {
+              "name": "progress",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": false,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "progressChanged"
+            },
+            {
+              "name": "log",
+              "type": "string",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": false,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "logChanged"
+            },
+            {
+              "name": "running",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": false,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "runningChanged"
+            },
+            {
+              "name": "cancelRequested",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": false,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "cancelRequestedChanged"
+            }
+          ],
+          "signals": [],
+          "methods": [
+            {
+              "name": "cancel",
+              "parameters": [],
+              "returnType": "var"
+            }
+          ]
         }
       ]
     },
@@ -28352,6 +30325,54 @@
               "constant": false,
               "group": false,
               "notify": "levelOfDetailBiasChanged"
+            },
+            {
+              "name": "usedInBakedLighting",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "usedInBakedLightingChanged"
+            },
+            {
+              "name": "bakedLightmap",
+              "type": "BakedLightmap",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "bakedLightmapChanged"
+            },
+            {
+              "name": "texelsPerUnit",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "texelsPerUnitChanged"
+            },
+            {
+              "name": "lightmapBaseResolution",
+              "type": "int",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "lightmapBaseResolutionChanged"
             }
           ],
           "signals": [],
@@ -29009,6 +31030,96 @@
           "methods": []
         },
         {
+          "name": "CustomCamera",
+          "since": "1.0",
+          "base": "Camera",
+          "baseModule": "QtQuick3D",
+          "singleton": false,
+          "enums": [],
+          "creatable": true,
+          "defaultProperty": null,
+          "attached": null,
+          "properties": [
+            {
+              "name": "projection",
+              "type": "var",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "projectionChanged"
+            }
+          ],
+          "signals": [],
+          "methods": []
+        },
+        {
+          "name": "FrustumCamera",
+          "since": "1.0",
+          "base": "PerspectiveCamera",
+          "baseModule": "QtQuick3D",
+          "singleton": false,
+          "enums": [],
+          "creatable": true,
+          "defaultProperty": null,
+          "attached": null,
+          "properties": [
+            {
+              "name": "top",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "topChanged"
+            },
+            {
+              "name": "bottom",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "bottomChanged"
+            },
+            {
+              "name": "left",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "leftChanged"
+            },
+            {
+              "name": "right",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "rightChanged"
+            }
+          ],
+          "signals": [],
+          "methods": []
+        },
+        {
           "name": "Light",
           "since": "1.0",
           "base": "Node",
@@ -29066,6 +31177,23 @@
                 [
                   "PCF64",
                   5
+                ]
+              ]
+            },
+            {
+              "name": "QSSGBakeMode",
+              "keys": [
+                [
+                  "BakeModeDisabled",
+                  0
+                ],
+                [
+                  "BakeModeIndirect",
+                  1
+                ],
+                [
+                  "BakeModeAll",
+                  2
                 ]
               ]
             }
@@ -29229,6 +31357,18 @@
               "constant": false,
               "group": false,
               "notify": "scopeChanged"
+            },
+            {
+              "name": "bakeMode",
+              "type": "QSSGBakeMode",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "bakeModeChanged"
             }
           ],
           "signals": [],
@@ -30393,15 +32533,15 @@
                 ],
                 [
                   "Blend",
-                  1
-                ],
-                [
-                  "Opaque",
                   2
                 ],
                 [
-                  "Mask",
+                  "Opaque",
                   3
+                ],
+                [
+                  "Mask",
+                  1
                 ]
               ]
             },
@@ -31164,6 +33304,910 @@
           "methods": []
         },
         {
+          "name": "SpecularGlossyMaterial",
+          "since": "1.0",
+          "base": "Material",
+          "baseModule": "QtQuick3D",
+          "singleton": false,
+          "enums": [
+            {
+              "name": "Lighting",
+              "keys": [
+                [
+                  "NoLighting",
+                  0
+                ],
+                [
+                  "FragmentLighting",
+                  1
+                ]
+              ]
+            },
+            {
+              "name": "AlphaMode",
+              "keys": [
+                [
+                  "Default",
+                  0
+                ],
+                [
+                  "Blend",
+                  2
+                ],
+                [
+                  "Opaque",
+                  3
+                ],
+                [
+                  "Mask",
+                  1
+                ]
+              ]
+            },
+            {
+              "name": "BlendMode",
+              "keys": [
+                [
+                  "SourceOver",
+                  0
+                ],
+                [
+                  "Screen",
+                  1
+                ],
+                [
+                  "Multiply",
+                  2
+                ]
+              ]
+            },
+            {
+              "name": "VertexColorMask",
+              "keys": [
+                [
+                  "NoMask",
+                  0
+                ],
+                [
+                  "GlossinessMask",
+                  1
+                ],
+                [
+                  "NormalStrengthMask",
+                  2
+                ],
+                [
+                  "ClearcoatAmountMask",
+                  8
+                ],
+                [
+                  "ClearcoatRoughnessAmountMask",
+                  16
+                ],
+                [
+                  "ClearcoatNormalStrengthMask",
+                  2
+                ],
+                [
+                  "HeightAmountMask",
+                  64
+                ],
+                [
+                  "OcclusionAmountMask",
+                  256
+                ],
+                [
+                  "ThicknessFactorMask",
+                  512
+                ],
+                [
+                  "TransmissionFactorMask",
+                  1024
+                ]
+              ]
+            }
+          ],
+          "creatable": true,
+          "defaultProperty": null,
+          "attached": null,
+          "properties": [
+            {
+              "name": "albedoColor",
+              "type": "color",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "albedoColorChanged"
+            },
+            {
+              "name": "albedoMap",
+              "type": "Texture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "albedoMapChanged"
+            },
+            {
+              "name": "albedoSingleChannelEnabled",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "albedoSingleChannelEnabledChanged"
+            },
+            {
+              "name": "albedoChannel",
+              "type": "TextureChannelMapping",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "albedoChannelChanged"
+            },
+            {
+              "name": "specularColor",
+              "type": "color",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "specularColorChanged"
+            },
+            {
+              "name": "specularMap",
+              "type": "Texture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "specularMapChanged"
+            },
+            {
+              "name": "specularSingleChannelEnabled",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "specularSingleChannelEnabledChanged"
+            },
+            {
+              "name": "specularChannel",
+              "type": "TextureChannelMapping",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "specularChannelChanged"
+            },
+            {
+              "name": "glossiness",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "glossinessChanged"
+            },
+            {
+              "name": "glossinessMap",
+              "type": "Texture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "glossinessMapChanged"
+            },
+            {
+              "name": "glossinessChannel",
+              "type": "TextureChannelMapping",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "glossinessChannelChanged"
+            },
+            {
+              "name": "emissiveFactor",
+              "type": "vector3d",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "emissiveFactorChanged"
+            },
+            {
+              "name": "emissiveMap",
+              "type": "Texture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "emissiveMapChanged"
+            },
+            {
+              "name": "emissiveSingleChannelEnabled",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "emissiveSingleChannelEnabledChanged"
+            },
+            {
+              "name": "emissiveChannel",
+              "type": "TextureChannelMapping",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "emissiveChannelChanged"
+            },
+            {
+              "name": "opacity",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "opacityChanged"
+            },
+            {
+              "name": "opacityMap",
+              "type": "Texture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "opacityMapChanged"
+            },
+            {
+              "name": "opacityChannel",
+              "type": "TextureChannelMapping",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "opacityChannelChanged"
+            },
+            {
+              "name": "invertOpacityMapValue",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "invertOpacityMapValueChanged"
+            },
+            {
+              "name": "alphaMode",
+              "type": "AlphaMode",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "alphaModeChanged"
+            },
+            {
+              "name": "alphaCutoff",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "alphaCutoffChanged"
+            },
+            {
+              "name": "lighting",
+              "type": "Lighting",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "lightingChanged"
+            },
+            {
+              "name": "blendMode",
+              "type": "BlendMode",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "blendModeChanged"
+            },
+            {
+              "name": "normalMap",
+              "type": "Texture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "normalMapChanged"
+            },
+            {
+              "name": "normalStrength",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "normalStrengthChanged"
+            },
+            {
+              "name": "occlusionMap",
+              "type": "Texture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "occlusionMapChanged"
+            },
+            {
+              "name": "occlusionChannel",
+              "type": "TextureChannelMapping",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "occlusionChannelChanged"
+            },
+            {
+              "name": "occlusionAmount",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "occlusionAmountChanged"
+            },
+            {
+              "name": "heightMap",
+              "type": "Texture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "heightMapChanged"
+            },
+            {
+              "name": "heightChannel",
+              "type": "TextureChannelMapping",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "heightChannelChanged"
+            },
+            {
+              "name": "heightAmount",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "heightAmountChanged"
+            },
+            {
+              "name": "minHeightMapSamples",
+              "type": "int",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "minHeightMapSamplesChanged"
+            },
+            {
+              "name": "maxHeightMapSamples",
+              "type": "int",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "maxHeightMapSamplesChanged"
+            },
+            {
+              "name": "fresnelPower",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "fresnelPowerChanged"
+            },
+            {
+              "name": "fresnelScaleBiasEnabled",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "fresnelScaleBiasEnabledChanged"
+            },
+            {
+              "name": "fresnelScale",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "fresnelScaleChanged"
+            },
+            {
+              "name": "fresnelBias",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "fresnelBiasChanged"
+            },
+            {
+              "name": "clearcoatAmount",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "clearcoatAmountChanged"
+            },
+            {
+              "name": "clearcoatMap",
+              "type": "Texture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "clearcoatMapChanged"
+            },
+            {
+              "name": "clearcoatChannel",
+              "type": "TextureChannelMapping",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "clearcoatChannelChanged"
+            },
+            {
+              "name": "clearcoatRoughnessAmount",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "clearcoatRoughnessAmountChanged"
+            },
+            {
+              "name": "clearcoatRoughnessMap",
+              "type": "Texture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "clearcoatRoughnessMapChanged"
+            },
+            {
+              "name": "clearcoatRoughnessChannel",
+              "type": "TextureChannelMapping",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "clearcoatRoughnessChannelChanged"
+            },
+            {
+              "name": "clearcoatNormalMap",
+              "type": "Texture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "clearcoatNormalMapChanged"
+            },
+            {
+              "name": "clearcoatNormalStrength",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "clearcoatNormalStrengthChanged"
+            },
+            {
+              "name": "clearcoatFresnelPower",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "clearcoatFresnelPowerChanged"
+            },
+            {
+              "name": "clearcoatFresnelScaleBiasEnabled",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "clearcoatFresnelScaleBiasEnabledChanged"
+            },
+            {
+              "name": "clearcoatFresnelScale",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "clearcoatFresnelScaleChanged"
+            },
+            {
+              "name": "clearcoatFresnelBias",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "clearcoatFresnelBiasChanged"
+            },
+            {
+              "name": "transmissionFactor",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "transmissionFactorChanged"
+            },
+            {
+              "name": "transmissionMap",
+              "type": "Texture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "transmissionMapChanged"
+            },
+            {
+              "name": "transmissionChannel",
+              "type": "TextureChannelMapping",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "transmissionChannelChanged"
+            },
+            {
+              "name": "thicknessFactor",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "thicknessFactorChanged"
+            },
+            {
+              "name": "thicknessMap",
+              "type": "Texture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "thicknessMapChanged"
+            },
+            {
+              "name": "thicknessChannel",
+              "type": "TextureChannelMapping",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "thicknessChannelChanged"
+            },
+            {
+              "name": "attenuationDistance",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "attenuationDistanceChanged"
+            },
+            {
+              "name": "attenuationColor",
+              "type": "color",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "attenuationColorChanged"
+            },
+            {
+              "name": "vertexColorsEnabled",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "vertexColorsEnabledChanged"
+            },
+            {
+              "name": "vertexColorsMaskEnabled",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "vertexColorsMaskEnabledChanged"
+            },
+            {
+              "name": "vertexColorRedMask",
+              "type": "VertexColorMask",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "vertexColorRedMaskChanged"
+            },
+            {
+              "name": "vertexColorGreenMask",
+              "type": "VertexColorMask",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "vertexColorGreenMaskChanged"
+            },
+            {
+              "name": "vertexColorBlueMask",
+              "type": "VertexColorMask",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "vertexColorBlueMaskChanged"
+            },
+            {
+              "name": "vertexColorAlphaMask",
+              "type": "VertexColorMask",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "vertexColorAlphaMaskChanged"
+            },
+            {
+              "name": "lightProbe",
+              "type": "Texture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "lightProbeChanged"
+            },
+            {
+              "name": "pointSize",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "pointSizeChanged"
+            },
+            {
+              "name": "lineWidth",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "lineWidthChanged"
+            }
+          ],
+          "signals": [],
+          "methods": []
+        },
+        {
           "name": "CustomMaterial",
           "since": "1.0",
           "base": "Material",
@@ -31433,6 +34477,127 @@
           "methods": []
         },
         {
+          "name": "SkyMaterial",
+          "since": "1.0",
+          "base": "Object3D",
+          "baseModule": "QtQuick3D",
+          "singleton": false,
+          "enums": [
+            {
+              "name": "SkyboxMode",
+              "keys": [
+                [
+                  "Cubemap",
+                  0
+                ],
+                [
+                  "ScreenSpaceFull",
+                  1
+                ],
+                [
+                  "ScreenSpaceHalf",
+                  2
+                ],
+                [
+                  "ScreenSpaceQuarter",
+                  3
+                ]
+              ]
+            }
+          ],
+          "creatable": true,
+          "defaultProperty": null,
+          "attached": null,
+          "properties": [
+            {
+              "name": "radianceMapSize",
+              "type": "int",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "radianceMapSizeChanged"
+            },
+            {
+              "name": "fragmentShader",
+              "type": "url",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "fragmentShaderChanged"
+            },
+            {
+              "name": "fragmentShaderCode",
+              "type": "string",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "fragmentShaderCodeChanged"
+            },
+            {
+              "name": "enableIBL",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "enableIBLChanged"
+            },
+            {
+              "name": "iblSampleCount",
+              "type": "int",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "iblSampleCountChanged"
+            },
+            {
+              "name": "iblRenderFrames",
+              "type": "int",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "iblRenderFramesChanged"
+            },
+            {
+              "name": "skyboxMode",
+              "type": "SkyboxMode",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "skyboxModeChanged"
+            }
+          ],
+          "signals": [],
+          "methods": []
+        },
+        {
           "name": "SceneEnvironment",
           "since": "1.0",
           "base": "Object3D",
@@ -31448,19 +34613,19 @@
                 ],
                 [
                   "Color",
-                  1
-                ],
-                [
-                  "SkyBox",
                   2
                 ],
                 [
-                  "SkyBoxCubeMap",
+                  "SkyBox",
                   3
                 ],
                 [
-                  "SkyMaterial",
+                  "SkyBoxCubeMap",
                   4
+                ],
+                [
+                  "SkyMaterial",
+                  5
                 ]
               ]
             },
@@ -31633,6 +34798,18 @@
               "notify": "skyboxBlurAmountChanged"
             },
             {
+              "name": "skyBoxCubeMap",
+              "type": "CubeMapTexture",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "skyBoxCubeMapChanged"
+            },
+            {
               "name": "antialiasingMode",
               "type": "AntialiasingMode",
               "kind": "enum",
@@ -31765,6 +34942,18 @@
               "notify": "fogChanged"
             },
             {
+              "name": "skyMaterial",
+              "type": "SkyMaterial",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "skyMaterialChanged"
+            },
+            {
               "name": "specularAAEnabled",
               "type": "bool",
               "kind": "value",
@@ -31823,6 +35012,409 @@
               "constant": false,
               "group": false,
               "notify": "temporalAAStrengthChanged"
+            },
+            {
+              "name": "debugSettings",
+              "type": "DebugSettings",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "debugSettingsChanged"
+            },
+            {
+              "name": "lightmapper",
+              "type": "Lightmapper",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "lightmapperChanged"
+            }
+          ],
+          "signals": [],
+          "methods": []
+        },
+        {
+          "name": "DebugSettings",
+          "since": "1.0",
+          "base": "QtObject",
+          "baseModule": "QtQml",
+          "singleton": false,
+          "enums": [
+            {
+              "name": "MaterialOverrides",
+              "keys": [
+                [
+                  "None",
+                  0
+                ],
+                [
+                  "BaseColor",
+                  1
+                ],
+                [
+                  "Roughness",
+                  2
+                ],
+                [
+                  "Metalness",
+                  3
+                ],
+                [
+                  "Diffuse",
+                  4
+                ],
+                [
+                  "Specular",
+                  5
+                ],
+                [
+                  "ShadowOcclusion",
+                  6
+                ],
+                [
+                  "Emission",
+                  7
+                ],
+                [
+                  "AmbientOcclusion",
+                  8
+                ],
+                [
+                  "Normals",
+                  9
+                ],
+                [
+                  "Tangents",
+                  10
+                ],
+                [
+                  "Binormals",
+                  11
+                ],
+                [
+                  "F0",
+                  12
+                ]
+              ]
+            }
+          ],
+          "creatable": true,
+          "defaultProperty": null,
+          "attached": null,
+          "properties": [
+            {
+              "name": "wireframeEnabled",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "wireframeEnabledChanged"
+            },
+            {
+              "name": "materialOverride",
+              "type": "MaterialOverrides",
+              "kind": "enum",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "materialOverrideChanged"
+            },
+            {
+              "name": "disableShadowCameraUpdate",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "disableShadowCameraUpdateChanged"
+            },
+            {
+              "name": "drawCascades",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "drawCascadesChanged"
+            },
+            {
+              "name": "drawDirectionalLightShadowBoxes",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "drawDirectionalLightShadowBoxesChanged"
+            },
+            {
+              "name": "drawPointLightShadowBoxes",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "drawPointLightShadowBoxesChanged"
+            },
+            {
+              "name": "drawSceneCascadeIntersection",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "drawSceneCascadeIntersectionChanged"
+            },
+            {
+              "name": "drawShadowCastingBounds",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "drawShadowCastingBoundsChanged"
+            },
+            {
+              "name": "drawShadowReceivingBounds",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "drawShadowReceivingBoundsChanged"
+            }
+          ],
+          "signals": [],
+          "methods": []
+        },
+        {
+          "name": "BakedLightmap",
+          "since": "1.0",
+          "base": "QtObject",
+          "baseModule": "QtQml",
+          "singleton": false,
+          "enums": [],
+          "creatable": true,
+          "defaultProperty": null,
+          "attached": null,
+          "properties": [
+            {
+              "name": "enabled",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "enabledChanged"
+            },
+            {
+              "name": "key",
+              "type": "string",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "keyChanged"
+            },
+            {
+              "name": "loadPrefix",
+              "type": "string",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "loadPrefixChanged"
+            }
+          ],
+          "signals": [],
+          "methods": []
+        },
+        {
+          "name": "Lightmapper",
+          "since": "1.0",
+          "base": "QtObject",
+          "baseModule": "QtQml",
+          "singleton": false,
+          "enums": [],
+          "creatable": true,
+          "defaultProperty": null,
+          "attached": null,
+          "properties": [
+            {
+              "name": "opacityThreshold",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "opacityThresholdChanged"
+            },
+            {
+              "name": "bias",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "biasChanged"
+            },
+            {
+              "name": "adaptiveBiasEnabled",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "adaptiveBiasEnabledChanged"
+            },
+            {
+              "name": "indirectLightEnabled",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "indirectLightEnabledChanged"
+            },
+            {
+              "name": "samples",
+              "type": "int",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "samplesChanged"
+            },
+            {
+              "name": "indirectLightWorkgroupSize",
+              "type": "int",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "indirectLightWorkgroupSizeChanged"
+            },
+            {
+              "name": "bounces",
+              "type": "int",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "bouncesChanged"
+            },
+            {
+              "name": "indirectLightFactor",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "indirectLightFactorChanged"
+            },
+            {
+              "name": "source",
+              "type": "url",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "sourceChanged"
+            },
+            {
+              "name": "denoiseSigma",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "denoiseSigmaChanged"
+            },
+            {
+              "name": "texelsPerUnit",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "texelsPerUnitChanged"
             }
           ],
           "signals": [],
@@ -32547,6 +36139,20 @@
           "methods": []
         },
         {
+          "name": "CubeMapTexture",
+          "since": "1.0",
+          "base": "Texture",
+          "baseModule": "QtQuick3D",
+          "singleton": false,
+          "enums": [],
+          "creatable": true,
+          "defaultProperty": null,
+          "attached": null,
+          "properties": [],
+          "signals": [],
+          "methods": []
+        },
+        {
           "name": "View3D",
           "since": "1.0",
           "base": "Item",
@@ -32999,6 +36605,198 @@
               "returnType": "var"
             }
           ]
+        },
+        {
+          "name": "Loader3D",
+          "since": "1.0",
+          "base": "Node",
+          "baseModule": "QtQuick3D",
+          "singleton": false,
+          "enums": [
+            {
+              "name": "Status",
+              "keys": [
+                [
+                  "Null",
+                  0
+                ],
+                [
+                  "Ready",
+                  1
+                ],
+                [
+                  "Loading",
+                  2
+                ],
+                [
+                  "Error",
+                  3
+                ]
+              ]
+            }
+          ],
+          "creatable": true,
+          "defaultProperty": null,
+          "attached": null,
+          "properties": [
+            {
+              "name": "source",
+              "type": "url",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "sourceChanged"
+            },
+            {
+              "name": "sourceComponent",
+              "type": "Component",
+              "kind": "object",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "sourceComponentChanged"
+            },
+            {
+              "name": "active",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "activeChanged"
+            },
+            {
+              "name": "asynchronous",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "asynchronousChanged"
+            },
+            {
+              "name": "item",
+              "type": "Object3D",
+              "kind": "object",
+              "list": false,
+              "readonly": true,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "itemChanged"
+            },
+            {
+              "name": "status",
+              "type": "Status",
+              "kind": "enum",
+              "list": false,
+              "readonly": true,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "statusChanged"
+            },
+            {
+              "name": "progress",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": true,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "progressChanged"
+            }
+          ],
+          "signals": [
+            {
+              "name": "loaded",
+              "parameters": []
+            }
+          ],
+          "methods": [
+            {
+              "name": "setSource",
+              "parameters": [
+                {
+                  "name": "source",
+                  "type": "url"
+                },
+                {
+                  "name": "properties",
+                  "type": "var"
+                }
+              ],
+              "returnType": "void"
+            }
+          ]
+        },
+        {
+          "name": "ResourceLoader",
+          "since": "1.0",
+          "base": "Object3D",
+          "baseModule": "QtQuick3D",
+          "singleton": false,
+          "enums": [],
+          "creatable": true,
+          "defaultProperty": null,
+          "attached": null,
+          "properties": [
+            {
+              "name": "textures",
+              "type": "list",
+              "kind": "list",
+              "list": true,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "texturesChanged"
+            },
+            {
+              "name": "geometries",
+              "type": "list",
+              "kind": "list",
+              "list": true,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "geometriesChanged"
+            },
+            {
+              "name": "meshSources",
+              "type": "var",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "meshSourcesChanged"
+            }
+          ],
+          "signals": [],
+          "methods": []
         },
         {
           "name": "RuntimeLoader",
@@ -33564,6 +37362,87 @@
           ],
           "signals": [],
           "methods": []
+        },
+        {
+          "name": "LightmapperOutputWindow",
+          "since": "1.0",
+          "base": "Window",
+          "baseModule": "QtQuick",
+          "singleton": false,
+          "enums": [],
+          "creatable": true,
+          "defaultProperty": null,
+          "attached": null,
+          "properties": [
+            {
+              "name": "stage",
+              "type": "string",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": false,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "stageChanged"
+            },
+            {
+              "name": "progress",
+              "type": "real",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": false,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "progressChanged"
+            },
+            {
+              "name": "log",
+              "type": "string",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": false,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "logChanged"
+            },
+            {
+              "name": "running",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": false,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "runningChanged"
+            },
+            {
+              "name": "cancelRequested",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": false,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "cancelRequestedChanged"
+            }
+          ],
+          "signals": [],
+          "methods": [
+            {
+              "name": "cancel",
+              "parameters": [],
+              "returnType": "var"
+            }
+          ]
         }
       ]
     },

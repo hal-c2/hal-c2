@@ -4,9 +4,13 @@
 import QtQuick
 import QtTest
 import HalC2.Shell
+import "../ui" as Parts
 
 Item {
     id: test
+
+    // The page has a `plugin` of its own, which hides the id below.
+    readonly property QtObject host: plugin
 
     width: 1200
     height: 800
@@ -142,6 +146,11 @@ Item {
         id: loader
 
         anchors.fill: parent
+
+        active: false
+        sourceComponent: Parts.ReviewsPage {
+            plugin: test.host
+        }
     }
 
     TestCase {
@@ -159,10 +168,8 @@ Item {
             plugin.calls = [];
             plugin.preview = {};
             plugin.details = {};
-            loader.source = "";
-            loader.setSource(Qt.resolvedUrl("../ui/ReviewsPage.qml"), {
-                plugin: plugin
-            });
+            loader.active = false;
+            loader.active = true;
             tryVerify(() => loader.status === Loader.Ready && plugin.listener !== null);
             plugin.publish(first);
             tryVerify(() => find("codeReviewApprove")?.visible === true);

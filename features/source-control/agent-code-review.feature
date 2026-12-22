@@ -944,7 +944,7 @@ Feature: Agent code review
       And the CLIProxyAPI plugin runs the fake binary
       And "code-review" reviews with Claude
       When the user starts a review of #12
-      Then the review of #12 is failed saying "Pick Claude via CLIProxyAPI as the review agent in Settings → Code review, or set ANTHROPIC_API_KEY in this provider's environment in Settings → Providers."
+      Then the review of #12 is failed saying "Pick Claude via CLIProxyAPI as the review agent in Settings › Code review, or set ANTHROPIC_API_KEY in this provider's environment in Settings › Providers."
 
     @mc
     Scenario: By default a trusted pull request is reviewed in a sandbox too

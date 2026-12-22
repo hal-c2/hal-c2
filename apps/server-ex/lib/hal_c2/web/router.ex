@@ -91,7 +91,7 @@ defmodule HalC2.Web.Router do
     <body style="font:15px system-ui;max-width:34em;margin:4em auto;padding:0 1em;line-height:1.5">
     <h1 style="font-size:1.3em">HAL-C2 MC: #{Plug.HTML.html_escape(label)}</h1>
     <p>This is a pairing link for a HAL-C2 MC. To connect, copy the full address from the
-    address bar and paste it into <b>HAL-C2 → Settings → Connections → Add environment</b>.</p>
+    address bar and paste it into <b>HAL-C2 › Settings › Connections › Add environment</b>.</p>
     <p>Pairing links work once and expire after 5 minutes.</p>
     </body>
     """)
@@ -141,7 +141,7 @@ defmodule HalC2.Web.Router do
     app on this device to that machine.</p>
     <p><a id="open" hidden>Open in the HAL-C2 app</a></p>
     <p id="missing" hidden>This address carries no pairing token. Scan the code again, or
-    make a new pairing link in <b>HAL-C2 → Settings → Connections</b>.</p>
+    make a new pairing link in <b>HAL-C2 › Settings › Connections</b>.</p>
     <p>Nothing happens? Then the HAL-C2 app is not installed on this device. Install it,
     then scan the code from inside the app, or copy this page's full address and paste it
     there.</p>

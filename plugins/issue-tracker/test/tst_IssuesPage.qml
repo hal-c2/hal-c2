@@ -3,10 +3,14 @@
 //     -input <this plugin>/test/tst_IssuesPage.qml
 import QtQuick
 import QtTest
+import "../ui" as Parts
 
 // A TestCase is never visible, so what it clicks lives beside it.
 Item {
     id: test
+
+    // The page has a `plugin` of its own, which hides the id below.
+    readonly property QtObject host: plugin
 
     width: 900
     height: 600
@@ -129,6 +133,11 @@ Item {
 
         width: test.width
         height: test.height
+
+        active: false
+        sourceComponent: Parts.IssuesPage {
+            plugin: test.host
+        }
     }
 
     TestCase {
@@ -144,10 +153,8 @@ Item {
             plugin.calls = [];
             plugin.opened = [];
             plugin.refusal = "";
-            loader.source = "";
-            loader.setSource(Qt.resolvedUrl("../ui/IssuesPage.qml"), {
-                plugin: plugin
-            });
+            loader.active = false;
+            loader.active = true;
             tryVerify(() => loader.status === Loader.Ready && plugin.watchers["local/tracker"] !== undefined);
             plugin.publish(test.tracker);
             // The first issue opens: its body is read.

@@ -298,19 +298,17 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
   end
 
   # The fake leaves the `session/cancel` of a waiting prompt that says so unanswered, as
-  # OpenCode 2 may (upstream #34840).
+  # OpenCode 2 may (upstream #34840). `TurnWatch` keeps the Stop's time, in the MC that
+  # takes the Stop and again in the next.
   step(
     ~r/^thread "(?<thread>[^"]+)" has a running turn on "(?<provider>[^"]+)" that does not answer Stop$/,
-    %{args: [thread, provider]} = context,
-    do: turn_on(context, thread, provider, @wait <> "; it ignores the stop")
-  )
+    %{args: [thread, provider]} = context
+  ) do
+    HalC2.Test.Mc.ensure(HalC2.Orchestration.TurnWatch)
+    turn_on(context, thread, provider, @wait <> "; it ignores the stop")
+  end
 
-  # The earlier MC's watch on the Stop (`:stop_unanswered_ms`) went with it in a real
-  # restart. Here the VM, and the timer, outlive that MC, so the earlier MC watches for
-  # longer than the scenario runs; the restart sets what is left.
   step "the user stopped {string}", %{args: [thread]} = context do
-    World.put_app_env(:stop_unanswered_ms, 600_000)
-
     {reply, context} =
       World.dispatch(context, %{
         "type" => "run.interrupt",

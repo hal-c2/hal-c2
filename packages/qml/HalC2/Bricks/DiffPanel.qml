@@ -418,6 +418,7 @@ Rectangle {
                                 text: root.source?.basesLoading ? qsTr("Loading refs…") : qsTr("No matching refs.")
                                 color: root.muted
                                 font.pixelSize: Theme.type.meta.size
+                                elide: Text.ElideRight
                             }
                         }
                     }
@@ -1217,6 +1218,7 @@ Rectangle {
                     text: last > commentPopup.first ? qsTr("Lines %1-%2").arg(commentPopup.first).arg(last) : qsTr("Line %1").arg(commentPopup.first)
                     color: root.muted
                     font.pixelSize: Theme.type.meta.size
+                    elide: Text.ElideRight
                 }
                 RowLayout {
                     Layout.fillWidth: true

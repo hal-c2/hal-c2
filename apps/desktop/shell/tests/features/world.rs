@@ -900,6 +900,34 @@ impl World {
         }
     }
 
+    /// What a screen reader is told `item` is called. Turns the accessibility
+    /// tree on, as a screen reader starting up does.
+    pub fn accessible_name(&mut self, item: ljos::ObjectId) -> Outcome<String> {
+        fn find(
+            node: &ljos::testing::AccessibleNode,
+            wanted: ljos::testing::NodeKey,
+        ) -> Option<&str> {
+            if node.key == Some(wanted) {
+                return Some(&node.name);
+            }
+            node.children.iter().find_map(|child| find(child, wanted))
+        }
+        let Some(shell) = &mut self.shell else {
+            return Err(Failure("the app is not running".into()));
+        };
+        shell
+            .window
+            .set_accessibility_active(true)
+            .map_err(|e| Failure(e.to_string()))?;
+        let Some(key) = shell.window.accessible_node(item) else {
+            return Err(Failure("a screen reader is not told of the item".into()));
+        };
+        match find(&shell.window.accessibility_tree(), key) {
+            Some(name) => Ok(name.to_owned()),
+            None => Err(Failure("the item is not in the tree".into())),
+        }
+    }
+
     /// What a screen reader is told of the inputs (text fields, combo
     /// boxes) inside `item`: their names, in the tree's order.
     pub fn accessible_input_names(&mut self, item: ljos::ObjectId) -> Outcome<Vec<String>> {

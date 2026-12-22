@@ -53,6 +53,7 @@ defmodule HalC2.JsonRpc.Connection do
           | {:dialect, JsonRpc.dialect()}
           | {:cd, String.t()}
           | {:env, [{String.t(), String.t()}]}
+          | {:cli, HalC2.ProviderCli.start() | nil}
           | {:log, String.t() | nil}
           | {:stderr_prefix, String.t() | nil}
           | {:stderr_tail, boolean | :whole}
@@ -109,6 +110,45 @@ defmodule HalC2.JsonRpc.Connection do
   end
 
   def gone(_conn, exit), do: exit(exit)
+
+  @doc """
+  Runs `fun`, which starts connections with a `:program` and closes them with `close/1`,
+  with exits trapped: such a connection stops with its program's failure, which would
+  take a caller that does not trap exits with it.
+  """
+  @spec trapping((-> result)) :: result when result: term
+  def trapping(fun) do
+    trap = Process.flag(:trap_exit, true)
+
+    try do
+      fun.()
+    after
+      Process.flag(:trap_exit, trap)
+
+      # A linked process that failed meanwhile left a message; a caller that did not
+      # trap exits stops on it as it would have.
+      unless trap do
+        receive do
+          {:EXIT, _from, reason} when reason != :normal -> exit(reason)
+        after
+          0 -> :ok
+        end
+      end
+    end
+  end
+
+  @doc "Stops a connection the caller started and traps the exit of, and takes that exit."
+  @spec close(pid) :: :ok
+  def close(conn) do
+    stop(conn)
+
+    receive do
+      {:EXIT, ^conn, _reason} -> :ok
+    after
+      # Once its link has delivered it; a caller that took it already waits no longer.
+      1_000 -> :ok
+    end
+  end
 
   @doc """
   Sends a call without waiting for its reply, adding it to `reqids` under `label`.
@@ -207,6 +247,7 @@ defmodule HalC2.JsonRpc.Connection do
           Keyword.take(opts, [
             :cd,
             :env,
+            :cli,
             :stderr_prefix,
             :stderr_tail,
             :durable,

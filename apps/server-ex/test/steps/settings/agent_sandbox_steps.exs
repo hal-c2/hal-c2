@@ -13,6 +13,7 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
   use Cucumber.StepDefinition
 
   import ExUnit.Assertions
+  import HalC2.Test.Shell, only: [sh: 1]
 
   alias HalC2.Subprocess
   alias HalC2.Test.Mc
@@ -423,6 +424,123 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
     after
       30_000 -> flunk("the sandboxed agent did not finish: #{Enum.join(acc, "\n")}")
     end
+  end
+
+  # --- a code review ----------------------------------------------------------------
+
+  # A review's thread as the code-review plugin launches it: its sandbox leased first, on
+  # the thread's id. The fake Claude is in a folder of its own, which is what the sandbox
+  # shows of it, and says what it is started with: `SESSION_FOLDER` is whether it can
+  # reach the folder the user's session keeps its sockets in, whatever its variables name.
+  step "Claude reviews {string} in the built-in sandbox", %{args: [title]} = context do
+    context = context |> World.fake_providers() |> proxy()
+    session = Mc.tmp_dir(context.mc, "session")
+    World.put_env("XDG_RUNTIME_DIR", session)
+    World.put_env("DBUS_SESSION_BUS_ADDRESS", "unix:path=#{session}/bus")
+
+    # A Claude started from inside a Claude Code session is started through `env`.
+    for name <-
+          ~w(CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_TOOL_USE_ID CLAUDE_CODE_CHILD_SESSION),
+        do: World.put_os_env(name, nil)
+
+    # The interpreter itself: a version manager's shim reads the user's configuration,
+    # which the sandbox hides.
+    {python, 0} = System.cmd("python3", ["-c", "import sys; print(sys.executable, end='')"])
+
+    dir = Mc.tmp_dir(context.mc, "claude")
+    File.cp!(Path.expand("../../support/fake_claude.py", __DIR__), Path.join(dir, "fake.py"))
+    claude = Path.join(dir, "claude")
+
+    File.write!(claude, """
+    #!/bin/sh
+    if [ -e #{sh(session)} ]; then SESSION_FOLDER=reachable; else SESSION_FOLDER=hidden; fi
+    export SESSION_FOLDER
+    exec #{sh(python)} -u #{sh(Path.join(dir, "fake.py"))} "$@"
+    """)
+
+    File.chmod!(claude, 0o755)
+    World.put_app_env(:claude_command, [claude])
+    World.put_app_env(:review_sandbox_proxy, %{base: "http://127.0.0.1:8317", key: "test-key"})
+    Mc.ensure(HalC2.ReviewSandbox)
+
+    Map.put(context, :reviewed, World.project(context, title))
+  end
+
+  step "the review's agent starts", %{reviewed: %{id: project, root: root}} = context do
+    id = "th-review-#{System.unique_integer([:positive])}"
+
+    {:ok, _} =
+      HalC2.ReviewSandbox.open(%{
+        thread_id: id,
+        owner: "code-review",
+        tier: "os",
+        instance: "claudeAgent",
+        checkout: root,
+        minutes: 10,
+        tokens: 1_000
+      })
+
+    ExUnit.Callbacks.on_exit(fn -> HalC2.ReviewSandbox.close(id, nil, "code-review") end)
+    :ok = HalC2.Streams.subscribe(id, self(), nil)
+
+    {:ok, _} =
+      HalC2.Orchestration.launch_thread(
+        %{
+          "commandId" => "cmd-#{id}",
+          "threadId" => id,
+          "projectId" => project,
+          "title" => @thread,
+          "modelSelection" => %{"instanceId" => "claudeAgent", "model" => "sonnet"},
+          "runtimeMode" => "full-access",
+          "interactionMode" => "default",
+          "workspaceStrategy" => %{"type" => "root"},
+          "initialMessage" => %{
+            "messageId" => "msg-#{id}",
+            "text" => "run env",
+            "attachments" => []
+          }
+        },
+        plugin: %{
+          "id" => "code-review",
+          "kind" => "review",
+          "listed" => true,
+          "sandboxed" => true,
+          "sandboxBackend" => "agent",
+          "tools" => "plugin"
+        }
+      )
+
+    context |> put_in([:threads, @thread], id) |> Map.put(:current_thread, @thread)
+  end
+
+  step "it answers from a systemd scope of its own", context do
+    World.await_value(context, @thread, fn state ->
+      Enum.all?(HalC2.StreamState.list(state, "run"), &(&1["status"] in ~w(completed failed)))
+    end)
+
+    assert [%{"status" => "completed"}] = World.runs(context, @thread)
+    [printed] = World.replies(context, @thread)
+    env = printed |> String.split("\n", trim: true) |> MapSet.new()
+
+    # The scope the MC asked systemd for, around this thread's Claude and no other program.
+    assert [%{"unit" => unit}] =
+             for(
+               %{"event" => "wrap", "cmd" => cmd} = scope <- HalC2.Test.FakeSystemd.events(),
+               "--input-format" in cmd,
+               do: scope
+             )
+
+    assert "HAL_C2_FAKE_SCOPE=#{unit}" in env
+    Map.put(context, :review_env, env)
+  end
+
+  step "it cannot reach the user's session", %{review_env: env} = context do
+    assert "SESSION_FOLDER=hidden" in env
+
+    for name <- ~w(XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS),
+        do: refute(Enum.any?(env, &String.starts_with?(&1, name <> "=")))
+
+    context
   end
 
   # --- Codex turns ----------------------------------------------------------------
