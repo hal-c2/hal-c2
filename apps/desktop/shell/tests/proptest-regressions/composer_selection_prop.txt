@@ -9,3 +9,4 @@ cc 7524a89a95b1fcabd2e99eebb92a92cafc3433165d6fdba508cf1dc25454d97a # shrinks to
 cc f6bc59212de7223860295d710a968dc43236bc64839f6f92942fb64a420686e2 # shrinks to ops = [Hold, PickAccess(0, false), PickModel(2), Submit(false), PickModel(0), PickInteraction(1, false)]
 cc 9443649858714f5327bce41bcf2a431241ff76b3fdc3d820c1d872d10b45220c # shrinks to rest = [Elsewhere(1, 0), PickModel(2)]
 cc 5ebdcbc0b56aa6dbae4f912de2b15204008cefa7bd65bc7608d28077389b1d1a # shrinks to ops = [Hold, PickAccess(0, false), PickModel(1), Answer]
+cc 5e123fba69a7912a6142a922153e5f838814f7dc2294619b756e8e2a277268f8 # shrinks to ops = [Lag, Elsewhere(0, 2), PickModel(2)]

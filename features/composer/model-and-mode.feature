@@ -1069,7 +1069,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     Then "sonnet" was offered with low effort and "opus" is back at high effort
 
   # Upstream #21406: an existing thread on the phone hid accounts it could move to.
-  @backlog @desktop @mobile
+  @desktop @mobile @backlog-mobile
   Scenario: An existing thread offers every account its conversation can continue on
     Given the thread runs on one Codex account and a second Codex account can continue its conversation
     When the user opens the thread's model picker
@@ -1181,7 +1181,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
 
   # Upstream #16546: a thread saved without model options took the project's or Settings'
   # options when reopened, and sent them on an untouched follow-up.
-  @backlog @shared
+  @shared @backlog-mobile
   Scenario: A thread saved without model options keeps the model's defaults
     Given "t1" uses "gpt-6" with no options of its own, and Settings default to high effort
     When the user reopens "t1" and sends a follow-up without touching the picker
@@ -1204,7 +1204,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     And the selected models and worktree base are preserved
 
   # Upstream #36621: model picks no longer inherit another model’s traits.
-  @backlog @shared @priority-high
+  @shared @priority-high
   Scenario: A newly chosen model starts with its own traits
     Given the current model uses high effort and another model has no remembered traits
     When the user switches to that other model
@@ -1212,7 +1212,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
 
   # Upstream #24619: seeded default composer models could overwrite the model or traits already
   # selected on a thread that had started.
-  @backlog @desktop
+  @desktop
   Scenario: Seeded default models yield to a started thread's selection
     Given a thread has already started with a chosen provider model and traits
     When default composer models are seeded or refreshed

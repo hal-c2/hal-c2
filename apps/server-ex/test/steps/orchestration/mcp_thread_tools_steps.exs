@@ -1494,7 +1494,7 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
        %{args: [caller, thread, action]} = context do
     id = World.thread_id(context, thread)
 
-    # Undoing needs something to undo; marking unread needs a visit.
+    # Undoing needs something to undo; marking unread needs a finished turn and a visit.
     before =
       case action do
         "unpin" -> "pin"
@@ -1510,6 +1510,8 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
     end
 
     if action == "mark_unread" do
+      World.add_run(context, thread, "completed", World.iso_from_now(-60_000))
+
       {:ok, _} =
         HalC2.Orchestration.dispatch(%{
           "type" => "thread.visit",
@@ -2700,9 +2702,13 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
       "unsnooze" -> &(&1["snoozedUntil"] == nil)
       "archive" -> &(&1["archivedAt"] != nil)
       "unarchive" -> &(&1["archivedAt"] == nil)
-      "mark_unread" -> &(&1["lastVisitedAt"] == nil)
+      "mark_unread" -> &unread?/1
     end
   end
+
+  # Unread: the latest run finished after the last visit.
+  defp unread?(row),
+    do: is_binary(row["lastVisitedAt"]) and row["lastVisitedAt"] < row["latestRunCompletedAt"]
 
   defp pull_request,
     do: %{

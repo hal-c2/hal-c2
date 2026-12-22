@@ -584,11 +584,11 @@ defmodule HalC2.TurnLifecycleTest do
     watch = suspend_watch()
     test = self()
     spawn(fn -> send(test, {:sent, send_message(thread_id, "m1")}) end)
-    _runtime = await_claim(watch)
+    runtime = await_claim(watch)
 
     spawn(fn -> send(test, {:deleted, delete(thread_id)}) end)
     await_statuses(thread_id, ["cancelled"])
-    :ok = :sys.resume(watch)
+    release_claim(watch, runtime)
 
     assert_receive {:deleted, {:ok, _}}, 5_000
     assert_receive {:sent, {:ok, _}}, 5_000
@@ -607,12 +607,13 @@ defmodule HalC2.TurnLifecycleTest do
     {:ok, _} = send_message(thread_id, "m2")
     [first, _] = await_statuses(thread_id, ["starting", "queued"])
 
-    # As begin_turn/2 does when its call to the runtime times out.
-    :erlang.trace(runtime, true, [:receive])
-    TurnWriter.abandon(thread_id, first["id"], "failed", TurnWriter.start_failure(nil, :closed))
-    assert_receive {:trace, ^runtime, :receive, {:"$gen_call", _, {:start_turn, _}}}, 5_000
-    :erlang.trace(runtime, false, [:receive])
-    :ok = :sys.resume(watch)
+    # As begin_turn/2 does when its call to the runtime times out. The next run's start
+    # waits in the held runtime's queue, behind the turn that gave up.
+    await_start(runtime, fn ->
+      TurnWriter.abandon(thread_id, first["id"], "failed", TurnWriter.start_failure(nil, :closed))
+    end)
+
+    release_claim(watch, runtime)
 
     await_statuses(thread_id, ["failed", "running"])
     # The first turn's end, which Codex sends as it lets go of it, is not the second's.
@@ -642,10 +643,10 @@ defmodule HalC2.TurnLifecycleTest do
     watch = suspend_watch()
     test = self()
     spawn(fn -> send(test, {:sent, send_message(thread_id, "m1")}) end)
-    _runtime = await_claim(watch)
+    runtime = await_claim(watch)
     [run] = await_statuses(thread_id, ["starting"])
     TurnWriter.abandon(thread_id, run["id"], "failed", TurnWriter.start_failure(nil, :closed))
-    :ok = :sys.resume(watch)
+    release_claim(watch, runtime)
     assert_receive {:sent, {:ok, _}}, 5_000
 
     assert %{"status" => "cancelled", "closedBy" => "message"} = await_request(thread_id, "q1")
@@ -911,10 +912,10 @@ defmodule HalC2.TurnLifecycleTest do
       watch = suspend_watch()
       test = self()
       spawn(fn -> send(test, {:sent, send_message(thread_id, "m1", "first message")}) end)
-      _runtime = await_claim(watch)
+      runtime = await_claim(watch)
       [first] = await_statuses(thread_id, ["starting"])
       TurnWriter.abandon(thread_id, first["id"], "failed", TurnWriter.start_failure(nil, :closed))
-      :ok = :sys.resume(watch)
+      release_claim(watch, runtime)
       assert_receive {:sent, {:ok, _}}, 5_000
 
       {:ok, _} = send_message(thread_id, "m2", "second message")
@@ -942,7 +943,7 @@ defmodule HalC2.TurnLifecycleTest do
     ^runtime = await_claim(watch)
     [_, wake] = await_statuses(thread_id, ["completed", "starting"])
     TurnWriter.abandon(thread_id, wake["id"], "failed", TurnWriter.start_failure(nil, :closed))
-    :ok = :sys.resume(watch)
+    release_claim(watch, runtime)
 
     send(runtime, {:claude, session, {:message, %{"type" => "result", "subtype" => "success"}}})
     assert %{wake: nil, turn: nil} = :sys.get_state(runtime)
@@ -1607,13 +1608,50 @@ defmodule HalC2.TurnLifecycleTest do
     watch
   end
 
-  # The runtime claiming a run from the suspended TurnWatch, once the turn started.
+  # The runtime claiming a run from the suspended TurnWatch, once the turn started,
+  # held there until `release_claim/2`. The claim's call gives up after 5 s and the
+  # runtime goes on with the turn, so the runtime is suspended too: held however long
+  # the test takes.
   defp await_claim(watch) do
     assert_receive {:trace, ^watch, :receive, {:"$gen_call", {runtime, _}, {:claim, _, _, _}}},
                    5_000
 
     :erlang.trace(watch, false, [:receive])
+    true = :erlang.suspend_process(runtime)
     runtime
+  end
+
+  # Lets the held runtime go on. The watch has answered the claim once it answers
+  # `get_state` (the claim was queued first), so the runtime finds the answer when it
+  # resumes, even though its call's 5 s may be long gone.
+  defp release_claim(watch, runtime) do
+    :ok = :sys.resume(watch)
+    _ = :sys.get_state(watch)
+    true = :erlang.resume_process(runtime)
+  end
+
+  # Runs `fun`, then waits for a `start_turn` sent to `runtime`, which is in its queue
+  # once heard. Heard as it is sent: a suspended runtime traces nothing it receives.
+  # The start comes from behind git (its checkpoint baseline may take its own 5 s).
+  defp await_start(runtime, fun) do
+    1 =
+      :erlang.trace_pattern(
+        :send,
+        [{[runtime, {:"$gen_call", :_, {:start_turn, :_}}], [], []}],
+        []
+      )
+
+    :erlang.trace(:all, true, [:send])
+
+    try do
+      fun.()
+
+      assert_receive {:trace, _, :send, {:"$gen_call", _, {:start_turn, _}}, ^runtime},
+                     HalC2.Test.Wait.ms()
+    after
+      :erlang.trace(:all, false, [:send])
+      :erlang.trace_pattern(:send, true, [])
+    end
   end
 
   # A running task of `parent` whose child thread has started no run.

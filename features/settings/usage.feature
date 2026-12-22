@@ -407,7 +407,7 @@ Feature: Usage and limits
 
     # Upstream #8208: an environment on a newer usage contract than this app is left out, and the
     # notice says the app is the side that is behind.
-    @shared @backlog-desktop @backlog-mobile @priority-low
+    @shared @priority-low
     Scenario: An environment on a newer usage format is left out and the app is named as behind
       Given "server" reports usage in a newer format than this app reads
       When the user views usage for all environments
@@ -432,7 +432,7 @@ Feature: Usage and limits
 
     # Upstream #23411: skipped-record warnings repeated once per differing count, and equal counts
     # from different sources were merged into one.
-    @shared @backlog @priority-low
+    @shared @priority-low
     Scenario: Skipped session records are reported once, with the total
       Given "laptop" skipped 1 unreadable Codex record and "server" skipped 11
       When the user views usage for all environments

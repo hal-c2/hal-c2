@@ -39,6 +39,8 @@ export interface EnvProject {
   /** The machine it is on, in a cluster. */
   machine?: string;
   workspaceRoot: string;
+  /** What makes checkouts on several machines one project. */
+  repositoryIdentity?: { canonicalKey: string } | null;
   defaultModelSelection: { instanceId: string; model: string };
   createdAt: string;
   updatedAt: string;
