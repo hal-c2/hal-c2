@@ -13,6 +13,8 @@ defmodule HalC2.Attachments do
   and only the issuing MC checks the signature, with its own key.
   """
 
+  alias HalC2.Attachments.DocumentText
+
   @upload_ttl_ms 10 * 60_000
   @asset_ttl_ms 60 * 60_000
   @max_image_bytes 10 * 1024 * 1024
@@ -142,8 +144,9 @@ defmodule HalC2.Attachments do
         if legacy_candidates != [] do
           named = thread_entity_attachment_ids(thread_id)
 
+          # An id has no dot, so a document's text (`<id>.docx.txt`) goes with it.
           for name <- legacy_candidates,
-              MapSet.member?(named, Path.rootname(name)),
+              MapSet.member?(named, name |> String.split(".", parts: 2) |> hd()),
               do: File.rm(Path.join(dir(), name))
         end
 
@@ -538,7 +541,8 @@ defmodule HalC2.Attachments do
 
   @doc """
   A turn's text with where each attachment is saved, so agents can open files (and
-  images they cannot take natively), then what each Snap Shot read from its window, as
+  images they cannot take natively), and where a document's text is kept
+  (`HalC2.Attachments.DocumentText`), then what each Snap Shot read from its window, as
   untrusted data (`with_window_notes/2`). Where a file is saved always goes in, since
   the agent cannot open it otherwise.
   """
@@ -546,9 +550,15 @@ defmodule HalC2.Attachments do
     saved =
       Enum.reduce(attachments, text || "", fn
         %{path: path} = attachment, text when is_binary(path) ->
+          extracted =
+            case attachment.type == "file" && DocumentText.sidecar(path) do
+              sidecar when is_binary(sidecar) -> " (text extracted to: #{sidecar})"
+              _ -> ""
+            end
+
           join_note(
             text,
-            ~s([Attached #{attachment.type} "#{attachment.name}" is saved at: #{path}])
+            ~s([Attached #{attachment.type} "#{attachment.name}" is saved at: #{path}#{extracted}])
           )
 
         _attachment, text ->

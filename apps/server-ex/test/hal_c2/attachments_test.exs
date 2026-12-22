@@ -755,6 +755,10 @@ defmodule HalC2.AttachmentsTest do
         File.write!(Path.join(Attachments.dir(), id <> ".txt"), body)
       end
 
+      # The text read from a legacy document, kept beside it.
+      sidecar = Path.join(Attachments.dir(), legacy_a <> ".docx.txt")
+      File.write!(sidecar, "text of a")
+
       {:ok, _} =
         HalC2.Streams.commit("a", :thread, [
           {"message", "m1", %{"s" => %{"id" => "m1", "attachments" => [%{"id" => legacy_a}]}}},
@@ -782,6 +786,7 @@ defmodule HalC2.AttachmentsTest do
 
       :ok = Attachments.delete_thread("a")
       assert Attachments.path(%{"id" => legacy_a}) == nil
+      refute File.exists?(sidecar)
       assert Attachments.path(%{"id" => legacy_ans}) == nil
       assert File.read!(Attachments.path(%{"id" => legacy_ab})) == "from a-b"
       assert File.read!(Attachments.path(%{"id" => legacy_Ab})) == "from A.b"
