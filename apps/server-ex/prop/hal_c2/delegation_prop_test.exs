@@ -1339,7 +1339,11 @@ defmodule HalC2.DelegationPropTest do
           "stopDelegated" => true
         })
 
-      assert match?({:ok, _}, result) or match?({:error, "no " <> _}, result)
+      assert match?({:ok, _}, result) or
+               result in [
+                 {:error, "no running turn"},
+                 {:error, "This run is not interruptible: it has already failed."}
+               ]
     end)
   end
 
