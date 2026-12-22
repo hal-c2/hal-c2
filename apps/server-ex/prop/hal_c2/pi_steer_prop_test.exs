@@ -31,7 +31,9 @@ defmodule HalC2.PiSteerPropTest do
   held, which Pi must then never take; send a message while Pi compacts after the turn
   before it, so its prompt is still held, steer it meanwhile and stop it, which names the
   steer and sends neither; steer a working turn with a message Pi keeps in
-  its own queue and stop it, which Pi must then never run; ask for Pi's release while it compacts between
+  its own queue and stop it, which Pi must then never run (also with the message still on
+  its way into that queue as the Stop lands, or with Pi answering nothing until the abort
+  reaches it); ask for Pi's release while it compacts between
   turns, announced (also when Pi does not answer the release's check) or only as the
   next message reaches it, which is refused, and once
   that message ran after the compaction, let Pi go; interrupt it. Send a message after whose turn
@@ -365,6 +367,9 @@ defmodule HalC2.PiSteerPropTest do
             # the fake calls itself idle whenever it is asked.
             Application.put_env(:hal_c2, :pi_turn_watchdog_ms, 1_000)
             Application.put_env(:hal_c2, :pi_abort_deadline_ms, 3_600_000)
+            # A Stop waits this long for a steer Pi is still taking in: past the fake's
+            # half second, so the case does not race it.
+            Application.put_env(:hal_c2, :pi_stop_wait_ms, @wait_ms)
 
             {:ok, _} =
               HalC2.Settings.put(
@@ -381,6 +386,7 @@ defmodule HalC2.PiSteerPropTest do
             Application.delete_env(:hal_c2, :pi_steer_answer_ms)
             Application.delete_env(:hal_c2, :pi_turn_watchdog_ms)
             Application.delete_env(:hal_c2, :pi_abort_deadline_ms)
+            Application.delete_env(:hal_c2, :pi_stop_wait_ms)
             HalC2.Test.Machines.refuse_changes(nil)
             Application.delete_env(:hal_c2, :pi_prop_fake_dir)
 
@@ -523,6 +529,9 @@ defmodule HalC2.PiSteerPropTest do
       {3, {:call, __MODULE__, :steer_compact_stop, [id(next)]}},
       {1, {:call, __MODULE__, :steer_compact_stop_fail, [id(next)]}},
       {3, {:call, __MODULE__, :steer_queued_stop, [id(next)]}},
+      {2, {:call, __MODULE__, :steer_slow_stop, [id(next)]}},
+      {2, {:call, __MODULE__, :steer_queued_stuck_stop, [id(next)]}},
+      {2, {:call, __MODULE__, :steer_late_stop, [id(next)]}},
       {1, {:call, __MODULE__, :interrupt, []}}
     ])
   end
@@ -598,7 +607,14 @@ defmodule HalC2.PiSteerPropTest do
   def precondition(state, {:call, _, :steer_compact_stop_fail, _}),
     do: state.how == :joins and state.abandoned == :none
 
-  def precondition(state, {:call, _, :steer_queued_stop, _}), do: state.how == :joins
+  def precondition(state, {:call, _, call, _})
+      when call in [
+             :steer_queued_stop,
+             :steer_slow_stop,
+             :steer_queued_stuck_stop,
+             :steer_late_stop
+           ],
+      do: state.how == :joins
 
   def precondition(%{how: :pair}, {:call, _, :steer, [_, kind]}), do: kind == :refused
   # A turn taking a steer in answers it; one that settled as it landed never does.
@@ -840,8 +856,17 @@ defmodule HalC2.PiSteerPropTest do
       )
 
   # Stopped with the steer in Pi's own queue: Pi never runs it, and the turn names it.
-  def next_state(state, _result, {:call, _, :steer_queued_stop, [msg]}),
-    do: end_turn(%{state | next: state.next + 1, unread: state.unread ++ [msg]}, "interrupted")
+  # Also with the steer still on its way into that queue as the turn is stopped, or with
+  # Pi answering nothing until the abort reaches it, or with Pi taking it into that queue
+  # only after the Stop's clear went out.
+  def next_state(state, _result, {:call, _, call, [msg]})
+      when call in [
+             :steer_queued_stop,
+             :steer_slow_stop,
+             :steer_queued_stuck_stop,
+             :steer_late_stop
+           ],
+      do: end_turn(%{state | next: state.next + 1, unread: state.unread ++ [msg]}, "interrupted")
 
   # The first completes; the second, sent while Pi compacts after it, waits
   # for the compaction, which then ends in the second's turn and shows there.
@@ -2275,6 +2300,99 @@ defmodule HalC2.PiSteerPropTest do
     {reply, projection}
   end
 
+  # Steers a working turn with a message Pi has read but is still taking into its own
+  # queue (the fake queues it once it handled the next command it reads, or after half a
+  # second), and stops the turn meanwhile: Pi must never run it.
+  def steer_slow_stop(msg) do
+    ending = active_runs()
+    text = "steer #{msg}, slow to queue"
+
+    steered =
+      Task.async(fn ->
+        Orchestration.dispatch(message(msg, text, "start_immediately", "steer"))
+      end)
+
+    :ok = await_log(&match?(%{"recv" => %{"message" => ^text}}, &1))
+    {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @tid})
+
+    result =
+      case Task.yield(steered, @wait_ms) || Task.shutdown(steered, :brutal_kill) do
+        {:ok, reply} -> answer(reply)
+        _ -> {:error, "the steer was never answered"}
+      end
+
+    projection = settled(ending, System.monotonic_time(:millisecond) + @wait_ms)
+
+    reply =
+      if Enum.any?(fake_log(), &match?({%{"delivered" => ^text}, _}, &1)),
+        do: {:error, "Pi ran it"},
+        else: result
+
+    {reply, projection}
+  end
+
+  # Steers a working turn with a message Pi takes into its own queue only once the abort
+  # reached it, past the Stop's wait (kept short here, so the wait runs out first), and
+  # stops the turn meanwhile: the Stop's clear misses it, so the runtime must clear Pi's
+  # queue again once Pi answers it, and Pi must never run it (hal-c2#3431).
+  def steer_late_stop(msg) do
+    ending = active_runs()
+    text = "steer #{msg}, late to queue"
+
+    steered =
+      Task.async(fn ->
+        Orchestration.dispatch(message(msg, text, "start_immediately", "steer"))
+      end)
+
+    :ok = await_log(&match?(%{"recv" => %{"message" => ^text}}, &1))
+    Application.put_env(:hal_c2, :pi_stop_wait_ms, 100)
+
+    # The short wait is this command's alone: a raise must not leave it to later commands.
+    {result, projection} =
+      try do
+        {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @tid})
+
+        result =
+          case Task.yield(steered, @wait_ms) || Task.shutdown(steered, :brutal_kill) do
+            {:ok, reply} -> answer(reply)
+            _ -> {:error, "the steer was never answered"}
+          end
+
+        {result, settled(ending, System.monotonic_time(:millisecond) + @wait_ms)}
+      after
+        Application.put_env(:hal_c2, :pi_stop_wait_ms, @wait_ms)
+      end
+
+    reply =
+      if Enum.any?(fake_log(), &match?({%{"delivered" => ^text}, _}, &1)),
+        do: {:error, "Pi ran it"},
+        else: result
+
+    {reply, projection}
+  end
+
+  # Steers a working turn with a message Pi keeps in its own queue, then stops the turn
+  # while Pi answers nothing until the abort reaches it: the Stop must not wait on the
+  # clear's answer, and still names the message.
+  def steer_queued_stuck_stop(msg) do
+    ending = active_runs()
+    text = "steer #{msg}, queue it"
+    steered = answer(Orchestration.dispatch(message(msg, text, "start_immediately", "steer")))
+    fake_config(&Map.put(&1, "stuck", msg))
+    {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @tid})
+    projection = settled(ending, System.monotonic_time(:millisecond) + @wait_ms)
+    fake_config(&Map.delete(&1, "stuck"))
+
+    reply =
+      cond do
+        Enum.any?(fake_log(), &match?({%{"delivered" => ^text}, _}, &1)) -> {:error, "Pi ran it"}
+        not Enum.any?(fake_log(), &match?({%{"stuck" => "clear_queue"}, _}, &1)) -> :not_stuck
+        true -> steered
+      end
+
+    {reply, projection}
+  end
+
   defp await_held(deadline) do
     held =
       case Registry.lookup(HalC2.Pi.Registry, @tid) do
@@ -2404,10 +2522,13 @@ defmodule HalC2.PiSteerPropTest do
     end
   end
 
-  # Rewrites the fake's config; the fake reads it again on every command.
+  # Rewrites the fake's config; the fake reads it again on every command, so it is
+  # replaced at once: a torn read is no config at all to the fake.
   defp fake_config(fun) do
     path = Path.join(Application.get_env(:hal_c2, :pi_prop_fake_dir), "config.json")
-    File.write!(path, JSON.encode!(fun.(JSON.decode!(File.read!(path)))))
+    tmp = path <> ".tmp"
+    File.write!(tmp, JSON.encode!(fun.(JSON.decode!(File.read!(path)))))
+    File.rename!(tmp, path)
   end
 
   defp message(msg, text, mode, intent) do

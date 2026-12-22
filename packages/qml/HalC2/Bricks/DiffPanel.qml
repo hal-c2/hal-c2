@@ -666,7 +666,7 @@ Rectangle {
                             }
                             Text {
                                 Layout.fillWidth: true
-                                text: header.row.previousPath.length > 0 ? header.row.previousPath + " → " + header.row.path : header.row.path
+                                text: header.row.previousPath.length > 0 ? header.row.previousPath + " › " + header.row.path : header.row.path
                                 color: header.row.change === "deleted" ? root.muted : root.foreground
                                 font.family: root.mono
                                 font.pixelSize: Theme.fontSizeCode

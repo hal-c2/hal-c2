@@ -62,6 +62,10 @@ struct McRows {
     capabilities: Row,
     environment: Row,
     online: bool,
+    /// Which connection it is on: a new one, never used before, each time
+    /// it comes online and each snapshot that lists it online (a
+    /// connection's first word).
+    connection: u64,
     /// The cluster has stopped trying to reach it while it is down
     /// (`trying` false).
     given_up: bool,
@@ -182,6 +186,8 @@ pub struct ShellStore {
     snapshots: u64,
     /// News of the cluster's members, counted: see [`ShellStore::roster`].
     roster: u64,
+    /// MCs come online, counted: what [`McRows::connection`] is set from.
+    connections: u64,
     problem: String,
     /// Which read of the cache's kept rows counts: an earlier one comes back
     /// for a store that has since moved on.
@@ -625,6 +631,10 @@ impl ShellStore {
                     self.set_environment(&name, object(mc.get("environment")));
                     let entry = self.mcs.entry(name.clone()).or_default();
                     entry.online = mc.get("online").and_then(Value::as_bool).unwrap_or(false);
+                    if entry.online {
+                        self.connections += 1;
+                        entry.connection = self.connections;
+                    }
                     entry.given_up = mc.get("trying").and_then(Value::as_bool) == Some(false);
                     self.set_version(&name, mc.get("epoch"), mc.get("rev"));
                     // A member described before its rows came is sent
@@ -685,10 +695,15 @@ impl ShellStore {
                     self.unlist(&mc, client, false);
                 } else {
                     let entry = self.mcs.entry(mc).or_default();
-                    entry.online = frame
+                    let online = frame
                         .get("online")
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
+                    if online && !entry.online {
+                        self.connections += 1;
+                        entry.connection = self.connections;
+                    }
+                    entry.online = online;
                     entry.given_up = frame.get("trying").and_then(Value::as_bool) == Some(false);
                 }
             }
@@ -1134,6 +1149,14 @@ impl ShellStore {
     pub fn environment_online(&self, environment_id: &str) -> bool {
         self.serving(environment_id)
             .is_some_and(|(_, mc)| mc.online)
+    }
+
+    /// Which connection the MC serving `environment_id` is on: it changes
+    /// each time the MC comes online, even when one change of the store
+    /// carries it going and coming back. 0 while none serves it.
+    pub fn environment_connection(&self, environment_id: &str) -> u64 {
+        self.serving(environment_id)
+            .map_or(0, |(_, mc)| mc.connection)
     }
 
     /// Whether the cluster still tries to reach the environment's MC: online,

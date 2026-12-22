@@ -9,6 +9,7 @@ use ljos_dylib as _;
 
 pub mod assets;
 pub mod attachment_files;
+pub mod auth_session;
 pub mod bridge;
 pub mod browser;
 pub mod cache;

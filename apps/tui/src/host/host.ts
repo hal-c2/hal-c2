@@ -37,6 +37,7 @@ import { createClusterController, NO_CLUSTER_STATE } from "./clusterState.ts";
 import { createComposer } from "./composerState.ts";
 import { detailCommands } from "./detailCommands.ts";
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
+import { memoryUsageView, type UsageViewStore } from "./usageViewSetting.ts";
 import { memoryTimestampFormat, type TimestampFormatStore } from "./timestampFormatSetting.ts";
 import {
   EFFORT_DISPLAY_LABELS,
@@ -185,6 +186,8 @@ export interface HostOptions {
   readonly timestampFormat?: TimestampFormatStore;
   /** Where this device keeps how the composer names the effort (default: this run only). */
   readonly effortDisplay?: EffortDisplayStore;
+  /** Where this device keeps the view the usage page was last set to (default: this run only). */
+  readonly usageView?: UsageViewStore;
   /** Where this device keeps the Space pane's expanded project sections (default: this run only). */
   readonly projectSections?: MutedThreadsStore;
   /**
@@ -1058,6 +1061,7 @@ export function createHost(options: HostOptions): Host {
   });
   registerSettingsSections(sections, {
     appVersion: options.appVersion ?? null,
+    usageView: options.usageView ?? memoryUsageView(),
     diagrams,
     serverUpdated: () => updateNotice.check(),
     // An action runs in the open thread's workspace, so only for a thread of its project.
@@ -1200,6 +1204,10 @@ export function createHost(options: HostOptions): Host {
           context.threadId !== null &&
           detail?.id === context.threadId &&
           (detail as typeof detail & TuiThreadExtras).runStop?.unresponsive === true,
+        allowableHost:
+          context.threadId !== null &&
+          detail?.id === context.threadId &&
+          (detail as typeof detail & TuiThreadExtras).allowableHost?.host,
         resumable:
           context.threadId !== null &&
           detail?.id === context.threadId &&

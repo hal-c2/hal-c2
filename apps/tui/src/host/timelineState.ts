@@ -15,7 +15,7 @@ import { shouldCollapseUserMessage } from "@hal-c2/shared/chatMessages";
 import { CHAT_CONTENT_MAX_WIDTH } from "../layout.ts";
 import { deriveContextWindow, formatContextWindow } from "../contextWindow.ts";
 import { buildFileTree, collectDirPaths, flattenFileTree } from "../fileTree.ts";
-import { clip } from "../format.ts";
+import { clip, wrapCells } from "../format.ts";
 import { runnableShellCommand } from "../shellRun.ts";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../timestampFormat.ts";
 import { fileGlyph, fileTypeColor, STATUS_ICONS, TOOL_ICONS } from "../icons.ts";
@@ -765,6 +765,9 @@ function intentMarker(intent: TuiMessageIntent | undefined): string | null {
 
 /** `▣ name · 12 KB`: what an image attachment is called everywhere. */
 export function attachmentLabel(attachment: Pick<ImageAttachment, "name" | "sizeBytes">): string {
+  // An attachment with no size to tell shows just its name: a tool call's image, whose id is
+  // all the MC lists, and any other that arrives without one (it used to claim 1 KB).
+  if (attachment.sizeBytes <= 0) return `${TOOL_ICONS.imageView.glyph} ${attachment.name}`;
   return `${TOOL_ICONS.imageView.glyph} ${attachment.name} · ${attachmentSize(Math.max(1024, attachment.sizeBytes))}`;
 }
 
@@ -1270,7 +1273,14 @@ function fileChanges(entry: WorkLogEntry): ReadonlyArray<{ path: string; oldPath
 // A subagent's row opens the thread it works in.
 // A file change's row opens its diff.
 // A command's row opens into its output, below the call and muted.
+// A failed call whose detail does not fit beside its label gives the detail whole, wrapped, below it.
 function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): TimelineLine[] {
+  const wrapped = errorDetailRows(entry, ctx);
+  if (wrapped)
+    return [
+      line(toolRow(entry, ctx, { label: workLogLabel(entry), preview: null })),
+      ...wrapped.map((row) => line(styled(chunk(`    ${row}`, { fg: ctx.palette.error })))),
+    ];
   if (entry.childThreadId)
     return [line(text, "thread.open", { key: threadKey(entry.childThreadId) })];
   const changes = fileChanges(entry);
@@ -1291,6 +1301,8 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
   }
   if (entry.diff) return [line(text, "diff.item", { id: entry.id })];
   const item = entry.item;
+  const images = toolImages(item);
+  if (images.length > 0) return toolImageLines(String(item?.id), text, images, ctx);
   if (item?.type !== "command_execution" || typeof item.id !== "string") return [line(text)];
   const id = item.id;
   const open = ctx.view.openCommands.has(id);
@@ -1311,6 +1323,61 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
       line(styled(chunk(`    ${clip(row, Math.max(8, ctx.width - 6))}`, { fg: ctx.palette.dim }))),
     ),
   ];
+}
+
+/**
+ * The images a tool call returned: the MC saves each as an attachment of the thread
+ * and lists it in the call's output as `{ type: "image", id, mimeType }`.
+ */
+function toolImages(item: Readonly<Record<string, unknown>> | undefined): ImageAttachment[] {
+  if (item?.type !== "dynamic_tool" || !Array.isArray(item.output)) return [];
+  const images: ImageAttachment[] = [];
+  for (const part of item.output as unknown[]) {
+    const { type, id, mimeType } = (part ?? {}) as Record<string, unknown>;
+    if (type !== "image" || typeof id !== "string") continue;
+    const extension = typeof mimeType === "string" ? mimeType.split("/")[1] : undefined;
+    images.push({
+      type: "image",
+      id,
+      name: `image-${images.length + 1}.${extension ?? "png"}`,
+      sizeBytes: 0,
+    });
+  }
+  return images;
+}
+
+// A tool call that returned images opens into them, under the call (a click toggles).
+function toolImageLines(
+  id: string,
+  text: StyledText,
+  images: ImageAttachment[],
+  ctx: RowContext,
+): TimelineLine[] {
+  const key = `tool-images:${id}`;
+  const open = ctx.view.expandedGroups.has(key);
+  const head = line(text, "timeline.workGroup.toggle", { id: key });
+  if (!open) return [head];
+  return [head, ...images.flatMap((image) => attachmentLines(image, ctx.width - 4, ctx))];
+}
+
+/** Most rows an error's detail takes; a longer one ends in a line saying the rest is cut. */
+const ERROR_DETAIL_ROWS = 40;
+
+/** The rows of an error's detail when the row's own line would clip it; null when it fits. */
+function errorDetailRows(entry: WorkLogEntry, ctx: RowContext): string[] | null {
+  const detail = entry.detail?.trim();
+  if (entry.tone !== "error" || !detail || entry.command || entry.childThreadId || entry.diff)
+    return null;
+  const fits =
+    !detail.includes("\n") &&
+    Bun.stringWidth(detail) <=
+      Math.max(8, ctx.width - Bun.stringWidth(workLogLabel(entry)) - 8 - toolMark(entry).length);
+  if (fits) return null;
+  // Wrapping stops past the cap: a huge detail is not wrapped whole on every rebuild.
+  const rows = wrapCells(detail, Math.max(8, ctx.width - 6), ERROR_DETAIL_ROWS);
+  return rows.length <= ERROR_DETAIL_ROWS
+    ? rows
+    : [...rows.slice(0, ERROR_DETAIL_ROWS), "… more lines"];
 }
 
 /** The last lines of an output: what an opened command shows. */
@@ -1385,6 +1452,15 @@ function callShown(
   return undefined;
 }
 
+/** The status glyph and word after a call's label. */
+function toolMark(entry: WorkLogEntry): string {
+  const status = workLogStatusKind(entry);
+  const word = workLogStatusLabel(entry);
+  // A call that neither succeeded nor failed (declined, stopped) is the neutral dash.
+  const glyph = status !== "neutral" || word !== null ? STATUS_ICONS[status].glyph : null;
+  return [glyph, word].filter((part) => part !== null).join(" ");
+}
+
 /** icon · label · status glyph · muted preview (port of ToolRow). */
 function toolRow(
   entry: WorkLogEntry,
@@ -1397,10 +1473,7 @@ function toolRow(
   const { palette, width } = ctx;
   const { label, preview } = shown;
   const status = workLogStatusKind(entry);
-  const word = workLogStatusLabel(entry);
-  // A call that neither succeeded nor failed (declined, stopped) is the neutral dash.
-  const glyph = status !== "neutral" || word !== null ? STATUS_ICONS[status].glyph : null;
-  const mark = [glyph, word].filter((part) => part !== null).join(" ");
+  const mark = toolMark(entry);
   return styled(
     chunk(`${workLogIcon(entry)} `, {
       fg: entry.tone === "error" ? palette.error : palette.accent,

@@ -590,9 +590,9 @@ impl DeviceSettings {
                 "platform": name,
                 "ready": false,
                 "message": if ios {
-                    "Xcode is installed, but no iOS Simulator is available. Install a runtime in Xcode Settings → Components."
+                    "Xcode is installed, but no iOS Simulator is available. Install a runtime in Xcode Settings › Components."
                 } else {
-                    "The Android SDK is installed, but no virtual device exists. Create one in Android Studio → Device Manager."
+                    "The Android SDK is installed, but no virtual device exists. Create one in Android Studio › Device Manager."
                 },
             });
         }

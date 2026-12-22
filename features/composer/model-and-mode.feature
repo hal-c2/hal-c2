@@ -33,6 +33,8 @@
 #   apps/tui/src/models.ts (flattened model list, unavailable providers skipped)
 #   apps/tui/src/components/ChatView.tsx (plan toggle, access, model and effort shortcuts)
 #   apps/server-ex/lib/hal_c2/orchestration.ex (thread.runtime-mode.set, thread.interaction-mode.set, thread.model-selection.set)
+#   apps/server-ex/lib/hal_c2/load_balancing.ex (hal-c2.placeThread, asked at the first send)
+#   apps/desktop/shell/src/controllers/composer/send.rs (place: one or several models' first send asks the MC)
 #   apps/web/src/components/chat/TraitsPicker.tsx
 #   apps/web/src/components/chat/ProviderModelPicker.tsx (trigger: provider icon and model name)
 #   apps/web/src/components/chat/ModelPickerContent.tsx (search, favourites, disabled reasons, jump keys)
@@ -1135,8 +1137,11 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     And picking "gpt-5-codex" again offers high effort
 
   # Upstream #31739: a model picked in the composer stayed in the draft until a composer send, so
-  # an answered question or a message from another agent ran on the old model.
-  @shared @mc @priority-high @backlog-desktop @backlog-mobile
+  # an answered question or a message from another agent ran on the old model. The pick governs
+  # the turns that start once the MC has taken its save: an answer waits for the save, but another
+  # agent's message that starts the turn first, while the save is still on its way, runs on the
+  # previous selection.
+  @shared @mc @priority-high
   Scenario Outline: A model picked in the composer runs the next turn however it starts
     Given the thread runs on "gpt-5.4"
     When the user picks "gpt-5.5" in the composer without sending
@@ -1191,7 +1196,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     And a favourite whose model is gone can still be unfavourited in settings
 
   # Upstream #35658: auto-balanced drafts recheck machine load before sending.
-  @backlog @mc @desktop @tui @priority-high
+  @mc @desktop @tui @priority-high
   Scenario: Auto balance checks load again at first send
     Given another eligible machine became less busy while the user wrote an automatic draft
     When the user sends the first message

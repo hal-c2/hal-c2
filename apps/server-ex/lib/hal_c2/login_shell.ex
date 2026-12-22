@@ -176,9 +176,12 @@ defmodule HalC2.LoginShell do
   # `sh` closes standard input and drops the shell's error output before it becomes the
   # shell: its pid is the session's and process group's (an Erlang port's program
   # starts a session of its own), so killing the group takes whatever the shell started.
-  # The shell sees `env` and nothing else of the MC's environment.
+  # The shell sees `env` and nothing else of the MC's environment, but for the mark that
+  # tells its processes from others (`HalC2.Subprocess.signal_group/2`).
   defp run(sh, shell, env, timeout) do
     script = ~s(exec "$0" "$@" </dev/null 2>/dev/null)
+    {mark, {mark_var, _}} = HalC2.Subprocess.Orphans.new_mark()
+    env = env |> Map.new() |> Map.put(mark_var, mark)
     unset = for {name, _} <- System.get_env(), not Map.has_key?(env, name), do: {name, false}
 
     port =
@@ -195,14 +198,18 @@ defmodule HalC2.LoginShell do
       ])
 
     # A shell that exits at once has closed its port already and has no pid to ask for.
-    pid = with {:os_pid, pid} <- Port.info(port, :os_pid), do: pid
+    # Its group is taken now, while the shell is surely its leader.
+    group =
+      with {:os_pid, pid} <- Port.info(port, :os_pid),
+           do: HalC2.Subprocess.program_group(pid, mark)
+
     deadline = System.monotonic_time(:millisecond) + timeout
     {exited?, result} = collect(port, {[], ""}, deadline, {timeout, :posix})
-    # Whatever the shell left running in its group goes too. `--` keeps procps' `kill`
-    # (Debian, Ubuntu) from reading the group as a signal number and killing nothing.
-    if pid, do: System.cmd("kill", ["-KILL", "--", "-#{pid}"], stderr_to_stdout: true)
+    # Whatever the shell left running in its group goes too, while the group is still
+    # the shell's: once the shell is reaped, only its mark shows a helper is its own.
+    HalC2.Subprocess.signal_group(HalC2.Subprocess.confirm_group(group), :sigkill)
     unless exited?, do: reap(port)
-    result
+    with {:ok, read} <- result, do: {:ok, Map.delete(read, mark_var)}
   rescue
     error -> {:error, Exception.message(error)}
   end

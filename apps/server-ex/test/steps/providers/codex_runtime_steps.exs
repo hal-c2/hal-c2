@@ -580,6 +580,50 @@ defmodule HalC2.Steps.Providers.CodexRuntime do
     context
   end
 
+  # --- a turn that fails for good with steers Codex never read (hal-c2#3437) -------------
+
+  step "Codex ends the turn with an error", context do
+    fail_turn(context, %{"message" => "Something went wrong."})
+    World.await_runs(context, @thread, ["failed"])
+    context
+  end
+
+  # The first turn and four retries end overloaded; the fifth retry runs.
+  step "a Codex turn is running its fifth retry after Codex was overloaded", context do
+    World.put_app_env(:codex_overload_retry_ms, 3_600_000)
+
+    context =
+      context |> World.fake_providers() |> World.launch_on(@thread, "codex", "wait for me")
+
+    World.await_running(context, @thread)
+    World.await_provider_log(context, "codex", &(get_in(&1, ["in", "method"]) == "turn/start"))
+    {pid, _} = World.codex_runtime(context, @thread)
+
+    for attempt <- 1..5 do
+      end_overloaded(context)
+      await_retry(context, attempt)
+      release_overload_retry(context)
+
+      await_runtime(
+        pid,
+        &match?(%{turn: %{native_turn_id: id}, overload: %{hold: nil}} when id != nil, &1)
+      )
+    end
+
+    assert length(turn_starts(context)) == 6
+    context
+  end
+
+  step "Codex ends the retried turn as overloaded once more", context do
+    fail_turn(context, %{
+      "message" => "Selected model is at capacity. Please try a different model.",
+      "codexErrorInfo" => "serverOverloaded"
+    })
+
+    World.await_runs(context, @thread, ["failed"])
+    context
+  end
+
   step "a Codex turn is waiting to retry after Codex was overloaded", context do
     World.put_app_env(:codex_overload_retry_ms, 3_600_000)
 
@@ -641,22 +685,25 @@ defmodule HalC2.Steps.Providers.CodexRuntime do
   # Codex ending the running turn failed as overloaded, as the app-server would; returns
   # once the runtime holds the run for the retry.
   defp end_overloaded(context) do
-    {pid, runtime} = World.codex_runtime(context, @thread)
+    {pid, _} = World.codex_runtime(context, @thread)
 
-    World.codex_notify(context, @thread, "turn/completed", %{
-      "threadId" => runtime.native_thread_id,
-      "turn" => %{
-        "id" => runtime.turn.native_turn_id,
-        "status" => "failed",
-        "error" => %{
-          "message" => "Selected model is at capacity. Please try a different model.",
-          "codexErrorInfo" => "serverOverloaded"
-        }
-      }
+    fail_turn(context, %{
+      "message" => "Selected model is at capacity. Please try a different model.",
+      "codexErrorInfo" => "serverOverloaded"
     })
 
     await_runtime(pid, &match?(%{overload: %{hold: hold}} when hold != nil, &1))
     context
+  end
+
+  # Codex ends the running turn failed with `error`.
+  defp fail_turn(context, error) do
+    {_, runtime} = World.codex_runtime(context, @thread)
+
+    World.codex_notify(context, @thread, "turn/completed", %{
+      "threadId" => runtime.native_thread_id,
+      "turn" => %{"id" => runtime.turn.native_turn_id, "status" => "failed", "error" => error}
+    })
   end
 
   # The run's retry entry once it waits before retry `attempt`.

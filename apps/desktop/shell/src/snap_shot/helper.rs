@@ -35,7 +35,7 @@ const MAX_OUTPUT: usize = 128 * 1024;
 /// How long the helper is waited for.
 pub const TIMEOUT: Duration = Duration::from_secs(20);
 const BUSY: &str = "Capture setup is still busy. Try again in a moment.";
-const CONTINUE: &str = "Open Settings → SnapShots to continue setup.";
+const CONTINUE: &str = "Open Settings › SnapShots to continue setup.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {

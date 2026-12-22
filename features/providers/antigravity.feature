@@ -65,6 +65,8 @@
 #   https://github.com/pingdotgg/t3code/pull/35171
 #   https://github.com/pingdotgg/t3code/pull/21249
 #   https://github.com/pingdotgg/t3code/pull/35409
+#   https://github.com/hal-c2/hal-c2/issues/3412 (an ACP call outside a thread said nothing of why its agent died)
+#   https://github.com/hal-c2/hal-c2/issues/3460 (ACP sign-in, the Antigravity model refresh and a failed thread launch said nothing of why the agent died)
 
 @plugin-antigravity @mc @priority-low
 Feature: Antigravity
@@ -371,6 +373,24 @@ Feature: Antigravity
     Given the Antigravity runtime does not support sign-out
     When the user signs out
     Then the user is told to update the provider
+
+  # hal-c2#3412, hal-c2#3460: a runtime that dies during a health check, a sign-out, text
+  # generation, a sign-in or a model refresh says how it ended and what it last printed, its
+  # keys redacted, and the sign-in stands.
+  Scenario Outline: An Antigravity runtime that dies says why
+    Given the Antigravity instance uses a Google account
+    And the Antigravity runtime dies printing a key when it is sent "<method>"
+    When <request>
+    Then the failure says "<failure>" and the runtime printed "panic: refused key [redacted]"
+    And the saved Google login is kept
+
+    Examples:
+      | request                                    | method       | failure                                                                                                             |
+      | the MC checks Antigravity's health         | initialize   | Antigravity could not complete its local health check. Antigravity process exited with code 3.                      |
+      | the user signs out                         | logout       | Antigravity sign-out failed. Antigravity process exited with code 3.                                                |
+      | a thread title is generated on Antigravity | authenticate | Antigravity request failed: Antigravity process exited with code 3                                                  |
+      | the user signs in to Antigravity again     | authenticate | Antigravity sign-in failed. Antigravity process exited with code 3.                                                 |
+      | the user refreshes Antigravity's models    | session/new  | Could not refresh Antigravity models. The previous model list is unchanged. Antigravity process exited with code 3. |
 
   Scenario: Disabling Antigravity keeps the sign-in
     Given the user is signed in to Antigravity

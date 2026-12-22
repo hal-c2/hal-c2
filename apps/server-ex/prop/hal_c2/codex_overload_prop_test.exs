@@ -4,7 +4,7 @@ defmodule HalC2.CodexOverloadPropTest do
   (`serverOverloaded`, upstream #25611), in `HalC2.Codex.ThreadRuntime`. A turn is
   running; Codex may end it overloaded (its error on the turn, or in an `error` before
   it), say something, retry a request itself (its `willRetry` notice), or finish it, and
-  the user may press Stop. While the run waits to retry, the user may steer or press
+  the user may press Stop, or Codex may fail it for another reason. While the run waits to retry, the user may steer or press
   Stop, and the wait may run out, the store refusing the retry's start or not. Once the
   run has ended, a wait armed before may still run out, and the user may send another
   message, which starts a new run.
@@ -28,10 +28,10 @@ defmodule HalC2.CodexOverloadPropTest do
   The user may also steer the running turn: Codex accepts the steer and holds it until
   the turn takes it in (the test says when). A turn Codex ends as overloaded drops what
   it never took in, so the retry carries it, and the retried turn has it as its input:
-  no later Stop quotes it, and a retry that completes has not lost it. Stop quotes
-  every steer of the turn Codex never took in, and every one held for a retry that
-  never started, in one notice (hal-c2#3331); a run that ends any other way says
-  nothing of them.
+  no later Stop quotes it, and a retry that completes has not lost it. Stop, a sixth
+  overloaded end or any other failure quotes every steer of the turn Codex never took
+  in, and every one held for a retry that never started, in one notice (hal-c2#3331,
+  hal-c2#3437); a run that completes says nothing of them.
 
   The run is on the fake app-server in `test/support/fake_codex.py`: its turns wait
   (the user's message and every steer say "wait"), so the test plays Codex's side, and
@@ -172,7 +172,8 @@ defmodule HalC2.CodexOverloadPropTest do
   # attempts: the retries the latest run has had. starts: the `turn/start`s sent, the
   # last with `input` (its texts). steers: what the retry will carry, the steers Codex
   # never took in, oldest first. unread: the steers Codex accepted in the running turn
-  # and has not taken in, oldest first. notices: the texts each Stop's notice quotes, oldest first.
+  # and has not taken in, oldest first. notices: the texts each notice of unread steers
+  # (a Stop's or a failure's) quotes, oldest first.
   # entries: the retry entries, as `{status, title, attempt, wait, turn}`, oldest first,
   # the wait nil for Codex's own, and turn the provider turn the entry opened in (its
   # item is that turn's, so a later retry in the turn reopens it).
@@ -198,10 +199,14 @@ defmodule HalC2.CodexOverloadPropTest do
       {2, {:call, __MODULE__, :say, []}},
       {2, {:call, __MODULE__, :codex_retries, [oneof([nil, range(1, 5)])]}},
       {1, {:call, __MODULE__, :finish, []}},
+      # A failure with steers Codex has yet to take in must quote them too.
+      {if(state.unread == [], do: 1, else: 6), {:call, __MODULE__, :fail, []}},
       # A Stop with steers Codex has yet to take in is the one that must quote them.
       {if(state.unread == [], do: 1, else: 4), {:call, __MODULE__, :stop, []}},
-      # Each says "wait", so a retry that carries it waits as the first turn does.
-      {2, {:call, __MODULE__, :steer, [oneof(["wait to check the docs", "wait for tests"])]}},
+      # Each says "wait", so a retry that carries it waits as the first turn does. A steer
+      # on the last retry is one the run's sixth overloaded end must quote.
+      {if(state.attempts == 5, do: 8, else: 2),
+       {:call, __MODULE__, :steer, [oneof(["wait to check the docs", "wait for tests"])]}},
       # Codex echoes the turn's own prompt as a userMessage; no steer is taken in by it.
       {1, {:call, __MODULE__, :echo_prompt, []}}
       | for(text <- Enum.take(state.unread, 1), do: {2, {:call, __MODULE__, :take_in, [text]}})
@@ -227,7 +232,7 @@ defmodule HalC2.CodexOverloadPropTest do
   def command(%{phase: :gone}), do: {:call, __MODULE__, :new_run, []}
 
   def precondition(state, {:call, _, name, _})
-      when name in [:overload, :say, :finish, :codex_retries, :echo_prompt],
+      when name in [:overload, :say, :finish, :fail, :codex_retries, :echo_prompt],
       do: state.phase == :turn
 
   def precondition(state, {:call, _, name, _})
@@ -261,7 +266,7 @@ defmodule HalC2.CodexOverloadPropTest do
   end
 
   def next_state(state, _result, {:call, _, :overload, [_how]}),
-    do: ended(state, "failed", "Provider error")
+    do: state |> quote_unread() |> ended("failed", "Provider error")
 
   # Codex going on with the turn closes the retry entry it recovered from.
   def next_state(state, _result, {:call, _, :say, []}),
@@ -293,15 +298,11 @@ defmodule HalC2.CodexOverloadPropTest do
   def next_state(state, _result, {:call, _, :finish, []}),
     do: ended(state, "completed", "Provider recovered")
 
-  def next_state(state, _result, {:call, _, :stop, []}) do
-    notices =
-      case state.unread ++ state.steers do
-        [] -> state.notices
-        texts -> state.notices ++ [texts]
-      end
+  def next_state(state, _result, {:call, _, :fail, []}),
+    do: state |> quote_unread() |> ended("failed", "Provider error")
 
-    ended(%{state | notices: notices}, "interrupted", "Provider retry stopped")
-  end
+  def next_state(state, _result, {:call, _, :stop, []}),
+    do: state |> quote_unread() |> ended("interrupted", "Provider retry stopped")
 
   def next_state(%{phase: :held} = state, _result, {:call, _, :steer, [text]}),
     do: %{state | steers: state.steers ++ [text]}
@@ -335,6 +336,14 @@ defmodule HalC2.CodexOverloadPropTest do
     }
 
   def next_state(state, _result, _call), do: state
+
+  # A run stopped or failed quotes every steer Codex never took in, in one notice.
+  defp quote_unread(state) do
+    case state.unread ++ state.steers do
+      [] -> state
+      texts -> %{state | notices: state.notices ++ [texts]}
+    end
+  end
 
   defp ended(state, run, title) do
     {earlier, [_running]} = Enum.split(state.runs, -1)
@@ -445,6 +454,21 @@ defmodule HalC2.CodexOverloadPropTest do
   def finish do
     notify("turn/completed", %{"turn" => %{"id" => native_turn(), "status" => "completed"}})
     await_until(fn -> run_status() != "running" end, "the run never completed")
+    settle_runtime()
+    observed()
+  end
+
+  # Codex ends the running turn failed, for a reason other than an overload.
+  def fail do
+    notify("turn/completed", %{
+      "turn" => %{
+        "id" => native_turn(),
+        "status" => "failed",
+        "error" => %{"message" => "Something went wrong."}
+      }
+    })
+
+    await_until(fn -> run_status() != "running" end, "the run never failed")
     settle_runtime()
     observed()
   end

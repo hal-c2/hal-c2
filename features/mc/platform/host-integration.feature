@@ -9,6 +9,7 @@
 #   https://github.com/pingdotgg/t3code/pull/27176
 #   https://github.com/pingdotgg/t3code/pull/21299
 #   https://github.com/hal-c2/hal-c2/issues/1480 (ending a session's scope in HAL-C2)
+#   https://github.com/hal-c2/hal-c2/issues/3441 (a helper holding an unscoped agent's output)
 #   https://github.com/pingdotgg/t3code/pull/22826
 #   https://github.com/pingdotgg/t3code/pull/18329
 #   https://github.com/pingdotgg/t3code/pull/18549
@@ -811,6 +812,16 @@ Feature: The MC working with its host machine
     Given the MC runs on macOS or in a container without a systemd user manager
     When a thread starts an agent
     Then the agent starts directly, with no scope around it
+
+  # hal-c2/hal-c2#3441: with no scope to end once the agent exited, a helper it left holding
+  # its output kept the agent's session reading, and the session never saw its output end.
+  @mc
+  Scenario: Without a systemd user manager, a helper holding an agent's output ends when the agent exits
+    Given the MC runs on macOS or in a container without a systemd user manager
+    And an agent left a helper that holds its output
+    When the agent exits on its own while the helper runs
+    Then the agent's output ends
+    And the helper has ended
 
   # Upstream #21299: agent-browser and Chrome left by an agent called setsid, escaped its process
   # group and outlived it. Upstream's Stop ended the session; HAL-C2's Stop interrupts the turn,

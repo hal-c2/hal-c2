@@ -614,8 +614,8 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   # Codex refuses the steer if its turn has moved on, so a late steer fails cleanly.
   # One it accepts waits until the turn's next step records it as a `userMessage`; a
-  # stop before that drops it (`announce_unread/1`), and an overloaded end carries it
-  # into the retry (`hold_for_overload/2`).
+  # stop or a failure before that drops it (`announce_unread/2`), and an overloaded end
+  # carries it into the retry (`hold_for_overload/2`).
   def handle_call(
         {:steer, run_id, message},
         _from,
@@ -1752,10 +1752,11 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   defp steer_read(state, _key), do: state
 
-  # A turn stopped before Codex took in the steers it accepted drops them, as does one
-  # stopped while it waited to retry an overloaded turn with them, and the next turn
-  # never sees them (hal-c2#3331): the thread quotes each and asks for it again.
-  defp announce_unread(%{turn: turn} = state) do
+  # A turn stopped or failed before Codex took in the steers it accepted drops them, as
+  # does one that ended while it waited to retry an overloaded turn with them, and the
+  # next turn never sees them (hal-c2#3331, hal-c2#3437): the thread quotes each and asks
+  # for it again.
+  defp announce_unread(%{turn: turn} = state, status) do
     held = (state[:overload] || %{})[:steers] || []
     texts = for message <- unread_messages(turn) ++ held, do: message.text
 
@@ -1763,7 +1764,8 @@ defmodule HalC2.Codex.ThreadRuntime do
       state
     else
       titles = {"Codex never read your steer", "Codex never read your steers"}
-      fields = UnreadSteers.notice(texts, titles, "The turn stopped before Codex read")
+      ended = if status == "failed", do: "failed", else: "stopped"
+      fields = UnreadSteers.notice(texts, titles, "The turn #{ended} before Codex read")
       native = "unread-steers:#{turn.ids.run}:#{System.unique_integer([:positive])}"
 
       state
@@ -3785,7 +3787,9 @@ defmodule HalC2.Codex.ThreadRuntime do
   # it the event stream) is gone, not because Codex reported the turn's end.
   defp end_turn(state, status, failure, stream \\ :open) do
     state = flush(state)
-    state = if status == "interrupted", do: announce_unread(state), else: state
+
+    state =
+      if status in ["interrupted", "failed"], do: announce_unread(state, status), else: state
 
     state =
       Enum.reduce(Map.keys(state.requests), state, &resolve_request(&2, &1, nil, "cancelled"))
@@ -3891,15 +3895,17 @@ defmodule HalC2.Codex.ThreadRuntime do
   # until the goal stops being active, or Codex does not go on within the grace.
 
   # The run Codex works toward an active goal in while one of its turns runs, unless
-  # the user stopped it. Between the goal's turns there is no turn to steer into.
+  # the user stopped it. Between the goal's turns there is no turn to steer into. A run
+  # whose goal Codex took out of active (finished, paused, out of budget) during a turn
+  # is still the goal's until that turn ends (`put_goal/2` marks it).
   defp goal_run(%{
-         turn: %{ids: %{run: run}, native_turn_id: turn},
+         turn: %{ids: %{run: run}, native_turn_id: turn} = running,
          stopped: false,
          goal_stop: false,
          goal: goal
        })
        when is_binary(turn) do
-    if Goals.active?(goal), do: run
+    if Goals.active?(goal) or Map.get(running, :goal_run, false), do: run
   end
 
   defp goal_run(_state), do: nil
@@ -4146,7 +4152,13 @@ defmodule HalC2.Codex.ThreadRuntime do
       end)
     end
 
-    %{state | goal: goal}
+    # A turn that runs while the goal is or was active works toward it to its end.
+    turn =
+      if state.turn != nil and (Goals.active?(state.goal) or Goals.active?(goal)),
+        do: Map.put(state.turn, :goal_run, true),
+        else: state.turn
+
+    %{state | goal: goal, turn: turn}
   end
 
   # A goal that stops being active (Codex finished it, or it was paused, cleared,
@@ -4488,9 +4500,7 @@ defmodule HalC2.Codex.ThreadRuntime do
       {:error, reason, state} ->
         Logger.warning("codex overloaded turn not retried: #{inspect(reason)}")
 
-        %{state | overload: %{overload | hold: nil}}
-        |> announce_unread()
-        |> end_turn("failed", overload.failure)
+        end_turn(%{state | overload: %{overload | hold: nil}}, "failed", overload.failure)
     end
   end
 
