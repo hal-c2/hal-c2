@@ -560,11 +560,11 @@ defmodule HalC2.Orchestration.Handoff do
     end
   end
 
-  # The first run after a restart ended background work the thread's last turn left
-  # running hears which (the thread's `restartNote`, from `HalC2.Orchestration.Recovery`,
-  # which the run consumes). The restart's own continuation says so in its message, so
-  # its run consumes the note without repeating it; one never sent leaves the note to
-  # the user's next turn.
+  # The first run after a restart, or the end of a session whose process had died, ended
+  # background work the thread's last turn left running hears which (the thread's
+  # `restartNote`, from `HalC2.Orchestration.Recovery`, which the run consumes). The
+  # restart's own continuation says so in its message, so its run consumes the note
+  # without repeating it; one never sent leaves the note to the user's next turn.
   defp restart_note(state, ids) do
     case state |> StreamState.get("thread") |> Map.values() |> List.first() do
       %{"restartNote" => note} = thread when is_binary(note) ->
