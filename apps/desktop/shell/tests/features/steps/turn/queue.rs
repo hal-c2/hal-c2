@@ -354,6 +354,63 @@ pub fn register(steps: &mut Steps) {
         },
     );
 
+    // Send now during a turn that is a bare `/compact`, which the MC cannot
+    // steer: it stops the compaction and runs the message next.
+    steps.step(
+        &format!("the thread is compacting its context and {Q} is queued"),
+        |world, c, _| {
+            let run = world.mc.part::<FakeStreams>().run.clone();
+            stream::set(
+                world,
+                "message",
+                "message-compact",
+                json!({"id": "message-compact", "role": "user", "text": "/compact"}),
+            )?;
+            stream::set(
+                world,
+                "run",
+                &run,
+                json!({"userMessageId": "message-compact"}),
+            )?;
+            stream::add_item(world, "compaction", json!({"status": "running"}))?;
+            queue_message(world, &c[0])
+        },
+    );
+    steps.step(
+        &format!("the user is offered to skip the compaction and send {Q}"),
+        |world, c, _| {
+            let brick = requests_brick(world)?;
+            let send = row_part(world, "queueSendNow", &c[0])?;
+            let skip = "Skip compaction and send this message";
+            world.wait_for_with(
+                move |w| brick.text_of(w, send, "toolTip") == skip,
+                move |w| {
+                    format!(
+                        "Send now to say \"{skip}\"; it says \"{}\" of the turn {}",
+                        brick.text_of(w, send, "toolTip"),
+                        show(&turn(w))
+                    )
+                },
+            )?;
+            expect!(
+                brick.flag(world, send, "enabled")
+                    && brick.text_of(world, send, "text") == "Send now",
+                "Send now cannot be used"
+            );
+            brick.click(world, &format!("queueSendNow-run-queued-{}", c[0]))?;
+            world.sync()?;
+            let run = world.mc.part::<FakeStreams>().run.clone();
+            let command = last_command(world, "queued-message.promote-to-steer")?;
+            expect!(
+                text(&command["queuedRunId"]) == format!("run-queued-{}", c[0])
+                    && text(&command["targetRunId"]) == run,
+                "the MC has {}",
+                world.describe_commands()
+            );
+            Ok(())
+        },
+    );
+
     // A queued follow-up that quotes the agent.
     steps.step(
         &format!("the user queued a message quoting {Q} from the agent's reply"),

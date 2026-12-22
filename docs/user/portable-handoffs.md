@@ -12,6 +12,10 @@ Codex receives historical messages directly when its installed version supports 
 Other providers receive the same selection as attributed conversation context. A handoff does not
 copy the outgoing provider's reasoning, tool-call state, or attachments.
 
+A handoff starts after the latest `/clear` you ran in Claude, so a conversation you cleared stays
+cleared when another agent takes over. Reverting the thread to before the `/clear` brings that
+history back.
+
 The handoff includes references to omitted history. The agent can use HAL-C2's thread-reading tool
 to retrieve saved messages and activity, including the remainder of a long item. For an important
 constraint, you can still repeat it in your next message. A handoff is a budgeted selection, not an

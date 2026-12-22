@@ -1110,8 +1110,8 @@ Feature: Device panel
         | iOS is not detected and the machine gives no reason             | iOS      | iOS support was not detected.                                                                                       |
         | Android is not detected and the machine gives no reason         | Android  | Android support was not detected.                                                                                   |
         | iOS is unavailable because "Xcode is not installed"             | iOS      | Xcode is not installed                                                                                              |
-        | Xcode is installed with no iOS Simulator runtime                | iOS      | Xcode is installed, but no iOS Simulator is available. Install a runtime in Xcode Settings → Components.          |
-        | the Android SDK is installed with no virtual device             | Android  | The Android SDK is installed, but no virtual device exists. Create one in Android Studio → Device Manager.         |
+        | Xcode is installed with no iOS Simulator runtime                | iOS      | Xcode is installed, but no iOS Simulator is available. Install a runtime in Xcode Settings › Components.          |
+        | the Android SDK is installed with no virtual device             | Android  | The Android SDK is installed, but no virtual device exists. Create one in Android Studio › Device Manager.         |
         | Xcode has an iOS Simulator                                      | iOS      | Xcode and iOS Simulator are available.                                                                              |
         | the Android SDK has an emulator                                 | Android  | The Android SDK and Emulator are available.                                                                         |
 

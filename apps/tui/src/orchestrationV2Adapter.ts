@@ -50,6 +50,8 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     /** Why the latest run failed, its class, and when a usage limit resets. */
     readonly lastErrorClass?: OrchestrationV2ThreadShell["lastErrorClass"];
     readonly usageLimitResetAt?: string | null;
+    /** ChatGPT's code for a plan limit: which recovery the thread offers. */
+    readonly lastErrorCode?: string | null;
     /** The machine an MC is moving the thread to, until it arrives. */
     readonly moving?: OrchestrationV2ThreadMoveTarget | null;
     /** Set on the row a machine keeps for a thread that moved away (clusterClient.ts drops it). */
@@ -196,6 +198,7 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
     session: shellSession(thread),
     ...(thread.lastErrorClass ? { lastErrorClass: thread.lastErrorClass } : {}),
     ...(thread.usageLimitResetAt ? { usageLimitResetAt: thread.usageLimitResetAt } : {}),
+    ...(thread.lastErrorCode ? { lastErrorCode: thread.lastErrorCode } : {}),
     latestUserMessageAt: nullableIso(thread.latestUserMessageAt),
     hasPendingApprovals:
       thread.pendingRuntimeRequest !== null &&
@@ -397,17 +400,35 @@ const NOTICE_RUN_WORKING = new Set(["preparing", "starting", "running", "waiting
 /** Esc stops the thread's turn (composerState `interrupt`), the same `run.interrupt` the desktop's Stop sends. */
 const NOTICE_ACTION_HINTS: Record<string, string> = { interrupt: "Esc stops this turn" };
 
+type SystemNotice = Extract<OrchestrationV2TurnItem, { type: "system_notice" }>;
+
+/** A refused host the notice still offers to allow (`sandbox-host.allow`), until the MC marks it allowed. */
+const allowableHostOf = (item: SystemNotice) =>
+  item.sandboxHost !== undefined && item.allowed !== true && item.actions?.includes("allowHost")
+    ? { itemId: item.id as string, host: item.sandboxHost }
+    : null;
+
 /**
  * What a notice's actions read as in the timeline: the key for each action it
  * still offers. A notice offers `interrupt` only while its own run works.
  */
 export function noticeActionHints(
   item: Extract<OrchestrationV2TurnItem, { type: "system_notice" }>,
-  projection: Pick<OrchestrationV2ThreadProjection, "runs">,
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems">,
 ): string[] {
   const run = projection.runs.find((candidate) => candidate.id === item.runId);
-  if (!run || !NOTICE_RUN_WORKING.has(run.status)) return [];
-  return (item.actions ?? []).flatMap((action) => NOTICE_ACTION_HINTS[action] ?? []);
+  const stop =
+    run && NOTICE_RUN_WORKING.has(run.status)
+      ? (item.actions ?? []).flatMap((action) => NOTICE_ACTION_HINTS[action] ?? [])
+      : [];
+  // ^X w allows the thread's latest refusal, so only that notice names the key.
+  // Only a notice that offers it scans for the latest: most notices never do.
+  if (allowableHostOf(item) === null) return stop;
+  const latest = projection.turnItems.findLast(
+    (candidate): candidate is SystemNotice =>
+      candidate.type === "system_notice" && allowableHostOf(candidate) !== null,
+  );
+  return latest?.id === item.id ? [...stop, "^X w allows it"] : stop;
 }
 
 function itemPayload(
@@ -509,6 +530,9 @@ function itemPayload(
         ...(item.feedback ? { feedback: item.feedback } : {}),
         ...(item.options ? { options: item.options } : {}),
         ...(item.appName ? { appName: item.appName } : {}),
+        // Why the provider asked, and in Full access which check still did.
+        ...(item.reason ? { reason: item.reason } : {}),
+        ...(item.fullAccessOverride ? { fullAccessOverride: item.fullAccessOverride } : {}),
         // The provider process that asked is gone: nothing can take the answer.
         ...(request?.responseCapability.type === "not_resumable" ? { notResumable: true } : {}),
       };
@@ -564,6 +588,10 @@ function itemPayload(
         .join(" · ");
       return { title: itemSummary(item), ...(detail ? { detail } : {}), status, data: item };
     }
+    // The MC titles a run's end "Interrupted" and its message says who stopped it, or why
+    // a hook did (turn_writer.ex `stopped_by`). The row leads with the message: it clips its tail.
+    case "run_interrupt_result":
+      return { title: item.message, status, data: item };
     case "error":
       if (item.retry) {
         return {
@@ -663,6 +691,8 @@ export interface TuiThreadExtras {
    * (`message.dispatch` with `manualContinuationOfRunId`).
    */
   readonly resumableRunId?: string;
+  /** The latest refused host a sandbox notice still offers to allow (`^X w`). */
+  readonly allowableHost?: { readonly itemId: string; readonly host: string };
   /** The thread's workers (delegated tasks and provider subagents), for the agents panel. */
   readonly subagents?: ReadonlyArray<TuiSubagent>;
 }
@@ -687,6 +717,14 @@ export function runStopOf(
     : { runId: request.runId!, unresponsive: request.unresponsiveAt !== undefined };
 }
 
+function allowableHostExtras(projection: Pick<OrchestrationV2ThreadProjection, "turnItems">) {
+  const latest = projection.turnItems.findLast(
+    (item): item is SystemNotice => item.type === "system_notice" && allowableHostOf(item) !== null,
+  );
+  const allowable = latest ? allowableHostOf(latest) : null;
+  return allowable ? { allowableHost: allowable } : {};
+}
+
 /** One of a thread's workers, as the agents panel reads it. */
 export interface TuiSubagent {
   readonly id: string;
@@ -706,9 +744,15 @@ export interface TuiSubagent {
 
 /** A queued run's place in line, on its user message. */
 export interface TuiQueuedMessage {
+  readonly runId: string;
   readonly position: number | null;
   /** The queue waits for the user (after a restart, or a usage limit). */
   readonly held: boolean;
+  /**
+   * The running turn is a bare `/compact`, which the MC cannot steer: Send now stops it and
+   * runs this message next (the MC's `Compact.bare/1`; upstream #25837).
+   */
+  readonly compacting?: boolean;
 }
 
 /** How a user's message reached the agent: queued, steered, or queued then promoted. */
@@ -806,6 +850,27 @@ const isActiveRun = (run: OrchestrationV2ThreadProjection["runs"][number]) =>
   run.status === "running" ||
   run.status === "waiting";
 
+/**
+ * Whether `run` compacts the context as a turn of its own: its message is a bare `/compact`,
+ * however spaced or cased, with nothing attached. A compaction the provider starts inside a
+ * turn is not one: a message sent now steers that turn.
+ */
+export function compactsRun(
+  run: { readonly userMessageId: string } | undefined,
+  messages: ReadonlyArray<{
+    readonly id: string;
+    readonly text: string;
+    readonly attachments?: ReadonlyArray<unknown>;
+  }>,
+): boolean {
+  const message = run && messages.find((candidate) => candidate.id === run.userMessageId);
+  return (
+    message !== undefined &&
+    (message.attachments?.length ?? 0) === 0 &&
+    message.text.trim().toLowerCase() === "/compact"
+  );
+}
+
 export function presentTuiThread(projection: OrchestrationV2ThreadProjection): OrchestrationThread {
   const thread = projection.thread;
   const queuedRuns = new Map(
@@ -857,6 +922,11 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
   const latestRun = deriveLatestThreadRun(settled);
   const runStop = runStopOf(projection);
   const runtime = deriveThreadRuntime(settled);
+  // The run Send now names (the session's active turn), so the label and the skip agree.
+  const compacting = compactsRun(
+    projection.runs.find((run) => run.id === runtime?.activeRunId),
+    projection.messages,
+  );
   const proposedPlans = projection.plans.flatMap((plan) => {
     if (plan.kind !== "proposed_plan") return [];
     const item = projection.turnItems.findLast(
@@ -965,8 +1035,10 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       ...(message.runId !== null && queuedRuns.has(message.runId)
         ? {
             queued: {
+              runId: message.runId,
               position: queuedRuns.get(message.runId)!.queuePosition ?? null,
               held: queuedRuns.get(message.runId)!.queueHeld === true,
+              ...(compacting ? { compacting } : {}),
             } satisfies TuiQueuedMessage,
           }
         : {}),
@@ -1020,6 +1092,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     ...(latestRun?.status === "interrupted" && !projection.runs.some(isActiveRun)
       ? { resumableRunId: latestRun.runId as string }
       : {}),
+    ...allowableHostExtras(projection),
     checkpoints: deriveThreadCheckpointSummaries(projection).flatMap((checkpoint) =>
       checkpoint.status === "stale"
         ? []

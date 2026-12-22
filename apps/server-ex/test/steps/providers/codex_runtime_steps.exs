@@ -140,6 +140,44 @@ defmodule HalC2.Steps.Providers.CodexRuntime do
     context
   end
 
+  # --- an app-server the MC keeps that dies at a write (hal-c2#3367) ---------------------
+
+  # With its stderr kept, as a thread's runtime keeps an adopted app-server's.
+  step "a Codex app-server the MC keeps is answering a request", context do
+    durable = durable_codex(stderr_tail: true)
+    :ok = Connection.ask(durable, "test/hang", %{}, :open)
+    Map.put(context, :durable, durable)
+  end
+
+  step "it closes its input, prints {string} and exits with code {int}",
+       %{args: [said, code]} = context do
+    {:ok, _} = Connection.call(context.durable, "test/die", %{"said" => said, "code" => code})
+    context
+  end
+
+  step "the MC writes it another request", context do
+    :ok = Connection.ask(context.durable, "test/hang", %{}, :later)
+    context
+  end
+
+  step "both requests fail saying {string}", %{args: [message]} = context do
+    durable = context.durable
+
+    errors =
+      for label <- [:open, :later] do
+        assert_receive {:json_rpc, ^durable, {:reply, ^label, {:error, error}}}, 5_000
+        assert error["message"] == message
+        error
+      end
+
+    Map.put(context, :errors, errors)
+  end
+
+  step "the failures carry {string}", %{args: [said]} = context do
+    for error <- context.errors, do: assert(error["stderr"] == said)
+    context
+  end
+
   # --- an app-server that closes its output ----------------------------------------------
 
   step "Codex closes its output and keeps running", context do
@@ -204,19 +242,22 @@ defmodule HalC2.Steps.Providers.CodexRuntime do
   # An app-server as the MC keeps it across its own restart (the default off Windows),
   # started on its own, since the test MC starts the thread's owned. Only its start is
   # durable: what the scenario starts after it is as the test MC starts it.
-  defp durable_codex do
+  defp durable_codex(opts \\ []) do
     fake = Path.join(File.cwd!(), "test/support/fake_codex.py")
     previous = Application.fetch_env(:hal_c2, :durable_programs)
     Application.put_env(:hal_c2, :durable_programs, true)
 
     {:ok, conn} =
       try do
-        GenServer.start(Connection,
-          cmd: ["python3", "-u", fake],
-          handler: self(),
-          program: "Codex App Server",
-          eof_grace: 250,
-          durable: "durable Codex"
+        GenServer.start(
+          Connection,
+          [
+            cmd: ["python3", "-u", fake],
+            handler: self(),
+            program: "Codex App Server",
+            eof_grace: 250,
+            durable: "durable Codex"
+          ] ++ opts
         )
       after
         case previous do
@@ -539,6 +580,50 @@ defmodule HalC2.Steps.Providers.CodexRuntime do
     context
   end
 
+  # --- a turn that fails for good with steers Codex never read (hal-c2#3437) -------------
+
+  step "Codex ends the turn with an error", context do
+    fail_turn(context, %{"message" => "Something went wrong."})
+    World.await_runs(context, @thread, ["failed"])
+    context
+  end
+
+  # The first turn and four retries end overloaded; the fifth retry runs.
+  step "a Codex turn is running its fifth retry after Codex was overloaded", context do
+    World.put_app_env(:codex_overload_retry_ms, 3_600_000)
+
+    context =
+      context |> World.fake_providers() |> World.launch_on(@thread, "codex", "wait for me")
+
+    World.await_running(context, @thread)
+    World.await_provider_log(context, "codex", &(get_in(&1, ["in", "method"]) == "turn/start"))
+    {pid, _} = World.codex_runtime(context, @thread)
+
+    for attempt <- 1..5 do
+      end_overloaded(context)
+      await_retry(context, attempt)
+      release_overload_retry(context)
+
+      await_runtime(
+        pid,
+        &match?(%{turn: %{native_turn_id: id}, overload: %{hold: nil}} when id != nil, &1)
+      )
+    end
+
+    assert length(turn_starts(context)) == 6
+    context
+  end
+
+  step "Codex ends the retried turn as overloaded once more", context do
+    fail_turn(context, %{
+      "message" => "Selected model is at capacity. Please try a different model.",
+      "codexErrorInfo" => "serverOverloaded"
+    })
+
+    World.await_runs(context, @thread, ["failed"])
+    context
+  end
+
   step "a Codex turn is waiting to retry after Codex was overloaded", context do
     World.put_app_env(:codex_overload_retry_ms, 3_600_000)
 
@@ -600,22 +685,25 @@ defmodule HalC2.Steps.Providers.CodexRuntime do
   # Codex ending the running turn failed as overloaded, as the app-server would; returns
   # once the runtime holds the run for the retry.
   defp end_overloaded(context) do
-    {pid, runtime} = World.codex_runtime(context, @thread)
+    {pid, _} = World.codex_runtime(context, @thread)
 
-    World.codex_notify(context, @thread, "turn/completed", %{
-      "threadId" => runtime.native_thread_id,
-      "turn" => %{
-        "id" => runtime.turn.native_turn_id,
-        "status" => "failed",
-        "error" => %{
-          "message" => "Selected model is at capacity. Please try a different model.",
-          "codexErrorInfo" => "serverOverloaded"
-        }
-      }
+    fail_turn(context, %{
+      "message" => "Selected model is at capacity. Please try a different model.",
+      "codexErrorInfo" => "serverOverloaded"
     })
 
     await_runtime(pid, &match?(%{overload: %{hold: hold}} when hold != nil, &1))
     context
+  end
+
+  # Codex ends the running turn failed with `error`.
+  defp fail_turn(context, error) do
+    {_, runtime} = World.codex_runtime(context, @thread)
+
+    World.codex_notify(context, @thread, "turn/completed", %{
+      "threadId" => runtime.native_thread_id,
+      "turn" => %{"id" => runtime.turn.native_turn_id, "status" => "failed", "error" => error}
+    })
   end
 
   # The run's retry entry once it waits before retry `attempt`.

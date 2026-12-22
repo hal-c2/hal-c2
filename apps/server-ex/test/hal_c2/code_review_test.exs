@@ -618,6 +618,27 @@ defmodule HalC2.CodeReviewTest do
     refute Map.has_key?(GenServer.call(@server, :reviews), @key)
   end
 
+  # #3417 (the code-review claims property): a review the user asked for is followed on
+  # its host. While the plugin watched another host, a look still read it there and
+  # queued it at a new head, where a limit held it back as ready, so the switch back
+  # dropped it with the commit it reviewed and the claim it held.
+  test "a followed review waits through a switch to another host and back", context do
+    report_findings()
+    reviewed = context.shas[1]
+    assert %{"status" => "waiting", "reviewedSha" => ^reviewed} = review()
+
+    push!(context, 2)
+    rules!(context, head: 2)
+    save_settings(%{"host" => "forgejo"})
+    refresh()
+    assert %{"status" => "waiting", "reviewedSha" => ^reviewed, "headSha" => ^reviewed} = review()
+
+    save_settings(%{"host" => "github"})
+    refresh()
+    head = context.shas[2]
+    assert %{"reviewedSha" => ^reviewed, "headSha" => ^head, "changed" => true} = review()
+  end
+
   test "a pull request closed while its review runs keeps the checkout its agent works in",
        context do
     %{"checkout" => checkout} = start_review()
@@ -1403,6 +1424,42 @@ defmodule HalC2.CodeReviewTest do
              System.cmd("git", ["fsck", "--no-dangling"], cd: active, stderr_to_stdout: true)
 
     :ok = apply(checkout, :remove, [clone, active])
+  end
+
+  test "a pull request whose head ref the forge never wrote is fetched at its head commit",
+       context do
+    checkout = HalC2Plugins.CodeReview.Checkout
+    remote = %{"url" => "https://github.com/acme/api.git"}
+    clone = Path.join(context.dir, "unwritten/api.git")
+    path = Path.join(context.dir, "unwritten/checkout")
+
+    # PR #9's commit is on the forge, as its branch, but refs/pull/9/head is not.
+    seed = Path.join(context.dir, "seed")
+    bare = Path.join(context.dir, "remotes/acme/api.git")
+    git!(seed, ["checkout", "-q", "--detach", "main"])
+    File.write!(Path.join(seed, "nine.txt"), "nine")
+    git!(seed, ["add", "nine.txt"])
+    git!(seed, ["commit", "-q", "-m", "Nine"])
+    sha = git!(seed, ["rev-parse", "HEAD"])
+    git!(seed, ["push", "-q", bare, "#{sha}:refs/heads/nine"])
+
+    assert {:error, reason} = apply(checkout, :prepare, [clone, path, remote, 9, "main", :any])
+    assert reason =~ "couldn't find remote ref refs/pull/9/head"
+    :ok = apply(checkout, :release, [])
+
+    assert {:ok, %{"headSha" => ^sha}} =
+             apply(checkout, :prepare, [clone, path, remote, 9, "main", sha, sha])
+
+    :ok = apply(checkout, :release, [])
+    :ok = apply(checkout, :remove, [clone, path])
+
+    # The head commit still answers to `only`: another one is refused.
+    other = String.duplicate("a", 40)
+
+    assert {:error, {:head, ^sha}} =
+             apply(checkout, :prepare, [clone, path, remote, 9, "main", other, sha])
+
+    :ok = apply(checkout, :release, [])
   end
 
   test "a failed fetch leaves the pack another git fetched into the clone meanwhile",
@@ -4046,6 +4103,37 @@ defmodule HalC2.CodeReviewTest do
                    Wait.ms()
 
     send(held, :release)
+  end
+
+  # #2579 (the claims property's counter-example): the user stopped the review while
+  # the laptop held its take, and the laptop was cut off before it answered, so it
+  # never heard of the Stop (told only once the take is answered) and took the review
+  # all the same. The review was discarded meanwhile: what it still owes the laptop is
+  # kept apart from it, and the laptop connecting again is told.
+  @tag :laptop
+  test "a review stopped and discarded while its take went unanswered is untaken there once that machine connects",
+       %{laptop: laptop} = context do
+    for {key, value} <- [notify: self(), takes: :unanswered, take_hold: true, untakes: false],
+        do: :ok = :erpc.call(laptop.node, :persistent_term, :put, [key, value])
+
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    assert_receive {:take_held, held}, Wait.ms()
+    %{"status" => "running", "threadId" => ask} = review()
+    {:ok, _} = call("stop", %{"key" => @key})
+    {:ok, _} = call("discard", %{"key" => @key})
+    refute_received {:untaken, _}
+    send(held, :release)
+    assert_receive {:untake_unanswered, %{"ask" => ^ask}}, Wait.ms()
+
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:untakes, true])
+    send(@server, {:nodeup, laptop.node})
+
+    assert_receive {:untaken, %{"repository" => "acme/api", "number" => 1, "ask" => ^ask}},
+                   Wait.ms()
+
+    settle()
+    assert :sys.get_state(@server).discarded == %{}
   end
 
   # #2755: the laptop's take went unanswered after the user stopped and discarded the

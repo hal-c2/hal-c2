@@ -2700,7 +2700,7 @@ Item {
                                 required property var modelData
                                 required property int index
                                 objectName: "handoffEnd"
-                                text: (index > 0 ? "→ " : "") + modelData.provider
+                                text: (index > 0 ? "› " : "") + modelData.provider
                                 color: root.mutedColor
                                 font.pixelSize: Theme.type.meta.size
                                 wrapMode: Text.NoWrap

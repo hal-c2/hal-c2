@@ -50,6 +50,12 @@ impl McError {
             detail: Json::Null,
         }
     }
+
+    /// An HTTP request nothing answered ([`hal_c2_mc::NO_ANSWER`]): worth
+    /// asking again, unlike a refusal.
+    pub fn unanswered(&self) -> bool {
+        self.detail.get("_tag").and_then(Json::as_str) == Some(hal_c2_mc::NO_ANSWER)
+    }
 }
 
 impl From<hal_c2_mc::CallError> for McError {

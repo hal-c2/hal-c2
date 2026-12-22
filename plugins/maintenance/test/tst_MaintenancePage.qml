@@ -73,7 +73,7 @@ Item {
                                 ],
                                 deferred: [
                                     {
-                                        item: "react 18 → 19",
+                                        item: "react 18 › 19",
                                         reason: "major bump",
                                         command: "npm install react@19"
                                     }

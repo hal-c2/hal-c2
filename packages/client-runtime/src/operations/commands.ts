@@ -10,6 +10,7 @@ import {
   type ChatAttachment,
   type MessageId,
   type ModelSelection,
+  type TurnItemId,
   type OrchestrationV2Command,
   type OrchestrationV2CreationSource,
   type PlanId,
@@ -1026,6 +1027,18 @@ export const resumeThreadQueue = Effect.fn("EnvironmentCommands.resumeThreadQueu
   });
 });
 
+/** Allow the host a sandbox refusal notice names (`sandbox-host.allow`) for the thread's project. */
+export const allowSandboxHost = Effect.fn("EnvironmentCommands.allowSandboxHost")(function* (
+  input: ThreadCommandInput & { readonly itemId: TurnItemId },
+) {
+  return yield* dispatch({
+    type: "sandbox-host.allow",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    itemId: input.itemId,
+  });
+});
+
 export const reorderQueuedRun = Effect.fn("EnvironmentCommands.reorderQueuedRun")(function* (
   input: ReorderQueuedRunInput,
 ) {
@@ -1047,6 +1060,17 @@ export const promoteQueuedRun = Effect.fn("EnvironmentCommands.promoteQueuedRun"
     threadId: input.threadId,
     queuedRunId: input.queuedRunId,
     targetRunId: input.targetRunId,
+  });
+});
+
+export const startQueuedRun = Effect.fn("EnvironmentCommands.startQueuedRun")(function* (
+  input: CancelQueuedRunInput,
+) {
+  return yield* dispatch({
+    type: "queued-run.start",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    runId: input.runId,
   });
 });
 

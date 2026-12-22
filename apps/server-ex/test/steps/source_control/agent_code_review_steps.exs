@@ -1007,6 +1007,22 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     context
   end
 
+  step "the user switches the host of {string} to Forgejo", %{args: [@id]} = context do
+    save(context, %{"host" => "forgejo"})
+  end
+
+  step "the user switches the host of {string} back to GitHub", %{args: [@id]} = context do
+    save(context, %{"host" => "github"})
+  end
+
+  step "\#{int} is still listed at the head commit it was reviewed at",
+       %{args: [number]} = context do
+    review = review(context.snapshot, number)
+    assert %{"status" => "waiting", "reviewedSha" => head, "headSha" => head} = review
+    refute review["changed"]
+    context
+  end
+
   step "{string} runs at most {int} reviews at once", %{args: [@id, count]} = context do
     save(context, %{
       "concurrency" => count,

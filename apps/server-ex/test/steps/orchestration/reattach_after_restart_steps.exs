@@ -647,6 +647,51 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
     context
   end
 
+  # The Stop as `run.interrupt` records it, written where its effect would next ask the
+  # runtime; the MC dies before that, so the runtime's save holds no stop (hal-c2#3375).
+  step "the user's Stop of {string} is recorded but has not reached the provider",
+       %{args: [thread]} = context do
+    thread_id = World.thread_id(context, thread)
+    item_id = "turn-item:run:#{context.running}:signal:interrupt-request"
+
+    :ok =
+      HalC2.Streams.transact(thread_id, :thread, fn state ->
+        run = HalC2.StreamState.get(state, "run")[context.running]
+
+        ids = %{
+          thread: thread_id,
+          run: run["id"],
+          root_node: run["rootNodeId"],
+          provider_thread: run["providerThreadId"]
+        }
+
+        fields = %{
+          "title" => "Interrupt requested",
+          "message" => "Interrupt requested",
+          "stoppedBy" => "user",
+          "holdQueue" => true
+        }
+
+        item =
+          HalC2.Orchestration.Entities.turn_item(
+            ids,
+            item_id,
+            "run_interrupt_request",
+            HalC2.Orchestration.next_ordinal(state),
+            "completed",
+            HalC2.Orchestration.Entities.now(),
+            fields
+          )
+
+        {[HalC2.Orchestration.create("turn-item", item_id, item)], :ok}
+      end)
+
+    saved = :sys.get_state(runtime(context, thread))
+    refute saved[:interrupted] || saved[:stopped]
+    assert status(context, thread) == "running"
+    context
+  end
+
   step ~r/^the run of "(?<thread>[^"]+)" ends as (?<status>\w+)$/,
        %{args: [thread, status]} = context do
     await_status(context, thread, status)

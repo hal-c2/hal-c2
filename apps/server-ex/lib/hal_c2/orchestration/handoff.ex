@@ -38,6 +38,8 @@ defmodule HalC2.Orchestration.Handoff do
   @max_chars 60_000
   # The end of a command's output is where it says how it went.
   @max_output_chars 2_000
+  # As much of what a message's reference captured (a terminal excerpt, a PR comment).
+  @max_reference_chars 2_000
   # Room kept for the note ahead of a condensed history.
   @note_chars 600
   # A share of what the user, or another agent, said under this is too little to go on.
@@ -1039,10 +1041,20 @@ defmodule HalC2.Orchestration.Handoff do
 
   With `running: true` a run still running counts too, with what it has finished so
   far, for a reader (the PR description writer) that works inside the turn it describes.
+  With `captured: false` a message's context references read as their markers alone,
+  without what they captured (a terminal's output, a review comment), for a reader whose
+  words are published and which is told the history is the thread's own work.
+
+  The history starts after the latest native `/clear` (`cleared?/2`), as the provider's
+  own session does after it: a conversation the user cleared is not handed back (#3397).
+  With `cleared: true` it reaches back past it, for a reader of the thread's work (the PR
+  description writer), which a `/clear` did not undo.
   """
   def transcript(state, ordinal, after_ordinal \\ 0, max_chars \\ @max_chars, opts \\ []) do
     statuses = if opts[:running], do: ["running" | @finished], else: @finished
-    transcript_of(state, ordinal, after_ordinal, max_chars, statuses, fn _run -> true end)
+    captured? = Keyword.get(opts, :captured, true)
+    keep = %{captured?: captured?, cleared?: Keyword.get(opts, :cleared, false)}
+    transcript_of(state, ordinal, after_ordinal, max_chars, statuses, keep, fn _ -> true end)
   end
 
   # The transcript of the runs between `after_ordinal` and `ordinal` that
@@ -1051,7 +1063,9 @@ defmodule HalC2.Orchestration.Handoff do
   defp missed(state, provider_thread, ordinal, after_ordinal) do
     own = provider_thread["id"]
 
-    transcript_of(state, ordinal, after_ordinal, @max_chars, @finished, fn run ->
+    keep = %{captured?: true, cleared?: false}
+
+    transcript_of(state, ordinal, after_ordinal, @max_chars, @finished, keep, fn run ->
       run["providerThreadId"] != own or run["status"] != "completed"
     end)
   end
@@ -1061,8 +1075,9 @@ defmodule HalC2.Orchestration.Handoff do
   @order %{user: 0, agent: 0, notice: 0, answer: 1, command: 1, assistant: 2, files: 3}
 
   # A run refused before it reached a provider (`plan/6`'s refusal) was said to no one,
-  # and a run a rewind dropped (`rolled_back`) is not part of the conversation.
-  defp transcript_of(state, ordinal, after_ordinal, max_chars, statuses, keep?) do
+  # and a run a rewind dropped (`rolled_back`) is not part of the conversation. Unless
+  # `keep.cleared?`, neither is a run up to the latest native `/clear`.
+  defp transcript_of(state, ordinal, after_ordinal, max_chars, statuses, keep, keep?) do
     runs =
       state
       |> StreamState.list("run")
@@ -1073,14 +1088,29 @@ defmodule HalC2.Orchestration.Handoff do
       |> Enum.sort_by(& &1["ordinal"])
 
     # Older runs' entities are read from disk a page at a time, keeping only entries.
-    entries =
+    {entries, clears} =
       state
       |> StreamState.run_rows(Enum.map(runs, & &1["id"]))
-      |> Enum.flat_map(&entry/1)
+      |> Enum.flat_map_reduce(MapSet.new(), fn row, clears ->
+        {entry(row, keep.captured?),
+         if(clear?(row), do: MapSet.put(clears, run_of(row)), else: clears)}
+      end)
+
+    entries =
+      entries
       |> Enum.sort_by(fn {_run, at, kind, _value} -> {at, @order[kind]} end)
       |> Enum.group_by(&elem(&1, 0), fn {_run, _at, kind, value} -> {kind, value} end)
 
+    since =
+      if keep.cleared?,
+        do: after_ordinal,
+        else:
+          runs
+          |> Enum.filter(&(MapSet.member?(clears, &1["id"]) and cleared?(state, &1)))
+          |> Enum.reduce(after_ordinal, &max(&1["ordinal"], &2))
+
     runs
+    |> Enum.filter(&(&1["ordinal"] > since))
     |> Enum.map(fn run ->
       {files, entries} =
         entries |> Map.get(run["id"], []) |> Enum.split_with(&match?({:files, _}, &1))
@@ -1102,9 +1132,32 @@ defmodule HalC2.Orchestration.Handoff do
   # day, not conversation: the next provider is not handed it, so a refused
   # `/compact` leaves the thread with nothing to compact. So was a goal control
   # (`/goal` alone, or with clear, pause or resume).
-  defp entry({"message", _, message}) do
-    if maintenance?(message), do: [], else: message_entry(message)
+  defp entry({"message", _, message}, captured?) do
+    if maintenance?(message), do: [], else: message_entry(message, captured?)
   end
+
+  defp entry(row, _captured?), do: entry(row)
+
+  # A user's bare `/clear`, which Claude runs as its own command: the conversation goes on
+  # in a new session holding none of what came before (Upstream #35054).
+  defp clear?({"message", _, %{"role" => "user", "text" => text}}) when is_binary(text),
+    do: String.trim(text) == "/clear"
+
+  defp clear?(_row), do: false
+
+  defp run_of({_kind, _id, entity}), do: entity["runId"]
+
+  # Whether run `run`, which the user sent a bare `/clear`, cleared its conversation: a
+  # Claude one that completed did. The other providers have no native clear the MC
+  # knows of: Codex's app server sends the text to the model, and an ACP agent or Pi
+  # that ran one could not say it went on in a new session, so their conversation
+  # still holds what came before.
+  defp cleared?(state, %{"status" => "completed"} = run) do
+    provider_thread = StreamState.get(state, "provider-thread")[run["providerThreadId"]] || %{}
+    (provider_thread["driver"] || run["providerInstanceId"]) == "claudeAgent"
+  end
+
+  defp cleared?(_state, _run), do: false
 
   defp entry({"turn-item", _, %{"type" => "command_execution", "input" => input} = item})
        when is_binary(input) do
@@ -1154,32 +1207,40 @@ defmodule HalC2.Orchestration.Handoff do
   # `notification`: it says what happened, and is no one's request. One another
   # thread's agent sent (`HalC2.Mcp`) is that agent's request, said as such. A quote of
   # an earlier reply reads as the words it quotes and the user's comment, not its link.
-  defp message_entry(message) do
-    case replayed_text(message) do
+  defp message_entry(message, captured?) do
+    {words, captured} = replayed(message)
+
+    case String.trim(words) do
       "" ->
         []
 
-      text ->
-        [{message["runId"], message["createdAt"] || "", said(message, folds(message, text))}]
+      words ->
+        text = folds(message, words) <> if(captured?, do: captured, else: "")
+        [{message["runId"], message["createdAt"] || "", said(message, text)}]
     end
     |> Enum.map(fn {run, at, {kind, value}} -> {run, at, kind, value} end)
   end
 
-  # A message of only images was read by its provider as the attached-files prompt
+  # A message as `{words, captured}`, the envelope of what its references hold ("" for
+  # none). A message of only images was read by its provider as the attached-files prompt
   # (`HalC2.ComposerContext.for_provider/3`); the next one reads the same.
-  defp replayed_text(%{"role" => "user"} = message) do
+  defp replayed(%{"role" => "user"} = message) do
     text = message["text"] || ""
     prompt = HalC2.ComposerContext.for_provider(text, nil, List.wrap(message["attachments"]))
 
-    # Only that prompt is taken: the rest of the text replays as stored, quotes as their words.
+    # Only that prompt is taken: the rest of the text replays as its references read.
     if prompt != HalC2.ComposerContext.for_provider(text, nil),
-      do: prompt,
-      else: plain_text(text)
+      do: {prompt, ""},
+      else: referenced(text, message["context"])
   end
 
-  defp replayed_text(message), do: plain_text(message["text"] || "")
+  defp replayed(message), do: {HalC2.ComposerContext.plain_citations(message["text"] || ""), ""}
 
-  defp plain_text(text), do: String.trim(HalC2.ComposerContext.plain_citations(text))
+  # A user's message as the next agent reads it, as `{words, captured}`: quotes as their
+  # words, other references as the markers their provider read, and what each captured
+  # cut to a share it can spare.
+  defp referenced(text, context),
+    do: HalC2.ComposerContext.for_history(text, context, &clip(&1, @max_reference_chars))
 
   # The other attachments stay behind, but a message folded into a file
   # (`HalC2.Attachments.fold_long_text/3`) is the user's words: its text names the file,
@@ -1809,7 +1870,8 @@ defmodule HalC2.Orchestration.Handoff do
   @doc """
   The imported history of a version 1 thread's turn items:
   a header, then the newest messages that fit in 32,000 characters. The newest one
-  that does not fit whole keeps its end, cut at a word and marked `... `.
+  that does not fit whole keeps its words without what its references captured, or,
+  when even they do not fit, their end, cut at a word and marked `... `.
   """
   def legacy_summary(items) do
     budget = @legacy_max_chars - String.length(@legacy_header) - 2
@@ -1835,17 +1897,30 @@ defmodule HalC2.Orchestration.Handoff do
   defp legacy_section(%{"type" => type} = item, left)
        when type in ~w(user_message assistant_message) do
     label = if type == "user_message", do: "User:\n", else: "Assistant:\n"
-    text = HalC2.ComposerContext.plain_citations(item["text"] || "")
-    whole = label <> text
-    marked = label <> "... "
 
-    if String.length(whole) <= left do
-      whole
-    else
-      case word_tail(text, left - String.length(marked)) do
-        "" -> nil
-        tail -> marked <> tail
-      end
+    {words, captured} =
+      if type == "user_message",
+        do: referenced(item["text"] || "", item["context"]),
+        else: {HalC2.ComposerContext.plain_citations(item["text"] || ""), ""}
+
+    whole = label <> words <> captured
+    marked = label <> "... "
+    # A user message that does not fit keeps its own words and drops what its references
+    # captured.
+    unreferenced = label <> words <> "\n[Its references did not fit.]"
+
+    cond do
+      String.length(whole) <= left ->
+        whole
+
+      captured != "" and String.length(unreferenced) <= left ->
+        unreferenced
+
+      true ->
+        case word_tail(words, left - String.length(marked)) do
+          "" -> nil
+          tail -> marked <> tail
+        end
     end
   end
 

@@ -1360,6 +1360,75 @@ defmodule HalC2.Steps.Providers.Antigravity do
     FakeAcp.enable(context, @instance, false)
   end
 
+  step "the Antigravity runtime dies printing a key when it is sent {string}",
+       %{args: [method]} = context do
+    FakeAcp.configure(context, fn config ->
+      Map.merge(config, %{
+        "die" => [method],
+        "dieStderr" => "panic: refused key sk-ant-api03-AbCdEf_GhIjKlMnOpQr-AA\n",
+        "dieExitCode" => 3
+      })
+    end)
+
+    context
+  end
+
+  step "the MC checks Antigravity's health", context do
+    Map.put(context, :failure, FakeAcp.probe(@instance)["message"])
+  end
+
+  step "a thread title is generated on Antigravity", context do
+    context =
+      World.update_settings(context, %{
+        "textGenerationModelSelection" => %{
+          "instanceId" => @instance,
+          "model" => "antigravity-default"
+        }
+      })
+
+    assert {:error, failure} =
+             HalC2.TextGeneration.thread_title(World.project(context).root, "Fix the parser")
+
+    Map.put(context, :failure, failure)
+  end
+
+  step "the user signs in to Antigravity again", context do
+    context = context |> start_flow() |> await_auth("failed")
+    Map.put(context, :failure, context.auth["message"])
+  end
+
+  step "the user refreshes Antigravity's models", context do
+    {reply, context} =
+      World.call(context, "server.refreshProviders", %{
+        "instanceId" => @instance,
+        "refreshModels" => true
+      })
+
+    Map.put(context, :reply, reply)
+  end
+
+  step "the failure says {string} and the runtime printed {string}",
+       %{args: [failure, said]} = context do
+    shown =
+      case context do
+        %{failure: shown} ->
+          shown
+
+        %{reply: {:error, shown, %{"operation" => op}}} when op in ["logout", "refresh-models"] ->
+          shown
+      end
+
+    assert shown == "#{failure}\n#{said}"
+    refute inspect(context[:reply]) =~ "sk-ant-api03"
+    context
+  end
+
+  step "the saved Google login is kept", context do
+    assert File.exists?(Antigravity.token_path(@instance))
+    assert Antigravity.account(@instance) != nil
+    context
+  end
+
   step "the Google sign-in is kept for when it is enabled again", context do
     assert File.exists?(Antigravity.token_path(@instance))
     context = FakeAcp.enable(context, @instance, true)

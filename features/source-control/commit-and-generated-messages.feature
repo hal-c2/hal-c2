@@ -252,7 +252,7 @@ Feature: Committing with written or generated messages
     And a description that only reports a status is not accepted
 
   # Legacy: apps/server/src/git/GitManager.ts (runPrStep: findOpenPr before generating)
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A branch that already has an open pull request gets no second one
     Given the branch "feature/tax" is pushed and has the open pull request #42
     When the user runs "Create PR"

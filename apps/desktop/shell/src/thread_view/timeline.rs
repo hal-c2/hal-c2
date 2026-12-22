@@ -1162,7 +1162,7 @@ fn marker_detail(item: &Obj) -> String {
                 return String::new();
             }
             format!(
-                "{} → {} tokens",
+                "{} › {} tokens",
                 count("beforeTokenCount"),
                 count("afterTokenCount")
             )
@@ -3668,7 +3668,7 @@ impl Timeline {
                             if from.is_empty() {
                                 String::new()
                             } else {
-                                format!("{} → ", workspace_path(from, &root))
+                                format!("{} › ", workspace_path(from, &root))
                             },
                             workspace_path(text(change, "path"), &root)
                         ))

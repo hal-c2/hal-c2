@@ -1,5 +1,10 @@
 export {
   archiveThread,
+  cancelQueuedRun,
+  editQueuedRun,
+  allowSandboxHost,
+  promoteQueuedRun,
+  startQueuedRun,
   createProject,
   deleteProject,
   deleteThread,

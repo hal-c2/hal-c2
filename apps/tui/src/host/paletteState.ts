@@ -56,10 +56,16 @@ export interface PaletteContext {
   readonly hasProposedPlan: boolean;
   /** A Stop held the selected thread's queue. */
   readonly queueHeld: boolean;
+  /** A queued message is open for editing in the prompt. */
+  readonly editingQueued: boolean;
+  /** A message waits in the selected thread's queue. */
+  readonly hasQueued: boolean;
   /** The agent did not answer the selected thread's Stop, so Force stop is offered. */
   readonly forceStoppable: boolean;
   /** The selected thread's latest run was stopped and nothing runs. */
   readonly resumable: boolean;
+  /** The host a sandbox refusal notice offers to allow, if one does. */
+  readonly allowableHost?: string | false | undefined;
   readonly attachmentCount: number;
   readonly referenceCount: number;
 }
@@ -167,6 +173,30 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
   if (context.threadId !== null && context.hasProposedPlan) {
     list.push({ id: "implement", title: "Implement plan", hint: "^Y", action: "plan.implement" });
   }
+  if (context.threadId !== null && context.editingQueued) {
+    list.push({
+      id: "queue-cancel-edit",
+      title: "Cancel editing the queued message",
+      keywords: "queue edit escape",
+      action: "composer.queue.cancelEdit",
+    });
+  }
+  if (context.threadId !== null && context.hasQueued) {
+    list.push(
+      {
+        id: "queue-send-now",
+        title: "Send the next queued message now",
+        keywords: "queue steer promote",
+        action: "composer.queue.sendNow",
+      },
+      {
+        id: "queue-remove",
+        title: "Remove the next queued message",
+        keywords: "queue cancel delete",
+        action: "composer.queue.remove",
+      },
+    );
+  }
   if (context.threadId !== null && context.queueHeld) {
     list.push({
       id: "resume-queue",
@@ -192,6 +222,15 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
       hint: "^X r",
       keywords: "stopped turn continue run",
       action: "composer.run.resume",
+    });
+  }
+  if (context.threadId !== null && context.allowableHost) {
+    list.push({
+      id: "allow-host",
+      title: `Allow ${context.allowableHost}`,
+      hint: "^X w",
+      keywords: "sandbox refused host network",
+      action: "composer.notice.allowHost",
     });
   }
   if (composing && context.referenceCount > 0) {

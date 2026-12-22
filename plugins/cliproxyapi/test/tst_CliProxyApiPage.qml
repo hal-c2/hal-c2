@@ -1180,7 +1180,7 @@ Item {
             compare(find("cliproxyapiInstanceText:gemini").text, "Gemini CLI (gemini-local) · routed through CLIProxyAPI");
             compare(find("cliproxyapiInstanceBadge:qwen").text, "Not installed");
             compare(find("cliproxyapiInstanceText:qwen").text, "Qwen via CLIProxyAPI (qwen) · not installed on this machine");
-            compare(find("cliproxyapiInstanceText:claude").text, "Claude via CLIProxyAPI · in Settings → Providers");
+            compare(find("cliproxyapiInstanceText:claude").text, "Claude via CLIProxyAPI · in Settings › Providers");
             compare(find("cliproxyapiTakeOver:qwen").variant, "soft");
             compare(find("cliproxyapiTakeOver:claude").variant, "ghost");
         }
@@ -1328,6 +1328,21 @@ Item {
             tryVerify(() => find("cliproxyapiRequest:r1") === null);
             verify(find("cliproxyapiRequest:r2") !== null);
             verify(find("cliproxyapiRequest:r2").children[0].children[2].text.indexOf("\n") < 0);
+        }
+
+        function test_the_add_key_form_ends_at_one_right_edge_at_any_width() {
+            for (const width of [900, 540]) {
+                loader.width = width;
+                waitForRendering(loader.item);
+                const right = name => {
+                    const item = find(name);
+                    return item.mapToItem(null, item.width, 0).x;
+                };
+                const edge = right("cliproxyapiKeyBase");
+                compare(right("cliproxyapiAddKey"), edge, "the button ends where the Base URL does at " + width);
+                verify(right("cliproxyapiKeyValue") < right("cliproxyapiAddKey"));
+            }
+            loader.width = test.width;
         }
 
         function test_the_log_filter_narrows_the_console() {

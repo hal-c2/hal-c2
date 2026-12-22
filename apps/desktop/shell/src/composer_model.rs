@@ -1797,6 +1797,26 @@ pub fn score_query_match(
     None
 }
 
+/// Whether `run` compacts the context as a turn of its own: its message is a
+/// bare `/compact`, however it is spaced or cased, with nothing attached (the
+/// MC's `HalC2.Orchestration.Compact.bare/1`). The MC cannot steer such a
+/// turn, so a queued message sent now stops it and runs next (upstream
+/// #25837). A compaction the provider starts on its own inside a turn is
+/// not one: a message sent now steers that turn.
+pub fn compacts<'a>(run: Option<&'a Obj>, message: impl Fn(&str) -> Option<&'a Obj>) -> bool {
+    let Some(message) = run.and_then(|run| message(text(run, "userMessageId"))) else {
+        return false;
+    };
+    let attached = message
+        .get("attachments")
+        .and_then(Json::as_array)
+        .is_some_and(|list| !list.is_empty());
+    !attached
+        && text(message, "text")
+            .trim()
+            .eq_ignore_ascii_case("/compact")
+}
+
 /// What waits behind the running turn, from the thread's runs and the
 /// messages the timeline holds, each in the order it runs: the user's
 /// queued follow-ups (`runId`, `text`), and what the MC queued for the agent

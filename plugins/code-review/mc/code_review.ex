@@ -2413,7 +2413,8 @@ defmodule HalC2Plugins.CodeReview do
   # Followed pull requests the listing did not cover — their repository is not
   # watched — read one by one, as the user's own ask reads them. The first read
   # that fails ends the look with the problem, rather than failing the same way
-  # for every one of them.
+  # for every one of them. Only those on the plugin's host: one followed before a
+  # switch to another host waits, as it was, until the host is its own again.
   defp look_followed(found, projects, settings, known) do
     covered = MapSet.new(found.entries, & &1["key"])
 
@@ -2427,8 +2428,8 @@ defmodule HalC2Plugins.CodeReview do
       project =
         Enum.find(
           projects,
-          &(&1["id"] == review["projectId"] or
-              (&1["kind"] == settings["host"] and same?(&1["repository"], review["repository"])))
+          &(&1["kind"] == settings["host"] and
+              (&1["id"] == review["projectId"] or same?(&1["repository"], review["repository"])))
         )
 
       case project &&
@@ -3792,7 +3793,15 @@ defmodule HalC2Plugins.CodeReview do
         do: &(&1 == get_in(review, ["trust", "headSha"]) or trusted_at?(review, &1)),
         else: approval(review)
 
-    case Checkout.prepare(clone, path, remote, review["number"], review["baseBranch"], only) do
+    case Checkout.prepare(
+           clone,
+           path,
+           remote,
+           review["number"],
+           review["baseBranch"],
+           only,
+           review["headSha"]
+         ) do
       {:error, {:head, _sha}} when trusted? ->
         {:error,
          {:stale_trust,
@@ -4125,7 +4134,7 @@ defmodule HalC2Plugins.CodeReview do
     do: is_binary(value) and Enum.any?(descriptor["options"] || [], &(&1["id"] == value))
 
   # Where the plugin's clone fetches `review`'s pull request from, and how it signs in
-  # (`Checkout.prepare/6`): GitHub over HTTPS with gh's credentials, Forgejo from the
+  # (`Checkout.prepare/7`): GitHub over HTTPS with gh's credentials, Forgejo from the
   # server and with the token the MC reads it with.
   defp remote(%{"kind" => "forgejo"} = project, review) do
     ref = %{

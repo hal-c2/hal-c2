@@ -435,8 +435,8 @@ step('an MC running the plugin "issue-tracker" over GitHub issues', (ctx: Tracke
 // already seed it.
 step(
   'the project "api" whose remote is "acme/api" on GitHub',
-  (ctx: TrackerWorld & { planner?: unknown }) => {
-    expect(ctx.tracker ?? ctx.planner).toBeDefined();
+  (ctx: TrackerWorld & { planner?: unknown; mcPlugin?: unknown }) => {
+    expect(ctx.tracker ?? ctx.planner ?? ctx.mcPlugin).toBeDefined();
   },
 );
 

@@ -20,13 +20,13 @@ Feature: Sharing a prompt as a link
     Given the user's client is connected to "My MacBook"
     And "My MacBook" has the project "shop" from the repository github.com/acme/shop
 
-  @backlog @desktop @mobile @priority-high
+  @desktop @mobile @priority-high
   Scenario: A prompt link opens a draft and never sends it
     When the user opens the link "hal-c2://new?prompt=Add%20a%20dark%20mode&repo=acme/shop"
     Then a new thread draft in "shop" holds "Add a dark mode"
     And nothing is sent until the user sends it
 
-  @backlog @desktop @mobile @priority-high
+  @desktop @mobile @priority-high
   Scenario Outline: A prompt link cannot change how the thread runs
     When the user opens a prompt link for "acme/shop" that also asks for <setting>
     Then the draft keeps the user's own <kept>
@@ -131,7 +131,7 @@ Feature: Sharing a prompt as a link
     Then the prompt is drafted in a new thread
     And the composer of "Build search" is unchanged
 
-  @backlog @desktop @mobile @priority-high
+  @desktop @mobile @priority-high
   Scenario: A prompt link asks before replacing what the user already wrote
     Given the user has written "Half a thought" in the composer of "Fix checkout"
     When the user opens a link to "Fix checkout" with the prompt "Also cover refunds"

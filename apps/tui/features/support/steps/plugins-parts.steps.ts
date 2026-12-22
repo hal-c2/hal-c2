@@ -94,8 +94,15 @@ async function showShell(ctx: PartsWorld): Promise<string> {
   return settle(ctx);
 }
 
+/**
+ * A page the terminal draws itself, not as a plugin tab (`sections/*.ts`): the palette opens
+ * it, and a scenario that names its tab opens it that way. Returns true when it did.
+ */
+export const ownPages = new Map<string, (ctx: PartsWorld) => Promise<boolean>>();
+
 /** Click a tab in the bar, as the user does. */
 async function clickTab(ctx: PartsWorld, title: string): Promise<void> {
+  if (await ownPages.get(title)?.(ctx)) return;
   await showShell(ctx);
   await clickShownTab(ctx, title);
 }

@@ -2,7 +2,8 @@
 """A minimal ACP agent that dies on its first prompt.
 
 Answers `initialize` and `session/new`, then exits with code 3 when a
-prompt arrives, as an agent whose process goes away mid-generation does.
+prompt arrives, printing a key to its error output first, as an agent whose
+process goes away mid-generation does.
 Used by the text-generation tests; every other request gets a plain
 result so model selection can go through.
 """
@@ -51,6 +52,8 @@ while True:
     elif method == "session/new":
         send({"id": mid, "result": {"sessionId": "dying-1", "configOptions": OPTIONS}})
     elif method == "session/prompt":
+        sys.stderr.write("panic: refused key sk-ant-api03-AbCdEf_GhIjKlMnOpQr-AA\n")
+        sys.stderr.flush()
         sys.stdout.flush()
         os._exit(3)
     elif mid is not None and method is not None:

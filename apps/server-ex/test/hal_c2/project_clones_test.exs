@@ -201,6 +201,38 @@ defmodule HalC2.ProjectClonesTest do
     :gen_tcp.close(gate)
   end
 
+  # hal-c2/hal-c2#3399: a stop killed git's group by its id, which could be another
+  # program's once git was reaped. The handle here is git's in all but its id, which a
+  # stranger's group has: the stranger is left alone, and git still running is killed.
+  # A pid comes round again only after every other one has, so the stranger starts ticks
+  # after git: one of git's tick would look like git's own leader.
+  test "a stop leaves alone a group that is no longer git's" do
+    {:ok, git} = Exile.Process.start_link(["sleep", "600"])
+    {:ok, os_pid} = Exile.Process.os_pid(git)
+    {mark, _} = HalC2.Subprocess.Orphans.new_mark()
+    group = HalC2.Subprocess.program_group(os_pid, mark)
+    past(group.seen)
+
+    {:ok, stranger} =
+      HalC2.Subprocess.start(["sh", "-c", "echo $$; while read l; do :; done"], scope: false)
+
+    reader = stranger.reader
+    assert_receive {:subprocess_lines, ^reader, [line]}, 5_000
+    pid = line |> String.trim() |> String.to_integer()
+    exit_ref = git.exit_ref
+
+    HalC2.ProjectClones.kill({git, %{group | id: pid}})
+
+    assert_receive {^exit_ref, _status}, 5_000
+    refute HalC2.Subprocess.Orphans.gone?(pid)
+    assert {:ok, _} = HalC2.Subprocess.stop(stranger)
+  end
+
+  defp past(started) do
+    unless HalC2.Subprocess.Orphans.older?(started, HalC2.Subprocess.Orphans.stamp()),
+      do: past(started)
+  end
+
   # Starts cloning `url` into `dest` as project `id`, held at the checkout of
   # README.md (a smudge filter gate, run as `filter.(gate)`); returns the gate.
   defp gated_clone(origin, id, url, dest, filter \\ & &1) do

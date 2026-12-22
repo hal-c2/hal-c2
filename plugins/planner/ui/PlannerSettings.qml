@@ -902,7 +902,7 @@ ColumnLayout {
             wrapMode: Text.Wrap
             font.pixelSize: Theme.type.meta.size
             objectName: "plannerSlackProblem"
-            text: settings.slackConnected ? "" : qsTr("Slack is not connected on this MC. Connect it in Settings → Integrations.")
+            text: settings.slackConnected ? "" : qsTr("Slack is not connected on this MC. Connect it in Settings › Integrations.")
             color: settings.warningColor
         }
 

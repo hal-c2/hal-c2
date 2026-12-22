@@ -299,7 +299,13 @@ export function makeClusterClient(
     interrupt: (threadId, runId) => clientForThread(threadId).interrupt(threadId, runId),
     interruptibleRun: (threadId) => clientForThread(threadId).interruptibleRun(threadId),
     forceStop: (threadId, runId) => clientForThread(threadId).forceStop(threadId, runId),
+    allowSandboxHost: (threadId, itemId) =>
+      clientForThread(threadId).allowSandboxHost(threadId, itemId),
     resumeQueue: (threadId) => clientForThread(threadId).resumeQueue(threadId),
+    sendQueuedNow: (threadId, ...rest) =>
+      clientForThread(threadId).sendQueuedNow(threadId, ...rest),
+    editQueued: (threadId, ...rest) => clientForThread(threadId).editQueued(threadId, ...rest),
+    removeQueued: (threadId, runId) => clientForThread(threadId).removeQueued(threadId, runId),
     resumeRun: (threadId, runId) => clientForThread(threadId).resumeRun(threadId, runId),
     approve: (threadId, ...rest) => clientForThread(threadId).approve(threadId, ...rest),
     respondUserInput: (threadId, ...rest) =>

@@ -27,6 +27,8 @@
 #                      instructions themselves
 #   sessionId          session/new's sessionId (default: a fake one)
 #   hangMethods        methods the agent never answers (it reads on regardless)
+#   die                methods the agent dies on: it writes dieStderr to its error
+#                      output and exits with dieExitCode (default 1)
 #   initError          initialize fails with this error object
 #   waitForFileOn      {method: file name}: that method is answered only once
 #                      the file appears in FAKE_DIR
@@ -328,6 +330,11 @@ while True:
     msg = read()
     method, params, mid = msg.get("method"), msg.get("params") or {}, msg.get("id")
     cfg = config()
+    if method in (cfg.get("die") or []):
+        sys.stderr.write(cfg.get("dieStderr", ""))
+        sys.stderr.flush()
+        sys.stdout.flush()
+        os._exit(cfg.get("dieExitCode", 1))
     if method in (cfg.get("hangMethods") or []):
         continue
     gate = (cfg.get("waitForFileOn") or {}).get(method)

@@ -1,7 +1,8 @@
 defmodule HalC2.PullRequests.BitbucketSummariesTest do
   @moduledoc """
   What a Bitbucket link's snapshot is made of: the time Bitbucket recorded a merge or
-  decline (`closed_on`, never `updated_on`), and a merge it has not timed yet.
+  decline (`closed_on`, never `updated_on`), a merge it has not timed yet, and a
+  refusal.
   """
 
   use ExUnit.Case, async: false
@@ -11,8 +12,10 @@ defmodule HalC2.PullRequests.BitbucketSummariesTest do
 
   @path "/2.0/repositories/Acme/Demo/pullrequests/5"
 
-  defp serve(pull) do
-    {base, log} = FakeHttp.start(%{@path => {200, pull}})
+  defp serve(pull), do: answer({200, pull})
+
+  defp answer(reply) do
+    {base, log} = FakeHttp.start(%{@path => reply})
 
     saved =
       for name <- ~w(HAL_C2_BITBUCKET_API_BASE_URL HAL_C2_BITBUCKET_ACCESS_TOKEN),
@@ -76,6 +79,24 @@ defmodule HalC2.PullRequests.BitbucketSummariesTest do
 
   test "an open pull request has no terminal time" do
     assert %{"state" => "open", "mergedAt" => nil, "closedAt" => nil} = read(raw("OPEN"))
+  end
+
+  test "a pull request in a repository Bitbucket keeps from this account is refused" do
+    answer({403, %{"type" => "error", "error" => %{"message" => "Access denied."}}})
+
+    assert %{{"acme/demo", 5} => {:error, {:forbidden, said}}} =
+             Bitbucket.summaries([{"Acme/Demo", 5}])
+
+    assert said == "Acme/Demo#5: Bitbucket refused this account access: Access denied."
+  end
+
+  test "a missing pull request or refused credentials are failed reads, not refusals" do
+    for status <- [404, 401] do
+      answer({status, %{"type" => "error", "error" => %{"message" => "No."}}})
+
+      assert %{{"acme/demo", 5} => {:error, :unreadable}} =
+               Bitbucket.summaries([{"Acme/Demo", 5}])
+    end
   end
 
   test "a pull request Bitbucket does not answer is an error, not a state" do

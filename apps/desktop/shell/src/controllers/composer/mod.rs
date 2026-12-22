@@ -79,6 +79,7 @@ use crate::composer_model::{self as model, Instance};
 use crate::controller::{self, Controller, Init, Me};
 use crate::controllers::drafts;
 use crate::controllers::keybindings::Keymap;
+use crate::controllers::menus::{Answer, Menus};
 use crate::controllers::navigation::{self, Route};
 use crate::controllers::settings::Settings;
 use crate::controllers::sidebar::{self, Sidebar};
@@ -204,6 +205,15 @@ pub struct Composer {
     /// (`dispatch_all`).
     own: HashMap<String, Vec<kept::OwnChange>>,
     after_own: HashMap<String, Vec<AfterOwn>>,
+    /// The threads whose latest model pick waits to be saved (`save_pick`)
+    /// until this client's own changes to them are answered.
+    unsaved_picks: HashSet<String>,
+    /// Each thread's count of model picks: a save names the pick it made
+    /// (`save_pick`), so a refusal drops that pick and never a newer one.
+    pick_generation: HashMap<String, u64>,
+    /// Question answers and approvals waiting for the thread's latest pick
+    /// to be saved (`settle_pick`), so the turn they resume runs on it.
+    after_pick: HashMap<String, Vec<AfterOwn>>,
     /// This window's "Not connected: queue not resumed" toast, while it may
     /// still show.
     not_connected_toast: String,
@@ -430,6 +440,9 @@ impl Controller for Composer {
             setting_interaction: HashMap::new(),
             own: HashMap::new(),
             after_own: HashMap::new(),
+            unsaved_picks: HashSet::new(),
+            pick_generation: HashMap::new(),
+            after_pick: HashMap::new(),
             not_connected_toast: String::new(),
             queue_busy: HashSet::new(),
             resuming: HashSet::new(),
@@ -1278,13 +1291,35 @@ impl Composer {
             }
         }
         self.forget_taken_picks(engine);
+        // A pick made while the answer was on its way is saved now, made
+        // past it.
+        self.settle_pick(engine, target);
         self.publish(engine);
     }
 
-    /// A send the MC refused for a choice made against a selection the
-    /// thread has since left (`selection-stale`): says what the thread is
-    /// on now.
-    pub(super) fn toast_stale(&self, engine: &Engine, detail: &Json) {
+    /// The revision a choice made against `base` stands on: moved on across
+    /// each revision this client's own answers name in turn. A gap is
+    /// another client's change, and the base stays before it, for the MC to
+    /// refuse.
+    pub(super) fn standing_base(&self, target: &str, base: i64) -> i64 {
+        let named: HashSet<i64> = self
+            .own
+            .get(target)
+            .into_iter()
+            .flatten()
+            .filter_map(|change| change.borrow().revision)
+            .collect();
+        let mut base = base;
+        while named.contains(&(base + 1)) {
+            base += 1;
+        }
+        base
+    }
+
+    /// A send (or a pick's save, with its own `title` and `ask`) the MC
+    /// refused for a choice made against a selection the thread has since
+    /// left (`selection-stale`): says what the thread is on now.
+    pub(super) fn toast_stale(&self, engine: &Engine, detail: &Json, title: &str, ask: &str) {
         let mut now = as_object(&detail["modelSelection"]).clone();
         if now.is_empty() {
             now = as_object(&detail["selection"]["modelSelection"]).clone();
@@ -1307,12 +1342,7 @@ impl Composer {
         } else {
             format!("This thread moved to {model_name} on {provider} elsewhere.")
         };
-        toast(
-            engine,
-            "warning",
-            "Message not sent",
-            &format!("{place} Check it and send again."),
-        );
+        toast(engine, "warning", title, &format!("{place} {ask}"));
     }
 
     /// A thread that moved to another machine has a new key: what was
@@ -1396,6 +1426,52 @@ pub fn set_store_path(engine: &Engine, path: Option<PathBuf>) {
 /// with no thread or draft open, or while the composer is busy.
 pub fn insert_at_end(engine: &Engine, text: &str) -> bool {
     controller::with::<Composer, _>(engine, |c, e| c.insert_at_end(e, text)).unwrap_or(false)
+}
+
+/// A prompt link's prompt becomes `target`'s text (a thread key or a draft
+/// id), unsent. Text the user wrote there is replaced only once they say so.
+pub fn place_prompt(engine: &Engine, target: &str, prompt: &crate::prompt_links::Prompt) {
+    let current = kept::draft(engine, target);
+    let place: Answer = {
+        let (target, prompt) = (target.to_owned(), prompt.clone());
+        Rc::new(move |engine: &Engine| {
+            controller::with::<Composer, _>(engine, |c, e| {
+                c.set_text_end(e, &target, &prompt.text);
+            });
+            let mut notes = vec!["Read it before you send.".to_owned()];
+            if prompt.hidden > 0 {
+                notes.push(format!("{} hidden characters were removed.", prompt.hidden));
+            }
+            if prompt.truncated {
+                notes.push("It was cut to fit.".to_owned());
+            }
+            controller::with::<Toasts, _>(engine, |t, e| {
+                t.show(
+                    e,
+                    "info",
+                    "Prompt added from a link",
+                    &notes.join(" "),
+                    None,
+                    DEFAULT_TIMEOUT_MS,
+                );
+            });
+        })
+    };
+    if current.trim().is_empty() || current == prompt.text {
+        place(engine);
+        return;
+    }
+    controller::with::<Menus, _>(engine, |menus, e| {
+        menus.confirm(
+            e,
+            "Replace the draft with the linked prompt?",
+            "This thread already has a draft. Declining keeps it as it is.",
+            "Replace draft",
+            true,
+            Some(place),
+            None,
+        );
+    });
 }
 
 /// An image (a snapshot) joins `target`'s draft: a thread key or a draft

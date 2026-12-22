@@ -191,7 +191,7 @@ fn model_named(name: &str) -> Outcome<Value> {
 }
 
 /// The three agents, each with its model, ready to run.
-fn offer_models(world: &mut World) -> Outcome {
+pub(crate) fn offer_models(world: &mut World) -> Outcome {
     let providers = MODELS
         .iter()
         .map(|(label, instance, model)| {
@@ -214,7 +214,7 @@ fn offer_models(world: &mut World) -> Outcome {
     )
 }
 
-fn choose(world: &mut World, action: &str, name: &str) -> Outcome {
+pub(crate) fn choose(world: &mut World, action: &str, name: &str) -> Outcome {
     let model = model_named(name)?;
     world.dispatch(action, model)
 }

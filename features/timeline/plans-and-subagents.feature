@@ -851,8 +851,8 @@ Feature: Plans and subagents
     Examples:
       | with                                       | detail                  |
       | with the summary "Dropped old tool output" | Dropped old tool output |
-      | from 120000 to 30000 tokens                | 120000 → 30000 tokens   |
-      | knowing only that it ended at 30000 tokens | ? → 30000 tokens        |
+      | from 120000 to 30000 tokens                | 120000 › 30000 tokens   |
+      | knowing only that it ended at 30000 tokens | ? › 30000 tokens        |
 
   @desktop
   Scenario: A context handoff shows where the context came from and went

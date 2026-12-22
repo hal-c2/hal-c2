@@ -54,7 +54,11 @@ import {
 } from "../layout.ts";
 import type { TuiClient } from "../connection.ts";
 import { clip } from "../format.ts";
-import { projectLabel, type TuiThreadExtras } from "../orchestrationV2Adapter.ts";
+import {
+  projectLabel,
+  type TuiQueuedMessage,
+  type TuiThreadExtras,
+} from "../orchestrationV2Adapter.ts";
 import {
   interactionModeLabel,
   RUNTIME_MODE_META,
@@ -369,6 +373,13 @@ interface Draft {
   readonly contexts?: ReadonlyArray<KnownComposerContextRecord>;
   readonly text: string;
   readonly images: ReadonlyArray<ComposerImageAttachment>;
+  /** Set while a queued message is edited in the prompt: sending saves it, in its place. */
+  readonly editing?: {
+    readonly runId: string;
+    readonly stashed: string;
+    /** The message as queued, to tell an untouched edit from a changed one. */
+    readonly original: string;
+  };
 }
 
 interface NewDraft {
@@ -515,6 +526,8 @@ export interface Composer {
     readonly page: boolean;
     readonly workspaceMode: NewThreadWorkspaceMode | null;
     readonly threadId: string | null;
+    /** A queued message is open for editing in the prompt. */
+    readonly editingQueued: boolean;
     readonly interactionMode: ProviderInteractionMode;
     readonly attachmentCount: number;
     readonly referenceCount: number;
@@ -872,7 +885,12 @@ export function createComposer(options: ComposerOptions): Composer {
     if (!key) return;
     const had = drafts.has(key);
     const next = update(draftFor(key));
-    if (next.text.length === 0 && next.images.length === 0 && !next.contexts?.length) {
+    if (
+      next.text.length === 0 &&
+      next.images.length === 0 &&
+      !next.contexts?.length &&
+      !next.editing
+    ) {
       drafts.delete(key);
     } else drafts.set(key, next);
     publish();
@@ -1165,9 +1183,11 @@ export function createComposer(options: ComposerOptions): Composer {
     const notice =
       failure !== undefined
         ? `Not sent: ${failure}`
-        : ((key !== null && (detail as TuiThreadExtras | null)?.resumableRunId !== undefined
-            ? resumeRefusals.get(key)
-            : undefined) ?? providerNotice(model));
+        : draft.editing
+          ? "editing queued message · Esc to cancel"
+          : ((key !== null && (detail as TuiThreadExtras | null)?.resumableRunId !== undefined
+              ? resumeRefusals.get(key)
+              : undefined) ?? providerNotice(model));
     // Wrapped to the box by word, so the way to fix it is never cut off.
     const noticeLines: string[] = [];
     if (notice) {
@@ -2123,7 +2143,11 @@ export function createComposer(options: ComposerOptions): Composer {
         }
         pick({
           title: trait.label.toLowerCase(),
-          options: trait.choices.map((choice) => ({ label: choice.label, value: choice.id })),
+          options: trait.choices.map((choice) => ({
+            label: choice.label,
+            ...(choice.description ? { description: choice.description } : {}),
+            value: choice.id,
+          })),
           index: Math.max(
             0,
             trait.choices.findIndex((choice) => choice.id === trait.value),
@@ -2552,6 +2576,10 @@ export function createComposer(options: ComposerOptions): Composer {
       store.setStatus("Select a thread (Alt+↑/↓ or click) to send a message.");
       return;
     }
+    if (draft.editing && typed.length > 0) {
+      saveQueuedEdit(detail.id, key, draft);
+      return;
+    }
     // The machine it is leaving would refuse the message: the draft waits for the thread.
     const moving = store
       .getState()
@@ -2791,6 +2819,135 @@ export function createComposer(options: ComposerOptions): Composer {
     );
   };
 
+  const queueBusy = new Set<string>();
+  // A queued message's row controls and the palette (the oldest queued one without a run).
+  // Send now joins or replaces the running turn, or starts first on a stopped thread. Remove
+  // drops it. Edit loads it into the prompt; sending then saves it in its place in line
+  // (`queued-run.edit`) and gives back what was typed before. The MC answers a refusal in words.
+  const queuedAction = (payload: unknown, kind: "now" | "remove" | "edit") => {
+    const detail = selectedDetail();
+    if (!detail) return;
+    const given = (payload as { runId?: unknown } | null)?.runId;
+    const queuedMessages = detail.messages.flatMap((m) => {
+      const queued = (m as { queued?: TuiQueuedMessage }).queued;
+      return queued ? [{ text: m.text, runId: queued.runId }] : [];
+    });
+    const picked = queuedMessages.find((m) => (given === undefined ? true : m.runId === given));
+    if (!picked) {
+      store.setStatus("Nothing is queued.", "info");
+      return;
+    }
+    if (kind === "edit") {
+      const key = target();
+      setDraft(key, (draft) => ({
+        ...draft,
+        text: picked.text,
+        editing: {
+          runId: picked.runId,
+          stashed: draft.editing?.stashed ?? draft.text,
+          original: picked.text,
+        },
+      }));
+      store.setStatus("Editing the queued message. Send saves it, Esc cancels.", "info");
+      return;
+    }
+    // The message being edited is not sent or removed from under its edit.
+    if (draftFor(target()).editing?.runId === picked.runId) {
+      store.setStatus("Save or cancel the edit first.", "info");
+      return;
+    }
+    // One queue action at a time per thread, as on the desktop: a second waits for the MC's
+    // answer instead of racing the first at the same run.
+    if (queueBusy.has(detail.id)) {
+      store.setStatus("Wait for the queue to answer.", "info");
+      return;
+    }
+    const threadId = detail.id;
+    queueBusy.add(threadId);
+    const active = detail.session?.activeTurnId ?? null;
+    const done = { now: "Sent now.", remove: "Removed from the queue." }[kind];
+    void track(
+      (kind === "now"
+        ? client.sendQueuedNow(threadId, picked.runId, active === null ? null : String(active))
+        : client.removeQueued(threadId, picked.runId)
+      )
+        .then(
+          () => store.setStatus(done, "success"),
+          (error: unknown) =>
+            store.setStatus(`Failed to change the queue. ${errorText(error)}`, "error"),
+        )
+        .finally(() => queueBusy.delete(threadId)),
+    );
+  };
+
+  // Ends an open edit of a queued message: the queued message stays as it was and the draft
+  // typed before the edit comes back.
+  const cancelQueuedEdit = (): boolean => {
+    const key = target();
+    const draft = draftFor(key);
+    if (!draft.editing) return false;
+    const { stashed } = draft.editing;
+    setDraft(key, () => ({ text: stashed, images: [] }));
+    store.setStatus("Edit cancelled. The queued message is unchanged.", "info");
+    return true;
+  };
+
+  // The message being edited left the queue (the MC sent it, or it was removed elsewhere): the
+  // edit ends and is never sent as a new message. A changed edit over an empty draft is kept
+  // in the prompt, as nothing else holds it; otherwise the draft typed before comes back.
+  const endVanishedEdit = (detail: OrchestrationThread | null) => {
+    if (!detail) return;
+    const key = threadTarget(detail.id);
+    const editing = drafts.get(key)?.editing;
+    if (!editing) return;
+    const stillQueued = detail.messages.some(
+      (m) => (m as { queued?: TuiQueuedMessage }).queued?.runId === editing.runId,
+    );
+    if (stillQueued) return;
+    const draft = draftFor(key);
+    const keep = editing.stashed === "" && draft.text.trim() !== editing.original.trim();
+    setDraft(key, () => ({ text: keep ? draft.text : editing.stashed, images: [] }));
+    store.setStatus(
+      keep
+        ? "The queued message is no longer queued. Your unsaved edit was kept in the prompt."
+        : "The queued message is no longer queued. The edit ended.",
+      "warning",
+    );
+  };
+
+  // Saves of an edited queued message go out one after another, so an older save never lands
+  // after a newer one.
+  let editSaves: Promise<unknown> = Promise.resolve();
+  const saveQueuedEdit = (
+    threadId: OrchestrationThread["id"],
+    key: string | null,
+    draft: Draft,
+  ) => {
+    const editing = draft.editing!;
+    const text = draft.text.trim();
+    // The text is kept to be sent next, and the draft goes back to what it was.
+    setDraft(key, () => ({ text: editing.stashed, images: [] }));
+    editSaves = editSaves.then(() =>
+      track(
+        client.editQueued(threadId, editing.runId, text).then(
+          () => store.setStatus("Queued message saved.", "success"),
+          (error: unknown) => {
+            // Back in the prompt, still the edit, so nothing typed is lost.
+            setDraft(key, (current) => ({
+              ...current,
+              text,
+              editing: { ...editing, stashed: current.text },
+            }));
+            store.setStatus(
+              `Could not save the edited queued message. ${errorText(error)}`,
+              "error",
+            );
+          },
+        ),
+      ),
+    );
+  };
+
   // Resume a stopped run: the MC sends its unsent request again or says why it cannot.
   // The draft is the user's next message and stays as it is.
   const resumeRun = () => {
@@ -2818,6 +2975,24 @@ export function createComposer(options: ComposerOptions): Composer {
     );
   };
 
+  // A refusal notice's Allow: the project's allowed hosts gain the host, from the thread's
+  // next turn. The MC then marks the notice allowed and it stops offering.
+  const allowHost = () => {
+    const detail = selectedDetail() as (OrchestrationThread & TuiThreadExtras) | null;
+    const allowable = detail?.allowableHost;
+    if (!detail || !allowable) {
+      store.setStatus("No refused host to allow.", "info");
+      return;
+    }
+    void track(
+      client.allowSandboxHost(detail.id, allowable.itemId).then(
+        () => store.setStatus(`Allowing ${allowable.host}.`, "success"),
+        (error: unknown) =>
+          store.setStatus(`Failed to allow the host: ${errorText(error)}`, "error"),
+      ),
+    );
+  };
+
   const escape = () => {
     if (newDraft) {
       if (createPending) return;
@@ -2831,6 +3006,7 @@ export function createComposer(options: ComposerOptions): Composer {
       else closeNewThread();
       return;
     }
+    if (cancelQueuedEdit()) return;
     const key = target();
     const draft = draftFor(key);
     if (draft.text.length > 0 || draft.images.length > 0) {
@@ -3310,6 +3486,7 @@ export function createComposer(options: ComposerOptions): Composer {
       interactionOverrides.delete(detail.id);
     }
     settlePick(detail);
+    endVanishedEdit(detail);
     publish();
   };
 
@@ -3369,11 +3546,26 @@ export function createComposer(options: ComposerOptions): Composer {
       case "composer.queue.resume":
         resumeQueue();
         return true;
+      case "composer.queue.sendNow":
+        queuedAction(payload, "now");
+        return true;
+      case "composer.queue.remove":
+        queuedAction(payload, "remove");
+        return true;
+      case "composer.queue.edit":
+        queuedAction(payload, "edit");
+        return true;
+      case "composer.queue.cancelEdit":
+        cancelQueuedEdit();
+        return true;
       case "composer.forceStop":
         forceStop();
         return true;
       case "composer.run.resume":
         resumeRun();
+        return true;
+      case "composer.notice.allowHost":
+        allowHost();
         return true;
       case "composer.paste": {
         const bytes = field(payload, "bytes");
@@ -3614,6 +3806,7 @@ export function createComposer(options: ComposerOptions): Composer {
         page: page !== null,
         workspaceMode: newDraft?.workspaceMode ?? null,
         threadId: detail?.id ?? null,
+        editingQueued: draftFor(target()).editing !== undefined,
         interactionMode: newDraft
           ? newDraft.interactionMode
           : page

@@ -240,7 +240,7 @@ step(
     fixture.runs.at(-1)!.queuePosition = 1;
     fixture.messages.at(-1)!.text = QUEUED;
     await sync(ctx);
-    expect(userMessages(ctx).map(linesOf).at(-1)).toEqual(["⏸ queued · 1", QUEUED]);
+    expect(userMessages(ctx).map(linesOf).at(-1)).toEqual(["⏸ queued", QUEUED]);
   },
 );
 

@@ -146,6 +146,38 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     context
   end
 
+  # --- a process group whose id another program took (hal-c2/hal-c2#3305) -----------
+
+  # Each program says its pid, then holds its group until its stdin closes.
+  @holds "echo $$; while read l; do :; done"
+
+  step "a program the MC ran has stopped", context do
+    {sub, _} = start_holding()
+    group = sub.group
+    assert {:ok, _} = HalC2.Subprocess.stop(sub)
+    assert HalC2.Subprocess.Orphans.gone?(group.id)
+    Map.put(context, :stopped_group, group)
+  end
+
+  # The stopped program's handle on its group with the other program's id, as the stop
+  # holds it once the id is the other group's. A pid comes round again only after every
+  # other one has, so the other program starts ticks after the stopped one was last seen.
+  step "another program now leads a process group with the id the stopped one's had",
+       context do
+    group = context.stopped_group
+    past(group.seen)
+    {other, pid} = start_holding()
+    ExUnit.Callbacks.on_exit(fn -> HalC2.Subprocess.stop(other) end)
+    Map.merge(context, %{other: pid, reused_group: %{group | id: pid}})
+  end
+
+  step "the MC ends what the stopped program left in its group", context do
+    HalC2.Subprocess.end_group(context.reused_group)
+    context
+  end
+
+  # "the other program is still running" is the reattach steps' (`context.other`).
+
   step "a message is queued behind it", context do
     World.queue_message(context, context.thread, "Next")
   end
@@ -2969,6 +3001,22 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
   end
 
   # --- helpers -----------------------------------------------------------------------
+
+  defp start_holding do
+    {:ok, sub} = HalC2.Subprocess.start(["sh", "-c", @holds], scope: false)
+    reader = sub.reader
+    assert_receive {:subprocess_lines, ^reader, [line]}, @receive_ms
+    HalC2.Subprocess.ack(sub)
+    {sub, line |> String.trim() |> String.to_integer()}
+  end
+
+  # Returns once the clock is past `stamp`'s tick (`HalC2.Subprocess.Orphans.stamp/0`).
+  defp past(nil), do: :ok
+
+  defp past(stamp) do
+    unless HalC2.Subprocess.Orphans.older?(stamp, HalC2.Subprocess.Orphans.stamp()),
+      do: past(stamp)
+  end
 
   # The continuation messages a recovery sweep at `at` sends to the thread.
   defp resumes(context, thread, at) do

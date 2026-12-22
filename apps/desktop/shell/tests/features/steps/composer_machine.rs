@@ -9,7 +9,7 @@ use hal_c2_shell::commands::Commands;
 use hal_c2_shell::controllers::composer::kept;
 use hal_c2_shell::controllers::saved_environments::SavedEnvironments;
 use hal_c2_shell::controllers::settings::Settings;
-use hal_c2_shell::controllers::workspace;
+use hal_c2_shell::controllers::workspace::{self, Checkout};
 use hal_c2_shell::saved_environments::SavedEnvironment;
 use ljos::item::{KeyEvent, key};
 use ljos::prelude::{ObjectId, Value as QmlValue, file_url};
@@ -20,10 +20,11 @@ use crate::harness::{Outcome, Q, Steps, show, text};
 use crate::steps::add_project::{count, prop, role_text, searching};
 use crate::steps::composer_brick::{composer_brick, composer_item, composer_part};
 use crate::steps::launch::FakeLaunches;
-use crate::steps::load_balancing::{FakePlacement, share_project};
+use crate::steps::load_balancing::{FakePlacement, checkout_id, share_project};
 use crate::steps::palette::act as palette_act;
 use crate::steps::settings::save_elsewhere;
 use crate::steps::stream::{self, PROJECT};
+use crate::steps::thread_create::{choose, offer_models};
 use crate::steps::workspace::fake_git_repo;
 use crate::world::World;
 use crate::{expect, fail};
@@ -309,7 +310,126 @@ fn separate_controls(world: &mut World) -> Outcome {
     Ok(())
 }
 
+/// The launches the MC got, each with the machine it was asked of.
+fn launched(world: &mut World) -> Vec<(String, Value)> {
+    let launches = world.mc.part::<FakeLaunches>();
+    launches
+        .machines
+        .iter()
+        .cloned()
+        .zip(launches.calls.iter().cloned())
+        .collect()
+}
+
 pub fn register(steps: &mut Steps) {
+    // Auto balance asks again at the first send (upstream #35658): the draft
+    // was opened while this machine had the most room, and is sent to two
+    // models, each in a new worktree off the checkout's branch.
+    steps.step(
+        "another eligible machine became less busy while the user wrote an automatic draft",
+        |world, _, _| {
+            two_machines(world, "laptop", OTHER)?;
+            fake_git_repo(world, ROOT, &["main"], "main", "main");
+            save_elsewhere(&mut world.mc, "loadBalancingEnabled", json!(true), false);
+            world.wait_for("the shell to read that balancing is on", |w| {
+                Settings::of(w.engine())
+                    .settings()
+                    .get("loadBalancingEnabled")
+                    == Some(&json!(true))
+            })?;
+            new_thread(world)?;
+            let draft = world.draft_id.clone();
+            let checkout = Checkout {
+                env_mode: "worktree".into(),
+                ..Checkout::default()
+            };
+            workspace::set_checkout(world.engine(), &draft, checkout);
+            offer_models(world)?;
+            choose(world, "composer.model.select", "Opus")?;
+            choose(world, "composer.model.multiple.toggle", "GPT-5")?;
+            world.sync()?;
+            let launch = workspace::launch(world.engine(), &draft);
+            expect!(
+                !launch.tied && launch.problem.is_empty(),
+                "the draft is not left to balancing: {}",
+                show(&json!({"tied": launch.tied, "problem": launch.problem,
+                             "strategy": launch.strategy}))
+            );
+            expect!(
+                world.mc.part::<FakePlacement>().asked.is_empty(),
+                "the MC was asked before the send"
+            );
+            // While the user wrote, the other machine came to have more room.
+            world.mc.part::<FakePlacement>().elsewhere = OTHER.into();
+            Ok(())
+        },
+    );
+    steps.step(
+        "the choice uses fresh load readings and the chosen machine's context",
+        |world, _, _| {
+            world.wait_for_with(
+                |w| {
+                    w.mc.peek::<FakeLaunches>()
+                        .is_some_and(|l| l.calls.len() == 2)
+                },
+                |w| {
+                    let count = w.mc.peek::<FakeLaunches>().map_or(0, |l| l.calls.len());
+                    format!("a launch per model; the MC got {count}")
+                },
+            )?;
+            // Asked once, as the message was sent, of every agent it runs on.
+            let asked = world.mc.part::<FakePlacement>().asked.clone();
+            let mut agents: Vec<String> = asked
+                .first()
+                .and_then(|rpc| rpc.payload["instanceIds"].as_array().cloned())
+                .unwrap_or_default()
+                .iter()
+                .map(text)
+                .collect();
+            agents.sort();
+            expect!(
+                asked.len() == 1 && agents == ["claudeAgent", "codex"],
+                "the MC was asked {} times: {}",
+                asked.len(),
+                show(&Value::Array(
+                    asked.iter().map(|rpc| rpc.payload.clone()).collect()
+                ))
+            );
+            let checkout = checkout_id(&world.mc, OTHER, PROJECT);
+            for (machine, launch) in launched(world) {
+                expect!(
+                    machine == OTHER && launch["projectId"] == json!(checkout),
+                    "a thread was launched on {machine}: {}",
+                    show(&launch)
+                );
+            }
+            Ok(())
+        },
+    );
+    steps.step(
+        "the selected models and worktree base are preserved",
+        |world, _, _| {
+            let launches = launched(world);
+            let mut models: Vec<String> = launches
+                .iter()
+                .map(|(_, launch)| text(&launch["modelSelection"]["model"]))
+                .collect();
+            models.sort();
+            expect!(
+                models == ["claude-opus", "gpt-5"],
+                "the threads run {models:?}"
+            );
+            for (_, launch) in &launches {
+                expect!(
+                    launch["workspaceStrategy"] == json!({"type": "worktree", "baseRef": "main"}),
+                    "a thread was launched with {}",
+                    show(launch)
+                );
+            }
+            Ok(())
+        },
+    );
+
     // The controls side by side (upstream #27114).
     steps.step(
         "the project can run on more than one machine",

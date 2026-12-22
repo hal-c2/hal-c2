@@ -369,18 +369,59 @@ pub fn show_plugin_list(world: &mut World) -> Outcome<ObjectId> {
     brick.item(world, "pluginsSettings")
 }
 
-/// Clicks `target` in the window, as the user does.
+/// Clicks `target` in the window, as the user does: scrolled to first
+/// when a scrolling view holds it out of sight, as on a phone's narrow
+/// page whose one column runs past the window's bottom.
 pub fn click_item(world: &mut World, target: ObjectId) -> Outcome {
     let brick = shell(world)?;
+    let name = brick.text_of(world, target, "objectName");
     let visible = brick.flag(world, target, "visible");
     let enabled = brick.flag(world, target, "enabled");
-    expect!(
-        visible && enabled,
-        "{} cannot be clicked",
-        brick.text_of(world, target, "objectName")
-    );
+    expect!(visible && enabled, "{name} cannot be clicked");
+    let window = scroll_into_view(world, brick, target)?;
     let (x, y) = brick.at(world, target, 0.5, 0.5)?;
+    let (width, height) = (
+        number(world, window, "width"),
+        number(world, window, "height"),
+    );
+    let sized = width > 0.0 && height > 0.0;
+    expect!(
+        !sized || (0.0..width).contains(&x) && (0.0..height).contains(&y),
+        "{name} is at ({x}, {y}), outside the {width}x{height} window"
+    );
     world.click_at(x, y)
+}
+
+fn number(world: &World, item: ObjectId, name: &str) -> f64 {
+    world.engine().read_by_name(item, name).to_number()
+}
+
+/// Scrolls each view that holds `target` (nearest first) the least that
+/// shows it whole, as the user's flick would. Answers the topmost item
+/// over it, which fills its window.
+fn scroll_into_view(world: &mut World, brick: Brick, target: ObjectId) -> Outcome<ObjectId> {
+    let mut at = target;
+    while let Value::Object(view) = brick.read(world, at, "parent") {
+        at = view;
+        let content_y = number(world, view, "contentY");
+        let content_height = number(world, view, "contentHeight");
+        if !content_y.is_finite() || !content_height.is_finite() {
+            continue;
+        }
+        let height = number(world, view, "height");
+        let top = brick.at(world, target, 0.0, 0.0)?.1 - brick.at(world, view, 0.0, 0.0)?.1;
+        let bottom = top + number(world, target, "height");
+        let by = if top < 0.0 {
+            top
+        } else if bottom > height {
+            (bottom - height).min(top)
+        } else {
+            continue;
+        };
+        let to = (content_y + by).clamp(0.0, (content_height - height).max(0.0));
+        brick.write(world, view, "contentY", Value::from(to))?;
+    }
+    Ok(at)
 }
 
 /// The plugin list's row for `id`, once it is listed.
