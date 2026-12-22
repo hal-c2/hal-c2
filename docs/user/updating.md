@@ -3,7 +3,7 @@
 The app you use and the MC running your agents can be on different machines.
 When an MC is behind your app, an update notice names it. In the terminal app it
 appears at the top and under **Updates** in the command palette (`Ctrl+K`).
-In the desktop app it appears at the top of the window, and **Settings →
+In the desktop app it appears at the top of the window, and **Settings ›
 Connections** lists every machine of the cluster that is behind, with
 **Update all**; the command palette has **Update all servers** and **Update a
 server...**. Update the machine named in that notice.
@@ -19,7 +19,7 @@ machine.
 Server updates restart the connection and can interrupt active agents and
 terminal commands. Saved threads, settings, and project files remain.
 
-**Settings → General → Continue threads after restarts** is off by default.
+**Settings › General › Continue threads after restarts** is off by default.
 Enable it to resume supported active threads after an update, crash, or machine
 restart. HAL-C2 must start again on that machine;
 the setting does not enable automatic startup. Terminal commands may still be
@@ -73,12 +73,12 @@ again to restart and install it. Restarting stops running agents and terminal
 commands, and the app comes back with the same windows. To check now, open the
 command palette and choose **Check for Updates**.
 
-**Settings → General** shows the installed version and switches between the Stable
+**Settings › General** shows the installed version and switches between the Stable
 and Nightly tracks. Nightly updates list what changed. Leaving Nightly can offer a
 Stable release older than the build you run; installing it goes back to that version.
 
 Builds you made yourself, or started with `HAL_C2_DISABLE_AUTO_UPDATE=1`, do not update
-themselves; **Settings → General** and **Check for Updates** say why. On an Apple Silicon Mac running the
+themselves; **Settings › General** and **Check for Updates** say why. On an Apple Silicon Mac running the
 Intel build, the next update installs the Apple Silicon build.
 
 The app installs only an update signed with the HAL-C2 release key, and on macOS
@@ -87,7 +87,7 @@ anything else and keeps the version you have.
 
 ## Update from your phone
 
-On the phone, open **Settings → Maintenance**. It lists the MC you paired with and
+On the phone, open **Settings › Maintenance**. It lists the MC you paired with and
 the machines clustered with it, each with its HAL-C2 version.
 
 - **Check for updates** looks for the newest release on the channel that machine
@@ -123,7 +123,7 @@ MC restarts, and one that cannot boot is replaced by the version that ran before
 
 When a provider such as Codex or Claude has a newer release, HAL-C2 offers to update it
 when it starts. Choose **Update** to run the provider's update command on the MC, or
-open **Settings → Providers** when the update has to be done by hand. A dismissed offer
+open **Settings › Providers** when the update has to be done by hand. A dismissed offer
 returns when a newer release comes out.
 
 While an update runs, and after it finishes, a notice at the bottom of the sidebar says how

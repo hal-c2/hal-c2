@@ -14,7 +14,7 @@ the existing client state, so an MC pairs and appears like any other environment
 mix deps.get
 mix hal_c2.import ~/path/to/snapshot/state.sqlite   # optional: a VACUUM INTO copy of an earlier install's state
 mix hal_c2.server                                    # prints ws://127.0.0.1:3780/ws?protocol=3&token=...
-mix hal_c2.pair                                      # one-time pairing URL for Settings → Connections
+mix hal_c2.pair                                      # one-time pairing URL for Settings › Connections
 ```
 
 During development the MC keeps its files in the XDG `hal-c2-dev` profile, in the
@@ -113,7 +113,7 @@ bin/hal-c2-service cluster                   # this machine and the members it i
 bin/hal-c2-service cluster remove LABEL      # no member admits that machine any more
 ```
 
-From a checkout, `mix hal_c2.cluster` takes the same arguments. The desktop app (Settings →
+From a checkout, `mix hal_c2.cluster` takes the same arguments. The desktop app (Settings ›
 Cluster) and the terminal client (settings and the command palette) do the same through the
 MC's `cluster.*` RPCs. Every MC boots ready to
 cluster (`rel/env.sh.eex`, `mise run mc`): it has its own certificate, and members pin

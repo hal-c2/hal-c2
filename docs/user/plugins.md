@@ -6,7 +6,7 @@ Each plugin is one QML file.
 
 ## Add a plugin
 
-Open **Settings → Plugins**. Put a plugin file in the folder named at the top
+Open **Settings › Plugins**. Put a plugin file in the folder named at the top
 of that page, or paste the address of one into **Load from URL**. HAL-C2 asks
 before it downloads anything: a plugin from a URL is not signed, and a plugin
 can do whatever the app can.
@@ -61,7 +61,7 @@ app does not have is listed as loaded and shows nothing.
 ### Show times the way the user reads them
 
 In the desktop app, `Format` from `HalC2.Bricks` writes times as the rest of the
-app does: in the user's **Time format** (**Settings → General**: System
+app does: in the user's **Time format** (**Settings › General**: System
 default, 12-hour or 24-hour) and locale. Each function takes a `Date`, an ISO
 8601 string or milliseconds since the epoch, and returns `""` for a missing or
 invalid time.
@@ -97,7 +97,7 @@ emulators beside a thread, [Ljós Studio](ljos-studio.md), and the providers [Gr
 [Cursor](cursor.md), [Antigravity](antigravity.md), [Pi](pi.md), [Muse Code](muse.md), [OpenCode](opencode.md) and the [ACP Registry](acp-registry.md), each the provider itself as a plugin. They are
 folders with a `plugin.json`, and each MC runs its own: put the folder in
 `plugins` under the MC's data directory
-(`~/.local/share/hal-c2/elixir/plugins/` on Linux). **Settings → Plugins** lists
+(`~/.local/share/hal-c2/elixir/plugins/` on Linux). **Settings › Plugins** lists
 them under the machine that has them, with what they do, who made them and
 screenshots. A folder you put there later shows up after **Look for plugins**
 beside the machine's name, or the MC's next in-place update.
@@ -165,13 +165,13 @@ What a running plugin adds reaches every app connected to that machine:
   The threads it starts from then on cannot be moved or exported, even once the
   plugin is off or removed. The ones it started before stay too, but only while
   the plugin is installed.
-- **Provider instances** appear in **Settings → Providers** when it asks to
+- **Provider instances** appear in **Settings › Providers** when it asks to
   **add provider instances of its own and keep them set up**, to route agents
   through a proxy it runs, say. Rename, switch off or delete them like your own; it
   reaches only the ones it added, never yours, whatever they are called. Turn the
   plugin off or remove it and they leave, your changes to them too; turn it on and
   it adds them afresh.
-- **Settings** open from the plugin's entry in **Settings → Plugins**. What the
+- **Settings** open from the plugin's entry in **Settings › Plugins**. What the
   plugin refuses stays unsaved, with its reason. A plugin that failed can be
   restarted there.
 
@@ -194,7 +194,7 @@ says how far they reach:
 - **Show notices** lets it put a notice in a thread. A notice can offer
   **Stop**, which stops the turn it is about while that turn works.
 - **Use your text model** lets it ask the **Text generation model** (**Settings
-  → General**) to write for it, on your account with that provider.
+  › General**) to write for it, on your account with that provider.
 
 TokenEconomizer is one of these. Its loop guard redirects an agent that keeps
 repeating the same failing edit and check, and offers you a stop if it still
@@ -272,7 +272,7 @@ only in part cannot be read back: the page names those threads, and each new
 conversation in the project tries again. A thread moved to another machine is
 listed apart and holds nothing off. If tool uses saved earlier cannot be read,
 pruning is held for that agent until you apply or give back its tools, or
-change **Tool pruning** in **Settings → Plugins → TokenEconomizer**, where all
+change **Tool pruning** in **Settings › Plugins › TokenEconomizer**, where all
 of its settings are.
 
 ### CLIProxyAPI
@@ -282,7 +282,7 @@ CLIProxyAPI routes Claude and Codex through
 to several Claude or Codex subscriptions and takes turns between them, or sends your
 own API keys upstream. Turned on, it runs the proxy on the machine, listening on
 127.0.0.1 only, and adds **Claude via CLIProxyAPI** and **Codex via CLIProxyAPI**
-to **Settings → Providers**. Agents you start with those use the proxy, and so can
+to **Settings › Providers**. Agents you start with those use the proxy, and so can
 [reviews in a sandbox](code-review.md#reviews-in-a-sandbox); your own Claude and
 Codex instances and logins are left as they are. A review sandbox reaches only a
 proxy listening on this machine's 127.0.0.1 over http, and only with OpenShell on
@@ -360,7 +360,7 @@ twice. When the proxy is down, **CLIProxyAPI** is listed with the reason.
 A hub only supplies usage information. To send agent requests through it,
 use the plugin's **Claude via CLIProxyAPI** and **Codex via CLIProxyAPI**
 instances above, pointing the plugin at that proxy. Hubs you added in
-**Settings → Providers** before they moved here are kept: the first time the
+**Settings › Providers** before they moved here are kept: the first time the
 plugin runs, they become its hubs with their labels and keys.
 
 ## Connect Slack for plugins
@@ -368,7 +368,7 @@ plugin runs, they become its hubs with their labels and keys.
 Plugins on an MC reach Slack through that MC's one Slack connection, and only
 those you allowed to read or write Slack when you turned them on. To connect it:
 
-1. In **Settings → Integrations → Slack**, choose the environment and click
+1. In **Settings › Integrations › Slack**, choose the environment and click
    **Copy app manifest**.
 2. At [api.slack.com/apps](https://api.slack.com/apps), create an app from that
    manifest and install it to your workspace. It uses Socket Mode, so the MC
@@ -376,7 +376,7 @@ those you allowed to read or write Slack when you turned them on. To connect it:
 3. Under the app's **Basic Information**, add an app-level token with the
    `connections:write` scope.
 4. Paste the bot token (`xoxb-…`) and the app token (`xapp-…`) into
-   **Settings → Integrations → Slack** and click **Connect**. Both must come
+   **Settings › Integrations › Slack** and click **Connect**. Both must come
    from the same app; the MC refuses tokens from two.
 
 The MC keeps the tokens in its secret store and does not show them again;

@@ -289,6 +289,9 @@ defmodule HalC2.Environment do
 
   # Agents are probed apart, so one slow agent does not hold up the others.
   defp probe(ids, models?) do
+    # A CLI that was passed over may have been mended since.
+    HalC2.ProviderCli.forget()
+
     # A plugin reads what its proxy serves (`HalC2.Plugins.Host.provider_routes/3`).
     if models?, do: HalC2.Plugins.provider_models(ids)
 
@@ -399,10 +402,47 @@ defmodule HalC2.Environment do
         |> with_custom_models()
         |> HalC2.ProviderCompatibility.put()
         |> HalC2.ProviderUsageLimits.put()
+        |> with_binary()
         |> with_secrets(settings)
         |> with_route())
     )
   end
+
+  # Which installed copy of its CLI an instance runs, and why any ahead of it does not.
+  # Without one that works, the reason of each is what the entry says.
+  defp with_binary(%{"enabled" => false} = entry), do: entry
+
+  defp with_binary(%{"instanceId" => id, "driver" => driver} = entry) do
+    case binary(driver, id) do
+      {:ok, binary} ->
+        Map.put(entry, "binary", binary)
+
+      {:error, message} ->
+        Map.merge(entry, %{"status" => "error", "message" => message})
+
+      nil ->
+        entry
+    end
+  end
+
+  defp with_binary(entry), do: entry
+
+  defp binary("codex", id),
+    do: HalC2.ProviderCli.status(id, HalC2.Codex.Installation.command(id))
+
+  defp binary("claudeAgent", id),
+    do: HalC2.ProviderCli.status(id, HalC2.Claude.Provider.command(id))
+
+  defp binary("antigravity", id) do
+    binary = HalC2.Acp.Antigravity.binary(id)
+    binary && {:ok, binary}
+  end
+
+  defp binary(driver, id) when driver in ~w(grok opencode pi muse),
+    do: HalC2.ProviderCli.status(id, [HalC2.Acp.binary_path(id)])
+
+  # Cursor runs HAL-C2's own script, and a registry agent the copy it was installed as.
+  defp binary(_driver, _id), do: nil
 
   # An instance whose credentials come from a secret provider cannot run until they
   # are read (`HalC2.SecretResolver`): it shows as unavailable while they are, and

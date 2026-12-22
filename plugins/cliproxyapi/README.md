@@ -5,7 +5,7 @@ machine, or connects to one already running, and routes coding agents through it
 so they use the accounts signed in to the proxy, taking turns, or the upstream
 API keys given to it. Supports 7 provider families (**Claude**, **Codex**,
 **Gemini**, **OpenCode**, **Pi**, **Kimi**, and **Qwen**), either as
-standalone `<Provider> via CLIProxyAPI` instances in Settings → Providers or by
+standalone `<Provider> via CLIProxyAPI` instances in Settings › Providers or by
 transparently taking over existing local providers via ephemeral runtime routes
 (without mutating `settings.json` or creating duplicates). Its Ljos page signs
 accounts in (browser OAuth, device flow, and remote callback), monitors

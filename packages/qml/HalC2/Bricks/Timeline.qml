@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Layouts
 import HalC2.Shell
 import "js/changedFilesTree.js" as ChangedFilesTree
 
@@ -16,8 +17,9 @@ import "js/changedFilesTree.js" as ChangedFilesTree
 // view follows new output while it is at the end. Scrolling away stops that
 // and offers a way back to the latest output. Folds and tool call groups open
 // and close through the model's toggle(rowId). A message's time and actions
-// show while the pointer is over it, or always without hover (alwaysShowMeta);
-// hidden, they keep their place and still take clicks. An agent reply whose
+// show while the pointer is over it or the keyboard is in the conversation, or
+// always without hover (alwaysShowMeta); hidden, they keep their place and still
+// take clicks. An agent reply whose
 // turn left a checkpoint offers Revert (revertRequested); files a reply
 // changed or a tool call touched ask to be opened (fileActivated). What those
 // do is the host's (ThreadView). A settled turn's group of calls reads as its
@@ -322,6 +324,11 @@ Item {
         ToolTip.text: stampHover.hovered ? root.timeTitle(stamp.rowId, stamp.entryId) : ""
     }
 
+    // The keyboard came to the conversation by Tab, not by a click on it or
+    // on message text inside (which Tab never reaches): the messages show
+    // their actions, and Tab walks the ones on screen.
+    readonly property bool keyboardInside: view.activeFocus && !view.tapped && view.Window.activeFocusItem?.selectByMouse === undefined
+
     // A ghost icon button in a row's meta line.
     component IconButton: Rectangle {
         id: button
@@ -329,7 +336,14 @@ Item {
         property string tip
         property color tint: button.hovered ? root.textColor : root.mutedColor
         readonly property bool hovered: buttonHover.hovered
+        readonly property bool messageAction: true
         signal clicked
+        activeFocusOnTab: root.keyboardInside && view.onScreen(button)
+        Keys.onReturnPressed: button.clicked()
+        Keys.onEnterPressed: button.clicked()
+        Keys.onSpacePressed: button.clicked()
+        border.width: button.activeFocus && root.keyboardInside ? 1 : 0
+        border.color: Theme.palette.color("focus", "#3b82f6")
         implicitWidth: Theme.control.sm
         implicitHeight: Theme.control.sm
         radius: Theme.radiusSm
@@ -361,6 +375,8 @@ Item {
     component CopyButton: IconButton {
         id: copyButton
         property string rowId
+        // What it copies, as a screen reader says it.
+        property string what: qsTr("Copy message")
         property bool copied: false
         // Why the last copy failed, while it is shown.
         property string failure: ""
@@ -369,6 +385,7 @@ Item {
         icon: copied ? "check" : "copy"
         tint: copied ? root.accentColor : hovered ? root.textColor : root.mutedColor
         tip: notice.visible ? "" : qsTr("Copy message")
+        Accessible.name: copyButton.what
         onClicked: {
             copyButton.failure = root.copy(copyButton.rowId);
             copyButton.copied = copyButton.failure.length === 0;
@@ -438,8 +455,68 @@ Item {
         }
     }
 
+    // How a call stands when it has not simply finished: "running", "failed",
+    // "stopped", "approval" or "answer", from the model's word for it. A plan
+    // update is not work under way, however long its turn runs.
+    function standingOf(type, status, statusLabel) {
+        switch (statusLabel) {
+        case "Running":
+            return type === "todo_list" ? "" : "running";
+        case "Failed":
+            return "failed";
+        case "Stopped":
+        case "Declined":
+            return "stopped";
+        case "Waiting for approval":
+            return "approval";
+        case "Waiting for an answer":
+            return "answer";
+        }
+        return status === "failed" ? "failed" : "";
+    }
+
+    // How a call stands, at the end of its line: an icon of its own, which turns
+    // while the call runs, and the word.
+    component Standing: Item {
+        id: standingMark
+        property string standing
+        property string text
+        readonly property var look: ({
+                running: ["circle-dashed", root.infoColor],
+                failed: ["circle-x", root.toolErrorColor],
+                stopped: ["square", root.mutedColor],
+                approval: ["shield", root.warningColor],
+                answer: ["message-circle", root.accentColor]
+            })[standing] ?? null
+        visible: text.length > 0
+        implicitWidth: Math.ceil(standingWord.x + standingWord.implicitWidth)
+        implicitHeight: Math.ceil(Math.max(standingIcon.height, standingWord.implicitHeight))
+        StatusIcon {
+            id: standingIcon
+            objectName: "workLineStanding"
+            anchors.verticalCenter: parent.verticalCenter
+            visible: standingMark.look !== null
+            name: standingMark.look?.[0] ?? ""
+            color: standingMark.look?.[1] ?? root.mutedColor
+            size: Theme.icon.sm
+            motion: standingMark.standing === "running" ? "spin" : "none"
+        }
+        RowText {
+            id: standingWord
+            objectName: "workLineStandingText"
+            x: standingMark.look !== null ? standingIcon.width + Theme.space.xs : 0
+            anchors.verticalCenter: parent.verticalCenter
+            text: standingMark.text
+            wrapMode: Text.NoWrap
+            font.pixelSize: Theme.type.meta.size
+            color: standingMark.standing === "failed" ? root.toolErrorColor : root.mutedColor
+        }
+    }
+
     // One line of the work log: a 24px icon box, the label
     // truncated, then the trailing children. Interactive lines wash on hover.
+    // `standingText` is how its work stands, which a screen reader hears after
+    // the label.
     component WorkLine: Rectangle {
         id: line
         property string iconName
@@ -447,6 +524,7 @@ Item {
         // `iconName` once it has loaded; the kind's stays where it fails.
         property string iconSource
         property color iconTint: root.iconColor
+        property string standingText
         property string label
         property color labelColor: root.labelColor
         property int labelWeight: Font.Normal
@@ -462,7 +540,9 @@ Item {
         property bool copied: false
         signal clicked(point position)
         Accessible.role: line.interactive ? Accessible.Button : Accessible.StaticText
-        Accessible.name: line.preview.length > 0 ? line.label + ": " + line.preview : line.label
+        // The label as announced, before how it stands.
+        property string spokenLabel: line.preview.length > 0 ? line.label + ": " + line.preview : line.label
+        Accessible.name: line.standingText.length > 0 ? qsTr("%1, %2").arg(line.spokenLabel).arg(line.standingText) : line.spokenLabel
         Accessible.onPressAction: if (line.interactive)
             line.clicked(Qt.point(0, 0))
         implicitHeight: Theme.control.md
@@ -520,7 +600,7 @@ Item {
             elide: Text.ElideRight
             maximumLineCount: 1
         }
-        Row {
+        RowLayout {
             id: trailingRow
             anchors.right: parent.right
             anchors.rightMargin: Theme.space.xxs
@@ -529,7 +609,7 @@ Item {
             RowText {
                 objectName: "workLineCopied"
                 visible: line.copied
-                anchors.verticalCenter: parent.verticalCenter
+                Layout.alignment: Qt.AlignVCenter
                 text: qsTr("Copied")
                 wrapMode: Text.NoWrap
                 font.pixelSize: Theme.type.meta.size
@@ -599,6 +679,14 @@ Item {
             positioning = true;
             positionViewAtEnd();
             positioning = false;
+        }
+        // Whether all of `item`, in one of the rows, is in view: not cut by the
+        // top or the end, nor under the band "Scroll to end" sits on.
+        function onScreen(item) {
+            contentY; // asked again as the view scrolls or its rows change height
+            contentHeight;
+            const top = item.mapToItem(view, 0, 0).y;
+            return top >= 0 && top + item.height <= height - (jumpBand.visible ? jumpBand.height : 0);
         }
         function nearEnd() {
             return contentY + height >= originY + contentHeight - 4;
@@ -810,9 +898,9 @@ Item {
             required property var attachments
             // The tool calls whose details are open, by id.
             property var openCalls: ({})
-            // Whether the row's time and actions show: only this row's
-            // pointer changes it.
-            readonly property bool showMeta: root.alwaysShowMeta || rowHover.hovered
+            // Whether the row's time and actions show: while the pointer is
+            // on this row, or the keyboard in the conversation.
+            readonly property bool showMeta: root.alwaysShowMeta || rowHover.hovered || root.keyboardInside
             // A system divider follows, or went before: it keeps 24 above
             // it and 16 below, whatever the rows around it reserve.
             readonly property bool beforeMarker: ListView.nextSection === "marker"
@@ -966,12 +1054,11 @@ Item {
                             onClicked: root.scheduledTaskActivated(row.model.scheduledTask)
                         }
                         // How it reached the agent (UserMessageIntentMarker).
-                        Row {
+                        RowLayout {
                             visible: (row.intent ?? "").length > 0 && row.intent !== "turn_start"
                             spacing: Theme.space.xs
                             ShellIcon {
                                 visible: row.intent !== "queued_turn"
-                                anchors.verticalCenter: parent.verticalCenter
                                 name: "redo-2"
                                 size: Theme.icon.sm
                                 color: root.mutedColor
@@ -1043,19 +1130,19 @@ Item {
                                         sourceSize.height: 400
                                         fillMode: Image.PreserveAspectFit
                                     }
-                                    Column {
+                                    ColumnLayout {
                                         visible: !attachment.pictured
                                         anchors.centerIn: parent
                                         width: parent.width - 2 * Theme.space.sm
                                         spacing: Theme.space.sm
                                         ShellIcon {
-                                            anchors.horizontalCenter: parent.horizontalCenter
+                                            Layout.alignment: Qt.AlignHCenter
                                             name: "image"
                                             size: Theme.icon.lg
                                             color: root.iconColor
                                         }
                                         RowText {
-                                            width: parent.width
+                                            Layout.fillWidth: true
                                             horizontalAlignment: Text.AlignHCenter
                                             text: attachment.modelData.name ?? ""
                                             color: root.mutedColor
@@ -1104,21 +1191,20 @@ Item {
                                         onClicked: sentFile.openViewer()
                                     }
 
-                                    Row {
+                                    RowLayout {
                                         id: fileRow
                                         x: Theme.space.md
+                                        width: Math.min(implicitWidth, sentFiles.width - 2 * Theme.space.md)
                                         anchors.verticalCenter: parent.verticalCenter
                                         spacing: Theme.space.sm
                                         ShellIcon {
-                                            anchors.verticalCenter: parent.verticalCenter
                                             name: "file"
                                             size: Theme.icon.sm
                                             color: root.iconColor
                                         }
                                         RowText {
-                                            anchors.verticalCenter: parent.verticalCenter
                                             // The name gives way so the kind and size stay whole.
-                                            width: Math.max(0, Math.min(implicitWidth, sentFiles.width - 2 * Theme.space.md - Theme.icon.sm - fileRow.spacing - (fileDetail.visible ? fileDetail.implicitWidth + fileRow.spacing : 0)))
+                                            Layout.fillWidth: true
                                             text: sentFile.modelData.name ?? ""
                                             color: root.messageTextColor
                                             font.pixelSize: Theme.type.meta.size
@@ -1126,9 +1212,7 @@ Item {
                                             elide: Text.ElideMiddle
                                         }
                                         RowText {
-                                            id: fileDetail
                                             visible: text.length > 0
-                                            anchors.verticalCenter: parent.verticalCenter
                                             text: sentFile.modelData.detail ?? ""
                                             color: root.mutedColor
                                             font.pixelSize: Theme.type.meta.size
@@ -1206,7 +1290,7 @@ Item {
                         // inside the row so the pointer stays on it.
                         x: floating ? parent.width - width - Theme.space.md : 0
                         y: floating ? Math.max(0, bubble.y - height / 2) : metaSlot.y
-                        width: userMeta.width + (floating ? 2 * Theme.space.xxs : 0)
+                        width: userMeta.x + userMeta.width + (floating ? Theme.space.xxs : 0)
                         height: Theme.control.sm + (floating ? 2 * Theme.space.xxs : 0)
                         radius: Theme.radiusMd
                         color: floating ? Theme.palette.color("surfaceOverlay", "#22262e") : "transparent"
@@ -1215,22 +1299,23 @@ Item {
                         opacity: row.showMeta ? 1 : 0
                         Behavior on opacity {
                             NumberAnimation {
-                                duration: 200
+                                duration: 100
                                 easing.type: Easing.OutCubic
                             }
                         }
-                        Row {
+                        RowLayout {
                             id: userMeta
-                            anchors.centerIn: parent
+                            x: parent.floating ? Theme.space.xxs + Theme.space.sm : 0
+                            anchors.verticalCenter: parent.verticalCenter
                             height: Theme.control.sm
-                            leftPadding: parent.floating ? Theme.space.sm : 0
                             spacing: Theme.space.sm
                             Stamp {
-                                anchors.verticalCenter: parent.verticalCenter
                                 rowId: row.rowId
                                 text: row.time ?? ""
                             }
+                            // Not announced while they are out of sight.
                             LinkPullRequestButton {
+                                Accessible.ignored: !row.showMeta
                                 url: row.model.pullRequestUrl ?? ""
                             }
                             IconButton {
@@ -1242,6 +1327,8 @@ Item {
                                 onClicked: root.editRequested(row.rowId)
                             }
                             CopyButton {
+                                Accessible.ignored: !row.showMeta
+                                what: (row.time ?? "").length > 0 ? qsTr("Copy your message from %1").arg(row.time) : qsTr("Copy your message")
                                 rowId: row.rowId
                             }
                         }
@@ -1361,12 +1448,11 @@ Item {
                                         color: openDiffHover.hovered ? root.hoverColor : "transparent"
                                         Accessible.role: Accessible.Button
                                         Accessible.name: qsTr("Open diff")
-                                        Row {
+                                        RowLayout {
                                             id: openDiffRow
                                             anchors.centerIn: parent
                                             spacing: Theme.space.sm
                                             ShellIcon {
-                                                anchors.verticalCenter: parent.verticalCenter
                                                 name: "file-diff"
                                                 size: Theme.icon.sm
                                                 color: openDiffHover.hovered ? root.textColor : root.mutedColor
@@ -1393,8 +1479,8 @@ Item {
                                     }
                                 }
                                 Column {
-                                    x: Theme.space.sm
-                                    width: parent.width - 2 * Theme.space.sm
+                                    width: parent.width
+                                    leftPadding: Theme.space.sm
                                     bottomPadding: Theme.space.sm
                                     Repeater {
                                         model: ChangedFilesTree.rows(changedFiles.changed, changedFiles.open.all, changedFiles.open.folders)
@@ -1403,7 +1489,7 @@ Item {
                                             required property var modelData
                                             readonly property bool folder: modelData.kind === "directory"
                                             objectName: folder ? "changedFolder" : "changedFile"
-                                            width: parent.width
+                                            width: parent.width - 2 * Theme.space.sm
                                             height: Theme.control.md
                                             radius: Theme.radiusSm
                                             color: changedFileHover.hovered ? root.hoverColor : "transparent"
@@ -1505,7 +1591,7 @@ Item {
                         opacity: row.showMeta ? 1 : 0
                         Behavior on opacity {
                             NumberAnimation {
-                                duration: 200
+                                duration: 100
                                 easing.type: Easing.OutCubic
                             }
                         }
@@ -1546,10 +1632,14 @@ Item {
                                 border.color: Qt.alpha(root.borderColor, 0.7)
                             }
                         }
+                        // Not announced while they are out of sight.
                         LinkPullRequestButton {
+                            Accessible.ignored: !row.showMeta
                             url: row.model.pullRequestUrl ?? ""
                         }
                         CopyButton {
+                            Accessible.ignored: !row.showMeta
+                            what: (row.time ?? "").length > 0 ? qsTr("Copy reply from %1").arg(row.time) : qsTr("Copy reply")
                             rowId: row.rowId
                         }
                         // The model that answered, when the provider named one
@@ -1686,17 +1776,18 @@ Item {
                     WorkLine {
                         id: groupToggle
                         objectName: "workGroupToggle"
-                        readonly property bool failed: workGroup.latest !== null && (workGroup.latest.status === "failed" || workGroup.latest.statusLabel === qsTr("Failed"))
+                        // A settled group is marked when a call in it failed.
+                        readonly property string standing: workGroup.latest !== null ? root.standingOf(workGroup.latest.type, workGroup.latest.status, workGroup.latest.statusLabel) : row.model.summaryFailed === true ? "failed" : ""
+                        standingText: groupStatus.text
                         visible: (row.hiddenCount ?? 0) > 0
                         width: parent.width
                         iconName: workGroup.latest !== null ? (workGroup.latest.icon || "hammer") : "hammer"
                         iconSource: workGroup.latest === null ? "" : Theme.appearance === "light" ? workGroup.latest.iconUrl : workGroup.latest.iconUrlDark
-                        iconTint: row.model.summaryFailed === true || failed ? Qt.alpha(root.toolErrorColor, 0.4) : root.iconColor
                         label: workGroup.latest !== null ? workGroup.latest.label : workGroup.summary.length > 0 ? workGroup.summary : row.expanded ? qsTr("Show fewer tool calls") : qsTr("+%1 previous tool calls").arg(row.hiddenCount)
                         labelElide: workGroup.latest !== null && (workGroup.latest.path ?? "").length > 0 ? Text.ElideMiddle : Text.ElideRight
                         preview: workGroup.latest?.preview ?? ""
                         interactive: true
-                        Accessible.name: workGroup.merged ? qsTr("%1, +%2 previous tool calls").arg(label).arg(row.hiddenCount) : label
+                        spokenLabel: workGroup.merged ? qsTr("%1, +%2 previous tool calls").arg(label).arg(row.hiddenCount) : label
                         onClicked: position => {
                             // Stop takes its own tap.
                             if (groupStop.visible && groupStop.contains(groupStop.mapFromItem(groupToggle, position)))
@@ -1706,7 +1797,7 @@ Item {
                         ActionLink {
                             id: groupStop
                             objectName: "noticeInterrupt"
-                            anchors.verticalCenter: parent.verticalCenter
+                            Layout.alignment: Qt.AlignVCenter
                             visible: workGroup.merged && workGroup.stopRun.length > 0
                             text: qsTr("Stop")
                             Accessible.name: qsTr("Stop the agent")
@@ -1715,18 +1806,16 @@ Item {
                                 runId: workGroup.stopRun
                             })
                         }
-                        RowText {
+                        Standing {
+                            id: groupStatus
                             objectName: "workGroupStatus"
-                            anchors.verticalCenter: parent.verticalCenter
-                            visible: workGroup.merged && text.length > 0
-                            text: workGroup.latest?.statusLabel ?? ""
-                            wrapMode: Text.NoWrap
-                            font.pixelSize: Theme.type.meta.size
-                            color: groupToggle.failed ? root.toolErrorColor : root.mutedColor
+                            Layout.alignment: Qt.AlignVCenter
+                            standing: groupToggle.standing
+                            text: workGroup.merged ? workGroup.latest?.statusLabel ?? "" : groupToggle.standing === "failed" ? qsTr("Has a failure") : ""
                         }
                         RowText {
                             objectName: "workGroupCount"
-                            anchors.verticalCenter: parent.verticalCenter
+                            Layout.alignment: Qt.AlignVCenter
                             visible: workGroup.merged
                             text: qsTr("+%1 previous tool calls").arg(row.hiddenCount)
                             wrapMode: Text.NoWrap
@@ -1737,9 +1826,9 @@ Item {
                             color: groupToggle.hovered ? root.textColor : root.mutedColor
                         }
                         Item {
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: Theme.icon.md
-                            height: Theme.icon.md
+                            Layout.alignment: Qt.AlignVCenter
+                            implicitWidth: Theme.icon.md
+                            implicitHeight: Theme.icon.md
                             ShellChevron {
                                 anchors.centerIn: parent
                                 direction: "right"
@@ -1851,7 +1940,6 @@ Item {
                                     readonly property bool open: row.openCalls[modelData.id] === true
                                     readonly property var extra: JSON.parse(modelData.extra || "{}")
                                     readonly property bool hasDetails: (modelData.detail ?? "").length > 0 || (modelData.command ?? "").length > 0 || (extra.matches ?? []).length > 0 || (extra.results ?? []).length > 0 || (extra.changes ?? []).length > 0 || (extra.diffPath ?? "").length > 0 || (extra.viewedPath ?? "").length > 0 || (modelData.source ?? "").length > 0
-                                    readonly property bool failed: modelData.status === "failed" || modelData.statusLabel === qsTr("Failed")
                                     // Reasoning opens into text, the rest into a panel
                                     // (WorkLogDetails).
                                     readonly property bool panel: modelData.type !== "reasoning"
@@ -1867,7 +1955,7 @@ Item {
                                         onIconIdChanged: if (iconId.length > 0 && root.model !== null && typeof root.model.loadAttachment === "function")
                                             root.model.loadAttachment(iconId)
                                         Component.onCompleted: iconIdChanged()
-                                        iconTint: call.failed ? Qt.alpha(root.toolErrorColor, 0.4) : root.iconColor
+                                        standingText: call.modelData.statusLabel ?? ""
                                         label: call.modelData.label ?? ""
                                         preview: call.modelData.preview ?? ""
                                         labelElide: (call.modelData.path ?? "").length > 0 ? Text.ElideMiddle : Text.ElideRight
@@ -1888,7 +1976,7 @@ Item {
                                         ActionLink {
                                             id: openLink
                                             objectName: "openFile"
-                                            anchors.verticalCenter: parent.verticalCenter
+                                            Layout.alignment: Qt.AlignVCenter
                                             visible: (call.modelData.path ?? "").length > 0
                                             text: qsTr("Open")
                                             onClicked: root.fileActivated(call.modelData.path, "files", row.rowId)
@@ -1896,7 +1984,7 @@ Item {
                                         ActionLink {
                                             id: stopLink
                                             objectName: "noticeInterrupt"
-                                            anchors.verticalCenter: parent.verticalCenter
+                                            Layout.alignment: Qt.AlignVCenter
                                             visible: call.modelData.interrupt.length > 0
                                             text: qsTr("Stop")
                                             Accessible.name: qsTr("Stop the agent")
@@ -1907,7 +1995,7 @@ Item {
                                         ActionLink {
                                             id: allowLink
                                             objectName: "noticeAllowHost"
-                                            anchors.verticalCenter: parent.verticalCenter
+                                            Layout.alignment: Qt.AlignVCenter
                                             visible: call.modelData.allowHost.length > 0
                                             text: qsTr("Allow %1").arg(call.modelData.allowHost)
                                             Accessible.name: qsTr("Allow the project's agents to reach %1").arg(call.modelData.allowHost)
@@ -1917,23 +2005,21 @@ Item {
                                         }
                                         RowText {
                                             objectName: "workCallVisibility"
-                                            anchors.verticalCenter: parent.verticalCenter
+                                            Layout.alignment: Qt.AlignVCenter
                                             visible: text.length > 0
                                             text: call.modelData.visibility ?? ""
                                             wrapMode: Text.NoWrap
                                             font.pixelSize: Theme.type.meta.size
                                             color: root.mutedColor
                                         }
-                                        RowText {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            visible: text.length > 0
+                                        Standing {
+                                            objectName: "workCallStatus"
+                                            Layout.alignment: Qt.AlignVCenter
+                                            standing: root.standingOf(call.modelData.type, call.modelData.status, call.modelData.statusLabel)
                                             text: call.modelData.statusLabel ?? ""
-                                            wrapMode: Text.NoWrap
-                                            font.pixelSize: Theme.type.meta.size
-                                            color: call.failed ? root.toolErrorColor : root.mutedColor
                                         }
                                         Stamp {
-                                            anchors.verticalCenter: parent.verticalCenter
+                                            Layout.alignment: Qt.AlignVCenter
                                             // ljos-allow(focus-hover-only): a call's time is a detail with no action; touch shows it always (alwaysShowMeta), and the timeline's rows take no keyboard focus to show it on
                                             visible: text.length > 0 && (callLine.hovered || root.alwaysShowMeta)
                                             rowId: row.rowId
@@ -1941,9 +2027,9 @@ Item {
                                             text: call.modelData.time ?? ""
                                         }
                                         Item {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            width: Theme.icon.md
-                                            height: Theme.icon.md
+                                            Layout.alignment: Qt.AlignVCenter
+                                            implicitWidth: Theme.icon.md
+                                            implicitHeight: Theme.icon.md
                                             ShellChevron {
                                                 anchors.centerIn: parent
                                                 visible: call.hasDetails
@@ -1956,13 +2042,13 @@ Item {
                                     }
                                     Item {
                                         visible: call.open
-                                        x: root.workInset
-                                        width: parent.width - root.workInset
+                                        width: parent.width
                                         height: detailsBox.y + detailsBox.height
                                         Rectangle {
                                             id: detailsBox
+                                            x: root.workInset
                                             y: call.panel ? Theme.space.xs : 0
-                                            width: parent.width
+                                            width: parent.width - root.workInset
                                             height: details.implicitHeight + details.y * 2
                                             radius: Theme.radiusSm
                                             color: call.panel ? Qt.alpha(root.mutedSurfaceColor, 0.4) : "transparent"
@@ -2109,6 +2195,8 @@ Item {
                                                 // workspace; any other is named by its path.
                                                 Image {
                                                     objectName: "viewedImage"
+                                                    Accessible.role: Accessible.Graphic
+                                                    Accessible.name: (call.extra.viewedPath ?? "").split("/").pop() || (call.modelData.label ?? "")
                                                     readonly property string imageId: call.extra.imageId ?? ""
                                                     visible: imageId.length > 0
                                                     width: Math.min(details.width, 320)
@@ -2156,7 +2244,7 @@ Item {
                 // height animation, so the rows under it stay put.
                 Item {
                     implicitHeight: Theme.control.md
-                    Row {
+                    RowLayout {
                         id: foldButton
                         objectName: "turnFold"
                         Accessible.role: Accessible.Button
@@ -2164,11 +2252,9 @@ Item {
                         Accessible.onPressAction: root.toggle(row.rowId)
                         anchors.verticalCenter: parent.verticalCenter
                         height: Theme.control.sm
-                        leftPadding: Theme.space.xs
-                        rightPadding: Theme.space.xs
                         spacing: Theme.space.xs
                         RowText {
-                            anchors.verticalCenter: parent.verticalCenter
+                            Layout.leftMargin: Theme.space.xs
                             text: row.title ?? ""
                             color: foldHover.hovered ? root.textColor : root.mutedColor
                             font.pixelSize: Theme.type.meta.size
@@ -2178,7 +2264,7 @@ Item {
                             wrapMode: Text.NoWrap
                         }
                         ShellChevron {
-                            anchors.verticalCenter: parent.verticalCenter
+                            Layout.rightMargin: Theme.space.xs
                             direction: row.expanded ? "down" : "right"
                             size: Theme.icon.sm
                             color: foldHover.hovered ? root.textColor : root.mutedColor
@@ -2225,14 +2311,12 @@ Item {
                         y: Theme.space.xxs + parent.pad
                         width: parent.width - x * 2
                         spacing: Theme.space.lg
-                        Row {
+                        RowLayout {
                             width: parent.width
                             spacing: Theme.space.sm
                             Rectangle {
-                                id: planBadge
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: planBadgeText.implicitWidth + 2 * Theme.space.sm
-                                height: Theme.control.sm
+                                implicitWidth: planBadgeText.implicitWidth + 2 * Theme.space.sm
+                                implicitHeight: Theme.control.sm
                                 radius: Theme.radiusSm
                                 color: root.secondaryColor
                                 RowText {
@@ -2246,8 +2330,7 @@ Item {
                                 }
                             }
                             RowText {
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: parent.width - planBadge.width - 8
+                                Layout.fillWidth: true
                                 text: row.title ?? ""
                                 font.pixelSize: Theme.type.body.size
                                 font.weight: Font.Medium
@@ -2268,7 +2351,7 @@ Item {
                             visible: (row.model.preview ?? "").length > 0
                             height: Theme.control.sm
                             text: row.expanded ? qsTr("Collapse plan") : qsTr("Expand plan")
-                            font.pixelSize: Theme.type.meta.size
+                            fontPixelSize: Theme.type.meta.size
                             Accessible.role: Accessible.Button
                             Accessible.name: text
                             Accessible.onPressAction: clicked()
@@ -2375,12 +2458,11 @@ Item {
                         x: avatar.x + avatar.width + Theme.space.md
                         width: parent.width - x - Theme.space.sm
                         anchors.verticalCenter: parent.verticalCenter
-                        Row {
-                            width: parent.width
-                            spacing: 8
+                        RowLayout {
+                            width: Math.min(implicitWidth, parent.width)
+                            spacing: Theme.space.sm
                             RowText {
-                                id: subagentTitle
-                                width: Math.min(implicitWidth, parent.width - (subagentStatus.visible ? subagentStatus.width + 8 : 0))
+                                Layout.fillWidth: true
                                 text: row.title ?? ""
                                 font.pixelSize: Theme.type.meta.size
                                 font.weight: Font.Medium
@@ -2388,8 +2470,6 @@ Item {
                                 elide: Text.ElideRight
                             }
                             RowText {
-                                id: subagentStatus
-                                anchors.baseline: subagentTitle.baseline
                                 visible: subagentRow.hasDetail && row.status !== "completed" && text.length > 0
                                 text: row.statusLabel ?? ""
                                 color: subagentRow.failed ? root.errorColor : root.mutedColor
@@ -2436,7 +2516,7 @@ Item {
                         labelWeight: Font.Medium
                         copyText: [row.title ?? "", row.text ?? ""].filter(part => part.length > 0).join("\n")
                         Stamp {
-                            anchors.verticalCenter: parent.verticalCenter
+                            Layout.alignment: Qt.AlignVCenter
                             // The activity log always says when a turn failed.
                             visible: text.length > 0 && (row.showMeta || root.holdToCopy)
                             rowId: row.rowId
@@ -2445,8 +2525,8 @@ Item {
                     }
                     RowText {
                         visible: text.length > 0
-                        x: root.workInset
-                        width: parent.width - root.workInset
+                        width: parent.width
+                        leftPadding: root.workInset
                         topPadding: Theme.space.xs
                         bottomPadding: Theme.space.xs
                         text: row.text ?? ""
@@ -2469,7 +2549,7 @@ Item {
                         label: row.title ?? ""
                         copyText: [row.title ?? "", row.text ?? ""].filter(part => part.length > 0).join("\n")
                         Stamp {
-                            anchors.verticalCenter: parent.verticalCenter
+                            Layout.alignment: Qt.AlignVCenter
                             visible: text.length > 0 && (row.showMeta || root.holdToCopy)
                             rowId: row.rowId
                             text: row.time ?? ""
@@ -2478,8 +2558,8 @@ Item {
                     RowText {
                         objectName: "noticeText"
                         visible: text.length > 0
-                        x: root.workInset
-                        width: parent.width - root.workInset
+                        width: parent.width
+                        leftPadding: root.workInset
                         topPadding: Theme.space.xs
                         bottomPadding: Theme.space.xs
                         text: row.text ?? ""
@@ -2514,11 +2594,11 @@ Item {
                         y: Theme.space.sm
                         width: parent.width - Theme.space.lg
                         spacing: Theme.space.xs
-                        Row {
+                        RowLayout {
+                            width: Math.min(implicitWidth, parent.width)
                             spacing: Theme.space.sm
                             height: Theme.icon.lg
                             ShellIcon {
-                                anchors.verticalCenter: parent.verticalCenter
                                 name: row.icon ?? "zap"
                                 size: Theme.icon.sm
                                 color: root.mutedColor
@@ -2526,8 +2606,7 @@ Item {
                             RowText {
                                 id: workerTitle
                                 objectName: "workerResultTitle"
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: Math.min(implicitWidth, Math.max(0, root.columnWidth - 100))
+                                Layout.fillWidth: true
                                 text: row.title ?? ""
                                 color: workerLink.hovered ? root.textColor : root.mutedColor
                                 font.pixelSize: Theme.type.meta.size
@@ -2546,7 +2625,6 @@ Item {
                             }
                             RowText {
                                 objectName: "workerResultToggle"
-                                anchors.verticalCenter: parent.verticalCenter
                                 visible: (row.text ?? "").length > 0
                                 text: workerCard.open ? qsTr("Hide result") : qsTr("Show result")
                                 color: root.mutedColor
@@ -2617,15 +2695,16 @@ Item {
                             objectName: "subagentMore"
                             visible: (row.model.more ?? 0) > 0
                             leftPadding: Theme.space.sm
-                            anchors.verticalCenter: parent.verticalCenter
+                            height: Theme.control.sm
+                            verticalAlignment: Text.AlignVCenter
                             text: "+" + (row.model.more ?? 0)
                             color: root.mutedColor
                             font.pixelSize: Theme.type.caption.size
                         }
                     }
-                    Row {
+                    RowLayout {
                         x: groupAvatars.x + groupAvatars.width + Theme.space.md
-                        width: parent.width - x - Theme.space.sm
+                        width: Math.min(implicitWidth, parent.width - x - Theme.space.sm)
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: Theme.space.sm
                         RowText {
@@ -2637,11 +2716,12 @@ Item {
                         }
                         RowText {
                             objectName: "subagentGroupSummary"
+                            Layout.fillWidth: true
                             text: row.text ?? ""
                             color: root.mutedColor
                             font.pixelSize: Theme.type.caption.size
-                            anchors.baseline: parent.children[0].baseline
                             wrapMode: Text.NoWrap
+                            elide: Text.ElideRight
                         }
                         RowText {
                             objectName: "subagentGroupSpan"
@@ -2649,11 +2729,9 @@ Item {
                             text: row.model.span ?? ""
                             color: root.mutedColor
                             font.pixelSize: Theme.type.caption.size
-                            anchors.baseline: parent.children[0].baseline
                             wrapMode: Text.NoWrap
                         }
                         ShellIcon {
-                            anchors.verticalCenter: parent.verticalCenter
                             name: row.expanded ? "chevron-down" : "chevron-right"
                             size: Theme.icon.sm
                             color: root.mutedColor
@@ -2672,28 +2750,26 @@ Item {
                     radius: Theme.radiusSm
                     color: "transparent"
                     border.color: root.borderColor
-                    Row {
+                    RowLayout {
                         id: resourceLine
                         x: Theme.space.md
-                        width: parent.width - 2 * Theme.space.md
+                        width: Math.min(implicitWidth, parent.width - 2 * Theme.space.md)
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: Theme.space.sm
                         ShellIcon {
-                            anchors.verticalCenter: parent.verticalCenter
                             name: row.icon || "message-square"
                             size: Theme.icon.sm
                             color: root.mutedColor
                         }
                         RowText {
                             objectName: "resourceTitle"
-                            width: Math.min(implicitWidth, resourceLine.width - resourceAction.width - 3 * Theme.space.sm - Theme.icon.sm)
+                            Layout.fillWidth: true
                             text: row.title ?? ""
                             font.pixelSize: Theme.type.meta.size
                             wrapMode: Text.NoWrap
                             elide: Text.ElideRight
                         }
                         ActionLink {
-                            id: resourceAction
                             objectName: "resourceAction"
                             text: row.model.action ?? ""
                             onClicked: root.threadActivated(row.model.thread ?? "")
@@ -2711,9 +2787,10 @@ Item {
                     implicitWidth: root.columnWidth
                     implicitHeight: markerContent.height
                     readonly property real tail: 0
-                    Row {
+                    RowLayout {
                         id: markerContent
                         anchors.horizontalCenter: parent.horizontalCenter
+                        width: Math.min(implicitWidth, root.columnWidth)
                         spacing: Theme.space.xs
                         // Work HAL-C2 recorded rather than the agent (a fork's start).
                         RowText {
@@ -2722,13 +2799,11 @@ Item {
                             text: row.model.visibility ?? ""
                             color: root.mutedColor
                             font.pixelSize: Theme.type.caption.size
-                            anchors.baseline: markerTitle.baseline
                         }
                         RowText {
-                            id: markerTitle
                             objectName: "markerTitle"
+                            Layout.fillWidth: true
                             // A notification's title names a task, as long as its author made it.
-                            width: Math.min(implicitWidth, Math.max(0, root.columnWidth - (markerDetail.visible ? markerDetail.width + markerContent.spacing : 0)))
                             text: row.title ?? ""
                             color: row.status === "failed" ? root.errorColor : root.mutedColor
                             font.pixelSize: Theme.type.meta.size
@@ -2736,9 +2811,8 @@ Item {
                             elide: Text.ElideRight
                         }
                         RowText {
-                            id: markerDetail
                             visible: (row.text ?? "").length > 0
-                            width: Math.min(implicitWidth, root.columnWidth / 2)
+                            Layout.maximumWidth: Math.floor(root.columnWidth / 2)
                             text: "· " + (row.text ?? "")
                             color: root.mutedColor
                             font.pixelSize: Theme.type.meta.size
@@ -2796,11 +2870,11 @@ Item {
     }
 
     // The conversation has the keyboard (Tab to it): Page Up/Down page it.
-    // Not when a click put it on message text inside, which Tab never reaches.
+    // Not when it is on a message's action, which shows its own ring.
     Rectangle {
         objectName: "timelineFocus"
         anchors.fill: view
-        visible: view.activeFocus && !view.tapped && view.Window.activeFocusItem?.selectByMouse === undefined
+        visible: root.keyboardInside && view.Window.activeFocusItem?.messageAction !== true
         color: "transparent"
         radius: Theme.radiusSm
         border.width: 1
@@ -2903,6 +2977,7 @@ Item {
     // with a hairline on top, so the control never sits on a line of text,
     // faded or not. The rows are cut at the hairline like at the top.
     Rectangle {
+        id: jumpBand
         objectName: "jumpToLatestBand"
         visible: jump.visible
         anchors.left: view.left
@@ -2933,7 +3008,7 @@ Item {
         iconName: "chevron-down"
         iconSize: Theme.icon.sm
         text: qsTr("Scroll to end")
-        font.pixelSize: Theme.type.meta.size
+        fontPixelSize: Theme.type.meta.size
         Accessible.role: Accessible.Button
         Accessible.name: text
         Accessible.onPressAction: clicked()

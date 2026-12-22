@@ -1,7 +1,7 @@
 # SnapShots
 
 SnapShots are the bundled **Snap Shot** plugin's: it ships with HAL-C2, and you
-turn it on and set it up in **Settings** > **Plugins** > **Snap Shot**. Turning
+turn it on and set it up in **Settings** › **Plugins** › **Snap Shot**. Turning
 the plugin off releases its shortcut. If you had SnapShots on before it became
 a plugin, it is on after the update with your shortcut and cues moved into it.
 
@@ -19,7 +19,7 @@ X11 sessions are not supported.
 
 ## Turning it on
 
-Open **Settings** > **Plugins** > **Snap Shot**, turn the plugin on, then open its settings and turn capture on. If you are connected to an older server that does not have the plugin, turn capture on in **Settings** > **SnapShots** instead. Setup has two steps: allow capture, then
+Open **Settings** › **Plugins** › **Snap Shot**, turn the plugin on, then open its settings and turn capture on. If you are connected to an older server that does not have the plugin, turn capture on in **Settings** › **SnapShots** instead. Setup has two steps: allow capture, then
 choose a shortcut. Each step shows only what your desktop needs. **Finish later** turns capture back
 off but keeps anything you already installed, so you can resume where you left off.
 
@@ -85,7 +85,7 @@ has disabled all user extensions, turn them on there first. Disable or remove th
 GNOME's Extensions app to revoke access.
 
 **KDE Plasma 6.** Install the bundled capture helper during setup; no sign-out is needed. If the
-shortcut does not fire, check HAL-C2 under **System Settings** > **Keyboard** > **Shortcuts**. If a
+shortcut does not fire, check HAL-C2 under **System Settings** › **Keyboard** › **Shortcuts**. If a
 shortcut using Shift and a number does not work on your keyboard layout, use a letter chord instead.
 Remove the helper from **Manage capture** > **Access** > **Advanced**.
 
