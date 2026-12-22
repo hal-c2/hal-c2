@@ -628,14 +628,24 @@ defmodule HalC2.Steps.Orchestration.Threads do
     |> ok!()
   end
 
-  step "thread {string} has no last visit", %{args: [thread]} = context do
+  # Its one turn is still running: nothing has finished that could be unread.
+  step "thread {string} exists in {string} and has no completed run",
+       %{args: [thread, project]} = context do
+    context |> World.named_thread(thread, project) |> World.add_run(thread, "running")
+  end
+
+  step "thread {string} was last visited just before its latest turn finished",
+       %{args: [thread]} = context do
     assert {:ok, _} = context.reply
-    assert World.thread(context, thread)["lastVisitedAt"] == nil
+    completed = World.latest_run(context, thread)["completedAt"]
+    expected = HalC2.Projection.JS.iso(HalC2.Projection.JS.epoch_ms(completed) - 1)
+    assert World.thread(context, thread)["lastVisitedAt"] == expected
     context
   end
 
   step "a thread-marked-unread event is recorded", context do
-    assert %{"s" => %{"lastVisitedAt" => nil}} = last_thread_patch(context, context.thread)
+    visited = World.thread(context, context.thread)["lastVisitedAt"]
+    assert %{"s" => %{"lastVisitedAt" => ^visited}} = last_thread_patch(context, context.thread)
     context
   end
 

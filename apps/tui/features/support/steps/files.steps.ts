@@ -16,6 +16,7 @@ import { project, shell } from "../fakeClient.ts";
 import { PREVIEW_FILES } from "../filePreviewFixtures.ts";
 import { chooseCommand } from "../threadUi.ts";
 import { plannerViewOpener } from "./planner.steps.ts";
+import { reviewLinkOpener } from "./plugins-code-review-reviews.steps.ts";
 import { spacePageOpener } from "./space.steps.ts";
 import { openRevertPicker } from "./timeline.steps.ts";
 import { boot, findObject, pressKey, settle, useClient, type World } from "../world.ts";
@@ -304,6 +305,8 @@ step("the user opens {string}", (ctx: FilesWorld, label: string) => {
   if (page) return page();
   const view = plannerViewOpener(ctx, label);
   if (view) return view();
+  const link = reviewLinkOpener(ctx, label);
+  if (link) return link();
   // The files the viewer renders (files-viewer.steps.ts) are in the workspace when asked for.
   const preview = PREVIEW_FILES[label];
   if (preview) ctx.files = { ...(ctx.files ?? DEFAULT_FILES()), [label]: preview.contents };

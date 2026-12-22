@@ -206,7 +206,7 @@ Feature: In-app preview browser
       Then the thread has a new idle tab
       And the tab fills the space it is given
 
-    @desktop @tui @backlog-tui
+    @desktop @tui
     Scenario Outline: A typed address gets the web scheme that fits the host it names
       When a client opens a browser tab for the thread at "<typed>"
       Then the thread has a new tab loading "<loaded>"
@@ -217,7 +217,7 @@ Feature: In-app preview browser
         | 127.0.0.1:8080 | http://127.0.0.1:8080 |
         | example.com    | https://example.com   |
 
-    @desktop @tui @backlog-tui
+    @desktop @tui
     Scenario: A typed address with a scheme other than web is refused
       When a client opens a browser tab for the thread at "ftp://example.com/file"
       Then no tab opens
@@ -2830,7 +2830,7 @@ Feature: In-app preview browser
 
     # The phone and the TUI have no in-app browser; a page they open goes to
     # the system's browser.
-    @mobile @tui @backlog-mobile @backlog-tui
+    @mobile @tui @backlog-mobile
     Scenario: The phone and the terminal open pages in the system's browser
       Given a thread with a browser tab at "http://localhost:5173"
       When the user opens the tab

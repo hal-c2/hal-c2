@@ -325,9 +325,14 @@ Feature: Organizing threads in the engine
     Examples:
       | state                                  | until          |
       | waits for an approval                  | tomorrow 09:00 |
-      | waits for an answer to a question      | tomorrow 09:00 |
       | has a queued run that has not started  | tomorrow 09:00 |
       | is idle                                | a past time    |
+
+    # Upstream #20058: a question waits in the snoozed thread (threads/snooze.feature).
+    @dropped
+    Examples:
+      | state                                  | until          |
+      | waits for an answer to a question      | tomorrow 09:00 |
 
   # The desktop and the TUI hide the action too, the phone not yet (archive-delete.feature).
   # A run still preparing its workspace is cancelled instead.
