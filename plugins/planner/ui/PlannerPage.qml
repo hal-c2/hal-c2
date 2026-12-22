@@ -2073,10 +2073,8 @@ Item {
                                 // the run waits for a free one.
                                 StatusIcon {
                                     visible: entry.modelData.status === "running" || entry.modelData.status === "queued"
-                                    name: "circle-dashed"
-                                    motion: entry.modelData.status === "running" ? "spin" : "pulse"
+                                    agentState: entry.modelData.status === "running" ? "working" : "queued"
                                     size: Theme.icon.sm
-                                    color: entry.modelData.status === "running" ? page.infoColor : page.muted
                                 }
 
                                 Text {

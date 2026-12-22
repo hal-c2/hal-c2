@@ -172,10 +172,8 @@ Rectangle {
             // breathes while it waits for a free reviewer.
             StatusIcon {
                 visible: header.status === "queued" || header.status === "running" || header.status === "publishing" || header.publishing
-                name: "circle-dashed"
-                motion: header.status === "queued" ? "pulse" : "spin"
+                agentState: header.status === "queued" ? "queued" : "working"
                 size: Theme.icon.sm
-                color: header.status === "queued" ? header.muted : Theme.palette.color("info", "#3b82f6")
             }
 
             Text {

@@ -153,10 +153,8 @@ Rectangle {
             StatusIcon {
                 Layout.alignment: Align.VCenter
                 visible: header.status === "queued" || header.status === "running" || header.applying
-                name: "circle-dashed"
-                motion: header.status === "queued" ? "pulse" : "spin"
+                agentState: header.status === "queued" ? "queued" : "working"
                 size: Theme.icon.sm
-                color: header.status === "queued" ? header.muted : Theme.palette.color("info", "#3b82f6")
             }
 
             Text {

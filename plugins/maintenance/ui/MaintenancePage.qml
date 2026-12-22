@@ -280,10 +280,8 @@ Item {
 
                         StatusIcon {
                             visible: run.status === "running" || run.status === "publishing"
-                            name: "circle-dashed"
-                            motion: "spin"
+                            agentState: "working"
                             size: Theme.icon.sm
-                            color: Theme.palette.color("info", "#3b82f6")
                         }
 
                         Text {

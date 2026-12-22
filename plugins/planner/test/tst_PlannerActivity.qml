@@ -142,7 +142,7 @@ Item {
             const walk = item => {
                 if (!item.visible)
                     return;
-                if (item.motion !== undefined && item.name === "circle-dashed")
+                if (item.motion !== undefined && item.agentState !== undefined)
                     found.push(item.motion);
                 for (const child of item.children)
                     walk(child);
