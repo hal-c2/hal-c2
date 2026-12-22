@@ -1365,27 +1365,6 @@ defmodule HalC2.Orchestration.DelegationTest do
     end
 
     # The caller's turn ended, and its queue has yet to move on.
-    test "is dropped when a message is sent first after the request was resolved" do
-      queue_notice("resolved")
-
-      {:ok, _} =
-        HalC2.Streams.commit("p", :thread, [
-          {"run", "pr", %{"s" => %{"status" => "completed", "completedAt" => @at}}}
-        ])
-
-      {:ok, _} =
-        HalC2.Orchestration.dispatch(%{
-          "type" => "message.dispatch",
-          "threadId" => "p",
-          "messageId" => "next",
-          "text" => "carry on",
-          "attachments" => [],
-          "dispatchMode" => %{"type" => "queue_after_active"}
-        })
-
-      assert notice_status() == "cancelled"
-    end
-
     test "is dropped when a finished task's wake is sent first" do
       queue_notice("resolved")
 

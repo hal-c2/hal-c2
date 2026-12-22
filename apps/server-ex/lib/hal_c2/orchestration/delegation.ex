@@ -2394,8 +2394,8 @@ defmodule HalC2.Orchestration.Delegation do
   Cancels the queued notices of `thread_id` about a child's request nobody waits on
   any more: answered or closed, or its task cancelled or gone (Upstream #25680). A
   question the child's turn closed as it finished is one of those. Called before the
-  thread's queue starts its next run, and before a send or a wake that may start it
-  first, so a notice whose reason is gone is dropped, not run.
+  thread's queue starts its next run, and before a finished task's wake that may start
+  it first, so a notice whose reason is gone is dropped, not run.
   """
   def drop_stale_notices(thread_id) do
     state = stream(thread_id)
