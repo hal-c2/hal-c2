@@ -21,6 +21,7 @@ import {
 import { focusPanel } from "../gitWorld.ts";
 import { hasMcPlugins, republish, turnedOff } from "../mcPluginWorld.ts";
 import {
+  ENVIRONMENT_ID,
   addProject,
   addThread,
   autoSettleSweep,
@@ -848,6 +849,17 @@ step(
           : workspaceOf(ctx, thread);
     return expectClipboard(ctx, value);
   },
+);
+
+step('the user runs "Copy thread link" for {string}', async (ctx: ThreadsWorld, title: string) => {
+  ctx.subject = title;
+  await fromMenu(ctx, title, "Copy thread link");
+});
+
+step(
+  "the clipboard holds the link to {string} by its environment and id",
+  (ctx: World, title: string) =>
+    expectClipboard(ctx, `hal-c2://thread/${ENVIRONMENT_ID}/${threadNamed(ctx, title).id}`),
 );
 
 step("the clipboard holds the id of {string}", (ctx: World, title: string) =>

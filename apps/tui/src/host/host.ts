@@ -344,6 +344,7 @@ export function createHost(options: HostOptions): Host {
   let popoverRows = 0;
   let settlementSupported = false;
   let autoSettleOptOutSupported = false;
+  let environmentId: string | null = null;
   let scrollTop = 0;
   // PgUp / PgDn on a pane that scrolls itself (settings, the diff): the brick
   // named by `pane` scrolls by `by` rows each time `seq` changes.
@@ -1797,6 +1798,7 @@ export function createHost(options: HostOptions): Host {
     restingMode,
     settlementSupported: () => settlementSupported,
     autoSettleOptOutSupported: () => autoSettleOptOutSupported,
+    environmentId: () => environmentId,
     copyToClipboard: options.copyToClipboard,
     offline: () => offline(),
     now,
@@ -1850,6 +1852,7 @@ export function createHost(options: HostOptions): Host {
   // The composer loads the new-thread defaults itself; this is the settlement flag.
   const ready = client.getServerConfig().then(
     (config) => {
+      environmentId = config.environment?.environmentId ?? null;
       settlementSupported = config.environment?.capabilities?.threadSettlement === true;
       autoSettleOptOutSupported = config.environment?.capabilities?.threadAutoSettleOptOut === true;
       publishSidebar();
