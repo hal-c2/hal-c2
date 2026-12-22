@@ -33,8 +33,13 @@ before the split, which reads a parent as all of its children. So an exact grant
 withholds a child written `exact:<parent>`, a name that MC does not know and so
 denies, and the socket's state version moved with it, so going back in place closes
 sockets instead of reading their grants. An MC that routes a call elsewhere checks the
-caller's grant itself first, as the destination may be older; a settings write is
-the exception, compared with the destination's settings there (#3387).
+caller's grant itself first, as the destination may be older. A settings write is
+the exception: what it needs depends on the destination's settings, which may change
+before the write lands, so only the destination can compare them. A caller without
+`providers:manage` is therefore sent there without `orchestration:operate`, which a
+current MC never asks of a settings write and an older one always does, so the older
+one refuses. A scope split from another parent later needs the same care for any call
+whose scopes only its destination can tell.
 
 The access read model contains pairing metadata, never recoverable pairing
 secrets. Only the creation response returns the raw credential. Otherwise read
