@@ -514,7 +514,14 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
   const target = (id: string) =>
     machines.find((m) => m.id === id)?.local === false ? id : undefined;
   const projects = () => host.store.getState().shell?.projects ?? [];
-  const projectTitle = (id: string) => projects().find((project) => project.id === id)?.title ?? id;
+  /**
+   * The merged shell names a project on this machine by its own id and one on another machine
+   * `${machineId}:${projectId}`; a task carries its own MC's id.
+   */
+  const shellProjectKey = (machine: string, projectId: string) =>
+    machines.find((m) => m.id === machine)?.local === false ? `${machine}:${projectId}` : projectId;
+  const projectTitle = (machine: string, id: string) =>
+    projects().find((project) => project.id === shellProjectKey(machine, id))?.title ?? id;
 
   const openLinked = () => {
     const listing = listings.get(selectedId());
@@ -1061,7 +1068,6 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
     if (!editor) return;
     const open = editor;
     const draft = open.draft;
-    const here = machines.find((machine) => machine.id === open.machineId)?.local !== false;
     const needle = query.toLowerCase();
     const done = () => {
       picked();
@@ -1081,7 +1087,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
     }));
     // The merged shell names another machine's projects `${machineId}:${projectId}` and carries
     // that machine's threads under them; the task's project is its own MC's id.
-    const projectKey = here ? draft.projectId : `${open.machineId}:${draft.projectId}`;
+    const projectKey = shellProjectKey(open.machineId, draft.projectId);
     for (const thread of host.store.getState().shell?.threads ?? []) {
       if (thread.projectId !== projectKey || thread.archivedAt) continue;
       if (!thread.title.toLowerCase().includes(needle)) continue;
@@ -1147,7 +1153,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       kind: "row",
       id: "field-project",
       label: "Project",
-      value: projectTitle(draft.projectId) || "—",
+      value: projectTitle(open.machineId, draft.projectId) || "—",
       // Another machine's projects are not listed here; its task keeps its project.
       ...(here
         ? {
@@ -1550,7 +1556,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       items.push({
         kind: "note",
         indent: 2,
-        text: `${projectTitle(task.projectId)} · ${task.prompt}`,
+        text: `${projectTitle(selectedId(), task.projectId)} · ${task.prompt}`,
       });
       if (task.enabled && task.triggerError) {
         items.push({ kind: "note", indent: 2, text: task.triggerError, tone: "error" });
