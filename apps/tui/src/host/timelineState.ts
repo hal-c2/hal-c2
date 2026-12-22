@@ -1279,7 +1279,15 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
   if (wrapped)
     return [
       line(toolRow(entry, ctx, { label: workLogLabel(entry), preview: null })),
-      ...wrapped.map((row) => line(styled(chunk(`    ${row}`, { fg: ctx.palette.error })))),
+      ...wrapped.map((row) =>
+        line(
+          styled(
+            chunk(`    ${row}`, {
+              fg: entry.tone === "error" ? ctx.palette.error : ctx.palette.dim,
+            }),
+          ),
+        ),
+      ),
     ];
   if (entry.childThreadId)
     return [line(text, "thread.open", { key: threadKey(entry.childThreadId) })];
@@ -1363,11 +1371,18 @@ function toolImageLines(
 /** Most rows an error's detail takes; a longer one ends in a line saying the rest is cut. */
 const ERROR_DETAIL_ROWS = 40;
 
-/** The rows of an error's detail when the row's own line would clip it; null when it fits. */
+/** A notice the MC titled (`HalC2.ProjectEnvironment`'s, say): its message is there to be read whole. */
+const isTitledNotice = (entry: WorkLogEntry) =>
+  entry.item?.type === "system_notice" && typeof entry.item.title === "string";
+
+/**
+ * The rows of an error's or a titled notice's detail when the row's own line would clip it;
+ * null when it fits.
+ */
 function errorDetailRows(entry: WorkLogEntry, ctx: RowContext): string[] | null {
   const detail = entry.detail?.trim();
-  if (entry.tone !== "error" || !detail || entry.command || entry.childThreadId || entry.diff)
-    return null;
+  if (entry.tone !== "error" && !isTitledNotice(entry)) return null;
+  if (!detail || entry.command || entry.childThreadId || entry.diff) return null;
   const fits =
     !detail.includes("\n") &&
     Bun.stringWidth(detail) <=
