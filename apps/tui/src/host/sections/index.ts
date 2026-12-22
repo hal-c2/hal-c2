@@ -17,6 +17,7 @@ import { resourceMonitorSection } from "./resourceMonitor.ts";
 import { sandboxesSection } from "./sandboxes.ts";
 import { scheduledTasksSection } from "./scheduledTasks.ts";
 import { sourceControlSection } from "./sourceControl.ts";
+import { textGenerationSection } from "./textGeneration.ts";
 
 /** The settings pages the terminal has, in the order the palette lists them. */
 import { storageSection } from "./storage.ts";
@@ -68,6 +69,7 @@ export function registerSettingsSections(
   sections.register("subagents", subagentsSection);
   sections.register("pullRequestWakes", pullRequestWakesSection);
   sections.register("autoSettle", autoSettleSection);
+  sections.register("textGeneration", textGenerationSection);
   sections.register("sandboxes", sandboxesSection);
   sections.register("diagnostics", diagnosticsSection);
   sections.register("resourceMonitor", resourceMonitorSection);

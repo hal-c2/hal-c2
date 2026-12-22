@@ -545,8 +545,8 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
         const action = value as PullRequestAction;
         // A host that names no method for an action it offers uses its own default.
         if (action === "merge" || action === "enable-auto-merge") {
-          const methods = (["merge", "squash", "rebase"] as const).filter(
-            (method) => detail.mergeCapabilities[method],
+          const methods = (["merge", "squash", "rebase", "fast-forward"] as const).filter(
+            (method) => detail.mergeCapabilities[method] === true,
           );
           if (methods.length === 0) return runPullRequestAction(entry, action);
           kit.menu({

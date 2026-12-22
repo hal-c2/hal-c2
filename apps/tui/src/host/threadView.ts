@@ -988,7 +988,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         status === "loading"
           ? "loading…"
           : status === "error"
-            ? "failed to load diff"
+            ? `failed to load diff${diff.text ? `: ${diff.text}` : ""}`
             : status === "empty"
               ? "no changes in this turn"
               : "",
@@ -1029,9 +1029,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         diff = { ...diff, text, status: text.trim().length > 0 ? "ready" : "empty" };
         publishDiff();
       },
-      () => {
+      (error) => {
         if (id !== diffRequest || !diff.open) return;
-        diff = { ...diff, status: "error" };
+        diff = { ...diff, status: "error", text: errorText(error) };
         publishDiff();
       },
     );

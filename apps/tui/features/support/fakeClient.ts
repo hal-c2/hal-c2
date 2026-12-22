@@ -380,12 +380,13 @@ export function fakeClient({
     },
     joinRefusal: null,
     version: null,
+    label: "This machine",
     updateRefusals: {},
   };
   const clusterStatus = (): ClusterStatus => ({
     clustered: true,
     id: "env-local",
-    label: "This machine",
+    label: cluster.label,
     mc: "hal-c2-env-local",
     addresses: ["192.168.1.20:47730"],
     ...(cluster.version === null ? {} : { version: cluster.version }),
@@ -760,6 +761,8 @@ export interface FakeCluster {
   joinRefusal: string | null;
   /** The version this machine runs, null when the MC does not say. */
   version: string | null;
+  /** The name this machine goes by (`HalC2.Environment.label/0`). */
+  label: string;
   /** Why a member cannot take this machine's version, by label. */
   updateRefusals: Record<string, string>;
 }
