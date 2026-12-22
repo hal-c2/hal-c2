@@ -91,17 +91,25 @@ defmodule HalC2.Subprocess do
   @doc """
   Starts `cmd`. A one-argument `cmd` receives the durable directory before launch, or
   `nil` for an owned process, and returns the argv; launch files can be made there first.
+  An Omarchy dispatcher that is to find the CLI that works must be named in a list.
+  `:cli` is that CLI, as `HalC2.ProviderCli.starting/2` gave it when the start began.
   """
   @spec start(command, keyword) :: {:ok, t} | {:error, term}
   def start(cmd, opts \\ []) do
     {durable, opts} = Keyword.pop(opts, :durable)
     {contain, opts} = Keyword.pop(opts, :contain)
+    {cli, opts} = Keyword.pop(opts, :cli)
     contain = if opts[:sandbox], do: nil, else: contain
+    # Before the agent sandbox wraps the program, which shows it what is on its PATH.
+    opts = if is_list(cmd), do: finding_cli(cmd, opts, cli), else: opts
 
     with {:ok, cmd, opts} <- contained(cmd, opts, contain),
          {:ok, sub} <- start(cmd, opts, durable, contain),
          do: still_open(sub, contain)
   end
+
+  defp finding_cli(cmd, opts, cli),
+    do: Keyword.put(opts, :env, HalC2.ProviderCli.env(cmd, Enum.to_list(opts[:env] || []), cli))
 
   # A review that closed after its program's listener opened, before the program ran:
   # its close deletes the binding before `kill_thread/2` lists the thread's programs, so
@@ -130,7 +138,7 @@ defmodule HalC2.Subprocess do
         opts =
           Keyword.put(opts, :agent_sandbox, if(contain, do: Map.get(contain, :key), else: "off"))
 
-        start_durable(durable, cmd, with_scrubbed_env(cmd, opts))
+        start_durable(durable, cmd, with_scrubbed_env(opts))
 
       true ->
         with {:ok, sub} <- start_owned(cmd, opts) do
@@ -306,9 +314,8 @@ defmodule HalC2.Subprocess do
   # its say.
   @scrubbed_env_prefixes ~w(HAL_C2_ RELEASE_)
 
-  defp with_scrubbed_env(cmd, opts) do
+  defp with_scrubbed_env(opts) do
     caller = Enum.to_list(opts[:env] || [])
-    caller = if is_list(cmd), do: HalC2.ProviderCli.env(cmd, caller), else: caller
     given = MapSet.new(Enum.map(caller, fn {name, _value} -> to_string(name) end))
 
     blanked =
@@ -335,7 +342,7 @@ defmodule HalC2.Subprocess do
 
   defp start_owned(cmd, opts) do
     cmd = if is_function(cmd, 1), do: cmd.(nil) |> spawn_command(), else: spawn_command(cmd)
-    opts = with_scrubbed_env(cmd, opts)
+    opts = with_scrubbed_env(opts)
     {prefix, opts} = Keyword.pop(opts, :stderr_prefix)
     {tail?, opts} = Keyword.pop(opts, :stderr_tail, false)
     {scope?, opts} = Keyword.pop(opts, :scope, true)

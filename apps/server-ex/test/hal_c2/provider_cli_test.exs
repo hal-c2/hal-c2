@@ -2,13 +2,13 @@ defmodule HalC2.ProviderCliTest do
   use ExUnit.Case, async: false
 
   alias HalC2.ProviderCli
-  alias HalC2.Test.Env
+  alias HalC2.Test.{Dispatcher, Env}
 
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
     dirs = for name <- ["one", "two"], do: Path.join(dir, name)
-    Env.put_system("PATH", Enum.join(dirs ++ [System.get_env("PATH")], ":"))
+    Env.put_system("PATH", Dispatcher.path(dirs))
     ProviderCli.forget()
     :ok
   end
@@ -151,7 +151,7 @@ defmodule HalC2.ProviderCliTest do
 
     # Its own --version is no measure: it answers with whatever copy it finds first.
     assert ProviderCli.command("claudeAgent", ["claude"]) == [dispatcher]
-    assert ProviderCli.target(dispatcher) == second
+    assert ProviderCli.target("claudeAgent", dispatcher) == second
 
     assert {:ok, %{"path" => path, "skipped" => _}} =
              ProviderCli.status("claudeAgent", [dispatcher])
@@ -201,6 +201,15 @@ defmodule HalC2.ProviderCliTest do
     {:ok, %{reader: reader}} = HalC2.Subprocess.start([dispatcher], env: env, scope: false)
     assert_receive {:subprocess_lines, ^reader, ["own"]}, 5_000
 
+    # Settings, an update and the check for a replaced file mean that copy too.
+    own = Path.join(own, "claude")
+    assert ProviderCli.target("work", dispatcher) == own
+    assert ProviderCli.status("work", [dispatcher]) == {:ok, ProviderCli.binary(own, [])}
+    assert HalC2.ProviderUpdates.executable("claudeAgent", "work") == own
+
+    assert HalC2.Codex.Installation.fingerprint("work", [dispatcher]) ==
+             HalC2.Codex.Installation.fingerprint("work", [own])
+
     # A project's PATH is no instance's: the copy that runs still goes ahead there.
     project = [{"PATH", path <> ":/project"}]
     assert ProviderCli.env([dispatcher], project) != project
@@ -231,20 +240,73 @@ defmodule HalC2.ProviderCliTest do
     refute path =~ Path.dirname(codex)
   end
 
+  test "a start through the dispatcher runs the copy it is judged by, whatever is chosen since",
+       %{tmp_dir: dir} do
+    dispatcher = dispatcher(dir, "claude")
+    first = cli(dir, "one/claude", "[ \"$1\" = --version ] || echo one")
+    second = cli(dir, "two/claude", "[ \"$1\" = --version ] || echo two")
+    [one, other] = for _ <- 1..2, do: ProviderCli.starting("claudeAgent", [dispatcher])
+
+    assert ProviderCli.failover(other, died("out of memory")) == :next
+    assert ProviderCli.target("claudeAgent", dispatcher) == second
+
+    {:ok, %{reader: reader}} = HalC2.Subprocess.start([dispatcher], cli: one, scope: false)
+    assert_receive {:subprocess_lines, ^reader, ["one"]}, 5_000
+    assert one.cli == first
+
+    # A start that notes another CLI, as an agent's that runs through this one, does not.
+    env = ProviderCli.env([dispatcher], [], %{cli: "/opt/bridge/agent", id: nil})
+    assert env == ProviderCli.env([dispatcher], [])
+  end
+
+  defmodule Bare do
+    # An agent sandbox's driver that shows what it was given and contains nothing.
+    def proxy_port(_spec), do: 1
+
+    def wrap(argv, env, %{test: test}) do
+      send(test, {:wrapped, argv, Map.new(env)["PATH"]})
+      argv
+    end
+  end
+
+  test "a dispatcher in an agent sandbox runs the chosen copy", %{tmp_dir: dir} do
+    dispatcher = dispatcher(dir, "claude")
+    cli(dir, "one/claude", "exit 1")
+    second = cli(dir, "two/claude", "[ \"$1\" = --version ] || echo two")
+
+    spec = %{
+      driver: Bare,
+      hosts: [],
+      endpoint: nil,
+      ssh: false,
+      review: false,
+      provider: "claudeAgent",
+      workspace: dir,
+      writable: [],
+      test: self()
+    }
+
+    {:ok, %{reader: reader}} =
+      HalC2.Subprocess.start([dispatcher], contain: spec, scope: false)
+
+    assert_receive {:wrapped, [^dispatcher], path}, 5_000
+    assert [_dispatchers, chosen | _] = String.split(path, ":")
+    assert chosen == Path.dirname(second)
+    assert_receive {:subprocess_lines, ^reader, ["two"]}, 5_000
+  end
+
+  test "a one-off run past env -u takes the dispatcher to the chosen copy", %{tmp_dir: dir} do
+    dispatcher = dispatcher(dir, "claude")
+    cli(dir, "one/claude", "exit 1")
+    cli(dir, "two/claude", "[ \"$1\" = --version ] || echo two")
+
+    assert HalC2.TextGeneration.run_cli(["env", "-u", "B", dispatcher], dir, "") == {:ok, "two\n"}
+  end
+
   # Omarchy's own, less the account: the next CLI of its name on the PATH.
   defp dispatcher(dir, name) do
-    dispatchers = Path.join(dir, "omarchy/agent-accounts/bin")
-
-    path =
-      cli(dispatchers, name, """
-      IFS=:
-      for dir in $PATH; do
-        [ "$dir" = "#{dispatchers}" ] || [ ! -x "$dir/#{name}" ] || exec "$dir/#{name}" "$@"
-      done
-      exit 127
-      """)
-
-    Env.put_system("PATH", "#{dispatchers}:#{System.get_env("PATH")}")
+    path = Dispatcher.write(dir, name)
+    Env.put_system("PATH", "#{Path.dirname(path)}:#{System.get_env("PATH")}")
     path
   end
 

@@ -984,7 +984,7 @@ defmodule HalC2.ProviderUpdates do
         else: HalC2.Claude.Provider.command(instance)
 
     case command do
-      [command | _] -> installed(command)
+      [command | _] -> installed(instance, command)
       _ -> nil
     end
   end
@@ -995,7 +995,9 @@ defmodule HalC2.ProviderUpdates do
         nil
 
       path ->
-        if Path.type(path) == :absolute, do: HalC2.ProviderCli.target(path), else: installed(path)
+        if Path.type(path) == :absolute,
+          do: HalC2.ProviderCli.target(instance, path),
+          else: installed(instance, path)
     end
   end
 
@@ -1003,23 +1005,23 @@ defmodule HalC2.ProviderUpdates do
   def executable("grok", instance) do
     case HalC2.Acp.binary_path(instance) do
       nil -> nil
-      path -> installed(path)
+      path -> installed(instance, path)
     end
   end
 
   def executable("pi", instance) do
     case HalC2.Acp.binary_path(instance) do
       nil -> nil
-      path -> installed(path)
+      path -> installed(instance, path)
     end
   end
 
   def executable(_driver, _instance), do: nil
 
   # The CLI itself, past an Omarchy dispatcher: what an installer put there.
-  defp installed(command) do
+  defp installed(instance, command) do
     path = System.find_executable(command)
-    path && HalC2.ProviderCli.target(path)
+    path && HalC2.ProviderCli.target(instance, path)
   end
 
   # Provider entries cache the version of each executable; an update makes the

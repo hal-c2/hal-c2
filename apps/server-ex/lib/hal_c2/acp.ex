@@ -1519,7 +1519,9 @@ defmodule HalC2.Acp do
     output =
       with task =
              Task.async(fn ->
-               System.cmd(HalC2.ProviderCli.target(path), ["--version"], stderr_to_stdout: true)
+               System.cmd(HalC2.ProviderCli.target(id, path), ["--version"],
+                 stderr_to_stdout: true
+               )
              end),
            {:ok, {out, _status}} <- Task.yield(task, 5_000) || Task.shutdown(task) do
         String.downcase(out)
@@ -1631,7 +1633,7 @@ defmodule HalC2.Acp do
   # missing, unusable, slow or broken, each say so. The check is given ten
   # seconds: a healthy CLI that starts slowly is not unavailable.
   defp check_version(id, "pi", entry) do
-    bin = HalC2.ProviderCli.target(binary(id, "pi", entry, "pi"))
+    bin = HalC2.ProviderCli.target(id, binary(id, "pi", entry, "pi"))
 
     case System.find_executable(bin) do
       nil ->
@@ -1671,7 +1673,7 @@ defmodule HalC2.Acp do
   defp check_version(id, "muse", entry) do
     result =
       with path when is_binary(path) <-
-             find_executable(HalC2.ProviderCli.target(binary(id, "muse", entry, "muse"))) ||
+             find_executable(HalC2.ProviderCli.target(id, binary(id, "muse", entry, "muse"))) ||
                :missing,
            task =
              Task.async(fn ->
@@ -1715,7 +1717,9 @@ defmodule HalC2.Acp do
 
     result =
       with path when is_binary(path) <-
-             System.find_executable(HalC2.ProviderCli.target(binary(id, "grok", entry, "grok"))) do
+             System.find_executable(
+               HalC2.ProviderCli.target(id, binary(id, "grok", entry, "grok"))
+             ) do
         grok_version(path, env, timeout)
       else
         _ -> :failed
@@ -2348,7 +2352,7 @@ defmodule HalC2.Acp do
 
   defp run_agent(id, {command, started}, env, cwd, fun, last_words, opts) do
     trapping(last_words, fn ->
-      conn_opts = [cmd: command, handler: self(), cd: cwd, env: env, dialect: :v2]
+      conn_opts = [cmd: command, handler: self(), cd: cwd, env: env, cli: started, dialect: :v2]
 
       conn_opts =
         if last_words,

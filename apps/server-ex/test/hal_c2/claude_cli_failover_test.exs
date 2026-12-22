@@ -3,7 +3,9 @@ defmodule HalC2.ClaudeCliFailoverTest do
   # opening and end is counted for (`HalC2.ProviderCli`).
   use ExUnit.Case, async: false
 
+  alias HalC2.Orchestration
   alias HalC2.ProviderCli
+  alias HalC2.StreamState
   alias HalC2.Test.Env
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
@@ -120,6 +122,42 @@ defmodule HalC2.ClaudeCliFailoverTest do
     World.await_runs(context, @thread, ["completed"], 20_000)
 
     assert ProviderCli.unproven?(ProviderCli.starting("claudeAgent", [one]))
+  end
+
+  test "a carried session is waited for once, by a copy that has yet to show it works",
+       %{context: context, fake: fake, one: one, two: two, tmp_dir: dir} do
+    # Longer than the test: a second wait for the same answer would never end in it.
+    Env.put_app(:claude_opening_ms, 600_000)
+    for path <- [one, two], do: cli(path, "exec '#{fake}' \"$@\"")
+    context = World.launch_on(context, @thread, "claudeAgent", "hello")
+    World.await_runs(context, @thread, ["completed"], 20_000)
+    release_claude(context)
+
+    thread_id = World.thread_id(context, @thread)
+    state = HalC2.Streams.state(thread_id)
+    [provider_thread] = StreamState.list(state, "provider-thread")
+
+    session = %{
+      "driver" => "claudeAgent",
+      "path" => Path.join(dir, "carried.jsonl"),
+      "from" => "elsewhere"
+    }
+
+    carried =
+      Orchestration.upsert(
+        state,
+        "provider-thread",
+        provider_thread["id"],
+        &Map.merge(&1, %{"nativeThreadRef" => nil, "carriedSession" => session})
+      )
+
+    {:ok, _} = HalC2.Streams.commit(thread_id, :thread, [carried])
+
+    # An update of the copy, which has opened nothing yet.
+    cli(one, "exec '#{fake}' \"$@\" # updated")
+    World.post_message(context, @thread, "go on")
+    World.await_runs(context, @thread, ["completed", "completed"], 20_000)
+    assert session["path"] in last_argv(context)
   end
 
   # A `claude` that answers `--version`, then runs `body`.

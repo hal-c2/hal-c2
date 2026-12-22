@@ -37,7 +37,8 @@ ExUnit.start(
 # Keep the MC's git include, if we run inside one, out of the tests.
 HalC2.Test.GitEnv.scrub()
 # The live tests keep the sign-in they were started with (`mix test --include claude`).
-unless :claude in ExUnit.configuration()[:include], do: HalC2.Test.ClaudeEnv.scrub()
+unless Enum.any?(ExUnit.configuration()[:include], &(&1 == :claude or match?({:claude, _}, &1))),
+  do: HalC2.Test.ClaudeEnv.scrub()
 
 # `tmp` holds the tests' scratch folders and sits inside the checkout: git must not find
 # the checkout from them, or a git action under test would commit and push the developer's work.

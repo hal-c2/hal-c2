@@ -265,6 +265,7 @@ defmodule HalC2.Pi do
              handler: self(),
              cd: cwd,
              env: env,
+             cli: started,
              dialect: :pi,
              program: "pi",
              stderr_tail: true

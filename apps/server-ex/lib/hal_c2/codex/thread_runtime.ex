@@ -306,7 +306,7 @@ defmodule HalC2.Codex.ThreadRuntime do
        # `connect/2`; `:unknown` after a hot update of a runtime that predates the field.
        # Apart from `instance`, which is the resolved one a turn's quota belongs to.
        conn_instance: nil,
-       # Which Codex the app-server was started from (`HalC2.Codex.Installation.fingerprint/1`).
+       # Which Codex the app-server was started from (`HalC2.Codex.Installation.fingerprint/2`).
        conn_binary: nil,
        native_thread_id: nil,
        # The settings the native thread was last opened with (`thread_params/2`): an
@@ -1887,7 +1887,7 @@ defmodule HalC2.Codex.ThreadRuntime do
        |> Map.merge(%{
          conn: conn,
          conn_instance: instance,
-         conn_binary: HalC2.Codex.Installation.fingerprint(cmd),
+         conn_binary: HalC2.Codex.Installation.fingerprint(instance, cmd),
          sandboxed: true
        })}
     else
@@ -1913,7 +1913,7 @@ defmodule HalC2.Codex.ThreadRuntime do
              HalC2.Codex.Provider.app_server_env(home ++ env),
              cmd ++ args
            ),
-         binary = HalC2.Codex.Installation.fingerprint(cmd),
+         binary = HalC2.Codex.Installation.fingerprint(instance, cmd),
          # In an agent sandbox no other copy takes over.
          started =
            if(Map.get(turn, :contain) == nil, do: HalC2.ProviderCli.starting(instance, cmd)),
@@ -1924,6 +1924,7 @@ defmodule HalC2.Codex.ThreadRuntime do
               handler: self(),
               cd: turn.cwd,
               env: env,
+              cli: started,
               log: turn.ids.thread,
               durable: turn.ids.thread,
               # The agent sandbox the project asks for (`HalC2.AgentSandbox`), or nil.
@@ -1995,8 +1996,13 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp current_binary?(%{sandboxed: true}), do: true
 
   defp current_binary?(state) do
+    instance = state.conn_instance
+
     current =
-      HalC2.Codex.Installation.fingerprint(HalC2.Codex.Installation.command(state.conn_instance))
+      HalC2.Codex.Installation.fingerprint(
+        instance,
+        HalC2.Codex.Installation.command(instance)
+      )
 
     case Map.get(state, :conn_binary, :unknown) do
       ^current ->

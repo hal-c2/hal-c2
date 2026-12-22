@@ -53,6 +53,7 @@ defmodule HalC2.JsonRpc.Connection do
           | {:dialect, JsonRpc.dialect()}
           | {:cd, String.t()}
           | {:env, [{String.t(), String.t()}]}
+          | {:cli, HalC2.ProviderCli.start() | nil}
           | {:log, String.t() | nil}
           | {:stderr_prefix, String.t() | nil}
           | {:stderr_tail, boolean | :whole}
@@ -246,6 +247,7 @@ defmodule HalC2.JsonRpc.Connection do
           Keyword.take(opts, [
             :cd,
             :env,
+            :cli,
             :stderr_prefix,
             :stderr_tail,
             :durable,

@@ -575,12 +575,41 @@ defmodule HalC2.ClaudeProviderTest do
 
     File.chmod!(dispatcher, 0o755)
     on_path([Path.dirname(dispatcher), dir])
-    assert HalC2.ProviderCli.target(dispatcher) == target
+    assert HalC2.ProviderCli.target("claudeAgent", dispatcher) == target
 
     key = {"claudeAgent", target, 7}
     on_exit(fn -> Provider.forget_auth(["claudeAgent"]) end)
     assert Provider.auth_claim(key, 1)
     Provider.land_auth_read(key, "claudeAgent", target, 1)
+    assert {:signed_out, _at} = Provider.auth_lookup(key)
+  end
+
+  test "a sign-in read of a copy passed over since still asks that copy, as the dispatcher's account",
+       %{tmp_dir: dir} do
+    dispatcher = HalC2.Test.Dispatcher.write(dir, "claude", "export ACCOUNT=work")
+    [first, second] = for name <- ["first", "second"], do: Path.join([dir, name, "claude"])
+
+    script(first, """
+    [ "$1" = --version ] && { echo "2.1.0 (Claude Code)"; exit 0; }
+    [ "$ACCOUNT" = work ] && echo '{"loggedIn": false}'
+    """)
+
+    script(second, """
+    [ "$1" = --version ] && { echo "2.1.0 (Claude Code)"; exit 0; }
+    echo '{"loggedIn": true}'
+    """)
+
+    on_path([Path.dirname(dispatcher), Path.dirname(first), Path.dirname(second)])
+    key = {"claudeAgent", first, 7}
+    on_exit(fn -> Provider.forget_auth(["claudeAgent"]) end)
+    assert Provider.auth_claim(key, 1)
+
+    died = {:shutdown, {:exited, 1, "Error: Cannot find module"}}
+    started = HalC2.ProviderCli.starting("claudeAgent", [dispatcher])
+    assert started.cli == first
+    assert HalC2.ProviderCli.failover(started, died) == :next
+
+    Provider.land_auth_read(key, "claudeAgent", first, 1)
     assert {:signed_out, _at} = Provider.auth_lookup(key)
   end
 
@@ -605,6 +634,12 @@ defmodule HalC2.ClaudeProviderTest do
     assert model("claude-fable-5-1[1m]")["name"] == "Fable 5.1"
     # The slash commands come from the same answer, kept apart from the models.
     assert "demo" in for(command <- Provider.entry()["slashCommands"], do: command["name"])
+  end
+
+  defp script(path, body) do
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, "#!/bin/sh\n" <> body)
+    File.chmod!(path, 0o755)
   end
 
   # `claude` by name, found in `dirs` first.

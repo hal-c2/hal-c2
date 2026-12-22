@@ -2113,7 +2113,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp open_session(%{session: nil} = state, %{fork: %{carried: true} = fork} = turn) do
     case ensure_session(state, turn) do
       {:ok, state} ->
-        if opened?(state.session),
+        if Map.get(state, :awaited) == state.session or opened?(state.session),
           do: {:ok, state, turn},
           else: handed_over(%{state | session: nil}, turn, fork)
 
@@ -2198,7 +2198,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     instance_env = HalC2.Settings.instance_env(Entities.instance(turn.ids))
 
     env =
-      [command]
+      [command | args]
       |> HalC2.ProviderCli.env(Enum.to_list(instance_env))
       |> HalC2.Subprocess.Env.overlay()
 
@@ -2344,18 +2344,21 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # Starts a session and, where `wait?` says so of the copy it runs, waits for it to
   # open. `{:ended, reason, state}` when the process ended first, while it was written to
-  # or after.
+  # or after. `awaited` is the session waited for, whose answer is not to be waited for again.
   defp start_opened(state, turn, wait?) do
     with {:ok, state} <- start_session(state, turn) do
       case wait?.(state.started) && opening(state.session) do
         :ok ->
           HalC2.ProviderCli.worked(state.started)
-          {:ok, state}
+          {:ok, Map.put(state, :awaited, state.session)}
 
         {:ended, reason} ->
           {:ended, reason, %{state | session: nil}}
 
-        _unopened ->
+        :waiting ->
+          {:ok, Map.put(state, :awaited, state.session)}
+
+        false ->
           {:ok, state}
       end
     end
@@ -2549,7 +2552,8 @@ defmodule HalC2.Claude.ThreadRuntime do
     with {:ok, opts} <- in_sandbox(opts, turn, state, claude),
          :ok <- startable(claude, opts[:env], opts[:cd], turn),
          started = if(here?(turn), do: HalC2.ProviderCli.starting(instance, claude)),
-         {:started, {:ok, session}, _} <- {:started, Session.start_link(opts), started} do
+         {:started, {:ok, session}, _} <-
+           {:started, Session.start_link([cli: started] ++ opts), started} do
       spent =
         if Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true,
           do: Budget.new(opts[:resume] != nil)

@@ -124,13 +124,12 @@ defmodule HalC2.Claude.Session do
       nil ->
         # `:command` replaces the `claude` executable (with its own leading args), e.g. in tests.
         executable = Keyword.get(opts, :command, [Keyword.get(opts, :executable, "claude")])
-        cmd = fn _durable_dir -> executable ++ Protocol.cli_args(opts) end
 
         with {:ok, sub} <-
                Subprocess.start(
-                 cmd,
+                 executable ++ Protocol.cli_args(opts),
                  [stderr_prefix: @spawner_prefix, stderr_tail: true] ++
-                   Keyword.take(opts, [:cd, :env, :durable, :sandbox, :contain])
+                   Keyword.take(opts, [:cd, :env, :cli, :durable, :sandbox, :contain])
                ) do
           HalC2.ProviderLog.options(Keyword.get(opts, :log), opts)
 

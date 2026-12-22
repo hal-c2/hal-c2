@@ -1260,7 +1260,7 @@ defmodule HalC2.Pi.ThreadRuntime do
            if(Map.get(turn, :contain) == nil,
              do: HalC2.ProviderCli.starting(turn.instance, argv)
            ),
-         {:ok, conn} <- connect(argv, env, turn, state) do
+         {:ok, conn} <- connect(argv, env, turn, state, started) do
       # The session's skills are given a few seconds: a Pi that cannot list them
       # in time does not hold up the thread, and the lookup is retried the first
       # time a message mentions a skill (`prompt_skills/2`). Unknown is `nil`.
@@ -1302,12 +1302,13 @@ defmodule HalC2.Pi.ThreadRuntime do
   defp launch_error({:error, message}, state), do: {:error, message, state}
   defp launch_error(ok, _state), do: ok
 
-  defp connect(argv, env, turn, state) do
+  defp connect(argv, env, turn, state, started \\ nil) do
     case Connection.start_link(
            cmd: argv,
            handler: self(),
            cd: turn.cwd,
            env: env,
+           cli: started,
            dialect: :pi,
            durable: state.thread_id,
            # The agent sandbox the project asks for (`HalC2.AgentSandbox`), or nil.

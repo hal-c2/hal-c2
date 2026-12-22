@@ -15,7 +15,8 @@ defmodule HalC2.ProviderCliPropTest do
   never leave the provider without one; the dispatcher is run whenever it is there; and
   Settings names the copy that runs, with what each one ahead of it said. An instance that
   names the dispatcher and sets its own PATH runs the first copy there, whatever is known of
-  it, and what comes of that says nothing of the copy.
+  it, and what comes of that says nothing of the copy; Settings and updates mean that copy.
+  A start left open runs the copy it is judged by, whichever is chosen by then.
   """
 
   use ExUnit.Case, async: false
@@ -153,11 +154,18 @@ defmodule HalC2.ProviderCliPropTest do
         if(started == [],
           do: [],
           else: [{4, {:call, __MODULE__, :finish, [oneof(started), oneof([:opens, :dies])]}}]
-        )
+        ) ++
+        case for({start, copy, _file} <- state.open, runs?(state, copy), do: start) do
+          [] -> []
+          starts -> [{3, {:call, __MODULE__, :spawn_open, [oneof(starts)]}}]
+        end
     )
   end
 
   defp behaviour, do: oneof([:works, :dies, :broken])
+
+  # Whether a start of `copy` goes through the dispatcher and finds a file there.
+  defp runs?(state, copy), do: state.dispatcher and is_map_key(state.copies, copy)
 
   def precondition(state, {:call, _, name, [copy | _]}) when name in [:change, :remove],
     do: is_map_key(state.copies, copy)
@@ -167,6 +175,13 @@ defmodule HalC2.ProviderCliPropTest do
 
   def precondition(state, {:call, _, :finish, [start, _]}),
     do: List.keymember?(state.open, start, 0)
+
+  def precondition(state, {:call, _, :spawn_open, [start]}) do
+    case List.keyfind(state.open, start, 0) do
+      {_, copy, _file} -> runs?(state, copy)
+      nil -> false
+    end
+  end
 
   def precondition(_state, _call), do: true
 
@@ -208,6 +223,7 @@ defmodule HalC2.ProviderCliPropTest do
   def next_state(state, _result, {:call, _, :start, []}), do: state |> started() |> elem(1)
   def next_state(state, _result, {:call, _, :look, []}), do: state |> seen() |> elem(1)
   def next_state(state, _result, {:call, _, :start_on_own_path, []}), do: state
+  def next_state(state, _result, {:call, _, :spawn_open, [_start]}), do: state
 
   def postcondition(state, {:call, _, :start, []}, result),
     do: result == state |> started() |> elem(0)
@@ -221,12 +237,21 @@ defmodule HalC2.ProviderCliPropTest do
   def postcondition(state, {:call, _, :start_on_own_path, []}, result) do
     result ==
       case Enum.find([:second, :first], &is_map_key(state.copies, &1)) do
-        nil -> :none
-        copy -> if match?({:works, _}, state.copies[copy]), do: {:answers, copy}, else: :fails
+        nil -> {:none, :none}
+        copy -> {copy, ran(state, copy)}
       end
   end
 
+  def postcondition(state, {:call, _, :spawn_open, [start]}, result) do
+    {_, copy, _file} = List.keyfind(state.open, start, 0)
+    result == ran(state, copy)
+  end
+
   def postcondition(_state, _call, _result), do: true
+
+  # What running `copy` itself gives.
+  defp ran(state, copy),
+    do: if(match?({:works, _}, state.copies[copy]), do: {:answers, copy}, else: :fails)
 
   # A new file at `copy`, or none: nothing is known of it.
   defp replaced(state, copy, now) do
@@ -469,7 +494,7 @@ defmodule HalC2.ProviderCliPropTest do
 
       [exe | args] = argv ->
         started = ProviderCli.starting("codex", argv)
-        env = ProviderCli.env(argv, [])
+        env = ProviderCli.env(argv, [], started)
 
         case System.cmd(exe, args, stderr_to_stdout: true, env: env) do
           {said, 0} ->
@@ -485,12 +510,25 @@ defmodule HalC2.ProviderCliPropTest do
     end
   end
 
-  @doc "Starts Codex for the instance that names the dispatcher and sets its own PATH."
+  @doc "Runs the program of a `start` begun earlier, through the dispatcher."
+  def spawn_open(start) do
+    argv = [path(:dispatcher), "app-server"]
+    run(argv, ProviderCli.env(argv, [], start))
+  end
+
+  @doc """
+  Starts Codex for the instance that names the dispatcher and sets its own PATH: the copy
+  HAL-C2 takes it to run, and what comes of it.
+  """
   def start_on_own_path do
     [exe | args] = argv = ProviderCli.command("work", [path(:dispatcher), "app-server"])
     nil = ProviderCli.starting("work", argv)
     env = ProviderCli.env(argv, Enum.to_list(HalC2.Settings.instance_env("work")))
+    target = ProviderCli.target("work", exe)
+    {if(dispatched?(target), do: :none, else: copy(target)), run([exe | args], env)}
+  end
 
+  defp run([exe | args], env) do
     case System.cmd(exe, args, stderr_to_stdout: true, env: env) do
       {said, 0} -> {:answers, said |> String.trim() |> String.to_existing_atom()}
       {_said, 127} -> :none
@@ -503,7 +541,7 @@ defmodule HalC2.ProviderCliPropTest do
 
   def look do
     [exe | _] = argv = ProviderCli.command("codex", ["codex", "app-server"])
-    cli = ProviderCli.target(exe)
+    cli = ProviderCli.target("codex", exe)
     shown = shown(cli)
 
     status =

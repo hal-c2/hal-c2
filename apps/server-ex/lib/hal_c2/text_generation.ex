@@ -1513,7 +1513,7 @@ defmodule HalC2.TextGeneration do
             stderr: :consume,
             ignore_epipe: true,
             env:
-              [command]
+              [command | args]
               |> HalC2.ProviderCli.env(Enum.to_list(opts[:env] || []))
               |> HalC2.Subprocess.Env.overlay()
           )

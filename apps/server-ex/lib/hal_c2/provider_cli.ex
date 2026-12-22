@@ -21,7 +21,7 @@ defmodule HalC2.ProviderCli do
 
   Omarchy puts dispatchers first on the PATH, which set the selected account's home and
   run the next CLI of that name on the PATH. A dispatcher stays the program that is
-  started, whichever copy runs, and `env/2` makes that copy the next one it finds.
+  started, whichever copy runs, and `env/3` makes that copy the next one it finds.
 
   An instance whose own variables set `PATH` picks its CLI by that PATH, when it starts,
   also through a dispatcher its `binaryPath` names.
@@ -72,13 +72,28 @@ defmodule HalC2.ProviderCli do
 
   def command(_instance, command), do: command
 
-  @doc "The CLI `path` runs: the one behind it for an Omarchy dispatcher, else `path`."
-  @spec target(String.t()) :: String.t()
-  def target(path) do
-    case dispatcher?(path) && choose(name(path)) do
-      %{cli: cli} -> cli
-      _ -> path
+  @doc """
+  The CLI `path`, the program of `instance`, runs: for an Omarchy dispatcher the one behind
+  it, which an instance's own `PATH` names when it sets one, else `path`.
+  """
+  @spec target(String.t(), String.t()) :: String.t()
+  def target(instance, path) do
+    own = own_path(instance)
+
+    cond do
+      not dispatcher?(path) -> path
+      own != nil -> behind(name(path), own) || path
+      choice = choose(name(path)) -> choice.cli
+      true -> path
     end
+  end
+
+  # What a dispatcher finds on `path`.
+  defp behind(name, path) do
+    path
+    |> String.split(":", trim: true)
+    |> Enum.reject(&dispatchers?/1)
+    |> Enum.find_value(&found(name, &1))
   end
 
   @doc """
@@ -97,8 +112,9 @@ defmodule HalC2.ProviderCli do
 
       _ ->
         found = found(List.first(argv), own_path(instance))
+        cli = found && target(instance, found)
         # A dispatcher with no CLI behind it is none.
-        if found != nil and not dispatcher?(found), do: {:ok, binary(found, [])}
+        if cli != nil and not dispatcher?(cli), do: {:ok, binary(cli, [])}
     end
   end
 
@@ -112,7 +128,7 @@ defmodule HalC2.ProviderCli do
     with exe when is_binary(exe) <- program(argv),
          true <- Path.type(exe) == :absolute and name(exe) in @names,
          false <- binary_path?(instance) or own_path(instance) != nil,
-         cli = target(exe),
+         cli = target(instance, exe),
          {_dispatcher, clis} = candidates(name(exe)),
          true <- cli in clis do
       %{cli: cli, id: identity(cli)}
@@ -211,19 +227,20 @@ defmodule HalC2.ProviderCli do
   @doc """
   `env`, the variables `argv` is started with, for an Omarchy dispatcher: with the folder of
   the copy that runs on its PATH ahead of any other that has a CLI of that name, which makes
-  it the one the dispatcher finds. Any other program's are left as they are, and so is a
-  `PATH` an instance's own variables set.
+  it the one the dispatcher finds. That is the copy `started` ran, when given: another start
+  may have changed which one runs since. Any other program's are left as they are, and so is
+  a `PATH` an instance's own variables set.
   """
   # A copy that npm installed under mise's Node brings that Node's folder along: the
   # user's global Node, behind whatever a project's environment put ahead.
-  @spec env([String.t()], [{String.t(), String.t()}]) :: [{String.t(), String.t()}]
-  def env(argv, env) do
+  @spec env([String.t()], [{String.t(), String.t()}], start | nil) :: [{String.t(), String.t()}]
+  def env(argv, env, started \\ nil) do
     exe = program(argv)
     given = List.last(for {"PATH", path} <- env, do: path)
 
     with true <- is_binary(exe) and dispatcher?(exe),
          false <- given != nil and given in own_paths(),
-         %{cli: cli} <- choose(name(exe)) do
+         %{cli: cli} <- ran(started, name(exe)) || choose(name(exe)) do
       path = given || HalC2.Subprocess.Env.clean()["PATH"] || ""
 
       Enum.reject(env, &match?({"PATH", _}, &1)) ++ [{"PATH", ahead(path, cli, name(exe))}]
@@ -231,6 +248,10 @@ defmodule HalC2.ProviderCli do
       _ -> env
     end
   end
+
+  # The start is another CLI's when an agent runs through one (Antigravity).
+  defp ran(%{cli: cli} = started, name), do: if(name(cli) == name, do: started)
+  defp ran(nil, _name), do: nil
 
   defp ahead(path, cli, name) do
     dir = Path.dirname(cli)
@@ -585,7 +606,7 @@ defmodule HalC2.ProviderCli do
   defp binary_path?(instance), do: Settings.instance_setting(instance, "binaryPath") != nil
   defp own_path(instance), do: Settings.instance_env(instance)["PATH"]
 
-  # `env/2` is given a program's variables and not whose they are. An instance's PATH goes
+  # `env/3` is given a program's variables and not whose they are. An instance's PATH goes
   # over the project's (`HalC2.ProjectEnvironment.merge/3`), so it arrives as it was set.
   defp own_paths,
     do:

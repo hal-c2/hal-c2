@@ -630,7 +630,13 @@ defmodule HalC2.Claude.Provider do
       end
 
     exe = launcher(id, path)
-    env = HalC2.ProviderCli.env([exe], Enum.to_list(HalC2.Settings.instance_env(id)) ++ home)
+
+    env =
+      HalC2.ProviderCli.env(
+        [exe],
+        Enum.to_list(HalC2.Settings.instance_env(id)) ++ home,
+        %{cli: path, id: nil}
+      )
 
     # A spawn that cannot run at all (the binary went away in an update since
     # `path` was resolved) raises in the task; caught there, because as a
@@ -668,11 +674,12 @@ defmodule HalC2.Claude.Provider do
     _ -> :unreadable
   end
 
-  # The program instance `id` starts to run the claude at `path`.
+  # The program instance `id` starts to run the claude at `path`: its dispatcher, though
+  # another copy may run through that by now.
   defp launcher(id, path) do
     with [exe | _] <- command(id),
          found when is_binary(found) <- System.find_executable(exe),
-         ^path <- HalC2.ProviderCli.target(found) do
+         true <- HalC2.ProviderCli.target(id, found) != found do
       found
     else
       _ -> path
@@ -959,7 +966,7 @@ defmodule HalC2.Claude.Provider do
 
     started = HalC2.ProviderCli.starting(id, claude)
 
-    case Session.start_link(opts) do
+    case Session.start_link([cli: started] ++ opts) do
       {:ok, session} ->
         result =
           receive do
@@ -1739,7 +1746,7 @@ defmodule HalC2.Claude.Provider do
   defp executable(id) do
     with [executable | _] <- command(id),
          path when is_binary(path) <- System.find_executable(executable),
-         do: HalC2.ProviderCli.target(path),
+         do: HalC2.ProviderCli.target(id, path),
          else: (_ -> nil)
   end
 

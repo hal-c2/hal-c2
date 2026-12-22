@@ -97,7 +97,7 @@ defmodule HalC2.Muse do
     env = project_env(opts[:project], env, argv)
     started = if opts[:contain] == nil, do: HalC2.ProviderCli.starting(instance, argv)
 
-    case open(argv, env, cwd, opts) do
+    case open({argv, started}, env, cwd, opts) do
       {:error, reason} = error ->
         if HalC2.ProviderCli.failover(started, reason) == :next,
           do: connect(instance, cwd, opts),
@@ -109,13 +109,14 @@ defmodule HalC2.Muse do
     end
   end
 
-  defp open(argv, env, cwd, opts) do
+  defp open({argv, started}, env, cwd, opts) do
     with {:ok, conn} <-
            Connection.start_link(
              cmd: argv,
              handler: self(),
              cd: cwd,
              env: env,
+             cli: started,
              dialect: :v2,
              log: opts[:log],
              durable: opts[:durable],

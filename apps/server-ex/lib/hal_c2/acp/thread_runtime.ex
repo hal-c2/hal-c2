@@ -1785,6 +1785,7 @@ defmodule HalC2.Acp.ThreadRuntime do
                   handler: self(),
                   cd: cwd,
                   env: env,
+                  cli: cli,
                   dialect: :v2,
                   log: state.thread_id,
                   durable: state.thread_id,

@@ -37,7 +37,7 @@ defmodule HalC2.Codex.Provider do
 
     with [executable | _] <- command(id),
          path when is_binary(path) <- System.find_executable(executable) do
-      path = HalC2.ProviderCli.target(path)
+      path = HalC2.ProviderCli.target(id, path)
       version = version(path)
 
       %{
@@ -255,7 +255,7 @@ defmodule HalC2.Codex.Provider do
       with [_ | _] <- cmd,
            {:ok, args} <- launch_args(id),
            {:ok, home} <- HalC2.Codex.Home.env(id),
-           {:ok, conn} <- start_probe(cmd ++ args, app_server_env(home ++ env)),
+           {:ok, conn} <- start_probe(cmd ++ args, app_server_env(home ++ env), started),
            {:ok, %{} = init} <- initialize(conn, remaining(deadline)),
            :ok <- Connection.notify(conn, "initialized", nil) do
         # The account and binary checked out; only the model list can still be
@@ -518,11 +518,12 @@ defmodule HalC2.Codex.Provider do
   # never starts means the binary path is wrong, not that Codex misbehaved.
   # What a Codex that died on start printed is the only account of why (a missing
   # optional dependency of the npm package, say), so the check keeps its stderr's end.
-  defp start_probe(cmd, env) do
+  defp start_probe(cmd, env, started) do
     case Connection.start_link(
            cmd: cmd,
            handler: self(),
            env: env,
+           cli: started,
            program: "Codex App Server",
            stderr_tail: true,
            eof_grace: 250
@@ -768,7 +769,7 @@ defmodule HalC2.Codex.Provider do
 
       HalC2.PersistentTerm.put(
         {__MODULE__, :version},
-        Map.delete(versions, HalC2.ProviderCli.target(path))
+        Map.delete(versions, HalC2.ProviderCli.target(instance, path))
       )
     end
 

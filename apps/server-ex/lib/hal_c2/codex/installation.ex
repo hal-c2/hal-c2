@@ -98,22 +98,22 @@ defmodule HalC2.Codex.Installation do
       )
 
   @doc """
-  Which file the Codex `cmd` starts is: its real path, size and modification time, or nil
-  when it names nothing on the PATH. A thread's app-server is replaced when this
-  changes, so a Codex upgraded in place or another one earlier on the PATH runs the
-  thread's next turn, not the copy the thread first started.
+  Which file the Codex that `cmd`, a command of `instance`, starts is: its real path, size
+  and modification time, or nil when it names nothing on the PATH. A thread's app-server
+  is replaced when this changes, so a Codex upgraded in place or another one earlier on
+  the PATH runs the thread's next turn, not the copy the thread first started.
   """
-  def fingerprint([exe | _]) do
+  def fingerprint(instance, [exe | _]) do
     with path when is_binary(path) <- System.find_executable(exe),
          {real, _inode, size, mtime, _ctime} <-
-           path |> ProviderCli.target() |> ProviderCli.identity() do
+           instance |> ProviderCli.target(path) |> ProviderCli.identity() do
       {real, size, mtime}
     else
       _ -> nil
     end
   end
 
-  def fingerprint(_cmd), do: nil
+  def fingerprint(_instance, _cmd), do: nil
 
   @doc "The active managed Codex: `{:ok, %{executable, version, dir}}`, `:none` or `{:error, detail}`."
   # `active.json` is the MC's own, and the version it names must look like one, so it
