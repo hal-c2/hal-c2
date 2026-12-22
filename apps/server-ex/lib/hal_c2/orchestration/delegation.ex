@@ -1759,8 +1759,9 @@ defmodule HalC2.Orchestration.Delegation do
   # reading it (`wait/3`).
   # Otherwise the result joins a wake still queued for the run that started it,
   # waits for the one follow-up wake after a wake of that run still with the caller
-  # (`flush_pending/1`), or starts one. Every result reaches the caller once, and
-  # results that land while it works share one wake.
+  # (`flush_pending/1`), or starts one; one the caller refuses waits for that wake too.
+  # Every result reaches the caller once, and results that land while it works share
+  # one wake.
   defp plan_wake(state, parent_id, task, status, result) do
     thread = StreamState.get(state, "thread")[parent_id] || %{}
     task = Map.merge(task, %{"status" => status, "result" => result})
@@ -1785,9 +1786,19 @@ defmodule HalC2.Orchestration.Delegation do
 
       true ->
         command = wake_command(state, parent_id, thread, [task])
-        {changes, sent} = Orchestration.decide_dispatch(state, parent_id, command)
-        {"delivered", changes, {sent, command}}
+
+        case Orchestration.decide_dispatch(state, parent_id, command) do
+          {changes, {:ok, _} = sent} -> {"delivered", changes, {sent, command}}
+          {_, refused} -> {refused_wake(parent_id, refused), [], {nil, nil}}
+        end
     end
+  end
+
+  # A caller that takes no message now (it is moving to another machine, its provider is
+  # turned off) has not heard the result: it waits for the next `flush_pending/1`.
+  defp refused_wake(parent_id, refused) do
+    Logger.warning("delegated task result waits, #{parent_id} takes none: #{inspect(refused)}")
+    "pending"
   end
 
   # Plans a wake for a task that already ended, as `wake_policy/1` asks when a
@@ -1811,8 +1822,14 @@ defmodule HalC2.Orchestration.Delegation do
 
           true ->
             command = wake_command(state, parent_id, thread, [current])
-            {changes, sent} = Orchestration.decide_dispatch(state, parent_id, command)
-            {changes ++ delivered_change(state, current), {sent, command}}
+
+            case Orchestration.decide_dispatch(state, parent_id, command) do
+              {changes, {:ok, _} = sent} ->
+                {changes ++ delivered_change(state, current), {sent, command}}
+
+              {_, refused} ->
+                {delivery_change(state, current, refused_wake(parent_id, refused)), nil}
+            end
         end
       end)
 
@@ -1910,9 +1927,11 @@ defmodule HalC2.Orchestration.Delegation do
 
   @doc """
   Wakes `parent_id` once for each run whose tasks ended while that run's wake
-  was already with the caller (`plan_wake/5` left them `pending`): one follow-up
-  wake carrying them all. Called as runs of the thread end, when a wake that
-  kept them waiting may have settled.
+  was already with the caller, or while the caller took no message (`plan_wake/5` left
+  them `pending`): one follow-up wake carrying them all. Called as runs of the thread
+  end, when a wake that kept them waiting may have settled, once a move of the thread
+  is called off or done (`HalC2.ThreadMove`), and periodically for a caller that is itself a
+  subagent, whose own task waits on it (`HalC2.Orchestration.IdleSessions`).
   """
   def flush_pending(parent_id) do
     state = stream(parent_id)
@@ -1975,10 +1994,16 @@ defmodule HalC2.Orchestration.Delegation do
                 nil ->
                   stored = cohort_tasks(fresh, Enum.map(still, & &1["id"]), nil)
                   command = wake_command(fresh, parent_id, thread, stored)
-                  {changes, sent} = Orchestration.decide_dispatch(fresh, parent_id, command)
 
-                  {changes ++ Enum.flat_map(stored, &delivered_change(fresh, &1)),
-                   {sent, command}}
+                  case Orchestration.decide_dispatch(fresh, parent_id, command) do
+                    {changes, {:ok, _} = sent} ->
+                      {changes ++ Enum.flat_map(stored, &delivered_change(fresh, &1)),
+                       {sent, command}}
+
+                    {_, refused} ->
+                      refused_wake(parent_id, refused)
+                      {[], nil}
+                  end
               end
             end
           end)

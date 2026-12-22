@@ -2870,6 +2870,141 @@ defmodule HalC2.Orchestration.DelegationTest do
     end
   end
 
+  # Review of hal-c2#3718: a wake the caller refused was recorded as delivered, and its
+  # caller never heard of the task.
+  describe "a task whose caller is moving to another machine as its child ends" do
+    setup do
+      delegate("completed")
+      moving(%{"id" => "move", "label" => "desktop"})
+    end
+
+    defp moving(move),
+      do: commit_thread(%{"thread" => %{"moving" => move}}) && :ok
+
+    defp commit_thread(%{"thread" => fields}),
+      do: {:ok, _} = HalC2.Streams.commit("p", :thread, [{"thread", "p", %{"s" => fields}}])
+
+    # The move is called off, and the caller works on a turn of the user's.
+    defp stay do
+      {:ok, _} =
+        HalC2.Streams.commit("p", :thread, [
+          {"thread", "p", %{"u" => ["moving"]}},
+          run("pr", 1, "completed", %{"completedAt" => @at}),
+          run("u", 2, "running")
+        ])
+    end
+
+    defp delivery, do: task()["completionDelivery"]["state"]
+
+    test "keeps the result until the caller takes it" do
+      Delegation.finished("c", "cr", "completed")
+      assert %{"status" => "completed"} = task()
+      assert delivery() == "pending"
+      refute woken?()
+
+      # Still moving: refused again, and still owed.
+      Delegation.flush_pending("p")
+      assert delivery() == "pending"
+      refute woken?()
+
+      stay()
+      Delegation.finished("p", "pr", "completed")
+      assert delivery() == "delivered"
+      assert woken?()
+    end
+
+    test "keeps the result a boot settled" do
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [run("cr", 1, "interrupted", %{"completedAt" => @at})])
+
+      assert Delegation.reconcile("p", false) == 1
+      assert %{"status" => "interrupted"} = task()
+      assert delivery() == "pending"
+
+      stay()
+      Delegation.flush_pending("p")
+      assert delivery() == "delivered"
+      assert woken?()
+    end
+
+    test "keeps the result when asked to wake the caller for it at once" do
+      {:ok, _} =
+        HalC2.Streams.commit("p", :thread, [
+          {"subagent", "task",
+           %{
+             "s" => %{
+               "status" => "completed",
+               "completedAt" => @at,
+               "completionWake" => "settled_only",
+               "completionDelivery" => %{"state" => "acknowledged", "observedByRunId" => "pr"}
+             }
+           }}
+        ])
+
+      :ok =
+        Delegation.wake_policy(%{
+          "parentThreadId" => "p",
+          "taskId" => "task",
+          "completionWake" => "always"
+        })
+
+      assert delivery() == "pending"
+      refute woken?()
+
+      stay()
+      Delegation.flush_pending("p")
+      assert delivery() == "delivered"
+      assert woken?()
+    end
+
+    # Its own task waits on what it is owed, and no run of it may end again.
+    test "gets it at the periodic check when it is a subagent itself" do
+      Application.put_env(:hal_c2, :idle_session_check_ms, nil)
+      on_exit(fn -> Application.delete_env(:hal_c2, :idle_session_check_ms) end)
+      Delegation.finished("c", "cr", "completed")
+      outer = %{"id" => "outer", "status" => "running"}
+
+      {:ok, _} =
+        HalC2.Streams.commit("g", :thread, [
+          thread("g"),
+          run("gr", 1, "running"),
+          {"subagent", "outer",
+           %{
+             "s" =>
+               Map.merge(outer, %{
+                 "origin" => "app_owned",
+                 "childThreadId" => "p",
+                 "completionWake" => "always",
+                 "completionDelivery" => %{"state" => "pending", "observedByRunId" => nil},
+                 "runId" => "gr",
+                 "startedAt" => @at
+               })
+           }},
+          {"node", "outer", %{"s" => Map.put(outer, "kind", "subagent")}}
+        ])
+
+      commit_thread(%{
+        "thread" => %{
+          "lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => "g"}
+        }
+      })
+
+      {:ok, _} =
+        HalC2.Streams.commit("p", :thread, [
+          {"thread", "p", %{"u" => ["moving"]}},
+          run("pr", 1, "completed", %{"completedAt" => @at})
+        ])
+
+      for id <- ~w(g p c), do: :ok = HalC2.Streams.flush_shell(id)
+      working_provider()
+      start_supervised!(HalC2.Orchestration.IdleSessions)
+      HalC2.Orchestration.IdleSessions.check()
+
+      assert delivery() == "delivered"
+      assert woken?()
+    end
+  end
+
   describe "a task whose result is delivered with a title that would break the envelope" do
     test "escapes the attributes and names the worker on the notification" do
       delegate("completed", %{"title" => ~s(Say "hi"\nnow)})
