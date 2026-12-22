@@ -2305,7 +2305,8 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     old = context.thread
     {review, context} = await_review(context, number, &(&1["threadId"] not in [nil, old]))
     assert review["status"] == "running"
-    context
+    # The run's turn is the one the next step ends.
+    Map.put(context, :thread, review["threadId"])
   end
 
   step "the user asked for reviews of \#{int} and \#{int}, which wait in the queue",
