@@ -330,6 +330,48 @@ Feature: Scheduled tasks
     And it is not run again
 
   @mc
+  Scenario: A corrupt task set up afresh keeps its run count and last run
+    Given task "a" exists
+    And only the next run of its stored record is corrupt
+    When the MC starts
+    Then task "a" is due again, with the run count and last run it had
+
+  @mc
+  Scenario: A tasks file that cannot be read when the MC starts is kept
+    Given task "a" exists
+    And the file of saved tasks was cut off while the MC was stopped
+    When the MC starts
+    Then task "a" is listed as before and says the saved tasks could not be read
+    And the file of saved tasks is still as it was found
+
+  @mc
+  Scenario: A tasks file that stops being readable while the MC runs is not written over
+    Given task "a" exists
+    And the file of saved tasks was cut off while the MC was running
+    When task "a" runs on its schedule
+    Then task "a" says the saved tasks could not be read
+    And the file of saved tasks is still as it was found
+
+  @mc
+  Scenario: A change to a task is refused while the saved tasks cannot be read
+    Given task "a" exists
+    And the file of saved tasks was cut off while the MC was running
+    When a client saves a new task "b", pauses task "a" and deletes task "a"
+    Then each is refused, saying the saved tasks could not be read
+    And task "a" is the only task, still on
+    And the file of saved tasks is still as it was found
+
+  @mc
+  Scenario: Tasks come back when their file can be read again
+    Given task "a" exists
+    And the file of saved tasks was cut off while the MC was stopped
+    And the MC starts
+    When the user repairs the file of saved tasks
+    And the MC checks its schedule
+    Then task "a" is listed with its schedule and history
+    And a client can save a new task "b"
+
+  @mc
   Scenario: Tasks survive a restart
     Given task "a" exists
     When the MC restarts

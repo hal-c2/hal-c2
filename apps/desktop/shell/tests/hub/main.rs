@@ -58,6 +58,7 @@ mod late_store;
 mod layout;
 mod layout_prop;
 mod limit_recovery;
+mod limit_recovery_prop;
 mod lineage;
 mod link_intake_prop;
 mod markdown_brick;
