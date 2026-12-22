@@ -187,7 +187,7 @@ fn a_rows_state_splits_the_start_of_a_run_and_ranks_the_rest() {
         ("queued", "queued"),
         ("starting", "starting"),
         ("running", "working"),
-        ("idle", "waiting"),
+        ("idle", ""),
         ("failed", "failed"),
     ] {
         assert_eq!(
@@ -196,6 +196,11 @@ fn a_rows_state_splits_the_start_of_a_run_and_ranks_the_rest() {
             "{run}"
         );
     }
+    // Work still open after the run is what makes a thread wait.
+    assert_eq!(
+        of(json!({"latestRunId": "r", "status": "completed", "pendingBackgroundTasks": 1})),
+        "waiting"
+    );
 
     // What the user has not seen yet.
     let unseen = |status: &str| {

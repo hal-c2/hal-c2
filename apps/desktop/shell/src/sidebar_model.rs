@@ -809,6 +809,8 @@ pub fn state(thread: &Thread, offline: bool, parked: bool, now_ms: i64) -> &'sta
                 _ => "working",
             };
         }
+        // An older MC's "idle" run with nothing left open is a finished one.
+        "waiting" if thread.pending_background_tasks == 0 => {}
         "ready" => {}
         status => return status,
     }
