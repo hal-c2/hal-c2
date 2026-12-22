@@ -39,6 +39,8 @@ Item {
     readonly property var issue: issues.find(each => each.key === selected) ?? null
     // The picked issue with its body, read when it is opened.
     property var opened: null
+    // Whether that read is still under way; a refused one has ended too.
+    property bool reading: false
     // "issues" or "proposals".
     property string view: "issues"
     property string refusal: ""
@@ -136,6 +138,7 @@ Item {
     function openIssue() {
         page.opened = null;
         const issue = page.issues.find(each => each.key === page.selected) ?? null;
+        page.reading = issue !== null;
         if (!issue)
             return;
         page.plugin.call("issue", {
@@ -144,6 +147,7 @@ Item {
         }, (result, error) => {
             if (page.selected !== issue.key)
                 return;
+            page.reading = false;
             if (error)
                 page.refusal = error;
             else
@@ -263,8 +267,10 @@ Item {
             ColumnLayout {
                 id: bar
 
-                anchors.fill: parent
-                anchors.margins: 10
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.topMargin: 10
                 anchors.leftMargin: 16
                 anchors.rightMargin: 16
                 spacing: 6
@@ -272,6 +278,14 @@ Item {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 8
+
+                    StatusIcon {
+                        visible: page.tracker === null ? page.environment.length > 0 : page.tracker.looking === true
+                        name: "circle-dashed"
+                        motion: page.tracker === null ? "pulse" : "spin"
+                        size: Theme.icon.sm
+                        color: page.muted
+                    }
 
                     Text {
                         objectName: "issueTrackerFollowing"
@@ -394,410 +408,445 @@ Item {
             }
         }
 
-        RowLayout {
+        Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: page.view === "issues"
-            spacing: 0
 
-            ListView {
-                id: list
+            RowLayout {
+                anchors.fill: parent
+                visible: page.view === "issues"
+                spacing: 0
 
-                objectName: "issueTrackerList"
-                Layout.preferredWidth: Math.min(400, page.width * 0.42)
-                Layout.fillHeight: true
-                clip: true
-                model: page.issues
-                currentIndex: page.issues.findIndex(each => each.key === page.selected)
-                keyNavigationEnabled: true
-                boundsBehavior: Flickable.StopAtBounds
-                onCurrentIndexChanged: if (currentIndex >= 0 && activeFocus)
-                    page.selected = page.issues[currentIndex].key
+                ListView {
+                    id: list
 
-                ScrollBar.vertical: ScrollBar {}
+                    objectName: "issueTrackerList"
+                    Layout.preferredWidth: Math.min(400, page.width * 0.42)
+                    Layout.fillHeight: true
+                    clip: true
+                    model: page.issues
+                    currentIndex: page.issues.findIndex(each => each.key === page.selected)
+                    keyNavigationEnabled: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    onCurrentIndexChanged: if (currentIndex >= 0 && activeFocus)
+                        page.selected = page.issues[currentIndex].key
 
-                delegate: Column {
-                    id: entry
+                    ScrollBar.vertical: ScrollBar {}
 
-                    required property var modelData
-                    required property int index
+                    delegate: Column {
+                        id: entry
 
-                    width: ListView.view.width
+                        required property var modelData
+                        required property int index
 
-                    // The first issue of a repository names it.
+                        width: ListView.view.width
+
+                        // The first issue of a repository names it.
+                        Text {
+                            width: entry.width
+                            visible: page.repository === "" && (entry.index === 0 || page.issues[entry.index - 1]?.repository !== entry.modelData.repository)
+                            leftPadding: 16
+                            topPadding: entry.index > 0 ? 14 : 10
+                            bottomPadding: 4
+                            text: entry.modelData.repository
+                            elide: Text.ElideRight
+                            color: page.muted
+                            font.pixelSize: Theme.type.caption.size
+                            font.weight: Font.Medium
+                            font.capitalization: Font.AllUppercase
+                        }
+
+                        ItemDelegate {
+                            id: row
+
+                            readonly property var modelData: entry.modelData
+
+                            objectName: "issueTracker:" + modelData.key
+                            width: entry.width
+                            leftPadding: 16
+                            rightPadding: 12
+                            topPadding: 6
+                            bottomPadding: 6
+                            highlighted: modelData.key === page.selected
+                            Accessible.name: qsTr("%1 %2").arg(modelData.key).arg(modelData.title ?? "")
+                            onClicked: {
+                                page.selected = modelData.key;
+                                list.currentIndex = entry.index;
+                                list.forceActiveFocus();
+                            }
+
+                            background: Rectangle {
+                                color: row.highlighted ? Theme.palette.color("sidebarRowSelected", "#27272a") : row.hovered ? Theme.palette.color("sidebarRowHover", "#1f1f23") : "transparent"
+                            }
+
+                            contentItem: Column {
+                                spacing: 2
+
+                                Text {
+                                    width: parent.width
+                                    text: "#" + row.modelData.number + "  " + (row.modelData.title ?? "")
+                                    color: page.foreground
+                                    elide: Text.ElideRight
+                                    font.pixelSize: Theme.type.body.size
+                                }
+
+                                Text {
+                                    width: parent.width
+                                    text: page.issueMeta(row.modelData)
+                                    color: page.muted
+                                    elide: Text.ElideRight
+                                    font.pixelSize: Theme.type.caption.size
+                                }
+                            }
+                        }
+                    }
+
+                    // An empty list says why: not heard from yet, still looking, or nothing open.
                     Text {
-                        width: entry.width
-                        visible: page.repository === "" && (entry.index === 0 || page.issues[entry.index - 1]?.repository !== entry.modelData.repository)
-                        leftPadding: 16
-                        topPadding: entry.index > 0 ? 14 : 10
-                        bottomPadding: 4
-                        text: entry.modelData.repository
+                        objectName: "issueTrackerListEmpty"
+                        anchors.centerIn: parent
+                        width: parent.width - 48
+                        visible: page.issues.length === 0
+                        text: page.tracker === null ? qsTr("Waiting for the tracker…") : page.search.trim() !== "" && (page.tracker.issues ?? []).length > 0 ? qsTr("No open issue matches “%1”.").arg(page.search.trim()) : page.tracker.looking ? qsTr("Looking at GitHub…") : qsTr("No open issues here. Pick the repositories to follow in the tracker's settings if that is a surprise.")
                         color: page.muted
-                        font.pixelSize: Theme.type.caption.size
-                        font.weight: Font.Medium
-                        font.capitalization: Font.AllUppercase
-                    }
-
-                    ItemDelegate {
-                        id: row
-
-                        readonly property var modelData: entry.modelData
-
-                        objectName: "issueTracker:" + modelData.key
-                        width: entry.width
-                        leftPadding: 16
-                        rightPadding: 12
-                        topPadding: 6
-                        bottomPadding: 6
-                        highlighted: modelData.key === page.selected
-                        Accessible.name: qsTr("%1 %2").arg(modelData.key).arg(modelData.title ?? "")
-                        onClicked: {
-                            page.selected = modelData.key;
-                            list.currentIndex = entry.index;
-                            list.forceActiveFocus();
-                        }
-
-                        background: Rectangle {
-                            color: row.highlighted ? Theme.palette.color("sidebarRowSelected", "#27272a") : row.hovered ? Theme.palette.color("sidebarRowHover", "#1f1f23") : "transparent"
-                        }
-
-                        contentItem: ColumnLayout {
-                            spacing: 2
-
-                            Text {
-                                Layout.fillWidth: true
-                                text: "#" + row.modelData.number + "  " + (row.modelData.title ?? "")
-                                color: page.foreground
-                                elide: Text.ElideRight
-                                font.pixelSize: Theme.type.body.size
-                            }
-
-                            Text {
-                                Layout.fillWidth: true
-                                text: page.issueMeta(row.modelData)
-                                color: page.muted
-                                elide: Text.ElideRight
-                                font.pixelSize: Theme.type.caption.size
-                            }
-                        }
-                    }
-                }
-
-                // An empty list says why: not heard from yet, still looking, or nothing open.
-                Text {
-                    objectName: "issueTrackerListEmpty"
-                    anchors.centerIn: parent
-                    width: parent.width - 48
-                    visible: page.issues.length === 0
-                    text: page.tracker === null ? qsTr("Waiting for the tracker…") : page.search.trim() !== "" && (page.tracker.issues ?? []).length > 0 ? qsTr("No open issue matches “%1”.").arg(page.search.trim()) : page.tracker.looking ? qsTr("Looking at GitHub…") : qsTr("No open issues here. Pick the repositories to follow in the tracker's settings if that is a surprise.")
-                    color: page.muted
-                    wrapMode: Text.Wrap
-                    horizontalAlignment: Text.AlignHCenter
-                    font.pixelSize: Theme.type.body.size
-                }
-            }
-
-            Rectangle {
-                Layout.preferredWidth: 1
-                Layout.fillHeight: true
-                color: page.border
-            }
-
-            // The issue picked in the list, and what can be started from it.
-            Flickable {
-                id: detail
-
-                objectName: "issueTrackerDetail"
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                contentHeight: about.implicitHeight + 32
-                boundsBehavior: Flickable.StopAtBounds
-
-                ScrollBar.vertical: ScrollBar {}
-
-                ColumnLayout {
-                    id: about
-
-                    readonly property var issue: page.opened ?? page.issue
-                    readonly property var thread: issue ? page.threads["implement:" + issue.key] : undefined
-
-                    x: 20
-                    y: 16
-                    width: detail.width - 40
-                    visible: issue !== null
-                    spacing: 10
-
-                    Text {
-                        Layout.fillWidth: true
-                        text: about.issue ? about.issue.key + "  " + (about.issue.title ?? "") : ""
-                        color: page.foreground
                         wrapMode: Text.Wrap
-                        font.pixelSize: Theme.type.title.size
-                        font.weight: Font.Medium
+                        horizontalAlignment: Text.AlignHCenter
+                        font.pixelSize: Theme.type.body.size
                     }
+                }
 
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 8
+                Rectangle {
+                    Layout.preferredWidth: 1
+                    Layout.fillHeight: true
+                    color: page.border
+                }
+
+                // The issue picked in the list, and what can be started from it.
+                Flickable {
+                    id: detail
+
+                    objectName: "issueTrackerDetail"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    contentHeight: about.implicitHeight + 32
+                    boundsBehavior: Flickable.StopAtBounds
+
+                    ScrollBar.vertical: ScrollBar {}
+
+                    ColumnLayout {
+                        id: about
+
+                        readonly property var issue: page.opened ?? page.issue
+                        readonly property var thread: issue ? page.threads["implement:" + issue.key] : undefined
+
+                        x: 20
+                        y: 16
+                        width: detail.width - 40
+                        visible: issue !== null
+                        spacing: 10
 
                         Text {
                             Layout.fillWidth: true
-                            text: {
-                                const issue = about.issue;
-                                if (!issue)
-                                    return "";
-                                const parts = [page.issueMeta(issue)];
-                                if (issue.milestone)
-                                    parts.push(qsTr("milestone %1").arg(issue.milestone));
-                                if (issue.assignees.length > 0)
-                                    parts.push(qsTr("assigned to %1").arg(issue.assignees.join(", ")));
-                                if (issue.blockedBy.length > 0)
-                                    parts.push(qsTr("blocked by %1").arg(issue.blockedBy.map(each => each.repository + "#" + each.number).join(", ")));
-                                if (issue.subIssues.total > 0)
-                                    parts.push(qsTr("%1 of %2 sub-issues done").arg(issue.subIssues.completed).arg(issue.subIssues.total));
-                                return parts.filter(part => part.length > 0).join(" · ");
+                            text: about.issue ? about.issue.key + "  " + (about.issue.title ?? "") : ""
+                            color: page.foreground
+                            wrapMode: Text.Wrap
+                            font.pixelSize: Theme.type.title.size
+                            font.weight: Font.Medium
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: {
+                                    const issue = about.issue;
+                                    if (!issue)
+                                        return "";
+                                    const parts = [page.issueMeta(issue)];
+                                    if (issue.milestone)
+                                        parts.push(qsTr("milestone %1").arg(issue.milestone));
+                                    if (issue.assignees.length > 0)
+                                        parts.push(qsTr("assigned to %1").arg(issue.assignees.join(", ")));
+                                    if (issue.blockedBy.length > 0)
+                                        parts.push(qsTr("blocked by %1").arg(issue.blockedBy.map(each => each.repository + "#" + each.number).join(", ")));
+                                    if (issue.subIssues.total > 0)
+                                        parts.push(qsTr("%1 of %2 sub-issues done").arg(issue.subIssues.completed).arg(issue.subIssues.total));
+                                    return parts.filter(part => part.length > 0).join(" · ");
+                                }
+                                color: page.muted
+                                wrapMode: Text.Wrap
+                                font.pixelSize: Theme.type.meta.size
                             }
+
+                            ShellButton {
+                                subtle: true
+                                text: qsTr("Open on GitHub")
+                                onClicked: Shell.openWebLink(about.issue.url)
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            ShellButton {
+                                objectName: "issueTrackerFollowUp"
+                                subtle: true
+                                text: qsTr("Ask follow-up")
+                                Accessible.description: qsTr("Starts the follow-up agent to draft a question for this issue's reporter")
+                                onClicked: page.start("followUp", {
+                                    repository: about.issue.repository,
+                                    number: about.issue.number
+                                })
+                            }
+
+                            ShellButton {
+                                objectName: "issueTrackerSummarise"
+                                subtle: true
+                                text: qsTr("Summarise")
+                                Accessible.description: qsTr("Starts the summarising agent on this issue")
+                                onClicked: page.start("summarise", {
+                                    repository: about.issue.repository,
+                                    number: about.issue.number
+                                })
+                            }
+
+                            ShellButton {
+                                objectName: "issueTrackerImplementThread"
+                                visible: about.thread !== undefined
+                                subtle: true
+                                text: visible ? qsTr("Last implement: %1").arg(page.threadStatus(about.thread)) : ""
+                                Accessible.description: qsTr("Opens the thread last started to implement this issue")
+                                onClicked: page.openThread(about.thread)
+                            }
+
+                            ShellButton {
+                                objectName: "issueTrackerImplement"
+                                text: qsTr("Implement")
+                                Accessible.description: qsTr("Starts the implementing agent on this issue in a worktree of its own")
+                                onClicked: page.start("implement", {
+                                    repository: about.issue.repository,
+                                    number: about.issue.number
+                                })
+                            }
+
+                            // The buttons stay together at the start.
+                            Item {
+                                Layout.fillWidth: true
+                            }
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            visible: (about.issue?.pullRequests ?? []).length > 0
+                            text: about.issue ? qsTr("Closing pull requests: %1").arg(about.issue.pullRequests.map(each => each.repository + "#" + each.number + " (" + (each.state ?? "") + ")").join(", ")) : ""
                             color: page.muted
                             wrapMode: Text.Wrap
                             font.pixelSize: Theme.type.meta.size
                         }
 
-                        ShellButton {
-                            subtle: true
-                            text: qsTr("Open on GitHub")
-                            onClicked: Shell.openWebLink(about.issue.url)
-                        }
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 8
-
-                        ShellButton {
-                            objectName: "issueTrackerFollowUp"
-                            subtle: true
-                            text: qsTr("Ask follow-up")
-                            Accessible.description: qsTr("Starts the follow-up agent to draft a question for this issue's reporter")
-                            onClicked: page.start("followUp", {
-                                repository: about.issue.repository,
-                                number: about.issue.number
-                            })
-                        }
-
-                        ShellButton {
-                            objectName: "issueTrackerSummarise"
-                            subtle: true
-                            text: qsTr("Summarise")
-                            Accessible.description: qsTr("Starts the summarising agent on this issue")
-                            onClicked: page.start("summarise", {
-                                repository: about.issue.repository,
-                                number: about.issue.number
-                            })
-                        }
-
-                        ShellButton {
-                            objectName: "issueTrackerImplementThread"
-                            visible: about.thread !== undefined
-                            subtle: true
-                            text: visible ? qsTr("Last implement: %1").arg(page.threadStatus(about.thread)) : ""
-                            Accessible.description: qsTr("Opens the thread last started to implement this issue")
-                            onClicked: page.openThread(about.thread)
-                        }
-
-                        ShellButton {
-                            objectName: "issueTrackerImplement"
-                            text: qsTr("Implement")
-                            Accessible.description: qsTr("Starts the implementing agent on this issue in a worktree of its own")
-                            onClicked: page.start("implement", {
-                                repository: about.issue.repository,
-                                number: about.issue.number
-                            })
-                        }
-                    }
-
-                    Text {
-                        Layout.fillWidth: true
-                        visible: (about.issue?.pullRequests ?? []).length > 0
-                        text: about.issue ? qsTr("Closing pull requests: %1").arg(about.issue.pullRequests.map(each => each.repository + "#" + each.number + " (" + (each.state ?? "") + ")").join(", ")) : ""
-                        color: page.muted
-                        wrapMode: Text.Wrap
-                        font.pixelSize: Theme.type.meta.size
-                    }
-
-                    Text {
-                        objectName: "issueTrackerBody"
-                        Layout.fillWidth: true
-                        text: about.issue?.body ?? (page.issue ? qsTr("Reading…") : "")
-                        color: page.foreground
-                        wrapMode: Text.Wrap
-                        textFormat: Text.PlainText
-                        font.pixelSize: Theme.type.body.size
-                    }
-                }
-            }
-        }
-
-        // Every triage run, newest first. A proposed one waits here: applying
-        // it is what reaches GitHub, dismissing it reaches nothing.
-        ListView {
-            id: runsList
-
-            objectName: "issueTrackerRuns"
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            visible: page.view === "proposals"
-            clip: true
-            model: page.runs
-            boundsBehavior: Flickable.StopAtBounds
-
-            ScrollBar.vertical: ScrollBar {}
-
-            delegate: ColumnLayout {
-                id: run
-
-                required property var modelData
-
-                objectName: "issueTrackerRun:" + modelData.id
-                width: ListView.view.width
-                spacing: 6
-
-                // Padding through margins of an inner column: a delegate's own
-                // content starts at its top-left.
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    Layout.leftMargin: 20
-                    Layout.rightMargin: 20
-                    Layout.topMargin: 14
-                    Layout.bottomMargin: 4
-                    spacing: 6
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 8
-
-                        Text {
+                        RowLayout {
                             Layout.fillWidth: true
-                            text: page.runTitle(run.modelData)
-                            color: page.foreground
-                            elide: Text.ElideRight
-                            font.pixelSize: Theme.type.prose.size
-                            font.weight: Font.Medium
-                        }
+                            spacing: 6
 
-                        Text {
-                            text: page.runStatus(run.modelData)
-                            color: run.modelData.status === "proposed" ? page.warningColor : run.modelData.status === "applied" ? page.successColor : page.muted
-                            font.pixelSize: Theme.type.meta.size
-                        }
-
-                        ShellButton {
-                            subtle: true
-                            text: qsTr("Thread")
-                            Accessible.description: qsTr("Opens this run's thread")
-                            onClicked: page.openThread(run.modelData.threadId)
-                        }
-
-                        ShellButton {
-                            objectName: "issueTrackerDiscard:" + run.modelData.id
-                            visible: run.modelData.status === "proposed" || run.modelData.status === "done"
-                            subtle: true
-                            text: qsTr("Dismiss")
-                            onClicked: page.start("discard", {
-                                runId: run.modelData.id
-                            })
-                        }
-
-                        ShellButton {
-                            objectName: "issueTrackerApply:" + run.modelData.id
-                            visible: run.modelData.status === "proposed"
-                            text: qsTr("Apply")
-                            Accessible.description: qsTr("Sends this proposal to GitHub: its labels and comments")
-                            onClicked: page.start("apply", {
-                                runId: run.modelData.id
-                            })
-                        }
-                    }
-
-                    Text {
-                        Layout.fillWidth: true
-                        visible: (run.modelData.summary ?? "") !== ""
-                        text: run.modelData.summary ?? ""
-                        color: page.foreground
-                        wrapMode: Text.Wrap
-                        font.pixelSize: Theme.type.body.size
-                    }
-
-                    Text {
-                        Layout.fillWidth: true
-                        visible: (run.modelData.error ?? "") !== ""
-                        text: run.modelData.error ?? ""
-                        color: page.warningColor
-                        wrapMode: Text.Wrap
-                        font.pixelSize: Theme.type.meta.size
-                    }
-
-                    Repeater {
-                        model: run.modelData.report?.items ?? []
-
-                        delegate: ColumnLayout {
-                            id: entry
-
-                            required property var modelData
-                            required property int index
-
-                            Layout.fillWidth: true
-                            spacing: 2
+                            StatusIcon {
+                                visible: page.reading
+                                name: "circle-dashed"
+                                motion: "spin"
+                                size: Theme.icon.sm
+                                color: page.muted
+                            }
 
                             Text {
+                                objectName: "issueTrackerBody"
                                 Layout.fillWidth: true
-                                text: {
-                                    const parts = [qsTr("%1. %2#%3").arg(entry.index + 1).arg(entry.modelData.repository).arg(entry.modelData.number)];
-                                    if (entry.modelData.priority)
-                                        parts.push(entry.modelData.priority);
-                                    if ((entry.modelData.labels ?? []).length > 0)
-                                        parts.push(entry.modelData.labels.join(", "));
-                                    if ((entry.modelData.duplicates ?? []).length > 0)
-                                        parts.push(qsTr("duplicates %1").arg(entry.modelData.duplicates.map(each => "#" + each).join(", ")));
-                                    if (entry.modelData.reason)
-                                        parts.push(entry.modelData.reason);
-                                    return parts.join(" · ");
-                                }
+                                text: about.issue?.body ?? (page.reading ? qsTr("Reading…") : "")
                                 color: page.foreground
                                 wrapMode: Text.Wrap
-                                font.pixelSize: Theme.type.meta.size
-                            }
-
-                            Text {
-                                Layout.fillWidth: true
-                                Layout.leftMargin: 16
-                                visible: (entry.modelData.comment ?? "") !== ""
-                                text: entry.modelData.comment ?? ""
-                                color: page.muted
-                                wrapMode: Text.Wrap
                                 textFormat: Text.PlainText
-                                font.pixelSize: Theme.type.meta.size
+                                font.pixelSize: Theme.type.body.size
                             }
                         }
                     }
                 }
-
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 1
-                    color: page.border
-                }
             }
 
-            Text {
-                anchors.centerIn: parent
-                width: parent.width - 48
-                visible: page.runs.length === 0 && page.tracker !== null
-                text: qsTr("No triage runs yet. Prioritise a repository, or ask for a follow-up or a summary from an issue.")
-                color: page.muted
-                wrapMode: Text.Wrap
-                horizontalAlignment: Text.AlignHCenter
-                font.pixelSize: Theme.type.body.size
+            // Every triage run, newest first. A proposed one waits here: applying
+            // it is what reaches GitHub, dismissing it reaches nothing.
+            ListView {
+                id: runsList
+
+                objectName: "issueTrackerRuns"
+                anchors.fill: parent
+                visible: page.view === "proposals"
+                clip: true
+                model: page.runs
+                boundsBehavior: Flickable.StopAtBounds
+
+                ScrollBar.vertical: ScrollBar {}
+
+                delegate: Column {
+                    id: run
+
+                    required property var modelData
+
+                    objectName: "issueTrackerRun:" + modelData.id
+                    width: ListView.view.width
+                    spacing: 6
+
+                    // Padding around an inner column: a delegate's own content
+                    // starts at its top-left.
+                    Item {
+                        width: parent.width
+                        implicitHeight: told.implicitHeight + 18
+
+                        ColumnLayout {
+                            id: told
+
+                            x: 20
+                            y: 14
+                            width: parent.width - 40
+                            spacing: 6
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: page.runTitle(run.modelData)
+                                    color: page.foreground
+                                    elide: Text.ElideRight
+                                    font.pixelSize: Theme.type.prose.size
+                                    font.weight: Font.Medium
+                                }
+
+                                StatusIcon {
+                                    visible: run.modelData.status === "running" || run.modelData.status === "applying"
+                                    name: "circle-dashed"
+                                    motion: "spin"
+                                    size: Theme.icon.sm
+                                    color: Theme.palette.color("info", "#3b82f6")
+                                }
+
+                                Text {
+                                    text: page.runStatus(run.modelData)
+                                    color: run.modelData.status === "proposed" ? page.warningColor : run.modelData.status === "applied" ? page.successColor : page.muted
+                                    font.pixelSize: Theme.type.meta.size
+                                }
+
+                                ShellButton {
+                                    subtle: true
+                                    text: qsTr("Thread")
+                                    Accessible.description: qsTr("Opens this run's thread")
+                                    onClicked: page.openThread(run.modelData.threadId)
+                                }
+
+                                ShellButton {
+                                    objectName: "issueTrackerDiscard:" + run.modelData.id
+                                    visible: run.modelData.status === "proposed" || run.modelData.status === "done"
+                                    subtle: true
+                                    text: qsTr("Dismiss")
+                                    onClicked: page.start("discard", {
+                                        runId: run.modelData.id
+                                    })
+                                }
+
+                                ShellButton {
+                                    objectName: "issueTrackerApply:" + run.modelData.id
+                                    visible: run.modelData.status === "proposed"
+                                    text: qsTr("Apply")
+                                    Accessible.description: qsTr("Sends this proposal to GitHub: its labels and comments")
+                                    onClicked: page.start("apply", {
+                                        runId: run.modelData.id
+                                    })
+                                }
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                visible: (run.modelData.summary ?? "") !== ""
+                                text: run.modelData.summary ?? ""
+                                color: page.foreground
+                                wrapMode: Text.Wrap
+                                font.pixelSize: Theme.type.body.size
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                visible: (run.modelData.error ?? "") !== ""
+                                text: run.modelData.error ?? ""
+                                color: page.warningColor
+                                wrapMode: Text.Wrap
+                                font.pixelSize: Theme.type.meta.size
+                            }
+
+                            Repeater {
+                                model: run.modelData.report?.items ?? []
+
+                                delegate: Column {
+                                    id: entry
+
+                                    required property var modelData
+                                    required property int index
+
+                                    Layout.fillWidth: true
+                                    spacing: 2
+
+                                    Text {
+                                        width: parent.width
+                                        text: {
+                                            const parts = [qsTr("%1. %2#%3").arg(entry.index + 1).arg(entry.modelData.repository).arg(entry.modelData.number)];
+                                            if (entry.modelData.priority)
+                                                parts.push(entry.modelData.priority);
+                                            if ((entry.modelData.labels ?? []).length > 0)
+                                                parts.push(entry.modelData.labels.join(", "));
+                                            if ((entry.modelData.duplicates ?? []).length > 0)
+                                                parts.push(qsTr("duplicates %1").arg(entry.modelData.duplicates.map(each => "#" + each).join(", ")));
+                                            if (entry.modelData.reason)
+                                                parts.push(entry.modelData.reason);
+                                            return parts.join(" · ");
+                                        }
+                                        color: page.foreground
+                                        wrapMode: Text.Wrap
+                                        font.pixelSize: Theme.type.meta.size
+                                    }
+
+                                    Text {
+                                        width: parent.width
+                                        leftPadding: 16
+                                        visible: (entry.modelData.comment ?? "") !== ""
+                                        text: entry.modelData.comment ?? ""
+                                        color: page.muted
+                                        wrapMode: Text.Wrap
+                                        textFormat: Text.PlainText
+                                        font.pixelSize: Theme.type.meta.size
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        width: parent.width
+                        height: 1
+                        color: page.border
+                    }
+                }
+
+                Text {
+                    anchors.centerIn: parent
+                    width: parent.width - 48
+                    visible: page.runs.length === 0 && page.tracker !== null
+                    text: qsTr("No triage runs yet. Prioritise a repository, or ask for a follow-up or a summary from an issue.")
+                    color: page.muted
+                    wrapMode: Text.Wrap
+                    horizontalAlignment: Text.AlignHCenter
+                    font.pixelSize: Theme.type.body.size
+                }
             }
         }
     }
