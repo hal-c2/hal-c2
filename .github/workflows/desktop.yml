@@ -30,6 +30,8 @@ on:
       - "plugins/**"
       - "!plugins/*/mc/**"
       - "native/syntax/**"
+      - "native/kde-snap-shot/**"
+      - "mise-tasks/qml/kde-feedback"
       - "mise-tasks/desktop/audit"
       - "mise-tasks/desktop/cli"
       - "mise-tasks/qml/test"
@@ -426,9 +428,15 @@ jobs:
 
       # mesa-vulkan-drivers: a software Vulkan, for the tests that render.
       # fonts-dejavu-core: the runner's text needs a font to lay out.
+      # The qt6 and qml6 packages: Qt 6's qmltestrunner and the QML modules the KDE
+      # capture feedback test (qml:kde-feedback, below) imports.
       - name: Install test packages
         timeout-minutes: 10
-        run: '"$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh mesa-vulkan-drivers fonts-dejavu-core'
+        run: >-
+          "$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh
+          mesa-vulkan-drivers fonts-dejavu-core
+          qt6-declarative-dev-tools qml6-module-qttest qml6-module-qtquick
+          qml6-module-qtquick-window qml6-module-qtqml-models
 
       # `ljos` at the rev the desktop pins, which desktop:cli builds into
       # .hal-c2/ljos-cli (minutes, from scratch). The binary is kept by that rev.
@@ -449,6 +457,12 @@ jobs:
       - name: Run the QML tests
         working-directory: ${{ github.workspace }}
         run: mise-tasks/qml/test
+
+      # native/kde-snap-shot's feedback window against a stub of KWin's QML module: a
+      # Qt qmltestrunner file, which the Ljós runner above cannot load.
+      - name: Run the KDE capture feedback test
+        working-directory: ${{ github.workspace }}
+        run: mise-tasks/qml/kde-feedback
 
       # Fail fast (the header): on a pull request the run's other jobs stop and their
       # runners go back to the queue. From the workspace, so it runs when checkout failed.
