@@ -8,10 +8,14 @@
 import QtQuick
 import QtTest
 import HalC2.Shell
+import "../ui" as Parts
 
 // A TestCase is never visible, so what it clicks lives beside it.
 Item {
     id: test
+
+    // The page has a `plugin` of its own, which hides the id below.
+    readonly property QtObject host: plugin
 
     width: 1200
     height: 760
@@ -102,6 +106,11 @@ Item {
 
         width: test.width
         height: test.height
+
+        active: false
+        sourceComponent: Parts.OfficePage {
+            plugin: test.host
+        }
     }
 
     TestCase {
@@ -115,10 +124,8 @@ Item {
         }
 
         function open() {
-            loader.source = "";
-            loader.setSource(Qt.resolvedUrl("../ui/OfficePage.qml"), {
-                plugin: plugin
-            });
+            loader.active = false;
+            loader.active = true;
             tryVerify(() => loader.status === Loader.Ready && plugin.watchers["local/office"] !== undefined);
             // The office's own clock holds still; each test runs it with advance().
             loader.item.inSight = false;
@@ -135,7 +142,7 @@ Item {
         }
 
         function cleanup() {
-            loader.source = "";
+            loader.active = false;
             // A test that minimized the window and failed mid-way leaves it
             // minimized for every test after it.
             if (test.Window.window && test.Window.window.visibility === Window.Minimized)
@@ -3526,10 +3533,8 @@ Item {
             // The page's own sense of sight, not the clock open() holds still.
             // Focus is not part of it (a window without focus still shows the
             // office), but a test cannot take focus away from its own window.
-            loader.source = "";
-            loader.setSource(Qt.resolvedUrl("../ui/OfficePage.qml"), {
-                plugin: plugin
-            });
+            loader.active = false;
+            loader.active = true;
             tryVerify(() => loader.status === Loader.Ready && plugin.watchers["local/office"] !== undefined);
             plugin.publish(many(2, "t", "working", "typing"));
             verify(page.game.running);
@@ -3649,10 +3654,8 @@ Item {
             // A compositor draws no frames of a window it does not show
             // (covered, or on another workspace), though Qt still has it
             // visible and active.
-            loader.source = "";
-            loader.setSource(Qt.resolvedUrl("../ui/OfficePage.qml"), {
-                plugin: plugin
-            });
+            loader.active = false;
+            loader.active = true;
             tryVerify(() => loader.status === Loader.Ready && plugin.watchers["local/office"] !== undefined);
             plugin.publish(many(2, "t", "working", "typing"));
             verify(page.game.running);

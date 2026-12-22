@@ -597,29 +597,39 @@ Rectangle {
                     id: mediaPlayer
 
                     Item {
+                        id: media
+
+                        readonly property bool document: root.mediaKind === "pdf"
+                        readonly property Loader view: document ? pages : player
+
+                        Loader {
+                            id: pages
+
+                            anchors.fill: parent
+                            active: media.document
+                            source: "DocumentView.qml"
+                            onLoaded: item.source = root.source.mediaDocument
+                        }
                         Loader {
                             id: player
 
                             anchors.fill: parent
-                            Component.onCompleted: {
-                                const document = root.mediaKind === "pdf";
-                                setSource(document ? "DocumentView.qml" : "MediaPlayerView.qml", document ? {
-                                    source: root.source.mediaDocument
-                                } : {
-                                    source: root.source.mediaUrl,
-                                    video: root.mediaKind === "video"
-                                });
+                            active: root.mediaKind === "video" || root.mediaKind === "audio"
+                            source: "MediaPlayerView.qml"
+                            onLoaded: {
+                                item.video = root.mediaKind === "video";
+                                item.source = root.source.mediaUrl;
                             }
                         }
                         Connections {
-                            target: player.item
+                            target: media.view.item
                             function onFailed() {
                                 root.source.mediaFailed(root.source.mediaUrl);
                             }
                         }
                         Loader {
                             anchors.fill: parent
-                            active: player.status === Loader.Error
+                            active: media.view.status === Loader.Error
                             sourceComponent: mediaElsewhere
                         }
                     }

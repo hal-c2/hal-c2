@@ -6,10 +6,14 @@
 //     -input plugins/ljos-studio/test/tst_StudioPage.qml
 import QtQuick
 import QtTest
+import "../ui" as Parts
 
 // A TestCase is never visible, so what it clicks lives beside it.
 Item {
     id: test
+
+    // The page has a `plugin` of its own, which hides the id below.
+    readonly property QtObject host: plugin
 
     width: 900
     height: 1400
@@ -177,6 +181,11 @@ Item {
 
         width: test.width
         height: test.height
+
+        active: false
+        sourceComponent: Parts.StudioPage {
+            plugin: test.host
+        }
     }
 
     TestCase {
@@ -193,10 +202,8 @@ Item {
 
         function load() {
             plugin.calls = [];
-            loader.source = "";
-            loader.setSource(Qt.resolvedUrl("../ui/StudioPage.qml"), {
-                plugin: plugin
-            });
+            loader.active = false;
+            loader.active = true;
             tryVerify(() => loader.status === Loader.Ready && loader.item.overview !== null);
             waitForRendering(loader.item);
         }

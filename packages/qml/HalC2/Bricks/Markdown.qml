@@ -1268,7 +1268,7 @@ Item {
                             y: quoteBox.kindOf ? alertTitle.height + 10.4 : 0
                             width: parent.width - x
                             height: quoteBox.quoted?.implicitHeight ?? 0
-                            source: Qt.resolvedUrl("Markdown.qml")
+                            source: "Markdown.qml"
                             onLoaded: {
                                 const brick = inner.item as Markdown;
                                 brick.fitWidth = Qt.binding(() => root.fitWidth);
