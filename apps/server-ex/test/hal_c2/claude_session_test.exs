@@ -157,7 +157,10 @@ defmodule HalC2.Claude.SessionLaunchTest do
 
     ref = Process.monitor(session)
     Session.send_message(session, "hello")
-    assert_receive {:DOWN, ^ref, :process, ^session, :mcp_servers_unanswered}, 5_000
+
+    assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :mcp_servers_unanswered}},
+                   5_000
+
     refute File.exists?(prompts)
   end
 
