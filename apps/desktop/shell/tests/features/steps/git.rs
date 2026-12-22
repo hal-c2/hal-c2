@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 use chrono::Duration;
 use hal_c2_shell::controllers::navigation::{Navigation, Route};
+use hal_c2_shell::controllers::settings::Settings;
 use ljos::prelude::Value;
 use serde_json::{Map, json};
 
@@ -681,6 +682,9 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         &format!("the composer's pull request badge reads {Q}"),
         |world, c, _| {
+            // A started thread keeps the strip the badge is on only with Composer context on.
+            let engine = world.engine().clone();
+            Settings::of(&engine).set(&engine, "persistComposerContextStrip", json!(true));
             let brick = super::composer_brick::composer_brick(world)?;
             let line = c[0].clone();
             world.wait_for_with(
