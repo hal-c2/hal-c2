@@ -44,6 +44,10 @@ interface FakeTasks {
   readonly advertised: Map<string, string>;
   /** What each task's runs did, oldest first, by task id: the thread and whether it was a fresh session. */
   readonly runs: Map<string, Array<{ threadId: string; freshSession: boolean; input: unknown }>>;
+  /** The environment whose task the scenario follows, as `stored` reads it; "" is this MC. */
+  owner: string;
+  /** The label of the machine the followed task is on, when it is not this one. */
+  ownerLabel: string | null;
 }
 
 interface TasksWorld extends SettingsWorld {
@@ -65,6 +69,8 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
     tokens: new Map(),
     advertised: new Map(),
     runs: new Map(),
+    owner: "",
+    ownerLabel: null,
   };
   ctx.fakeTasks = fake;
   const server = mc(ctx);
@@ -176,7 +182,7 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
   return fake;
 }
 
-const stored = (ctx: TasksWorld, environmentId = "") =>
+const stored = (ctx: TasksWorld, environmentId = fakeTasks(ctx).owner) =>
   fakeTasks(ctx).byMachine.get(environmentId) ?? [];
 
 /**
@@ -205,7 +211,7 @@ function runTask(ctx: TasksWorld, id: string, request?: unknown): void {
     runCount: current.runCount + 1,
     lastRunStatus: "succeeded",
   } as ScheduledTask;
-  mc(ctx).emitScheduledTasks([...tasks]);
+  mc(ctx).emitScheduledTasks([...tasks], fake.owner || undefined);
 }
 
 function task(
@@ -1158,8 +1164,12 @@ step("the editor shows the task's new webhook URL", async (ctx: TasksWorld) => {
 });
 
 // Upstream #30326: where a task's runs go is chosen in the editor.
-const lastUpsert = (ctx: TasksWorld) =>
-  mc(ctx).callsTo("scheduledTasks.upsert").at(-1)!.payload as Record<string, unknown>;
+const lastUpsert = (ctx: TasksWorld) => {
+  const call = mc(ctx).callsTo("scheduledTasks.upsert").at(-1)!;
+  // The save went to the MC that owns the task.
+  expect(call.environmentId).toBe(fakeTasks(ctx).owner || undefined);
+  return call.payload as Record<string, unknown>;
+};
 
 const DESTINATIONS = {
   "New thread each run": "new_thread",
@@ -1226,51 +1236,76 @@ step("both runs went into that thread, the second starting a fresh session", (ct
 // Upstream #31379: a task's thread is moved from its editor, not by deleting the task.
 const THREAD_AT = "2026-05-31T09:00:00.000Z";
 
+/** The task "Check Sentry" bound to a thread, with three past runs, on this MC or a machine's. */
+function seedBoundTask(ctx: TasksWorld, title: string, thread: string, machine: string | null) {
+  const threads: Array<[string, string]> = [];
+  fixture(ctx).threads = threads;
+  // The merged shell names another machine's projects `${machineId}:${projectId}`.
+  const own = (project: string) =>
+    machine === null ? project : `${linkMachine(ctx, machine).id}:${project}`;
+  for (const name of [thread, "Ops log", "Release notes"]) threads.push([own("api"), name]);
+  // Another project's thread is no destination for this task.
+  threads.push([own("web"), "Web log"]);
+  fixture(ctx).projects.push("web");
+  // This machine's thread of the same name in a project of the same id is no destination either.
+  if (machine !== null) threads.push(["api", "Local log"]);
+  const environmentId = machine === null ? "" : linkMachine(ctx, machine).id;
+  fakeTasks(ctx).owner = environmentId;
+  fakeTasks(ctx).ownerLabel = machine;
+  seed(
+    ctx,
+    task("task-sentry", title, "api", {
+      threadId: `thread-${thread}`,
+      threadMode: "continue",
+      runCount: 3,
+      lastRunAt: THREAD_AT,
+      schedule: { type: "interval", everyMs: 3_600_000 },
+      prompt: "Look at the new Sentry issues.",
+    }),
+    environmentId,
+  );
+  fakeTasks(ctx).logs.set(
+    "task-sentry",
+    [3, 2, 1].map((n) => ({
+      id: `run-${n}`,
+      receivedAt: `2026-05-3${n}T09:00:00.000Z`,
+      outcome: "accepted",
+      trigger: "scheduled",
+      detail: null,
+      status: "succeeded",
+      error: null,
+    })) as ScheduledTaskWebhookDelivery[],
+  );
+}
+
 step(
   /^the task "([^"]+)" runs into the thread "([^"]+)" and has run three times$/,
-  (ctx: TasksWorld, title: string, thread: string) => {
-    const threads: Array<[string, string]> = [];
-    fixture(ctx).threads = threads;
-    for (const name of [thread, "Ops log", "Release notes"]) threads.push(["api", name]);
-    // Another project's thread is no destination for this task.
-    threads.push(["web", "Web log"]);
-    fixture(ctx).projects.push("web");
-    seed(
-      ctx,
-      task("task-sentry", title, "api", {
-        threadId: `thread-${thread}`,
-        threadMode: "continue",
-        runCount: 3,
-        lastRunAt: THREAD_AT,
-        schedule: { type: "interval", everyMs: 3_600_000 },
-        prompt: "Look at the new Sentry issues.",
-      }),
-    );
-    fakeTasks(ctx).logs.set(
-      "task-sentry",
-      [3, 2, 1].map((n) => ({
-        id: `run-${n}`,
-        receivedAt: `2026-05-3${n}T09:00:00.000Z`,
-        outcome: "accepted",
-        trigger: "scheduled",
-        detail: null,
-        status: "succeeded",
-        error: null,
-      })) as ScheduledTaskWebhookDelivery[],
-    );
-  },
+  (ctx: TasksWorld, title: string, thread: string) => seedBoundTask(ctx, title, thread, null),
+);
+
+step(
+  /^the task "([^"]+)" on the machine "([^"]+)" runs into the thread "([^"]+)" and has run three times$/,
+  (ctx: TasksWorld, title: string, machine: string, thread: string) =>
+    seedBoundTask(ctx, title, thread, machine),
 );
 
 step(
   /^the user picks the thread "([^"]+)" in the same project as its destination$/,
   async (ctx: TasksWorld, thread: string) => {
     await openTasks(ctx);
+    const label = fakeTasks(ctx).ownerLabel;
+    if (label !== null) {
+      await chooseRow(ctx, "Machine");
+      expect(words(pageText(ctx))).toContain(`Machine ${label}`);
+    }
     await chooseRow(ctx, "Check Sentry");
     expect(words(pageText(ctx))).toContain("Destination One thread: Sentry triage");
     await openDestination(ctx);
     // Only this project's threads: the other project's is not offered.
     expect(pageText(ctx)).toContain(`Thread: ${thread}`);
     expect(pageText(ctx)).not.toContain("Web log");
+    // Nor another machine's thread of a project with the same id.
+    expect(pageText(ctx)).not.toContain("Local log");
     await chooseRow(ctx, `Thread: ${thread}`);
     expect(words(pageText(ctx))).toContain(`Destination One thread: ${thread}`);
     await save(ctx);

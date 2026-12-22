@@ -198,6 +198,15 @@ Feature: Scheduled tasks
       And it keeps its schedule, prompt and three past runs
       And the destination can be searched among the project's threads or set back to "New thread each run"
 
+    # #3570: the TUI listed a project's threads only for a task on the machine it is connected to.
+    @tui
+    Scenario: A task on another machine is moved to a thread of that machine
+      Given the task "Check Sentry" on the machine "Laptop" runs into the thread "Sentry triage" and has run three times
+      When the user picks the thread "Ops log" in the same project as its destination
+      Then its next run goes into "Ops log"
+      And it keeps its schedule, prompt and three past runs
+      And the destination can be searched among the project's threads or set back to "New thread each run"
+
     @mc
     Scenario: A task saved before tasks were flows becomes a flow when the MC starts
       Given a task saved by an older version that runs every 10 seconds

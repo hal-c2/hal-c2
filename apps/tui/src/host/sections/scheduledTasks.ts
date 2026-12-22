@@ -1054,8 +1054,8 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
   };
 
   /**
-   * The destination picker: the ways runs go, then the project's threads narrowed by what the
-   * user types. A thread is offered only on this machine, whose threads the terminal lists.
+   * The destination picker: the ways runs go, then the task's project's threads, on the task's own
+   * machine, narrowed by what the user types.
    */
   const pickDestination = (query: string) => {
     if (!editor) return;
@@ -1079,22 +1079,23 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
         done();
       },
     }));
-    if (here) {
-      for (const thread of host.store.getState().shell?.threads ?? []) {
-        if (thread.projectId !== draft.projectId || thread.archivedAt) continue;
-        if (!thread.title.toLowerCase().includes(needle)) continue;
-        options.push({
-          label: `Thread: ${thread.title}`,
-          run: () => {
-            change({
-              threadMode: draft.threadMode === "fresh_session" ? "fresh_session" : "continue",
-              pickedThreadId: thread.id,
-              threadId: thread.id,
-            });
-            done();
-          },
-        });
-      }
+    // The merged shell names another machine's projects `${machineId}:${projectId}` and carries
+    // that machine's threads under them; the task's project is its own MC's id.
+    const projectKey = here ? draft.projectId : `${open.machineId}:${draft.projectId}`;
+    for (const thread of host.store.getState().shell?.threads ?? []) {
+      if (thread.projectId !== projectKey || thread.archivedAt) continue;
+      if (!thread.title.toLowerCase().includes(needle)) continue;
+      options.push({
+        label: `Thread: ${thread.title}`,
+        run: () => {
+          change({
+            threadMode: draft.threadMode === "fresh_session" ? "fresh_session" : "continue",
+            pickedThreadId: thread.id,
+            threadId: thread.id,
+          });
+          done();
+        },
+      });
     }
     pick({
       title: "Destination",
