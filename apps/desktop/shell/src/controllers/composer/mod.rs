@@ -40,7 +40,10 @@
 //! questionId, files}, composer.question.attachment.remove {id},
 //! composer.terminalContext.add / .remove, composer.reviewComment.add /
 //! .remove, composer.citation.add / .comment / .remove,
-//! composer.approval.respond {requestId, decision}, composer.question.answer
+//! composer.approval.respond {requestId, decision},
+//! composer.approval.reply.set {requestId, text}, composer.approval.reply
+//! {requestId} (declines, telling the agent the reply),
+//! composer.question.answer
 //! {requestId, answers}, composer.question.dismiss {requestId},
 //! composer.plan.implement, composer.queue.remove {runId},
 //! composer.queue.steer {runId?}, composer.queue.edit {runId?},

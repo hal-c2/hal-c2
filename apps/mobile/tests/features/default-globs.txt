@@ -168,6 +168,8 @@ providers/claude.feature:A Claude approval in Full access says why Claude asked*
 providers/claude.feature:A Claude approval that may not be remembered*
 providers/claude.feature:A Claude approval in Supervised mode*
 providers/claude.feature:Claude reports its refusal to bypass permissions as root
+providers/claude.feature:A reply to a Claude subagent's approval goes to the subagent
+providers/claude.feature:An approval reply that cannot be sent keeps the draft
 timeline/markdown.feature:A link in a reply is a file only when its destination looks like one*
 space/search-and-links.feature
 settings/licenses.feature:Each notice names its version*

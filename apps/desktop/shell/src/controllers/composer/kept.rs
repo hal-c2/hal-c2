@@ -303,6 +303,10 @@ pub struct Data {
     /// Review comments added while a question waits, the same way: they go
     /// with that question's answer.
     pub answer_excerpts: HashMap<String, BTreeMap<String, Vec<Excerpt>>>,
+    /// What the user typed to tell the agent on an approval's card, by
+    /// request, until the MC takes the decline it goes with; not kept
+    /// across a restart.
+    pub approval_replies: HashMap<String, String>,
     /// The threads whose `queue.resume` the MC has not answered: one request
     /// at a time per thread, whichever window asks.
     pub resuming: HashSet<String>,
