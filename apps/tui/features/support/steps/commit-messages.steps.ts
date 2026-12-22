@@ -1,6 +1,7 @@
 // source-control/commit-and-generated-messages.feature as the terminal client delivers it. The
 // MC proves what it writes and creates; here the client shows the pull request the MC answered
-// with, its title and base and its link, and the refusal of a commit the MC will not make.
+// with, its title and base and its link, the refusal of a commit the MC will not make, and the
+// commit that concludes a merge whose tree matches HEAD.
 import { expect } from "bun:test";
 import type { GitRunStackedActionResult } from "@hal-c2/contracts";
 
@@ -10,9 +11,11 @@ import {
   changes,
   focusPanel,
   gitState,
+  hostMode,
   PR_URL,
   runAction,
   runFromPanel,
+  serverResult,
   setCheckout,
   settle,
   statusText,
@@ -195,4 +198,38 @@ step("the commit is refused before staging the file", async (ctx: World) => {
     .map((line) => line.text)
     .join(" ");
   expect(errors).toContain("notes.txt still has unresolved conflict markers");
+});
+
+// --- a merge resolved entirely in favour of the current branch ---
+
+// The tree is clean, but the MC's status says a merge waits on its commit.
+step("a resolved merge has no changes against HEAD", (ctx: World) => {
+  setCheckout(ctx, vcsStatus({ mergeInProgress: true }));
+  ctx.fake!.setGitOutcome({
+    kind: "succeed",
+    result: serverResult("commit", { subject: "Merge branch 'theirs'" }),
+  });
+});
+
+step("the user commits", async (ctx: World) => {
+  await runFromPanel(ctx, "Commit");
+  expect(hostMode(ctx)).toBe("commit");
+  await typeText(ctx, "Merge branch 'theirs'");
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+});
+
+// The MC records the second parent; the client asks it to commit and shows the commit.
+step("the merge commit records both parents", async (ctx: World) => {
+  const screen = await settle(ctx);
+  expect(ctx.fake!.gitCalls).toEqual([
+    {
+      method: "runGitStackedAction",
+      cwd: expect.any(String),
+      action: "commit",
+      commitMessage: "Merge branch 'theirs'",
+    },
+  ]);
+  expect(statusText(ctx)).toBe("Committed 1a2b3c4");
+  expect(screen).toContain("Committed 1a2b3c4");
 });

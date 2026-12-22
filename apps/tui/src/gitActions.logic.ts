@@ -127,14 +127,34 @@ export function featureBranchUnavailableReason(input: {
   readonly action: GitStackedAction;
   readonly branchName: string;
   readonly hasWorkingTreeChanges: boolean;
+  readonly mergeInProgress?: boolean | undefined;
 }): string | null {
-  if (!input.hasWorkingTreeChanges) {
+  if (!input.hasWorkingTreeChanges && !input.mergeInProgress) {
     return `There are no changes to commit, so a feature branch can't be named. Create a branch yourself or continue on ${input.branchName}.`;
   }
   if (!gitActionNeedsCommitMessage(input.action)) {
     return `This action doesn't commit your changes, so a feature branch can't be named. Create a branch yourself or continue on ${input.branchName}.`;
   }
+  if (!input.hasWorkingTreeChanges) {
+    return `This merge changed no files, so a feature branch can't be named. Create a branch yourself or continue on ${input.branchName}.`;
+  }
   return null;
+}
+
+/**
+ * Whether a commit has something to record: changes in the working tree, or a merge
+ * waiting on its commit, which a tree resolved to HEAD's leaves clean (upstream #35778).
+ */
+export function hasSomethingToCommit(status: VcsStatusResult): boolean {
+  return status.hasWorkingTreeChanges || status.mergeInProgress === true;
+}
+
+/**
+ * How a working tree with no changes reads: `clean`, unless a merge still waits
+ * on its commit, which must not look like there is nothing left to do.
+ */
+export function unchangedTreeText(status: VcsStatusResult, clean: string): string {
+  return status.mergeInProgress ? "merge in progress, ready to commit" : clean;
 }
 
 /** The single most-relevant action for the current branch state. */
@@ -164,7 +184,7 @@ export function resolveGitQuickAction(
 
   const pr = changeRequestName(status);
   const hasBranch = status.refName !== null;
-  const hasChanges = status.hasWorkingTreeChanges;
+  const hasChanges = hasSomethingToCommit(status);
   const hasOpenPr = status.pr?.state === "open";
   const isAhead = status.aheadCount > 0;
   const hasDefaultBranchDelta = (status.aheadOfDefaultCount ?? status.aheadCount) > 0;
@@ -283,7 +303,7 @@ export function buildGitMenuItems(status: VcsStatusResult | null, isBusy: boolea
 
   const pr = changeRequestName(status);
   const hasBranch = status.refName !== null;
-  const hasChanges = status.hasWorkingTreeChanges;
+  const hasChanges = hasSomethingToCommit(status);
   const hasOpenPr = status.pr?.state === "open";
   const isBehind = status.behindCount > 0;
   const hasDefaultBranchDelta = (status.aheadOfDefaultCount ?? status.aheadCount) > 0;
@@ -333,7 +353,7 @@ function menuItemDisabledHint(
     return "No local commits to push.";
   }
   if (status.behindCount > 0) return `Pull or rebase before creating a ${pr}.`;
-  if (status.hasWorkingTreeChanges) return `Commit changes before creating a ${pr}.`;
+  if (hasSomethingToCommit(status)) return `Commit changes before creating a ${pr}.`;
   return `No commits are ready for a ${pr}.`;
 }
 

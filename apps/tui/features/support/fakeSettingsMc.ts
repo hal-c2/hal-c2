@@ -92,6 +92,8 @@ export interface FakeSettingsMc {
   readonly emitEnvironmentThemes: () => void;
   /** Push the MC's settings to whoever follows them, as when another client changes them. */
   readonly emitServerSettings: (settings: ServerSettings) => void;
+  /** Push this machine's provider entries to whoever follows them (`subscribeProviders`). */
+  readonly emitProviders: (providers: ReadonlyArray<unknown>) => void;
   /** The AWS connections as the MC holds them; set them, then `emitAws`. */
   aws: AwsStatus;
   /** Tell whoever follows the AWS connections what `aws` holds now. */
@@ -171,6 +173,7 @@ export function fakeSettingsMc(): FakeSettingsMc {
   const accessWatchers = new Set<(event: AuthAccessStreamEvent) => void>();
   const awsWatchers = new Set<(status: AwsStatus) => void>();
   const settingsWatchers = new Set<(settings: ServerSettings) => void>();
+  const providerWatchers = new Set<(providers: ReadonlyArray<any>) => void>();
   const themeWatchers = new Set<(themes: ReadonlyArray<EnvironmentTheme>) => void>();
   const openShellWatchers = new Set<(state: OpenShellOperationState) => void>();
   const storeWatchers = new Set<{
@@ -215,6 +218,9 @@ export function fakeSettingsMc(): FakeSettingsMc {
     },
     emitServerSettings: (settings) => {
       for (const watcher of settingsWatchers) watcher(settings);
+    },
+    emitProviders: (providers) => {
+      for (const watcher of providerWatchers) watcher(structuredClone(providers));
     },
     aws: { connections: [], profiles: [], signIn: null },
     emitAws: () => {
@@ -325,6 +331,13 @@ export function fakeSettingsMc(): FakeSettingsMc {
         settingsWatchers.add(onSettings);
         return () => {
           settingsWatchers.delete(onSettings);
+        };
+      },
+      // Nothing at once either: the page reads its first list with `getServerConfig`.
+      subscribeProviders: (onProviders) => {
+        providerWatchers.add(onProviders);
+        return () => {
+          providerWatchers.delete(onProviders);
         };
       },
       // Like the config stream, a subscriber gets the published set at once.

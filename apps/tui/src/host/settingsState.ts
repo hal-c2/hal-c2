@@ -3,6 +3,7 @@ import type { ShellSettingsState } from "@hal-c2/contracts/shell";
 
 import { composerControls, interactionModeLabel, runtimeModeLabel } from "../controls.ts";
 import { clip } from "../format.ts";
+import { unchangedTreeText } from "../gitActions.logic.ts";
 import { KEYBINDING_GROUPS } from "../keymap.ts";
 import { loadPreferenceForWeight } from "../loadBalancing.ts";
 import { THEME } from "../theme.ts";
@@ -158,7 +159,11 @@ export function buildTuiSettingsState(input: {
           row("pull request", pr ? `#${pr.number} ${pr.state}` : "—", width),
           row(
             "working tree",
-            status ? (status.hasWorkingTreeChanges ? "uncommitted changes" : "clean") : "—",
+            !status
+              ? "—"
+              : status.hasWorkingTreeChanges
+                ? "uncommitted changes"
+                : unchangedTreeText(status, "clean"),
             width,
           ),
         ],

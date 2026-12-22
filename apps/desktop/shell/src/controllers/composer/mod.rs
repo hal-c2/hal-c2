@@ -1538,7 +1538,12 @@ fn next_pick(draft: &mut Draft, thread: &crate::sidebar_model::Thread) -> bool {
             .is_some_and(|pick| !model::pick_matches_thread(pick, &thread.model_selection));
     };
     if revision < base {
-        return false;
+        // Behind what the MC answered (`Draft::stand_at`): the row is still
+        // to come. Any other row before the base is not one it was made on.
+        return draft
+            .pick_own
+            .iter()
+            .any(|change| change.borrow().revision == Some(base));
     }
     if revision == base {
         return true;
