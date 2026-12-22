@@ -6013,6 +6013,162 @@ defmodule HalC2.OrchestrationTest do
       end
     end
 
+    # More untracked repositories with no commit than a capture looks through: git
+    # cannot stage the folder, for root too.
+    defp unsaveable(work) do
+      for i <- 1..65 do
+        nested = Path.join(work, "nested-#{i}")
+        for dir <- ~w(objects refs), do: File.mkdir_p!(Path.join([nested, ".git", dir]))
+        File.write!(Path.join(nested, ".git/HEAD"), "ref: refs/heads/main\n")
+        File.write!(Path.join(nested, "lib.txt"), "lib\n")
+      end
+    end
+
+    # A populated submodule at `lib` in the worktree.
+    defp submodule(work) do
+      source = work <> "-lib"
+      File.mkdir_p!(source)
+      File.write!(Path.join(source, "lib.txt"), "lib\n")
+
+      for {args, cwd} <- [
+            {~w(init -q -b main), source},
+            {~w(add lib.txt), source},
+            {~w(-c user.name=t -c user.email=t@t commit -q -m init), source},
+            {~w(-c protocol.file.allow=always submodule add -q) ++ [source, "lib"], work}
+          ],
+          do: {_, 0} = System.cmd("git", args, cd: cwd, stderr_to_stdout: true)
+
+      Path.join(work, "lib")
+    end
+
+    # Every file of the worktree with its contents, git's own apart.
+    defp files(work) do
+      for path <- Path.wildcard(Path.join(work, "**"), match_dot: true),
+          File.regular?(path),
+          relative = Path.relative_to(path, work),
+          not String.starts_with?(relative, ".git/"),
+          into: %{},
+          do: {relative, File.read!(path)}
+    end
+
+    defp undo_refs(work) do
+      {refs, 0} =
+        System.cmd("git", ~w(for-each-ref refs/hal-c2/orchestration-v2/rewind-undo), cd: work)
+
+      refs
+    end
+
+    # #3181: the files were restored anyway, and the user's uncommitted work was gone.
+    test "files that cannot be saved first are not restored, and nothing else changes",
+         %{work: work} do
+      # Saved before the worktree around it is, so its snapshot is there to clear away.
+      lib = submodule(work)
+      thread_id = launch_in(work, "write a.txt", "codex")
+      await_statuses(thread_id, ["completed"])
+      {:ok, _} = send_message(thread_id, "msg-user-2", "write b.txt")
+      await_statuses(thread_id, ["completed", "completed"])
+
+      {:ok, _} =
+        HalC2.Streams.commit(thread_id, :thread, [
+          {"run", "held",
+           %{
+             "s" => %{
+               "id" => "held",
+               "threadId" => thread_id,
+               "ordinal" => 3,
+               "status" => "queued",
+               "queuePosition" => 1,
+               "queueHeld" => true
+             }
+           }}
+        ])
+
+      File.write!(Path.join(work, "a.txt"), "the user's edit\n")
+      File.write!(Path.join(work, "notes.txt"), "the user's notes\n")
+      unsaveable(work)
+      files = files(work)
+      state = current(thread_id)
+
+      assert {:error, message} = rollback(thread_id, 1)
+
+      assert files(work) == files
+      assert current(thread_id) == state
+      assert undo_refs(work) == ""
+      assert undo_refs(lib) == ""
+      assert message =~ "The files were not restored"
+      assert message =~ "Nothing was changed."
+      assert message =~ "Rewind the conversation without restoring files instead."
+      assert message =~ "does not have a commit checked out"
+
+      # The conversation alone still rewinds, as the message says.
+      assert {:ok, _} = rollback(thread_id, 1, %{"restoreFiles" => false})
+      assert ["completed", "rolled_back" | _] = Enum.map(runs(current(thread_id)), & &1["status"])
+      assert files(work) == files
+    end
+
+    # The snapshot was deleted whether or not the files came back from it.
+    test "a rewind that can put back neither keeps the user's files in git", %{work: work} do
+      submodule(work)
+      thread_id = launch_in(work, "write a.txt", "codex")
+      await_statuses(thread_id, ["completed"])
+      {:ok, _} = send_message(thread_id, "msg-user-2", "write b.txt")
+      await_statuses(thread_id, ["completed", "completed"])
+      File.write!(Path.join(work, "a.txt"), "the user's edit\n")
+      # The submodule's files go back after the worktree's, and cannot.
+      File.write!(Path.join(work, ".git/modules/lib/index.lock"), "")
+
+      assert {:error, message} = rollback(thread_id, 1)
+      assert message =~ "Your files may not all be back as they were."
+
+      [_, ref] =
+        Regex.run(~r/`git restore --source=(\S+) -- \.` in #{Regex.escape(work)}/, message)
+
+      File.write!(Path.join(work, "a.txt"), "lost\n")
+      {_, 0} = System.cmd("git", ["restore", "--source=#{ref}", "--", "."], cd: work)
+      assert File.read!(Path.join(work, "a.txt")) == "the user's edit\n"
+      assert ["completed", "completed"] = Enum.map(runs(current(thread_id)), & &1["status"])
+    end
+
+    test "a rewind in a folder that is no longer a repository says so", %{work: work} do
+      thread_id = launch_in(work, "write a.txt", "codex")
+      await_statuses(thread_id, ["completed"])
+      {:ok, _} = send_message(thread_id, "msg-user-2", "write b.txt")
+      await_statuses(thread_id, ["completed", "completed"])
+      File.rm_rf!(Path.join(work, ".git"))
+      files = files(work)
+
+      assert {:error, "Could not restore the checkpoint: fatal: not a git repository" <> _} =
+               rollback(thread_id, 1)
+
+      assert files(work) == files
+      assert ["completed", "completed"] = Enum.map(runs(current(thread_id)), & &1["status"])
+    end
+
+    test "a rewind to a checkpoint git no longer has changes nothing", %{work: work} do
+      thread_id = launch_in(work, "write a.txt", "codex")
+      await_statuses(thread_id, ["completed"])
+      {:ok, _} = send_message(thread_id, "msg-user-2", "write b.txt")
+      await_statuses(thread_id, ["completed", "completed"])
+
+      HalC2.Checkpoint.delete_ref(
+        work,
+        HalC2.Checkpoint.ref(HalC2.Checkpoint.scope_id(thread_id), 1)
+      )
+
+      files = files(work)
+
+      assert {:error, "Could not restore the checkpoint: " <> _} = rollback(thread_id, 1)
+      assert files(work) == files
+      assert undo_refs(work) == ""
+
+      # Nor when the files cannot be saved either.
+      unsaveable(work)
+      files = files(work)
+      assert {:error, "Could not restore the checkpoint: " <> _} = rollback(thread_id, 1)
+      assert files(work) == files
+      assert ["completed", "completed"] = Enum.map(runs(current(thread_id)), & &1["status"])
+    end
+
     test "Claude resumes the next turn at the last message of the kept turn", %{work: work} do
       thread_id = launch_in(work, "hello", "claudeAgent")
       await_statuses(thread_id, ["completed"])

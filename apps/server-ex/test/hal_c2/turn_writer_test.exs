@@ -375,6 +375,33 @@ defmodule HalC2.Orchestration.TurnWriterTest do
       assert StreamState.get(stream, "run")["run-2"]["sentTokens"] > 3
     end
 
+    # A migrated thread's messages from before its runs were in the lost conversation too
+    # (#3184).
+    test "hands over a migrated thread's imported history with it" do
+      {:ok, _} =
+        HalC2.Streams.commit("t1", :thread, [
+          {"thread", "t1", %{"s" => %{"id" => "t1", "historyOrigin" => "v1_import"}}},
+          {"turn-item", "item-1",
+           %{
+             "s" => %{
+               "id" => "item-1",
+               "ordinal" => 1,
+               "type" => "user_message",
+               "text" => "Fix the cart"
+             }
+           }}
+        ])
+
+      turn = %{
+        ids: %{thread: "t1", run: "run-2", provider_thread: "pt", driver: "codex"},
+        text: "next",
+        fresh: %{thread: "t1", ordinal: 2, merged: nil, moved: nil, restart: nil, text: "next"}
+      }
+
+      {_state, turn} = HalC2.Orchestration.Handoff.fresh_start(%{fresh_start: true}, turn)
+      assert turn.text =~ ~r/Fix the cart.*the first ask.*next\z/s
+    end
+
     # A start that outlived its caller's timeout opens its conversation after the next
     # run was planned for the old one. That run waits behind the start and goes on in the
     # new conversation, which holds none of the thread, so its own mark says too little:
