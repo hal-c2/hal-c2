@@ -115,8 +115,7 @@ Feature: Committing with written or generated messages
     And "src/tax.ts" is still staged
 
   # Upstream #20175: in a project nested inside its repository the picked files resolved against
-  # the wrong folder. The desktop still opens a listed file against the project folder, not the
-  # status's rootPath (#3285).
+  # the wrong folder. A listed file opens against the status's rootPath (#3285, #3468).
   @mc @desktop @priority-high
   Scenario: Committing only the picked files of a project inside a larger repository
     Given "shop" is the folder "apps/shop" of a larger repository
