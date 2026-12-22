@@ -41,6 +41,8 @@ export interface ThreadRunSummary {
   readonly startedAt: string | null;
   readonly completedAt: string | null;
   readonly assistantMessageId: MessageId | null;
+  /** What cut the run off, when the MC did at a restart or a clean shutdown. */
+  readonly cutOffBy?: "restart" | "shutdown";
   readonly sourcePlanRef?: {
     readonly threadId: ThreadId;
     readonly planId: PlanId;
