@@ -1238,10 +1238,12 @@ defmodule HalC2.Orchestration do
               refused
 
             # The user is back in the thread: answering ends its snooze, as a message
-            # does (`woken/3`).
+            # does (`woken/3`). A token refresh is a client's answer, not the user's,
+            # and leaves a snoozed thread parked (`Settlement.snoozed?/2`).
             sent ->
-              if HalC2.Streams.get(thread_id, "thread", thread_id)["snoozedUntil"] != nil,
-                do: dispatch(%{"type" => "thread.unsnooze", "threadId" => thread_id})
+              if request["kind"] != "auth_refresh" and
+                   HalC2.Streams.get(thread_id, "thread", thread_id)["snoozedUntil"] != nil,
+                 do: dispatch(%{"type" => "thread.unsnooze", "threadId" => thread_id})
 
               sent
           end
