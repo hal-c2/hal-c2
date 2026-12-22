@@ -33,7 +33,10 @@ defmodule HalC2.PullRequestSyncPropTest do
     links are marked refused, those never read included, and the sweep leaves the pull
     request alone; a request reads it again, and a read the host answers clears the
     mark, except on a link the answer would take a merge away from. A restart starts
-    the count over (upstream #29450).
+    the count over (upstream #29450);
+  - a read of GitLab's merge request writes its head pipeline's checks to its links:
+    failing with the failed job named, pending, passing, or none without a pipeline,
+    on the same links a read writes the rest of the snapshot to.
 
   A day passing is modelled by the host answering a pull request as closed days ago,
   since the sweep reads the age from the stored snapshot's `closedAt`.
@@ -55,6 +58,8 @@ defmodule HalC2.PullRequestSyncPropTest do
   @fake_gh Path.expand("../../test/support/fake_gh.py", __DIR__)
   @slow 15 * 60_000
   @refusal_limit 8
+  # Failing twice as often: its failed job is what a wake names.
+  @pipelines [:none, :failing, :failing, :pending, :passing]
 
   property "a sweep reads exactly the pull requests that are due",
     numtests: HalC2.Prop.numtests(40),
@@ -80,6 +85,7 @@ defmodule HalC2.PullRequestSyncPropTest do
                 project(home)
                 fake_bitbucket()
                 Process.delete({__MODULE__, :said})
+                Process.delete({__MODULE__, :pipeline})
                 host(initial_state().host)
                 run_commands(__MODULE__, cmds)
               after
@@ -111,7 +117,9 @@ defmodule HalC2.PullRequestSyncPropTest do
   # comments on the host}; held: %{{thread, number} => the comments its link's snapshot
   # was written with}; refusals: %{number => refused reads in a row}; requested: the
   # numbers a request asked for that no answered read has taken yet; ended: the
-  # {thread, number} links marked refused.
+  # {thread, number} links marked refused; pipeline: GitLab's head pipeline for merge
+  # request 4 now (:none, :failing, :pending or :passing); checks: %{thread => the
+  # pipeline its link to 4 was last written with}.
   def initial_state,
     do: %{
       linked: %{},
@@ -123,7 +131,9 @@ defmodule HalC2.PullRequestSyncPropTest do
       held: %{},
       refusals: %{},
       requested: MapSet.new(),
-      ended: MapSet.new()
+      ended: MapSet.new(),
+      pipeline: :none,
+      checks: %{}
     }
 
   def command(_state) do
@@ -140,6 +150,7 @@ defmodule HalC2.PullRequestSyncPropTest do
       {2, {:call, __MODULE__, :request, [oneof(@numbers)]}},
       {3, {:call, __MODULE__, :seen, [oneof(@numbers), oneof(~w(open merged closed))]}},
       {3, {:call, __MODULE__, :comment, [oneof(@github)]}},
+      {4, {:call, __MODULE__, :pipeline_says, [oneof(@pipelines)]}},
       {3, {:call, __MODULE__, :minutes_pass, []}},
       {2, {:call, __MODULE__, :restart, []}},
       {2, {:call, __MODULE__, :settle, [oneof(@threads)]}},
@@ -171,6 +182,9 @@ defmodule HalC2.PullRequestSyncPropTest do
   def next_state(state, _result, {:call, _, :host_says, [n, answer]}),
     do: %{state | host: Map.put(state.host, n, answer)}
 
+  def next_state(state, _result, {:call, _, :pipeline_says, [pipeline]}),
+    do: %{state | pipeline: pipeline}
+
   def next_state(state, _result, {:call, _, :comment, [n]}),
     do: %{state | said: Map.update(state.said, n, 1, &(&1 + 1))}
 
@@ -197,7 +211,7 @@ defmodule HalC2.PullRequestSyncPropTest do
 
   # What the host was asked about, in order of number, and the comments whose text was
   # read: the newest of each pull request read, unless a link to it holds it already.
-  def postcondition(state, {:call, _, :sweeps, [k]}, {asked, bodies}) do
+  def postcondition(state, {:call, _, :sweeps, [k]}, {asked, bodies, checks}) do
     {expected, news, _state} =
       Enum.reduce(1..k, {[], [], state}, fn _, {expected, news, state} ->
         sweep = {:call, nil, :sweep, []}
@@ -206,13 +220,28 @@ defmodule HalC2.PullRequestSyncPropTest do
          next_state(state, nil, sweep)}
       end)
 
-    asked == Enum.sort(expected) and bodies == Enum.sort(news)
+    asked == Enum.sort(expected) and bodies == Enum.sort(news) and
+      checks_hold?(next_state(state, nil, {:call, nil, :sweeps, [k]}), checks)
   end
 
-  def postcondition(state, call, {asked, bodies}) do
+  def postcondition(state, call, {asked, bodies, checks}) do
     expected = reads(state, call)
-    asked == expected and bodies == Enum.sort(news(state, expected))
+
+    asked == expected and bodies == Enum.sort(news(state, expected)) and
+      checks_hold?(next_state(state, nil, call), checks)
   end
+
+  # What each thread's link to merge request 4 shows of its checks once a call is
+  # done: none before a read wrote it, else the pipeline that read saw. A call that
+  # reads nothing (nil) has nothing to show.
+  defp checks_hold?(_state, nil), do: true
+
+  defp checks_hold?(state, checks),
+    do:
+      checks ==
+        Map.new(Map.get(state.linked, @gitlab, []), fn thread ->
+          {thread, checks_shown(Map.get(state.checks, thread, :none))}
+        end)
 
   # The newest comment of each GitHub pull request in `reads` the host answers for,
   # unless a link to it holds it already.
@@ -290,6 +319,12 @@ defmodule HalC2.PullRequestSyncPropTest do
               {_, answer} -> Map.put(shown, {thread, n}, answer)
             end
           end),
+        checks:
+          Enum.reduce(state.linked[n], state.checks, fn thread, checks ->
+            if n != @gitlab or unmerges?(state.shown[{thread, n}], state.host[n]),
+              do: checks,
+              else: Map.put(checks, thread, state.pipeline)
+          end),
         held:
           Enum.reduce(state.linked[n], state.held, fn thread, held ->
             if unmerges?(state.shown[{thread, n}], state.host[n]),
@@ -306,6 +341,15 @@ defmodule HalC2.PullRequestSyncPropTest do
         refusals: Map.delete(state.refusals, n),
         requested: MapSet.delete(state.requested, n)
     }
+
+  # A link's `{checksState, failedChecks}` once written with `pipeline`.
+  defp checks_shown(:none), do: {nil, nil}
+
+  defp checks_shown(:failing),
+    do: {"failing", [%{"name" => "test / lint", "url" => "https://gitlab.com/acme/lab/-/jobs/2"}]}
+
+  defp checks_shown(:pending), do: {"pending", nil}
+  defp checks_shown(:passing), do: {"passing", nil}
 
   defp unmerges?(:merged, answer), do: answer != :merged
   defp unmerges?(:merged_untimed, answer), do: answer not in [:merged, :merged_untimed]
@@ -366,14 +410,37 @@ defmodule HalC2.PullRequestSyncPropTest do
 
   def host_says(n, answer) do
     host(Map.put(host_now(), n, answer))
-    {[], []}
+    {[], [], nil}
+  end
+
+  # GitLab's head pipeline for merge request 4 becomes `pipeline`.
+  def pipeline_says(pipeline) do
+    Process.put({__MODULE__, :pipeline}, pipeline)
+    host(host_now())
+    {[], [], nil}
+  end
+
+  # What each thread's link to merge request 4 shows of its checks,
+  # `{checksState, failedChecks}`, once the rows are up to date.
+  defp gitlab_checks do
+    settle()
+
+    for thread <- @threads,
+        Process.get({__MODULE__, thread}),
+        stored = HalC2.StreamState.get(HalC2.Streams.state(thread), "thread")[thread],
+        %{} = link <- HalC2.Projection.PullRequests.stored(stored),
+        link["number"] == @gitlab,
+        into: %{} do
+      snapshot = link["snapshot"] || %{}
+      {thread, {snapshot["checksState"], snapshot["failedChecks"]}}
+    end
   end
 
   # A member comments on pull request `n`.
   def comment(n) do
     Process.put({__MODULE__, :said}, Map.update(said_now(), n, 1, &(&1 + 1)))
     host(host_now())
-    {[], []}
+    {[], [], nil}
   end
 
   def request(n) do
@@ -513,7 +580,8 @@ defmodule HalC2.PullRequestSyncPropTest do
   end
 
   # The numbers the fake hosts were asked about while `fun` ran, in order, one per read,
-  # and the comments whose text GitHub was asked for, in order.
+  # the comments whose text GitHub was asked for, in order, and what the links to
+  # merge request 4 show of its checks once it is done (`gitlab_checks/0`).
   defp asked(fun) do
     before = File.stat!(log()).size
     served = length(HalC2.Test.FakeHttp.requests(http_log()))
@@ -551,7 +619,7 @@ defmodule HalC2.PullRequestSyncPropTest do
          do: request["variables"]["ids"],
          else: []
      end)
-     |> Enum.sort()}
+     |> Enum.sort(), gitlab_checks()}
   end
 
   defp comment_id(n, count), do: "IC_#{n}_#{count}"
@@ -714,6 +782,7 @@ defmodule HalC2.PullRequestSyncPropTest do
       end)
 
     rules = [
+      gitlab_stages(Process.get({__MODULE__, :pipeline}, :none)),
       gitlab(answers[@gitlab], now),
       %{"args" => ["stacks?pull_request="], "stdout" => []},
       %{
@@ -763,7 +832,62 @@ defmodule HalC2.PullRequestSyncPropTest do
         "updated_at" => "2030-01-01T00:00:00Z",
         "merged_at" => merged_at,
         "closed_at" => closed_at,
-        "head_pipeline" => nil
+        "head_pipeline" =>
+          if(Process.get({__MODULE__, :pipeline}, :none) != :none,
+            do: %{"id" => 9, "project_id" => 5, "status" => "running"}
+          )
+      }
+    }
+  end
+
+  # GitLab's GraphQL answer for merge request 4's head pipeline at its head "abc": a
+  # "test" stage of a "build" job that passed and a "lint" job as `pipeline` says.
+  defp gitlab_stages(pipeline) do
+    lint =
+      case pipeline do
+        :failing -> "FAILED"
+        :pending -> "RUNNING"
+        _passing -> "SUCCESS"
+      end
+
+    jobs =
+      for {{name, status}, i} <- Enum.with_index([{"build", "SUCCESS"}, {"lint", lint}], 1) do
+        %{
+          "name" => name,
+          "status" => status,
+          "allowFailure" => false,
+          "retried" => false,
+          "webPath" => "/acme/lab/-/jobs/#{i}",
+          "detailedStatus" => %{"label" => String.downcase(status)},
+          "downstreamPipeline" => nil
+        }
+      end
+
+    %{
+      "cmd" => "glab",
+      "args" => ["api graphql", "headPipeline"],
+      "stdout" => %{
+        "data" => %{
+          "project" => %{
+            "mergeRequest" => %{
+              "headPipeline" => %{
+                "sha" => "abc",
+                "path" => "/acme/lab/-/pipelines/9",
+                "stages" => %{
+                  "nodes" => [
+                    %{
+                      "name" => "test",
+                      "status" => "running",
+                      "detailedStatus" => %{"label" => "running", "detailsPath" => nil},
+                      "jobs" => %{"nodes" => jobs, "pageInfo" => %{"hasNextPage" => false}}
+                    }
+                  ],
+                  "pageInfo" => %{"hasNextPage" => false}
+                }
+              }
+            }
+          }
+        }
       }
     }
   end
