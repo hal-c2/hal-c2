@@ -625,7 +625,7 @@ Feature: Moving through a thread and following links
       | "t2" is titled "Fix checkout" in the reply's environment | "Fix checkout" and opens "t2"         |
       | "t2" is not known in the reply's environment             | "Old name"                             |
 
-  @shared @backlog @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: Copying a thread link gives back a link by the thread's id
     Given a reply links to thread "t2"
     When the user copies the reply

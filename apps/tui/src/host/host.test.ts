@@ -145,6 +145,50 @@ describe("createHost", () => {
     host.destroy();
   });
 
+  it("opens the thread a reply links to, and says when it is gone", () => {
+    const { host, connect, emitShell, emitThread, get } = boot();
+    connect();
+    const row = { updatedAt: NOW, session: null, latestTurn: null };
+    emitShell(
+      shell([
+        { id: "t1", projectId: "p1", title: "Thread one", ...row },
+        { id: "t2", projectId: "p1", title: "Write docs", ...row },
+      ] as unknown as OrchestrationShellSnapshot["threads"]),
+    );
+    host.dispatch("thread.open", { key: "local:t1" });
+    const reply = (id: string, text: string) => ({
+      id,
+      role: "assistant",
+      text,
+      createdAt: NOW,
+      updatedAt: NOW,
+      streaming: false,
+      turnId: null,
+    });
+    emitThread({
+      ...thread(),
+      messages: [
+        reply("m1", "See [Write docs](hal-c2://thread/env-other/t2)."),
+        reply("m2", "And [Old work](hal-c2://thread/env-other/t9)."),
+      ],
+    } as never);
+    const linked = (get("timeline").items as Array<{ lines: Array<any> }>)
+      .flatMap((item) => item.lines)
+      .filter((line) => line.action === "link.open");
+    expect(linked.map((line) => line.payload.url)).toEqual([
+      "hal-c2://thread/env-other/t2",
+      "hal-c2://thread/env-other/t9",
+    ]);
+
+    host.dispatch("link.open", linked[1].payload);
+    expect(get("status")).toMatchObject({ text: "Thread no longer available." });
+    expect(get("page")).toMatchObject({ kind: "thread", title: "Thread one" });
+
+    host.dispatch("link.open", linked[0].payload);
+    expect(get("sidebar").activeThreadKey).toBe("local:t2");
+    host.destroy();
+  });
+
   // The palette leaves the mode at "compose" when it closes, over a diff still open.
   it("gives the pane a diff took back when the palette shows the agents panel", () => {
     const { host, connect, emitThread, get } = boot();

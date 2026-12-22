@@ -7,8 +7,9 @@ import { expect } from "bun:test";
 import { step } from "../../steps.ts";
 import { scm } from "../gitWorld.ts";
 import { connected, fillField, linkMachine, mc, pageText, sectionState } from "../settingsWorld.ts";
-import { shell } from "../fakeClient.ts";
-import { selectThread } from "../threadUi.ts";
+import { idFromKey } from "../../../src/host/sidebarState.ts";
+import { shell, thread } from "../fakeClient.ts";
+import { listedRow, selectThread as clickThread } from "../threadUi.ts";
 import { findObject, pressKey, settle, snapshot, type World } from "../world.ts";
 import { command, pick } from "./slice-repository.steps.ts";
 
@@ -1301,6 +1302,13 @@ const proposeMoving = (ctx: PlannerWorld, label: string, title: string) => {
     { id: "c1", op: "update", itemId: itemNamed(ctx, title).id, fields: { due: "2026-11-06" } },
   ];
 };
+
+/** Open a thread's row; the MC then sends its detail, and the header comes with the conversation. */
+async function selectThread(ctx: PlannerWorld, title: string) {
+  await clickThread(ctx, title);
+  const id = idFromKey(listedRow(ctx, title)!.key) as never;
+  ctx.fake!.emitThread({ ...thread(), id, title });
+}
 
 /** The shell is up with the threads the planner started. */
 async function showThreads(ctx: PlannerWorld) {
