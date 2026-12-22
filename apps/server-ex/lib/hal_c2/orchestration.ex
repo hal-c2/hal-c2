@@ -2077,7 +2077,7 @@ defmodule HalC2.Orchestration do
          listed? = (row["runningBackgroundTasks"] || row["pendingBackgroundTasks"] || []) != [],
          {[_ | _], _rosters} <-
            HalC2.Streams.transact(thread_id, :thread, fn state ->
-             {session, rosters} = left_work(state, listed?)
+             {session, rosters} = left_work(state, thread_id, listed?)
              {session ++ rosters, {session, rosters}}
            end) do
       HalC2.Orchestration.NativeSubagent.settle_children(thread_id, "interrupted")
@@ -2094,13 +2094,20 @@ defmodule HalC2.Orchestration do
   # source's runtime's work, which no runtime here owns or ends), emptied. Neither
   # while a run is active, its process up and the work its own. A task the thread
   # delegated runs on in its own thread, and a monitor that runs for the life of a
-  # session (`persistent`) is not listed.
-  defp left_work(state, listed?) do
+  # session (`persistent`) is not listed. The agent's next turn hears what its last one
+  # lost (`Recovery.background_note/2`): boot would find nothing left running to name.
+  defp left_work(state, thread_id, listed?) do
     if Enum.any?(StreamState.list(state, "run"), &(&1["status"] in @active_statuses)) do
       {[], []}
     else
       at = Entities.now()
+
       session = if listed?, do: session_work(state, at), else: []
+
+      note =
+        if session == [],
+          do: [],
+          else: HalC2.Orchestration.Recovery.background_note(state, thread_id)
 
       rosters =
         for %{"pendingBackgroundTasks" => [_ | _]} = thread <-
@@ -2113,7 +2120,7 @@ defmodule HalC2.Orchestration do
                 &Map.merge(&1, %{"pendingBackgroundTasks" => [], "updatedAt" => at})
               )
 
-      {Enum.reject(session, &is_nil/1), Enum.reject(rosters, &is_nil/1)}
+      {Enum.reject(session ++ note, &is_nil/1), Enum.reject(rosters, &is_nil/1)}
     end
   end
 
@@ -6028,7 +6035,8 @@ defmodule HalC2.Orchestration do
 
   # Choices about resuming a thread stopped on a usage limit (`HalC2.Orchestration.LimitRecovery`)
   # apply to the latest failed run and its reset only; snoozing to the reset sets the
-  # thread's wake time, and turning it off clears a wake time it set. The messages the
+  # thread's wake time, and turning it off, or leaving out one made for another agent,
+  # clears a wake time it set. The messages the
   # stop held in the queue wait behind it and do not stand in the way; one queued since
   # (it would start on its own) does.
   defp limit_recovery(
@@ -6041,15 +6049,16 @@ defmodule HalC2.Orchestration do
     now = JS.epoch_ms(at)
 
     with :ok <- valid_limit_recovery(state, update, thread, now) do
-      same? =
+      keep? =
         previous != nil and update != nil and previous["runId"] == update["runId"] and
-          previous["resetAt"] == update["resetAt"]
+          previous["resetAt"] == update["resetAt"] and
+          not HalC2.Orchestration.LimitRecovery.switched_agent?(previous, thread)
 
       recovery =
         update &&
           Map.merge(update, %{
-            "autoResume" => choice(update, previous, same?, "autoResume"),
-            "snooze" => choice(update, previous, same?, "snooze"),
+            "autoResume" => choice(update, previous, keep?, "autoResume"),
+            "snooze" => choice(update, previous, keep?, "snooze"),
             "requestId" => command["commandId"],
             # The agent the choice was made for; switching agents ends it.
             "instanceId" => get_in(thread, ["modelSelection", "instanceId"])
@@ -6072,10 +6081,10 @@ defmodule HalC2.Orchestration do
 
   defp limit_recovery(_state, _command, _thread, _at), do: %{}
 
-  # A choice the update leaves out keeps the one made for the same run and reset.
-  defp choice(update, previous, same?, key) do
+  # A choice the update leaves out keeps the one made for the same run, reset and agent.
+  defp choice(update, previous, keep?, key) do
     case update[key] do
-      nil -> same? and previous[key] == true
+      nil -> keep? and previous[key] == true
       value -> value
     end
   end

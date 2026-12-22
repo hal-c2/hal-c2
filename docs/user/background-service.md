@@ -81,6 +81,10 @@ service is still installed and will start at the next login.
 
 Windows starts the service when you log in, as a Task Scheduler task.
 
+Where no service can run, such as on Linux without systemd user services,
+`<mc> install` says so and prints the command that runs the MC in a terminal
+instead, with the `--home-dir` and `--lan` you gave it.
+
 ## Troubleshooting
 
 Start with `<mc> status` on the host. It prints the log path and, on Linux,
