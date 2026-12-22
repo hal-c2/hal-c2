@@ -95,7 +95,7 @@ step("the approval is still open so the user can answer again", async (ctx: Doma
 
 // --- reverting to a checkpoint --------------------------------------------------------
 
-const turnMessages = (turn: number) => [
+export const turnMessages = (turn: number) => [
   message(`u${turn}`, "user", `Request ${turn}`, turn * 100, { turnId: `turn-${turn}` } as never),
   message(`a${turn}`, "assistant", `Answer ${turn}`, turn * 100 + 50, {
     turnId: `turn-${turn}`,
