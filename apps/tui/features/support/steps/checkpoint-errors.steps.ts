@@ -117,6 +117,7 @@ step("a turn ends", async (ctx: TurnWorld) => {
   await addItem(ctx, "system_notice", {
     id: "checkpoint-failure",
     title: "Checkpoint not saved",
+    level: "error",
     message: `Git failed to checkpoint this turn: ${CONFIG_UNREADABLE}`,
   });
   await settleRun(ctx, "completed", 30);

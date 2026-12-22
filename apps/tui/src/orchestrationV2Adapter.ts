@@ -638,13 +638,6 @@ function itemActivityKind(
   return item.status === "running" || item.status === "waiting" ? "tool.updated" : "tool.completed";
 }
 
-/**
- * The title of the notice the MC writes when git failed to checkpoint a turn
- * (turn_writer.ex `checkpoint_failure`). It reads as an error: the turn's changed files
- * are not saved, so it stays in view once the turn folds, and its reason shows whole.
- */
-const CHECKPOINT_FAILED_TITLE = "Checkpoint not saved";
-
 function presentActivity(
   projected: OrchestrationV2ThreadProjection["visibleTurnItems"][number],
   projection: OrchestrationV2ThreadProjection,
@@ -658,7 +651,7 @@ function presentActivity(
     id: item.id as unknown as OrchestrationThreadActivity["id"],
     tone:
       (item.type === "error" && !item.retry) ||
-      (item.type === "system_notice" && item.title === CHECKPOINT_FAILED_TITLE)
+      (item.type === "system_notice" && item.level === "error")
         ? "error"
         : item.type === "approval_request" || item.type === "user_input_request"
           ? "approval"
