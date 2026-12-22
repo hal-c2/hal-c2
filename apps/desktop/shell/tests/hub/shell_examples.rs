@@ -2916,30 +2916,55 @@ fn busy(name: &str, size: (f64, f64), dark: bool) -> Example {
     example
 }
 
-/// Each example on a busy day, to look at (`SHELL_EXAMPLE_PICTURES`).
-#[test]
-fn the_examples_on_a_busy_day() {
-    for name in ["dashboard", "folders", "glass", "minimal", "terminal"] {
-        for (size, label) in [((1280.0, 800.0), "wide"), ((900.0, 600.0), "small")] {
-            for dark in [false, true] {
-                // The others' themes have one appearance.
-                if !dark && matches!(name, "minimal" | "terminal") || dark && name == "dashboard" {
-                    continue;
-                }
-                let look = if dark { "dark" } else { "light" };
-                busy(name, size, dark).picture(&format!("busy-{name}-{label}-{look}"), size.0);
-                if name == "dashboard" {
-                    let mut example = busy(name, size, dark);
-                    example
-                        .engine
-                        .write_by_name(example.root, "drawerOpen", Value::Bool(true))
-                        .unwrap();
-                    example.advance(3000);
-                    example.picture(&format!("busy-{name}-{label}-{look}-drawer"), size.0);
-                }
+/// The example on a busy day at both sizes and in each appearance it has, to
+/// look at (`SHELL_EXAMPLE_PICTURES`). Under reduced motion, so the
+/// dashboard's cat is on its still frame in every picture.
+fn pictures_of_a_busy_day(name: &str, appearances: &[&str]) {
+    for (size, label) in [((1280.0, 800.0), "wide"), ((900.0, 600.0), "small")] {
+        for look in appearances {
+            let day = || {
+                let mut example = busy(name, size, *look == "dark");
+                example.reduce_motion(true);
+                example.advance(1000);
+                example
+            };
+            day().picture(&format!("busy-{name}-{label}-{look}"), size.0);
+            if name == "dashboard" {
+                let mut example = day();
+                example
+                    .engine
+                    .write_by_name(example.root, "drawerOpen", Value::Bool(true))
+                    .unwrap();
+                example.advance(3000);
+                example.picture(&format!("busy-{name}-{label}-{look}-drawer"), size.0);
             }
         }
     }
+}
+
+#[test]
+fn the_dashboard_example_on_a_busy_day() {
+    pictures_of_a_busy_day("dashboard", &["light"]);
+}
+
+#[test]
+fn the_folders_example_on_a_busy_day() {
+    pictures_of_a_busy_day("folders", &["light", "dark"]);
+}
+
+#[test]
+fn the_glass_example_on_a_busy_day() {
+    pictures_of_a_busy_day("glass", &["light", "dark"]);
+}
+
+#[test]
+fn the_minimal_example_on_a_busy_day() {
+    pictures_of_a_busy_day("minimal", &["dark"]);
+}
+
+#[test]
+fn the_terminal_example_on_a_busy_day() {
+    pictures_of_a_busy_day("terminal", &["dark"]);
 }
 
 /// Every item named `name` that shows, some of it in the window.
