@@ -559,6 +559,17 @@ defmodule HalC2.VcsTest do
 
       assert detail =~ "git rev-parse timed out after 500 ms"
     end
+
+    @tag timeout: 20_000
+    test "listing refs is told which git timed out", %{repo: repo, git: git} do
+      Application.put_env(:hal_c2, :vcs_status_limits, timeout: 500)
+      block(git, ~s(*"rev-parse --show-toplevel"*))
+
+      assert {:error, %{"_tag" => "GitCommandError", "detail" => detail}} =
+               Vcs.list_refs(%{"cwd" => repo})
+
+      assert detail =~ "git rev-parse timed out after 500 ms"
+    end
   end
 
   # A git that blocks on a fifo in a child it records, on the runs `pattern` matches,
