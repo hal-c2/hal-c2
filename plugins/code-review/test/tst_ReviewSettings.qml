@@ -3,10 +3,14 @@
 //     -input plugins/code-review/test
 import QtQuick
 import QtTest
+import "../ui" as Parts
 
 // A TestCase is never visible, so what it types into lives beside it.
 Item {
     id: test
+
+    // The page has a `plugin` of its own, which hides the id below.
+    readonly property QtObject host: plugin
 
     width: 900
     height: 3200
@@ -85,6 +89,11 @@ Item {
         id: loader
 
         width: test.width
+
+        active: false
+        sourceComponent: Parts.ReviewSettings {
+            plugin: test.host
+        }
     }
 
     TestCase {
@@ -98,10 +107,8 @@ Item {
         function init() {
             plugin.saves = [];
             plugin.trustedWarnings = [];
-            loader.source = "";
-            loader.setSource(Qt.resolvedUrl("../ui/ReviewSettings.qml"), {
-                plugin: plugin
-            });
+            loader.active = false;
+            loader.active = true;
             tryVerify(() => loader.status === Loader.Ready && loader.item.loaded);
             // The window is sized once, when it opens, so it cannot follow the page:
             // a page taller than it puts Save and Discard out of the clicks' reach.

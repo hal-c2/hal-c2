@@ -27,7 +27,13 @@ import type { EditorCommand } from "../promptEditor.ts";
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
 import { createStore, shellSummary, type StatusKind, type StoreState } from "../store.ts";
 import { setNerdFont } from "../icons.ts";
-import { COLOUR_THEME_CHOICES, setColourTheme, type ColourThemeId } from "../theme.ts";
+import {
+  COLOUR_THEME_CHOICES,
+  currentColourTheme,
+  setColourTheme,
+  type ColourThemeId,
+} from "../theme.ts";
+import { memoryColourTheme, type ColourThemeStore } from "./colourThemeSetting.ts";
 import { revertableCheckpoints } from "../timeline.ts";
 import { createAddProjectController } from "./addProjectState.ts";
 import { createAsk } from "./askState.ts";
@@ -189,6 +195,8 @@ export interface HostOptions {
   readonly effortDisplay?: EffortDisplayStore;
   /** Where this device keeps whether busy threads fold into the Working section (default: this run only). */
   readonly workingSection?: WorkingSectionStore;
+  /** This device's colour theme; kept only for the run when absent. */
+  readonly colourTheme?: ColourThemeStore;
   /** Where this device keeps the view the usage page was last set to (default: this run only). */
   readonly usageView?: UsageViewStore;
   /** Where this device keeps the Space pane's expanded project sections (default: this run only). */
@@ -333,6 +341,10 @@ export function createHost(options: HostOptions): Host {
   const store = createStore(client, { now });
   const workingSections = options.workingSection ?? memoryWorkingSection();
   store.setWorkingShelf(workingSections.load());
+  const colourThemes = options.colourTheme ?? memoryColourTheme();
+  // A published theme is painted later, once the environment offers it.
+  const picked = COLOUR_THEME_CHOICES.find((choice) => choice.id === colourThemes.load().pick);
+  if (picked && currentColourTheme() !== "none") setColourTheme(picked.id);
 
   let mode: TuiMode = "compose";
   let size = options.size;
@@ -1807,6 +1819,7 @@ export function createHost(options: HostOptions): Host {
         const id = payloadField(payload, "id");
         if (!COLOUR_THEME_CHOICES.some((choice) => choice.id === id)) return true;
         setColourTheme(id as ColourThemeId);
+        colourThemes.save({ ...colourThemes.load(), pick: id as ColourThemeId });
         repaint();
         return true;
       }
@@ -1905,6 +1918,7 @@ export function createHost(options: HostOptions): Host {
       settingsChanged: () => publishSettings(),
     },
     {
+      colourTheme: colourThemes,
       env: options.env ?? { VISUAL: process.env.VISUAL, EDITOR: process.env.EDITOR },
       ...(options.runEditor ? { runEditor: options.runEditor } : {}),
       ...options.features,

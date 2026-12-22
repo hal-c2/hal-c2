@@ -1,4 +1,5 @@
-//! How the app runs the user's shell layout, `<config>/shell.qml`, for
+//! How the app runs the user's shell layout, `<config>/shell.qml` or
+//! `<config>/shell.ljos`, for
 //! steps/user_shell.rs: as a release starts it (src/main.rs), the shell's
 //! pack with the user's files over it (`hal_c2_shell::user_qml`, whose
 //! session runs here at each frame), and a host that shows in the test
@@ -44,19 +45,24 @@ struct Run {
     compiled: Rc<RefCell<Vec<&'static str>>>,
 }
 
-fn shell_path(world: &World) -> PathBuf {
-    world.config_dir().join("shell.qml")
+/// The user's layout in QML is `text`, or there is none.
+pub fn write(world: &mut World, text: Option<&str>) -> Outcome {
+    write_file(world.config_dir().join("shell.qml"), text)
 }
 
-/// The user's layout is `text`, written as an editor saves it (a whole
-/// file put in place), or there is none.
-pub fn write(world: &mut World, text: Option<&str>) -> Outcome {
-    let path = shell_path(world);
+/// The user's layout in Ljós's API is `text`.
+pub fn write_ljos(world: &mut World, text: &str) -> Outcome {
+    write_file(world.config_dir().join("shell.ljos"), Some(text))
+}
+
+/// The file at `path` holds `text`, written as an editor saves it (a whole
+/// file put in place), or is not there.
+fn write_file(path: PathBuf, text: Option<&str>) -> Outcome {
     let io = |e: std::io::Error| Failure(format!("{}: {e}", path.display()));
     match text {
         Some(text) => {
             std::fs::create_dir_all(path.parent().expect("in the config dir")).map_err(io)?;
-            let part = path.with_extension("qml.part");
+            let part = path.with_extension("part");
             std::fs::write(&part, text).map_err(io)?;
             std::fs::rename(&part, &path).map_err(io)?;
         }

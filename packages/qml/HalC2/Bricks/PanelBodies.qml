@@ -112,7 +112,7 @@ Item {
             onHostChanged: if (host)
                 active = true
             Component.onCompleted: {
-                setSource(Qt.resolvedUrl(tab.brick + ".qml"), {
+                setSource(Qt.resolvedUrl(tab.brick), {
                     source: Qt.binding(() => body.tab.source ? Panel[body.tab.source] : null)
                 });
                 active = host !== null;
