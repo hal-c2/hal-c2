@@ -1476,8 +1476,13 @@ async function markIs(ctx: PlannerWorld, wanted: string, title?: string) {
   const screen = await snapshot(ctx);
   const line = screen.split("\n").find((each) => each.includes(`[${wanted}]`));
   expect(line, `no row marked [${wanted}]:\n${screen}`).toBeDefined();
-  // Long marks truncate the title in a narrow list: the start of it is enough.
-  if (title) expect(line).toContain(title.slice(0, 4));
+  if (!title) return;
+  // Long marks truncate the title in a narrow list: what shows after the mark must be the
+  // start of the title, cut by an ellipsis if it does not fit.
+  const after = line!.slice(line!.indexOf(`[${wanted}] `) + wanted.length + 3);
+  const shown = after.includes("…") ? after.slice(0, after.indexOf("…")) : title;
+  expect(shown.length, `no title after [${wanted}]: ${line}`).toBeGreaterThanOrEqual(3);
+  expect(title.startsWith(shown) && after.startsWith(shown), line).toBe(true);
 }
 
 step(
