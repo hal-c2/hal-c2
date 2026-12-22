@@ -31,7 +31,7 @@ defmodule HalC2.Settings.Shared do
                sidebarAutoSettleAfterDays sidebarAutoSettleOnMerge
                sidebarAutoSettleKeepPullRequests snoozeLimitedThreads
                autoResumeLimitedThreads sourceControlWritingStyle pullRequestMergeMethod
-               usagePriceOverrides)
+               usagePriceOverrides idleCompaction)
   @units ["keybindings" | @document]
 
   # The keys `HalC2.ProviderSecrets.seal/2` takes secrets out of. None of them may

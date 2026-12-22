@@ -502,7 +502,14 @@ for line in sys.stdin:
             send({"type": "result", "subtype": "error_during_execution", "is_error": True, "terminal_reason": "aborted_streaming", "session_id": session})
         # A steer asking "what model are you?" is answered by the model the session runs now.
         answer = f"I am {running}" if "what model are you?" in steer_text else "steered: " + steer_text
-        send({"type": "assistant", "session_id": session, "message": {"id": "m-steer", "role": "assistant", "content": [{"type": "text", "text": answer}]}})
+        # "cache 1h" or "cache 5m" in a steer: its answer's request reports the cache it wrote,
+        # as a turn's does (below).
+        cached = re.search(r"\bcache (1h|5m)\b", steer_text)
+        if cached:
+            send({"type": "stream_event", "session_id": session, "event": {"type": "message_start", "message": {"id": "m-steer"}}})
+        usage = {"usage": {"input_tokens": 10, "cache_read_input_tokens": 139000, "cache_creation_input_tokens": 940, "output_tokens": 50,
+                           "cache_creation": {f"ephemeral_{cached.group(1)}_input_tokens": 940}}} if cached else {}
+        send({"type": "assistant", "session_id": session, "message": {"id": "m-steer", "role": "assistant", "content": [{"type": "text", "text": answer}], **usage}})
         # The answer names only the steer's prompt, not the one the turn started with.
         send({"type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": session,
               **({"user_message_uuids": [msg["uuid"]]} if msg.get("uuid") else {})})
@@ -1171,7 +1178,8 @@ for line in sys.stdin:
         send({"type": "control_request", "request_id": "perm-1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": [
             {"question": "", "header": "", "multiSelect": False, "options": []}]}}})
         continue
-    if "ask" in text:
+    # "task" in a delegated result's taskId is not a request to ask.
+    if "ask" in text and not text.startswith("<delegated_task_result"):
         send({"type": "control_request", "request_id": "perm-1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": [
             {"question": "Which color?", "header": "Color", "multiSelect": False,
              "options": [{"label": "Red", "description": "Warm"}, {"label": "Blue", "description": ""}]}]}}})
@@ -1213,7 +1221,12 @@ for line in sys.stdin:
     for d in ["Hel", "lo from ", "claude"]:
         ev({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": d}})
     ev({"type": "content_block_stop", "index": 0})
-    send({"type": "assistant", "session_id": session, "uuid": f"uuid-{turn}", "message": {"id": f"m{turn}c", "role": "assistant", "content": [{"type": "text", "text": "Hello from claude"}]}})
+    # "cache 1h" or "cache 5m": the answer's request read 139,000 tokens of history from the
+    # prompt cache and wrote the rest to a cache that lasts that long, 140,000 in all.
+    cached = re.search(r"\bcache (1h|5m)\b", text.split("</conversation_history>")[-1])
+    answer = {"usage": {"input_tokens": 10, "cache_read_input_tokens": 139000, "cache_creation_input_tokens": 940, "output_tokens": 50,
+                        "cache_creation": {f"ephemeral_{cached.group(1)}_input_tokens": 940}}} if cached else {}
+    send({"type": "assistant", "session_id": session, "uuid": f"uuid-{turn}", "message": {"id": f"m{turn}c", "role": "assistant", "content": [{"type": "text", "text": "Hello from claude"}], **answer}})
     # "report your usage": the result carries the turn's token usage.
     usage = {"usage": {"input_tokens": 1000, "output_tokens": 50}} if "report your usage" in text else {}
     # FAKE_CLAUDE_CONTEXT_WINDOW: the result's modelUsage reports that window for the model.

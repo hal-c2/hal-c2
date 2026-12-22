@@ -61,7 +61,7 @@ defmodule HalC2.Orchestration do
   # parent a thread's turns inherit a flow origin from.
   @internal_command_fields ~w(flowId flowIds fromFlow originRunId originRunIds scheduledTaskId
                               delegatedCompletion providerWake notification resumedRunId
-                              usageLimitContinuationOfRunId lineage)
+                              usageLimitContinuationOfRunId idleCompactionOfRunId lineage)
   # Message ids only the MC mints: a flow step's and a restart's continuation, whose
   # runs flows also read their origin from.
   @internal_message_ids [
@@ -4686,6 +4686,15 @@ defmodule HalC2.Orchestration do
   that records the message together with its own changes; `dispatched/3` finishes it
   once the transaction has committed.
   """
+  # The MC's compaction of an idle Claude thread goes out only while the run it was for
+  # still rests there: a message, or a delegated result's turn, that started in the
+  # meantime ends it (upstream #33863).
+  def decide_dispatch(state, thread_id, %{"idleCompactionOfRunId" => run_id} = command) do
+    if HalC2.Claude.IdleCompaction.still_idle?(state, run_id),
+      do: decide_dispatch(state, thread_id, Map.delete(command, "idleCompactionOfRunId")),
+      else: {[], {:error, "Thread #{thread_id} is no longer idle since run #{run_id}."}}
+  end
+
   def decide_dispatch(state, thread_id, command) do
     case decide_message(state, thread_id, command) do
       {[], {:ok, :sent}} = sent ->

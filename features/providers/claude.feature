@@ -2732,7 +2732,7 @@ Feature: Claude
     And a task change that failed leaves the list as it was
 
   # Upstream #21682: compact a long idle Claude thread before the prompt cache expires (beta).
-  @backlog @mc @shared @plugin-claude
+  @mc @shared @plugin-claude @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: An idle Claude thread is compacted before its prompt cache expires
     Given idle Claude threads are set to compact "Before the cache expires"
     And a Claude thread finished a turn and Claude reported its prompt cache lasts an hour
@@ -2741,7 +2741,7 @@ Feature: Claude
     And the user's next message only reprocesses the summary
 
   # Upstream #21682: a thread used again before its cache expires is not compacted.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A Claude thread used again before the cache expires is not compacted
     Given idle Claude threads are set to compact "Before the cache expires"
     And a Claude thread is waiting to be compacted before its prompt cache expires
@@ -2774,7 +2774,7 @@ Feature: Claude
 
   # Upstream #28102: finishing a delegated task's completion on the earlier run replaced the latest
   # run's compaction timer, and the thread never compacted.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A late completion of an earlier run does not cancel the idle compaction
     Given idle Claude threads are set to compact "Before the cache expires"
     And a Claude thread's latest run completed after a delegated task finished
@@ -2783,7 +2783,7 @@ Feature: Claude
 
   # Upstream #29904: a removed or steered follow-up left a never-started cancelled run that was read
   # as the latest run, and the compaction was skipped.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario Outline: A follow-up that was <change> does not cancel the idle compaction
     Given idle Claude threads are set to compact "Before the cache expires"
     And the user queued a follow-up while Claude was working and it was <change>
@@ -2796,7 +2796,7 @@ Feature: Claude
       | turned into a steer    |
 
   # Upstream #23037: "Never" answers Claude's own resume prompt with continue.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A Claude set never to compact idle threads resumes without asking
     Given idle Claude threads are set to compact "Never"
     When Claude asks whether to compact before resuming a long idle conversation
@@ -2804,7 +2804,7 @@ Feature: Claude
     And the user is not asked
 
   # Upstream #23037: each Claude instance can override the default, or use it.
-  @backlog @mc @shared @plugin-claude
+  @mc @shared @plugin-claude @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A Claude instance overrides the idle compaction default
     Given idle Claude threads are set to compact "When you return"
     And the Claude instance "Work" is set to compact idle threads "Never"
@@ -2814,7 +2814,7 @@ Feature: Claude
     And the "Personal" thread is offered compaction on the next send
 
   # Upstream #23037: the old on/off beta switch keeps its choice.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario Outline: The old idle compaction switch is read as one of the three choices
     Given the settings saved compacting idle threads as <saved>
     When the MC reads its settings
@@ -2827,7 +2827,7 @@ Feature: Claude
 
   # Upstream #23454: the mode replaced the on/off value on the wire, and every older client
   # failed to read the settings and dropped the connection. The on/off value stays beside it.
-  @backlog @mc @plugin-claude @priority-low
+  @mc @plugin-claude @priority-low
   Scenario Outline: A client from before the three choices still connects and keeps its choice
     Given idle Claude threads are set to compact "<when>"
     When a client that knows only the on/off switch connects
@@ -3124,7 +3124,7 @@ Feature: Claude
 
   # Upstream #33863: a delegated task finishing just before the cache expired looked idle to the
   # compaction check, and the thread compacted in the middle of its work.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: Idle compaction does not run while a delegated result is being delivered
     Given idle Claude threads are set to compact "Before the cache expires"
     And a Claude thread's delegated task finishes just before its cache expires
