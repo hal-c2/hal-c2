@@ -19,6 +19,7 @@ use serde_json::{Map, json};
 
 type Json = serde_json::Value;
 
+use super::files_workspace::{editor_calls, set_config};
 use crate::brick::{Brick, Shown, shown};
 use crate::fake_mc::{FakeMc, Rpc};
 use crate::harness::{Outcome, Q, Steps, at, show, text};
@@ -41,6 +42,10 @@ pub struct Commit {
 
 pub struct FakeCheckout {
     pub cwd: String,
+    /// The repository's top when the project is a folder inside a larger
+    /// repository (`workingTree.rootPath`), and the project's folder in it.
+    pub root: String,
+    pub prefix: String,
     pub remote_name: String,
     /// The MC has sent its status.
     pub known: bool,
@@ -105,6 +110,8 @@ impl Default for FakeCheckout {
     fn default() -> FakeCheckout {
         FakeCheckout {
             cwd: String::new(),
+            root: String::new(),
+            prefix: String::new(),
             remote_name: "origin".into(),
             known: true,
             is_repo: true,
@@ -162,13 +169,17 @@ impl FakeCheckout {
             .iter()
             .map(|path| json!({"path": path, "insertions": 3, "deletions": 1}))
             .collect();
+        let mut tree = json!({"files": files});
+        if !self.root.is_empty() {
+            tree["rootPath"] = json!(self.root);
+        }
         let mut local = json!({
             "isRepo": true,
             "isDefaultRef": self.branch.as_deref() == Some(self.default_branch.as_str()),
             "hasWorkingTreeChanges": !self.changed.is_empty(),
             "hasPrimaryRemote": self.has_remote,
             "sourceControlProvider": {"kind": self.provider},
-            "workingTree": {"files": files},
+            "workingTree": tree,
             "refName": self.branch,
         });
         // The MC sends it only while a merge is in progress.
@@ -565,6 +576,15 @@ fn await_idle(world: &mut World) -> Outcome {
         |w| format!("the git actions to finish; they are {}", show(&git(w))),
     )?;
     world.sync()
+}
+
+/// A path in the project as the status lists it: from the repository's top.
+fn status_path(git: &FakeCheckout, path: &str) -> String {
+    if git.prefix.is_empty() {
+        path.to_owned()
+    } else {
+        format!("{}/{path}", git.prefix)
+    }
 }
 
 /// A feature branch level with its upstream, nothing changed.
@@ -1556,6 +1576,34 @@ pub fn register(steps: &mut Steps) {
         },
     );
 
+    steps.step(
+        &format!("{Q} is the folder {Q} of a larger repository"),
+        |world, c, _| {
+            let git = fake(world);
+            git.root = "/work/repo".into();
+            git.prefix = c[1].clone();
+            let changed = std::mem::take(&mut git.changed);
+            git.changed = changed.iter().map(|f| status_path(git, f)).collect();
+            settle(world)
+        },
+    );
+    steps.step(
+        &format!("opening {Q} in the editor opens {Q}"),
+        |world, c, _| {
+            set_config(world, json!({"availableEditors": ["zed"]}))?;
+            let path = status_path(fake(world), &c[0]);
+            world.dispatch("workspace.openFile", json!({"path": path}))?;
+            let wanted = format!("{}/{}", fake(world).root, c[1]);
+            let calls = editor_calls(world)?;
+            expect!(
+                calls.iter().any(|call| call["cwd"] == wanted.as_str()),
+                "the editor was asked for {wanted}; it was asked for {}",
+                show(&json!(calls))
+            );
+            Ok(())
+        },
+    );
+
     // Committing.
     steps.step(
         &format!("the user has changed {Q} and {Q}"),
@@ -1592,8 +1640,10 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         &format!("the user leaves {Q} out of the commit and commits"),
         |world, c, _| {
-            let mut picked = fake(world).changed.clone();
-            picked.retain(|f| *f != c[0]);
+            let git = fake(world);
+            let left_out = status_path(git, &c[0]);
+            let mut picked = git.changed.clone();
+            picked.retain(|f| *f != left_out);
             commit(
                 world,
                 json!({"message": "Add the cart", "filePaths": picked}),

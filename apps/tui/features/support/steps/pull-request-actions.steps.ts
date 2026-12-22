@@ -310,3 +310,105 @@ step(/^the user adds the label "(.*)" to pull request 42$/, async (ctx: World, n
   await settle(ctx);
   await pickMarked(ctx, name);
 });
+
+// --- fast-forward only merges (Forgejo) ---
+
+// The MC's `merge_capabilities/1` for a repository that allows only fast-forward merges.
+step("a Forgejo repository permits only fast-forward merges", (ctx: World) => {
+  openPullRequest(ctx, 42);
+  const detail = world(ctx).detail!;
+  world(ctx).viewerActions = ["merge", "close"];
+  world(ctx).detail = {
+    ...detail,
+    provider: "forgejo",
+    capabilities: {
+      ...detail.capabilities,
+      mergeMethods: ["merge", "squash", "rebase", "fast-forward"],
+    },
+    mergeCapabilities: { merge: false, squash: false, rebase: false, "fast-forward": true },
+  } as unknown as PullRequestDetail;
+});
+
+// The user takes the first method the menu offers, as the merge button does.
+step("the user merges an eligible pull request", async (ctx: World) => {
+  await openActions(ctx);
+  await pick(ctx, "Merge…");
+  await settle(ctx);
+  const methods = select(ctx).options.map((option) => option.label);
+  expect(methods).toEqual(["fast-forward"]);
+  await pick(ctx, methods[0]!);
+  await settle(ctx);
+});
+
+// The terminal asks for the one method the repository permits and shows the merge done;
+// that the MC then advances the target without a merge commit is proved by its own steps.
+step("the target advances to the head without a merge commit", (ctx: World) => {
+  expect(world(ctx).ran).toHaveLength(1);
+  expect(world(ctx).ran[0]).toMatchObject({
+    number: 42,
+    action: "merge",
+    mergeMethod: "fast-forward",
+  });
+  expect(statusText(ctx)).toContain("Merged #42.");
+});
+
+// --- pull-request-list.feature: repository names ---
+
+step(
+  "a connected environment with the GitHub projects {string} and {string}",
+  async (ctx: World) => {
+    await ready(ctx);
+  },
+);
+
+step("the GitHub CLI is installed and signed in", () => {});
+
+function listedEntry(repository: string, number: number, title: string) {
+  return {
+    provider: "azureDevOps",
+    host: "dev.azure.com",
+    projectId: "p1",
+    projectTitle: "shop",
+    repository,
+    number,
+    title,
+    url: `https://dev.azure.com/acme/shop/_git/${repository}/pullrequest/${number}`,
+    author: null,
+    headBranch: "feature/tax",
+    baseBranch: "main",
+    state: "open",
+    isDraft: false,
+    mergeability: "mergeable",
+    additions: 0,
+    deletions: 0,
+    createdAt: "2026-07-15T12:00:00.000Z",
+    updatedAt: "2026-07-15T12:00:00.000Z",
+    viewerReviewRequested: false,
+    labels: [],
+  } as unknown as PullRequestListEntry;
+}
+
+step(
+  "an Azure DevOps project contains both {string} and {string}",
+  (ctx: World, dotted: string, plain: string) => {
+    world(ctx).repositories = {
+      [dotted]: [listedEntry(dotted, 7, "Dotted repository change")],
+      [plain]: [listedEntry(plain, 8, "Plain repository change")],
+    };
+  },
+);
+
+step("the user lists pull requests for {string}", async (ctx: World, repository: string) => {
+  world(ctx).remoteRepository = repository;
+  await command(ctx, "Pull request actions…");
+});
+
+step("only pull requests for {string} appear", async (ctx: World, repository: string) => {
+  const wanted = world(ctx).repositories[repository]!;
+  const other = Object.entries(world(ctx).repositories).find(([name]) => name !== repository)![1];
+  expect(select(ctx).options.map((option) => option.label)).toEqual(
+    wanted.map((entry) => `#${entry.number} ${entry.title}`),
+  );
+  const screen = await settle(ctx);
+  for (const entry of other) expect(screen).not.toContain(entry.title);
+});

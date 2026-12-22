@@ -696,6 +696,8 @@ export const PluginError = Schema.Struct({
     "PluginUnsigned",
   ]),
   message: Schema.String,
+  /** Why a plugin refused a call, when it names one a client can act on (`PluginCallFailed`). */
+  reason: Schema.optionalKey(Schema.String),
 });
 
 /**

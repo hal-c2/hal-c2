@@ -129,7 +129,7 @@ pub fn set_protocol(mc: &mut FakeMc, protocol: i64) {
 }
 
 /// The whole of an HTTP request, head and body.
-fn read_request(stream: &mut TcpStream) -> String {
+pub(crate) fn read_request(stream: &mut TcpStream) -> String {
     // Bounded: a client that never finishes its request fails its own step.
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut bytes = Vec::new();
@@ -158,7 +158,7 @@ fn read_request(stream: &mut TcpStream) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-fn respond(mut stream: TcpStream, status: u16, body: &str, kind: &str) {
+pub(crate) fn respond(mut stream: TcpStream, status: u16, body: &str, kind: &str) {
     let reason = if status < 300 { "OK" } else { "Refused" };
     let _ = write!(
         stream,
@@ -169,28 +169,34 @@ fn respond(mut stream: TcpStream, status: u16, body: &str, kind: &str) {
     let _ = stream.shutdown(Shutdown::Both);
 }
 
-fn answer(mut stream: TcpStream, status: u16, body: &str, kind: &str) {
+pub(crate) fn answer(mut stream: TcpStream, status: u16, body: &str, kind: &str) {
     read_request(&mut stream);
     respond(stream, status, body, kind);
 }
 
+/// The MC's descriptor (`/.well-known/hal-c2/environment`) as it reads now.
+pub(crate) fn descriptor(mc: &mut FakeMc) -> Value {
+    let label = if mc.label.is_empty() {
+        "Workstation".to_owned()
+    } else {
+        mc.label.clone()
+    };
+    let mut descriptor = json!({
+        "environmentId": mc.environment_id,
+        "label": label,
+        "orchestrationProtocolVersion": health(mc).protocol,
+        "mc": mc.name,
+    });
+    let version = health(mc).server_version.clone();
+    if !version.is_empty() {
+        descriptor["serverVersion"] = json!(version);
+    }
+    descriptor
+}
+
 fn extension(mc: &mut FakeMc) {
     mc.on_raw("/.well-known/hal-c2/environment", |mc, stream, _| {
-        let label = if mc.label.is_empty() {
-            "Workstation".to_owned()
-        } else {
-            mc.label.clone()
-        };
-        let mut descriptor = json!({
-            "environmentId": mc.environment_id,
-            "label": label,
-            "orchestrationProtocolVersion": health(mc).protocol,
-            "mc": mc.name,
-        });
-        let version = health(mc).server_version.clone();
-        if !version.is_empty() {
-            descriptor["serverVersion"] = json!(version);
-        }
+        let descriptor = descriptor(mc);
         answer(stream, 200, &descriptor.to_string(), "application/json");
         Ok(())
     });

@@ -96,6 +96,8 @@ const PALETTE: Record<string, string> = {
   "composer.optionsPicker.toggle": "composer.optionsPicker.toggle",
   "composer.reference.remove": "composer.reference.remove",
   "composer.context.remove": "composer.context.remove",
+  "composer.citation.remove": "composer.citation.remove",
+  "citation.comment": "citation.comment",
   "project.add": "project.add",
   "sidebar.scopePicker.toggle": "sidebar.scopePicker.toggle",
   "sidebar.section.toggle": "sidebar.section.toggle",

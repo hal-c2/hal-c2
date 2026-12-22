@@ -355,3 +355,41 @@ step("reaches it with the same credential", async (ctx: ConnectionsWorld) => {
   expect(mc(ctx).callsTo("hal-c2.linkEnvironment")).toEqual([]);
   expect(ctx.fake!.calls.filter((call) => call.method === "clusterJoin")).toEqual([]);
 });
+
+// --- A WSL environment's label ------------------------------------------------------------------
+
+// The MC names a WSL machine by its Windows host and distro (`HalC2.Wsl.label/0`); its own
+// entry in the cluster and its descriptor carry the same label, so a client shows it as given.
+const WSL_LABEL = "WINBOX (WSL: Ubuntu)";
+
+// The Background: the scenario names the machines it is about.
+step("a client paired with two environments", (ctx: ConnectionsWorld) => {
+  fixture(ctx);
+});
+
+step("an MC runs inside a WSL distro on a Windows host", async (ctx: ConnectionsWorld) => {
+  fixture(ctx);
+  const fake = ctx.fake ?? useClient(ctx);
+  fake.cluster.label = WSL_LABEL;
+  // Another MC in a WSL distro, reached through this one.
+  fake.cluster.members = [
+    { id: "env-wsl", label: "OFFICE (WSL: Debian)", addresses: ["office:47730"], connected: true },
+  ];
+  await connected(ctx);
+});
+
+step("any local or remote client lists connected environments", async (ctx: ConnectionsWorld) => {
+  ctx.host!.dispatch("settings.open");
+  await settle(ctx);
+});
+
+step(
+  "the WSL environment is labelled with both its Windows host name and WSL designation",
+  async (ctx: ConnectionsWorld) => {
+    const screen = words(await settle(ctx));
+    expect(clusterRow(ctx, "this machine")?.value).toBe(WSL_LABEL);
+    expect(clusterRow(ctx, "OFFICE (WSL: Debian)")?.value).toBe("connected");
+    expect(screen).toContain(`this machine ${WSL_LABEL}`);
+    expect(screen).toMatch(/OFFICE \(WSL: Debian\)\s*connected/);
+  },
+);

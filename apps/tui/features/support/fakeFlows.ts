@@ -112,6 +112,26 @@ export const NODE_TYPES: ReadonlyArray<FlowNodeTypeSpec> = [
     inputs: [{ id: "text", label: "Text", type: "text", optional: false }],
     outputs: [{ id: "summary", label: "Summary", type: "text" }],
   }),
+  nodeType({
+    type: "lock",
+    label: "Lock",
+    description: "Lets one run at a time through for each key.",
+    category: "control",
+    role: "step",
+    inputs: [{ id: "value", label: "Value", type: "any", optional: false }],
+    outputs: [{ id: "value", label: "Value", type: "any" }],
+    config: [text("key", "Key")],
+  }),
+  nodeType({
+    type: "forEach",
+    label: "For each",
+    description: "Runs a node once for each item of a list.",
+    category: "control",
+    role: "step",
+    inputs: [{ id: "items", label: "Items", type: "list", optional: false }],
+    outputs: [{ id: "results", label: "Results", type: "list" }],
+    config: [text("type", "Node type")],
+  }),
 ];
 
 /** What a scenario sets of a run; the rest is filled in. */
@@ -381,6 +401,12 @@ export function fakeFlows(server: FakeSettingsMc): FakeFlows {
   }));
   on("flow.node.update", ({ flowId, nodeId, config, label }, environmentId) => {
     const flow = held(flowId, environmentId);
+    // What the MC refuses as a for each is saved (flows/nodes/control.ex).
+    const target = flow.nodes.find((node) => node.id === nodeId);
+    if (target?.type === "forEach" && config?.type === "lock") {
+      // A refused save arrives as the error's own words, with no detail.
+      throw new ClusterRpcError("A lock holds for the run; put it before the for each.", undefined);
+    }
     flow.nodes = flow.nodes.map((node) =>
       node.id === nodeId
         ? {

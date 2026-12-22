@@ -1,4 +1,7 @@
+import { citationOf, renderedReply, replyParts } from "../../citation.ts";
 import { clip } from "../../format.ts";
+import { parseThreadLink } from "../../threadLinks.ts";
+import { threadKey } from "../sidebarState.ts";
 import { payloadField, type Feature, type FeatureKit } from "./kit.ts";
 
 /** `src/cart.ts:42`, `./lib/a.test.tsx:7:3`: a path with an extension, then a line. */
@@ -42,7 +45,8 @@ export function filePaths(text: string): string[] {
 /**
  * What the user takes out of the conversation: a message's text to the
  * clipboard, a link (copied, since a terminal client cannot open a browser on
- * the user's machine) and a file location, opened in their editor.
+ * the user's machine), a thread link (opened here) and a file location, opened
+ * in their editor.
  */
 export function createConversationFeature(kit: FeatureKit): Feature {
   const messages = () => kit.store.getState().detail?.messages ?? [];
@@ -75,7 +79,132 @@ export function createConversationFeature(kit: FeatureKit): Feature {
     });
   };
 
+  /** A sentence of an agent reply, chosen to quote in the next message. */
+  const citeReply = () => {
+    const replies = messages()
+      .filter(
+        (message) =>
+          message.role === "assistant" && replyParts(renderedReply(message.text)).length > 0,
+      )
+      .toReversed();
+    const detail = kit.store.getState().detail;
+    if (!detail || replies.length === 0) {
+      kit.status("No reply to quote.", "info");
+      return;
+    }
+    kit.menu({
+      title: "quote from reply",
+      searchable: true,
+      options: replies.map((message) => ({
+        label: clip(message.text.trim().split("\n")[0]!, 120),
+        value: message.id as string,
+      })),
+      onChoose: (id) => {
+        const reply = replies.find((candidate) => candidate.id === id);
+        if (!reply) return;
+        const rendered = renderedReply(reply.text);
+        const parts = replyParts(rendered);
+        kit.menu({
+          title: "quote",
+          searchable: true,
+          options: parts.map((part, at) => ({
+            label: clip(part.text, 120),
+            value: String(at),
+          })),
+          onChoose: (at) => {
+            const part = parts[Number(at)];
+            if (!part) return;
+            void kit.track(
+              kit.client
+                .getServerConfig()
+                .then(
+                  (config) => config.environment?.environmentId,
+                  () => undefined,
+                )
+                .then((environmentId) => {
+                  // The lookup takes a moment: a quote of this thread's reply does not belong
+                  // in the prompt of the thread the user has moved to since.
+                  if (kit.store.getState().detail?.id !== detail.id) {
+                    kit.status("The quote was dropped: the thread changed.", "warning");
+                    return;
+                  }
+                  const added = kit.addCitation(
+                    citationOf(
+                      {
+                        environmentId: environmentId ?? "local",
+                        threadId: detail.id as string,
+                        messageId: reply.id as string,
+                      },
+                      rendered,
+                      part,
+                    ),
+                  );
+                  if (added)
+                    kit.status("Quote added to the prompt. Click it to comment.", "success");
+                  else kit.status("Open a thread to quote a reply in its prompt.", "warning");
+                }),
+            );
+          },
+        });
+      },
+    });
+  };
+
+  /** The comment on a quote in the prompt: empty clears it. */
+  const commentOnCitation = (id: string) => {
+    const held = kit.citations().find((entry) => entry.id === id);
+    if (!held) return;
+    kit.ask({
+      label: "comment",
+      placeholder: "What about this quote?",
+      value: held.citation.comment ?? "",
+      onSubmit: (comment) => kit.commentCitation(id, comment),
+    });
+  };
+
+  /**
+   * Opens the thread a link names wherever it lives now: the list is the whole
+   * cluster's, and a thread that moved is listed under its new machine only
+   * (clusterClient.ts), so its id is all a link needs. Like the desktop's
+   * `located`, the machine the link names is where it lived, not where to look.
+   * One that moved to a machine this terminal cannot reach is not listed, but
+   * the cluster knows where it went (`movedAway`), and the user is told; one on a
+   * machine still loading its list is not listed yet either, and says so.
+   */
+  const openThreadLink = (url: string): boolean => {
+    const link = parseThreadLink(url);
+    if (!link) return false;
+    const shell = kit.store.getState().shell;
+    const listed = shell?.threads.some((row) => row.id === link.threadId);
+    const away = shell?.movedAway?.find((row) => row.id === link.threadId)?.movedTo;
+    if (listed) kit.dispatch("thread.open", { key: threadKey(link.threadId) });
+    else if (away) {
+      // A machine that is connected but has sent no list yet will list it in a moment.
+      const loading = shell?.machines?.some(
+        (machine) => machine.id === away.environmentId && machine.online,
+      );
+      kit.status(
+        loading
+          ? `Thread on another machine: ${away.label} is still loading, try again in a moment.`
+          : `Thread on another machine: ${away.label} can't be reached from here.`,
+        "warning",
+      );
+    } else kit.status("Thread no longer available.", "warning");
+    return true;
+  };
+
+  const askForThreadLink = () =>
+    kit.ask({
+      label: "thread link",
+      placeholder: "hal-c2://thread/…",
+      onSubmit: (text) => {
+        if (text !== "" && !openThreadLink(text))
+          kit.status("That is not a thread link.", "warning");
+      },
+    });
+
   const openLink = (url: string) => {
+    if (openThreadLink(url)) return;
     if (kit.copy(url)) kit.status("Link copied: open it in your browser.", "success");
     // No clipboard either: the status line shows the link to copy by hand.
     else kit.status(url, "info");
@@ -133,8 +262,14 @@ export function createConversationFeature(kit: FeatureKit): Feature {
   };
 
   return {
-    commands: () =>
-      kit.store.getState().detail
+    commands: () => [
+      {
+        id: "threadLink.open",
+        title: "Open a thread link…",
+        keywords: "hal-c2 url paste follow go to",
+        action: "threadLink.open",
+      },
+      ...(kit.store.getState().detail
         ? [
             {
               id: "message.copy",
@@ -142,6 +277,29 @@ export function createConversationFeature(kit: FeatureKit): Feature {
               keywords: "clipboard reply text",
               action: "message.copy",
             },
+            {
+              id: "reply.cite",
+              title: "Quote part of a reply in the prompt…",
+              keywords: "cite citation selection comment",
+              action: "reply.cite",
+            },
+            // The quote chips' click targets, for the keyboard: they act on the last chip.
+            ...(kit.citations().length === 0
+              ? []
+              : [
+                  {
+                    id: "citation.comment",
+                    title: "Comment on the last quote…",
+                    keywords: "cite citation chip words",
+                    action: "citation.comment",
+                  },
+                  {
+                    id: "citation.remove",
+                    title: "Remove last quote",
+                    keywords: "cite citation chip",
+                    action: "composer.citation.remove",
+                  },
+                ]),
             {
               id: "reference.open",
               title: "Open a file reference in $EDITOR…",
@@ -162,14 +320,27 @@ export function createConversationFeature(kit: FeatureKit): Feature {
                   },
                 ]),
           ]
-        : [],
+        : []),
+    ],
     dispatch: (action, payload) => {
       switch (action) {
         case "message.copy":
           copyMessage();
           return true;
+        case "reply.cite":
+          citeReply();
+          return true;
+        case "citation.comment": {
+          // A palette run has no id: it means the last chip.
+          const id = payloadField(payload, "id") ?? kit.citations().at(-1)?.id;
+          if (typeof id === "string") commentOnCitation(id);
+          return true;
+        }
         case "reference.open":
           openReference();
+          return true;
+        case "threadLink.open":
+          askForThreadLink();
           return true;
         case "reference.space":
           openInSpace();

@@ -57,6 +57,7 @@ import {
   type VcsSwitchRefResult,
   McSettingsDocument,
   RunId,
+  type OrchestrationV2LimitRecoveryUpdate,
   TurnItemId,
   WS_METHODS,
 } from "@hal-c2/contracts";
@@ -91,6 +92,7 @@ import {
   startThreadTurn,
   revertThreadCheckpoint,
   stopThreadSession,
+  stopThreadWithoutRun,
   unarchiveThread as unarchiveThreadOp,
   unsettleThread as unsettleThreadOp,
   updateThreadMetadata,
@@ -231,6 +233,8 @@ export function buildThreadReplyTurn(input: {
   readonly modelSelection?: ModelSelection;
   readonly selectionBase?: number;
   readonly context?: OrchestrationMessageContext;
+  /** "queue" waits for the running turn, as the desktop's "Queue after this turn" does. */
+  readonly dispatchMode?: "queue";
 }) {
   return {
     threadId: input.thread.id,
@@ -243,6 +247,7 @@ export function buildThreadReplyTurn(input: {
     },
     runtimeMode: input.thread.runtimeMode,
     interactionMode: input.thread.interactionMode,
+    ...(input.dispatchMode ? { dispatchMode: input.dispatchMode } : {}),
     ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
     ...(input.modelSelection && input.selectionBase !== undefined
       ? { selectionBase: input.selectionBase }
@@ -672,6 +677,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     context?: OrchestrationMessageContext,
     /** The thread's selectionRevision the pick was made against (refused as selection-stale once moved past). */
     selectionBase?: number,
+    /** "queue": wait behind the running turn instead of the MC's own choice. */
+    dispatchMode?: "queue",
   ) => Promise<number | undefined>;
   /** Register a local workspace as a project and return its generated id. */
   readonly createProject: (workspaceRoot: string) => Promise<ProjectId>;
@@ -685,6 +692,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
    * `runId`, else the one `interruptibleRun` names; nothing is sent when there is none.
    */
   readonly interrupt: (threadId: ThreadId, runId?: string) => Promise<void>;
+  /** Stop a worker's thread that has no run to interrupt (`run.interrupt` without a run). */
+  readonly stopWithoutRun: (threadId: ThreadId) => Promise<void>;
   /** The run an interrupt would stop now: the active run, or one with background work. */
   readonly interruptibleRun: (threadId: ThreadId) => Promise<string | null>;
   /** Force stops a run whose agent did not answer its Stop (`run.force-stop`); user only. */
@@ -744,6 +753,11 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     selectionBase?: number,
   ) => Promise<number | undefined>;
   readonly renameThread: (threadId: ThreadId, title: string) => Promise<void>;
+  /** Resume the thread when the usage limit of `runId` resets at `resetAt` (or stop doing so). */
+  readonly setLimitRecovery: (
+    threadId: ThreadId,
+    recovery: { readonly runId: string; readonly resetAt: string; readonly autoResume: boolean },
+  ) => Promise<void>;
   readonly archiveThread: (threadId: ThreadId) => Promise<void>;
   readonly unarchiveThread: (threadId: ThreadId) => Promise<void>;
   readonly deleteThread: (threadId: ThreadId) => Promise<void>;
@@ -757,7 +771,16 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly snoozeThread: (threadId: ThreadId, snoozedUntil: string) => Promise<void>;
   readonly unsnoozeThread: (threadId: ThreadId) => Promise<void>;
   readonly stopSession: (threadId: ThreadId) => Promise<void>;
-  readonly revertCheckpoint: (threadId: ThreadId, turnCount: number) => Promise<void>;
+  /**
+   * `worktreeSetup.retry`: runs a failed workspace preparation again for the same run. False
+   * when the MC has nothing to retry (the setup is gone, running, or already past the worktree).
+   */
+  readonly retryWorktreeSetup: (threadId: ThreadId) => Promise<boolean>;
+  readonly revertCheckpoint: (
+    threadId: ThreadId,
+    turnCount: number,
+    restoreFiles?: boolean,
+  ) => Promise<void>;
   /** Live git status for a worktree (folded from the snapshot/local/remote stream). */
   readonly subscribeVcsStatus: (
     cwd: string,
@@ -1165,7 +1188,15 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
 
     // The message carries the pick; an MC with selection revisions takes it into the
     // thread when the turn starts (the composer sets it first on one without).
-    sendReply: (thread, text, attachments = [], modelSelection, context, selectionBase) =>
+    sendReply: (
+      thread,
+      text,
+      attachments = [],
+      modelSelection,
+      context,
+      selectionBase,
+      dispatchMode,
+    ) =>
       runtime.runPromise(
         Effect.gen(function* () {
           const messageId = MessageIdSchema.make(yield* randomUuid);
@@ -1178,6 +1209,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
               ...(modelSelection ? { modelSelection } : {}),
               ...(selectionBase === undefined ? {} : { selectionBase }),
               ...(context ? { context } : {}),
+              ...(dispatchMode ? { dispatchMode } : {}),
             }),
           );
           // The revision the message moved the thread's selection to, when it moved it.
@@ -1275,6 +1307,9 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
           ...(runId === undefined ? {} : { runId: RunId.make(runId) }),
         }).pipe(Effect.asVoid),
       ),
+
+    stopWithoutRun: (threadId) =>
+      runtime.runPromise(stopThreadWithoutRun({ threadId }).pipe(Effect.asVoid)),
 
     interruptibleRun: (threadId) =>
       runtime.runPromise(
@@ -1377,6 +1412,14 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         ),
       ),
 
+    setLimitRecovery: (threadId, recovery) =>
+      runtime.runPromise(
+        updateThreadMetadata({
+          threadId,
+          limitRecovery: recovery as OrchestrationV2LimitRecoveryUpdate,
+        }).pipe(Effect.asVoid),
+      ),
+
     archiveThread: (threadId) =>
       runtime.runPromise(archiveThreadOp({ threadId }).pipe(Effect.asVoid)),
 
@@ -1404,11 +1447,18 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     stopSession: (threadId) =>
       runtime.runPromise(stopThreadSession({ threadId }).pipe(Effect.asVoid)),
 
-    revertCheckpoint: (threadId, turnCount) =>
+    retryWorktreeSetup: (threadId) =>
+      runtime
+        .runPromise(request(WS_METHODS.worktreeSetupRetry, { threadId }))
+        .then((result) => result.retried),
+
+    revertCheckpoint: (threadId, turnCount, restoreFiles) =>
       runtime.runPromise(
-        revertThreadCheckpoint({ threadId, turnCount: NonNegativeInt.make(turnCount) }).pipe(
-          Effect.asVoid,
-        ),
+        revertThreadCheckpoint({
+          threadId,
+          turnCount: NonNegativeInt.make(turnCount),
+          ...(restoreFiles === undefined ? {} : { restoreFiles }),
+        }).pipe(Effect.asVoid),
       ),
 
     subscribeTerminalMetadata: (onEvent) => {

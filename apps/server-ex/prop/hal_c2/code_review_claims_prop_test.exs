@@ -2155,8 +2155,11 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     observe(:ok)
   end
 
-  # The user's discard of the review of `key`.
-  def discard(key), do: observe(reply(call("discard", %{"key" => key})))
+  # The user's discard of the review of `key`, naming the run the list shows.
+  def discard(key) do
+    shown = Enum.find(GenServer.call(@server, :snapshot)["reviews"], &(&1["key"] == key))
+    observe(reply(call("discard", %{"key" => key, "threadId" => shown["threadId"]})))
+  end
 
   # Back: once the plugin heard, by what it publishes when it had left a review to the
   # laptop, no longer shown out of reach, or held one while the laptop was apart, no

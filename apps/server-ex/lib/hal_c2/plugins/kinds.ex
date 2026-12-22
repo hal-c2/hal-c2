@@ -483,7 +483,9 @@ defmodule HalC2.Plugins.Extension do
   `%{id, settings, thread_id}` (`thread_id` only where a thread is asking):
 
     * `call(method, input, context)`: answers its UI parts (`plugins.call`) with
-      `{:ok, json}` or `{:error, message}`.
+      `{:ok, json}` or `{:error, message}`; a refusal the client can act on is
+      `{:error, %{"reason" => reason, "message" => message}}`, and the client gets
+      `reason` beside the message.
     * `handle_event(event, context)`: a turn finished in a thread the plugin started,
       `%{"type" => "turn.finished", "threadId", "status", "plugin" => mark}`, plus
       `"errorClass"`, `"error"` and `"resetAt"` when the turn failed (a usage limit
@@ -570,7 +572,8 @@ defmodule HalC2.Plugins.Extension do
   use HalC2.Plugins.Kind
 
   @callback call(method :: String.t(), input :: term, context :: map) ::
-              {:ok, term} | {:error, String.t()}
+              {:ok, term}
+              | {:error, String.t() | %{required(String.t()) => String.t()}}
   @callback handle_event(event :: map, context :: map) :: any
   @callback agent_tools(context :: map) :: [map]
   @callback mcp_servers(context :: map) :: [map]

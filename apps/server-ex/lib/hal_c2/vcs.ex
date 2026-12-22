@@ -56,11 +56,23 @@ defmodule HalC2.Vcs do
     if File.dir?(cwd) and index_locked?(cwd, 5_000), do: @index_locked
   end
 
-  @doc "Git status's time limit in ms (`:vcs_status_limits`); the status watcher's reads get it too."
+  @doc """
+  Git status's time limit in ms (`:vcs_status_limits`). The status watcher's reads get it
+  too, and so does each git the status, branch list and pull read with (`bounded/1`).
+  """
   def status_timeout,
     do: Application.get_env(:hal_c2, :vcs_status_limits, [])[:timeout] || @status_timeout
 
+  # Runs `fun` with every git in it that names no limit of its own given git status's
+  # (`Git.bounded/2`): one that hangs (a stuck credential helper, a network filesystem)
+  # ends the read, `{:error, "git <command> timed out after <ms> ms"}` (hal-c2#3394).
+  defp bounded(fun), do: Git.bounded(status_timeout(), fun)
+
   defp read_local_status(cwd, check_lock?) do
+    with {:ok, read} <- bounded(fn -> read_local(cwd, check_lock?) end), do: read
+  end
+
+  defp read_local(cwd, check_lock?) do
     limits = Application.get_env(:hal_c2, :vcs_status_limits, [])
     max = limits[:max_bytes] || @status_max_bytes
 
@@ -329,7 +341,8 @@ defmodule HalC2.Vcs do
     do: Application.get_env(:hal_c2, :vcs_status_fetch_wait, @status_fetch_wait)
 
   @doc """
-  `VcsStatusRemoteResult`, or nil outside a repository. With `fetch: true` the
+  `VcsStatusRemoteResult`, or nil outside a repository and when a git it reads with runs
+  past git status's time limit. With `fetch: true` the
   upstream is fetched first so the behind count is current, waiting on that fetch
   `:fetch_wait` ms at most (a few seconds by default); with `pr: true` the
   branch's change request is looked up on its host (otherwise `pr` is nil), GitHub's
@@ -338,6 +351,13 @@ defmodule HalC2.Vcs do
   read, so git status is not read again.
   """
   def remote_status(cwd, opts \\ []) do
+    case bounded(fn -> read_remote(cwd, opts) end) do
+      {:ok, remote} -> remote
+      {:error, _timed_out} -> nil
+    end
+  end
+
+  defp read_remote(cwd, opts) do
     started = System.monotonic_time(:millisecond)
 
     with true <- File.dir?(cwd),
@@ -432,9 +452,17 @@ defmodule HalC2.Vcs do
 
   @doc """
   `vcs.refreshStatus`: both halves, fetched fresh; watchers are told too. A status
-  git could not give (it would not start, ran too long, printed too much) is an error.
+  git could not give (it would not start, ran too long, printed too much) is an error,
+  as is any git of either half that runs past git status's time limit, named in it.
   """
   def refresh_status(%{"cwd" => cwd}) do
+    case bounded(fn -> do_refresh_status(cwd) end) do
+      {:ok, refreshed} -> refreshed
+      {:error, reason} -> {:error, git_error(cwd, "vcs.refreshStatus", reason)}
+    end
+  end
+
+  defp do_refresh_status(cwd) do
     # Fetched before anything is read; a git that hangs is reported by the status read.
     fetch_upstream(cwd)
 
@@ -719,9 +747,17 @@ defmodule HalC2.Vcs do
 
   @doc """
   `vcs.listRefs`: the current and default refs first, then by last commit; remote
-  refs that mirror a local branch are left out unless asked for.
+  refs that mirror a local branch are left out unless asked for. A git past git status's
+  time limit is an error naming it.
   """
   def list_refs(%{"cwd" => cwd} = input) do
+    case bounded(fn -> read_refs(cwd, input) end) do
+      {:ok, refs} -> refs
+      {:error, reason} -> {:error, git_error(cwd, "vcs.listRefs", reason)}
+    end
+  end
+
+  defp read_refs(cwd, input) do
     with true <- File.dir?(cwd),
          {:ok, root} <- Git.ok(cwd, ~w(rev-parse --show-toplevel)) do
       root = String.trim(root)
@@ -1017,8 +1053,17 @@ defmodule HalC2.Vcs do
     end
   end
 
-  @doc "`vcs.pull`: a fast-forward pull of the current branch from its upstream."
-  def pull(%{"cwd" => cwd}), do: CheckoutLock.run(cwd, "vcs.pull", fn -> do_pull(cwd) end)
+  @doc """
+  `vcs.pull`: a fast-forward pull of the current branch from its upstream. The pull gets
+  a checkout's time limit (`worktree_timeout/0`) and the reads around it git status's;
+  one that runs past its limit is stopped, with what it started, and is an error naming it.
+  """
+  def pull(%{"cwd" => cwd}) do
+    case bounded(fn -> CheckoutLock.run(cwd, "vcs.pull", fn -> do_pull(cwd) end) end) do
+      {:ok, pulled} -> pulled
+      {:error, reason} -> {:error, git_error(cwd, "vcs.pull", reason)}
+    end
+  end
 
   defp do_pull(cwd) do
     status = remote_status(cwd)
@@ -1061,10 +1106,11 @@ defmodule HalC2.Vcs do
 
   # The pull stands in for a background fetch of its remote queued meanwhile, and waits
   # for one already running, which holds the remote-tracking refs' locks
-  # (`HalC2.Vcs.Fetches`). No deadline: git stopped in the middle of a checkout (a slow
-  # LFS smudge filter) leaves it half updated (upstream #35014). Output past `run`'s
-  # bound is dropped, not a failure, so a large fast-forward's diffstat still pulls
-  # (upstream #17376).
+  # (`HalC2.Vcs.Fetches`). It gets a checkout's minutes (`worktree_timeout/0`), not git
+  # status's seconds: a slow LFS smudge filter takes longer than that (upstream #35014),
+  # while a pull that hangs (a stuck credential helper) is stopped, with what it started,
+  # rather than held forever (hal-c2#3394). Output past `run`'s bound is dropped, not a
+  # failure, so a large fast-forward's diffstat still pulls (upstream #17376).
   @ref_lock_failure ~r/cannot lock ref|Unable to create '[^']*\.lock'/
   defp pull_upstream(cwd, branch, before) do
     remote =
@@ -1076,21 +1122,32 @@ defmodule HalC2.Vcs do
     claim = if remote, do: HalC2.Vcs.Fetches.claim(cwd, remote), else: :none
 
     {result, fetched?} =
-      case run(cwd, ~w(pull --ff-only), "vcs.pull", "git pull failed") do
-        :ok ->
-          {:ok, true}
-
-        {:error, %{"detail" => detail}} = failed when is_binary(detail) ->
-          if detail =~ @ref_lock_failure,
-            do: {pull_upstream_only(cwd, branch, remote, before, failed), false},
-            else: {failed, false}
-
-        failed ->
-          {failed, false}
+      try do
+        pull_or_retry(cwd, branch, remote, before)
+      catch
+        # A read past its limit ends the pull (`bounded/1`); the claimed fetch is queued again.
+        :throw, timed_out ->
+          if claim == :claimed, do: HalC2.Vcs.Fetches.release(cwd, remote, false)
+          throw(timed_out)
       end
 
     if claim == :claimed, do: HalC2.Vcs.Fetches.release(cwd, remote, fetched?)
     result
+  end
+
+  defp pull_or_retry(cwd, branch, remote, before) do
+    case run(cwd, ~w(pull --ff-only), "vcs.pull", "git pull failed", timeout: worktree_timeout()) do
+      :ok ->
+        {:ok, true}
+
+      {:error, %{"detail" => detail}} = failed when is_binary(detail) ->
+        if detail =~ @ref_lock_failure,
+          do: {pull_upstream_only(cwd, branch, remote, before, failed), false},
+          else: {failed, false}
+
+      failed ->
+        {failed, false}
+    end
   end
 
   # A full fetch fails on any remote-tracking ref another git left locked, though the
@@ -1107,7 +1164,9 @@ defmodule HalC2.Vcs do
          [merge] <- merges,
          ^branch <- Git.current_branch(cwd),
          ^before <- head(cwd) do
-      run(cwd, ["pull", "--ff-only", "--", remote, merge], "vcs.pull", "git pull failed")
+      run(cwd, ["pull", "--ff-only", "--", remote, merge], "vcs.pull", "git pull failed",
+        timeout: worktree_timeout()
+      )
     else
       _ -> failed
     end
@@ -1282,7 +1341,7 @@ defmodule HalC2.Vcs do
   @doc "Whether `name` is a local branch of the checkout `cwd`."
   def branch?(cwd, name), do: ref?(cwd, "refs/heads/#{name}")
 
-  @doc "How long `git worktree add` and `git worktree remove` may run, in ms."
+  @doc "How long a checkout's git may run, in ms: `git worktree add`, `git worktree remove` and `git pull`."
   def worktree_timeout, do: Application.get_env(:hal_c2, :worktree_timeout, @worktree_timeout)
 
   # Git holds its progress back for a moment and words it for the locale; this asks for

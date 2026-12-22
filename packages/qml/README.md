@@ -27,3 +27,5 @@ Readers: apps/desktop and apps/mobile compile this tree into their packs. A user
 (`plugins/*/test`) with Ljós's runner, at the rev the desktop pins; CI runs the same task (the
 "QML tests" job in `desktop.yml`). `mise run qml:test -- --filter Case::function` runs one case.
 Set `LJOS` to use another `ljos` binary.
+
+`mise run qml:kde-feedback` runs `native/kde-snap-shot`'s `tst_feedback.qml` under Qt 6's `qmltestrunner` with a stub of KWin's QML module; the Ljós runner cannot load it (its windows never swap a frame). It runs in the same CI job.

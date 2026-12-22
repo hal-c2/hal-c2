@@ -105,6 +105,57 @@ Rectangle {
                 wrapMode: "word"
             }
         }
+        // A code review's thread: the pull request, verdict and where the review is, which the
+        // terminal draws itself (`Shell.state.reviewHeader`).
+        Item {
+            objectName: "reviewHeader"
+            visible: Shell.state.reviewHeader !== null
+            flexDirection: "column"
+            flexShrink: 0
+            Item {
+                flexDirection: "row"
+                flexShrink: 0
+                Text {
+                    objectName: "reviewHeaderTitle"
+                    flexGrow: 1
+                    flexShrink: 1
+                    text: Shell.state.reviewHeader ? Shell.state.reviewHeader.title : ""
+                    font.bold: true
+                }
+                Text {
+                    objectName: "reviewHeaderVerdict"
+                    visible: Shell.state.reviewHeader !== null && Shell.state.reviewHeader.verdict !== ""
+                    text: Shell.state.reviewHeader ? "  " + Shell.state.reviewHeader.verdict : ""
+                    color: Theme.colors.dim
+                }
+                Text {
+                    objectName: "reviewHeaderPublish"
+                    visible: Shell.state.reviewHeader !== null && Shell.state.reviewHeader.publish !== ""
+                    text: Shell.state.reviewHeader ? "  [" + Shell.state.reviewHeader.publish + "]" : ""
+                    color: Theme.colors.accent
+                    onMouseDown: Qt.callLater(Shell.dispatch, "review.publish")
+                }
+                Text {
+                    objectName: "reviewHeaderStop"
+                    visible: Shell.state.reviewHeader !== null && Shell.state.reviewHeader.stop !== ""
+                    text: Shell.state.reviewHeader ? "  [" + Shell.state.reviewHeader.stop + "]" : ""
+                    color: Theme.colors.accent
+                    onMouseDown: Qt.callLater(Shell.dispatch, "review.stop")
+                }
+            }
+            Text {
+                objectName: "reviewHeaderStatus"
+                text: Shell.state.reviewHeader ? Shell.state.reviewHeader.status : ""
+                color: Theme.colors.dim
+            }
+            Text {
+                objectName: "reviewHeaderProblem"
+                visible: Shell.state.reviewHeader !== null && Shell.state.reviewHeader.problem !== ""
+                text: Shell.state.reviewHeader ? Shell.state.reviewHeader.problem : ""
+                color: Theme.colors.error
+                wrapMode: "word"
+            }
+        }
         Text {
             objectName: "pluginHeaderProblem"
             visible: Shell.state.pluginExtras.header !== null
@@ -126,8 +177,8 @@ Rectangle {
             objectName: "scrollToEnd"
             visible: timelineView.visible && timelineView.awayFromEnd
             flexShrink: 0
-            text: "▾ Scroll to end"
-            color: Theme.colors.dim
+            text: "[ ▾ Scroll to end · ^End ]"
+            color: Theme.colors.accent
             onMouseDown: Qt.callLater(Shell.dispatch, "timeline.showEnd")
         }
         PlanStatus { visible: !conversation.draft && Shell.state.planStatus !== null }

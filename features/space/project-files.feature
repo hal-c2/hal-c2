@@ -835,7 +835,7 @@ Feature: Project files edited as pages
 
     # The Files tab of a worktree thread shows the worktree's copy, not the file the page follows.
     # Reworded in the sidebar rule: the page is opened from its project, not in "Research".
-    @dropped @backlog-tui
+    @dropped
     Scenario: Going to a page's file passes over a thread in a worktree
       Given the user has opened "docs/guide.md" of "shop" in "Research"
       And a newer thread of "shop" works in a worktree
@@ -869,7 +869,7 @@ Feature: Project files edited as pages
     # The desktop's Space view shows only its own MC's Spaces (#865).
     # The phone's Space screen follows only its own MC's Spaces (#860).
     # Reworded in the sidebar rule: that machine's project shows as a section.
-    @dropped @backlog-tui @backlog-desktop @backlog-mobile
+    @dropped
     Scenario: A project on another machine opens its files in that machine's Space
       Given the project "shop" is on another connected environment
       When the user opens "docs/guide.md" in a Space from its menu

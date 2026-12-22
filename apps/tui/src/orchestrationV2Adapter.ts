@@ -50,11 +50,13 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     /** Why the latest run failed, its class, and when a usage limit resets. */
     readonly lastErrorClass?: OrchestrationV2ThreadShell["lastErrorClass"];
     readonly usageLimitResetAt?: string | null;
+    /** What the user chose for the limit (resume at its reset); the MC arms it. */
+    readonly limitRecovery?: OrchestrationV2ThreadShell["limitRecovery"];
     /** ChatGPT's code for a plan limit: which recovery the thread offers. */
     readonly lastErrorCode?: string | null;
     /** The machine an MC is moving the thread to, until it arrives. */
     readonly moving?: OrchestrationV2ThreadMoveTarget | null;
-    /** Set on the row a machine keeps for a thread that moved away (clusterClient.ts drops it). */
+    /** Set on the row a machine keeps for a thread that left (clusterClient.ts: `movedAway`). */
     readonly movedTo?: OrchestrationV2ThreadMoveTarget | null;
     /** The plugin that started it, such as a code review. */
     readonly plugin?: ThreadPluginMark | null;
@@ -76,6 +78,14 @@ export type TuiShellSnapshot = Omit<OrchestrationShellSnapshot, "threads" | "pro
   readonly threads: ReadonlyArray<TuiThreadShell>;
   /** The cluster's machines, this one first; absent while this machine is alone. */
   readonly machines?: ReadonlyArray<TuiMachine>;
+  /**
+   * Threads that moved to a machine this client has no list from, and where each went:
+   * not rows (nothing here can open them), but a link to one can say where it is.
+   */
+  readonly movedAway?: ReadonlyArray<{
+    readonly id: TuiThreadShell["id"];
+    readonly movedTo: OrchestrationV2ThreadMoveTarget;
+  }>;
 };
 
 function legacyRunState(
@@ -198,6 +208,7 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
     session: shellSession(thread),
     ...(thread.lastErrorClass ? { lastErrorClass: thread.lastErrorClass } : {}),
     ...(thread.usageLimitResetAt ? { usageLimitResetAt: thread.usageLimitResetAt } : {}),
+    ...(thread.limitRecovery ? { limitRecovery: thread.limitRecovery } : {}),
     ...(thread.lastErrorCode ? { lastErrorCode: thread.lastErrorCode } : {}),
     latestUserMessageAt: nullableIso(thread.latestUserMessageAt),
     hasPendingApprovals:
@@ -650,7 +661,8 @@ function presentActivity(
   return {
     id: item.id as unknown as OrchestrationThreadActivity["id"],
     tone:
-      item.type === "error" && !item.retry
+      (item.type === "error" && !item.retry) ||
+      (item.type === "system_notice" && item.level === "error")
         ? "error"
         : item.type === "approval_request" || item.type === "user_input_request"
           ? "approval"
@@ -669,6 +681,19 @@ function presentActivity(
 
 /** What the adapter adds to the legacy thread shape for the terminal's timeline. */
 export interface TuiThreadExtras {
+  /** The provider's own goal for the thread (`/goal`), as its provider thread keeps it. */
+  readonly goal?: {
+    readonly objective: string;
+    readonly status:
+      | "active"
+      | "paused"
+      | "blocked"
+      | "usage_limited"
+      | "budget_limited"
+      | "complete";
+    /** Claude: how often its Stop hook checked the goal. */
+    readonly checks?: number;
+  };
   /** Work the provider still runs after the turn settled (monitors, background commands). */
   readonly pendingBackgroundTasks?: ReadonlyArray<{
     readonly taskId: string;
@@ -902,7 +927,24 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
   const providerThread =
     projection.providerThreads.find((entry) => entry.id === thread.activeProviderThreadId) ??
     projection.providerThreads.at(-1);
-  const contextUsage = providerThread?.contextUsage ?? null;
+  // The latest run's token totals ride beside the fill: a run's total is not how full the
+  // context is, so they stay separate numbers (Cursor reports both).
+  const runTotals = providerThread
+    ? projection.providerTurns
+        .filter((turn) => turn.providerThreadId === providerThread.id && turn.tokenUsage)
+        .toSorted((a, b) => a.ordinal - b.ordinal)
+        .at(-1)?.tokenUsage
+    : undefined;
+  const contextUsage = providerThread?.contextUsage
+    ? {
+        ...providerThread.contextUsage,
+        ...(runTotals?.inputTokens !== undefined ? { inputTokens: runTotals.inputTokens } : {}),
+        ...(runTotals?.cachedInputTokens !== undefined
+          ? { cachedInputTokens: runTotals.cachedInputTokens }
+          : {}),
+        ...(runTotals?.outputTokens !== undefined ? { outputTokens: runTotals.outputTokens } : {}),
+      }
+    : null;
   // A queued message is not a turn yet: the latest turn is the newest run that began.
   const begun = projection.runs.filter((run) => run.status !== "queued");
   const settled =
@@ -988,6 +1030,8 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
             startedAt: latestRun.startedAt,
             completedAt: latestRun.completedAt,
             assistantMessageId: latestRun.assistantMessageId,
+            // A run the MC cut off says which (the timeline names it, not the user).
+            ...(latestRun.cutOffBy === undefined ? {} : { cutOffBy: latestRun.cutOffBy }),
             ...(latestRun.sourcePlanRef === undefined
               ? {}
               : {
@@ -1067,6 +1111,17 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
         : []),
     ],
     ...(pendingBackgroundTasks.length > 0 ? { pendingBackgroundTasks } : {}),
+    ...(providerThread?.goal
+      ? {
+          goal: {
+            objective: providerThread.goal.objective,
+            status: providerThread.goal.status,
+            ...(providerThread.goal.checks === undefined
+              ? {}
+              : { checks: providerThread.goal.checks }),
+          },
+        }
+      : {}),
     ...(projection.subagents.length > 0
       ? {
           subagents: projection.subagents.map((entry): TuiSubagent => ({
