@@ -107,6 +107,7 @@ import {
 } from "../promptEditor.ts";
 import type { Selection } from "../sidebar.logic.ts";
 import type { Store } from "../store.ts";
+import { fitHint } from "../keymap.ts";
 import { THEME, type Palette } from "../theme.ts";
 import { isWorking } from "../timeline.ts";
 import { derivePendingUserInputs } from "../userInput.ts";
@@ -157,6 +158,8 @@ export interface ComposerOptions {
   readonly offline?: () => boolean;
   /** The popover's inner width and content rows; an open picker windows to them. */
   readonly popover?: () => { readonly width: number; readonly maxRows: number };
+  /** How the picker's hint spells the chord that runs `action` there (keymap.json included); null when none does. */
+  readonly selectKey?: (action: string) => string | null;
   /** The agent's open question (not set aside), which the composer answers. */
   readonly question?: () => { readonly visibleOptions: number } | null;
   /** Attachment chips carry an 8×3 preview (the terminal draws inline images). */
@@ -342,6 +345,8 @@ export interface TuiSelectState {
   readonly open: boolean;
   readonly kind: TuiSelectKind | null;
   readonly title: string;
+  /** The keys after the title, as many as fit its row. */
+  readonly hint: string;
   readonly status: "loading" | "ready" | "empty" | "error";
   readonly options: ReadonlyArray<{
     readonly label: string;
@@ -1435,6 +1440,28 @@ export function createComposer(options: ComposerOptions): Composer {
     };
   };
 
+  /**
+   * The keys on SelectOverlay's title row, after "<title> ▸ ": the model picker's
+   * favourite and hide chords too. The least needed go first when the row is narrow.
+   */
+  const pickerHint = (shown: Picker) => {
+    const room = (options.popover?.() ?? { width: 80 }).width - [...`${shown.title} ▸ `].length;
+    const key = (action: string, what: string, rank: number) => {
+      const chord = options.selectKey?.(action);
+      return chord ? [{ text: `${chord} ${what}`, rank }] : [];
+    };
+    return fitHint(
+      [
+        { text: "↑/↓ or click", rank: 0 },
+        { text: "Enter apply", rank: 2 },
+        ...(shown.kind === "model"
+          ? [...key("select.favorite", "favourite", 4), ...key("select.hide", "hide/show", 3)]
+          : []),
+        { text: "Esc cancel", rank: 1 },
+      ],
+      room,
+    );
+  };
   /** SelectOverlay's window: as many two-row options as the popover holds, around the highlighted one. */
   const selectRows = (current: Picker): TuiSelectState["rows"] => {
     if (current.status !== "ready") return [];
@@ -1476,6 +1503,7 @@ export function createComposer(options: ComposerOptions): Composer {
           open: true,
           kind: picker.kind,
           title: picker.title,
+          hint: pickerHint(picker),
           status: picker.status,
           options: picker.options.map(({ label, description, disabled }) => ({
             label,
@@ -1495,6 +1523,7 @@ export function createComposer(options: ComposerOptions): Composer {
           open: false,
           kind: null,
           title: "",
+          hint: "",
           status: "empty",
           options: [],
           index: 0,
@@ -1704,13 +1733,13 @@ export function createComposer(options: ComposerOptions): Composer {
    * back, on the environment (`hal-c2.updateModelPreferences`): every client follows
    * through the settings the MC pushes, this picker included.
    */
-  const changeModelPreference = (what: "favorite" | "hidden") => {
-    if (picker?.kind !== "model") return;
+  const changeModelPreference = (what: "favorite" | "hidden"): boolean => {
+    if (picker?.kind !== "model") return false;
     const parsed = JSON.parse(picker.options[picker.index]?.value ?? "null") as {
       instanceId?: string;
       model?: string;
     } | null;
-    if (!parsed?.instanceId || !parsed.model) return;
+    if (!parsed?.instanceId || !parsed.model) return false;
     const { instanceId, model } = parsed;
     const change =
       what === "favorite"
@@ -1736,6 +1765,7 @@ export function createComposer(options: ComposerOptions): Composer {
           ),
       ),
     );
+    return true;
   };
 
   const openModelPicker = () => {
@@ -3808,12 +3838,11 @@ export function createComposer(options: ComposerOptions): Composer {
       case "select.close":
         closePicker();
         return true;
+      // Declined off a model row, so the chord reaches the focused field.
       case "select.favorite":
-        changeModelPreference("favorite");
-        return true;
+        return changeModelPreference("favorite");
       case "select.hide":
-        changeModelPreference("hidden");
-        return true;
+        return changeModelPreference("hidden");
       case "select.query.set": {
         const query = field(payload, "query");
         if (typeof query === "string") searchMenu(query);

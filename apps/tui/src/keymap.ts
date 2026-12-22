@@ -183,9 +183,9 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       },
       { keys: "Esc", description: "Back / close", chords: ["escape"] },
       {
-        keys: "f / h",
+        keys: "^F / ^D",
         description: "Model picker: favourite / hide the highlighted model, or show a hidden one",
-        chords: ["f", "h"],
+        chords: ["ctrl+f", "ctrl+d"],
         actions: ["select.favorite", "select.hide"],
       },
       {
@@ -425,8 +425,9 @@ export const KEYMAP_LAYERS = {
     down: "select.next",
     return: "select.confirm",
     escape: "select.close",
-    f: "select.favorite",
-    h: "select.hide",
+    // Chords, not letters: a searchable picker's focused field takes printable keys.
+    "ctrl+f": "select.favorite",
+    "ctrl+d": "select.hide",
   },
   contextMenu: {
     "up, k": "contextMenu.previous",
@@ -745,6 +746,23 @@ export function effectiveChord(
 /** A chord as the key-hint row spells it: "ctrl+k" → "^K", "f2" → "F2". */
 export function chordHint(chord: string): string {
   return chordLabel(chord).replace(/^Ctrl\+/, "^");
+}
+
+/**
+ * A one-row key hint: `parts` joined with " · " in their order, the lowest
+ * `rank` dropped first until the row fits `room` cells (clipped keys read wrong).
+ */
+export function fitHint(
+  parts: ReadonlyArray<{ readonly text: string; readonly rank: number }>,
+  room: number,
+): string {
+  const joined = (list: typeof parts) => list.map((part) => part.text).join(" · ");
+  let kept = parts;
+  while (kept.length > 0 && [...joined(kept)].length > room) {
+    const lowest = kept.reduce((least, part) => (part.rank < least.rank ? part : least));
+    kept = kept.filter((part) => part !== lowest);
+  }
+  return joined(kept);
 }
 
 /**

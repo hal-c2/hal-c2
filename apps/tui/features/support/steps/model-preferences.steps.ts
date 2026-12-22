@@ -144,7 +144,7 @@ step("the user shows {string} again on the phone", async (ctx: World, model: str
   await settle(ctx);
   await to(model);
   expect(select(ctx).options[select(ctx).index]?.description).toContain("hidden");
-  await pressKey(ctx, "h");
+  await pressKey(ctx, "Ctrl+D");
   await settle(ctx);
 });
 

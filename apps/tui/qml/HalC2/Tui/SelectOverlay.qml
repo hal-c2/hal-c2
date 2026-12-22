@@ -25,7 +25,8 @@ Rectangle {
 
     Text {
         Span { text: overlay.model.title + " ▸ "; color: Theme.colors.accent }
-        Span { text: overlay.model.kind === "model" ? "↑/↓ or click · Enter apply · f favourite · h hide/show · Esc cancel" : "↑/↓ or click · Enter apply · Esc cancel"; color: Theme.colors.dim }
+        // The host fits the keys to the row, dropping the least needed first.
+        Span { text: overlay.model.hint; color: Theme.colors.dim }
     }
 
     Item {
