@@ -1,15 +1,15 @@
 defmodule HalC2.Test.FakeCliProxyApi do
   @moduledoc """
   CLIProxyAPI's management API (`/v8/management`) and its GitHub release downloads
-  (`/releases/<file>`), on a loopback port, for the CLIProxyAPI plugin's scenarios.
+  (`/releases/v<version>/<file>`), on a loopback port, for the CLIProxyAPI plugin's scenarios.
   `test/support/fake_cli_proxy_api.sh` stands in for the binary; this answers what the
-  plugin asks the proxy, in the shapes v8.1.29 gives (`internal/api/server_management_v8.go`).
+  plugin asks the proxy, in the shapes v8.1.35 gives (`internal/api/server_management_v8.go`).
 
   `start/0` returns `%{base, port, agent}`; `start/1` takes what starts its server from
   a child spec, for a caller with no ExUnit supervisor (a property case). The scenario
   sets what it holds with `update/2` (`refuse` to refuse every management key with that
   message, `queue` of usage records or `no_usage` to refuse the queue with that message,
-  `logs`, `credentials`, `keys`, `access`, `release` files, `hold` to keep every release
+  `logs`, `credentials`, `keys`, `access`, `release` files by `v<version>/<file>`, `hold` to keep every release
   download waiting, and `next`, `%{"GET /path" => [{status, body}]}`, answers the next
   requests to a management path gives instead of what it holds) and reads what it was
   asked with `requests/1`.
@@ -37,7 +37,7 @@ defmodule HalC2.Test.FakeCliProxyApi do
           keys: %{},
           access: [],
           version: 1,
-          latest: "8.1.29",
+          latest: "8.1.35",
           release: %{},
           refuse_keys: nil,
           no_usage: nil,

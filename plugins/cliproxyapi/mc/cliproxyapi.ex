@@ -18,7 +18,8 @@ defmodule HalC2Plugins.CliProxyApi do
 
   Everything it keeps is in the plugin's data folder: the management secret and the
   client key agents use (`0600`), the config it starts the proxy with, the port it
-  picked, the accounts (`auths/`), the downloaded release, the usage, which it
+  picked, the accounts (`auths/`), the downloaded releases and the one the user chose
+  to run (`Release`), the usage, which it
   reports to HAL-C2's usage page as a usage source (`usage_sources/1`), its ledger of
   instances, and its hubs (`hubs.json` and their keys). The proxy's own accounts and
   the hubs' pooled ones it reports to Limits as usage limit sources (`UsageLimits`).
@@ -233,8 +234,15 @@ defmodule HalC2Plugins.CliProxyApi do
       proxy: %{"state" => "stopped", "pid" => nil, "restarts" => 0, "lines" => []},
       binary: nil,
       source: nil,
+      # The release Run downloads and runs, `Release.current/1`.
+      release: Release.current(dir),
       download: nil,
       failure: nil,
+      # A release the user asked for on the page, downloading or failed, while the
+      # proxy keeps running the one it ran: `%{"version", "state", "message"}`, and the
+      # download's task ref.
+      update: nil,
+      update_ref: nil,
       answering: false,
       unreachable: nil,
       # Connect: whether the proxy holds the plugin's client key yet (`allow_client/1`).
@@ -359,6 +367,23 @@ defmodule HalC2Plugins.CliProxyApi do
     {:noreply, publish(state)}
   end
 
+  def handle_info({ref, result}, %{update_ref: ref, update: %{"version" => version}} = state) do
+    Process.demonitor(ref, [:flush])
+    state = %{state | update_ref: nil}
+
+    case result do
+      {:ok, _path} -> {:noreply, state |> use_release(version) |> drain() |> publish()}
+      {:error, message} -> {:noreply, publish(update_failed(state, message))}
+    end
+  end
+
+  def handle_info({:DOWN, ref, :process, _, reason}, %{update_ref: ref} = state),
+    do:
+      {:noreply,
+       publish(
+         update_failed(%{state | update_ref: nil}, "The download stopped: #{inspect(reason)}.")
+       )}
+
   def handle_info({:DOWN, ref, :process, _, reason}, %{download: ref} = state),
     do:
       {:noreply,
@@ -437,6 +462,45 @@ defmodule HalC2Plugins.CliProxyApi do
       |> drain()
 
     {:ok, view(state), state}
+  end
+
+  # Runs another release the plugin downloads: the tested one, or the newer one the
+  # page offers. One not downloaded yet is fetched and checked first while the proxy
+  # keeps running; it runs, and is remembered, only once it passed.
+  defp handle("useRelease", %{"version" => version}, state) when is_binary(version) do
+    offered = [Release.version(), newer(state.latest, state.release)]
+
+    cond do
+      mode(state) != "run" or state.source in ["setting", "path"] ->
+        {:error,
+         "The plugin switches only the releases it downloads; this proxy is #{proxy_owner(state)}.",
+         state}
+
+      state.download != nil or match?(%{"state" => "downloading"}, state.update) ->
+        {:error, "CLIProxyAPI is already downloading; try again once it is done.", state}
+
+      version == state.release and state.failure == nil ->
+        {:ok, view(state), %{state | update: nil}}
+
+      version not in offered ->
+        {:error, "CLIProxyAPI #{version} is not a release the page offers.", state}
+
+      Release.installed?(state.dir, version) ->
+        state = state |> use_release(version) |> drain()
+        {:ok, view(state), state}
+
+      true ->
+        dir = state.dir
+        task = Task.async(fn -> Release.download(dir, version) end)
+
+        state = %{
+          state
+          | update: %{"version" => version, "state" => "downloading", "message" => nil},
+            update_ref: task.ref
+        }
+
+        {:ok, view(state), state}
+    end
   end
 
   defp handle("addInstance", %{"name" => name}, state) do
@@ -756,7 +820,7 @@ defmodule HalC2Plugins.CliProxyApi do
   defp run(%{failure: failure} = state) when failure != nil, do: state
 
   defp run(state) do
-    case Release.locate(state.settings["binaryPath"], state.dir) do
+    case Release.locate(state.settings["binaryPath"], state.dir, state.release) do
       {:ok, binary, source} ->
         spec = spec(state, binary)
 
@@ -771,7 +835,9 @@ defmodule HalC2Plugins.CliProxyApi do
 
       {:download, _path} ->
         if state.spec, do: Proxy.halt()
-        task = Task.async(fn -> Release.download(state.dir) end)
+        dir = state.dir
+        version = state.release
+        task = Task.async(fn -> Release.download(dir, version) end)
         %{state | download: task.ref, spec: nil, binary: nil, source: "download"}
 
       {:error, message} ->
@@ -1862,11 +1928,12 @@ defmodule HalC2Plugins.CliProxyApi do
       "pid" => state.proxy["pid"],
       "restarts" => state.proxy["restarts"],
       "output" => Enum.take(state.proxy["lines"] || [], -5),
-      # Only the binary the plugin downloads is known to be the release it pins; one
-      # from the settings or PATH is whatever the user put there.
-      "version" => if(state.source == "download", do: Release.version()),
+      # Only the binary the plugin downloads is known to be a release; one from the
+      # settings or PATH is whatever the user put there.
+      "version" => if(state.source == "download", do: state.release),
       "pinned" => Release.version(),
-      "latest" => newer(state.latest),
+      "latest" => newer(state.latest, state.release),
+      "update" => state.update,
       "binary" => state.binary,
       "source" => state.source,
       "address" => base(state),
@@ -1963,7 +2030,7 @@ defmodule HalC2Plugins.CliProxyApi do
       # A download and its failure are Run's: one left running when the user switched
       # to Connect does not stand for the proxy they connect to.
       mode(state) == "run" and state.download ->
-        {"downloading", "Downloading CLIProxyAPI #{Release.version()}…"}
+        {"downloading", "Downloading CLIProxyAPI #{state.release}…"}
 
       mode(state) == "run" and state.failure ->
         {"failed", state.failure}
@@ -2000,16 +2067,33 @@ defmodule HalC2Plugins.CliProxyApi do
     end
   end
 
-  defp newer(latest) when is_binary(latest) do
-    with {:ok, latest} <- Version.parse(String.trim_leading(latest, "v")),
-         :gt <- Version.compare(latest, Version.parse!(Release.version())) do
-      to_string(latest)
-    else
-      _ -> nil
-    end
+  # The latest release when it is newer than the one Run downloads.
+  defp newer(latest, current) when is_binary(latest) do
+    latest = String.trim_leading(latest, "v")
+    if Release.newer?(latest, current), do: latest
   end
 
-  defp newer(_latest), do: nil
+  defp newer(_latest, _current), do: nil
+
+  # Runs release `version` from now on: remembered, and the proxy restarted on it.
+  defp use_release(state, version) do
+    Release.choose(state.dir, version)
+
+    %{state | release: Release.current(state.dir), update: nil, failure: nil}
+    |> apply_settings()
+  end
+
+  # The proxy keeps running what it ran; the page says what failed.
+  defp update_failed(state, message),
+    do: %{state | update: %{state.update | "state" => "failed", "message" => message}}
+
+  defp proxy_owner(state) do
+    case {mode(state), state.source} do
+      {"connect", _} -> "the one you connect to"
+      {_, "setting"} -> "the cli-proxy-api in the plugin's settings"
+      _ -> "the cli-proxy-api on PATH"
+    end
+  end
 
   defp taken(state) do
     if state.settings["port"] == nil,
