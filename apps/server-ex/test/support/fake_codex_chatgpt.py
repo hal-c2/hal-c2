@@ -6,8 +6,9 @@
 # FAKE_CODEX_LOGIN_PORT, standing in for Codex's own login server. A callback with
 # a code (and the link's state, when it carries one) writes the login, as
 # FAKE_CODEX_EMAIL (default me@example.com) on FAKE_CODEX_PLAN (default "pro"), and
-# ends the sign-in with account/login/completed; one with an error fails it. Nothing
-# here reaches OpenAI.
+# ends the sign-in with account/login/completed; one with an error fails it. While
+# FAKE_CODEX_ACCOUNT_READ_HANG is set account/read never answers, so a sign-in stays
+# verifying with its login written. Nothing here reaches OpenAI.
 import http.server, json, os, threading, urllib.parse, uuid
 
 ON = bool(os.environ.get("FAKE_CODEX_CHATGPT"))
@@ -76,7 +77,9 @@ def handle(method, params, mid, send):
     """Answers the request when it is the ChatGPT sign-in's; True when it did."""
     if not ON:
         return False
-    if method == "account/read":
+    if method == "account/read" and os.environ.get("FAKE_CODEX_ACCOUNT_READ_HANG"):
+        pass
+    elif method == "account/read":
         send({"id": mid, "result": {"account": account(), "requiresOpenaiAuth": True}})
     elif method == "account/login/start" and params.get("type") == "chatgpt":
         login_id, state = str(uuid.uuid4()), uuid.uuid4().hex

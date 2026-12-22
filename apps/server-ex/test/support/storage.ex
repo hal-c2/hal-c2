@@ -442,7 +442,10 @@ defmodule HalC2.Test.Storage do
   `reap-service-stop-fails` makes only the stop of systemd's reap service fail,
   `start-fails` makes the gateway's restart (or its agent's bootstrap) fail,
   `reap-start-fails` makes the reaper's start (or its agent's bootstrap) fail, and
-  `not-loaded` makes systemd answer a stop as a unit it does not have. launchctl's
+  `not-loaded` makes systemd answer a stop as a unit it does not have,
+  `start-limit-hit` makes systemd refuse to start a unit it throttled until
+  `reset-failed`, and `linger-fails` makes `loginctl enable-linger` fail as for a user
+  who may not. launchctl's
   agent is `loaded` between a bootstrap and a bootout. The reaper's state is its
   own, `reap-active` (systemd's timer, from `enable --now` or `start` to a stop or disable) and
   `reap-loaded` (launchd's agent).
@@ -496,7 +499,10 @@ defmodule HalC2.Test.Storage do
     esac
     case "$2" in
       enable) touch "$state/enabled" ;;
-      restart|start) [ -f "$state/start-fails" ] && exit 1; touch "$state/active" ;;
+      reset-failed) rm -f "$state/start-limit-hit" ;;
+      restart|start) [ -f "$state/start-fails" ] && exit 1
+                     [ -f "$state/start-limit-hit" ] && { echo "Job for $4 failed: start-limit-hit."; exit 1; }
+                     touch "$state/active" ;;
       stop)
         [ -f "$state/stop-fails" ] && [ -f "$state/active" ] && exit 1
         [ -f "$state/not-loaded" ] && [ ! -f "$state/active" ] && { echo "Unit $3 not loaded."; exit 5; }
@@ -519,7 +525,8 @@ defmodule HalC2.Test.Storage do
     esac
     echo "loginctl $*" >> #{sh(log)}
     case "$1" in
-      enable-linger) touch "$state/linger" ;;
+      enable-linger) [ -f "$state/linger-fails" ] && { echo "Access denied"; exit 1; }
+                     touch "$state/linger" ;;
     esac
     exit 0
     """)
@@ -598,16 +605,17 @@ defmodule HalC2.Test.Storage do
   end
 
   @doc """
-  Runs the `service` command (`HalC2.Service`) as the scenario's user would from an installed
-  release: the unit goes under their home, and the MC resolves its directories
-  from the environment. The output is `context.service_output`.
+  Runs the `service` command (`HalC2.Service`), a word or a list of its words, as the
+  scenario's user would from an installed release: the unit goes under their home, and
+  the MC resolves its directories from the environment. The output is
+  `context.service_output`.
   """
   def service(context, command) do
     context = user(context)
     log = service_manager(context)
     # A command that fails (an unsupported platform, say) says so in its output.
     text =
-      case as_release(fn -> HalC2.Service.command([command]) end) do
+      case as_release(fn -> HalC2.Service.command(List.wrap(command)) end) do
         {:ok, text} -> text
         {:error, text} -> text
       end

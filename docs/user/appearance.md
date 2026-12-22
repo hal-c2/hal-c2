@@ -52,6 +52,10 @@ it. With the Theme editor on, **Duplicate** makes an independent copy you can ed
 takes precedence. If the server stops publishing the selected theme, HAL-C2 falls back to its
 standard theme.
 
+In the terminal client, **Change theme** lists the themes the connected environment publishes after
+the built-in ones. The terminal client's choice lasts until it quits, and it does not apply the
+`hal-c2 theme set` default below.
+
 Run this on the server to set a default and switch connected clients to it:
 
 ```bash

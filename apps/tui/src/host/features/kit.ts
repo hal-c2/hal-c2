@@ -1,11 +1,11 @@
-import type { KnownComposerContextRecord } from "@hal-c2/contracts";
+import type { AssistantCitation, KnownComposerContextRecord } from "@hal-c2/contracts";
 import type { PropertyMap } from "opentui-qml";
 
 import type { TuiClient } from "../../connection.ts";
 import type { StatusKind, Store } from "../../store.ts";
 import type { MachineList } from "../sections/shared.ts";
 import type { AskSpec } from "../askState.ts";
-import type { PickRequest } from "../composerState.ts";
+import type { DraftCitation, PickRequest } from "../composerState.ts";
 import type { TuiMode } from "../layoutState.ts";
 import type { PaletteCommand } from "../paletteState.ts";
 import type { TuiSettingsExtraGroup } from "../settingsState.ts";
@@ -48,6 +48,12 @@ export interface FeatureKit {
   readonly terminalText: () => string | null;
   /** Attach a context record (terminal output, a diff note) to the open thread's prompt. */
   readonly addContext: (record: KnownComposerContextRecord) => boolean;
+  /** Quote a part of a reply in the open thread's prompt; false without a thread. */
+  readonly addCitation: (citation: AssistantCitation) => boolean;
+  /** What the open thread's prompt quotes. */
+  readonly citations: () => ReadonlyArray<DraftCitation>;
+  /** Set (or with "" clear) the comment on a quote. */
+  readonly commentCitation: (id: string, comment: string) => void;
   /** Open the diff viewer on a diff that is not one of the thread's checkpoints. */
   readonly showDiff: (review: DiffReview) => void;
   /** The host's clock (tests pin it). */

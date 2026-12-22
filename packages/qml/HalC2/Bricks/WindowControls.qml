@@ -46,6 +46,7 @@ Row {
             readonly property bool isClose: modelData === "close"
             readonly property color light: controls.window === null || controls.window.active ? controls.lightColors[modelData] : Theme.palette.color("mutedForeground", "#5b5b60")
 
+            objectName: "windowControl-" + modelData
             width: controls.buttonWidth
             height: controls.buttonHeight
             hoverEnabled: true
