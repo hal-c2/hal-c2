@@ -514,12 +514,7 @@ pub fn launch_folders(arguments: &[String]) -> (Vec<String>, Vec<String>) {
 /// project, or finds it, and starts a thread there; then comes to the
 /// front (main.cpp's `launch`).
 pub fn open_folders(engine: &Engine, folders: &[String]) {
-    // desktop-qt hands them to the first window's bridge; once that window
-    // has closed, to the oldest one open, where desktop-qt would lose them.
-    let bridge = controller::windows(engine)
-        .first()
-        .and_then(|id| controller::window_bridge(engine, id))
-        .unwrap_or_else(|| bridge::Bridge::of(engine));
+    let bridge = first_window_bridge(engine);
     for folder in folders {
         bridge.dispatch(
             engine,
@@ -528,6 +523,58 @@ pub fn open_folders(engine: &Engine, folders: &[String]) {
         );
     }
     bridge.window_command(engine, "raise");
+}
+
+/// desktop-qt hands what a launch names to the first window's bridge; once
+/// that window has closed, to the oldest one open, where desktop-qt would
+/// lose it.
+fn first_window_bridge(engine: &Engine) -> bridge::Bridge {
+    controller::windows(engine)
+        .first()
+        .and_then(|id| controller::window_bridge(engine, id))
+        .unwrap_or_else(|| bridge::Bridge::of(engine))
+}
+
+/// Whether a launch argument is a HAL-C2 link (`hal-c2://new?prompt=...`,
+/// `hal-c2://thread/...`), as the desktop passes one to the app it
+/// registered for the scheme. Schemes are case-insensitive.
+pub fn is_link(argument: &str) -> bool {
+    argument
+        .get(..7)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("hal-c2:"))
+}
+
+/// The HAL-C2 links a launch names, in order, and the rest of its
+/// arguments.
+pub fn launch_links(arguments: &[String]) -> (Vec<String>, Vec<String>) {
+    arguments.iter().cloned().partition(|a| is_link(a))
+}
+
+/// What the window does with the links a launch named: opens each as the
+/// app opens a link it is shown (`link.open`), once the MC's first
+/// snapshot is in, so a prompt link finds its repository's project; then
+/// comes to the front.
+pub fn open_links(engine: &Engine, links: Vec<String>) {
+    if links.is_empty() {
+        return;
+    }
+    when_active(engine, move |engine| {
+        let bridge = first_window_bridge(engine);
+        for link in links {
+            bridge.dispatch(engine, "link.open", serde_json::json!({"url": link}));
+        }
+        bridge.window_command(engine, "raise");
+    });
+}
+
+/// What a later launch handed over (src/single_instance.rs): its folders
+/// and its links, one list, as the socket carries them.
+pub fn open_launched(engine: &Engine, entries: &[String]) {
+    let (links, folders) = launch_links(entries);
+    if !folders.is_empty() || links.is_empty() {
+        open_folders(engine, &folders);
+    }
+    open_links(engine, links);
 }
 
 /// Whether the controllers are active, once the store first synchronized,
@@ -587,7 +634,20 @@ pub fn active(engine: &Engine) -> bool {
 
 #[cfg(test)]
 mod launch_tests {
-    use super::launch_folders;
+    use super::{launch_folders, launch_links};
+
+    #[test]
+    fn a_launch_names_its_links_apart_from_the_rest() {
+        let (links, rest) = launch_links(&[
+            "hal-c2://new?prompt=hi".into(),
+            "src".into(),
+            "HAL-C2://thread/e/t".into(),
+            "hal-c2".into(),
+            "https://example.com".into(),
+        ]);
+        assert_eq!(links, ["hal-c2://new?prompt=hi", "HAL-C2://thread/e/t"]);
+        assert_eq!(rest, ["src", "hal-c2", "https://example.com"]);
+    }
 
     #[test]
     fn a_launch_names_folders_as_absolute_paths_and_passes_the_rest_on() {

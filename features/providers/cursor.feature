@@ -68,6 +68,7 @@
 #   https://github.com/pingdotgg/t3code/pull/25338
 #   https://github.com/pingdotgg/t3code/pull/24872
 #   https://github.com/pingdotgg/t3code/pull/24505
+#   apps/server-ex/lib/hal_c2/orchestration/applied_model.ex (the model a run's provider ran)
 
 @plugin-cursor @mc
 Feature: Cursor
@@ -1029,3 +1030,11 @@ Feature: Cursor
     Given a Cursor turn runs a shell command that returns status "success" with a non-zero exit code
     When the turn item is stored and inspected through the timeline or hal_c2_thread_read
     Then the command execution is recorded as failed rather than completed
+
+  # Cursor's session reports "auto" for a turn picked on auto, never the model auto chose, so
+  # the turn cannot say which model answered it.
+  @backlog @mc
+  Scenario: A Cursor turn on auto records the model auto chose
+    Given a Cursor thread on "auto"
+    When Cursor answers a turn on a model it chose
+    Then the run records that model as the one it ran on

@@ -53,13 +53,21 @@ const WORKING: ThreadStatus = {
   label: "Working",
   rank: 3,
 };
+const WAITING: ThreadStatus = {
+  key: "waiting",
+  glyph: "◐",
+  color: "green",
+  bold: false,
+  label: "Waiting",
+  rank: 4,
+};
 const CONNECTING: ThreadStatus = {
   key: "connecting",
   glyph: "◌",
   color: "cyan",
   bold: false,
   label: "Connecting",
-  rank: 4,
+  rank: 5,
 };
 const ERRORED: ThreadStatus = {
   key: "error",
@@ -67,7 +75,7 @@ const ERRORED: ThreadStatus = {
   color: "red",
   bold: true,
   label: "Error",
-  rank: 5,
+  rank: 6,
 };
 const READY: ThreadStatus = {
   key: "ready",
@@ -75,7 +83,7 @@ const READY: ThreadStatus = {
   color: "cyan",
   bold: false,
   label: "Ready",
-  rank: 6,
+  rank: 7,
 };
 const COMPLETED: ThreadStatus = {
   key: "completed",
@@ -83,7 +91,7 @@ const COMPLETED: ThreadStatus = {
   color: "green",
   bold: false,
   label: "Completed",
-  rank: 7,
+  rank: 8,
 };
 const IDLE: ThreadStatus = {
   key: "idle",
@@ -91,7 +99,7 @@ const IDLE: ThreadStatus = {
   color: "gray",
   bold: false,
   label: "Idle",
-  rank: 8,
+  rank: 9,
 };
 
 /** Every thread-status dot glyph, for the single-column width guard in tests. */
@@ -100,6 +108,7 @@ export const THREAD_STATUS_GLYPHS: ReadonlyArray<string> = [
   AWAITING_INPUT,
   PLAN_READY,
   WORKING,
+  WAITING,
   CONNECTING,
   ERRORED,
   READY,
@@ -114,11 +123,16 @@ export const THREAD_STATUS_GLYPHS: ReadonlyArray<string> = [
 export function resolveThreadStatus(thread: OrchestrationThreadShell): ThreadStatus {
   // On its way to another machine: nothing else can happen to it until it arrives.
   if (thread.moving) {
-    return { ...CONNECTING, key: "moving", label: `Moving to ${thread.moving.label}` };
+    return {
+      ...CONNECTING,
+      key: "moving",
+      label: `Moving to ${thread.moving.label}`,
+    };
   }
   if (thread.hasPendingApprovals) return PENDING_APPROVAL;
   if (thread.hasPendingUserInput) return AWAITING_INPUT;
   if (thread.hasActionableProposedPlan) return PLAN_READY;
+  if (thread.waitingOnBackground) return WAITING;
   // Background work the agent waits on holds a finished thread Working; the MC decides which.
   if (thread.backgroundLiveness != null && thread.session?.status !== "error") return WORKING;
   switch (thread.session?.status) {
@@ -356,9 +370,13 @@ const COLOUR_THEMES = {
 export type ColourThemeId = keyof typeof COLOUR_THEMES;
 
 /** The themes the user can pick, in the picker's order (NO_COLOR is not one of them). */
-export const COLOUR_THEME_CHOICES: ReadonlyArray<{ id: ColourThemeId; label: string }> = (
-  ["terminal", "solarized", "gruvbox"] as const
-).map((id) => ({ id, label: COLOUR_THEMES[id].label }));
+export const COLOUR_THEME_CHOICES: ReadonlyArray<{
+  id: ColourThemeId;
+  label: string;
+}> = (["terminal", "solarized", "gruvbox"] as const).map((id) => ({
+  id,
+  label: COLOUR_THEMES[id].label,
+}));
 
 /** `NO_COLOR` (https://no-color.org): set to anything but the empty string. */
 export const noColorRequested = (env: Readonly<Record<string, string | undefined>>): boolean =>

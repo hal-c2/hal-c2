@@ -17,14 +17,14 @@ Item {
 
     function status(extra) {
         return Object.assign({
-            mode: "managed",
+            mode: "run",
             state: "running",
             message: "",
             pid: 4242,
             restarts: 0,
             output: [],
-            version: "8.1.29",
-            pinned: "8.1.29",
+            version: "8.1.35",
+            pinned: "8.1.35",
             latest: null,
             binary: "/data/cliproxyapi/bin/cli-proxy-api",
             source: "download",
@@ -193,7 +193,7 @@ Item {
         }
 
         function test_the_page_shows_what_status_answers() {
-            compare(find("cliproxyapiState").text, "Running CLIProxyAPI 8.1.29 at http://127.0.0.1:8317");
+            compare(find("cliproxyapiState").text, "Running CLIProxyAPI 8.1.35 at http://127.0.0.1:8317");
             verify(find("cliproxyapiAccount:claude-user@example.com.json") !== null);
             verify(find("cliproxyapiUsage:user@example.com").text.indexOf("claude-opus-5-5") >= 0);
             verify(find("cliproxyapiUsage:user@example.com").text.indexOf("1 failed") >= 0);
@@ -463,17 +463,72 @@ Item {
                     input: {}
                 }
             ]);
-            compare(find("cliproxyapiState").text, "Running CLIProxyAPI 8.1.29 at http://127.0.0.1:8317");
+            compare(find("cliproxyapiState").text, "Running CLIProxyAPI 8.1.35 at http://127.0.0.1:8317");
         }
 
-        function test_an_update_is_noted_not_installed() {
+        function test_the_tested_release_says_so_and_offers_no_way_back() {
+            compare(find("cliproxyapiState").text, "Running CLIProxyAPI 8.1.35 at http://127.0.0.1:8317");
+            compare(find("cliproxyapiBinary").text, "/data/cliproxyapi/bin/cli-proxy-api (downloaded, the release this plugin was tested with)");
+            verify(!find("cliproxyapiUpdate").visible);
+            verify(!find("cliproxyapiUntested").visible);
+        }
+
+        function test_a_newer_release_is_offered_and_updated_to_from_the_page() {
             plugin.publish("status", test.status({
                 latest: "8.2.0"
             }));
-            verify(find("cliproxyapiUpdate").text.indexOf("CLIProxyAPI 8.2.0 is out") >= 0);
+            compare(find("cliproxyapiUpdate").text, "CLIProxyAPI 8.2.0 is out. This plugin was tested with 8.1.35.");
+            verify(find("cliproxyapiUpdate").text.indexOf("set its binary") < 0);
+            verify(find("cliproxyapiUpdateButton").visible);
+            compare(find("cliproxyapiUpdateButton").text, "Update to 8.2.0");
+            plugin.answer = {
+                status: test.status({
+                    latest: "8.2.0",
+                    update: { version: "8.2.0", state: "downloading", message: null }
+                })
+            };
+            mouseClick(find("cliproxyapiUpdateButton"));
+            compare(asked(), [
+                {
+                    method: "useRelease",
+                    input: { version: "8.2.0" }
+                }
+            ]);
+            compare(find("cliproxyapiUpdateProgress").text, "Downloading CLIProxyAPI 8.2.0… The proxy keeps running 8.1.35 until the download is checked.");
+            verify(!find("cliproxyapiUpdateButton").enabled);
         }
 
-        function test_a_binary_of_the_users_is_not_given_the_pinned_version() {
+        function test_a_failed_update_says_what_failed_and_that_the_proxy_still_runs() {
+            plugin.publish("status", test.status({
+                latest: "8.2.0",
+                update: { version: "8.2.0", state: "failed", message: "CLIProxyAPI_8.2.0_linux_amd64.tar.gz does not match the release's checksum." }
+            }));
+            compare(find("cliproxyapiUpdateProgress").text, "CLIProxyAPI 8.2.0 was not installed: CLIProxyAPI_8.2.0_linux_amd64.tar.gz does not match the release's checksum. The proxy still runs 8.1.35.");
+            compare(find("cliproxyapiUpdateProgress").color, "error");
+            verify(find("cliproxyapiUpdateButton").enabled);
+        }
+
+        function test_a_newer_release_running_offers_the_way_back_to_the_tested_one() {
+            plugin.publish("status", test.status({
+                version: "8.2.0",
+                binary: "/data/cliproxyapi/bin/8.2.0/cli-proxy-api"
+            }));
+            compare(find("cliproxyapiState").text, "Running CLIProxyAPI 8.2.0 at http://127.0.0.1:8317");
+            compare(find("cliproxyapiUntested").text, "Running CLIProxyAPI 8.2.0, newer than 8.1.35, the release this plugin was tested with.");
+            compare(find("cliproxyapiBinary").text, "/data/cliproxyapi/bin/8.2.0/cli-proxy-api (downloaded, newer than the tested release)");
+            compare(find("cliproxyapiBackToTested").text, "Back to 8.1.35 (tested)");
+            plugin.answer = { status: test.status() };
+            mouseClick(find("cliproxyapiBackToTested"));
+            compare(asked(), [
+                {
+                    method: "useRelease",
+                    input: { version: "8.1.35" }
+                }
+            ]);
+            verify(!find("cliproxyapiUntested").visible);
+        }
+
+        function test_a_binary_of_the_users_is_theirs_to_update() {
             plugin.publish("status", test.status({
                 version: null,
                 binary: "/usr/bin/cli-proxy-api",
@@ -481,7 +536,17 @@ Item {
                 latest: "8.2.0"
             }));
             compare(find("cliproxyapiState").text, "Running CLIProxyAPI at http://127.0.0.1:8317");
-            verify(find("cliproxyapiUpdate").text.indexOf("This plugin downloads 8.1.29") >= 0);
+            compare(find("cliproxyapiUpdate").text, "CLIProxyAPI 8.2.0 is out. The proxy runs the cli-proxy-api found on PATH, which the plugin does not update.");
+            verify(!find("cliproxyapiUpdateButton").visible);
+            verify(!find("cliproxyapiUntested").visible);
+            plugin.publish("status", test.status({
+                version: null,
+                binary: "/opt/cli-proxy-api",
+                source: "setting",
+                latest: "8.2.0"
+            }));
+            compare(find("cliproxyapiUpdate").text, "CLIProxyAPI 8.2.0 is out. The proxy runs the cli-proxy-api set in the plugin's settings, which the plugin does not update.");
+            verify(!find("cliproxyapiUpdateButton").visible);
         }
 
         function test_inputs_typed_for_one_environment_do_not_reach_another() {

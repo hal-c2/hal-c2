@@ -10,6 +10,8 @@ QtObject {
 
     // Whether the build has a terminal at all; the desktop's always does.
     readonly property bool supported: true
+    // Whether the system or the setting asks for less motion.
+    property bool reduceMotion: false
     property bool available: false
     property bool open: false
     property int height: 280
@@ -70,6 +72,7 @@ QtObject {
     }
 
     function reset() {
+        reduceMotion = false;
         available = false;
         open = false;
         height = 280;

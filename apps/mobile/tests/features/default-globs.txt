@@ -24,6 +24,7 @@ composer/model-and-mode.feature:A new thread says which permissions*
 composer/model-and-mode.feature:The phone's back leaves the permissions menu*
 composer/model-and-mode.feature:Typing after choosing a new thread's permissions*
 composer/model-and-mode.feature:A model picked in the composer runs the next turn however it starts*
+composer/model-and-mode.feature:The model picker says which version an alias runs
 files/adding-projects.feature
 flows/mobile.feature
 flows/editor.feature
@@ -142,6 +143,8 @@ threads/creating.feature:A new thread started while the last one sets up*
 threads/creating.feature:A thread whose start fails gets its prompt back*
 threads/creating.feature:A failed thread creation is reported
 threads/creating.feature:A new thread cannot be created while the environment is offline
+threads/archive-delete.feature:An open archive follows changes from another device
+threads/archive-delete.feature:Deleting an archived thread elsewhere removes it from the open archive
 threads/unread-and-status.feature:A turn waiting only on another thread reads Waiting
 threads/unread-and-status.feature:A question the agent does not wait on*
 providers/codex.feature:A plan Codex marked finished*
@@ -166,6 +169,11 @@ timeline/tool-calls.feature
 timeline/approvals-and-questions.feature
 providers/claude.feature:A Claude monitor shows as background work, not as a command
 providers/claude.feature:A Claude monitor stays listed while the next turn runs
+providers/opencode.feature:A resumed OpenCode call gets its own completion report
+providers/opencode.feature:OpenCode keeps cached models through an empty startup probe
+providers/pi.feature:A Pi extension notification*
+providers/claude.feature:A nested proxy error cannot set the pool's cooldown
+providers/claude.feature:A proxy cooldown uses the outer reset
 providers/claude.feature:A Claude command approval shows the command*
 providers/claude.feature:An approval Claude withdraws closes as cancelled
 providers/claude.feature:An MCP tool on Claude asks the user before it goes on

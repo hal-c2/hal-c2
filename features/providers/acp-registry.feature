@@ -138,6 +138,7 @@
 #   https://github.com/hal-c2/hal-c2/issues/3362 (an agent that died mid-request said only :closed)
 #   https://github.com/hal-c2/hal-c2/issues/3412 (an ACP call outside a thread said nothing of why its agent died)
 #   https://github.com/hal-c2/hal-c2/issues/3460 (ACP sign-in, the Antigravity model refresh and a failed thread launch said nothing of why the agent died)
+#   apps/server-ex/lib/hal_c2/orchestration/applied_model.ex (the model a run's provider ran)
 
 @plugin-acp-registry @mc @priority-low
 Feature: ACP registry agents
@@ -3207,3 +3208,11 @@ Feature: ACP registry agents
     Given an ACP agent streams a long subagent reply across many consecutive chunks
     Then the first chunk emits promptly while intermediate chunks are coalesced on a flush interval
     And subagent completion or a replace update flushes the final text before the terminal status
+
+  # An ACP agent names its session's model, which the run records; nothing in ACP names the
+  # model a reply came from, so an agent that routes a turn elsewhere goes unrecorded.
+  @backlog @mc
+  Scenario: An ACP agent's turn records the model its replies came from
+    Given an ACP agent whose session runs "default"
+    When the agent answers a turn from another model and names it
+    Then the run records that model as the one it ran on

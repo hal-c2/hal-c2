@@ -52,9 +52,19 @@ cat >"$data/applications/hal-c2-ljos.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=HAL-C2 Ljós
-Exec=$exec
+Exec=$exec %u
 Icon=hal-c2-ljos
 Categories=Development;
+MimeType=x-scheme-handler/hal-c2;
 StartupWMClass=hal-c2-ljos
 DESKTOP
+# hal-c2:// links (prompt and thread links) open in this app: the entry claims
+# the scheme, and these make it the one that answers. Best-effort: a desktop
+# without them still finds the entry's MimeType when it next scans.
+if command -v update-desktop-database >/dev/null; then
+  timeout 10 update-desktop-database "$data/applications" >/dev/null 2>&1 || true
+fi
+if command -v xdg-mime >/dev/null; then
+  timeout 10 xdg-mime default hal-c2-ljos.desktop x-scheme-handler/hal-c2 >/dev/null 2>&1 || true
+fi
 echo "$bin"

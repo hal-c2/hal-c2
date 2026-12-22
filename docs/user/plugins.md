@@ -301,9 +301,13 @@ the proxy's log. What the proxy handed out also shows on **Usage**, beside the
 totals rather than in them ([why](usage.md#understand-your-usage)).
 
 - **Which proxy.** The plugin runs the `cli-proxy-api` you set in its settings,
-  or the one on PATH, or else downloads CLIProxyAPI 8.1.29, the version it was
-  tested with, and checks it against the release's checksums. A newer release is
-  shown on the page but never installed. To use a proxy you run yourself, set
+  or the one on PATH, or else downloads CLIProxyAPI 8.1.35, the release it was
+  tested with, and checks it against the release's checksums. When a newer
+  release is out, the page offers **Update to** it: the plugin downloads and
+  checks it while the proxy keeps running, then restarts the proxy on it, and
+  keeps running it after restarts. **Back to 8.1.35 (tested)** returns to the
+  tested release. A binary set in the settings or on PATH is yours to update; the
+  page only says when a newer release is out. To use a proxy you run yourself, set
   **Proxy** to **Connect** and give its address and management key. The key goes
   with every call, so a proxy on another machine needs an `https://` address with a
   valid certificate; `http://` works only for one on this machine.
@@ -315,6 +319,13 @@ totals rather than in them ([why](usage.md#understand-your-usage)).
   `plugin_cliproxyapi_codex` stays yours, and the page says it was not added. Each
   machine runs its own proxy and instances: the plugin does not change instances on
   other machines of a cluster.
+- **The pickers list what the proxy serves.** Claude and Codex through the proxy
+  offer the models its accounts can run, beside those their own CLI lists. In
+  Claude, `opus`, `sonnet`, `haiku` and `fable` run the newest version the proxy
+  serves; to hold one back, set its variable on the instance, such as
+  `ANTHROPIC_DEFAULT_OPUS_MODEL`. The list follows the proxy's accounts; refresh
+  the providers' models to read it at once. A session already running keeps its
+  model until it next starts.
 - **Its port.** Leave **Port** empty and the plugin picks one no other program on
   the machine uses and keeps it, so several MCs on one machine each run their own
   proxy; if something takes it later, the plugin moves to another and the provider
