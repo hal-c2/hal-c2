@@ -5,7 +5,8 @@ import OpenTUI
 // rounded accent box above the prompt. ↑/↓, Enter and Esc come from the
 // shell's keymap; options are clickable. The host windows and paints the rows.
 // A searchable list has a field under its title; typing narrows the options
-// (`select.query.set`).
+// (`select.query.set`). An option may carry a longer text (`model.detail`),
+// shown under the list while it is highlighted; PgUp/PgDn or the wheel scroll it.
 Rectangle {
     id: overlay
     objectName: "selectOverlay"
@@ -15,6 +16,11 @@ Rectangle {
     onListTitleChanged: search.text = ""
 
     visible: model.open
+    onMouseScroll: (mouse) => {
+        const direction = mouse.scroll ? mouse.scroll.direction : ""
+        if (direction === "up") Shell.dispatch("select.detail.pageUp")
+        else if (direction === "down") Shell.dispatch("select.detail.pageDown")
+    }
     border.width: 1
     border.style: "rounded"
     border.color: Theme.colors.accent
@@ -78,5 +84,18 @@ Rectangle {
                 text: modelData.description !== null ? modelData.description : ""
             }
         }
+    }
+
+    Repeater {
+        model: overlay.model.detail
+        delegate: Text { height: 1; flexShrink: 0; wrapMode: "none"; text: modelData; color: Theme.colors.text }
+    }
+    Text {
+        visible: overlay.model.detailMore !== ""
+        height: 1
+        flexShrink: 0
+        wrapMode: "none"
+        text: overlay.model.detailMore
+        color: Theme.colors.dim
     }
 }

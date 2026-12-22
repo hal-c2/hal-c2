@@ -15,6 +15,10 @@ defmodule HalC2.CodexRollbackPropTest do
   conversation, which the next turn hands the thread. Each turn records the native
   thread it ran in.
 
+  A rewind asked to restore the files while git cannot save them first (#3181) changes
+  nothing: not the files, git's refs, the thread or Codex. The conversation alone rewinds
+  in that state as in any other.
+
   The fake keeps a rollout for each thread it starts, and none for the copy a rewind
   makes, which it names `native-thread-1-before-<turn>`: once the thread goes on
   elsewhere, Codex no longer has that copy.
@@ -77,6 +81,7 @@ defmodule HalC2.CodexRollbackPropTest do
     System.put_env("FAKE_CODEX_PROCESS_TURN_IDS", "1")
     System.put_env("FAKE_CODEX_LOG", Path.join(home, "codex-requests.log"))
     Process.put(:log, Path.join(home, "codex-requests.log"))
+    Process.put(:work, work)
 
     HalC2.Prop.start_services([
       {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
@@ -131,7 +136,10 @@ defmodule HalC2.CodexRollbackPropTest do
       ] ++
         if(state.turns == [],
           do: [],
-          else: [{4, {:call, __MODULE__, :rewind, [rewind_to(state)]}}]
+          else: [
+            {4, {:call, __MODULE__, :rewind, [rewind_to(state), saveable()]}},
+            {2, {:call, __MODULE__, :refused, [rewind_to(state), unsaveable()]}}
+          ]
         ) ++
         if(state.older == [],
           do: [],
@@ -139,6 +147,12 @@ defmodule HalC2.CodexRollbackPropTest do
         )
     )
   end
+
+  # Why git cannot save the files as they are: more repositories with no commit in the
+  # worktree than a capture looks through, or a file where the snapshot's ref needs a
+  # folder. Neither depends on who runs the MC.
+  defp unsaveable, do: oneof([:nested, :ref])
+  defp saveable, do: frequency([{3, :saveable}, {1, unsaveable()}])
 
   # Mostly when it matters: to a turn from before the last fresh session, above all one
   # whose native thread Codex lost.
@@ -153,7 +167,9 @@ defmodule HalC2.CodexRollbackPropTest do
   end
 
   # Shrinking must not leave a rewind to a turn no longer kept.
-  def precondition(state, {:call, _, :rewind, [turn]}), do: turn in state.turns
+  def precondition(state, {:call, _, kind, [turn, _]}) when kind in [:rewind, :refused],
+    do: turn in state.turns
+
   def precondition(state, {:call, _, :forget, [turn]}), do: turn in state.older
   def precondition(state, {:call, _, _, [n]}), do: n == state.n
 
@@ -167,7 +183,9 @@ defmodule HalC2.CodexRollbackPropTest do
         n: state.n + 1
     }
 
-  def next_state(state, _seen, {:call, _, :rewind, [turn]}) do
+  def next_state(state, _seen, {:call, _, :refused, _}), do: state
+
+  def next_state(state, _seen, {:call, _, :rewind, [turn, _]}) do
     {later, kept} = Enum.split_while(state.turns, &(&1 != turn))
 
     %{
@@ -195,7 +213,12 @@ defmodule HalC2.CodexRollbackPropTest do
   def postcondition(state, {:call, _, :fresh, _}, seen),
     do: ran?(seen) and new?(state, seen) and not seen.history
 
-  def postcondition(state, {:call, _, :rewind, [turn]} = call, seen) do
+  def postcondition(_state, {:call, _, :refused, _}, seen) do
+    match?({:error, "The files were not restored: " <> _}, seen.reply) and seen.calls == [] and
+      seen.changed == []
+  end
+
+  def postcondition(state, {:call, _, :rewind, [turn, _]} = call, seen) do
     {later, _kept} = Enum.split_while(state.turns, &(&1 != turn))
     current = current(state.current)
     own = later |> Enum.reverse() |> Enum.filter(&(&1.thread == turn.thread))
@@ -257,7 +280,66 @@ defmodule HalC2.CodexRollbackPropTest do
   def fresh(n), do: turn(n, %{"freshSession" => true})
 
   # Rewinds to the end of `turn`, keeping the files, as the thread's revert does.
-  def rewind(turn) do
+  def rewind(turn, files), do: with_files(files, fn -> rollback(turn, false) end)
+
+  # Asks for the files too while git cannot save them, and names what that changed.
+  def refused(turn, why) do
+    with_files(why, fn ->
+      before = everything()
+      seen = rollback(turn, true)
+      now = everything()
+      Map.put(seen, :changed, for({key, was} <- before, now[key] != was, do: key))
+    end)
+  end
+
+  defp everything do
+    work = Process.get(:work)
+
+    %{
+      files:
+        for(
+          path <- Path.wildcard(Path.join(work, "**"), match_dot: true),
+          File.regular?(path) and not String.starts_with?(path, Path.join(work, ".git/")),
+          do: {path, File.read!(path)}
+        ),
+      refs: System.cmd("git", ["for-each-ref"], cd: work, stderr_to_stdout: true),
+      thread: current_state()
+    }
+  end
+
+  # Runs `fun` with uncommitted work of the user's in the worktree, which git can save or
+  # not, and takes it away again.
+  defp with_files(files, fun) do
+    work = Process.get(:work)
+    File.write!(Path.join(work, "notes.txt"), "the user's notes\n")
+    refs = Path.join(work, ".git/refs/hal-c2/orchestration-v2/rewind-undo")
+
+    case files do
+      :saveable ->
+        :ok
+
+      :nested ->
+        for i <- 1..65 do
+          git = Path.join(work, "nested/#{i}/.git")
+          for dir <- ~w(objects refs), do: File.mkdir_p!(Path.join(git, dir))
+          File.write!(Path.join(git, "HEAD"), "ref: refs/heads/main\n")
+        end
+
+      :ref ->
+        File.mkdir_p!(Path.dirname(refs))
+        File.write!(refs, "")
+    end
+
+    try do
+      fun.()
+    after
+      File.rm_rf!(refs)
+      File.rm_rf!(Path.join(work, "nested"))
+      File.rm_rf!(Path.join(work, "notes.txt"))
+    end
+  end
+
+  defp rollback(turn, restore) do
     mark = length(log())
     scope = HalC2.Checkpoint.scope_id(@tid)
 
@@ -268,7 +350,7 @@ defmodule HalC2.CodexRollbackPropTest do
         "threadId" => @tid,
         "scopeId" => scope,
         "checkpointId" => HalC2.Checkpoint.checkpoint_id(scope, turn.ordinal),
-        "restoreFiles" => false
+        "restoreFiles" => restore
       })
 
     calls =

@@ -176,3 +176,44 @@ Feature: Errors stay on the terminal client's status line
     And the user runs the palette command "Show status history"
     When the user chooses "Pull failed: Error: offline" in the picker
     Then the status line shows "Clipboard unavailable here."
+
+  # The list cuts each error to one row; the highlighted one is shown whole under it.
+  @tui
+  Scenario Outline: A long error is read in full from the status history
+    Given the terminal is <columns> columns wide and 24 rows tall
+    And the MC refused to rewind the thread with:
+      """
+      The files were not restored: your current files could not be saved first, so the rewind could not have been undone. Nothing was changed. Rewind the conversation without restoring files instead. To restore them too, fix this and try again: error: 'vendor/lib/' does not have a commit checked out
+      fatal: adding files failed
+      """
+    When the user runs the palette command "Show status history"
+    Then the picker shows the whole error, each of its lines starting a row
+
+    Examples:
+      | columns |
+      | 80      |
+      | 40      |
+
+  @tui
+  Scenario: An error longer than the screen scrolls in the status history
+    Given the terminal is 40 columns wide and 24 rows tall
+    And pulling will fail with 40 lines of output
+    And the user pulls the branch
+    When the user runs the palette command "Show status history"
+    Then the picker shows line 1 of the output but not line 40
+    When the user pages down to the end of the error
+    Then the picker shows line 40 of the output but not line 1
+    And every line of the output was on screen on the way
+    When the user presses "PageUp"
+    Then the picker no longer shows line 40 of the output
+    When the user turns the wheel down over the picker
+    Then the picker shows line 40 of the output but not line 1
+
+  @tui
+  Scenario: Escape sequences in an error do not reach the terminal
+    Given the terminal is 80 columns wide and 24 rows tall
+    And pulling will fail with coloured output
+    And the user pulls the branch
+    Then the screen reads "Pull failed" with no control characters
+    When the user runs the palette command "Show status history"
+    Then the screen reads "remote refused" with no control characters
