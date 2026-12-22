@@ -306,6 +306,53 @@ defmodule HalC2.CheckpointStopTest do
     refute File.exists?(index <> ".lock")
   end
 
+  # hal-c2#3525: a turn's capture whose git hangs past a checkout's limit fails the
+  # checkpoint, naming the git, and leaves no private index behind.
+  @tag timeout: 20_000
+  test "a capture whose git hangs fails, naming it", %{tmp_dir: tmp} do
+    dir = Path.join(tmp, "repo")
+    hold = Path.join(tmp, "hold")
+    File.mkdir_p!(dir)
+    File.mkdir_p!(hold)
+    git!(dir, ~w(init -q -b main))
+    File.write!(Path.join(dir, "a.txt"), "one\n")
+    git!(dir, ~w(add a.txt))
+    git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m init))
+    File.write!(Path.join(dir, "new.txt"), "new\n")
+
+    gate = Path.join(hold, "gate")
+    {_, 0} = System.cmd("mkfifo", [gate])
+    script = Path.join(hold, "git")
+
+    File.write!(script, """
+    #!/bin/sh
+    case "$GIT_INDEX_FILE" in *hal-c2-checkpoint-index-*)
+      case " $* " in *" add "*) read _ < '#{gate}'; exit 1;; esac;;
+    esac
+    exec #{System.find_executable("git")} "$@"
+    """)
+
+    File.chmod!(script, 0o755)
+    command = Application.get_env(:hal_c2, :git_command)
+    Application.put_env(:hal_c2, :git_command, script)
+    Application.put_env(:hal_c2, :worktree_timeout, 500)
+
+    on_exit(fn ->
+      System.cmd("sh", ["-c", ~s(: 3<>"$1"), "sh", gate])
+      Application.delete_env(:hal_c2, :worktree_timeout)
+
+      if command,
+        do: Application.put_env(:hal_c2, :git_command, command),
+        else: Application.delete_env(:hal_c2, :git_command)
+    end)
+
+    checkpoint = Checkpoint.capture_run(dir, "scope", 1, "run-1", "n", "t", nil)
+
+    assert %{"status" => "error", "failure" => failure} = checkpoint
+    assert failure =~ "git add timed out after 500 ms"
+    assert Path.wildcard(Path.join(dir, ".git/hal-c2-checkpoint-index-*")) == []
+  end
+
   defp git!(dir, args) do
     {out, 0} = System.cmd("git", args, cd: dir)
     out
