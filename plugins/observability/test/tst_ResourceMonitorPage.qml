@@ -201,6 +201,12 @@ Item {
             verify(cpu.Accessible.name.includes("28.5% now · peak 80.0%"));
         }
 
+        function test_the_timeline_fills_the_page() {
+            plugin.history = test.historyView();
+            mouseClick(find("resourceSampleNow"));
+            tryVerify(() => find("resourceCpu").width > test.width - 40);
+        }
+
         function test_a_slot_without_a_sample_is_not_read_as_zero() {
             plugin.history = test.historyView();
             mouseClick(find("resourceSampleNow"));

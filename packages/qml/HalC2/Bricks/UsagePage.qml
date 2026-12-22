@@ -181,7 +181,8 @@ Rectangle {
                 Layout.minimumWidth: 0
                 // Whole pixels: a width rounded down from the text's would elide it.
                 Layout.maximumWidth: Math.ceil(implicitWidth)
-                visible: !page.limitsShown
+                // Beside the chip only where the title keeps its room.
+                visible: !page.limitsShown && !(pageChip.visible && pageContent.width < 480 * Theme.fontScale)
                 text: page.model ? page.model.windowLabel : ""
                 color: page.muted
                 font.pixelSize: Theme.type.meta.size

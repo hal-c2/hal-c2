@@ -21,6 +21,15 @@ Item {
         ]
     }
 
+    Component {
+        id: timelinePlot
+
+        ChartPlot {
+            height: 200
+            labelEvery: 4
+        }
+    }
+
     TestCase {
         name: "ChartPlot"
         when: windowShown
@@ -79,6 +88,29 @@ Item {
                 plot.chosen = at;
                 const readout = findChild(plot, "chartPlotReadout");
                 verify(readout.x >= 0 && readout.x + readout.width <= readout.parent.width);
+            }
+        }
+
+        function test_labels_never_overlap_and_keep_their_step_data() {
+            return [120, 200, 310, 480, 900].map(width => ({ tag: String(width), width: width }));
+        }
+
+        // Four columns a minute: a label on any other column would read as an odd time.
+        function test_labels_never_overlap_and_keep_their_step(data) {
+            const texts = Array.from({ length: 60 }, (_, i) => "m" + Math.floor(i / 4) + (i % 4 ? "+" + i % 4 : ""));
+            const timeline = createTemporaryObject(timelinePlot, test, {
+                width: data.width,
+                labels: texts,
+                series: [{ name: "CPU", values: texts.map(() => 1) }]
+            });
+            const labels = texts.map(text => findChild(timeline, "chartPlotLabel:" + text)).filter(label => label);
+            verify(labels.length > 0);
+            compare(labels[0].text, "m0");
+            for (let i = 0; i < labels.length; ++i) {
+                verify(!labels[i].text.includes("+"), labels[i].text);
+                verify(labels[i].x + labels[i].width <= timeline.width, labels[i].text + " leaves the plot");
+                if (i > 0)
+                    verify(labels[i].x >= labels[i - 1].x + labels[i - 1].width, labels[i].text + " overlaps");
             }
         }
 

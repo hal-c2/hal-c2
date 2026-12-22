@@ -134,6 +134,7 @@ Item {
                 implicitHeight: 26
                 visible: view.matched
                 text: view.numbersShown ? qsTr("Hide numbers") : qsTr("Numbers")
+                Accessible.name: (view.numbersShown ? qsTr("Hide the numbers of %1") : qsTr("Numbers of %1")).arg(view.chart.title ?? "")
                 onClicked: view.numbersShown = !view.numbersShown
             }
         }

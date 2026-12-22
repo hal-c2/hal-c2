@@ -52,27 +52,35 @@ function pointX(i, count, width) {
 }
 
 // The labels under the plot, as many as fit `each` pixels apart, always from
-// the first, each in a box kept inside the plot and said how to sit in it.
-function ticks(chart, width, each) {
+// the first and a whole number of `every` columns apart, each in a box kept
+// inside the plot and said how to sit in it.
+function ticks(chart, width, each, every = 1) {
     const count = chart.labels?.length ?? 0;
     if (count === 0 || width <= 0)
         return [];
-    const step = Math.max(1, Math.ceil(count * each / width));
     const band = width / count;
-    const box = Math.min(width, (step === 1 ? Math.max(band, each) : each) - 4);
-    const out = [];
-    for (let i = 0; i < count; i += step) {
-        const centre = chart.type === "line" ? pointX(i, count, width) : band * i + band / 2;
-        const wanted = centre - box / 2;
-        const left = Math.max(0, Math.min(width - box, wanted));
-        out.push({
-            text: chart.labels[i],
-            x: left,
-            width: box,
-            align: left > wanted ? "left" : left < wanted ? "right" : "center"
-        });
+    for (let step = every; ; step += every) {
+        // Alone, a label has the whole plot.
+        const room = Math.min(width, step >= count ? width : step === 1 ? Math.max(band, each) : each);
+        const out = [];
+        let fits = true;
+        for (let i = 0; i < count; i += step) {
+            const centre = chart.type === "line" ? pointX(i, count, width) : band * i + band / 2;
+            const wanted = centre - room / 2;
+            const left = Math.max(0, Math.min(width - room, wanted));
+            // One pushed in from the edge needs its neighbour further off.
+            if (out.length > 0 && left - out[out.length - 1].x < room - 0.01)
+                fits = false;
+            out.push({
+                text: chart.labels[i],
+                x: left,
+                width: room - 4,
+                align: left > wanted ? "left" : left < wanted ? "right" : "center"
+            });
+        }
+        if (fits)
+            return out;
     }
-    return out;
 }
 
 // The numbers behind the chart as a table's cells, row by row: a head of the

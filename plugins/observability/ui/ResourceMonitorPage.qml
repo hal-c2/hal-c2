@@ -155,6 +155,7 @@ Item {
     }
 
     component Figure: Label {
+        font.pixelSize: Theme.type.meta.size
         horizontalAlignment: Text.AlignRight
         elide: Text.ElideRight
         color: page.muted
@@ -182,6 +183,7 @@ Item {
             spacing: Theme.space.sm
 
             Label {
+                font.pixelSize: Theme.type.meta.size
                 text: timeline.title
                 color: page.foreground
             }
@@ -189,6 +191,7 @@ Item {
             Figure {
                 Layout.fillWidth: true
                 text: timeline.summary
+                wrapMode: Text.Wrap
             }
         }
 
@@ -197,8 +200,7 @@ Item {
             width: parent.width
             height: Math.round(132 * Theme.fontScale)
             axisWidth: Math.round(56 * Theme.fontScale)
-            // Five labels, a whole number of minutes apart in every window.
-            labelWidth: Math.max(Math.round(64 * Theme.fontScale), (width - axisWidth) / 5.01)
+            labelEvery: Math.max(1, Math.round(60000 / (page.history?.bucketMs ?? 60000)))
             labels: page.slotLabels
             series: [
                 {
@@ -257,6 +259,7 @@ Item {
         }
 
         Label {
+            font.pixelSize: Theme.type.meta.size
             Layout.fillWidth: true
             visible: page.refusal.length > 0
             text: page.refusal
@@ -265,6 +268,7 @@ Item {
         }
 
         Label {
+            font.pixelSize: Theme.type.meta.size
             Layout.fillWidth: true
             text: page.live === null ? qsTr("Waiting for sample") : qsTr("Sampling every 2 seconds · last sample %1").arg(Format.time(page.live.readAt))
             color: page.muted
@@ -272,6 +276,7 @@ Item {
         }
 
         Label {
+            font.pixelSize: Theme.type.meta.size
             objectName: "resourceExport"
             Layout.fillWidth: true
             text: page.exportLine()
@@ -283,6 +288,7 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
+            contentWidth: availableWidth
 
             ColumnLayout {
                 width: parent.width
@@ -297,6 +303,7 @@ Item {
                         spacing: Theme.space.xs
 
                         Label {
+                            font.pixelSize: Theme.type.meta.size
                             Layout.fillWidth: true
                             text: qsTr("Resource timeline")
                             color: page.foreground
@@ -326,6 +333,7 @@ Item {
                     }
 
                     Label {
+                        font.pixelSize: Theme.type.meta.size
                         objectName: "resourceNoHistory"
                         width: parent.width
                         visible: page.slots.length === 0
@@ -337,7 +345,7 @@ Item {
                     Timeline {
                         width: parent.width
                         visible: page.slots.length > 0
-                        title: qsTr("CPU (100% is one core)")
+                        title: qsTr("Average CPU (100% is one core)")
                         summary: qsTr("%1 now · peak %2").arg(page.percent(page.cpuNow)).arg(page.percent(Math.max(0, ...page.buckets.map(bucket => bucket.maxCpuPercent ?? 0))))
                         plotName: "resourceCpu"
                         values: page.slots.map(slot => slot.bucket?.avgCpuPercent ?? 0)
@@ -412,6 +420,7 @@ Item {
                             }
 
                             Label {
+                                font.pixelSize: Theme.type.meta.size
                                 objectName: "resourceGroup:" + group.modelData.id
                                 Layout.fillWidth: true
                                 horizontalAlignment: Text.AlignRight
@@ -432,12 +441,14 @@ Item {
                                 width: parent.width
 
                                 Label {
+                                    font.pixelSize: Theme.type.meta.size
                                     Layout.leftMargin: Theme.space.md
                                     text: String(row.modelData.identity?.pid ?? "")
                                     color: page.muted
                                 }
 
                                 Label {
+                                    font.pixelSize: Theme.type.meta.size
                                     objectName: "resourceProcess:" + (row.modelData.identity?.pid ?? "")
                                     Layout.fillWidth: true
                                     text: row.modelData.command || row.modelData.name || ""

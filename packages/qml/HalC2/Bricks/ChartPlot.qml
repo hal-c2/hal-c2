@@ -42,6 +42,8 @@ Item {
     property real axisWidth: Math.round(36 * Theme.fontScale)
     // The room one label under the plot takes.
     property real labelWidth: Math.round(64 * Theme.fontScale)
+    // Labels stand a whole number of this many columns apart.
+    property int labelEvery: 1
 
     // What the plot shows, for a screen reader.
     property string description
@@ -312,7 +314,7 @@ Item {
         model: SpaceChartMath.ticks({
             type: view.type,
             labels: view.labels
-        }, marks.width, view.labelWidth)
+        }, marks.width, view.labelWidth, view.labelEvery)
 
         delegate: PlotText {
             required property var modelData
