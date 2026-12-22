@@ -82,13 +82,17 @@ pub fn compile_roots(roots: &Roots) -> ljos::dev::Compiled {
     // Held while compiling, so that tests that want the same files wait for
     // the one compile instead of each making their own.
     let mut compiled = COMPILED.lock().unwrap_or_else(|e| e.into_inner());
-    let (source, diagnostics) = compiled.get_or_insert_default().entry(key).or_insert_with(|| {
-        let snapshot = ljos::engine();
-        hal_c2_shell::register(&snapshot);
-        let paths: Vec<&Path> = dirs.iter().map(PathBuf::as_path).collect();
-        let made = ljos::dev::compile_quiet(&paths, Some(&snapshot)).unwrap_or_else(|e| panic!("{e}"));
-        (made.source, made.diagnostics)
-    });
+    let (source, diagnostics) = compiled
+        .get_or_insert_default()
+        .entry(key)
+        .or_insert_with(|| {
+            let snapshot = ljos::engine();
+            hal_c2_shell::register(&snapshot);
+            let paths: Vec<&Path> = dirs.iter().map(PathBuf::as_path).collect();
+            let made =
+                ljos::dev::compile_quiet(&paths, Some(&snapshot)).unwrap_or_else(|e| panic!("{e}"));
+            (made.source, made.diagnostics)
+        });
     ljos::dev::Compiled {
         source: source.clone(),
         diagnostics: diagnostics.clone(),
