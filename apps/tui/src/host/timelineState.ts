@@ -168,6 +168,8 @@ export interface TimelineLine {
     readonly action: string;
     readonly payload: unknown;
   }> | null;
+  /** The unwrapped code block this row belongs to: the wheel over it pans the block (`timeline.code.pan`). */
+  readonly pan?: string;
 }
 
 /** An image attachment's inline preview, `columns` × `rows` cells, aspect kept. */
@@ -1208,7 +1210,10 @@ function replyLines(
               payload: { key: diagramKey(block.diagram.index) },
             }
           : null;
-      lines.push(line(text, "timeline.copy", { key, text: block.code.source, label }, toggle));
+      lines.push({
+        ...line(text, "timeline.copy", { key, text: block.code.source, label }, toggle),
+        ...(slid ? { pan: key } : {}),
+      });
       // Under a code block with a line past the edge: whether that line wraps or is cut.
       if (widest > 0 && blocks[position + 1]?.code?.index !== block.code.index) {
         lines.push({

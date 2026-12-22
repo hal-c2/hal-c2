@@ -298,6 +298,7 @@ const DECLINABLE_ACTIONS = new Set([
   "timeline.code.wrapFocused",
   "timeline.code.panLeft",
   "timeline.code.panRight",
+  "timeline.code.pan",
 ]);
 
 const payloadField = (payload: unknown, field: string): unknown =>

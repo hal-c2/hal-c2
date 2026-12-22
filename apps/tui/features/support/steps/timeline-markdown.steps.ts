@@ -215,6 +215,33 @@ step("the long line scrolls sideways", async (ctx: MarkdownWorld) => {
   // Its start is off screen, and the block moved as one: its other line left with it.
   expect(panned).not.toContain("const words");
   expect(panned).not.toContain("return words;");
+  // The mouse pans it too: the horizontal wheel back to the start, then right to the end.
+  const wheel = async (direction: "up" | "down" | "left" | "right", shift = false) => {
+    const rows = (await snapshot(ctx)).split("\n");
+    const y = rows.findIndex((row) => row.includes("‹") || row.includes("›"));
+    await ctx.app!.mockMouse.scroll(50, y, direction, { modifiers: { shift } });
+    await settleUi(ctx);
+  };
+  for (let guard = 0; guard < 40 && (await snapshot(ctx)).includes("‹"); guard += 1)
+    await wheel("left");
+  const start = await snapshot(ctx);
+  expect(start).toContain("const words");
+  expect(start).not.toContain("‹");
+  // A plain vertical wheel is the timeline's, not the block's.
+  await wheel("down");
+  expect(await snapshot(ctx)).toContain("const words");
+  let wheeled = await snapshot(ctx);
+  for (let guard = 0; guard < 40 && !wheeled.includes('"word39"'); guard += 1) {
+    await wheel("right");
+    wheeled = await snapshot(ctx);
+  }
+  const wheelLine = rowOf(wheeled, '"word39"');
+  expect(wheelLine).toContain("‹");
+  expect(wheelLine).not.toContain("›");
+  expect(wheeled).not.toContain("const words");
+  // Shift with the vertical wheel pans back.
+  await wheel("up", true);
+  expect(await snapshot(ctx)).toContain("›");
   // Cut on screen only: the code block still copies whole.
   const code = codeLines(ctx);
   expect(copyOf(code[0]!)!.text).toBe(`${LONG_LINE}\nreturn words;`);

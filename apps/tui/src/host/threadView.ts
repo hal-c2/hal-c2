@@ -1353,16 +1353,26 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         });
         return true;
       }
-      // Alt+←/→ slide the focused unwrapped block, as ←/→ slide the planner's list.
+      // Alt+←/→ slide the focused unwrapped block, as ←/→ slide the planner's list; the wheel
+      // slides the block under the pointer (`key`, `by` ±1 steps) and makes it the focused one.
       case "timeline.code.panLeft":
-      case "timeline.code.panRight": {
-        const block = focusedCode();
+      case "timeline.code.panRight":
+      case "timeline.code.pan": {
+        const named = action === "timeline.code.pan" ? String(field(payload, "key")) : null;
+        const block = named === null ? focusedCode() : wideCode().find((b) => b.key === named);
         if (!block || !view.unwrappedCode.has(block.key)) return false;
         const at = view.codeOffsets.get(block.key) ?? 0;
-        const step = action === "timeline.code.panLeft" ? -CODE_PAN_STEP : CODE_PAN_STEP;
+        const direction =
+          named !== null
+            ? Number(field(payload, "by")) < 0
+              ? -1
+              : 1
+            : action === "timeline.code.panLeft"
+              ? -1
+              : 1;
         const offsets = new Map(view.codeOffsets).set(
           block.key,
-          Math.max(0, Math.min(block.farthest, at + step)),
+          Math.max(0, Math.min(block.farthest, at + direction * CODE_PAN_STEP)),
         );
         setView({ codeOffsets: offsets, codeFocus: block.key });
         return true;
