@@ -91,17 +91,26 @@ defmodule HalC2.Subprocess do
   @doc """
   Starts `cmd`. A one-argument `cmd` receives the durable directory before launch, or
   `nil` for an owned process, and returns the argv; launch files can be made there first.
+  An Omarchy dispatcher that is to find the CLI that works must be named in a list.
+  `:cli` is that CLI, as `HalC2.ProviderCli.starting/2` gave it when the start began.
   """
   @spec start(command, keyword) :: {:ok, t} | {:error, term}
   def start(cmd, opts \\ []) do
     {durable, opts} = Keyword.pop(opts, :durable)
     {contain, opts} = Keyword.pop(opts, :contain)
+    {cli, opts} = Keyword.pop(opts, :cli)
     contain = if opts[:sandbox], do: nil, else: contain
+    # Before the agent sandbox wraps the program, which shows it what is on its PATH. A
+    # remote sandbox takes no `:env`.
+    opts = if is_list(cmd) && !opts[:sandbox], do: finding_cli(cmd, opts, cli), else: opts
 
     with {:ok, cmd, opts} <- contained(cmd, opts, contain),
          {:ok, sub} <- start(cmd, opts, durable, contain),
          do: still_open(sub, contain)
   end
+
+  defp finding_cli(cmd, opts, cli),
+    do: Keyword.put(opts, :env, HalC2.ProviderCli.env(cmd, Enum.to_list(opts[:env] || []), cli))
 
   # A review that closed after its program's listener opened, before the program ran:
   # its close deletes the binding before `kill_thread/2` lists the thread's programs, so
@@ -224,17 +233,31 @@ defmodule HalC2.Subprocess do
     contained_in(cmd, opts, spec)
   end
 
+  # How `systemd-run --user`, which starts an agent's scope outside the sandbox, finds
+  # the user manager.
+  @session_bus_env ~w(XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS)
+
+  # `HalC2.AgentSandbox.env/2` is the environment of the whole launch, `systemd-run`
+  # included, and a review's blanks the session bus, without which no scope starts
+  # (hal-c2/hal-c2#3631). So those blanks become an `env -u` between the scope and the
+  # sandbox's driver: neither the driver nor anything in the sandbox has the variables.
   defp contained_in(cmd, opts, spec) do
     env = HalC2.AgentSandbox.env(Enum.to_list(opts[:env] || []), spec)
+
+    {bus, launch_env} =
+      Enum.split_with(env, fn {name, v} -> name in @session_bus_env and v == "" end)
+
+    without_bus = if bus == [], do: [], else: ["env" | Enum.flat_map(bus, &["-u", elem(&1, 0)])]
 
     cmd = fn dir ->
       if dir,
         do: :ok = HalC2.AgentSandbox.Proxy.used_by(dir, spec.hosts, Map.get(spec, :thread_id))
 
-      spec.driver.wrap(if(is_function(cmd, 1), do: cmd.(dir), else: cmd), env, spec)
+      argv = if is_function(cmd, 1), do: cmd.(dir), else: cmd
+      without_bus ++ spec.driver.wrap(argv, env, spec)
     end
 
-    {:ok, cmd, Keyword.put(opts, :env, env)}
+    {:ok, cmd, Keyword.put(opts, :env, launch_env)}
   end
 
   defp start_durable(thread_id, cmd, opts) do

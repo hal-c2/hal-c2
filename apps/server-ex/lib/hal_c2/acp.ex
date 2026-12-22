@@ -172,7 +172,8 @@ defmodule HalC2.Acp do
          ]}
 
       {"pi", entry} ->
-        {:ok, [binary("pi", entry, "pi") | apply_route_args(instance, ["--mode", "rpc"])],
+        {:ok,
+         [binary(instance, "pi", entry, "pi") | apply_route_args(instance, ["--mode", "rpc"])],
          instance_env(instance)}
 
       {"muse", _entry} ->
@@ -185,7 +186,7 @@ defmodule HalC2.Acp do
         end
 
       {driver, entry} ->
-        binary = binary(driver, entry, @agents[driver].binary)
+        binary = binary(instance, driver, entry, @agents[driver].binary)
 
         {:ok, [binary | apply_route_args(instance, args(driver, runtime_mode))],
          spawn_env(driver, instance)}
@@ -227,10 +228,13 @@ defmodule HalC2.Acp do
     end
   end
 
-  @doc "The executable an instance runs: its `binaryPath` setting, else its driver's binary."
+  @doc """
+  The executable an instance runs: its `binaryPath` setting, else the installed one of its
+  driver's that runs (`HalC2.ProviderCli`).
+  """
   def binary_path(id) do
     case instance(id) do
-      {driver, entry} -> binary(driver, entry, @agents[driver][:binary] || driver)
+      {driver, entry} -> binary(id, driver, entry, @agents[driver][:binary] || driver)
       nil -> nil
     end
   end
@@ -309,10 +313,10 @@ defmodule HalC2.Acp do
         HalC2.Acp.Catalog.readiness(entry["config"] || %{}) == :ok
 
       {"pi", entry} ->
-        System.find_executable(binary("pi", entry, "pi")) != nil
+        System.find_executable(binary(id, "pi", entry, "pi")) != nil
 
       {"muse", entry} ->
-        executable?(binary("muse", entry, "muse"))
+        executable?(binary(id, "muse", entry, "muse"))
 
       {"antigravity", _entry} ->
         match?(
@@ -343,18 +347,42 @@ defmodule HalC2.Acp do
   defp executable?(command), do: find_executable(command) != nil
 
   # A path the user wrote as `~/bin/grok` names their home directory, as a shell would.
-  defp binary(driver, entry, default) do
+  defp binary(id, driver, entry, default) do
     [
       get_in(entry, ["config", "binaryPath"]),
       get_in(HalC2.Settings.settings(), ["providers", driver, "binaryPath"])
     ]
-    |> Enum.find(default, &(is_binary(&1) and String.trim(&1) != ""))
+    |> Enum.find("", &(is_binary(&1) and String.trim(&1) != ""))
     |> String.trim()
     |> case do
+      "" -> hd(HalC2.ProviderCli.command(id, [default]))
       "~" -> HalC2.Paths.user_home()
       "~/" <> rest -> Path.join(HalC2.Paths.user_home(), rest)
       path -> path
     end
+  end
+
+  @doc """
+  The copy of instance `id`'s agent that `command` runs, taken as it is started
+  (`HalC2.ProviderCli.starting/2`).
+  """
+  @spec starting(String.t(), [String.t()]) :: HalC2.ProviderCli.start() | nil
+  def starting(id, command) do
+    if driver(id) == "antigravity",
+      do: HalC2.Acp.Antigravity.starting(id, command),
+      else: HalC2.ProviderCli.starting(id, command)
+  end
+
+  @doc """
+  Whether the copy `started` of instance `id`'s agent died with `reason` before it opened,
+  and another installed one now runs in its place: `:next`, so the caller starts it again,
+  else `:none` (`HalC2.ProviderCli.failover/2`).
+  """
+  @spec failover(String.t(), HalC2.ProviderCli.start() | nil, term) :: :next | :none
+  def failover(id, started, reason) do
+    if driver(id) == "antigravity",
+      do: HalC2.Acp.Antigravity.failover(started, reason),
+      else: HalC2.ProviderCli.failover(started, reason)
   end
 
   @doc "Provider entries for the ACP instances on this MC whose agent is available."
@@ -603,7 +631,7 @@ defmodule HalC2.Acp do
   # client never waits on an entry that will not come.
   defp base_entry(id, "pi", instance) do
     cond do
-      System.find_executable(binary("pi", instance, "pi")) ->
+      System.find_executable(binary(id, "pi", instance, "pi")) ->
         {:ok, %{}}
 
       enabled?(id, "pi", instance) ->
@@ -624,7 +652,7 @@ defmodule HalC2.Acp do
   # load says it is missing, so the client never waits on an entry that will not come.
   defp base_entry(id, "muse", instance) do
     cond do
-      executable?(binary("muse", instance, "muse")) ->
+      executable?(binary(id, "muse", instance, "muse")) ->
         {:ok, %{}}
 
       enabled?(id, "muse", instance) ->
@@ -1489,7 +1517,12 @@ defmodule HalC2.Acp do
   # sobelow_skip ["CI.System"]
   defp run_version(id, path) do
     output =
-      with task = Task.async(fn -> System.cmd(path, ["--version"], stderr_to_stdout: true) end),
+      with task =
+             Task.async(fn ->
+               System.cmd(HalC2.ProviderCli.target(id, path), ["--version"],
+                 stderr_to_stdout: true
+               )
+             end),
            {:ok, {out, _status}} <- Task.yield(task, 5_000) || Task.shutdown(task) do
         String.downcase(out)
       else
@@ -1600,7 +1633,7 @@ defmodule HalC2.Acp do
   # missing, unusable, slow or broken, each say so. The check is given ten
   # seconds: a healthy CLI that starts slowly is not unavailable.
   defp check_version(id, "pi", entry) do
-    bin = binary("pi", entry, "pi")
+    bin = HalC2.ProviderCli.target(id, binary(id, "pi", entry, "pi"))
 
     case System.find_executable(bin) do
       nil ->
@@ -1640,7 +1673,8 @@ defmodule HalC2.Acp do
   defp check_version(id, "muse", entry) do
     result =
       with path when is_binary(path) <-
-             find_executable(binary("muse", entry, "muse")) || :missing,
+             find_executable(HalC2.ProviderCli.target(id, binary(id, "muse", entry, "muse"))) ||
+               :missing,
            task =
              Task.async(fn ->
                System.cmd(path, ["--version"],
@@ -1682,7 +1716,10 @@ defmodule HalC2.Acp do
       |> put_env("GROK_DISABLE_AUTOUPDATER", "1")
 
     result =
-      with path when is_binary(path) <- System.find_executable(binary("grok", entry, "grok")) do
+      with path when is_binary(path) <-
+             System.find_executable(
+               HalC2.ProviderCli.target(id, binary(id, "grok", entry, "grok"))
+             ) do
         grok_version(path, env, timeout)
       else
         _ -> :failed
@@ -2291,39 +2328,56 @@ defmodule HalC2.Acp do
   it ended and the last lines it printed (`"stderr"`, unredacted; show them with
   `HalC2.Acp.Stderr.last_words/2`), as a thread's runtime does, for a failure the
   user is shown; the caller traps exits meanwhile, as the connection then stops with
-  that failure. `initialize_timeout:` bounds `initialize` (30 seconds by default).
+  that failure. `initialize_timeout:` bounds `initialize` (30 seconds by default). An
+  agent that dies before it answers `initialize` gives way to another installed copy
+  (`failover/3`).
   """
   def with_agent(id, cwd, fun, runtime_mode \\ nil, opts \\ []) do
     last_words = Keyword.get(opts, :last_words, false)
 
     with {:ok, command, env} <- command(id, runtime_mode) do
-      trapping(last_words, fn ->
-        conn_opts = [cmd: command, handler: self(), cd: cwd, env: env, dialect: :v2]
+      started = starting(id, command)
 
-        conn_opts =
-          if last_words,
-            do: conn_opts ++ [program: program(id), stderr_tail: true],
-            else: conn_opts
+      case run_agent(id, {command, started}, env, cwd, fun, last_words, opts) do
+        {:opened, result} ->
+          result
 
-        with {:ok, conn} <- Connection.start_link(conn_opts) do
-          try do
-            timeout =
-              Keyword.get_lazy(opts, :initialize_timeout, fn ->
-                Application.get_env(:hal_c2, :acp_initialize_timeout, 30_000)
-              end)
-
-            with {:ok, init} <- initialize(conn, last_words, timeout), do: fun.(conn, init)
-          after
-            Connection.stop(conn)
-            if last_words, do: flush_exit(conn)
-
-            if driver(id) == "antigravity",
-              do:
-                HalC2.Acp.Antigravity.SessionFiles.release(HalC2.Acp.Antigravity.runtime_tmp(env))
-          end
-        end
-      end)
+        {:error, reason} = error ->
+          if failover(id, started, reason) == :next,
+            do: with_agent(id, cwd, fun, runtime_mode, opts),
+            else: error
+      end
     end
+  end
+
+  defp run_agent(id, {command, started}, env, cwd, fun, last_words, opts) do
+    trapping(last_words, fn ->
+      conn_opts = [cmd: command, handler: self(), cd: cwd, env: env, cli: started, dialect: :v2]
+
+      conn_opts =
+        if last_words,
+          do: conn_opts ++ [program: program(id), stderr_tail: true],
+          else: conn_opts
+
+      with {:ok, conn} <- Connection.start_link(conn_opts) do
+        try do
+          timeout =
+            Keyword.get_lazy(opts, :initialize_timeout, fn ->
+              Application.get_env(:hal_c2, :acp_initialize_timeout, 30_000)
+            end)
+
+          with {:ok, init} <- initialize(conn, last_words, timeout) do
+            HalC2.ProviderCli.worked(started)
+            {:opened, fun.(conn, init)}
+          end
+        after
+          if last_words, do: Connection.close(conn), else: Connection.stop(conn)
+
+          if driver(id) == "antigravity",
+            do: HalC2.Acp.Antigravity.SessionFiles.release(HalC2.Acp.Antigravity.runtime_tmp(env))
+        end
+      end
+    end)
   end
 
   @doc """
@@ -2343,35 +2397,7 @@ defmodule HalC2.Acp do
   end
 
   defp trapping(false, fun), do: fun.()
-
-  defp trapping(true, fun) do
-    trap = Process.flag(:trap_exit, true)
-
-    try do
-      fun.()
-    after
-      Process.flag(:trap_exit, trap)
-
-      # A linked process that failed meanwhile left a message; a caller that did not
-      # trap exits stops on it as it would have.
-      unless trap do
-        receive do
-          {:EXIT, _from, reason} when reason != :normal -> exit(reason)
-        after
-          0 -> :ok
-        end
-      end
-    end
-  end
-
-  # The stopped connection's exit, once its link has delivered it.
-  defp flush_exit(conn) do
-    receive do
-      {:EXIT, ^conn, _reason} -> :ok
-    after
-      1_000 -> :ok
-    end
-  end
+  defp trapping(true, fun), do: Connection.trapping(fun)
 
   @doc """
   `initialize` for management and sign-in connections: the client can show a URL

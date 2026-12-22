@@ -3,7 +3,7 @@
   "name": "OpenCode",
   "version": "0.1.0",
   "apiVersion": 1,
-  "description": "Runs the OpenCode you install yourself (`opencode acp`), or talks to an OpenCode server you name: sign-in stays with `opencode auth login`. OpenCode is off until you enable it in Settings → Providers, and turning this plugin off takes OpenCode out without touching any other provider.",
+  "description": "Runs the OpenCode you install yourself (`opencode acp`), or talks to an OpenCode server you name: sign-in stays with `opencode auth login`. OpenCode is off until you enable it in Settings › Providers, and turning this plugin off takes OpenCode out without touching any other provider.",
   "author": {
     "name": "HAL-C2",
     "url": "https://github.com/hal-c2/hal-c2"

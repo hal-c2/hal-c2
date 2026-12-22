@@ -4,7 +4,7 @@ Cursor V2 runs through the official [`@cursor/sdk`](https://cursor.com/docs/api/
 TypeScript package. It does not use Cursor's ACP transport for V2 execution.
 
 Cursor runs as the `cursor` plugin, which ships with HAL-C2. Turning that
-plugin off in Settings → Plugins takes Cursor out of the model picker, and an instance you set up stays in Settings → Providers marked unavailable, its custom models kept. Threads that ran on Cursor stay readable, and sending in one is refused
+plugin off in Settings › Plugins takes Cursor out of the model picker, and an instance you set up stays in Settings › Providers marked unavailable, its custom models kept. Threads that ran on Cursor stay readable, and sending in one is refused
 naming the missing provider until you turn the plugin back on or switch the
 thread to another provider. Its instances keep their settings and sign-in, so
 they come back as they were.
@@ -12,7 +12,7 @@ they come back as they were.
 ## Prerequisites
 
 - Node.js 22.13 or newer. The repository's supported Node version satisfies this requirement.
-- Sign in with Cursor in **Settings > Providers > Cursor**, or provide a Cursor API key in
+- Sign in with Cursor in **Settings › Providers › Cursor**, or provide a Cursor API key in
   `CURSOR_API_KEY`.
 - A model accepted by the Cursor SDK. `auto` is sent to the SDK as its `default` model selection.
 
@@ -24,7 +24,7 @@ not expose yet.
 
 Choose **Sign in**, then open the sign-in page and complete it in your browser. HAL-C2
 updates automatically when sign-in finishes. This works when connected to a remote environment too.
-On mobile, use **Settings > Provider accounts** for an already configured Cursor instance.
+On mobile, use **Settings › Provider accounts** for an already configured Cursor instance.
 
 Each provider instance keeps its own login on the environment that runs it. Your Cursor editor and
 CLI login are separate. A configured `CURSOR_API_KEY` overrides browser sign-in; remove that override

@@ -8,7 +8,7 @@ wants to change reaches GitHub until you apply it.
 ## Start
 
 Put the `issue-tracker` folder from this repository's `plugins/` into your
-MC's `plugins` folder and turn it on from **Settings → Plugins**. It asks to
+MC's `plugins` folder and turn it on from **Settings › Plugins**. It asks to
 read the MC's projects, read and change issues, start threads, and offer its
 tools to its agents; the changing permission is only ever used when you apply
 a proposal.

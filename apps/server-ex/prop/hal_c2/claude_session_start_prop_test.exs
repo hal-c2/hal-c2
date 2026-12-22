@@ -20,12 +20,12 @@ defmodule HalC2.ClaudeSessionStartPropTest do
   The promise: the session ends at the first end of output or failed write. It ends
   with `{:shutdown, :cannot_start}`, for the turn to say where the binary path is set,
   exactly when the program said nothing before that point and the spawner's line or
-  exit 125 reached it, whenever they came. Otherwise a program that said nothing and
-  exited ends it with that status and its stderr, `{:shutdown, {:exited, status,
-  stderr}}`, and one that talked and exited with a failing status ends it with that
-  status, for the turn to say how it ended (Upstream #33008, #26086); with no such exit
-  it ends as the end of output (`:normal`) or the failed write did. With no end of
-  output or failed write, it keeps running.
+  exit 125 reached it, whenever they came. Otherwise a program that exited ends it with
+  that status, and its stderr when it said nothing else, `{:shutdown, {:exited, status,
+  stderr}}`, for the turn to say how it ended (Upstream #33008, #26086); with no exit
+  it ends as the failed write did, or at the end of output with a nil status, never with
+  a bare `:normal` that says nothing (hal-c2/hal-c2#3631). With no end of output or
+  failed write, it keeps running.
 
   The session runs on its real callbacks (`:gen_server.enter_loop/3`) over a stand-in
   for the Exile process, so the order of its mailbox is the case's own. Once a case
@@ -203,7 +203,7 @@ defmodule HalC2.ClaudeSessionStartPropTest do
 
   # The first end of output or failed write ends the session: as a program that never
   # ran when it said nothing before then and the spawner's line or exit 125 came at all,
-  # else with the exit status that came, of a program that said nothing or failed.
+  # else with the exit status that came.
   defp expected(%{events: events}) do
     status = Enum.find_value(events, fn {name, status} -> name == :exited && status end)
 
@@ -213,7 +213,7 @@ defmodule HalC2.ClaudeSessionStartPropTest do
 
       {before, [point | _]} ->
         cond do
-          {:stdout, nil} in before and status not in [nil, 0] ->
+          {:stdout, nil} in before and is_integer(status) ->
             {:shutdown, {:exited, status, ""}}
 
           {:stdout, nil} in before ->
@@ -232,7 +232,7 @@ defmodule HalC2.ClaudeSessionStartPropTest do
     end
   end
 
-  defp otherwise({:eof, nil}), do: :normal
+  defp otherwise({:eof, nil}), do: {:shutdown, {:exited, nil, ""}}
   defp otherwise({:write, :epipe}), do: {:shutdown, {:write, :epipe}}
 
   # ── The system ──────────────────────────────────────────────────────────────

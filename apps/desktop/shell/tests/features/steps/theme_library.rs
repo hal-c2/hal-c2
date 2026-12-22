@@ -743,7 +743,7 @@ pub fn register(steps: &mut Steps) {
 
     // Settings → Appearance's list of themes, as the page draws it.
     steps.step(
-        "the user looks at the themes in Settings → Appearance",
+        "the user looks at the themes in Settings › Appearance",
         |world, _, _| appearance_list(world).map(|_| ()),
     );
     steps.step(
@@ -783,7 +783,7 @@ pub fn register(steps: &mut Steps) {
         );
         Ok(())
     });
-    steps.step("the user opens Settings → Appearance", |world, _, _| {
+    steps.step("the user opens Settings › Appearance", |world, _, _| {
         appearance_list(world).map(|_| ())
     });
     steps.step(

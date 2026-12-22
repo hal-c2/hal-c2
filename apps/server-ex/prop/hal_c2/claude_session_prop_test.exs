@@ -1291,19 +1291,17 @@ defmodule HalC2.ClaudeSessionPropTest do
       )
 
     # Force stop ends the work itself: `TurnWatch`, which would end it with the runtime
-    # it saw go, waits until it has.
-    :ok = :sys.suspend(HalC2.Orchestration.TurnWatch)
+    # it saw go, no longer watches the run. It must still answer, since Force stop asks
+    # it which runtimes there are (hal-c2#3652).
+    HalC2.Orchestration.TurnWatch.release(run_id)
+    false = HalC2.Orchestration.TurnWatch.driven?(run_id)
 
-    try do
-      {:ok, _} =
-        Orchestration.dispatch(%{
-          "type" => "run.force-stop",
-          "threadId" => @tid,
-          "runId" => run_id
-        })
-    after
-      :sys.resume(HalC2.Orchestration.TurnWatch)
-    end
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "run.force-stop",
+        "threadId" => @tid,
+        "runId" => run_id
+      })
 
     run =
       await(

@@ -40,7 +40,7 @@ defmodule HalC2.Steps.Providers.CodexManaged do
     # With its host beside it, the same command runs as it is.
     File.write!(Path.join(Path.dirname(context.bare), "codex-code-mode-host"), "host")
     File.chmod!(Path.join(Path.dirname(context.bare), "codex-code-mode-host"), 0o755)
-    assert Installation.command("codex") == ["codex", "app-server"]
+    assert Installation.command("codex") == [context.bare, "app-server"]
     context
   end
 
@@ -167,11 +167,12 @@ defmodule HalC2.Steps.Providers.CodexManaged do
 
   # --- fixtures ------------------------------------------------------------------------
 
-  # A native-looking `codex` first on the PATH, with nothing beside it.
+  # A `codex` that is no launcher first on the PATH, with nothing beside it. Without a
+  # `#!` line it looks native, and a shell still runs it.
   defp bare_codex(context) do
     dir = Mc.tmp_dir(context.mc, "bare-codex")
     bare = Path.join(dir, "codex")
-    File.write!(bare, <<0x7F, "ELF", 0::64>>)
+    File.write!(bare, ~s([ "$1" = "--version" ] && echo codex-cli 0.1.0\n))
     File.chmod!(bare, 0o755)
     World.put_os_env("PATH", "#{dir}:#{System.get_env("PATH")}")
     World.put_app_env(:codex_command, ["codex", "app-server"])

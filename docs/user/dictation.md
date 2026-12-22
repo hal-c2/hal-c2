@@ -1,6 +1,6 @@
 # Dictation
 
-Dictation is a plugin that ships with HAL-C2. Turn it on in **Settings →
+Dictation is a plugin that ships with HAL-C2. Turn it on in **Settings ›
 Plugins** — it is off until you do, and turning it on never records
 anything. With it off, the composer has no microphone.
 
@@ -10,7 +10,7 @@ press the microphone.
 
 ## Speak instead of typing
 
-In **Settings → Plugins → Dictation**, name a **Recording helper on each
+In **Settings › Plugins › Dictation**, name a **Recording helper on each
 device**: a program on the device that records from its microphone and
 transcribes what it heard (for example a whisper.cpp or Parakeet recorder
 speaking the helper protocol in the plugin's README). The composer then

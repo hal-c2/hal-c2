@@ -30,6 +30,11 @@ defmodule HalC2.Orchestration.TurnWatch do
   refused is tried again here, and a runtime that crashes first ends it as
   interrupted, as its app-server went with it. Its run long over, nothing else would
   end it before the next boot.
+
+  The time a Stop has to be answered is kept here too (`watch_stop/3`): it lasts as long
+  as the MC, so a restart of the streams alone does not lose it, and it is gone before
+  they are when the MC stops. The next MC watches the Stop again
+  (`HalC2.Orchestration.rewatch_stops/1`).
   """
 
   use GenServer
@@ -100,6 +105,14 @@ defmodule HalC2.Orchestration.TurnWatch do
   @doc "Left-over provider turn `id`'s end recorded: no longer watched."
   def leftover_recorded(thread_id, id),
     do: GenServer.cast(__MODULE__, {:leftover_recorded, thread_id, id})
+
+  @doc """
+  Marks the Stop of run `run_id` of `thread_id` unanswered in `after_ms`, if the run is
+  still active then (`HalC2.Orchestration.stop_unanswered/2`), trying again until the
+  streams take it. `:stopped` when this process is not running, and nothing will.
+  """
+  def watch_stop(thread_id, run_id, after_ms),
+    do: call({:watch_stop, thread_id, run_id, after_ms}, :stopped)
 
   @doc """
   The end run `run_id` takes, `{status, failure, at}`: the first one asked for since
@@ -228,6 +241,13 @@ defmodule HalC2.Orchestration.TurnWatch do
     {:reply, :ok, put_in(state.leftovers[key], leftover)}
   end
 
+  # To this process and not to its name: a timer to a name would reach the next MC in
+  # the same VM (hal-c2#3636).
+  def handle_call({:watch_stop, thread_id, run_id, after_ms}, _from, state) do
+    Process.send_after(self(), {:stop_due, thread_id, run_id, 0}, after_ms)
+    {:reply, :ok, state}
+  end
+
   def handle_call({:attempted, run_id}, from, state) do
     case state.pending do
       %{^run_id => %{failures: failures, at: at}} when failures > 0 ->
@@ -320,6 +340,28 @@ defmodule HalC2.Orchestration.TurnWatch do
     end
   end
 
+  # Marked off this process, as it writes to the thread. The monitor's tag names the Stop,
+  # so one whose try went with the streams is tried again.
+  def handle_info({:stop_due, thread_id, run_id, failures}, state) do
+    mark = fn -> HalC2.Orchestration.stop_unanswered(thread_id, run_id) end
+
+    case HalC2.Streams.Tasks.start(mark) do
+      {:ok, pid} -> Process.monitor(pid, tag: {:stop_tried, thread_id, run_id, failures})
+      :stopped -> retry_stop(thread_id, run_id, failures)
+    end
+
+    {:noreply, state}
+  end
+
+  def handle_info({{:stop_tried, _, _, _}, _ref, :process, _pid, :normal}, state),
+    do: {:noreply, state}
+
+  # A try over before it was monitored (`:noproc`) may have failed: marking twice is safe.
+  def handle_info({{:stop_tried, thread_id, run_id, failures}, _ref, :process, _, _}, state) do
+    retry_stop(thread_id, run_id, failures)
+    {:noreply, state}
+  end
+
   # An MC upgraded in place carries the claims alone.
   @impl true
   def code_change(_old, %{claims: _} = state, _extra) do
@@ -400,6 +442,11 @@ defmodule HalC2.Orchestration.TurnWatch do
       _ ->
         state
     end
+  end
+
+  defp retry_stop(thread_id, run_id, failures) do
+    failures = failures + 1
+    Process.send_after(self(), {:stop_due, thread_id, run_id, failures}, retry_delay(failures))
   end
 
   defp retry_delay(failures) do

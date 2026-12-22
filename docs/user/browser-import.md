@@ -5,10 +5,10 @@ installed on the machine into a HAL-C2 browser profile, so you can reuse its
 signed-in sessions in the preview browser. Browser profiles are HAL-C2's own
 and stay as they are without the plugin; importing is the plugin's.
 
-Turn it on in **Settings → Plugins** (it asks only to write cookies into a
+Turn it on in **Settings › Plugins** (it asks only to write cookies into a
 browser profile, and to list the profiles so you can choose one; it cannot
-read a profile's cookies back). Then open **Settings → Integrations →
-Browser profiles → Import cookies…**, pick a browser and one of its
+read a profile's cookies back). Then open **Settings › Integrations ›
+Browser profiles › Import cookies…**, pick a browser and one of its
 profiles, pick where the cookies go, and import.
 
 The browsers it looks for are the ones on the machine of the environment you

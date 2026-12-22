@@ -1153,3 +1153,44 @@ fn a_single_screen_script_never_lands_in_a_live_shell() {
     );
     assert!(toasts(&hub).contains(&("Failed to run script \"Test\".".into(), "no shell".into())));
 }
+
+/// The built-in layout in a window of `hub`, and the drawer its
+/// `terminalDrawer` names (null while it has none).
+fn layouts_drawer(hub: &Hub) -> impl Fn() -> Value {
+    let probe = tempfile::tempdir().expect("a directory for the probe");
+    std::fs::write(
+        probe.path().join("LayoutProbe.qml"),
+        "import HalC2.Bricks\nDefaultShell { width: 1200; height: 800 }\n",
+    )
+    .expect("the probe");
+    let mut dirs = hal_c2_shell::qml::Roots::checkout()
+        .dirs()
+        .expect("the roots are there");
+    dirs.push(probe.path().to_path_buf());
+    let snapshot = ljos::engine();
+    hal_c2_shell::register(&snapshot);
+    let paths: Vec<&std::path::Path> = dirs.iter().map(|p| p.as_path()).collect();
+    let compiled = ljos::dev::compile_quiet(&paths, Some(&snapshot)).expect("the bricks compile");
+    let (root, _window) = hub.show(compiled.source, "LayoutProbe");
+    hub.advance(0);
+    let engine = hub.engine.clone();
+    move || read(&engine, root, "terminalDrawer")
+}
+
+// The drawer's file draws with the Ghostty module, so a build without the
+// terminal must never load it; one with it has the drawer from the start.
+#[test]
+fn the_layout_loads_the_drawer_only_in_a_build_with_a_terminal() {
+    let hub = Hub::new();
+    hal_c2_shell::controllers::terminals::set_supported(&hub.engine, false);
+    let drawer = layouts_drawer(&hub);
+    assert_eq!(drawer(), Value::Null, "a build without the terminal");
+
+    hal_c2_shell::controllers::terminals::set_supported(&hub.engine, true);
+    hub.advance(0);
+    assert!(
+        matches!(drawer(), Value::Object(_)),
+        "a build with the terminal: {:?}",
+        drawer()
+    );
+}

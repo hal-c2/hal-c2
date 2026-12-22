@@ -80,7 +80,7 @@ defmodule HalC2.ProjectEnvironment do
             false ->
               {[],
                [
-                 "The project is not trusted, so mise and direnv were not run. Trust it under Settings → Project to load its environment."
+                 "The project is not trusted, so mise and direnv were not run. Trust it under Settings › Project to load its environment."
                ]}
 
             :unknown ->

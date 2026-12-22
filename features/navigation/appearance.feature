@@ -25,7 +25,7 @@
 #   packages/shared/src/keybindings.ts (theme.select, appearance.cycle)
 #   apps/desktop-qt/src/native/ThemeController.cpp (the desktop's appearance, following the system, clearing a choice)
 #   apps/desktop-qt/src/native/LayoutController.cpp (panels snap)
-#   Settings panel: Settings → Appearance
+#   Settings panel: Settings › Appearance
 #   apps/web/src/branding.ts, apps/web/src/branding.logic.ts (stage label, display name, Nightly server version pattern)
 #   apps/web/src/components/SidebarStageBackdrop.tsx (environment stage pill label)
 #   apps/web/index.html (the inline boot script: stored theme and appearance before the app mounts)
@@ -112,13 +112,13 @@ Feature: Appearance
 
     @desktop
     Scenario: Choosing a theme
-      When the user chooses the "Nord" theme in Settings → Appearance
+      When the user chooses the "Nord" theme in Settings › Appearance
       Then the app uses "Nord"
 
     @desktop
-    Scenario: Settings → Appearance marks the theme in use, the standard theme included
+    Scenario: Settings › Appearance marks the theme in use, the standard theme included
       Given the theme choice is "grove"
-      When the user looks at the themes in Settings → Appearance
+      When the user looks at the themes in Settings › Appearance
       Then only "grove" is marked as the theme in use, with a picture of the app in its colors for each appearance
       When the user picks the standard theme there
       Then the app uses the standard theme
@@ -169,7 +169,7 @@ Feature: Appearance
     @desktop
     Scenario: A fresh install shows the standard theme as chosen for both appearances
       Given the user has never chosen a theme
-      When the user opens Settings → Appearance
+      When the user opens Settings › Appearance
       Then the standard theme is marked as the light theme and as the dark theme
 
     # Legacy: apps/web/src/components/settings/ThemeSettings.tsx (assignHalf with a null card)

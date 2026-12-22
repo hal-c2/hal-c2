@@ -40,6 +40,16 @@ fn asking_for(setting: &str) -> Outcome<&'static str> {
     })
 }
 
+/// The key the MC gives a checkout of `repo` (`HalC2.Projects`), which always
+/// names the host: a scenario's `owner/name` is GitHub's.
+fn canonical_key(repo: &str) -> String {
+    if repo.matches('/').count() == 1 {
+        format!("github.com/{repo}")
+    } else {
+        repo.to_owned()
+    }
+}
+
 /// The draft the window shows, by its id.
 fn shown_draft(world: &mut World) -> Outcome<String> {
     world.sync()?;
@@ -104,7 +114,7 @@ pub fn register(steps: &mut Steps) {
                 "the client is connected to {}",
                 world.mc.label
             );
-            let (name, key) = (&c[1], &c[2]);
+            let (name, key) = (&c[1], canonical_key(&c[2]));
             let row = json!({
                 "id": name, "title": name, "workspaceRoot": format!("/work/{name}"),
                 "scripts": [], "createdAt": "2026-09-01T09:00:00Z",
@@ -133,9 +143,10 @@ pub fn register(steps: &mut Steps) {
             };
             expect!(
                 draft.project_id == c[0] && draft.text == c[1],
-                "the draft is in {} and holds {:?}",
+                "the draft is in {} and holds {:?}; the toasts are {}",
                 draft.project_id,
-                draft.text
+                draft.text,
+                show(&world.state("toasts"))
             );
             let composer = world.state("composer");
             expect!(

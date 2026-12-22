@@ -1,7 +1,7 @@
 # Devices
 
 Devices are a plugin that ships with every MC: turn it on in
-**Settings → Plugins** (it is on already if you used devices before they
+**Settings › Plugins** (it is on already if you used devices before they
 became a plugin, with your settings moved into it). The Device panel then
 shows a live iOS Simulator or Android Emulator next to a
 thread, so you can watch an agent verify mobile work and tap the device
@@ -27,7 +27,7 @@ Choose **Float device over chat** in the toolbar to keep watching and tapping th
 device in a small window while the right panel shows something else; drag the
 window by its handle, resize it from any edge, and use **Open in right panel**
 to bring it back.
-Turn off the device hub in **Settings → Integrations → Devices** to stop the
+Turn off the device hub in **Settings › Integrations › Devices** to stop the
 helper processes; simulators and emulators keep running until you power them
 off.
 
@@ -68,7 +68,7 @@ back from the device after a change.
 
 When an agent opens a device, it floats over the chat in the desktop client
 connected to the thread, the same way an agent-driven browser does. Turn off
-**Auto-show floating preview** in **Settings → Integrations → Browser** to open a
+**Auto-show floating preview** in **Settings › Integrations › Browser** to open a
 right-panel tab instead. In the mobile app, open the agent's thread and tap the
 device button above the composer to watch the live screen and control it.
 If the thread has several devices open, choose one in the viewer. Closing the
@@ -82,7 +82,7 @@ once per server. Restart an existing agent session after granting access so it
 receives the device CLI environment.
 
 To keep agents away from simulators, turn off **Agent device access** in
-**Settings → Integrations → Devices**. This hides the device tools from agents
+**Settings › Integrations › Devices**. This hides the device tools from agents
 started from then on; your own Device panel is unaffected.
 
 ## Remote connections
@@ -94,7 +94,7 @@ still-image stream and Android cannot show video.
 
 ## SSH device hosts
 
-In Settings → Integrations → Devices, choose the environments that should use
+In Settings › Integrations › Devices, choose the environments that should use
 the host and add it under **Device hosts**. Enter an SSH alias or `user@host`, with
 an optional identity file and port. These resolve on the environment server,
 so use the SSH configuration and keys available there. Password prompts are
@@ -119,6 +119,6 @@ localhost without forwarding or another reachable address.
 
 ## Device tool updates
 
-The connected HAL-C2 server manages the device hub and agent tools on its own machine and configured SSH hosts. Required versions install automatically the next time those tools are used. Settings → Integrations → Check device tool versions reads installed versions without installing tools or starting devices.
+The connected HAL-C2 server manages the device hub and agent tools on its own machine and configured SSH hosts. Required versions install automatically the next time those tools are used. Settings › Integrations › Check device tool versions reads installed versions without installing tools or starting devices.
 
 To receive newer tool versions on a remote environment, update that environment's HAL-C2 server. Updating only the desktop or mobile app does not update the remote server. An offline host keeps its installed files, but an update needs network access before device support can start; HAL-C2 does not fall back to an older version. Reconnect the host and use Retry if installation fails. Existing device and agent-access settings are preserved.

@@ -11,7 +11,8 @@
 //! label, local, online}], status (none | offline | loading | ready), title,
 //! description, refreshing, checkedAt (ISO, "" for never), providers [entry],
 //! health (null | {seconds, defaultSeconds, step}), wizard (null | see
-//! [`instances`])}.
+//! [`instances`]), secretProviders [{id, label}] (what a sensitive field can
+//! read from, see [`instances`])}.
 //!
 //! An entry: {instanceId, driver, name, version, enabled, installed, status,
 //! headline, detail, email, models [{slug, name, labels, favorite, hidden}],
@@ -354,6 +355,16 @@ pub fn summary(provider: &Json) -> (String, String) {
     if !bool_at(provider, "installed") {
         return ("Not found".into(), or("CLI not detected on PATH."));
     }
+    // An instance whose credentials come from a secret provider waits on
+    // them: "Reading secrets…" while a locked vault holds them back, and the
+    // read's failure after.
+    if str_at(provider, "availability") == "unavailable" {
+        let reason = text(provider, "unavailableReason");
+        return (
+            "Unavailable".into(),
+            if reason.is_empty() { message } else { reason },
+        );
+    }
     if auth_status == "unauthenticated" {
         return (labelled("Not authenticated"), message);
     }
@@ -373,6 +384,20 @@ pub fn summary(provider: &Json) -> (String, String) {
         return (labelled("Authenticated"), message);
     }
     ("Available".into(), message)
+}
+
+/// The CLI the instance runs and, under it, why each copy ahead of it was passed over;
+/// empty when the MC names none.
+fn binary(provider: &Json) -> String {
+    let binary = at(provider, "binary");
+    let path = text(binary, "path");
+    if path.is_empty() {
+        return path;
+    }
+    match text(binary, "skipped") {
+        skipped if skipped.is_empty() => format!("Runs {path}"),
+        skipped => format!("Runs {path}\n{skipped}"),
+    }
 }
 
 /// getProviderVersionAdvisoryPresentation: a version outside the supported
@@ -1271,7 +1296,8 @@ impl ProviderSettings {
         self.mc.call(
             &self.followed,
             "server.refreshProviders",
-            json!({"refreshModels": true}),
+            // The user's refresh is the one that reads secret references again.
+            json!({"refreshModels": true, "reloadSecrets": true}),
             Box::new(move |engine, result| {
                 me.run(engine, move |c, engine| {
                     c.refreshing -= 1;
@@ -1816,6 +1842,7 @@ impl ProviderSettings {
             "status": str_at(provider, "status"),
             "headline": headline,
             "detail": detail,
+            "binary": binary(provider),
             "email": text(auth, "email"),
             "models": models,
             "modelCount": reported,
@@ -2097,8 +2124,28 @@ impl ProviderSettings {
                 "providers": providers,
                 "health": self.health(),
                 "wizard": self.wizard_entry(),
+                "secretProviders": self.secret_providers(engine, &environment),
             }),
         );
+    }
+
+    /// What the secret source picker offers on the shown environment, [{id,
+    /// label}] by label: none where it takes no secret references.
+    fn secret_providers(&self, engine: &Engine, environment: &str) -> Json {
+        if environment.is_empty()
+            || !store::with(engine, |s| s.supports(environment, "secretReferences"))
+        {
+            return json!([]);
+        }
+        let mut listed: Vec<Json> = self
+            .shown_settings()
+            .map(|settings| object_at(&settings, "secretProviders"))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(id, provider)| json!({"id": id, "label": str_at(&provider, "label")}))
+            .collect();
+        listed.sort_by(|a, b| str_at(a, "label").cmp(str_at(b, "label")));
+        Json::Array(listed)
     }
 }
 
@@ -2152,6 +2199,20 @@ mod tests {
         let p =
             json!({"enabled": true, "installed": true, "status": "warning", "message": " Odd "});
         assert_eq!(summary(&p), ("Needs attention".into(), "Odd".into()));
+    }
+
+    #[test]
+    fn binaries() {
+        assert_eq!(binary(&json!({})), "");
+        assert_eq!(
+            binary(&json!({"binary": {"path": "/usr/bin/codex"}})),
+            "Runs /usr/bin/codex"
+        );
+        let p = json!({"binary": {"path": "/usr/bin/codex", "skipped": "/opt/codex: gone. Using /usr/bin/codex."}});
+        assert_eq!(
+            binary(&p),
+            "Runs /usr/bin/codex\n/opt/codex: gone. Using /usr/bin/codex."
+        );
     }
 
     #[test]

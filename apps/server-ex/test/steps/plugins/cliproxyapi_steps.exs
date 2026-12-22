@@ -1375,7 +1375,7 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
     end)
   end
 
-  step "the user deletes {string} in Settings → Providers", %{args: [id]} = context do
+  step "the user deletes {string} in Settings › Providers", %{args: [id]} = context do
     write(context, &Map.update!(&1, "providerInstances", fn all -> Map.delete(all, id) end))
   end
 
@@ -1542,10 +1542,14 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
     context
   end
 
+  # Its management calls only: the model list is an agent's call, made with the client key.
   step "the proxy was asked with the management key {string}", %{args: [key]} = context do
-    requests = Fake.requests(context.fake)
-    assert requests != []
-    assert Enum.all?(requests, &(&1["authorization"] == "Bearer " <> key))
+    {management, others} =
+      Enum.split_with(Fake.requests(context.fake), &String.starts_with?(&1["path"], "/v8/"))
+
+    assert management != []
+    assert Enum.all?(management, &(&1["authorization"] == "Bearer " <> key))
+    refute Enum.any?(others, &(&1["authorization"] == "Bearer " <> key))
     context
   end
 
@@ -1705,12 +1709,12 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
     context
   end
 
-  step "Settings → Providers has {string} named {string}", %{args: [id, label]} = context do
+  step "Settings › Providers has {string} named {string}", %{args: [id, label]} = context do
     assert %{"displayName" => ^label} = instance(id)
     context
   end
 
-  step "Settings → Providers has no {string}", %{args: [id]} = context do
+  step "Settings › Providers has no {string}", %{args: [id]} = context do
     refute instance(id)
     context
   end

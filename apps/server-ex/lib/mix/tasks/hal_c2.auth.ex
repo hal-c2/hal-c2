@@ -1,7 +1,7 @@
 defmodule Mix.Tasks.HalC2.Auth do
   @shortdoc "Lists, issues or revokes the access this MC has handed out"
   @moduledoc """
-  Manages the access of this MC, what Settings → Connections shows, from the command
+  Manages the access of this MC, what Settings › Connections shows, from the command
   line:
 
       mix hal_c2.auth session list

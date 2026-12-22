@@ -242,8 +242,9 @@ defmodule HalC2.Muse.ThreadRuntime do
       end
     else
       {:error, reason, state} ->
-        Logger.warning("muse turn failed to start: #{inspect(reason)}")
-        finish(state, "failed", start_failure("Muse Code", format(reason)))
+        Logger.warning("muse turn failed to start: #{HalC2.Acp.Stderr.redact(inspect(reason))}")
+        failure = start_failure("Muse Code", format(reason))
+        finish(state, "failed", HalC2.Acp.Stderr.last_words(failure, reason))
         {:reply, :ok, %{state | turn: nil}}
     end
   end
@@ -1924,6 +1925,7 @@ defmodule HalC2.Muse.ThreadRuntime do
   defp non_empty(_value, fallback), do: fallback
 
   defp format(reason) when is_binary(reason), do: reason
+  defp format(%{"ended" => true}), do: "Muse Code stopped"
   defp format(%{"message" => message}) when is_binary(message), do: message
   defp format(:closed), do: "Muse Code stopped"
   defp format(reason), do: inspect(reason)
