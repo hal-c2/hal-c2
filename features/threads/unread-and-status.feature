@@ -504,3 +504,19 @@ Feature: Unread and status in the thread list
     When the user opens the failed thread
     Then the Failed badge clears and stays cleared across renames or branch changes
     And if a later run on that thread fails, the Failed badge appears again
+
+  # The contract carries a goal's status (`OrchestrationV2ProviderThreadGoal`), but no client
+  # shows it: a thread whose goal is paused, blocked or out of budget reads as if at rest.
+  @backlog @shared
+  Scenario Outline: A thread at rest says why its goal stopped
+    Given no run is active and the thread's goal is <status>
+    When the user looks at the thread's row and the thread itself
+    Then both read "<word>" with an icon of its own
+    And nothing about it moves
+
+    Examples:
+      | status         | word    |
+      | paused         | Paused  |
+      | blocked        | Blocked |
+      | usage_limited  | Limited |
+      | budget_limited | Limited |
