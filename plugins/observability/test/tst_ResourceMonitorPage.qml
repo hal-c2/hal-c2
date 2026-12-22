@@ -198,7 +198,7 @@ Item {
             compare(cpu.labels.length, 60);
             compare(cpu.series[0].values.slice(-3), [20, 0, 40]);
             compare(find("resourceMemory").series[0].values.slice(-3), [3, 0, 1]);
-            verify(cpu.Accessible.name.includes("28.5% now · peak 80.0%"));
+            verify(cpu.Accessible.name.includes("28.5% now · highest sample 80.0%"));
         }
 
         function test_the_timeline_fills_the_page() {

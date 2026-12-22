@@ -346,7 +346,7 @@ Item {
                         width: parent.width
                         visible: page.slots.length > 0
                         title: qsTr("Average CPU (100% is one core)")
-                        summary: qsTr("%1 now · peak %2").arg(page.percent(page.cpuNow)).arg(page.percent(Math.max(0, ...page.buckets.map(bucket => bucket.maxCpuPercent ?? 0))))
+                        summary: qsTr("%1 now · highest sample %2").arg(page.percent(page.cpuNow)).arg(page.percent(Math.max(0, ...page.buckets.map(bucket => bucket.maxCpuPercent ?? 0))))
                         plotName: "resourceCpu"
                         values: page.slots.map(slot => slot.bucket?.avgCpuPercent ?? 0)
                         format: value => qsTr("%1%").arg(Math.round(value * 10) / 10)
