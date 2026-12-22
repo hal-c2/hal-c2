@@ -35,7 +35,8 @@ defmodule HalC2.CliProxyApiPropTest do
   message the supervisor sends, never a sleep.
 
   The plugin process is modelled only for the port it runs the proxy on
-  (`cliproxyapi_port_prop_test.exs`). The rest of what it decides is what the proxy's
+  (`cliproxyapi_port_prop_test.exs`) and the release it runs
+  (`cliproxyapi_release_prop_test.exs`). The rest of what it decides is what the proxy's
   management API, the MC's settings and the host answer it, so a model of it would be
   a model of the fake proxy; `features/plugins/cliproxyapi.feature` drives it through
   each of those answers instead. Pure properties below also cover takeover restoration,
