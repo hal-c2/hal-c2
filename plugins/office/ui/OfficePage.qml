@@ -1893,7 +1893,7 @@ Item {
             spacing: 8
 
             StatusIcon {
-                visible: page.office === null || (page.people.length > 0 && !page.settled)
+                visible: page.office === null ? page.environment.length > 0 : page.people.length > 0 && !page.settled
                 name: "circle-dashed"
                 motion: page.office === null ? "pulse" : "spin"
                 size: Theme.icon.sm
