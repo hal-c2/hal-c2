@@ -280,9 +280,11 @@ step("a preview is open", async (ctx: NamedWorld) => {
     // An open preview refreshes and closes; one only seen in the terminal opens.
     expect(select(ctx).options.map((option) => option.label)).toEqual([
       "Copy link",
+      "Open in browser",
       "Refresh",
       "Close preview",
     ]);
+    await pressKey(ctx, "Down");
     await pressKey(ctx, "Down");
     await pressKey(ctx, "Enter");
     await settle(ctx);
@@ -290,6 +292,7 @@ step("a preview is open", async (ctx: NamedWorld) => {
     await command(ctx, "Previews");
     await pressKey(ctx, "Enter");
     await settle(ctx);
+    await pressKey(ctx, "Down");
     await pressKey(ctx, "Down");
     await pressKey(ctx, "Down");
     await pressKey(ctx, "Enter");
