@@ -5,9 +5,7 @@
 
 use serde_json::json;
 
-use super::stream::{
-    PROJECT, add_command, add_item, describe, look_at_thread, role, start_run,
-};
+use super::stream::{PROJECT, add_command, add_item, describe, look_at_thread, role, start_run};
 use super::timeline::{last_row_of, rows_of};
 use super::timeline_activity::{drawn, finish_turn, open_fold, timeline_brick};
 use crate::expect;
@@ -52,36 +50,47 @@ pub fn register(steps: &mut Steps) {
             finish_turn(world)
         },
     );
-    steps.step("the thread shows a notice with both lines", |world, _, _| {
-        world.sync()?;
-        let row = last_row_of(world, "notice")?;
-        let id = world.mc.part::<Notice>().id.clone();
-        expect!(role(world, row, "rowId") == id.as_str(), "{}", describe(world));
-        expect!(
-            text(&role(world, row, "title")) == "Lint finished"
-                && text(&role(world, row, "text")) == "3 warnings",
-            "{}",
-            describe(world)
-        );
-        // Drawn: its first line, and the line after it.
-        let line = drawn(world, "noticeLine")?;
-        let body = drawn(world, "noticeText")?;
-        let brick = timeline_brick(world)?;
-        let (label, rest) = (
-            brick.text_of(world, line, "label"),
-            brick.text_of(world, body, "text"),
-        );
-        expect!(
-            label == "Lint finished" && rest == "3 warnings",
-            "drawn {label:?} then {rest:?}"
-        );
-        Ok(())
-    });
+    steps.step(
+        "the thread shows a notice with both lines",
+        |world, _, _| {
+            world.sync()?;
+            let row = last_row_of(world, "notice")?;
+            let id = world.mc.part::<Notice>().id.clone();
+            expect!(
+                role(world, row, "rowId") == id.as_str(),
+                "{}",
+                describe(world)
+            );
+            expect!(
+                text(&role(world, row, "title")) == "Lint finished"
+                    && text(&role(world, row, "text")) == "3 warnings",
+                "{}",
+                describe(world)
+            );
+            // Drawn: its first line, and the line after it.
+            let line = drawn(world, "noticeLine")?;
+            let body = drawn(world, "noticeText")?;
+            let brick = timeline_brick(world)?;
+            let (label, rest) = (
+                brick.text_of(world, line, "label"),
+                brick.text_of(world, body, "text"),
+            );
+            expect!(
+                label == "Lint finished" && rest == "3 warnings",
+                "drawn {label:?} then {rest:?}"
+            );
+            Ok(())
+        },
+    );
     steps.step("it is not folded into the tool calls", |world, _, _| {
         let id = world.mc.part::<Notice>().id.clone();
         // In view with the settled turn's work folded away.
         let fold = last_row_of(world, "fold")?;
-        expect!(role(world, fold, "expanded") != json!(true), "{}", describe(world));
+        expect!(
+            role(world, fold, "expanded") != json!(true),
+            "{}",
+            describe(world)
+        );
         expect!(last_row_of(world, "notice").is_ok(), "{}", describe(world));
         // Opened, the commands are the turn's calls and the notice not one of them.
         open_fold(world)?;

@@ -693,6 +693,7 @@ plugins/plugin-contributions.feature: The settings of a plugin that did not load
 plugins/plugin-contributions.feature: There are no tabs while no plugin adds a page
 plugins/plugin-contributions.feature: UI parts that watch the same topic share it
 providers/codex.feature: A plan Codex marked finished can still be implemented
+providers/pi.feature: A Pi extension notification shows as a notice in the thread
 settings/licenses.feature: Each notice names its version, license and where it is used
 settings/licenses.feature: Opening an entry shows its full notice text
 settings/scheduled-tasks.feature: A link to a task that is gone says so

@@ -818,7 +818,9 @@ fn notice_lines(item: &Obj) -> (&str, &str) {
     let message = message.trim_matches('\n');
     message
         .split_once('\n')
-        .map_or((message, ""), |(head, rest)| (head, rest.trim_matches('\n')))
+        .map_or((message, ""), |(head, rest)| {
+            (head, rest.trim_matches('\n'))
+        })
 }
 
 fn classify(item: &Obj) -> Kind {
