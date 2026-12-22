@@ -25,7 +25,12 @@ step(
       label,
       online: true,
     }));
-    for (const machine of [first, second]) addProject(ctx, title, machine);
+    // One repository checked out on both machines is what makes them one project.
+    for (const machine of [first, second]) {
+      addProject(ctx, title, machine).repositoryIdentity = {
+        canonicalKey: `github.com/acme/${title}`,
+      };
+    }
     projectsMc(ctx);
   },
 );

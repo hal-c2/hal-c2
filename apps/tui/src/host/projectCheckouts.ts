@@ -11,18 +11,18 @@ export interface CheckoutRow {
 }
 
 /**
- * The checkouts of one project: `target` and the rows on other machines of the
- * same repository, or, where no repository is known, with the same title. The
- * terminal lists one row per machine; renaming and removing act on all of them.
+ * The checkouts of one project: `target` and the rows, on any machine, with the
+ * same repository identity. This is the desktop's default grouping ("repository"
+ * in `logical_key`, apps/desktop/shell/src/sidebar_model.rs); the terminal has
+ * no grouping setting. A row with no repository identity (or an empty key) is a
+ * project of its own, never matched by title. The terminal lists one row per
+ * machine; renaming and removing act on all of them.
  */
 export function checkoutsOf<T extends CheckoutRow>(projects: ReadonlyArray<T>, target: T): T[] {
   const key = target.repositoryIdentity?.canonicalKey;
   return projects.filter(
     (candidate) =>
-      candidate.id === target.id ||
-      (key !== undefined
-        ? candidate.repositoryIdentity?.canonicalKey === key
-        : !candidate.repositoryIdentity && candidate.title === target.title),
+      candidate.id === target.id || (!!key && candidate.repositoryIdentity?.canonicalKey === key),
   );
 }
 
