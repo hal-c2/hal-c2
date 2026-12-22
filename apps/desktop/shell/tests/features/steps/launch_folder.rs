@@ -2,7 +2,8 @@
 //! desktop-qt's LaunchFolderSteps.cpp): the later launch hands it to the
 //! running window and ends, and the window adds it as a project, or finds
 //! it, and starts a thread there (features/navigation/qt-shell-backlog.feature,
-//! "Opening a folder from outside").
+//! "Opening a folder from outside"). A `hal-c2:` link the system hands the
+//! app goes the same way (desktop/shell-host.feature, #3400).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -42,23 +43,23 @@ fn folder(world: &World, name: &str) -> Outcome<String> {
     }
 }
 
-/// What the running window does with the folders a later launch handed it:
-/// the socket's thread gave them over a channel, and this runs them on the
-/// engine's, as main.rs does.
+/// What the running window does with the folders and links a later launch
+/// handed it: the socket's thread gave them over a channel, and this runs
+/// them on the engine's, as main.rs does.
 fn take_arrivals(world: &mut World) -> Outcome {
-    let mut folders = Vec::new();
+    let mut launched = Vec::new();
     let state = world.part::<Launches>();
     if let Some(arrivals) = &state.arrivals {
         while let Ok(batch) = arrivals.try_recv() {
-            folders.extend(batch);
+            launched.extend(batch);
         }
     }
-    if folders.is_empty() {
+    if launched.is_empty() {
         return Ok(());
     }
     // As main.rs runs them.
     let engine = world.engine().clone();
-    hal_c2_shell::open_folders(&engine, &folders);
+    hal_c2_shell::open_launched(&engine, &launched);
     world.pump()
 }
 
@@ -92,8 +93,8 @@ fn run(world: &mut World) -> Outcome {
 }
 
 /// The later launch, up to where it would start its own MC.
-fn launch_again(world: &mut World, path: String) -> Outcome {
-    world.part::<Launches>().folder = path.clone();
+fn launch_again(world: &mut World, launched: Vec<String>) -> Outcome {
+    world.part::<Launches>().folder = launched.first().cloned().unwrap_or_default();
     // The second process blocks on the socket while this one answers it.
     let done = Arc::new(AtomicBool::new(false));
     let forwarded = Arc::new(AtomicBool::new(false));
@@ -101,7 +102,7 @@ fn launch_again(world: &mut World, path: String) -> Outcome {
     let later = {
         let (done, forwarded) = (done.clone(), forwarded.clone());
         std::thread::spawn(move || {
-            forwarded.store(single_instance::forward(&dir, &[path]), Ordering::SeqCst);
+            forwarded.store(single_instance::forward(&dir, &launched), Ordering::SeqCst);
             done.store(true, Ordering::SeqCst);
         })
     };
@@ -161,7 +162,7 @@ pub fn register(steps: &mut Steps) {
         "the user launches the app again with a folder path",
         |world, _, _| {
             let path = folder(world, "shop")?;
-            launch_again(world, path)
+            launch_again(world, vec![path])
         },
     );
     steps.step(
@@ -225,7 +226,41 @@ pub fn register(steps: &mut Steps) {
         &format!("the user launches the app again with {Q}"),
         |world, c, _| {
             let path = folder(world, leaf(&c[0]))?;
-            launch_again(world, path)
+            launch_again(world, vec![path])
+        },
+    );
+    steps.step(
+        &format!("another app opens a link to a new thread in (\\S+) with the prompt {Q}"),
+        |world, c, _| {
+            run(world)?;
+            // What the later launch's command line names (main.rs's parse).
+            let link = crate::steps::prompt_links::new_link(&c[0], &c[1], "");
+            let (links, rest) = hal_c2_shell::launch_links(&[link]);
+            expect!(rest.is_empty(), "{} is not a link", show(&json!(rest)));
+            launch_again(world, links)
+        },
+    );
+    steps.step(
+        &format!(
+            "the desktop is started with a link to a new thread in (\\S+) with the prompt {Q}"
+        ),
+        |world, c, _| {
+            world.quit()?;
+            world.launch();
+            let engine = world.engine().clone();
+            // The MC has not said what it has yet: the link must wait for it.
+            expect!(
+                !hal_c2_shell::active(&engine),
+                "the shell was active before the MC's first snapshot"
+            );
+            let link = crate::steps::prompt_links::new_link(&c[0], &c[1], "");
+            // As main.rs opens the launch's own links.
+            hal_c2_shell::open_links(&engine, vec![link]);
+            world.pump()?;
+            world.wait_for("the MC's first snapshot", |w| {
+                hal_c2_shell::active(w.engine())
+            })?;
+            world.sync()
         },
     );
     steps.step(

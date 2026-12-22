@@ -25,6 +25,8 @@
 #   apps/desktop-qt/host/elixirMc.ts (the MC's access token, found through its runtime record when attached)
 #   apps/desktop-qt/host/main.test.ts (these scenarios, by name, against a fake MC)
 #   apps/desktop/shell/src/mc_launcher.rs (the same host in process, its unit tests by scenario name)
+#   https://github.com/hal-c2/hal-c2/issues/3400 (hal-c2:// links reach the desktop app)
+#   apps/desktop/shell/src/lib.rs (open_links, open_launched: the links a launch names)
 #   apps/desktop-qt/src/BackendProcess.cpp (host process, ready/error lines, stdin close on exit)
 #   apps/desktop-qt/src/main.cpp (--url attach mode, --home-dir, --screenshot scripted runs on NativeShell::ready)
 #   apps/desktop-qt/tests/native/features/ConnectionSteps.cpp (the scripted screenshot)
@@ -576,6 +578,27 @@ Feature: The desktop app runs its own MC
       When the app starts
       Then the system is told that HAL-C2 opens links such as "hal-c2://pair"
       And opening such a link from a browser or another app brings up HAL-C2
+
+    # #3400: the installed app's desktop entry claims hal-c2:// links, so the system hands one to
+    # the app: to the running one through a second launch, which then ends.
+    @desktop
+    Scenario: A prompt link opened from another app reaches the running desktop
+      Given the user's client is connected to "Workstation"
+      And "Workstation" has the project "shop" from the repository acme/shop
+      And the app is running
+      When another app opens a link to a new thread in acme/shop with the prompt "Add a dark mode"
+      Then a new thread draft in "shop" holds "Add a dark mode"
+      And nothing is sent until the user sends it
+      And no second server starts
+
+    # #3400: a link that starts the app arrives before the MC has said what projects it has.
+    @desktop
+    Scenario: A prompt link that starts the desktop waits for the MC's projects
+      Given the user's client is connected to "Workstation"
+      And "Workstation" has the project "shop" from the repository acme/shop
+      When the desktop is started with a link to a new thread in acme/shop with the prompt "Add a dark mode"
+      Then a new thread draft in "shop" holds "Add a dark mode"
+      And nothing is sent until the user sends it
 
     # Upstream #24111: the desktop registered its links but ignored pairing ones, so a remote MC
     # could only be added by pasting its pairing link into Settings.

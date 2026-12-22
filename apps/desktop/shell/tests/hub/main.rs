@@ -56,6 +56,7 @@ mod layout;
 mod layout_prop;
 mod limit_recovery;
 mod lineage;
+mod link_intake_prop;
 mod markdown_brick;
 mod mc_plugin;
 mod mc_plugin_parity;

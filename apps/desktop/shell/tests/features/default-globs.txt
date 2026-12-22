@@ -298,6 +298,8 @@ navigation/qt-shell-backlog.feature:A device tab streams a device screen
 navigation/qt-shell-backlog.feature:Opening a folder*
 desktop/shell-host.feature:A screenshot taken without a display shows the app's window
 desktop/shell-host.feature:A screenshot of a desktop app that fails to start*
+desktop/shell-host.feature:A prompt link opened from another app reaches the running desktop
+desktop/shell-host.feature:A prompt link that starts the desktop waits for the MC's projects
 navigation/qt-shell-backlog.feature:The previous worktree shortcut works in the native composer
 navigation/qt-shell-backlog.feature:Thread number shortcuts work in the native desktop shell
 navigation/qt-scenarios.feature
