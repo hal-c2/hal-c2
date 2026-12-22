@@ -3,6 +3,7 @@ import { TextAttributes, type RGBA, type TextChunk } from "@opentui/core";
 
 import { clipCells } from "../format.ts";
 import { parseMarkdownTable, type MarkdownTable } from "../markdownTable.ts";
+import { parseThreadLink } from "../threadLinks.ts";
 import type { Palette } from "../theme.ts";
 
 // Styled text for `Shell.state`: a QML `Text { text: line }` renders any
@@ -70,8 +71,8 @@ const INLINE = new RegExp(
 const WINDOWS_DRIVE_PATH = /^[A-Za-z]:[\\/]/;
 
 /**
- * A link the terminal may open: the web, mail, or a path. A message's text is
- * untrusted, so any other scheme (`javascript:`, `data:`, `file:`) is no link,
+ * A link the terminal may open: the web, mail, a path, or a thread link (which
+ * the client opens itself). A message's text is untrusted, so any other scheme (`javascript:`, `data:`, `file:`) is no link,
  * nor a network path (`//host/share`, `\\host\share`): the terminal's opener
  * would reach that host, which may answer with the user's credentials.
  */
@@ -84,6 +85,7 @@ export function isSafeLink(url: string): boolean {
   // "scheme" (`d:alert(1)`) is not.
   if (WINDOWS_DRIVE_PATH.test(url.trim())) return true;
   const scheme = /^\s*([a-z][a-z0-9+.-]*):/i.exec(url)?.[1]?.toLowerCase();
+  if (scheme === "hal-c2") return parseThreadLink(url) !== null;
   return scheme === undefined || scheme === "http" || scheme === "https" || scheme === "mailto";
 }
 
