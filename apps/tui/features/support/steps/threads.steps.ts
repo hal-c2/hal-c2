@@ -733,10 +733,10 @@ step("a thread near the bottom right of the terminal", async (ctx: ThreadsWorld)
   await pressKey(ctx, "Ctrl+F");
   // The last thread whose title line is on screen (a card may be cut at the bottom).
   const onScreen = new Set(sidebar(ctx).lines.map((line) => line.key));
-  const rows = threadRows(ctx, sidebar(ctx).visibleRows).filter((row) => {
-    const titlePart = row.thread.section === "active" ? 1 : 0;
-    return sidebar(ctx).lines.some((line) => line.key === row.key && line.part === titlePart);
-  });
+  // Every card's title is its first line.
+  const rows = threadRows(ctx, sidebar(ctx).visibleRows).filter((row) =>
+    sidebar(ctx).lines.some((line) => line.key === row.key && line.part === 0),
+  );
   const last = rows.at(-1);
   if (!last || !onScreen.has(last.key)) throw new Error("no thread is on screen");
   ctx.subject = last.thread.title;
