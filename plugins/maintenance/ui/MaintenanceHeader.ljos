@@ -102,6 +102,13 @@ Rectangle {
             Layout.fillWidth: true
             spacing: 8
 
+            StatusIcon {
+                Layout.alignment: Align.VCenter
+                visible: header.status === "running" || header.status === "publishing" || header.publishing
+                agentState: "working"
+                size: Theme.icon.sm
+            }
+
             Text {
                 Layout.alignment: Align.VCenter
                 objectName: "maintenanceHeaderTitle"
