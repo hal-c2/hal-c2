@@ -141,10 +141,33 @@ pub fn reduced_transparency(engine: &Engine) -> bool {
 /// Calls `f` each time [`reduced_transparency`] changes (not now), for the
 /// theme to ask the window for its backdrop and transparency again.
 pub fn on_reduced_transparency(engine: &Engine, f: impl Fn(&Engine) + 'static) {
+    on_change(engine, reduced_transparency, f);
+}
+
+/// How much larger than its size the system asks for text to be drawn, 1
+/// for no change. Tracked.
+pub fn text_scale(engine: &Engine) -> f64 {
+    ljos::system::system_prefs(engine).font_scale
+}
+
+/// Calls `f` each time [`text_scale`] changes (not now), for the theme to
+/// give controls room for it.
+pub fn on_text_scale(engine: &Engine, f: impl Fn(&Engine) + 'static) {
+    on_change(engine, text_scale, f);
+}
+
+/// Calls `f` each time what `read` tracks gives another answer (not now).
+fn on_change<T: PartialEq + 'static>(
+    engine: &Engine,
+    read: impl Fn(&Engine) -> T + 'static,
+    f: impl Fn(&Engine) + 'static,
+) {
     let mut last = None;
     let _ = engine.effect(move |engine| {
-        let reduced = reduced_transparency(engine);
-        if last.replace(reduced).is_some_and(|was| was != reduced) {
+        let now = read(engine);
+        let changed = last.as_ref().is_some_and(|was| *was != now);
+        last = Some(now);
+        if changed {
             engine.untrack(|| f(engine));
         }
     });

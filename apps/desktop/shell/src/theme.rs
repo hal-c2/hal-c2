@@ -15,6 +15,7 @@
 //! the saved theme before the root is made and again whenever it changes.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -80,7 +81,7 @@ pub struct ThemeStore {
     type_ramp: Option<ObjectId>,
     #[qml(constant, readonly, object = "ThemeSpace")]
     space: Option<ObjectId>,
-    #[qml(constant, readonly, object = "ThemeSizes")]
+    #[qml(constant, readonly, object = "ThemeControls")]
     control: Option<ObjectId>,
     #[qml(constant, readonly, object = "ThemeSizes")]
     icon: Option<ObjectId>,
@@ -196,10 +197,19 @@ impl ThemeStore {
 /// theme's ([`roles::resolve`]). `None` where neither has one.
 pub fn drawn_color(engine: &Engine, role: &str) -> Option<Color> {
     let state = ThemeState::of(engine);
+    if let Some(&solved) = state.legible.borrow().get(role) {
+        return Some(solved);
+    }
     let file = state.file.borrow();
     let base = state.base.borrow();
     let light = Derived::of(&file, &base).appearance == "light";
-    roles::resolve(&file.resolved, &base.colors, light, role)
+    let color = roles::resolve(&file.resolved, &base.colors, light, role);
+    if let Some(color) = color
+        && roles::legible_ratio(role).is_some()
+    {
+        state.legible.borrow_mut().insert(role.to_owned(), color);
+    }
+    color
 }
 
 /// Whether theme.json is loaded (`Theme.loaded`).
@@ -265,6 +275,9 @@ struct ThemeState {
     watcher: RefCell<Option<RecommendedWatcher>>,
     tokens: RefCell<Option<tokens::Tokens>>,
     design_overrides: RefCell<Vec<(ObjectId, PropIndex, OverrideId)>>,
+    /// The roles solved for contrast ([`roles::legible_ratio`]), which every
+    /// field and button asks for, until the theme changes.
+    legible: RefCell<HashMap<String, Color>>,
     changes: Arc<Changes>,
 }
 
@@ -328,6 +341,7 @@ pub fn install(engine: &Engine, config_dir: Option<PathBuf>) {
     *state.path.borrow_mut() = path;
     Bridge::of(engine).watch(engine, "theme", apply_base_theme);
     platform_window::on_reduced_transparency(engine, show);
+    platform_window::on_text_scale(engine, show);
     if let Some(theme) = Bridge::of(engine).published(engine, "theme") {
         apply_base_theme(engine, &theme);
     }
@@ -795,10 +809,11 @@ fn fixed_width(family: String, installed: &[String]) -> String {
 /// Sets every property from the file and the base, and tells `palette`'s
 /// readers the colours may have changed.
 fn show(engine: &Engine) {
+    let state = ThemeState::of(engine);
+    state.legible.borrow_mut().clear();
     let Ok(obj) = engine.singleton::<ThemeStore>() else {
         return;
     };
-    let state = ThemeState::of(engine);
     let file = state.file.borrow();
     let base = state.base.borrow();
     let d = Derived::of(&file, &base);
@@ -827,7 +842,8 @@ fn show(engine: &Engine) {
         let monospace = is_monospace(&d.font_ui);
         let _ = cx.set(ThemeStore::MONOSPACE, monospace);
         if let Some(tokens) = &*state.tokens.borrow() {
-            tokens.apply_type(engine, d.font_scale, monospace);
+            let system = platform_window::text_scale(engine);
+            tokens.apply_type(engine, d.font_scale, system, monospace);
         }
         let _ = cx.set(ThemeStore::FONT_UI, atom(&d.font_ui));
         let _ = cx.set(ThemeStore::FONT_MONO, atom(&d.font_mono));
