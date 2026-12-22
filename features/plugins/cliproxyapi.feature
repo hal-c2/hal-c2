@@ -818,7 +818,7 @@ Feature: CLIProxyAPI
       And the page shows the "claude" key "sk-a…mnop"
       And the page shows the log line "POST /v1/messages 200"
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile @backlog-desktop @backlog-mobile
     Scenario: The page updates the proxy to a newer release and offers the way back
       Given the CLIProxyAPI page with the proxy running and CLIProxyAPI "8.1.36" released
       Then the page says CLIProxyAPI "8.1.36" is out and offers to update to it
