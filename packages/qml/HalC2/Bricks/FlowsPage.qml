@@ -296,7 +296,8 @@ Rectangle {
                     }
 
                     ShellEmptyState {
-                        anchors.fill: parent
+                        anchors.centerIn: parent
+                        width: Math.min(implicitWidth, parent.width - 2 * Theme.space.xl)
                         visible: flowList.count === 0
                         iconName: "git-fork"
                         title: qsTr("No flows yet")
@@ -588,25 +589,41 @@ Rectangle {
                 Layout.fillHeight: true
                 spacing: 0
 
-                NodeEditor {
-                    id: editor
-
+                // The open flow, or how to open one.
+                Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    visible: page.openFlowId.length > 0
-                    flowId: page.openFlowId
-                    nodes: page.model ? page.model.nodes : []
-                    edges: page.model ? page.model.edges : []
-                    nodeTypes: page.model ? page.model.nodeTypes : []
-                    run: page.run
-                    replies: page.model ? page.model.replies : ({})
-                    error: page.model ? page.model.error : ""
-                    pluginId: page.pluginId
-                    held: page.held
-                    touchTargets: page.touch
-                    pinchZoom: page.touch
-                    longPressAddMenu: page.touch
-                    tapToConnect: page.touch
+
+                    NodeEditor {
+                        id: editor
+
+                        anchors.fill: parent
+                        visible: page.openFlowId.length > 0
+                        flowId: page.openFlowId
+                        nodes: page.model ? page.model.nodes : []
+                        edges: page.model ? page.model.edges : []
+                        nodeTypes: page.model ? page.model.nodeTypes : []
+                        run: page.run
+                        replies: page.model ? page.model.replies : ({})
+                        error: page.model ? page.model.error : ""
+                        pluginId: page.pluginId
+                        held: page.held
+                        touchTargets: page.touch
+                        pinchZoom: page.touch
+                        longPressAddMenu: page.touch
+                        tapToConnect: page.touch
+                    }
+
+                    ShellEmptyState {
+                        anchors.centerIn: parent
+                        width: Math.min(implicitWidth, parent.width - 2 * Theme.space.xl)
+                        visible: page.openFlowId.length === 0
+                        iconName: "git-fork"
+                        title: qsTr("Open a flow")
+                        description: qsTr("Pick a flow to edit its nodes, or make a new one.")
+                        actionText: qsTr("New flow")
+                        onActionTriggered: page.askName("", "", newButton)
+                    }
                 }
 
                 Rectangle {
@@ -631,17 +648,6 @@ Rectangle {
                     held: page.held
                     grants: page.model ? (page.model.grants ?? []) : []
                     onEdited: (node, changes) => editor.update(node, changes)
-                }
-
-                ShellEmptyState {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    visible: page.openFlowId.length === 0
-                    iconName: "git-fork"
-                    title: qsTr("Open a flow")
-                    description: qsTr("Pick a flow to edit its nodes, or make a new one.")
-                    actionText: qsTr("New flow")
-                    onActionTriggered: page.askName("", "", newButton)
                 }
             }
 
@@ -702,6 +708,7 @@ Rectangle {
             spacing: Theme.space.sm
 
             Label {
+                Layout.fillHeight: true
                 text: nameBox.flowId.length === 0 ? qsTr("New flow") : nameBox.copy ? qsTr("Duplicate flow") : qsTr("Rename flow")
                 color: page.foreground
                 font.pixelSize: Theme.type.body.size
@@ -767,6 +774,7 @@ Rectangle {
 
             Label {
                 Layout.fillWidth: true
+                Layout.fillHeight: true
                 text: !deleteBox.target ? "" : deleteBox.reset ? qsTr("Reset %1 to the plugin's? Your changes and the nodes you added go.").arg(deleteBox.target.name) : qsTr("Delete %1? Its nodes and runs go with it.").arg(deleteBox.target.name)
                 color: page.foreground
                 wrapMode: Text.Wrap
