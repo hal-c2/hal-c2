@@ -1719,6 +1719,7 @@ plugins/cliproxyapi.feature: The page says why an instance of the plugin's was n
 plugins/cliproxyapi.feature: The page says why the proxy is not running
 plugins/cliproxyapi.feature: The page shows the proxy, its accounts, usage, keys and log
 plugins/cliproxyapi.feature: The page signs in by asking for the address the browser ended on
+plugins/cliproxyapi.feature: The page updates the proxy to a newer release and offers the way back
 plugins/keymaps.feature: Resetting keybindings removes every override
 plugins/plugin-catalog.feature: A member's MC plugins are listed once the cluster learns it
 plugins/plugin-catalog.feature: An unverified plugin asks for confirmation before it loads
