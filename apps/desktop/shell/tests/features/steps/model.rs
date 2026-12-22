@@ -3,7 +3,7 @@
 //! picker the composer controller publishes (`modelPicker`), and the message
 //! a send makes of the choice (features/composer/model-and-mode.feature).
 
-use hal_c2_shell::controllers::navigation::Navigation;
+use hal_c2_shell::controllers::navigation::{Navigation, Route};
 use ljos::prelude::Value as QmlValue;
 use serde_json::{Value, json};
 
@@ -11,7 +11,7 @@ use crate::brick::{Brick, Shown};
 use crate::harness::{Outcome, Q, Steps, at, show, text};
 use crate::steps::composer_picker;
 use crate::steps::keybinding::{describe_key_press, key_ran, set_key_focus};
-use crate::steps::settings::publish_providers;
+use crate::steps::settings::{publish_providers, save_elsewhere};
 use crate::steps::stream::{PROJECT, THREAD, look, look_at_thread};
 use crate::steps::turn::open_turn_thread;
 use crate::world::World;
@@ -234,6 +234,7 @@ fn effort_id(world: &World) -> String {
 }
 
 pub fn register(steps: &mut Steps) {
+    register_traits(steps);
     // The MC's providers.
     steps.step("a project with an open thread on Codex", |world, _, _| {
         world.mc.projects.insert(PROJECT.into(), project_row());
@@ -909,6 +910,244 @@ fn picker_steps(steps: &mut Steps) {
             },
         )
     });
+}
+
+/// The effort the composer shows now.
+fn effort_value(world: &World) -> String {
+    let id = effort_id(world);
+    composer(world)["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|option| option["id"] == json!(id))
+        .map(|option| text(&option["value"]))
+        .unwrap_or_default()
+}
+
+/// The effort `selection` sends with, empty when it names none.
+fn sent_effort(world: &World, selection: &Value) -> String {
+    let id = effort_id(world);
+    selection["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|option| option["id"] == json!(id))
+        .map(|option| text(&option["value"]))
+        .unwrap_or_default()
+}
+
+fn at_effort(model: &str, effort: &str) -> Value {
+    json!({"instanceId": "codex", "model": model,
+           "options": [{"id": "reasoningEffort", "value": effort}]})
+}
+
+/// The MC names `selection` as the default for new threads, in its
+/// settings and on the project's row.
+fn seed_default(world: &mut World, selection: Value) -> Outcome {
+    save_elsewhere(
+        &mut world.mc,
+        "defaultModelSelection",
+        selection.clone(),
+        false,
+    );
+    let mut row = world
+        .mc
+        .projects
+        .get(PROJECT)
+        .cloned()
+        .unwrap_or_else(project_row);
+    row["defaultModelSelection"] = selection;
+    world.mc.projects.insert(PROJECT.into(), row.clone());
+    let name = world.mc.name.clone();
+    world
+        .mc
+        .send_rows(&name, vec![json!([PROJECT, "project", row])]);
+    world.sync()
+}
+
+/// What the scenario's last send ran on.
+#[derive(Default)]
+struct LastSend(Value);
+
+/// The selection the turn `commands` sent runs on: the message's, or with
+/// none (nothing picked) the thread's own, which the MC runs.
+fn ran_on(world: &World, commands: &[Value]) -> Value {
+    match commands.last().map(|m| &m["modelSelection"]) {
+        Some(selection) if selection.is_object() => selection.clone(),
+        _ => world
+            .mc
+            .threads
+            .get(THREAD)
+            .map_or(Value::Null, |row| row["modelSelection"].clone()),
+    }
+}
+
+fn register_traits(steps: &mut Steps) {
+    // A newly chosen model starts with its own traits (upstream #36621).
+    steps.step(
+        "the current model uses high effort and another model has no remembered traits",
+        |world, _, _| {
+            let id = effort_id(world);
+            world.dispatch("composer.option.set", json!({"id": id, "value": "high"}))?;
+            world.wait_for_with(
+                |w| effort_value(w) == "high",
+                |w| format!("high effort; the composer shows {}", show(&composer(w))),
+            )
+        },
+    );
+    steps.step("the user switches to that other model", |world, _, _| {
+        world.dispatch(
+            "composer.model.select",
+            json!({"instanceId": "codex", "model": "gpt-5-codex"}),
+        )?;
+        world.wait_for_with(
+            |w| composer(w)["selectedModel"] == json!("gpt-5-codex"),
+            |w| format!("gpt-5-codex; the composer shows {}", show(&composer(w))),
+        )
+    });
+    steps.step(
+        "the composer uses the new model's defaults",
+        |world, _, _| {
+            // Every model here defaults to medium.
+            world.wait_for_with(
+                |w| effort_value(w) == "medium",
+                |w| format!("medium effort; the composer shows {}", show(&composer(w))),
+            )?;
+            let commands = send_turn(world)?;
+            let selection = commands
+                .last()
+                .map_or(Value::Null, |m| m["modelSelection"].clone());
+            let sent = sent_effort(world, &selection);
+            expect!(
+                selection["model"] == json!("gpt-5-codex") && (sent.is_empty() || sent == "medium"),
+                "the message runs with {}",
+                show(&selection)
+            );
+            Ok(())
+        },
+    );
+
+    // A thread saved without options keeps the model's (upstream #16546).
+    steps.step(
+        &format!("{Q} uses {Q} with no options of its own, and Settings default to high effort"),
+        |world, c, _| {
+            let mut providers = codex_and_claude();
+            providers[0] = provider(
+                "codex",
+                "codex",
+                "Codex",
+                &["gpt-5", "gpt-5-codex", &c[1]],
+                json!({}),
+            );
+            offer(world, providers)?;
+            seed_default(world, at_effort(&c[1], "high"))?;
+            update_thread(
+                world,
+                json!({"modelSelection": {"instanceId": "codex", "model": c[1]},
+                       "latestRunId": "run-0"}),
+            )?;
+            let model = c[1].clone();
+            world.wait_for_with(
+                move |w| composer(w)["selectedModel"] == json!(model),
+                |w| {
+                    format!(
+                        "the thread's model; the composer shows {}",
+                        show(&composer(w))
+                    )
+                },
+            )
+        },
+    );
+    steps.step(
+        &format!("the user reopens {Q} and sends a follow-up without touching the picker"),
+        |world, _, _| {
+            world.with::<Navigation, _>(|n, engine| n.open(engine, Route::Home))?;
+            world.pump()?;
+            let thread = format!("{}:{THREAD}", world.mc.environment_id);
+            look(world, &thread, true)?;
+            // Every model here defaults to medium.
+            world.wait_for_with(
+                |w| effort_value(w) == "medium",
+                |w| format!("medium effort; the composer shows {}", show(&composer(w))),
+            )?;
+            let commands = send_turn(world)?;
+            world.part::<LastSend>().0 = ran_on(world, &commands);
+            Ok(())
+        },
+    );
+    steps.step(
+        "the follow-up is sent with the model's own defaults",
+        |world, _, _| {
+            let selection = world.part::<LastSend>().0.clone();
+            let sent = sent_effort(world, &selection);
+            expect!(
+                selection["model"] == json!("gpt-6") && (sent.is_empty() || sent == "medium"),
+                "the follow-up runs with {}",
+                show(&selection)
+            );
+            Ok(())
+        },
+    );
+
+    // Seeded defaults never overwrite a started thread's pick (upstream #24619).
+    steps.step(
+        "a thread has already started with a chosen provider model and traits",
+        |world, _, _| {
+            update_thread(
+                world,
+                json!({"modelSelection": at_effort("gpt-5-codex", "low"),
+                       "latestRunId": "run-0",
+                       "runtime": {"status": "ready", "updatedAt": "2026-09-23T09:30:00Z"}}),
+            )?;
+            world.wait_for_with(
+                |w| {
+                    composer(w)["selectedModel"] == json!("gpt-5-codex") && effort_value(w) == "low"
+                },
+                |w| {
+                    format!(
+                        "gpt-5-codex at low; the composer shows {}",
+                        show(&composer(w))
+                    )
+                },
+            )
+        },
+    );
+    steps.step(
+        "default composer models are seeded or refreshed",
+        |world, _, _| {
+            let mut seeded = at_effort("claude-opus", "high");
+            seeded["instanceId"] = json!("claudeAgent");
+            seed_default(world, seeded)?;
+            let providers = world.mc.part::<Catalogue>().providers.clone();
+            offer(world, providers)?;
+            // The composer reads the thread's selection afresh.
+            world.with::<Navigation, _>(|n, engine| n.open(engine, Route::Home))?;
+            world.pump()?;
+            let thread = format!("{}:{THREAD}", world.mc.environment_id);
+            look(world, &thread, true)
+        },
+    );
+    steps.step(
+        "the started thread keeps its selected model and traits instead of being overwritten by the seeded default",
+        |world, _, _| {
+            let shown = composer(world);
+            expect!(
+                shown["selectedInstanceId"] == json!("codex")
+                    && shown["selectedModel"] == json!("gpt-5-codex")
+                    && effort_value(world) == "low",
+                "the composer shows {}",
+                show(&shown)
+            );
+            let commands = send_turn(world)?;
+            let selection = ran_on(world, &commands);
+            expect!(
+                selection["model"] == json!("gpt-5-codex") && sent_effort(world, &selection) == "low",
+                "the message runs with {}",
+                show(&selection)
+            );
+            Ok(())
+        },
+    );
 }
 
 fn picker_popup_open(world: &World, brick: &Brick, picker: ljos::prelude::ObjectId) -> bool {

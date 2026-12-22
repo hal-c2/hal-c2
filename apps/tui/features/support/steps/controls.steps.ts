@@ -1026,3 +1026,94 @@ step(
 step("settings open", async (ctx: World) => {
   expect(ctx.dispatched!.map((entry) => entry.action)).toContain("settings.open");
 });
+
+// --- A model's own traits (upstream #36621, #16546) ------------------------
+
+const effortOf = (selection: { options?: ReadonlyArray<{ id: string; value: unknown }> }) =>
+  selection.options?.find((option) => option.id === "reasoningEffort")?.value;
+
+step(
+  "the current model uses high effort and another model has no remembered traits",
+  async (ctx: World) => {
+    // GPT-5 Codex at high; GPT-5, whose default is medium, was never given options.
+    await updateThread(ctx, (detail) => ({
+      ...detail,
+      modelSelection: {
+        instanceId: "codex",
+        model: "gpt-5-codex",
+        options: [{ id: "reasoningEffort", value: "high" }],
+      } as unknown as OrchestrationThread["modelSelection"],
+    }));
+    expect(composer(ctx)).toMatchObject({ selectedModel: "gpt-5-codex", effort: "high" });
+  },
+);
+
+step("the user switches to that other model", async (ctx: World) => {
+  await openModelPicker(ctx);
+  const option = flattenModelOptions(PROVIDERS).find((candidate) => candidate.model === "gpt-5");
+  await chooseInPicker(ctx, option!.label);
+});
+
+step("the composer uses the new model's defaults", async (ctx: World) => {
+  expect(composer(ctx)).toMatchObject({ selectedModel: "gpt-5", effort: "medium" });
+  const { model } = await sendNextTurn(ctx);
+  expect(model).toMatchObject({ instanceId: "codex", model: "gpt-5" });
+  expect([undefined, "medium"] as unknown[]).toContain(effortOf(model));
+});
+
+/** GPT-6 on Codex, its effort defaulting to medium like GPT-5's. */
+const withGpt6 = () => {
+  const [codex, ...rest] = PROVIDERS as unknown as [ServerProvider, ...ServerProvider[]];
+  const gpt5 = codex.models[0]!;
+  return [
+    { ...codex, models: [...codex.models, { ...gpt5, slug: "gpt-6", name: "GPT-6" }] },
+    ...rest,
+  ] as unknown as ReadonlyArray<ServerProvider>;
+};
+
+interface SavedWorld extends ControlsWorld {
+  /** Reopens the saved thread with the scenario's settings. */
+  reopen?: () => Promise<void>;
+  /** What the follow-up was sent with. */
+  followUp?: Awaited<ReturnType<typeof sendNextTurn>>["model"];
+}
+
+step(
+  "{string} uses {string} with no options of its own, and Settings default to high effort",
+  async (ctx: SavedWorld, threadId: string, slug: string) => {
+    const high = {
+      instanceId: "codex",
+      model: slug,
+      options: [{ id: "reasoningEffort", value: "high" }],
+    };
+    const detail = {
+      ...thread(),
+      id: threadId,
+      modelSelection: { instanceId: "codex", model: slug },
+    } as unknown as OrchestrationThread;
+    ctx.reopen = () =>
+      restartClient(ctx, {
+        detail,
+        providers: withGpt6(),
+        shellSnapshot: shell(undefined, [{ ...project, defaultModelSelection: high }] as never),
+        getServerConfig: async () =>
+          ({ settings: { ...DEFAULT_SERVER_SETTINGS, defaultModelSelection: high } }) as never,
+      });
+    await ctx.reopen();
+    expect(composer(ctx).selectedModel).toBe(slug);
+  },
+);
+
+step(
+  "the user reopens {string} and sends a follow-up without touching the picker",
+  async (ctx: SavedWorld) => {
+    await ctx.reopen!();
+    expect(composer(ctx).effort).toBe("medium");
+    ctx.followUp = (await sendNextTurn(ctx)).model;
+  },
+);
+
+step("the follow-up is sent with the model's own defaults", async (ctx: SavedWorld) => {
+  expect(ctx.followUp).toMatchObject({ instanceId: "codex", model: "gpt-6" });
+  expect([undefined, "medium"] as unknown[]).toContain(effortOf(ctx.followUp!));
+});
