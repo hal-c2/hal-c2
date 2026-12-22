@@ -1294,6 +1294,8 @@ defmodule HalC2.Steps.Platform.EventStore do
 
   step "a thread was renamed and then visited", context do
     id = World.thread_id(context, "main")
+    # A thread is marked unread back to its latest finished turn.
+    World.add_run(context, "main", "completed", World.iso_from_now(-60_000))
 
     {:ok, %{"sequence" => renamed}} =
       dispatch(%{"type" => "thread.metadata.update", "threadId" => id, "title" => "Renamed"})
