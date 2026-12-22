@@ -4,8 +4,8 @@
 # make a run pass: fix the regression.
 composer/model-and-mode.feature: A model picked in the composer runs the next turn however it starts [another agent sends a message to the thread]
 composer/model-and-mode.feature: A model picked in the composer runs the next turn however it starts [the user answers the agent's question]
-composer/model-and-mode.feature: A newly chosen model starts with its own traits
 composer/model-and-mode.feature: A new thread says which permissions its first message uses
+composer/model-and-mode.feature: A newly chosen model starts with its own traits
 composer/model-and-mode.feature: A started thread always names its permissions
 composer/model-and-mode.feature: The phone's back leaves the permissions menu before the model control
 composer/model-and-mode.feature: Typing after choosing a new thread's permissions writes the prompt
