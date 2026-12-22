@@ -65,6 +65,7 @@ Item {
             Layout.alignment: Qt.AlignHCenter
             Layout.topMargin: Theme.space.sm
             Layout.maximumWidth: 360
+            Layout.fillWidth: true
             text: root.title
             color: Theme.palette.color("ink", "#f2f3f5")
             font.pixelSize: Theme.type.title.size
