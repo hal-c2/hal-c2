@@ -431,7 +431,7 @@ Feature: Subscription limits
   # Upstream #17061: a complete weekly or monthly period with no usage percentage now reads as
   # unused; an incomplete, unsupported or invalid period still reports no limits. Replaces the
   # scenario above once the MC and the clients carry it.
-  @mc @shared @plugin-grok @priority-low @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @plugin-grok @priority-low @backlog-desktop @backlog-mobile
   Scenario Outline: A Grok account with no metered usage yet shows its billing period unused
     Given Grok is signed in with a subscription and has not used any metered credit yet
     And xAI reports <period> without a usage percentage

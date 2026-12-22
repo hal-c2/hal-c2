@@ -24,6 +24,7 @@ import {
   OrchestrationV2Checkpoint,
   OrchestrationV2CheckpointScope,
   OrchestrationV2Command,
+  OrchestrationV2LimitRecovery,
   OrchestrationV2LimitRecoveryUpdate,
   OrchestrationV2DomainEvent,
   OrchestrationV2ProviderCapabilities,
@@ -1055,6 +1056,19 @@ it("keeps a delegated result's worker thread, title and result on its notificati
     workerThreadId: "worker",
     workerTitle: "Tax tests",
     detail: "12 tests added",
+  });
+});
+
+describe("a stored limit recovery choice", () => {
+  const decode = Schema.decodeUnknownSync(OrchestrationV2LimitRecovery);
+  const stored = { runId: "run:limited", resetAt: "2026-09-20T21:00:00.000Z", autoResume: true };
+  // Clients tell a choice the MC will carry out from one an agent switch ended.
+  it("keeps the agent it was made for", () => {
+    expect(decode({ ...stored, instanceId: "claude" })).toEqual({
+      ...stored,
+      instanceId: "claude",
+    });
+    expect(decode({ ...stored, instanceId: null })).toEqual({ ...stored, instanceId: null });
   });
 });
 

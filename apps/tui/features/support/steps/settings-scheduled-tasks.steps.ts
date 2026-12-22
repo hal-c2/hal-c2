@@ -50,6 +50,8 @@ interface TasksWorld extends SettingsWorld {
   fakeTasks?: FakeTasks;
   /** A webhook task's URL before the user rotated it. */
   oldHookUrl?: string;
+  /** Projects whose folder is outside any Git repository (`ScheduledTasks.outside_git?/1`). */
+  outsideGit?: Set<string>;
 }
 
 const words = (text: string) => text.replace(/\s+/g, " ");
@@ -101,6 +103,12 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
         : keeps
           ? (stored?.threadId ?? null)
           : null;
+    // A new worktree asked for outside Git is saved as the project's folder
+    // (`ScheduledTasks.in_project_folder/2`): there is no repository to make one of.
+    const asked = fields.workspaceStrategy as { type?: string } | undefined;
+    if (asked?.type === "worktree" && ctx.outsideGit?.has(String(fields.projectId))) {
+      fields.workspaceStrategy = { type: "root" };
+    }
     const task = {
       lastRunStatus: "never",
       lastRunError: null,
@@ -1155,6 +1163,70 @@ step("the editor shows the task's new webhook URL", async (ctx: TasksWorld) => {
   expect(unwrapped(ctx)).not.toContain(ctx.oldHookUrl!);
   expect(statusLine(ctx).kind).toBe("success");
   expect(statusLine(ctx).text).toContain("Webhook URL rotated.");
+});
+
+// --- a refused send keeps its reason (upstream #32115) ---------------------------------------
+
+step("the local time zone of the MC is used for times of day", () => {});
+
+step("a scheduled task requests a fresh session in its bound thread", (ctx: TasksWorld) => {
+  seed(
+    ctx,
+    task("task-fresh", "Check CI", "demo", { threadId: "t1", threadMode: "fresh_session" }),
+  );
+});
+
+// What the MC stores when a due send is refused (`Handoff.too_big/1`, in `lastRunError`).
+const TOO_BIG =
+  "This message does not fit in the model's context window, even in a new conversation: its text takes about 1250 tokens, and 750 of the 1000 are free once the agent has room to work. Shorten it.";
+
+step("the MC refuses the send", async (ctx: TasksWorld) => {
+  const tasks = stored(ctx);
+  tasks[0] = { ...tasks[0]!, lastRunStatus: "failed", lastRunError: TOO_BIG } as ScheduledTask;
+  mc(ctx).emitScheduledTasks([...tasks]);
+  await settle(ctx);
+});
+
+step(
+  "the task's last error still gives the specific reason when reopened",
+  async (ctx: TasksWorld) => {
+    // Leave the page and open it again: the MC's list is read anew.
+    await openTasks(ctx);
+    await pressKey(ctx, "Esc");
+    await settle(ctx);
+    await openTasks(ctx);
+    const lines = words(taskLines(ctx, "Check CI").join(" "));
+    expect(lines).toContain("Last error: This message does not fit in the model's context window");
+    expect(await paneWords(ctx)).toContain("does not fit in the model's context window");
+  },
+);
+
+// --- a new worktree outside Git runs in the project folder (upstream #36821) -------------------
+
+step("a project folder is outside any Git repository", (ctx: TasksWorld) => {
+  ctx.outsideGit = new Set(["demo"]);
+});
+
+step("the user saves a scheduled task requesting a new worktree", async (ctx: TasksWorld) => {
+  await newTask(ctx);
+  // A new task starts in a new worktree.
+  await chooseWorkspace(ctx, "A new worktree");
+  await save(ctx);
+  expect(mc(ctx).callsTo("scheduledTasks.upsert")).toHaveLength(1);
+});
+
+step("the task is saved to run in the project folder", (ctx: TasksWorld) => {
+  expect(savedTask(ctx).workspaceStrategy).toEqual({ type: "root" });
+});
+
+step("its runs start there", async (ctx: TasksWorld) => {
+  // Reopened, the editor says the task runs in the project checkout, and offers no base
+  // branch to make a worktree from.
+  await chooseRow(ctx, "Check Sentry");
+  const page = words(pageText(ctx));
+  expect(page).toContain("Runs in The project checkout");
+  expect(page).not.toContain("Base branch");
+  expect(await paneWords(ctx)).toContain("Runs in The project checkout");
 });
 
 // Upstream #30326: where a task's runs go is chosen in the editor.

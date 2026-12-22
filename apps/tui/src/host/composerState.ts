@@ -111,6 +111,7 @@ import type { Selection } from "../sidebar.logic.ts";
 import type { Store } from "../store.ts";
 import { fitHint } from "../keymap.ts";
 import { THEME, type Palette } from "../theme.ts";
+import { promptAfter } from "../rewind.ts";
 import { isWorking } from "../timeline.ts";
 import { derivePendingUserInputs } from "../userInput.ts";
 import { composerSurfaceWidth, type TuiMode } from "./layoutState.ts";
@@ -163,7 +164,7 @@ export interface ComposerOptions {
   /** How the picker's hint spells the chord that runs `action` there (keymap.json included); null when none does. */
   readonly selectKey?: (action: string) => string | null;
   /** The agent's open question (not set aside), which the composer answers. */
-  readonly question?: () => { readonly visibleOptions: number } | null;
+  readonly question?: () => { readonly visibleOptions: number; readonly primary: string } | null;
   /** Attachment chips carry an 8×3 preview (the terminal draws inline images). */
   readonly inlineImages?: boolean;
   readonly palette?: Palette;
@@ -260,7 +261,10 @@ export interface TuiComposerState {
   readonly placeholder: string;
   readonly canSend: boolean;
   readonly isRunning: boolean;
+  /** A send is on its way, from any draft: the composer takes no other until it lands. */
   readonly isSendBusy: boolean;
+  /** The shown draft's own send is on its way (the timeline's "Sending…"). */
+  readonly isSending: boolean;
   readonly pendingApprovalCount: number;
   readonly pendingUserInputCount: number;
   readonly primaryAction: "Send" | "Stop" | "Submit answer";
@@ -468,6 +472,11 @@ export interface PickRequest {
   readonly returnMode?: TuiMode;
   /** A search field above the options: typing narrows them by label and description. */
   readonly searchable?: boolean;
+  /**
+   * A search that is prose, not a pick: the menu closes and the query stays in
+   * the draft after its trigger character, as typed.
+   */
+  readonly leaves?: (query: string) => boolean;
   /** What the list reads when a search leaves nothing ("nothing to choose" unless given). */
   readonly noMatchText?: string;
   /** Listed last while the search field is empty, and never found by a search. */
@@ -531,6 +540,25 @@ export interface Composer {
     /** The draft holds text or an image (an empty one is not listed in the sidebar). */
     readonly hasContent: boolean;
   } | null;
+  /** What "Edit from here" asks of the composer. */
+  readonly rewind: {
+    /** The thread's provider cannot forget what came after the rewind point. */
+    readonly forgetsHistory: (instanceId: string | undefined) => boolean;
+    /** An image is still being read or decoded into a prompt. */
+    readonly pending: () => boolean;
+    /** The images the thread's prompt holds. */
+    readonly attachments: (threadId: string) => number;
+    /** Add a rewound message's prompt (after what the prompt holds) and images to the thread's draft. */
+    readonly restore: (
+      threadId: string,
+      prompt: string,
+      images: ReadonlyArray<{
+        readonly name: string;
+        readonly mimeType: string;
+        readonly bytes: Uint8Array;
+      }>,
+    ) => Promise<void>;
+  };
   /** Re-derive after a store change (selection, detail, shell). */
   readonly sync: () => void;
   /** Re-derive after a layout change (compact footer). */
@@ -878,6 +906,8 @@ export function createComposer(options: ComposerOptions): Composer {
   /** Set by Ctrl+Up / Ctrl+Down; null follows the text. */
   let rowsOverride: number | null = null;
   let replyPending = false;
+  /** The draft whose send `replyPending` waits on. */
+  let replyKey: string | null = null;
   /** Why the last send to a thread was refused, by draft key, until it is sent again. */
   const sendFailures = new Map<string, string>();
   /** Why the MC refused the last Resume of a thread, by draft key, until the thread moves on. */
@@ -1279,6 +1309,7 @@ export function createComposer(options: ComposerOptions): Composer {
           (draft.citations?.length ?? 0) > 0),
       isRunning: working,
       isSendBusy: replyPending || createPending,
+      isSending: (replyPending && replyKey === key) || (createPending && key === NEW_TARGET),
       pendingApprovalCount,
       pendingUserInputCount,
       // The legacy footer lets Stop win, which hides Submit answer behind a
@@ -1338,7 +1369,7 @@ export function createComposer(options: ComposerOptions): Composer {
         showOptions,
         primary: answering
           ? styled(
-              chunk("▸ Submit answer", { fg: palette.accent }),
+              chunk(`▸ ${question?.primary ?? "Submit answer"}`, { fg: palette.accent }),
               chunk(" ⏎", { fg: palette.dim }),
             )
           : working
@@ -1509,7 +1540,7 @@ export function createComposer(options: ComposerOptions): Composer {
     const viewport = options.popover?.() ?? { width: 80, maxRows: 10 };
     const labelRoom = Math.max(8, viewport.width - 6);
     // A searchable list's field takes a row of the budget too.
-    const searchRow = current.request?.searchable ? 1 : 0;
+    const searchRow = isSearchable(current) ? 1 : 0;
     const window = Math.max(1, Math.floor((viewport.maxRows - searchRow) / rowsPerOption(current)));
     const start = Math.min(
       Math.max(0, current.index - Math.floor(window / 2)),
@@ -1555,12 +1586,14 @@ export function createComposer(options: ComposerOptions): Composer {
             ...(disabled ? { disabled } : {}),
           })),
           index: picker.index,
-          searchable: picker.request?.searchable === true,
+          searchable: isSearchable(picker),
           query: picker.query ?? "",
           emptyText:
-            picker.query && picker.request?.noMatchText
-              ? picker.request.noMatchText
-              : "nothing to choose",
+            picker.query && picker.kind === "model"
+              ? "No models found"
+              : picker.query && picker.request?.noMatchText
+                ? picker.request.noMatchText
+                : "nothing to choose",
           rows: selectRows(picker),
         }
       : {
@@ -1576,16 +1609,30 @@ export function createComposer(options: ComposerOptions): Composer {
           emptyText: "nothing to choose",
           rows: [],
         };
+  /**
+   * The model picker is searchable once it has models to search (and while a search
+   * finds none); a choice picker when its asker says so.
+   */
+  const isSearchable = (shown: Picker) =>
+    shown.kind === "model"
+      ? shown.status === "ready" || (shown.query ?? "") !== ""
+      : shown.request?.searchable === true;
   const pickerRows = () =>
     picker
       ? Math.max(picker.options.length, 1) * rowsPerOption(picker) +
         3 +
-        (picker.request?.searchable ? 1 : 0)
+        (isSearchable(picker) ? 1 : 0)
       : 0;
   /** Narrow a searchable menu to the options whose label or description holds the query. */
   const searchMenu = (query: string) => {
     const spec = picker?.request;
     if (!picker || !spec?.searchable) return;
+    if (spec.leaves?.(query)) {
+      closePicker();
+      setDraft(target(), (draft) => ({ ...draft, text: `${draft.text}${query}` }));
+      options.onTextCompleted?.(draftFor(target()).text);
+      return;
+    }
     const needle = query.trim().toLowerCase();
     const matches = spec.options
       .filter(
@@ -1728,16 +1775,41 @@ export function createComposer(options: ComposerOptions): Composer {
   // The providers whose older models the open model picker lists, and whether it lists the hidden ones.
   let legacyShown = new Set<string>();
   let hiddenShown = false;
-  const modelPickerOptions = (models: ReadonlyArray<ModelOption>): SelectOption[] =>
-    modelPickerRows(models, legacyShown, settings, hiddenShown).map((row) => {
+  // What the model search holds; searching lists every model, older and hidden ones included.
+  let modelQuery = "";
+  const modelOptionRow = (
+    option: ModelOption,
+    marks: { favorite: boolean; hidden: boolean },
+  ): SelectOption => {
+    const source = option.sourceLabel ?? option.providerLabel;
+    return {
+      label: marks.favorite ? `★ ${option.label}` : option.label,
+      description: marks.hidden ? `${source} · hidden` : source,
+      value: JSON.stringify({ instanceId: option.instanceId, model: option.model }),
+    };
+  };
+  const modelPickerOptions = (models: ReadonlyArray<ModelOption>): SelectOption[] => {
+    const needle = modelQuery.trim().toLowerCase();
+    if (needle !== "") {
+      return models
+        .filter((option) =>
+          [option.label, option.model, option.sourceLabel ?? "", option.providerLabel].some(
+            (text) => text.toLowerCase().includes(needle),
+          ),
+        )
+        .map((option) =>
+          modelOptionRow(option, {
+            favorite: isModelFavorite(settings, option.instanceId, option.model),
+            hidden: isModelHidden(settings, option.instanceId, option.model),
+          }),
+        );
+    }
+    return modelPickerRows(models, legacyShown, settings, hiddenShown).map((row) => {
       if (row.kind === "model") {
-        return {
-          label: row.favorite ? `★ ${row.option.label}` : row.option.label,
-          description: row.hidden
-            ? `${row.option.providerLabel} · hidden`
-            : row.option.providerLabel,
-          value: JSON.stringify({ instanceId: row.option.instanceId, model: row.option.model }),
-        };
+        return modelOptionRow(row.option, {
+          favorite: row.favorite === true,
+          hidden: row.hidden === true,
+        });
       }
       if (row.kind === "hiddenModels") {
         return {
@@ -1752,6 +1824,20 @@ export function createComposer(options: ComposerOptions): Composer {
         value: JSON.stringify({ legacy: row.instanceId }),
       };
     });
+  };
+  const searchModels = (query: string) => {
+    modelQuery = query;
+    updatePicker("model", (current) => {
+      const options = modelPickerOptions(modelOptions);
+      return {
+        ...current,
+        query,
+        options,
+        index: 0,
+        status: options.length > 0 ? "ready" : "empty",
+      };
+    });
+  };
   /** Rebuild the open model picker's rows, the highlight staying on the same row when it is still listed. */
   const refreshModelPicker = (focus?: string) => {
     updatePicker("model", (current) => {
@@ -1820,6 +1906,7 @@ export function createComposer(options: ComposerOptions): Composer {
     if (toggles("model")) return;
     if (!newDraft && !openPage() && !selectedDetail()) return;
     const selection = activeModel();
+    modelQuery = "";
     openPicker({
       kind: "model",
       title: "model",
@@ -2786,6 +2873,7 @@ export function createComposer(options: ComposerOptions): Composer {
     sendFailures.delete(key);
     resumeRefusals.delete(key);
     replyPending = true;
+    replyKey = key;
     store.setStatus("Sending reply…", "busy");
     publish();
     // An MC that keeps no selection revision takes a message's model into the thread
@@ -2894,6 +2982,7 @@ export function createComposer(options: ComposerOptions): Composer {
     sendFailures.delete(key);
     resumeRefusals.delete(key);
     replyPending = true;
+    replyKey = key;
     publish();
     void track(
       page
@@ -3353,7 +3442,8 @@ export function createComposer(options: ComposerOptions): Composer {
   const typedTrigger = (before: string, text: string): "/" | "$" | "@" | null => {
     if (text.length !== before.length + 1 || !text.startsWith(before)) return null;
     const typed = text.at(-1);
-    if (typed === "/") return before === "" ? "/" : null;
+    // A slash after other text still opens a menu, of skills (see `midLine`).
+    if (typed === "/") return before === "" || /\s$/.test(before) ? "/" : null;
     if (typed !== "$" && typed !== "@") return null;
     return before === "" || /\s$/.test(before) ? typed : null;
   };
@@ -3373,6 +3463,8 @@ export function createComposer(options: ComposerOptions): Composer {
    * files, each in a searchable picker. Esc leaves the character as typed.
    */
   const openTriggerPicker = (trigger: "/" | "$" | "@") => {
+    // A "/" after other text on the draft (not its start) searches skills by name.
+    const midLine = trigger === "/" && draftFor(target()).text.trim() !== "/";
     const model = activeModel();
     const entry = providers.find((candidate) => candidate.instanceId === model?.instanceId);
     if (trigger === "@") {
@@ -3432,7 +3524,7 @@ export function createComposer(options: ComposerOptions): Composer {
     ) {
       foldersAsked.set(folder, { reading: true, kept: false, stands: Infinity });
       const own =
-        trigger === "/"
+        trigger === "/" && !midLine
           ? (withUsageLimitsCommands([entry], usageSources)[0]?.slashCommands ?? []).length > 0
           : (entry.skills ?? []).some((skill) => skill.enabled);
       const waits = !own && !hasFolder(entry, cwd);
@@ -3466,6 +3558,31 @@ export function createComposer(options: ComposerOptions): Composer {
       if (waits) return;
     }
     const provider = entry ? providerInFolder(entry, cwd) : undefined;
+    if (midLine) {
+      // Mid-sentence "/thread" or "/tmp" is prose until it starts a skill's name
+      // (the desktop's rule), so what is not a name's start stays as typed.
+      const skills = (provider?.skills ?? []).filter((skill) => skill.enabled);
+      if (skills.length === 0) return;
+      const named = (query: string) => {
+        const wanted = query.toLowerCase().replace(/^skill:/, "");
+        return (
+          skills.some((skill) => skill.name.toLowerCase().startsWith(wanted)) ||
+          (query.length >= 3 && "skill:".startsWith(query.toLowerCase()))
+        );
+      };
+      pick({
+        title: "skills",
+        searchable: true,
+        leaves: (query) => query !== "" && !named(query),
+        options: skills.map((skill) => ({
+          label: `/skill:${skill.name}`,
+          description: skill.shortDescription ?? skill.description ?? "",
+          value: skill.name,
+        })),
+        onChoose: (name) => completeTrigger("/", `$${name}`),
+      });
+      return;
+    }
     if (trigger === "/") {
       // A provider whose limits the MC knows also answers "/usage-limits" (here, not in a turn).
       const commands =
@@ -3495,6 +3612,12 @@ export function createComposer(options: ComposerOptions): Composer {
     pick({
       title: "skills",
       searchable: true,
+      // A price ("$5") is text: a digit starts a skill search only when a skill's name does.
+      leaves: (query) =>
+        /^\d/.test(query) &&
+        !(provider?.skills ?? []).some(
+          (skill) => skill.enabled && skill.name.toLowerCase().startsWith(query.toLowerCase()),
+        ),
       options: (provider?.skills ?? [])
         .filter((skill) => skill.enabled)
         .map((skill) => ({
@@ -3940,7 +4063,10 @@ export function createComposer(options: ComposerOptions): Composer {
         return changeModelPreference("hidden");
       case "select.query.set": {
         const query = field(payload, "query");
-        if (typeof query === "string") searchMenu(query);
+        if (typeof query === "string") {
+          if (picker?.kind === "model") searchModels(query);
+          else searchMenu(query);
+        }
         return true;
       }
       default:
@@ -4005,6 +4131,32 @@ export function createComposer(options: ComposerOptions): Composer {
             hasContent: drafts.has(NEW_TARGET),
           }
         : null,
+    rewind: {
+      forgetsHistory: (instanceId) =>
+        providers.some(
+          (provider) =>
+            provider.instanceId === instanceId && provider.supportsConversationRollback === false,
+        ),
+      pending: () => imageLoads > 0,
+      attachments: (threadId) => draftFor(threadTarget(threadId)).images.length,
+      restore: async (threadId, prompt, images) => {
+        const key = threadTarget(threadId);
+        setDraft(key, (draft) => ({ ...draft, text: promptAfter(draft.text, prompt) }));
+        imageLoads += images.length;
+        for (const file of images) {
+          try {
+            addImage(
+              key,
+              await prepareComposerImageBytes(file.name, file.mimeType, file.bytes, decode),
+            );
+          } catch (error) {
+            store.setStatus(`${file.name}: ${errorText(error)}`, "warning");
+          } finally {
+            imageLoads = Math.max(0, imageLoads - 1);
+          }
+        }
+      },
+    },
     sync,
     relayout: publish,
     chromeRows: (overlay) =>
