@@ -291,6 +291,13 @@ Feature: Planner
       When the user focuses the group "To do" on "All tasks" and presses Space
       Then "API" is hidden until the user presses Space again
 
+    # The terminal sorts from the view's menu, which has no column headings.
+    @desktop @mobile
+    Scenario: The list sorts by a column from the keyboard
+      Given the plan has "API"
+      When the user focuses the heading "due" on "All tasks" and presses Enter
+      Then the list is sorted by "due" until the user presses Enter again
+
     @desktop @mobile @tui
     Scenario: The list scrolls sideways to columns wider than it
       Given the view "All tasks" shows every field

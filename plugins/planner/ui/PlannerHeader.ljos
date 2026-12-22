@@ -148,6 +148,17 @@ Rectangle {
             Layout.fillWidth: true
             spacing: 8
 
+            // Turns while the agent runs or an apply is under way, and breathes while
+            // the run waits for a free agent.
+            StatusIcon {
+                Layout.alignment: Align.VCenter
+                visible: header.status === "queued" || header.status === "running" || header.applying
+                name: "circle-dashed"
+                motion: header.status === "queued" ? "pulse" : "spin"
+                size: Theme.icon.sm
+                color: header.status === "queued" ? header.muted : Theme.palette.color("info", "#3b82f6")
+            }
+
             Text {
                 Layout.alignment: Align.VCenter
                 objectName: "plannerHeaderTitle"
