@@ -115,6 +115,7 @@ mod snap_shot;
 mod snap_shot_parity_prop;
 mod snap_shot_prop;
 mod snap_shot_take_over_prop;
+mod snooze_menus;
 mod snooze_options_prop;
 mod source_control;
 mod terminals;
