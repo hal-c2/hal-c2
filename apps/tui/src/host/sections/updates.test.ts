@@ -201,6 +201,33 @@ describe("TUI server update scope gating", () => {
     expect(palette.commands.some((c) => c.id === "update.notice.open")).toBe(true);
   });
 
+  it("keeps a known Update offer across a reconnection while the new session read is out", async () => {
+    const { fake, host } = bootUpdates({
+      sessionScopes: [
+        "orchestration:read",
+        "orchestration:operate",
+        "access:write",
+        "terminal:operate",
+      ],
+      holdSession: true,
+    });
+    await host.settled();
+    fake.settings.answerSessions();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const asked = fake.settings.session.asked;
+
+    // The connection drops and comes back: the server is read again, the session too.
+    fake.connect();
+    await host.settled();
+    expect(fake.settings.session.asked).toBeGreaterThan(asked);
+    const notice = host.state.get("updateNotice") as TuiUpdateNotice | null;
+    expect(notice?.pending).toBeUndefined();
+    expect(notice?.text).toContain('Update it: ^K, "Updates".');
+    host.dispatch("palette.open");
+    const palette = host.state.get("palette") as { commands: ReadonlyArray<{ id: string }> };
+    expect(palette.commands.some((c) => c.id === "update.notice.open")).toBe(true);
+  });
+
   it("asks again on reopening while an earlier opening's read is out, and drops that read's failure", async () => {
     const { fake, host } = bootUpdates({
       sessionScopes: ["orchestration:read", "orchestration:operate", "access:write"],

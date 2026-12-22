@@ -106,6 +106,8 @@ export function createUpdateNotice(ctx: {
   };
   /** Counts checks: a session read belongs to the check that asked it. */
   let checking = 0;
+  /** The scopes the last session read answered, and the machine it was for. */
+  let knownScopes: { machineId: string; scopes: ReadonlyArray<string> } | null = null;
   const check = () => {
     const appVersion = ctx.appVersion;
     if (appVersion === null) return;
@@ -159,7 +161,9 @@ export function createUpdateNotice(ctx: {
           offer(null, false);
           return;
         }
-        offer(null, true);
+        // A reconnection keeps the offer the last read made while it asks again.
+        const known = knownScopes?.machineId === machineId ? knownScopes.scopes : null;
+        offer(known, known === null);
         const read = ctx.client.getSessionScopes().then(
           (scopes) => scopes,
           () => null,
@@ -167,7 +171,9 @@ export function createUpdateNotice(ctx: {
         // Not tracked in `pending`: the read can take minutes, and nothing waits on it.
         void read.then((scopes) => {
           // A newer check, or a dismissal, has the notice now.
-          if (mine === checking && current?.machineId === machineId) offer(scopes, false);
+          if (mine !== checking) return;
+          if (scopes !== null) knownScopes = { machineId, scopes };
+          if (current?.machineId === machineId) offer(scopes, false);
         });
       },
       () => {
