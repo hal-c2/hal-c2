@@ -68,6 +68,26 @@ defmodule HalC2.SettingsSharedTest do
              %{"keybindings" => %{"at" => 1, "by" => "b"}}
   end
 
+  # Review of hal-c2#3641: every client reads a held list as at least one option, so a
+  # member's list no client can read is not taken up, and a hand-edited one is not shared.
+  test "snooze options no client can read are neither taken from a member nor shared" do
+    options = [%{"kind" => "after", "minutes" => 120}]
+    nine = List.duplicate(%{"kind" => "after", "minutes" => 60}, 9)
+
+    for bad <- [[], nine, [%{"kind" => "at", "day" => "someday", "time" => "09:00"}], "soon"] do
+      assert Shared.sanitize(%{"snoozeOptions" => record(1, "b", bad)}) == %{}
+
+      held = %{"snoozeOptions" => record(1, "b", options)}
+      assert Shared.local(held, %{"snoozeOptions" => bad}, ["snoozeOptions"], 2, "a") == held
+    end
+
+    assert Shared.sanitize(%{"snoozeOptions" => record(1, "b", options)}) ==
+             %{"snoozeOptions" => record(1, "b", options)}
+
+    assert Shared.sanitize(%{"snoozeOptions" => %{"at" => 1, "by" => "b"}}) ==
+             %{"snoozeOptions" => %{"at" => 1, "by" => "b"}}
+  end
+
   test "a local write is stamped after everything seen, and only where the value changed" do
     records = %{"defaultRuntimeMode" => record(100, "b", "full-access")}
     assert Shared.stamp(records, 50) == 101
