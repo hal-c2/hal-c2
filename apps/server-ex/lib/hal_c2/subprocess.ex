@@ -100,8 +100,9 @@ defmodule HalC2.Subprocess do
     {contain, opts} = Keyword.pop(opts, :contain)
     {cli, opts} = Keyword.pop(opts, :cli)
     contain = if opts[:sandbox], do: nil, else: contain
-    # Before the agent sandbox wraps the program, which shows it what is on its PATH.
-    opts = if is_list(cmd), do: finding_cli(cmd, opts, cli), else: opts
+    # Before the agent sandbox wraps the program, which shows it what is on its PATH. A
+    # remote sandbox takes no `:env`.
+    opts = if is_list(cmd) && !opts[:sandbox], do: finding_cli(cmd, opts, cli), else: opts
 
     with {:ok, cmd, opts} <- contained(cmd, opts, contain),
          {:ok, sub} <- start(cmd, opts, durable, contain),
