@@ -89,6 +89,8 @@ export interface ThreadActionsContext {
   /** The server understands thread.auto-settle.set (`capabilities.threadAutoSettleOptOut`). */
   readonly autoSettleOptOutSupported?: () => boolean;
   readonly copyToClipboard?: ((text: string) => boolean) | undefined;
+  /** The environment's own id (from the server config); null until it is known. */
+  readonly environmentId?: () => string | null;
   /** The connection to the environment is lost: what it would have to do is refused here. */
   readonly offline: () => boolean;
   /** The clock (ISO), for what a thread may do now and the snooze choices. */
@@ -103,6 +105,10 @@ interface ThreadSubmenu {
   readonly items: ReadonlyArray<ContextMenuItem>;
   readonly choose: (id: string) => void;
 }
+
+/** The link the desktop's reader opens a thread by (`hal-c2://thread/<environment>/<thread>`). */
+export const threadLink = (environmentId: string, threadId: string): string =>
+  `hal-c2://thread/${environmentId}/${threadId}`;
 
 const field = (payload: unknown, name: string): unknown =>
   typeof payload === "object" && payload !== null
@@ -344,6 +350,14 @@ export function createThreadActions(ctx: ThreadActionsContext) {
         return;
       case "copy-thread-id":
         return copy(thread.id, "Thread ID");
+      case "copy-thread-link": {
+        const environmentId = ctx.environmentId?.() ?? null;
+        if (environmentId === null) {
+          store.setStatus("The environment is not known yet.", "warning");
+          return;
+        }
+        return copy(threadLink(environmentId, thread.id), "Link");
+      }
       case "snooze":
         // The same rule the server enforces: a thread that waits on the user stays in view.
         if (!canSnooze(thread, { now: ctx.now() })) {
@@ -450,6 +464,13 @@ export function createThreadActions(ctx: ThreadActionsContext) {
           payload,
         });
       }
+      list.push({
+        id: "copy-thread-link",
+        title: "Copy thread link",
+        keywords: "url share hal-c2 reference",
+        action: "thread.copy",
+        payload: { ...payload, what: "link" },
+      });
       list.push({ id: "delete", title: "Delete thread", action: "thread.delete", payload });
       list.push({ id: "stop", title: "Stop session", action: "thread.stop", payload });
     }
@@ -615,6 +636,7 @@ export function createThreadActions(ctx: ThreadActionsContext) {
         if (!thread) return true;
         if (what === "path") runMenuAction(thread, "copy-path");
         else if (what === "branch") runMenuAction(thread, "copy-branch");
+        else if (what === "link") runMenuAction(thread, "copy-thread-link");
         else runMenuAction(thread, "copy-thread-id");
         return true;
       }
