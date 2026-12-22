@@ -966,6 +966,8 @@ defmodule HalC2.PullRequests.Wakes do
     cond do
       forgejo?(host, url) -> describe_forgejo(link, changes)
       host == "dev.azure.com" -> describe_azure(link, changes, repository, number)
+      gitlab?(host, url) -> describe_gitlab(link, changes, host, repository, number)
+      HalC2.PullRequests.host_kind(host) == "bitbucket" -> describe_bitbucket(link, changes)
       true -> describe_github(link, changes, host, repository, number, url)
     end
   end
@@ -974,6 +976,12 @@ defmodule HalC2.PullRequests.Wakes do
     do:
       HalC2.PullRequests.host_kind(host) == "forgejo" or
         String.match?(url || "", ~r{/pulls/\d+(?:[/?#]|$)})
+
+  # A self-managed GitLab is known by its merge request's link.
+  defp gitlab?(host, url),
+    do:
+      HalC2.PullRequests.host_kind(host) == "gitlab" or
+        String.match?(url || "", ~r{/-/merge_requests/\d+(?:[/?#]|$)})
 
   defp describe_github(link, changes, host, repository, number, url) do
     api = if host == "github.com", do: "gh api", else: "gh api --hostname #{host}"
@@ -1069,6 +1077,65 @@ defmodule HalC2.PullRequests.Wakes do
     in `#{api}/#{pull}`.\
     """
   end
+
+  # GitLab has no `gh`: `glab` reads it, sent to the link's host with GITLAB_HOST as the
+  # MC's own reads are (`HalC2.SourceControl.Cli`), so a self-managed one is not
+  # confused with gitlab.com. `glab api` names the project in its path.
+  defp describe_gitlab(link, changes, host, repository, number) do
+    glab = if host == "gitlab.com", do: "glab", else: "GITLAB_HOST=#{host} glab"
+    mr = "projects/#{URI.encode(repository, &URI.char_unreserved?/1)}/merge_requests/#{number}"
+
+    lines =
+      Enum.map(changes, fn
+        :checks_failing ->
+          "- Checks are failing. #{failing_checks(link)}Each failing job's link opens its log."
+
+        change ->
+          plain_change(link, change)
+      end)
+
+    """
+    Merge request #{name(link)} #{link["url"]} needs your attention:
+    #{Enum.join(lines, "\n")}
+    #{review_state(link)}Read it with `#{glab} mr view #{number} -R #{repository}`, its \
+    discussions with `#{glab} api #{mr}/discussions` and its notes with \
+    `#{glab} api #{mr}/notes`, and its checks with `#{glab} api #{mr}/pipelines` (a \
+    pipeline's jobs at `#{glab} api projects/<project_id>/pipelines/<id>/jobs`).\
+    """
+  end
+
+  # Bitbucket Cloud has no `gh`, and the MC reads it over its REST API, with no CLI.
+  defp describe_bitbucket(link, changes) do
+    %{"repository" => repository, "number" => number} = Links.normalize(link)
+    pull = "https://api.bitbucket.org/2.0/repositories/#{repository}/pullrequests/#{number}"
+
+    lines =
+      Enum.map(changes, fn
+        :checks_failing ->
+          "- Checks are failing. #{failing_checks(link)}Each failing status's link opens its log."
+
+        change ->
+          plain_change(link, change)
+      end)
+
+    """
+    Pull request #{name(link)} #{link["url"]} needs your attention:
+    #{Enum.join(lines, "\n")}
+    #{review_state(link)}Its page #{link["url"]} shows them. Over Bitbucket's REST API, \
+    signed in with a Bitbucket API token, read it at `#{pull}`, its comments at \
+    `#{pull}/comments` and its checks at `#{pull}/statuses`.\
+    """
+  end
+
+  # A change's line where the host's own tools do not come into it.
+  defp plain_change(_link, :checks_passing), do: "- Checks pass again."
+  defp plain_change(link, :no_checks), do: no_checks(link)
+  defp plain_change(_link, :conflicting), do: "- It conflicts with its base branch."
+  defp plain_change(_link, :refused), do: refused_line()
+  defp plain_change(_link, :merged), do: "- It was merged."
+  defp plain_change(_link, :closed), do: "- It was closed without merging."
+  defp plain_change(_link, {:left_merge_queue, _reason}), do: "- It left the merge queue."
+  defp plain_change(_link, {:activity, activity}), do: "- " <> said(activity)
 
   # Azure DevOps has no `gh`: `az` reads it, told the link's organization rather than
   # left to detect one from whatever checkout it runs in.
