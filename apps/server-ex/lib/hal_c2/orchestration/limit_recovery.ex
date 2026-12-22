@@ -13,7 +13,8 @@ defmodule HalC2.Orchestration.LimitRecovery do
   do not arm a delegated task's subagent whose caller was archived, deleted or settled:
   nobody would read what it does (upstream #30363, #27951). A choice the user made for
   it, or one armed before the caller was put away, still runs, and unarchiving the
-  caller lets the next sweep arm it.
+  caller lets the next sweep arm it. Nor do they move a snooze the user set that is still
+  running, or replace a choice the user made for the same stop.
   """
 
   use GenServer
@@ -115,6 +116,10 @@ defmodule HalC2.Orchestration.LimitRecovery do
   `held_queue?` (the stop held messages behind it), else it is a message of its own.
   The failed run and its reset identify one opportunity; the queue's first message
   starting is a newer run, which ends it.
+
+  An arm says what the settings ask for, marked `armedBySettings`. Its commit weighs that
+  against what the user chose, on the thread it commits on: a snooze or a choice made after
+  the sweep read the thread counts too.
   """
   def command(thread, auto_resume, now_ms, snooze \\ false, held_queue? \\ false) do
     reset_ms = epoch_ms(thread["usageLimitResetAt"])
@@ -141,6 +146,7 @@ defmodule HalC2.Orchestration.LimitRecovery do
             "type" => "thread.metadata.update",
             "commandId" => "limit-arm:#{identity(thread, reset_ms)}",
             "threadId" => thread["id"],
+            "armedBySettings" => true,
             "limitRecovery" => %{
               "runId" => thread["latestRunId"],
               "resetAt" => thread["usageLimitResetAt"],

@@ -86,6 +86,8 @@ var sections = [
       settings: [{ title: "Load balancing", targetId: "load-balancing", requires: "loadBalancing",
                    keywords: "automatic machine environment resources cpu memory capacity preference weight shared projects" }],
       keywords: "connections pairing link code clients revoke access remote" },
+    { to: "/settings/secrets", label: "Secrets", brick: "SecretsSettings", under: "/settings/connections", requires: "secretSettings",
+      keywords: "secrets secret providers 1password vault account reference sensitive credentials api key password" },
     // Only a client that receives its MC's pushes (apps/mobile) publishes `notifications`.
     { to: "/settings/notifications", label: "Notifications", brick: "NotificationsSettings", requires: "notifications",
       detail: "Alerts, ongoing agent activity and quiet hours",

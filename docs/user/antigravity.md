@@ -50,10 +50,10 @@ Choose **Sign-in method** in the Antigravity provider settings:
 | Agent Platform / Vertex AI | API key, or GCP project and location with Application Default Credentials on the environment |
 
 The Antigravity API key field is stored in plain text in settings on the
-environment. The agent uses the method and credentials selected for this instance;
-ambient `GEMINI_API_KEY` and Google credential variables do not override them.
-Changing the method stops the instance's sessions. Sign out before replacing an
-account.
+environment, unless it reads from a [secret provider](./secret-providers.md). The
+agent uses the method and credentials selected for this instance; ambient
+`GEMINI_API_KEY` and Google credential variables do not override them. Changing
+the method stops the instance's sessions. Sign out before replacing an account.
 
 ## Runtime installation
 

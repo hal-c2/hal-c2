@@ -88,6 +88,7 @@ export function createSourceControl(deps: {
       action: plan.action,
       branchName: branch,
       hasWorkingTreeChanges: status.hasWorkingTreeChanges,
+      mergeInProgress: status.mergeInProgress,
     });
     deps.menu({
       title: `${label} on the default branch ${branch}?`,

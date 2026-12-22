@@ -289,9 +289,8 @@ defmodule HalC2.ProjectClones do
       else: {:noreply, state}
   end
 
-  # A killed git that has not been reported yet: something it started still runs
-  # (git is reported once all it started has exited) and may still write, so its
-  # worker goes and nothing is removed.
+  # A killed git that has not been reported yet is still going (stuck in a filesystem
+  # call, say) and may still write, so its worker goes and nothing is removed.
   def handle_info({:stop_timeout, id, pid}, state) do
     if worker?(state, id, pid), do: Process.exit(pid, :kill)
     {:noreply, state}
@@ -511,7 +510,7 @@ defmodule HalC2.ProjectClones do
   # Kills git and what it started. As a port's child git leads a process group of
   # its own (erl_child_setup starts it under setsid), which the helpers it runs (a
   # transport, ssh, a filter) share and which outlives git while one of them runs:
-  # killing git alone would leave them holding the pipes git's exit is reported on.
+  # killing git alone would leave them running, and writing, after it is reported.
   # `group` is the one git led as it started (`HalC2.Subprocess.program_group/2`), signalled
   # only while it is still git's; a git still running in no group of its own is killed alone.
   def kill({git, group}) do

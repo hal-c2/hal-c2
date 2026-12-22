@@ -4913,7 +4913,7 @@ defmodule HalC2.Orchestration do
 
     unsnoozed =
       if thread["snoozedUntil"] != nil,
-        do: %{"snoozedUntil" => nil, "snoozedAt" => nil},
+        do: snooze_fields(thread, nil, nil),
         else: %{}
 
     request =
@@ -5772,10 +5772,9 @@ defmodule HalC2.Orchestration do
       "pinnedAt" => nil,
       "pinOrderKey" => nil,
       "activeOrderKey" => nil,
-      "snoozedUntil" => nil,
-      "snoozedAt" => nil,
       "settleRequest" => nil
     }
+    |> Map.merge(snooze_fields(thread, nil, nil))
   end
 
   # Turning auto-settle off keeps the thread out of automatic settlement until the user
@@ -5803,18 +5802,11 @@ defmodule HalC2.Orchestration do
   end
 
   # Every snooze is stamped afresh, even to the wake time the thread already has; a
-  # retried one is answered from its receipt (`dispatch_once/1`). A snooze the user
-  # chose replaces the one a usage limit asked for.
-  defp thread_fields("thread.snooze", command, thread, at) do
-    fields = %{"snoozedUntil" => command["snoozedUntil"], "snoozedAt" => at}
+  # retried one is answered from its receipt (`dispatch_once/1`).
+  defp thread_fields("thread.snooze", command, thread, at),
+    do: snooze_fields(thread, command["snoozedUntil"], at)
 
-    case thread["limitRecovery"] do
-      %{} = recovery -> Map.put(fields, "limitRecovery", Map.put(recovery, "snooze", false))
-      _ -> fields
-    end
-  end
-
-  defp thread_fields("thread.unsnooze", _, _, _), do: %{"snoozedUntil" => nil, "snoozedAt" => nil}
+  defp thread_fields("thread.unsnooze", _, thread, _), do: snooze_fields(thread, nil, nil)
 
   # Pinning is a promotion: a settled thread is active again and a snooze is spent. A
   # re-pin keeps its place, so a raced duplicate cannot move a thread the user placed.
@@ -5829,7 +5821,8 @@ defmodule HalC2.Orchestration do
         do: %{"pinOrderKey" => command["orderKey"]},
         else: %{}
 
-    %{"pinnedAt" => thread["pinnedAt"] || at, "snoozedUntil" => nil, "snoozedAt" => nil}
+    %{"pinnedAt" => thread["pinnedAt"] || at}
+    |> Map.merge(snooze_fields(thread, nil, nil))
     |> Map.merge(unsettled)
     |> Map.merge(placed)
   end
@@ -6033,12 +6026,25 @@ defmodule HalC2.Orchestration do
       else: %{}
   end
 
+  # The fields of `thread` snoozed until `until`, or awake for nil, by anything but its
+  # limit recovery. Either way the recovery's own snooze is over: left on, a later update
+  # of the recovery that does not name it would snooze the thread until the reset again.
+  defp snooze_fields(thread, until, at) do
+    fields = %{"snoozedUntil" => until, "snoozedAt" => at}
+
+    case thread["limitRecovery"] do
+      %{} = recovery -> Map.put(fields, "limitRecovery", Map.put(recovery, "snooze", false))
+      _ -> fields
+    end
+  end
+
   # Choices about resuming a thread stopped on a usage limit (`HalC2.Orchestration.LimitRecovery`)
   # apply to the latest failed run and its reset only; snoozing to the reset sets the
   # thread's wake time, and turning it off, or leaving out one made for another agent,
-  # clears a wake time it set. The messages the
-  # stop held in the queue wait behind it and do not stand in the way; one queued since
-  # (it would start on its own) does.
+  # clears a wake time it set. The settings (`armedBySettings`) yield to the user: they
+  # change nothing about a stop that has a choice, and arm one whose snooze is still
+  # running without snoozing it. The messages the stop held in the queue wait behind it
+  # and do not stand in the way; one queued since (it would start on its own) does.
   defp limit_recovery(
          state,
          %{"type" => "thread.metadata.update", "limitRecovery" => update} = command,
@@ -6047,11 +6053,26 @@ defmodule HalC2.Orchestration do
        ) do
     previous = thread["limitRecovery"]
     now = JS.epoch_ms(at)
+    by_settings? = command["armedBySettings"] == true
+    until = JS.epoch_ms(thread["snoozedUntil"])
 
-    with :ok <- valid_limit_recovery(state, update, thread, now) do
+    # The thread's snooze is the one its recovery set, not one of the user's own.
+    own_snooze? =
+      previous["snooze"] == true and until != nil and until == JS.epoch_ms(previous["resetAt"])
+
+    same_stop? =
+      previous != nil and update != nil and previous["runId"] == update["runId"] and
+        previous["resetAt"] == update["resetAt"]
+
+    with :ok <- valid_limit_recovery(state, update, thread, now),
+         false <- by_settings? and same_stop? do
+      update =
+        if by_settings? and until != nil and until > now and not own_snooze?,
+          do: Map.put(update, "snooze", false),
+          else: update
+
       keep? =
-        previous != nil and update != nil and previous["runId"] == update["runId"] and
-          previous["resetAt"] == update["resetAt"] and
+        same_stop? and
           not HalC2.Orchestration.LimitRecovery.switched_agent?(previous, thread)
 
       recovery =
@@ -6068,14 +6089,16 @@ defmodule HalC2.Orchestration do
         recovery && recovery["snooze"] == true && JS.epoch_ms(recovery["resetAt"]) > now ->
           %{"snoozedUntil" => recovery["resetAt"], "snoozedAt" => at}
 
-        previous["snooze"] == true and thread["snoozedUntil"] != nil and
-            JS.epoch_ms(thread["snoozedUntil"]) == JS.epoch_ms(previous["resetAt"]) ->
+        own_snooze? ->
           %{"snoozedUntil" => nil, "snoozedAt" => nil}
 
         true ->
           %{}
       end
       |> Map.put("limitRecovery", recovery)
+    else
+      true -> %{}
+      {:error, _} = error -> error
     end
   end
 
@@ -6293,7 +6316,8 @@ defmodule HalC2.Orchestration do
   # Marking a thread unread puts its read watermark just before the latest run finished
   # (`latest_finished/1`), so that turn reads as unseen on every device; a thread with no
   # finished run has nothing to be unread. A snooze that already ran out goes too, or its
-  # wake would still show over the turn the user wanted back.
+  # wake would still show over the turn the user wanted back. A limit recovery's snooze
+  # needs no ending with it: its reset has passed, so it cannot snooze the thread again.
   defp unread_fields("thread.mark-unread", state, thread, at) do
     completed = latest_finished(StreamState.list(state, "run"))
 
