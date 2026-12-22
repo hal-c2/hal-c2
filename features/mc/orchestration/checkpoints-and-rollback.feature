@@ -588,6 +588,25 @@ Feature: Checkpoints, diffs and rewinding
     Then the provider still holds the conversation through run 2
     And the next message to "t1" continues after run 2
 
+  # #3181: the files were restored without the snapshot that undoes a rewind, and the
+  # user's uncommitted work was gone.
+  @mc @priority-high
+  Scenario: A rewind does not restore files that cannot be saved first
+    Given runs 1 and 2 of "t1" completed with checkpoints
+    And the user has uncommitted work in the worktree of "t1" that git cannot save
+    When the user rewinds "t1" to run 1 and restores the files
+    Then the rewind is refused, saying the files could not be saved first and git's reason
+    And suggests rewinding the conversation without restoring files
+    And the files, the thread and git's refs are as they were before the rewind
+
+  @mc @priority-high
+  Scenario: The conversation still rewinds when the files cannot be saved
+    Given runs 1 and 2 of "t1" completed with checkpoints
+    And the user has uncommitted work in the worktree of "t1" that git cannot save
+    When the user rewinds "t1" to run 1 without restoring files
+    Then run 2 is rolled back
+    And the user's uncommitted work is untouched
+
   @mc
   Scenario: Editing from a message after a stopped run starts from that message
     Given run 2 of "t1" was stopped by the user after an assistant message
