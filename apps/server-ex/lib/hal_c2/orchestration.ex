@@ -1202,15 +1202,19 @@ defmodule HalC2.Orchestration do
     with :ok <- unarchived(thread_id),
          {:ok, result} <-
            queue_change(thread_id, fn state ->
-             for {run, index} <- Enum.with_index(queued_runs(state)),
-                 do:
-                   upsert(state, "run", run["id"], fn run ->
-                     run = Map.put(run, "queueHeld", false)
+             if refusal = continuation_refusal(state, command) do
+               {:error, refusal}
+             else
+               for {run, index} <- Enum.with_index(queued_runs(state)),
+                   do:
+                     upsert(state, "run", run["id"], fn run ->
+                       run = Map.put(run, "queueHeld", false)
 
-                     if index == 0 and is_binary(continued),
-                       do: Map.put(run, "usageLimitContinuationOfRunId", continued),
-                       else: run
-                   end)
+                       if index == 0 and is_binary(continued),
+                         do: Map.put(run, "usageLimitContinuationOfRunId", continued),
+                         else: run
+                     end)
+             end
            end) do
       start_next(thread_id)
       {:ok, result}
@@ -6916,9 +6920,10 @@ defmodule HalC2.Orchestration do
     with {:ok, reply} <- result, do: {:ok, Map.put(reply, "sequence", sequence(thread_id))}
   end
 
-  # Changes to queued runs; positions are renumbered 1.. after each one. A thread
-  # that does not exist, or was deleted, has no queue to change; one that is moving or
-  # moved keeps its queue as the move took it, as thread updates do.
+  # Changes to queued runs, or `{:error, reason}` from `fun` to change nothing; positions
+  # are renumbered 1.. after each one. A thread that does not exist, or was deleted, has
+  # no queue to change; one that is moving or moved keeps its queue as the move took it,
+  # as thread updates do.
   defp queue_change(thread_id, fun) do
     changed =
       HalC2.Streams.transact(thread_id, :thread, fn state ->
@@ -6937,7 +6942,10 @@ defmodule HalC2.Orchestration do
             {[], {:error, "#{thread["title"]} has moved to #{moved["label"]}."}}
 
           _ ->
-            {Enum.reject(fun.(state), &is_nil/1), :ok}
+            case fun.(state) do
+              {:error, _} = refused -> {[], refused}
+              changes -> {Enum.reject(changes, &is_nil/1), :ok}
+            end
         end
       end)
 
@@ -7212,6 +7220,9 @@ defmodule HalC2.Orchestration do
       moved = thread["movedTo"] ->
         {[], {:error, "#{thread["title"]} has moved to #{moved["label"]}."}}
 
+      refusal = continuation_refusal(state, command) ->
+        {[], {:error, refusal}}
+
       # What the user picked was against a choice the thread has since moved on from:
       # nothing is sent, and the refusal names what it runs on now.
       stale = HalC2.Orchestration.Selection.stale(command, thread) ->
@@ -7338,6 +7349,25 @@ defmodule HalC2.Orchestration do
         end
     end
   end
+
+  # A continuation the limit recovery decided on (`usageLimitContinuationOfRunId`), a
+  # `queue.resume` or its message, commits only while the thread's recovery choice, as
+  # the state it commits on has it, still resumes the run it continues: a cancel that
+  # committed after the sweep read the thread wins (#3609). Nil when it may go ahead.
+  defp continuation_refusal(state, %{"usageLimitContinuationOfRunId" => run_id})
+       when is_binary(run_id) do
+    unless HalC2.Orchestration.LimitRecovery.resumes?(
+             HalC2.Projection.Shell.thread_shell(state),
+             run_id
+           ) do
+      %{
+        "code" => "limit-resume-withdrawn",
+        "message" => "The resume at the reset was cancelled or no longer applies."
+      }
+    end
+  end
+
+  defp continuation_refusal(_state, _command), do: nil
 
   # A send that lands after a run ended but before its queue advanced (`start_next/1`
   # runs apart from the run's end) waits behind the messages already queued, which
