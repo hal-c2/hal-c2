@@ -550,7 +550,8 @@ Feature: Moving through a thread and following links
     When the user follows the link
     Then "a\b.txt" opens, not "a/b.txt"
 
-  @shared @backlog-tui
+  # TUI: no pointer selection in the conversation; "Quote part of a reply in the prompt…" picks the reply and the sentence.
+  @shared
   Scenario: The user cites part of a reply in the next message
     When the user selects a sentence in the agent's reply and cites it
     Then the composer holds a citation of that sentence
