@@ -50,7 +50,11 @@
 #                    next prompt started a run, after the aborted run settled without
 #                    it, and that run delivers it (logged as `delivered`) if it is
 #                    still queued once Pi handled the commands that came in the next
-#                    two seconds
+#                    two seconds; one saying "after a steer" joins it (and is answered)
+#                    only once Pi queued the next steer, right behind that one; and one
+#                    saying "after the stop" is answered only once the aborted run
+#                    settled, when Pi is idle, so Pi runs it as a prompt of its own
+#                    (logged as `accepted` with `idle`)
 #   stuck            Pi reads commands but answers none until an abort reaches it,
 #                    then answers them in order (each held one logged as `stuck`); once
 #                    per value it is set to
@@ -310,6 +314,10 @@ SLOW_LOCK = threading.Lock()
 late_steers = []
 # "after the turn" steers Pi has read but queues only once the next prompt started a run.
 after_turn_steers = []
+# "after a steer" steers Pi has read but queues only once it queued the next steer.
+after_steer_steers = []
+# "after the stop" steers Pi has read but takes only once the aborted run settled.
+idle_steers = []
 # The `stuck` values Pi was already stuck for.
 was_stuck = []
 woken = set()
@@ -482,6 +490,12 @@ def wait_for(pred):
         elif steer(msg) and "after the turn" in msg.get("message", ""):
             after_turn_steers.append(msg)
             continue
+        elif steer(msg) and "after a steer" in msg.get("message", ""):
+            after_steer_steers.append(msg)
+            continue
+        elif steer(msg) and "after the stop" in msg.get("message", ""):
+            idle_steers.append(msg)
+            continue
         elif steer(msg) and "refuse" in msg.get("message", ""):
             # A steer saying "refuse" is rejected before Pi accepts it.
             respond(msg, error="Pi cannot take this message now")
@@ -497,6 +511,11 @@ def wait_for(pred):
             log({"queued": msg.get("message"), "steer": True})
             respond(msg)
             steer_queue.append(msg.get("message", ""))
+            while after_steer_steers:
+                held = after_steer_steers.pop(0)
+                log({"queued": held.get("message"), "steer": True})
+                respond(held)
+                steer_queue.append(held.get("message", ""))
             if pred({"type": "queued"}):
                 return {"type": "queued"}
             continue
@@ -827,6 +846,13 @@ def run_turn(text, wake=None):
     running[0] = False
     send({"type": "agent_end"})
     send({"type": "agent_settled"})
+    if aborted[0] and idle_steers:
+        # Pi, idle now, takes a steer it read in the aborted run as a prompt of its own.
+        msg = idle_steers.pop(0)
+        log({"accepted": msg.get("message"), "idle": True})
+        respond(msg)
+        run_turn(msg.get("message", ""))
+        return
     if aborted[0] and steer_queue:
         # An aborted Pi goes on to what still waits in its queue (upstream #27514).
         queued = steer_queue.pop(0)
