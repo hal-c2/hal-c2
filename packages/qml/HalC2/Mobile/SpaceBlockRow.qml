@@ -217,6 +217,7 @@ Rectangle {
                     objectName: "spaceBlockImage:" + row.text
                     width: parent.width
                     imageId: row.imageId
+                    caption: row.text
                     state_: row.imageState
                     url: row.onScreen ? row.imageUrl : ""
                     naturalWidth: row.imageWidth

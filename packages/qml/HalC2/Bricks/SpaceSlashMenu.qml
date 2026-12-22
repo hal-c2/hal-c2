@@ -105,6 +105,7 @@ Popup {
                         Text {
                             Layout.fillWidth: true
                             text: entry.modelData.label
+                            elide: Text.ElideRight
                             color: Theme.palette.color("text", "#e4e4e7")
                             font.pixelSize: Theme.type.body.size
                         }

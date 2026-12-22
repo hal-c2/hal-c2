@@ -75,7 +75,7 @@ Item {
         }
         Behavior on opacity {
             enabled: !root.reduceMotion
-            NumberAnimation { duration: 250 }
+            NumberAnimation { duration: 250; easing.type: Easing.InOutCubic }
         }
     }
 
@@ -94,8 +94,8 @@ Item {
         ParallelAnimation {
             id: rippling
 
-            NumberAnimation { target: ripple; property: "scale"; from: 0.3; to: 1.4; duration: 400; easing.type: Easing.OutCubic }
-            NumberAnimation { target: ripple; property: "opacity"; from: 0.7; to: 0; duration: 400 }
+            NumberAnimation { target: ripple; property: "scale"; from: 0.5; to: 1.4; duration: 400; easing.type: Easing.OutCubic }
+            NumberAnimation { target: ripple; property: "opacity"; from: 0.7; to: 0; duration: 400; easing.type: Easing.OutCubic }
         }
     }
 }
