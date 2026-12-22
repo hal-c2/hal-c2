@@ -30,7 +30,7 @@ defmodule HalC2.ClaudeLiveSelectionTest do
 
     # Neither model extends one in the manifest, so each runs by its name, without an
     # effort.
-    context = launch(context, "survey in the background", "claude-haiku-5-5", [])
+    context = launch(context, "survey in the background", "claude-nova-1", [])
     World.await_runs(context, @thread, ["completed"])
     pid = runtime(context)
     session = :sys.get_state(pid).session
@@ -38,11 +38,11 @@ defmodule HalC2.ClaudeLiveSelectionTest do
     assert background_running?(context)
 
     File.write!(gate, "")
-    send_on(context, "claude-haiku-6", ["completed", "failed"])
+    send_on(context, "claude-nova-2", ["completed", "failed"])
     assert :sys.get_state(pid).launch[:unsure] == true
     assert last_error(context) =~ "Claude could not take the change"
 
-    send_on(context, "claude-haiku-5-5", ["completed", "failed", "failed"])
+    send_on(context, "claude-nova-1", ["completed", "failed", "failed"])
     assert last_error(context) =~ "Claude may still run with options from a change"
     assert :sys.get_state(pid).session == session
     assert Process.alive?(session)
@@ -51,9 +51,13 @@ defmodule HalC2.ClaudeLiveSelectionTest do
 
   # The queued message's pick lives on its run, which the promote never handed the
   # runtime: the running turn kept its model. Sonnet 5.5 runs with Sonnet 5's options,
-  # at high effort, which the pick keeps (a dropped effort needs a new process).
+  # at high effort, which the pick keeps (a dropped effort needs a new process). Haiku
+  # 5.5 needs Claude Code 2.1.293.
   test "a queued message promoted into the running turn switches it to its model",
        %{context: context} do
+    File.write!(Path.join(context.fakes.dir, "claude.version"), "2.1.293")
+    World.put_os_env("FAKE_CLAUDE_VERSION", "2.1.293")
+    World.reset_provider_caches()
     context = running_on(context, "claude-sonnet-5-5", [])
     [active] = World.runs(context, @thread)
     session = :sys.get_state(runtime(context)).session
@@ -78,8 +82,8 @@ defmodule HalC2.ClaudeLiveSelectionTest do
              })
 
     World.await_runs(context, @thread, ["completed", "cancelled"])
-    assert "I am claude-haiku-5-5" in World.replies(context, @thread)
-    assert flag_changes(context) == [%{"model" => "claude-haiku-5-5"}]
+    assert "I am claude-haiku-5-5[1m]" in World.replies(context, @thread)
+    assert flag_changes(context) == [%{"model" => "claude-haiku-5-5[1m]"}]
     assert :sys.get_state(runtime(context)).session == session
   end
 

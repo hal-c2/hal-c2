@@ -5335,11 +5335,13 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
-  # Upstream #34564. Neither model is in the manifest. Sonnet 5.5 runs with Sonnet 5's
-  # options (`HalC2.Claude.Provider.launch/3`), at its high effort; Haiku 5.5 extends no
-  # manifest model, so the steer names the effort it keeps: dropping it needs a new process.
+  # Upstream #34564. Sonnet 5.5 is not in the manifest and runs with Sonnet 5's options
+  # (`HalC2.Claude.Provider.launch/3`), at its high effort, which the steer keeps:
+  # dropping it needs a new process. Haiku 5.5 needs Claude Code 2.1.293.
   step "a Claude turn is running on Claude Sonnet 5.5", context do
-    running_on(context, "claude-sonnet-5-5", [])
+    context
+    |> World.fake_providers(claude_version: "2.1.293")
+    |> running_on("claude-sonnet-5-5", [])
   end
 
   step "the user switches to Claude Haiku 5.5 and steers with \"what model are you?\"",
@@ -5356,8 +5358,8 @@ defmodule HalC2.Steps.Providers.Claude do
 
   step "the steer is answered by Claude Haiku 5.5", context do
     World.await_runs(context, @thread, ["completed"])
-    assert "I am claude-haiku-5-5" in World.replies(context, @thread)
-    assert flag_changes(context) == [%{"model" => "claude-haiku-5-5"}]
+    assert "I am claude-haiku-5-5[1m]" in World.replies(context, @thread)
+    assert flag_changes(context) == [%{"model" => "claude-haiku-5-5[1m]"}]
     assert :sys.get_state(context.runtime).session == context.first_session
     context
   end
