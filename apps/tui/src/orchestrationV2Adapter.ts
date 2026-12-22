@@ -1120,6 +1120,8 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       updatedAt: iso(message.updatedAt),
       // Another agent's thread sent this message (a subagent reporting to its parent).
       ...(message.senderThreadId ? { senderThreadId: message.senderThreadId } : {}),
+      // HAL-C2 sent this itself (the /compact of an idle Claude thread).
+      ...(message.role === "user" && message.createdBy === "system" ? { sentByHalC2: true } : {}),
       ...(intents.has(message.id) ? { intent: intents.get(message.id)! } : {}),
       ...(cutOff.has(message.id) ? { cutOff: true } : {}),
       // Still waiting for its turn.
