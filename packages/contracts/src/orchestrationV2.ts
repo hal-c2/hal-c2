@@ -2795,7 +2795,8 @@ export const OrchestrationV2Command = Schema.Union([
     type: Schema.Literal("run.interrupt"),
     commandId: CommandId,
     threadId: ThreadId,
-    runId: RunId,
+    /** Without one, a Stop reaches the task this thread is a subagent of, and what it delegated. */
+    runId: Schema.optional(RunId),
     reason: Schema.optional(Schema.String),
     /** A user's Stop holds the queue behind the run (the default); cleanup sends false. */
     holdQueue: Schema.optional(Schema.Boolean),

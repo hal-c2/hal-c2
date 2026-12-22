@@ -91,6 +91,7 @@ import {
   startThreadTurn,
   revertThreadCheckpoint,
   stopThreadSession,
+  stopThreadWithoutRun,
   unarchiveThread as unarchiveThreadOp,
   unsettleThread as unsettleThreadOp,
   updateThreadMetadata,
@@ -685,6 +686,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
    * `runId`, else the one `interruptibleRun` names; nothing is sent when there is none.
    */
   readonly interrupt: (threadId: ThreadId, runId?: string) => Promise<void>;
+  /** Stop a worker's thread that has no run to interrupt (`run.interrupt` without a run). */
+  readonly stopWithoutRun: (threadId: ThreadId) => Promise<void>;
   /** The run an interrupt would stop now: the active run, or one with background work. */
   readonly interruptibleRun: (threadId: ThreadId) => Promise<string | null>;
   /** Force stops a run whose agent did not answer its Stop (`run.force-stop`); user only. */
@@ -1275,6 +1278,9 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
           ...(runId === undefined ? {} : { runId: RunId.make(runId) }),
         }).pipe(Effect.asVoid),
       ),
+
+    stopWithoutRun: (threadId) =>
+      runtime.runPromise(stopThreadWithoutRun({ threadId }).pipe(Effect.asVoid)),
 
     interruptibleRun: (threadId) =>
       runtime.runPromise(
