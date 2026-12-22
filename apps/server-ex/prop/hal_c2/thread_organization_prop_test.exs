@@ -1518,13 +1518,17 @@ defmodule HalC2.ThreadOrganizationPropTest do
             fields: Map.new(@organization, &{&1, JS.get(thread, &1)}),
             row: Map.new(@organization -- ["activeOrderKey"], &{&1, row[&1]}),
             running: Enum.any?(statuses, &(&1 in @active)),
-            # The newest finished run, which a mark as unread reads back to.
+            # The finish a mark as unread reads back to: the row's latest run's, or while
+            # a newer one runs, the newest started run's that finished.
             completed:
-              state
-              |> StreamState.list("run")
-              |> Enum.map(& &1["completedAt"])
-              |> Enum.filter(&is_binary/1)
-              |> Enum.max_by(&JS.epoch_ms/1, fn -> nil end),
+              (fn runs ->
+                 HalC2.Projection.Shell.latest_run(runs)["completedAt"] ||
+                   runs
+                   |> Enum.reject(&HalC2.Projection.Shell.held_never_started?/1)
+                   |> Enum.map(& &1["completedAt"])
+                   |> Enum.filter(&is_binary/1)
+                   |> Enum.max_by(&JS.epoch_ms/1, fn -> nil end)
+               end).(StreamState.list(state, "run")),
             request: JS.get(thread, "settleRequest") != nil,
             sessions:
               Map.new(

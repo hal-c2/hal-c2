@@ -6164,17 +6164,12 @@ defmodule HalC2.Orchestration do
 
   defp refusal(_type, _command, _thread, _state), do: nil
 
-  # Marking a thread unread puts its read watermark just before the latest finished run
-  # finished, so that turn reads as unseen on every device, even while a newer one runs;
-  # a thread with no finished run has nothing to be unread. A snooze that already ran out
-  # goes too, or its wake would still show over the turn the user wanted back.
+  # Marking a thread unread puts its read watermark just before the latest run finished
+  # (`latest_finished/1`), so that turn reads as unseen on every device; a thread with no
+  # finished run has nothing to be unread. A snooze that already ran out goes too, or its
+  # wake would still show over the turn the user wanted back.
   defp unread_fields("thread.mark-unread", state, thread, at) do
-    completed =
-      state
-      |> StreamState.list("run")
-      |> Enum.map(& &1["completedAt"])
-      |> Enum.filter(&is_binary/1)
-      |> Enum.max_by(&JS.epoch_ms/1, fn -> nil end)
+    completed = latest_finished(StreamState.list(state, "run"))
 
     until = JS.epoch_ms(thread["snoozedUntil"])
 
@@ -6195,6 +6190,19 @@ defmodule HalC2.Orchestration do
   end
 
   defp unread_fields(_type, _state, _thread, _at), do: %{}
+
+  # When the run the thread's row shows finished (`latestRunCompletedAt`), or, while a
+  # newer one runs, the newest run before it that finished. Runs held and never started
+  # are passed over, as the row passes over them: a cancelled one has a `completedAt` no
+  # client shows.
+  defp latest_finished(runs) do
+    HalC2.Projection.Shell.latest_run(runs)["completedAt"] ||
+      runs
+      |> Enum.reject(&HalC2.Projection.Shell.held_never_started?/1)
+      |> Enum.map(& &1["completedAt"])
+      |> Enum.filter(&is_binary/1)
+      |> Enum.max_by(&JS.epoch_ms/1, fn -> nil end)
+  end
 
   # What `command`, one of `@thread_updates`, changes in `state`, the thread's stream, and
   # its reply: the transaction `dispatch/1` runs, and the one a settle the agent asked

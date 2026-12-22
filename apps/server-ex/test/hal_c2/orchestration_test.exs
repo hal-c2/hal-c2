@@ -1529,6 +1529,32 @@ defmodule HalC2.OrchestrationTest do
                HalC2.Projection.JS.iso(HalC2.Projection.JS.epoch_ms(finished["completedAt"]) - 1)
     end
 
+    # A run held and cancelled before it started has a `completedAt` no client shows.
+    test "marking a thread unread passes over a run cancelled before it started" do
+      thread_id = launch("list the files")
+      state = await_run(thread_id, "completed")
+      [finished] = StreamState.list(state, "run")
+      later = HalC2.Projection.JS.epoch_ms(finished["completedAt"]) + 60_000
+
+      held =
+        Map.merge(finished, %{
+          "id" => "run-held-#{System.unique_integer([:positive])}",
+          "ordinal" => finished["ordinal"] + 1,
+          "status" => "cancelled",
+          "queueHeld" => true,
+          "startedAt" => nil,
+          "completedAt" => HalC2.Projection.JS.iso(later)
+        })
+
+      {:ok, _} = HalC2.Streams.commit(thread_id, :thread, [{"run", held["id"], %{"s" => held}}])
+
+      assert {:ok, _} =
+               Orchestration.dispatch(%{"type" => "thread.mark-unread", "threadId" => thread_id})
+
+      assert thread(thread_id)["lastVisitedAt"] ==
+               HalC2.Projection.JS.iso(HalC2.Projection.JS.epoch_ms(finished["completedAt"]) - 1)
+    end
+
     test "an access change names the version of the rows that holds it" do
       thread_id = launch("list the files")
       _ = await_run(thread_id, "completed")
