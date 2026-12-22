@@ -135,7 +135,7 @@ Feature: Planner
       When the user opens the task "API"
       Then its panel says it ends 3 days before its baseline
 
-    @desktop @mobile @tui @backlog-tui @priority-low
+    @desktop @mobile @tui @priority-low
     Scenario: The chart reaches back to a baseline long before the plan
       Given the plan has the milestone "Launch" due 200 days after its baseline
       When the user is on the view "Timeline"
@@ -189,26 +189,26 @@ Feature: Planner
       When the user removes "Backend this month"
       Then no client has the view "Backend this month"
 
-    @desktop @mobile @tui @backlog-tui @priority-high
+    @desktop @mobile @tui @priority-high
     Scenario: The Gantt chart draws tasks, milestones, dependencies and today
       Given the plan has "Schema" from "2026-10-19" to "2026-10-23", "API" waiting for it, and the milestone "Beta"
       When the user switches to the "Planner" tab with the view "Timeline"
       Then "Schema" and "API" are bars on the timeline with an arrow from "Schema" to "API"
       And "Beta" is a milestone marker and today is marked
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: Dragging a bar reschedules the task
       Given the plan has "API" from "2026-10-21" to "2026-10-30"
       When the user drags the bar of "API" one week later on the "Timeline"
       Then "API" is moved to "2026-10-28" to "2026-11-06"
 
-    @desktop @mobile @tui @backlog-tui @priority-low
+    @desktop @mobile @tui @priority-low
     Scenario: A milestone without a date has no marker
       Given the plan has the milestone "Beta" without a due date
       When the user switches to the "Planner" tab with the view "Timeline"
       Then "Beta" is listed with no marker on the timeline
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: Dragging the end of a bar changes when the task ends
       Given the plan has "API" from "2026-10-21" to "2026-10-30"
       When the user drags the end of the bar of "API" to "2026-11-03"
@@ -532,7 +532,7 @@ Feature: Planner
       When the user posts the update "on track" with "Beta still holds"
       Then the plan's latest update is "on track" with "Beta still holds"
 
-    @desktop @mobile @tui @backlog-tui
+    @desktop @mobile @tui
     Scenario: A proposal shows on the Gantt chart before it is applied
       Given the run of "Reschedule" proposes moving "API" to end on "2026-11-06"
       When the user opens the run on the "Planner" tab
@@ -834,7 +834,7 @@ Feature: Planner
       Then "API" is done
 
     # Pasting the address again is also how a link to the wrong host is corrected.
-    @desktop @mobile @tui @backlog-tui @priority-low
+    @desktop @mobile @tui @priority-low
     Scenario: A user links a pull request of a GitHub Enterprise host by its web address
       Given the plan has "API"
       When the user opens the task "API"
@@ -842,7 +842,7 @@ Feature: Planner
       Then the MC is asked to link "API" to #12 of "acme/other" at "https://github.example.com:8443/acme/other/pull/12/files"
 
     # The MC would drop these addresses and link the pull request on github.com.
-    @desktop @mobile @tui @backlog-tui @priority-low
+    @desktop @mobile @tui @priority-low
     Scenario Outline: The address <address> is not a pull request's and cannot be linked
       Given the plan has "API"
       When the user opens the task "API"

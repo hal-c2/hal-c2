@@ -610,6 +610,10 @@ export function createSettingsSections(ctx: {
           return true;
         case "section.scrollLeft":
         case "section.scrollRight":
+          if (current?.dispatch?.(action, payload) === true) {
+            publish();
+            return true;
+          }
           sideways += action === "section.scrollLeft" ? -SIDEWAYS_STEP : SIDEWAYS_STEP;
           publish();
           return true;

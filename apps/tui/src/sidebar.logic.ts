@@ -245,7 +245,7 @@ export function buildRows(
   return rows;
 }
 
-/** Active thread cards use three content lines plus one line of separation. */
+/** Active thread cards use two content lines (title, then project and branch) plus a gap. */
 export function rowHeight(row: Row): number {
-  return row.kind === "thread" && row.section === "active" ? 4 : 1;
+  return row.kind === "thread" && row.section === "active" ? 3 : 1;
 }

@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 import {
   DEFAULT_SERVER_SETTINGS,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+  type AssistantCitation,
   type EffortDisplay,
   type KnownComposerContextRecord,
   type ModelSelection,
@@ -53,6 +54,7 @@ import {
   countWrappedComposerLines,
 } from "../layout.ts";
 import type { TuiClient } from "../connection.ts";
+import { formatAssistantCitationLink } from "../citation.ts";
 import { clip } from "../format.ts";
 import {
   projectLabel,
@@ -304,6 +306,12 @@ export interface TuiComposerState {
     readonly kind: string;
     readonly label: string;
   }>;
+  /** Quoted parts of earlier replies: a click on the label comments, on the cross removes. */
+  readonly citations: ReadonlyArray<{
+    readonly id: string;
+    readonly label: string;
+    readonly commented: boolean;
+  }>;
   /** The chips that fit, and "+N more" for the rest (or ""). */
   readonly visibleAttachments: ReadonlyArray<TuiComposerAttachment>;
   readonly moreAttachments: string;
@@ -373,11 +381,19 @@ export interface TuiSelectState {
   }>;
 }
 
+/** A quoted part of a reply, held on the draft until the message is sent. */
+export interface DraftCitation {
+  readonly id: string;
+  readonly citation: AssistantCitation;
+}
+
 interface Draft {
   /** Files picked with "@": each shows as a chip while its `@path` is still in the text. */
   readonly references?: ReadonlyArray<string>;
   /** Context picked elsewhere (terminal output, a note on a diff line), sent with the reply. */
   readonly contexts?: ReadonlyArray<KnownComposerContextRecord>;
+  /** Parts of earlier replies to quote: each goes in the message as a citation link. */
+  readonly citations?: ReadonlyArray<DraftCitation>;
   readonly text: string;
   readonly images: ReadonlyArray<ComposerImageAttachment>;
   /** Set while a queued message is edited in the prompt: sending saves it, in its place. */
@@ -419,6 +435,8 @@ interface SelectOption {
   readonly description: string;
   readonly value: string;
   readonly disabled?: boolean;
+  /** The label is a hyperlink (OSC 8) to this address: the terminal opens it on Ctrl-click. */
+  readonly href?: string;
 }
 
 interface Picker {
@@ -455,6 +473,8 @@ export interface PickRequest {
   /** Listed last while the search field is empty, and never found by a search. */
   readonly trailing?: PickRequest["options"][number];
 }
+
+let citationSeq = 0;
 
 const EMPTY_DRAFT: Draft = { text: "", images: [] };
 
@@ -498,6 +518,12 @@ export interface Composer {
   readonly ownChangesSettled: (threadId: string) => Promise<void>;
   /** Attach a context record to the open thread's prompt; false without a thread to reply to. */
   readonly addContext: (record: KnownComposerContextRecord) => boolean;
+  /** Quote a part of a reply in the open thread's next message; false without a thread. */
+  readonly addCitation: (citation: AssistantCitation) => boolean;
+  /** What the open thread's prompt quotes. */
+  readonly citations: () => ReadonlyArray<DraftCitation>;
+  /** Set (or with "" clear) the comment on a quote. */
+  readonly commentCitation: (id: string, comment: string) => void;
   /** The open new-thread draft's id and project, for the sidebar row and the page. */
   readonly draft: () => {
     readonly draftId: string;
@@ -533,6 +559,8 @@ export interface Composer {
     readonly page: boolean;
     readonly workspaceMode: NewThreadWorkspaceMode | null;
     readonly threadId: string | null;
+    /** The open thread has a turn running (a message can wait behind it). */
+    readonly running: boolean;
     /** A queued message is open for editing in the prompt. */
     readonly editingQueued: boolean;
     readonly interactionMode: ProviderInteractionMode;
@@ -896,6 +924,7 @@ export function createComposer(options: ComposerOptions): Composer {
       next.text.length === 0 &&
       next.images.length === 0 &&
       !next.contexts?.length &&
+      !next.citations?.length &&
       !next.editing
     ) {
       drafts.delete(key);
@@ -1183,6 +1212,11 @@ export function createComposer(options: ComposerOptions): Composer {
       kind: record.kind as string,
       label: clip(record.label, 32),
     }));
+    const citations = (draft.citations ?? []).map(({ id, citation }) => ({
+      id,
+      label: clip(`“${citation.comment ?? citation.text}”`.replace(/\s+/g, " "), 32),
+      commented: citation.comment !== undefined,
+    }));
     // Why the message is still in the prompt outranks the provider's standing notice.
     const refused = key === null ? undefined : sendFailures.get(key);
     // Being offline stops explaining itself once the connection is back.
@@ -1216,7 +1250,7 @@ export function createComposer(options: ComposerOptions): Composer {
       compact: compact ? 1 : 0,
       context: context ? 1 : 0,
       notice: noticeLines.length + limitLines.length,
-      references: references.length + contexts.length > 0 ? 1 : 0,
+      references: references.length + contexts.length + citations.length > 0 ? 1 : 0,
     };
     const chromeRows =
       4 +
@@ -1241,7 +1275,8 @@ export function createComposer(options: ComposerOptions): Composer {
         !createPending &&
         (draft.text.trim().length > 0 ||
           draft.images.length > 0 ||
-          (draft.contexts?.length ?? 0) > 0),
+          (draft.contexts?.length ?? 0) > 0 ||
+          (draft.citations?.length ?? 0) > 0),
       isRunning: working,
       isSendBusy: replyPending || createPending,
       pendingApprovalCount,
@@ -1283,6 +1318,7 @@ export function createComposer(options: ComposerOptions): Composer {
           ),
       references,
       contexts,
+      citations,
       visibleAttachments: attachments.slice(0, visibleCount),
       moreAttachments: hiddenCount > 0 ? `+${hiddenCount} more` : "",
       footer: {
@@ -1491,6 +1527,7 @@ export function createComposer(options: ComposerOptions): Composer {
           chunk(active ? "▸ " : "  ", { fg: active ? palette.accent : palette.dim }),
           chunk(clip(option.label, labelRoom), {
             fg: active && !option.disabled ? palette.text : palette.dim,
+            ...(option.href ? { link: option.href, underline: true } : {}),
           }),
         ),
         description: description
@@ -2669,14 +2706,21 @@ export function createComposer(options: ComposerOptions): Composer {
 
   // ── Replies ──────────────────────────────────────────────────────────────
 
-  const sendReply = () => {
+  const sendReply = (dispatchMode?: "queue") => {
     if (replyPending) return;
     const detail = selectedDetail();
     const key = target();
     const draft = draftFor(key);
     const typed = draft.text.trim();
     const contexts = draft.contexts ?? [];
-    if (typed.length === 0 && draft.images.length === 0 && contexts.length === 0) return;
+    const citations = draft.citations ?? [];
+    if (
+      typed.length === 0 &&
+      draft.images.length === 0 &&
+      contexts.length === 0 &&
+      citations.length === 0
+    )
+      return;
     if (!detail || !key) {
       store.setStatus("Select a thread (Alt+↑/↓ or click) to send a message.");
       return;
@@ -2706,12 +2750,15 @@ export function createComposer(options: ComposerOptions): Composer {
     // Each context record is named in the text by its reference link, after what was typed;
     // the record itself (the terminal output, the diff lines and the note) rides on the message.
     const references = contexts.map((record) => formatComposerContextReference(record)).join(" ");
-    const body = [typed, references].filter((part) => part.length > 0).join("\n\n");
+    // A quoted reply is only a link, which holds all of it (the desktop's way).
+    const quotes = citations.map(({ citation }) => formatAssistantCitationLink(citation)).join(" ");
+    const body = [typed, references, quotes].filter((part) => part.length > 0).join("\n\n");
     const text = body;
     // "/usage-limits" is answered here, from what the MC knows: no turn runs for it.
     const provider = activeProvider();
     if (
       contexts.length === 0 &&
+      citations.length === 0 &&
       draft.images.length === 0 &&
       isUsageLimitsCommand(typed) &&
       provider &&
@@ -2781,6 +2828,7 @@ export function createComposer(options: ComposerOptions): Composer {
             sent?.selection,
             contexts.length > 0 ? { version: 1 as const, records: [...contexts] } : undefined,
             base,
+            dispatchMode,
           );
         })
         .then(
@@ -3647,6 +3695,15 @@ export function createComposer(options: ComposerOptions): Composer {
         }));
         return true;
       }
+      case "composer.citation.remove": {
+        // A palette run has no id: it drops the last chip.
+        const id = field(payload, "id") ?? draftFor(target()).citations?.at(-1)?.id;
+        setDraft(target(), (draft) => ({
+          ...draft,
+          citations: (draft.citations ?? []).filter((entry) => entry.id !== id),
+        }));
+        return true;
+      }
       case "composer.history.previous":
         return recallPrompt("previous");
       case "composer.history.next":
@@ -3656,6 +3713,13 @@ export function createComposer(options: ComposerOptions): Composer {
         if (newDraft) submitNewThread();
         else if (page) submitPage(page);
         else sendReply();
+        return true;
+      }
+      case "composer.submit.queue": {
+        // The palette's "Queue message": only while a turn runs on the open thread.
+        const detail = selectedDetail();
+        if (newDraft || openPage() || !detail || !isWorking(detail)) return true;
+        sendReply("queue");
         return true;
       }
       case "composer.page.ask": {
@@ -3910,6 +3974,25 @@ export function createComposer(options: ComposerOptions): Composer {
       }));
       return true;
     },
+    addCitation: (citation) => {
+      if (newDraft || openPage() || !selectedDetail()) return false;
+      citationSeq += 1;
+      setDraft(target(), (draft) => ({
+        ...draft,
+        citations: [...(draft.citations ?? []), { id: `citation-${citationSeq}`, citation }],
+      }));
+      return true;
+    },
+    citations: () => draftFor(target()).citations ?? [],
+    commentCitation: (id, comment) =>
+      setDraft(target(), (draft) => ({
+        ...draft,
+        citations: (draft.citations ?? []).map((entry) => {
+          if (entry.id !== id) return entry;
+          const { comment: _old, ...rest } = entry.citation;
+          return { id, citation: comment === "" ? rest : { ...rest, comment } };
+        }),
+      })),
     closeMenu: (title) => {
       if (picker?.kind === "choice" && (title === undefined || picker.title === title))
         closePicker();
@@ -3945,6 +4028,7 @@ export function createComposer(options: ComposerOptions): Composer {
         page: page !== null,
         workspaceMode: newDraft?.workspaceMode ?? null,
         threadId: detail?.id ?? null,
+        running: !newDraft && !page && !!detail && isWorking(detail),
         editingQueued: draftFor(target()).editing !== undefined,
         interactionMode: newDraft
           ? newDraft.interactionMode

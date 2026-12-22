@@ -442,9 +442,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       : []),
   ];
 
-  const requestScroll = (to: "top" | "bottom" | null, by = 0) => {
+  /** `by` rows, or `page` view-heights (the timeline knows its height, less two rows so the last rows read stay in view). */
+  const requestScroll = (to: "top" | "bottom" | null, by = 0, page = 0) => {
     scrollSeq += 1;
-    state.set("timelineScroll", { seq: scrollSeq, to, by });
+    state.set("timelineScroll", { seq: scrollSeq, to, by, page });
   };
 
   // --- command output -----------------------------------------------------
@@ -1273,11 +1274,15 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       case "timeline.showEnd":
         showEnd();
         return true;
+      case "timeline.showStart":
+        requestScroll("top");
+        return true;
       case "timeline.scroll": {
         const to = field(payload, "to");
         requestScroll(
           to === "top" || to === "bottom" ? to : null,
           Number(field(payload, "by") ?? 0),
+          Number(field(payload, "page") ?? 0),
         );
         return true;
       }

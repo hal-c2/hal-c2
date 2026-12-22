@@ -257,7 +257,7 @@ describe("selection and row heights", () => {
   });
 
   it("Given an active card, then it has room for metadata while shelf rows stay compact", () => {
-    expect(rowHeight(activeRow("t1"))).toBe(4);
+    expect(rowHeight(activeRow("t1"))).toBe(3);
     expect(rowHeight({ ...activeRow("t2"), section: "settled" })).toBe(1);
     expect(
       rowHeight({
