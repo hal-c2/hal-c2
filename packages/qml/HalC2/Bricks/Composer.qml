@@ -671,13 +671,9 @@ Rectangle {
 
     // The last keystrokes do not wait for the debounce when the app stops being
     // in front (a phone may never run it again) or the composer goes.
-    Connections {
-        target: Qt.application
-        function onStateChanged() {
-            if (Qt.application.state !== Qt.ApplicationActive)
-                composer.flushText();
-        }
-    }
+    readonly property int appState: Qt.application.state
+    onAppStateChanged: if (appState !== Qt.ApplicationActive)
+        composer.flushText()
     Component.onDestruction: composer.flushText()
 
     // What the turn waits on from the user sits on the prompt, so every shell
@@ -1139,7 +1135,7 @@ Rectangle {
                                 width: Math.min(implicitWidth, attachmentsFlow.room)
                                 iconName: "message-square"
                                 text: modelData.label
-                                font.pixelSize: Theme.type.meta.size
+                                fontPixelSize: Theme.type.meta.size
                                 Accessible.name: qsTr("Remove the comment on %1").arg(text)
                                 ToolTip.visible: hovered
                                 ToolTip.text: modelData.text
@@ -1161,7 +1157,7 @@ Rectangle {
                                 iconName: "terminal"
                                 text: modelData.label + " " + keptEnd
                                 keptEnd: modelData.lineStart === modelData.lineEnd ? qsTr("line %1").arg(modelData.lineStart) : qsTr("lines %1-%2").arg(modelData.lineStart).arg(modelData.lineEnd)
-                                font.pixelSize: Theme.type.meta.size
+                                fontPixelSize: Theme.type.meta.size
                                 Accessible.name: qsTr("Remove terminal selection %1").arg(text)
                                 onClicked: Shell.dispatch("composer.terminalContext.remove", {
                                     id: modelData.id
@@ -1181,7 +1177,7 @@ Rectangle {
                                 width: Math.min(implicitWidth, attachmentsFlow.room)
                                 iconName: "message-square"
                                 text: modelData.label
-                                font.pixelSize: Theme.type.meta.size
+                                fontPixelSize: Theme.type.meta.size
                                 Accessible.name: qsTr("Remove the thread %1").arg(text)
                                 // Removing it strips its link from the draft, so the
                                 // controller needs the editor's live words and caret first.
@@ -1219,7 +1215,7 @@ Rectangle {
                                 width: Math.min(implicitWidth, attachmentsFlow.room)
                                 iconName: modelData.comment === null ? "quote" : "pencil"
                                 text: preview.length > 40 ? preview.slice(0, 40) + "\u2026" : preview
-                                font.pixelSize: Theme.type.meta.size
+                                fontPixelSize: Theme.type.meta.size
                                 Accessible.name: qsTr("Assistant quote: %1").arg(preview)
                                 onClicked: citationEditor.open()
 
@@ -1244,6 +1240,7 @@ Rectangle {
 
                                         Text {
                                             Layout.fillWidth: true
+                                            Layout.fillHeight: true
                                             text: citationChip.modelData.text
                                             textFormat: Text.PlainText
                                             wrapMode: Text.Wrap
@@ -1274,7 +1271,7 @@ Rectangle {
                                                 implicitHeight: Theme.control.sm
                                                 subtle: true
                                                 text: qsTr("Remove quote")
-                                                font.pixelSize: Theme.type.meta.size
+                                                fontPixelSize: Theme.type.meta.size
                                                 onClicked: {
                                                     const id = citationChip.modelData.id;
                                                     citationEditor.close();
@@ -1293,7 +1290,7 @@ Rectangle {
                                                 implicitHeight: Theme.control.sm
                                                 primary: true
                                                 text: qsTr("Save")
-                                                font.pixelSize: Theme.type.meta.size
+                                                fontPixelSize: Theme.type.meta.size
                                                 onClicked: citationChip.saveComment()
                                             }
                                         }
@@ -1990,11 +1987,16 @@ Rectangle {
                             id: hostPicker
                             objectName: "hostPicker"
 
+                            // Why the environment can't be picked, or "" when it can.
+                            readonly property string lockedReason: !contextStrip.wsReady || contextStrip.ws.environmentChangeable ? "" : contextStrip.ws.isDraft
+                                ? qsTr("The project is on no other machine.")
+                                : qsTr("Chosen when a thread starts.")
+
                             visible: contextStrip.wsReady && (contextStrip.ws.environmentShown ?? false)
                             implicitHeight: Theme.control.sm
                             iconSize: Theme.icon.sm
                             chevronSize: Theme.icon.sm
-                            font.pixelSize: Theme.type.meta.size
+                            fontPixelSize: Theme.type.meta.size
                             font.weight: Theme.type.meta.weight
                             hoverFill: composer.chipFill
                             iconName: "monitor"
@@ -2002,6 +2004,9 @@ Rectangle {
                             model: contextStrip.wsReady ? contextStrip.ws.environments.map(env => env.label) : []
                             currentIndex: contextStrip.wsReady ? contextStrip.ws.environments.findIndex(env => env.current) : -1
                             Accessible.name: qsTr("Environment")
+                            Accessible.description: lockedReason
+                            ToolTip.visible: hovered && lockedReason.length > 0
+                            ToolTip.text: lockedReason
                             onActivated: index => {
                                 Shell.dispatch("workspace.environment.set", {
                                     environmentId: contextStrip.ws.environments[index].environmentId,
@@ -2018,7 +2023,7 @@ Rectangle {
                             implicitHeight: Theme.control.sm
                             iconSize: Theme.icon.sm
                             chevronSize: Theme.icon.sm
-                            font.pixelSize: Theme.type.meta.size
+                            fontPixelSize: Theme.type.meta.size
                             font.weight: Theme.type.meta.weight
                             hoverFill: composer.chipFill
                             iconName: contextStrip.envModeIcon
@@ -2177,7 +2182,7 @@ Rectangle {
                             tint: branchButton.hovered ? Theme.palette.color("inkSecondary", "#b8bdc7") : composer.branchColor
                             chevron: contextStrip.wsReady && contextStrip.ws.branchChangeable
                             chevronSize: Theme.icon.sm
-                            font.pixelSize: Theme.type.meta.size
+                            fontPixelSize: Theme.type.meta.size
                             font.weight: Theme.type.meta.weight
                             text: contextStrip.wsReady ? (contextStrip.ws.branch ?? qsTr("Pick branch")) : ""
                             // Begins with the text it shows, so someone who
@@ -2449,7 +2454,7 @@ Rectangle {
                             implicitHeight: Theme.control.sm
                             iconSize: Theme.icon.sm
                             chevronSize: Theme.icon.sm
-                            font.pixelSize: Theme.type.meta.size
+                            fontPixelSize: Theme.type.meta.size
                             font.weight: Theme.type.meta.weight
                             hoverFill: composer.chipFill
                             iconName: current >= 0 ? composer.permissionModes[current].icon : "lock"

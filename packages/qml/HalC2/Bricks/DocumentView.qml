@@ -40,41 +40,42 @@ FocusScope {
             root.failed(root.source)
     }
 
-    ColumnLayout {
-        anchors.fill: parent
+    PdfMultiPageView {
+        id: pages
+
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: pageButtons.top
+        anchors.bottomMargin: 8
+        document: document
+    }
+    RowLayout {
+        id: pageButtons
+
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
         spacing: 8
 
-        PdfMultiPageView {
-            id: pages
-
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            document: document
+        ShellButton {
+            objectName: "documentPrevious"
+            subtle: true
+            enabled: root.currentPage > 0
+            text: qsTr("Previous")
+            onClicked: root.goTo(root.currentPage - 1)
         }
-        RowLayout {
-            Layout.alignment: Qt.AlignHCenter
-            spacing: 8
-
-            ShellButton {
-                objectName: "documentPrevious"
-                subtle: true
-                enabled: root.currentPage > 0
-                text: qsTr("Previous")
-                onClicked: root.goTo(root.currentPage - 1)
-            }
-            Text {
-                objectName: "documentPage"
-                text: qsTr("Page %1 of %2").arg(root.currentPage + 1).arg(root.pageCount)
-                color: Theme.palette.color("textMuted", "#a1a1aa")
-                font.pixelSize: Theme.type.meta.size
-            }
-            ShellButton {
-                objectName: "documentNext"
-                subtle: true
-                enabled: root.currentPage < root.pageCount - 1
-                text: qsTr("Next")
-                onClicked: root.goTo(root.currentPage + 1)
-            }
+        Text {
+            objectName: "documentPage"
+            text: qsTr("Page %1 of %2").arg(root.currentPage + 1).arg(root.pageCount)
+            color: Theme.palette.color("textMuted", "#a1a1aa")
+            font.pixelSize: Theme.type.meta.size
+        }
+        ShellButton {
+            objectName: "documentNext"
+            subtle: true
+            enabled: root.currentPage < root.pageCount - 1
+            text: qsTr("Next")
+            onClicked: root.goTo(root.currentPage + 1)
         }
     }
 }

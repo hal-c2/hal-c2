@@ -38,7 +38,6 @@ Rectangle {
     // What the tree takes beside an open file: at most 352px or 46% of the tab, and
     // never so much that the file's header buttons are collapsed or pushed under it.
     // Reserving the full header keeps widening the tab from ever taking the tree away.
-    // A row layout does not shrink a fixed-size column on its own.
     readonly property real explorerShare: Math.max(0, Math.min(352, width * 0.46, width - 1 - headerFullWidth - 80))
     // Below this width the tree has no room for a row to be read, so a file that
     // leaves it less is open without the tree rather than beside a sliver of it that
@@ -138,9 +137,8 @@ Rectangle {
 
     // The web's layout: the file takes the tab and the tree is a column beside it that
     // the file's header can hide. With no file open the tree is the whole tab.
-    RowLayout {
+    Item {
         anchors.fill: parent
-        spacing: 0
 
         ColumnLayout {
             id: fileViewer
@@ -149,253 +147,264 @@ Rectangle {
             // Content wider than the tab overflows this column; clip here so the
             // tree column does not pay for an offscreen pass.
             clip: true
-            Layout.fillWidth: true
-            Layout.fillHeight: true
+            width: parent.width - (root.explorerShown ? filesExplorerColumn.width + explorerEdge.width : 0)
+            height: parent.height
             visible: root.fileOpen
             spacing: 0
 
-            RowLayout {
+            Item {
                 Layout.fillWidth: true
                 Layout.leftMargin: Theme.space.sm
                 Layout.rightMargin: Theme.space.xs
                 Layout.preferredHeight: 30
-                spacing: 4
 
-                FilePathTrail {
-                    Layout.fillWidth: true
+                RowLayout {
+                    anchors.fill: parent
+                    spacing: 4
+
                     // A long path gives way to the header's buttons (it clips)
                     // instead of widening the file past the tab.
-                    Layout.minimumWidth: 0
-                    clip: true
-                    source: root.source
-                }
-                ShellButton {
-                    id: renderButton
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        implicitHeight: pathTrail.implicitHeight
+                        clip: true
 
-                    readonly property bool wanted: (root.source?.renderKind ?? "").length > 0 && !(root.source?.editing ?? false)
+                        FilePathTrail {
+                            id: pathTrail
 
-                    objectName: "fileRender"
-                    subtle: true
-                    visible: wanted && !root.headerCollapsed
-                    text: root.source?.rendered ? qsTr("Source") : qsTr("Rendered")
-                    implicitHeight: 26
-                    onClicked: root.source.rendered = !root.source.rendered
-                }
-                ShellButton {
-                    id: editButton
-
-                    readonly property bool wanted: root.source?.fileStatus === "ready" && root.mediaKind.length === 0
-
-                    objectName: "fileEdit"
-                    subtle: true
-                    visible: wanted && !root.headerCollapsed
-                    enabled: root.source?.editable ?? false
-                    text: root.source?.editing ? qsTr("Done") : qsTr("Edit")
-                    implicitHeight: 26
-                    Accessible.description: root.source?.readOnlyReason ?? ""
-                    onClicked: root.source.editing = !root.source.editing
-                }
-                ShellButton {
-                    id: copyButton
-
-                    readonly property bool wanted: root.source?.fileStatus === "ready" && root.mediaKind.length === 0
-
-                    objectName: "fileCopy"
-                    subtle: true
-                    visible: wanted
-                    iconName: "copy"
-                    iconSize: 13
-                    iconTint: root.muted
-                    implicitWidth: 26
-                    implicitHeight: 26
-                    Accessible.name: qsTr("Copy file contents")
-                    onClicked: Shell.dispatch("files.copyContents", {})
-                }
-                ShellButton {
-                    id: copyPathButton
-
-                    readonly property bool wanted: root.fileOpen
-
-                    objectName: "fileCopyPath"
-                    subtle: true
-                    visible: wanted
-                    iconName: "link"
-                    iconSize: 13
-                    iconTint: root.muted
-                    implicitWidth: 26
-                    implicitHeight: 26
-                    toolTip: qsTr("Copy path")
-                    Accessible.name: qsTr("Copy file path")
-                    onClicked: Shell.dispatch("files.copyPath", {path: root.source.openPath})
-                }
-                ShellButton {
-                    id: openInEditorButton
-
-                    readonly property bool wanted: (Shell.state.workspace?.editors ?? []).some(editor => editor.id !== "file-manager")
-
-                    objectName: "fileOpenInEditor"
-                    subtle: true
-                    visible: wanted
-                    iconName: "external-link"
-                    iconSize: 13
-                    iconTint: root.muted
-                    implicitWidth: 26
-                    implicitHeight: 26
-                    Accessible.name: qsTr("Open in editor")
-                    onClicked: Shell.dispatch("files.openInEditor", {path: root.source.openPath})
-                }
-                ShellButton {
-                    id: openPreviewButton
-
-                    readonly property bool wanted: (root.source?.openPath ?? "").match(/\.(html?|pdf)$/i) !== null
-
-                    objectName: "fileOpenPreview"
-                    subtle: true
-                    visible: wanted
-                    iconName: "globe"
-                    iconSize: 13
-                    iconTint: root.muted
-                    implicitWidth: 26
-                    implicitHeight: 26
-                    Accessible.name: qsTr("Open in the browser tab")
-                    onClicked: root.source.openInPreview()
-                }
-                ShellButton {
-                    id: editAsPageButton
-
-                    // Only a file the project's spaces section covers (SpaceController's `files`).
-                    readonly property bool wanted: Shell.state.space?.files?.[Shell.state.panel?.spaceProjectId ?? ""]?.paths?.[root.source?.openPath ?? ""] !== undefined
-
-                    objectName: "fileEditAsPage"
-                    subtle: true
-                    visible: wanted
-                    iconName: "book"
-                    iconSize: 13
-                    iconTint: root.muted
-                    implicitWidth: 26
-                    implicitHeight: 26
-                    Accessible.name: Shell.state.panel?.onWorktree ? qsTr("Edit the project's copy as a page") : qsTr("Edit as a page")
-                    onClicked: Shell.dispatch("files.editAsPage", {path: root.source.openPath})
-                }
-                ShellButton {
-                    id: wrapButton
-
-                    readonly property bool wanted: root.mediaKind.length === 0
-
-                    objectName: "fileWrap"
-                    subtle: true
-                    visible: wanted && !root.headerCollapsed
-                    text: root.source?.wrap ? qsTr("No wrap") : qsTr("Wrap")
-                    implicitHeight: 26
-                    onClicked: root.source.wrap = !root.source.wrap
-                }
-                // Where the text buttons go when the header has no room for them.
-                ShellButton {
-                    id: headerMenuButton
-
-                    objectName: "fileHeaderMenu"
-                    subtle: true
-                    visible: root.headerCollapsed && (renderButton.wanted || editButton.wanted || wrapButton.wanted)
-                    iconName: "ellipsis"
-                    iconSize: 13
-                    iconTint: root.muted
-                    implicitWidth: 26
-                    implicitHeight: 26
-                    Accessible.name: qsTr("File options")
-                    onClicked: headerMenu.open()
-
-                    ShellMenu {
-                        id: headerMenu
-
-                        y: parent.height
-                        // A popup gives focus back to its button when it has closed,
-                        // even a button the header no longer shows.
-                        onClosed: {
-                            if (root.fileOpen && !root.headerCollapsed)
-                                root.focusHeaderHome();
-                        }
-
-                        ShellMenuItem {
-                            objectName: "fileRenderItem"
-                            visible: renderButton.wanted
-                            height: visible ? implicitHeight : 0
-                            text: renderButton.text
-                            onTriggered: renderButton.clicked()
-                        }
-                        ShellMenuItem {
-                            objectName: "fileEditItem"
-                            visible: editButton.wanted
-                            height: visible ? implicitHeight : 0
-                            enabled: editButton.enabled
-                            text: editButton.text
-                            Accessible.description: editButton.Accessible.description
-                            onTriggered: editButton.clicked()
-                        }
-                        ShellMenuItem {
-                            objectName: "fileWrapItem"
-                            visible: wrapButton.wanted
-                            height: visible ? implicitHeight : 0
-                            text: wrapButton.text
-                            onTriggered: wrapButton.clicked()
+                            width: parent.width
+                            source: root.source
                         }
                     }
-                }
-                ShellButton {
-                    id: fileExplorerToggleButton
+                    ShellButton {
+                        id: renderButton
 
-                    readonly property bool wanted: !(root.source?.outsideProject ?? false)
+                        readonly property bool wanted: (root.source?.renderKind ?? "").length > 0 && !(root.source?.editing ?? false)
 
-                    objectName: "fileExplorerToggle"
-                    subtle: true
-                    visible: wanted
-                    // The button owns the flip; the panel copies it into the
-                    // explorerOpen preference. checked presents what is on
-                    // screen (explorerShown), so an auto-hidden tree does not
-                    // read as shown, and the binding stays live for
-                    // programmatic changes to the preference.
-                    checkable: true
-                    checked: root.explorerShown
-                    // While the tab is too narrow for the tree the toggle
-                    // cannot bring it back; it stays the focus home for the
-                    // hidden column, and its tooltip says what will.
-                    toolTip: root.fileOpen && root.explorerOpen && !root.explorerShown ? qsTr("Widen the panel to show the file explorer") : root.explorerShown ? qsTr("Hide file explorer") : qsTr("Show file explorer")
-                    Accessible.description: toolTip
-                    Accessible.checkable: true
-                    Accessible.checked: checked
-                    iconName: "folder-tree"
-                    iconSize: 13
-                    iconTint: root.muted
-                    implicitWidth: 26
-                    implicitHeight: 26
-                    // Stable name: the checked state carries Hide/Show, so
-                    // activation does not rename the focused button. The
-                    // verb stays on the explicit tooltip above.
-                    Accessible.name: qsTr("File explorer")
-                    onClicked: {
-                        root.explorerOpen = checked;
-                        // Auto-hidden: explorerShown cannot follow the flip
-                        // (and may not even re-notify), so snap checked back
-                        // to what is on screen. This covers both entry
-                        // states: shown-by-preference (preference kept, since
-                        // checked flipped to true) and hidden-by-preference.
-                        if (checked !== root.explorerShown)
-                            checked = Qt.binding(() => root.explorerShown);
+                        objectName: "fileRender"
+                        subtle: true
+                        visible: wanted && !root.headerCollapsed
+                        text: root.source?.rendered ? qsTr("Source") : qsTr("Rendered")
+                        implicitHeight: 26
+                        onClicked: root.source.rendered = !root.source.rendered
                     }
-                }
-                ShellButton {
-                    id: closeButton
+                    ShellButton {
+                        id: editButton
 
-                    readonly property bool wanted: true
+                        readonly property bool wanted: root.source?.fileStatus === "ready" && root.mediaKind.length === 0
 
-                    objectName: "fileClose"
-                    subtle: true
-                    iconName: "x"
-                    iconSize: 13
-                    iconTint: root.muted
-                    implicitWidth: 26
-                    implicitHeight: 26
-                    Accessible.name: qsTr("Close file")
-                    onClicked: root.source.closeFile()
+                        objectName: "fileEdit"
+                        subtle: true
+                        visible: wanted && !root.headerCollapsed
+                        enabled: root.source?.editable ?? false
+                        text: root.source?.editing ? qsTr("Done") : qsTr("Edit")
+                        implicitHeight: 26
+                        Accessible.description: root.source?.readOnlyReason ?? ""
+                        onClicked: root.source.editing = !root.source.editing
+                    }
+                    ShellButton {
+                        id: copyButton
+
+                        readonly property bool wanted: root.source?.fileStatus === "ready" && root.mediaKind.length === 0
+
+                        objectName: "fileCopy"
+                        subtle: true
+                        visible: wanted
+                        iconName: "copy"
+                        iconSize: 13
+                        iconTint: root.muted
+                        implicitWidth: 26
+                        implicitHeight: 26
+                        Accessible.name: qsTr("Copy file contents")
+                        onClicked: Shell.dispatch("files.copyContents", {})
+                    }
+                    ShellButton {
+                        id: copyPathButton
+
+                        readonly property bool wanted: root.fileOpen
+
+                        objectName: "fileCopyPath"
+                        subtle: true
+                        visible: wanted
+                        iconName: "link"
+                        iconSize: 13
+                        iconTint: root.muted
+                        implicitWidth: 26
+                        implicitHeight: 26
+                        toolTip: qsTr("Copy path")
+                        Accessible.name: qsTr("Copy file path")
+                        onClicked: Shell.dispatch("files.copyPath", {path: root.source.openPath})
+                    }
+                    ShellButton {
+                        id: openInEditorButton
+
+                        readonly property bool wanted: (Shell.state.workspace?.editors ?? []).some(editor => editor.id !== "file-manager")
+
+                        objectName: "fileOpenInEditor"
+                        subtle: true
+                        visible: wanted
+                        iconName: "external-link"
+                        iconSize: 13
+                        iconTint: root.muted
+                        implicitWidth: 26
+                        implicitHeight: 26
+                        Accessible.name: qsTr("Open in editor")
+                        onClicked: Shell.dispatch("files.openInEditor", {path: root.source.openPath})
+                    }
+                    ShellButton {
+                        id: openPreviewButton
+
+                        readonly property bool wanted: (root.source?.openPath ?? "").match(/\.(html?|pdf)$/i) !== null
+
+                        objectName: "fileOpenPreview"
+                        subtle: true
+                        visible: wanted
+                        iconName: "globe"
+                        iconSize: 13
+                        iconTint: root.muted
+                        implicitWidth: 26
+                        implicitHeight: 26
+                        Accessible.name: qsTr("Open in the browser tab")
+                        onClicked: root.source.openInPreview()
+                    }
+                    ShellButton {
+                        id: editAsPageButton
+
+                        // Only a file the project's spaces section covers (SpaceController's `files`).
+                        readonly property bool wanted: Shell.state.space?.files?.[Shell.state.panel?.spaceProjectId ?? ""]?.paths?.[root.source?.openPath ?? ""] !== undefined
+
+                        objectName: "fileEditAsPage"
+                        subtle: true
+                        visible: wanted
+                        iconName: "book"
+                        iconSize: 13
+                        iconTint: root.muted
+                        implicitWidth: 26
+                        implicitHeight: 26
+                        Accessible.name: Shell.state.panel?.onWorktree ? qsTr("Edit the project's copy as a page") : qsTr("Edit as a page")
+                        onClicked: Shell.dispatch("files.editAsPage", {path: root.source.openPath})
+                    }
+                    ShellButton {
+                        id: wrapButton
+
+                        readonly property bool wanted: root.mediaKind.length === 0
+
+                        objectName: "fileWrap"
+                        subtle: true
+                        visible: wanted && !root.headerCollapsed
+                        text: root.source?.wrap ? qsTr("No wrap") : qsTr("Wrap")
+                        implicitHeight: 26
+                        onClicked: root.source.wrap = !root.source.wrap
+                    }
+                    // Where the text buttons go when the header has no room for them.
+                    ShellButton {
+                        id: headerMenuButton
+
+                        objectName: "fileHeaderMenu"
+                        subtle: true
+                        visible: root.headerCollapsed && (renderButton.wanted || editButton.wanted || wrapButton.wanted)
+                        iconName: "ellipsis"
+                        iconSize: 13
+                        iconTint: root.muted
+                        implicitWidth: 26
+                        implicitHeight: 26
+                        Accessible.name: qsTr("File options")
+                        onClicked: headerMenu.open()
+
+                        ShellMenu {
+                            id: headerMenu
+
+                            y: parent.height
+                            // A popup gives focus back to its button when it has closed,
+                            // even a button the header no longer shows.
+                            onClosed: {
+                                if (root.fileOpen && !root.headerCollapsed)
+                                    root.focusHeaderHome();
+                            }
+
+                            ShellMenuItem {
+                                objectName: "fileRenderItem"
+                                visible: renderButton.wanted
+                                height: visible ? implicitHeight : 0
+                                text: renderButton.text
+                                onTriggered: renderButton.clicked()
+                            }
+                            ShellMenuItem {
+                                objectName: "fileEditItem"
+                                visible: editButton.wanted
+                                height: visible ? implicitHeight : 0
+                                enabled: editButton.enabled
+                                text: editButton.text
+                                Accessible.description: editButton.Accessible.description
+                                onTriggered: editButton.clicked()
+                            }
+                            ShellMenuItem {
+                                objectName: "fileWrapItem"
+                                visible: wrapButton.wanted
+                                height: visible ? implicitHeight : 0
+                                text: wrapButton.text
+                                onTriggered: wrapButton.clicked()
+                            }
+                        }
+                    }
+                    ShellButton {
+                        id: fileExplorerToggleButton
+
+                        readonly property bool wanted: !(root.source?.outsideProject ?? false)
+
+                        objectName: "fileExplorerToggle"
+                        subtle: true
+                        visible: wanted
+                        // The button owns the flip; the panel copies it into the
+                        // explorerOpen preference. checked presents what is on
+                        // screen (explorerShown), so an auto-hidden tree does not
+                        // read as shown, and the binding stays live for
+                        // programmatic changes to the preference.
+                        checkable: true
+                        checked: root.explorerShown
+                        // While the tab is too narrow for the tree the toggle
+                        // cannot bring it back; it stays the focus home for the
+                        // hidden column, and its tooltip says what will.
+                        toolTip: root.fileOpen && root.explorerOpen && !root.explorerShown ? qsTr("Widen the panel to show the file explorer") : root.explorerShown ? qsTr("Hide file explorer") : qsTr("Show file explorer")
+                        Accessible.description: toolTip
+                        Accessible.checkable: true
+                        Accessible.checked: checked
+                        iconName: "folder-tree"
+                        iconSize: 13
+                        iconTint: root.muted
+                        implicitWidth: 26
+                        implicitHeight: 26
+                        // Stable name: the checked state carries Hide/Show, so
+                        // activation does not rename the focused button. The
+                        // verb stays on the explicit tooltip above.
+                        Accessible.name: qsTr("File explorer")
+                        onClicked: {
+                            root.explorerOpen = checked;
+                            // Auto-hidden: explorerShown cannot follow the flip
+                            // (and may not even re-notify), so snap checked back
+                            // to what is on screen. This covers both entry
+                            // states: shown-by-preference (preference kept, since
+                            // checked flipped to true) and hidden-by-preference.
+                            if (checked !== root.explorerShown)
+                                checked = Qt.binding(() => root.explorerShown);
+                        }
+                    }
+                    ShellButton {
+                        id: closeButton
+
+                        readonly property bool wanted: true
+
+                        objectName: "fileClose"
+                        subtle: true
+                        iconName: "x"
+                        iconSize: 13
+                        iconTint: root.muted
+                        implicitWidth: 26
+                        implicitHeight: 26
+                        Accessible.name: qsTr("Close file")
+                        onClicked: root.source.closeFile()
+                    }
                 }
             }
 
@@ -862,7 +871,9 @@ Rectangle {
                     ColumnLayout {
                         id: commentColumn
 
-                        anchors.fill: parent
+                        anchors.top: parent.top
+                        anchors.left: parent.left
+                        anchors.right: parent.right
                         anchors.margins: 8
                         spacing: Theme.space.sm
 
@@ -901,202 +912,207 @@ Rectangle {
         }
 
         Rectangle {
-            Layout.fillHeight: true
-            Layout.preferredWidth: 1
+            id: explorerEdge
+
+            anchors.right: filesExplorerColumn.left
+            width: 1
+            height: parent.height
             visible: root.fileOpen && root.explorerShown
             color: root.borderColor
         }
 
-        ColumnLayout {
+        Item {
             id: filesExplorerColumn
 
             objectName: "filesExplorer"
-            Layout.fillHeight: true
-            Layout.fillWidth: !root.fileOpen
-            Layout.preferredWidth: root.fileOpen ? root.explorerShare : -1
-            Layout.maximumWidth: root.fileOpen ? root.explorerShare : Infinity
-            Layout.minimumWidth: 0
+            anchors.right: parent.right
+            width: root.fileOpen ? Math.ceil(root.explorerShare) : parent.width
+            height: parent.height
             visible: root.explorerShown
-            spacing: 0
 
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.margins: 8
-                spacing: 4
+            ColumnLayout {
+                anchors.fill: parent
+                spacing: 0
 
-                ShellTextField {
-                    id: search
-
-                    objectName: "filesSearch"
+                RowLayout {
                     Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    placeholderText: qsTr("Search files")
-                    Accessible.name: qsTr("Search files")
-                    enabled: (root.source?.root ?? "").length > 0
-                    text: root.source?.query ?? ""
-                    onTextEdited: root.source.query = text
-                    Keys.onEscapePressed: root.source.query = ""
-                }
-                ShellButton {
-                    objectName: "filesExpandAll"
-                    subtle: true
-                    iconName: root.tree?.allExpanded ? "chevron-up" : "chevron-down"
-                    iconSize: 13
-                    iconTint: root.muted
-                    implicitWidth: 26
-                    implicitHeight: 26
-                    enabled: root.rootStatus === "ready"
-                    Accessible.name: root.tree?.allExpanded ? qsTr("Collapse all folders") : qsTr("Expand all folders")
-                    onClicked: root.tree.allExpanded ? root.tree.collapseAll() : root.tree.expandAll()
-                }
-            }
+                    Layout.margins: 8
+                    spacing: 4
 
-            Text {
-                objectName: "filesSearchNote"
-                Layout.fillWidth: true
-                Layout.leftMargin: Theme.space.sm
-                Layout.rightMargin: Theme.space.sm
-                Layout.bottomMargin: 4
-                visible: text.length > 0
-                text: {
-                    if (!root.source || root.source.query.length === 0)
-                        return "";
-                    if (root.source.searching)
-                        return qsTr("Searching...");
-                    if (root.source.searchProblem.length > 0)
-                        return root.source.searchProblem;
-                    if (treeView.count === 0)
-                        return qsTr("No files match.");
-                    return root.source.searchTruncated ? qsTr("Showing the first matches; refine the search for more.") : "";
-                }
-                color: root.source?.searchProblem.length > 0 ? root.errorColor : root.muted
-                font.pixelSize: Theme.type.meta.size
-                wrapMode: Text.Wrap
-            }
+                    ShellTextField {
+                        id: search
 
-            Item {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                Layout.minimumHeight: 80
-
-                ShellEmptyState {
-                    id: rootMessage
-
-                    objectName: "filesRootMessage"
-                    anchors.centerIn: parent
-                    width: Math.min(implicitWidth, parent.width - 2 * Theme.space.xl)
-                    visible: root.rootStatus === "error" || (root.source?.root ?? "").length === 0
-                    iconName: root.rootStatus === "error" ? "circle-alert" : "folder"
-                    title: (root.source?.root ?? "").length === 0 ? qsTr("No workspace") : qsTr("Couldn't list the files")
-                    description: (root.source?.root ?? "").length === 0 ? qsTr("This thread has no workspace.") : root.tree?.rootProblem ?? ""
-                    actionText: root.rootStatus === "error" ? qsTr("Try again") : ""
-                    onActionTriggered: root.source.reload()
+                        objectName: "filesSearch"
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        placeholderText: qsTr("Search files")
+                        Accessible.name: qsTr("Search files")
+                        enabled: (root.source?.root ?? "").length > 0
+                        text: root.source?.query ?? ""
+                        onTextEdited: root.source.query = text
+                        Keys.onEscapePressed: root.source.query = ""
+                    }
+                    ShellButton {
+                        objectName: "filesExpandAll"
+                        subtle: true
+                        iconName: root.tree?.allExpanded ? "chevron-up" : "chevron-down"
+                        iconSize: 13
+                        iconTint: root.muted
+                        implicitWidth: 26
+                        implicitHeight: 26
+                        enabled: root.rootStatus === "ready"
+                        Accessible.name: root.tree?.allExpanded ? qsTr("Collapse all folders") : qsTr("Expand all folders")
+                        onClicked: root.tree.allExpanded ? root.tree.collapseAll() : root.tree.expandAll()
+                    }
                 }
 
-                ListView {
-                    id: treeView
+                Text {
+                    objectName: "filesSearchNote"
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Theme.space.sm
+                    Layout.rightMargin: Theme.space.sm
+                    Layout.bottomMargin: 4
+                    visible: text.length > 0
+                    text: {
+                        if (!root.source || root.source.query.length === 0)
+                            return "";
+                        if (root.source.searching)
+                            return qsTr("Searching...");
+                        if (root.source.searchProblem.length > 0)
+                            return root.source.searchProblem;
+                        if (treeView.count === 0)
+                            return qsTr("No files match.");
+                        return root.source.searchTruncated ? qsTr("Showing the first matches; refine the search for more.") : "";
+                    }
+                    color: root.source?.searchProblem.length > 0 ? root.errorColor : root.muted
+                    font.pixelSize: Theme.type.meta.size
+                    wrapMode: Text.Wrap
+                }
 
-                    objectName: "filesTree"
-                    anchors.fill: parent
-                    visible: !rootMessage.visible
-                    clip: true
-                    model: root.tree
-                    reuseItems: true
-                    boundsBehavior: Flickable.StopAtBounds
-                    ScrollBar.vertical: ScrollBar {
-                        Accessible.name: qsTr("Scroll file tree")
+                Item {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.minimumHeight: 80
+
+                    ShellEmptyState {
+                        id: rootMessage
+
+                        objectName: "filesRootMessage"
+                        anchors.centerIn: parent
+                        width: Math.min(implicitWidth, parent.width - 2 * Theme.space.xl)
+                        visible: root.rootStatus === "error" || (root.source?.root ?? "").length === 0
+                        iconName: root.rootStatus === "error" ? "circle-alert" : "folder"
+                        title: (root.source?.root ?? "").length === 0 ? qsTr("No workspace") : qsTr("Couldn't list the files")
+                        description: (root.source?.root ?? "").length === 0 ? qsTr("This thread has no workspace.") : root.tree?.rootProblem ?? ""
+                        actionText: root.rootStatus === "error" ? qsTr("Try again") : ""
+                        onActionTriggered: root.source.reload()
                     }
 
-                    Connections {
-                        target: root.tree
-                        function onSelectedChanged() {
-                            const row = root.tree.rowOf(root.tree.selectedPath);
-                            if (row >= 0)
-                                treeView.positionViewAtIndex(row, ListView.Contain);
-                        }
-                    }
+                    ListView {
+                        id: treeView
 
-                    delegate: AbstractButton {
-                        id: entry
-
-                        required property string path
-                        required property string name
-                        required property int depth
-                        required property string kind
-                        required property bool expanded
-                        required property bool ignored
-                        required property string problem
-                        required property bool selected
-                        // Set by a finger's long press on a file, whose lift still clicks.
-                        property bool held: false
-
-                        objectName: "filesEntry-" + (kind === "file" || kind === "directory" ? path : kind + "-" + path)
-                        width: treeView.width
-                        height: 24
-                        hoverEnabled: true
-                        leftPadding: Theme.space.sm + depth * Theme.space.md
-                        Accessible.name: name
-                        Accessible.description: path
-                        ToolTip.visible: hovered && nameText.truncated
-                        ToolTip.delay: 400
-                        ToolTip.text: path
-                        onPressed: held = false
-                        onCanceled: held = false
-                        onClicked: {
-                            // One click only: a lift the menu took may never click.
-                            if (held) {
-                                held = false;
-                                return;
-                            }
-                            if (kind === "directory")
-                                root.tree.toggle(path);
-                            else if (kind === "file")
-                                root.source.openFile(path, 0);
-                            else if (kind === "error")
-                                root.tree.retry(path);
+                        objectName: "filesTree"
+                        anchors.fill: parent
+                        visible: !rootMessage.visible
+                        clip: true
+                        model: root.tree
+                        reuseItems: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        ScrollBar.vertical: ScrollBar {
+                            Accessible.name: qsTr("Scroll file tree")
                         }
-                        function menu() {
-                            entryMenu.path = path;
-                            entryMenu.popup(entry);
-                        }
-                        // A finger held on a file is its right-click: the menu instead of
-                        // the file. Only a finger: a slow mouse click, or a held folder or
-                        // error row, still clicks.
-                        TapHandler {
-                            acceptedDevices: PointerDevice.TouchScreen
-                            enabled: entry.kind === "file"
-                            onLongPressed: {
-                                entry.held = true;
-                                entry.menu();
+
+                        Connections {
+                            target: root.tree
+                            function onSelectedChanged() {
+                                const row = root.tree.rowOf(root.tree.selectedPath);
+                                if (row >= 0)
+                                    treeView.positionViewAtIndex(row, ListView.Contain);
                             }
                         }
-                        TapHandler {
-                            acceptedButtons: Qt.RightButton
-                            enabled: entry.kind === "file"
-                            onTapped: entry.menu()
-                        }
-                        background: Rectangle {
-                            color: entry.selected ? Theme.palette.color("sidebarRowSelected", "#25314d") : entry.hovered ? Theme.palette.color("surfaceRaised", "#1f1f24") : "transparent"
-                            border.width: entry.visualFocus ? 1 : 0
-                            border.color: Theme.palette.color("focus", "#3b82f6")
-                        }
-                        contentItem: RowLayout {
-                            spacing: Theme.space.sm
 
-                            ShellIcon {
-                                visible: entry.kind === "directory" || entry.kind === "file"
-                                name: entry.kind === "directory" ? (entry.expanded ? "folder-open" : "folder") : "file-text"
-                                size: 13
-                                color: root.muted
+                        delegate: AbstractButton {
+                            id: entry
+
+                            required property string path
+                            required property string name
+                            required property int depth
+                            required property string kind
+                            required property bool expanded
+                            required property bool ignored
+                            required property string problem
+                            required property bool selected
+                            // Set by a finger's long press on a file, whose lift still clicks.
+                            property bool held: false
+
+                            objectName: "filesEntry-" + (kind === "file" || kind === "directory" ? path : kind + "-" + path)
+                            width: treeView.width
+                            height: 24
+                            hoverEnabled: true
+                            leftPadding: Theme.space.sm + depth * Theme.space.md
+                            Accessible.name: name
+                            Accessible.description: path
+                            ToolTip.visible: hovered && nameText.truncated
+                            ToolTip.delay: 400
+                            ToolTip.text: path
+                            onPressed: held = false
+                            onCanceled: held = false
+                            onClicked: {
+                                // One click only: a lift the menu took may never click.
+                                if (held) {
+                                    held = false;
+                                    return;
+                                }
+                                if (kind === "directory")
+                                    root.tree.toggle(path);
+                                else if (kind === "file")
+                                    root.source.openFile(path, 0);
+                                else if (kind === "error")
+                                    root.tree.retry(path);
                             }
-                            Text {
-                                id: nameText
+                            function menu() {
+                                entryMenu.path = path;
+                                entryMenu.popup(entry);
+                            }
+                            // A finger held on a file is its right-click: the menu instead of
+                            // the file. Only a finger: a slow mouse click, or a held folder or
+                            // error row, still clicks.
+                            TapHandler {
+                                acceptedDevices: PointerDevice.TouchScreen
+                                enabled: entry.kind === "file"
+                                onLongPressed: {
+                                    entry.held = true;
+                                    entry.menu();
+                                }
+                            }
+                            TapHandler {
+                                acceptedButtons: Qt.RightButton
+                                enabled: entry.kind === "file"
+                                onTapped: entry.menu()
+                            }
+                            background: Rectangle {
+                                color: entry.selected ? Theme.palette.color("sidebarRowSelected", "#25314d") : entry.hovered ? Theme.palette.color("surfaceRaised", "#1f1f24") : "transparent"
+                                border.width: entry.visualFocus ? 1 : 0
+                                border.color: Theme.palette.color("focus", "#3b82f6")
+                            }
+                            contentItem: RowLayout {
+                                spacing: Theme.space.sm
 
-                                Layout.fillWidth: true
-                                text: entry.kind === "loading" ? qsTr("Loading...") : entry.kind === "error" ? qsTr("%1 Click to retry.").arg(entry.problem) : entry.name
-                                color: entry.kind === "error" ? root.errorColor : entry.ignored || entry.kind === "loading" ? root.muted : root.foreground
-                                font.pixelSize: Theme.type.meta.size
-                                elide: Text.ElideMiddle
+                                ShellIcon {
+                                    visible: entry.kind === "directory" || entry.kind === "file"
+                                    name: entry.kind === "directory" ? (entry.expanded ? "folder-open" : "folder") : "file-text"
+                                    size: 13
+                                    color: root.muted
+                                }
+                                Text {
+                                    id: nameText
+
+                                    Layout.fillWidth: true
+                                    text: entry.kind === "loading" ? qsTr("Loading...") : entry.kind === "error" ? qsTr("%1 Click to retry.").arg(entry.problem) : entry.name
+                                    color: entry.kind === "error" ? root.errorColor : entry.ignored || entry.kind === "loading" ? root.muted : root.foreground
+                                    font.pixelSize: Theme.type.meta.size
+                                    elide: Text.ElideMiddle
+                                }
                             }
                         }
                     }

@@ -721,6 +721,25 @@ Feature: Tool calls and file changes
       | was declined by the user | Declined |
       | was interrupted          | Stopped  |
 
+  # TUI: says how a call stands in words alone.
+  @desktop @mobile
+  Scenario Outline: A tool call that is running, failed or stopped is told apart from a finished one
+    Given the agent's tool call <stands>
+    Then the call's line ends with a <motion> "<icon>" icon
+    And a screen reader hears "<status>" after what the call did
+
+    Examples:
+      | stands                   | motion  | icon          | status   |
+      | is still running         | turning | circle-dashed | Running  |
+      | failed                   | still   | circle-x      | Failed   |
+      | was declined by the user | still   | square        | Declined |
+      | was interrupted          | still   | square        | Stopped  |
+
+  @desktop @mobile
+  Scenario: A tool call that finished carries no mark
+    Given the agent's tool call finished
+    Then the call's line ends with no icon
+
   @shared
   Scenario Outline: A tool call's icon says what kind of work it was
     Given the agent's most recent tool call <call>

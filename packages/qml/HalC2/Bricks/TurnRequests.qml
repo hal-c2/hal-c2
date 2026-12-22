@@ -764,7 +764,7 @@ Item {
                                         width: Math.min(implicitWidth, answerFilesFlow.width > 0 ? answerFilesFlow.width : Infinity)
                                         iconName: "message-square"
                                         text: modelData.label
-                                        font.pixelSize: Theme.type.meta.size
+                                        fontPixelSize: Theme.type.meta.size
                                         enabled: !(requests.question?.responding ?? false)
                                         Accessible.name: qsTr("Remove the comment on %1").arg(text)
                                         ToolTip.visible: hovered

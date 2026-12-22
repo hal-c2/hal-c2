@@ -4451,6 +4451,7 @@ timeline/streaming.feature: Only a turn's last reply carries its time and action
 timeline/streaming.feature: Reasoning shows while it is written
 timeline/streaming.feature: Reasoning written in Markdown is labelled by its words alone
 timeline/streaming.feature: Retrying follows the thread again once its MC sends it
+timeline/streaming.feature: The keyboard reaches a reply's copy button
 timeline/streaming.feature: The user copies an assistant reply
 timeline/streaming.feature: The working time counts from the message while the agent is still starting up
 timeline/tool-calls.feature: A HAL-C2 tool call that answered with an error counts as failed though the provider finished it
@@ -4538,6 +4539,11 @@ timeline/tool-calls.feature: A tool call shows how it ended [failed, Failed]
 timeline/tool-calls.feature: A tool call shows how it ended [is still running, Running]
 timeline/tool-calls.feature: A tool call shows how it ended [was declined by the user, Declined]
 timeline/tool-calls.feature: A tool call shows how it ended [was interrupted, Stopped]
+timeline/tool-calls.feature: A tool call that finished carries no mark
+timeline/tool-calls.feature: A tool call that is running, failed or stopped is told apart from a finished one [failed, still, circle-x, Failed]
+timeline/tool-calls.feature: A tool call that is running, failed or stopped is told apart from a finished one [is still running, turning, circle-dashed, Running]
+timeline/tool-calls.feature: A tool call that is running, failed or stopped is told apart from a finished one [was declined by the user, still, square, Declined]
+timeline/tool-calls.feature: A tool call that is running, failed or stopped is told apart from a finished one [was interrupted, still, square, Stopped]
 timeline/tool-calls.feature: A tool call's icon says what kind of work it was [asked for approval, message-circle]
 timeline/tool-calls.feature: A tool call's icon says what kind of work it was [called an MCP tool, wrench]
 timeline/tool-calls.feature: A tool call's icon says what kind of work it was [changed a file, square-pen]
