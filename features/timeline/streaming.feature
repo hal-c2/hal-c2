@@ -291,9 +291,9 @@ Feature: Streaming the agent's reply
 
   # TUI: its keys act on the chosen message. Phone: a message's actions always show.
   @desktop
-  Scenario: The keyboard reaches a reply's copy button
+  Scenario: The user copies a reply with the keyboard
     Given the agent has answered
-    When the user tabs through the conversation to the reply's copy button and presses Enter
+    When the user copies the reply with the keyboard
     Then the reply's markdown is on the clipboard
 
   @desktop

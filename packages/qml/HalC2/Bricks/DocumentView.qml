@@ -48,6 +48,8 @@ FocusScope {
         anchors.right: parent.right
         anchors.bottom: pageButtons.top
         anchors.bottomMargin: 8
+        // Its pages would run on under the buttons below.
+        clip: true
         document: document
     }
     RowLayout {

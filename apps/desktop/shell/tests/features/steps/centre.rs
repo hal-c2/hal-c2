@@ -295,7 +295,7 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     });
     steps.step(
-        "the user tabs through the conversation to the reply's copy button and presses Enter",
+        "the user copies the reply with the keyboard",
         |world, _, _| {
             world.set_clipboard("");
             let reply = first_reply(world);

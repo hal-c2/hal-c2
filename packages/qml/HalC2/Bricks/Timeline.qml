@@ -680,12 +680,13 @@ Item {
             positionViewAtEnd();
             positioning = false;
         }
-        // Whether all of `item`, in one of the rows, is in view.
+        // Whether all of `item`, in one of the rows, is in view: not cut by the
+        // top or the end, nor under the band "Scroll to end" sits on.
         function onScreen(item) {
             contentY; // asked again as the view scrolls or its rows change height
             contentHeight;
             const top = item.mapToItem(view, 0, 0).y;
-            return top >= 0 && top + item.height <= height;
+            return top >= 0 && top + item.height <= height - (jumpBand.visible ? jumpBand.height : 0);
         }
         function nearEnd() {
             return contentY + height >= originY + contentHeight - 4;
@@ -2976,6 +2977,7 @@ Item {
     // with a hairline on top, so the control never sits on a line of text,
     // faded or not. The rows are cut at the hairline like at the top.
     Rectangle {
+        id: jumpBand
         objectName: "jumpToLatestBand"
         visible: jump.visible
         anchors.left: view.left

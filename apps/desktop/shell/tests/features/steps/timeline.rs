@@ -935,21 +935,25 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     });
     steps.step(
-        &format!("the call's line ends with a (turning|still) {Q} icon"),
+        "the call is shown to be (under way|failed|stopped)",
         |world, c, _| {
             let mark = drawn(world, "workLineStanding")?;
             let brick = timeline_brick(world)?;
             let icon = brick.text_of(world, mark, "name");
             let motion = brick.text_of(world, mark, "motion");
-            let wanted = if c[0] == "turning" { "spin" } else { "none" };
+            let wanted = match c[0].as_str() {
+                "under way" => ("circle-dashed", "spin"),
+                "failed" => ("circle-x", "none"),
+                _ => ("square", "none"),
+            };
             expect!(
-                icon == c[1] && motion == wanted,
+                (icon.as_str(), motion.as_str()) == wanted,
                 "the call ends with the \"{icon}\" icon, motion \"{motion}\""
             );
             Ok(())
         },
     );
-    steps.step("the call's line ends with no icon", |world, _, _| {
+    steps.step("nothing marks the call", |world, _, _| {
         drawn(world, "workCall")?;
         let brick = timeline_brick(world)?;
         expect!(

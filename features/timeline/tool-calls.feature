@@ -725,20 +725,20 @@ Feature: Tool calls and file changes
   @desktop @mobile
   Scenario Outline: A tool call that is running, failed or stopped is told apart from a finished one
     Given the agent's tool call <stands>
-    Then the call's line ends with a <motion> "<icon>" icon
+    Then the call is shown to be <seen>
     And a screen reader hears "<status>" after what the call did
 
     Examples:
-      | stands                   | motion  | icon          | status   |
-      | is still running         | turning | circle-dashed | Running  |
-      | failed                   | still   | circle-x      | Failed   |
-      | was declined by the user | still   | square        | Declined |
-      | was interrupted          | still   | square        | Stopped  |
+      | stands                   | seen      | status   |
+      | is still running         | under way | Running  |
+      | failed                   | failed    | Failed   |
+      | was declined by the user | stopped   | Declined |
+      | was interrupted          | stopped   | Stopped  |
 
   @desktop @mobile
   Scenario: A tool call that finished carries no mark
     Given the agent's tool call finished
-    Then the call's line ends with no icon
+    Then nothing marks the call
 
   @shared
   Scenario Outline: A tool call's icon says what kind of work it was

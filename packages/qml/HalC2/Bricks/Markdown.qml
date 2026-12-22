@@ -507,9 +507,10 @@ Item {
         // The link under the pointer is a pull request the panel can read: its card shows instead.
         readonly property bool previewed: linkPointer.hovered && root.linkPreviews !== null && hoveredLink.length > 0 && root.linkPreviews.address === hoveredLink
 
-        // Text to read, not a field to fill in; a screen reader takes the words
-        // from the text itself.
+        // Text to read, not a field to fill in, so a screen reader is given its
+        // words as the name, as a Text's are.
         Accessible.role: Accessible.StaticText
+        Accessible.name: text.length > 0 ? Md.plain(getText(0, length)) : ""
         textFormat: TextEdit.RichText
         wrapMode: TextEdit.WrapAtWordBoundaryOrAnywhere
         readOnly: true

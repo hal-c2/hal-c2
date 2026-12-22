@@ -85,6 +85,11 @@ Item {
             return null;
         }
 
+        function actions(item) {
+            const found = item.messageAction === true && item.visible ? [item] : [];
+            return found.concat(...Array.from(item.children, child => actions(child)));
+        }
+
         function focused() {
             return test.Window.activeFocusItem;
         }
@@ -143,6 +148,29 @@ Item {
                 verify(top >= 0 && top + focused().height <= timeline.height, "at " + top);
             }
             verify(stops > 0 && stops < 20, stops + " stops");
+        }
+
+        // Scrolled away from the end, "Scroll to end" covers the last lines.
+        function test_tab_skips_the_actions_under_scroll_to_end() {
+            for (let i = 0; i < 20; i++)
+                rows.append(row("assistant", "more" + i, { text: "Line one.\n\nLine two." }));
+            wait(50);
+            const band = find(timeline, "jumpToLatestBand");
+            keyClick(Qt.Key_Tab);
+            let covered = 0;
+            for (let i = 0; i < 30; i++) {
+                mouseWheel(timeline, 300, 100, 0, 15);
+                wait(20);
+                if (!band.visible)
+                    continue;
+                for (const button of actions(timeline)) {
+                    const bottom = button.mapToItem(timeline, 0, button.height).y;
+                    const under = bottom > band.y && bottom <= timeline.height;
+                    covered += under ? 1 : 0;
+                    verify(!under || !button.activeFocusOnTab, "under the band at " + bottom);
+                }
+            }
+            verify(covered > 0, "nothing scrolled under the band");
         }
 
         function test_a_click_in_the_conversation_does_not_show_every_action() {
