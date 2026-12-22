@@ -10,6 +10,7 @@ import type { MermaidDiagrams } from "../mermaidDiagrams.ts";
 import { projectSearchSection } from "./projectSearch.ts";
 import { plannerSection } from "./planner.ts";
 import { reviewsSection } from "./reviews.ts";
+import { mcpConnectorsSection } from "./mcpConnectors.ts";
 import { pluginsSection, type PluginsPageHost } from "./plugins.ts";
 import { projectsSection } from "./projects.ts";
 import { providersSection } from "./providers.ts";
@@ -69,6 +70,7 @@ export function registerSettingsSections(
   sections.register("subagents", subagentsSection);
   sections.register("pullRequestWakes", pullRequestWakesSection);
   sections.register("autoSettle", autoSettleSection);
+  sections.register("mcpConnectors", mcpConnectorsSection);
   sections.register("sandboxes", sandboxesSection);
   sections.register("diagnostics", diagnosticsSection);
   sections.register("resourceMonitor", resourceMonitorSection);
