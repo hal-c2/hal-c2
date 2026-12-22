@@ -284,34 +284,39 @@ Item {
                         }
                     }
                 }
-                Row {
-                    id: actions
+                Item {
+                    width: parent.width
+                    height: actions.height
+                    implicitWidth: actions.implicitWidth
+                    Row {
+                        id: actions
 
-                    anchors.right: parent.right
-                    topPadding: Theme.space.sm
-                    spacing: Theme.space.sm
-                    ShellButton {
-                        objectName: "webLinkCopy"
-                        text: qsTr("Copy")
-                        onClicked: {
-                            Shell.setClipboardText(confirm.link);
-                            confirm.close();
+                        anchors.right: parent.right
+                        topPadding: Theme.space.sm
+                        spacing: Theme.space.sm
+                        ShellButton {
+                            objectName: "webLinkCopy"
+                            text: qsTr("Copy")
+                            onClicked: {
+                                Shell.setClipboardText(confirm.link);
+                                confirm.close();
+                            }
                         }
-                    }
-                    ShellButton {
-                        objectName: "webLinkCancel"
-                        text: qsTr("Cancel")
-                        onClicked: confirm.close()
-                    }
-                    ShellButton {
-                        objectName: "webLinkOpen"
-                        text: qsTr("Open")
-                        primary: true
-                        enabled: confirm.host.length > 0
-                        onClicked: {
-                            const link = confirm.link;
-                            confirm.close();
-                            root.linkActivated(link, false);
+                        ShellButton {
+                            objectName: "webLinkCancel"
+                            text: qsTr("Cancel")
+                            onClicked: confirm.close()
+                        }
+                        ShellButton {
+                            objectName: "webLinkOpen"
+                            text: qsTr("Open")
+                            primary: true
+                            enabled: confirm.host.length > 0
+                            onClicked: {
+                                const link = confirm.link;
+                                confirm.close();
+                                root.linkActivated(link, false);
+                            }
                         }
                     }
                 }
@@ -502,6 +507,10 @@ Item {
         // The link under the pointer is a pull request the panel can read: its card shows instead.
         readonly property bool previewed: linkPointer.hovered && root.linkPreviews !== null && hoveredLink.length > 0 && root.linkPreviews.address === hoveredLink
 
+        // Text to read, not a field to fill in, so a screen reader is given its
+        // words as the name, as a Text's are.
+        Accessible.role: Accessible.StaticText
+        Accessible.name: text.length > 0 ? Md.plain(getText(0, length)) : ""
         textFormat: TextEdit.RichText
         wrapMode: TextEdit.WrapAtWordBoundaryOrAnywhere
         readOnly: true
@@ -1268,7 +1277,7 @@ Item {
                             y: quoteBox.kindOf ? alertTitle.height + 10.4 : 0
                             width: parent.width - x
                             height: quoteBox.quoted?.implicitHeight ?? 0
-                            source: Qt.resolvedUrl("Markdown.qml")
+                            source: "Markdown.qml"
                             onLoaded: {
                                 const brick = inner.item as Markdown;
                                 brick.fitWidth = Qt.binding(() => root.fitWidth);

@@ -850,6 +850,13 @@ Feature: Recovering from restarts and releasing idle sessions
     Then the thread is not woken
     And its background cleanup note reaches the provider once, on the next manual turn
 
+  # Releasing the session ends the work its dead process left listed (#3504), so the note
+  # is kept then: the next turn hears it whether or not the MC restarts first.
+  @mc
+  Scenario: A turn after a dead session was released hears what background work ended
+    Given a completed thread has leftover background tool or subagent records
+    Then its background cleanup note reaches the provider once, on the next manual turn
+
   # Upstream #19750: work a subagent started belongs to that subagent, so losing it leaves
   # the parent waiting on the subagent. The note names the subagent to resume. Open in
   # #1181, with the Codex scenario after it.

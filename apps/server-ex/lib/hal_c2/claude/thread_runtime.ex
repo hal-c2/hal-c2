@@ -30,7 +30,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   import HalC2.Orchestration.TurnWriter
 
-  alias HalC2.Claude.Budget
+  alias HalC2.Claude.{Budget, Ending}
   alias HalC2.Claude.LiveSettings
   alias HalC2.Claude.Provider
   alias HalC2.Subprocess.Durable
@@ -642,18 +642,12 @@ defmodule HalC2.Claude.ThreadRuntime do
         end
 
       {:error, reason} ->
-        Logger.warning("claude turn failed to start: #{inspect(reason)}")
+        Logger.warning(
+          "claude #{state.thread_id}: the turn failed to start: #{Ending.summary(reason)}"
+        )
+
         unsent(state, turn)
-
-        failure =
-          case reason do
-            {:shutdown, :cannot_start} -> start_failure("Claude", binary_hint())
-            {:shutdown, {:exited, _status, _stderr}} -> exit_failure(reason)
-            {:shutdown, :oom_killed} -> exit_failure(reason)
-            reason -> start_failure("Claude", reason)
-          end
-
-        finish(state, "failed", failure)
+        finish(state, "failed", start_refused(reason))
         {:reply, :ok, %{state | turn: nil, last_ids: last_ids}}
     end
   end
@@ -1255,6 +1249,11 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   def handle_info({:EXIT, session, reason}, %{session: session} = state) do
+    stopped? = state.turn != nil and state.interrupted
+
+    if not stopped? and not HalC2.Orchestration.Recovery.stopping?(),
+      do: log_ending(state, reason)
+
     state =
       cond do
         state.turn && state.interrupted ->
@@ -1270,12 +1269,13 @@ defmodule HalC2.Claude.ThreadRuntime do
         # it found it, as a refused turn does (`unsent/2`), and the next run resumes
         # the conversation.
         state.turn && prompt_unstarted?(state) ->
+          HalC2.ProviderCli.failover(Map.get(state, :started), reason)
           unsent(state, state.turn)
-          finish(state, "failed", exit_failure(reason))
+          finish(state, "failed", Ending.failure(reason))
           %{state | turn: nil, items: %{}, blocks: %{}, requests: %{}}
 
         state.turn ->
-          end_turn(state, "failed", exit_failure(reason))
+          end_turn(state, "failed", Ending.failure(reason))
 
         # Between turns the exit cut off the background work it ran, as a release does.
         true ->
@@ -1285,7 +1285,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     # A wake waiting for its run ends there, cut short, and the work it started with it.
     wake =
       if match?(%{buffer: [_ | _]}, state.wake),
-        do: Map.merge(state.wake, %{open: false, cut: "failed"})
+        do: Map.merge(state.wake, %{open: false, cut: "failed", failure: Ending.failure(reason)})
 
     {:noreply, %{state | session: nil, wake: wake}}
   end
@@ -2112,7 +2112,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp open_session(%{session: nil} = state, %{fork: %{carried: true} = fork} = turn) do
     case ensure_session(state, turn) do
       {:ok, state} ->
-        if opened?(state.session),
+        if Map.get(state, :awaited) == state.session or opened?(state.session),
           do: {:ok, state, turn},
           else: handed_over(%{state | session: nil}, turn, fork)
 
@@ -2125,16 +2125,17 @@ defmodule HalC2.Claude.ThreadRuntime do
     with {:ok, state} <- ensure_session(state, turn), do: {:ok, state, turn}
   end
 
-  defp opened?(session), do: opening(session) == :ok
+  defp opened?(session), do: not match?({:ended, _}, opening(session))
 
-  # `:ok` once Claude answers `initialize` (or has not ended by the deadline), or
-  # `{:ended, reason}` for a process that ended first.
+  # `:ok` once Claude answers `initialize`, `{:ended, reason}` for a process that ended
+  # first, or `:waiting` for one that has done neither by the deadline: the turn goes on
+  # with it, but it has not shown that it works.
   defp opening(session) do
     receive do
       {:claude, ^session, {:initialized, _reply}} -> :ok
       {:EXIT, ^session, reason} -> {:ended, reason}
     after
-      20_000 -> :ok
+      Application.get_env(:hal_c2, :claude_opening_ms, 20_000) -> :waiting
     end
   end
 
@@ -2193,7 +2194,12 @@ defmodule HalC2.Claude.ThreadRuntime do
   # The version `claude --version` reports here, as the turn would run it.
   defp claude_version(turn) do
     [command | args] = command(turn)
-    env = Enum.to_list(HalC2.Settings.instance_env(Entities.instance(turn.ids)))
+    instance_env = HalC2.Settings.instance_env(Entities.instance(turn.ids))
+
+    env =
+      [command | args]
+      |> HalC2.ProviderCli.env(Enum.to_list(instance_env))
+      |> HalC2.Subprocess.Env.overlay()
 
     case System.cmd(command, args ++ ["--version"], env: env, stderr_to_stdout: true) do
       {out, 0} -> out |> String.split() |> List.first() |> semver()
@@ -2302,29 +2308,63 @@ defmodule HalC2.Claude.ThreadRuntime do
 
     case saved_session(turn) do
       :new ->
-        start_session(state, turn)
+        start_new(state, turn)
 
       :gone ->
-        start_session(Map.put(state, :fresh_start, true), new_conversation(turn))
+        start_new(Map.put(state, :fresh_start, true), new_conversation(turn))
 
       :resume ->
-        with {:ok, state} <- start_session(state, turn) do
-          case opening(state.session) do
-            :ok ->
-              {:ok, state}
+        with {:ended, reason, state} <- start_opened(state, turn, fn _started -> true end) do
+          cond do
+            resume_gone?(reason) ->
+              start_new(Map.put(state, :fresh_start, true), new_conversation(turn))
 
-            {:ended, reason} ->
-              if resume_gone?(reason),
-                do:
-                  start_session(
-                    Map.put(%{state | session: nil}, :fresh_start, true),
-                    new_conversation(turn)
-                  ),
-                else: {:error, reason}
+            HalC2.ProviderCli.failover(state.started, reason) == :next ->
+              ensure_session(state, turn)
+
+            true ->
+              {:error, reason}
           end
         end
     end
   end
+
+  # A new conversation's prompt goes to Claude without waiting for it to answer, unless
+  # this copy of it has yet to open a session while another is installed: one that ends
+  # first gives way to the next (`HalC2.ProviderCli`).
+  defp start_new(state, turn) do
+    with {:ended, reason, state} <-
+           start_opened(state, turn, &HalC2.ProviderCli.unproven?/1) do
+      if HalC2.ProviderCli.failover(state.started, reason) == :next,
+        do: start_new(state, turn),
+        else: {:error, reason}
+    end
+  end
+
+  # Starts a session and, where `wait?` says so of the copy it runs, waits for it to
+  # open. `{:ended, reason, state}` when the process ended first, while it was written to
+  # or after. `awaited` is the session waited for, whose answer is not to be waited for again.
+  defp start_opened(state, turn, wait?) do
+    with {:ok, state} <- start_session(state, turn) do
+      case wait?.(state.started) && opening(state.session) do
+        :ok ->
+          HalC2.ProviderCli.worked(state.started)
+          {:ok, Map.put(state, :awaited, state.session)}
+
+        {:ended, reason} ->
+          {:ended, reason, %{state | session: nil}}
+
+        :waiting ->
+          {:ok, Map.put(state, :awaited, state.session)}
+
+        false ->
+          {:ok, state}
+      end
+    end
+  end
+
+  # Whether the turn's Claude runs on this machine as the user would run it, in no sandbox.
+  defp here?(turn), do: Map.get(turn, :contain) == nil and Map.get(turn, :sandbox) != true
 
   # Claude Code's account of a resume it cannot make at all: the session, or the
   # message to resume it at, is not in its transcripts.
@@ -2506,10 +2546,13 @@ defmodule HalC2.Claude.ThreadRuntime do
 
     # One read of the binary path, for both the check and the launch.
     claude = claude(turn)
+    instance = Entities.instance(turn.ids)
 
     with {:ok, opts} <- in_sandbox(opts, turn, state, claude),
          :ok <- startable(claude, opts[:env], opts[:cd], turn),
-         {:ok, session} <- Session.start_link(opts) do
+         started = if(here?(turn), do: HalC2.ProviderCli.starting(instance, claude)),
+         {:started, {:ok, session}, _} <-
+           {:started, Session.start_link([cli: started] ++ opts), started} do
       spent =
         if Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true,
           do: Budget.new(opts[:resume] != nil)
@@ -2521,7 +2564,16 @@ defmodule HalC2.Claude.ThreadRuntime do
            permission_mode: permission_mode(turn),
            launch: launch,
            sandbox_spent: spent
-       }}
+       }
+       # Which `claude` it is, for what its end says of it. A runtime adopted from before
+       # an upgrade has none.
+       |> Map.put(:started, started)}
+    else
+      {:started, {:error, reason}, started} ->
+        {:ended, reason, Map.put(state, :started, started)}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -2665,10 +2717,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # That `claude` itself, which `startable/4` checks: not the `env` it may run through.
   defp claude(turn) do
-    turn.ids
-    |> Entities.instance()
-    |> HalC2.Settings.instance_command(HalC2.Claude.Provider.default_command())
-    |> HalC2.Claude.Provider.resolve_command()
+    turn.ids |> Entities.instance() |> HalC2.Claude.Provider.command()
   end
 
   # A fork's first turn resumes the source session at the fork point, as a new session.
@@ -3004,7 +3053,9 @@ defmodule HalC2.Claude.ThreadRuntime do
         state
 
       state.session == nil and (wake.open or buffer != []) ->
-        end_turn(state, "failed", UserFacingErrors.turn_failure(:event_stream))
+        # Why its session ended, when it ended while the wake waited.
+        failure = wake[:failure] || UserFacingErrors.turn_failure(:event_stream)
+        end_turn(state, "failed", failure)
 
       wake.open ->
         state
@@ -5336,42 +5387,22 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp prompt_unstarted?(_state), do: false
 
-  # The spawner could not exec the CLI (`HalC2.Claude.Session`): where to fix it.
-  defp exit_failure({:shutdown, :cannot_start}), do: "Claude could not start: #{binary_hint()}"
+  # The CLI went without being asked to: why, for the server log its turn's failure
+  # points at.
+  defp log_ending(state, reason) do
+    {level, during} = if state.turn, do: {:warning, "its turn"}, else: {:info, "no turn"}
 
-  # The kernel ended the CLI's scope for using too much memory (`HalC2.Claude.Session`).
-  defp exit_failure({:shutdown, :oom_killed}), do: UserFacingErrors.turn_failure(:oom_killed)
+    Logger.log(
+      level,
+      "claude #{state.thread_id}: the session ended during #{during}: #{Ending.summary(reason)}"
+    )
+  end
 
-  # A CLI that ended on its own: how it ended, and what it said on stderr when it said
-  # nothing else (`HalC2.Claude.Session`), for the user to retry or fix.
-  defp exit_failure({:shutdown, {:exited, status, ""}}),
-    do:
-      "Claude #{exit_text(status)}. Retry the turn; if it keeps failing, check the provider and server logs."
-
-  defp exit_failure({:shutdown, {:exited, status, stderr}}),
-    do: "Claude #{exit_text(status)}: #{stderr}"
-
-  defp exit_failure(_reason), do: UserFacingErrors.turn_failure(:event_stream)
-
-  # A program a signal ended exits with 128 plus the signal's number, as shells report it.
-  @signals %{
-    1 => "SIGHUP",
-    2 => "SIGINT",
-    3 => "SIGQUIT",
-    4 => "SIGILL",
-    6 => "SIGABRT",
-    8 => "SIGFPE",
-    9 => "SIGKILL",
-    11 => "SIGSEGV",
-    13 => "SIGPIPE",
-    14 => "SIGALRM",
-    15 => "SIGTERM"
-  }
-
-  defp exit_text(status) when status > 128 and status < 160,
-    do: "was terminated by #{Map.get(@signals, status - 128, "signal #{status - 128}")}"
-
-  defp exit_text(status), do: "exited with code #{status}"
+  # The run's failure when its session could not start: how its program ended, or why
+  # none was started, without the terms such a reason may hold (`Ending.summary/1`).
+  defp start_refused({:shutdown, _} = reason), do: Ending.failure(reason)
+  defp start_refused(why) when is_binary(why), do: start_failure("Claude", why)
+  defp start_refused(reason), do: start_failure("Claude", Ending.summary(reason))
 
   # Where a Claude that cannot be started is fixed.
   defp binary_hint, do: HalC2.Subprocess.Priority.binary_hint("Claude")

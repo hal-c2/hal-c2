@@ -20,6 +20,7 @@ defmodule HalC2.Steps.Settings.BackgroundService do
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.{Host, World}
   alias HalC2.Test.Storage
+  alias HalC2.Test.SystemdUnit
 
   # The release's launcher on Windows, relative to the MC's checkout.
   @windows_launcher "rel/overlays/bin/hal-c2-service.cmd"
@@ -515,6 +516,144 @@ defmodule HalC2.Steps.Settings.BackgroundService do
     context
   end
 
+  # --- the home the service serves (upstream #35968, #23878) --------------------------------
+
+  step "the HAL-C2 home's path holds a quote, a backslash, a percent sign and a dollar sign",
+       context do
+    home = Path.join(Mc.tmp_dir(context.mc, "odd"), ~S(it's "q" \b 100%i $HOME))
+    Map.put(context, :service_home, home)
+  end
+
+  step "the user installs the background service for that home", context do
+    context = Storage.service(context, ["install", "--home-dir", context.service_home])
+    assert context.service_output =~ ~r/^Background service installed\. Logs: /
+    context
+  end
+
+  # As systemd reads the unit (`HalC2.Test.SystemdUnit`), which raises on a value it
+  # would expand or split.
+  step "systemd reads the unit as starting the MC with that exact home and logging into it",
+       context do
+    home = context.service_home
+    unit = File.read!(unit_path(context))
+    assert [exec] = SystemdUnit.values(unit, "ExecStart")
+    assert Enum.take(SystemdUnit.exec(exec), -2) == ["--home-dir", home]
+    assert [dir] = SystemdUnit.values(unit, "WorkingDirectory")
+    assert File.dir?(SystemdUnit.path(dir))
+
+    for key <- ~w(StandardOutput StandardError) do
+      assert ["append:" <> log] = SystemdUnit.values(unit, key)
+      assert SystemdUnit.path(log) == Path.join([home, "state", "logs", "boot-service.log"])
+    end
+
+    context
+  end
+
+  step "service status reads the same home back from the unit", context do
+    home = context.service_home
+    assert Storage.as_release(&HalC2.Service.installed_home/0) == {:mc, home}
+    status = Storage.service(context, "status").service_output
+    # Current only when the unit is the one this MC writes for that home.
+    assert status =~ ~r/\ABackground service: installed\n/
+    assert status =~ "\n  Logs: #{Path.join([home, "state", "logs", "boot-service.log"])}\n"
+    context
+  end
+
+  step "the background service serves the HAL-C2 home {string}", %{args: [name]} = context do
+    home = Mc.tmp_dir(context.mc, "srv-home")
+    context = Storage.service(context, ["install", "--home-dir", home])
+    assert context.service_output =~ ~r/^Background service installed\. Logs: /
+    # The projects and threads the service's MC keeps there.
+    File.mkdir_p!(Path.join(home, "data"))
+    File.write!(Path.join([home, "data", "hal-c2.sqlite"]), "projects and threads")
+    Map.merge(context, %{homes: %{name => home}, home_files: files(home)})
+  end
+
+  step "the user installs the background service again for {string}", %{args: [name]} = context do
+    context = Storage.service(context, ["install", "--home-dir", context.homes[name]])
+    assert context.service_output =~ ~r/^Background service updated\. Logs: /
+    context
+  end
+
+  step "the service serves {string}", %{args: [name]} = context do
+    home = context.homes[name]
+    assert Storage.as_release(&HalC2.Service.installed_home/0) == {:mc, home}
+    assert service_log(context) == Path.join([home, "state", "logs", "boot-service.log"])
+    # The unit is the one an install for that home writes, with nothing to repair.
+    status = Storage.service(context, ["status", "--home-dir", home]).service_output
+    assert status =~ ~r/\ABackground service: installed\n/
+    refute status =~ "Next:"
+    context
+  end
+
+  step "service status without a flag reads {string} from the service",
+       %{args: [name]} = context do
+    home = context.homes[name]
+    status = Storage.service(context, "status").service_output
+    assert status =~ ~r/\ABackground service: installed\n/
+    assert status =~ "\n  Logs: #{Path.join([home, "state", "logs", "boot-service.log"])}\n"
+    context
+  end
+
+  step "the user installs the background service without naming a home", context do
+    context = Storage.service(context, "install")
+    assert context.service_output =~ ~r/^Background service updated\. Logs: /
+    context
+  end
+
+  step "the service serves the usual HAL-C2 directories", context do
+    assert Storage.as_release(&HalC2.Service.installed_home/0) == nil
+    [exec] = SystemdUnit.values(File.read!(unit_path(context)), "ExecStart")
+    refute "--home-dir" in SystemdUnit.exec(exec)
+
+    assert service_log(context) ==
+             Storage.as_release(fn ->
+               Path.join([HalC2.Paths.state_dir(), "logs", "boot-service.log"])
+             end)
+
+    assert %{"current" => true, "problems" => []} = status()
+    context
+  end
+
+  step "the files in {string} are left as they were", %{args: [name]} = context do
+    assert files(context.homes[name]) == context.home_files
+    context
+  end
+
+  # --- where no service can run (upstream #27996) -------------------------------------------
+
+  step "the machine has no service manager HAL-C2 supports", context do
+    context = Storage.user(context)
+    World.put_app_env(:service_platform, {:unix, :freebsd})
+    context
+  end
+
+  step "the machine runs systemd without a user manager", context do
+    context = Storage.user(context)
+    log = Storage.service_manager(context)
+    Storage.service_state(log, "no-user-manager", true)
+    Map.put(context, :service_tools, log)
+  end
+
+  step "the user installs the background service on the local network for the HAL-C2 home {string}",
+       %{args: [_name]} = context do
+    home = Path.join(Mc.tmp_dir(context.mc, "srv"), "hal c2")
+    context = Storage.service(context, ["install", "--lan", "--home-dir", home])
+    Map.put(context, :service_home, home)
+  end
+
+  step "the install changes nothing and names the command that runs the MC in a terminal with that home on the local network",
+       context do
+    command = "HAL_C2_MC_HOST=0.0.0.0 hal-c2-mc --home-dir '#{context.service_home}'"
+    [refusal, hint] = String.split(context.service_output, "\n")
+    refute refusal =~ "Background service installed"
+    assert hint == "To run the MC without a service, keep a terminal open running `#{command}`."
+    assert Storage.service_calls(context.service_tools) == []
+    refute File.exists?(unit_path(context))
+    refute File.exists?(context.service_home)
+    context
+  end
+
   # --- JAVA_HOME from the login shell (upstream #22856) -------------------------------------
 
   step "the user's login shell sets JAVA_HOME to {string}", %{args: [java]} = context do
@@ -548,6 +687,20 @@ defmodule HalC2.Steps.Settings.BackgroundService do
   defp status, do: Storage.as_release(&HalC2.Service.status/0)
 
   defp unit_path(context), do: Storage.unit_path(context, :systemd, "hal-c2.service")
+
+  # The log the installed unit writes to, as systemd reads it.
+  defp service_log(context) do
+    ["append:" <> log] = SystemdUnit.values(File.read!(unit_path(context)), "StandardOutput")
+    SystemdUnit.path(log)
+  end
+
+  # Every file under `dir` with its contents.
+  defp files(dir) do
+    for path <- Path.wildcard(Path.join(dir, "**"), match_dot: true),
+        File.regular?(path),
+        into: %{},
+        do: {Path.relative_to(path, dir), File.read!(path)}
+  end
 
   # The address a release started with the installed unit's environment listens on.
   defp listens_on(context) do

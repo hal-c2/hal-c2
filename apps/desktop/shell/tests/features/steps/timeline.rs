@@ -17,6 +17,7 @@ use super::stream::{
     answer_waiting, change, describe, followers, iso, look, look_at_thread, now, read, role,
     sent_since, set, settle_run, start_run, status, timeline_object,
 };
+use super::timeline_activity::{drawn, timeline_brick};
 use crate::harness::{Outcome, Q, Steps, show, text};
 use crate::world::World;
 use crate::{expect, fail};
@@ -925,6 +926,52 @@ pub fn register(steps: &mut Steps) {
                 "approval_request",
                 json!({"requestId": "request-1", "prompt": "Run rm -rf dist?"}),
             )?;
+            Ok(())
+        },
+    );
+    steps.step("the agent's tool call finished", |world, _, _| {
+        start_run(world, 0, "running")?;
+        add_command(world, 1, "completed")?;
+        Ok(())
+    });
+    steps.step(
+        "the call is shown to be (under way|failed|stopped)",
+        |world, c, _| {
+            let mark = drawn(world, "workLineStanding")?;
+            let brick = timeline_brick(world)?;
+            let icon = brick.text_of(world, mark, "name");
+            let motion = brick.text_of(world, mark, "motion");
+            let wanted = match c[0].as_str() {
+                "under way" => ("circle-dashed", "spin"),
+                "failed" => ("circle-x", "none"),
+                _ => ("square", "none"),
+            };
+            expect!(
+                (icon.as_str(), motion.as_str()) == wanted,
+                "the call ends with the \"{icon}\" icon, motion \"{motion}\""
+            );
+            Ok(())
+        },
+    );
+    steps.step("nothing marks the call", |world, _, _| {
+        drawn(world, "workCall")?;
+        let brick = timeline_brick(world)?;
+        expect!(
+            brick.find_visible(world, "workLineStanding")?.is_none(),
+            "a finished call is marked"
+        );
+        Ok(())
+    });
+    steps.step(
+        &format!("a screen reader hears {Q} after what the call did"),
+        |world, c, _| {
+            let label = text(&last_entry(world)?["label"]);
+            let line = drawn(world, "workCall")?;
+            let heard = world.accessible_name(line)?;
+            expect!(
+                heard == format!("{label}, {}", c[0]),
+                "a screen reader hears \"{heard}\""
+            );
             Ok(())
         },
     );

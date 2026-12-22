@@ -619,7 +619,8 @@ defmodule HalC2.Claude.Provider do
     ArgumentError -> :ok
   end
 
-  # `path` is the instance's resolved claude executable, as every spawn runs it.
+  # `path` is the instance's claude (`executable/1`), started as its sessions start it:
+  # through Omarchy's dispatcher where there is one, which picks the account.
   # sobelow_skip ["CI.System"]
   defp run_auth_status(id, path) do
     home =
@@ -628,7 +629,14 @@ defmodule HalC2.Claude.Provider do
         dir -> [{"CLAUDE_CONFIG_DIR", expand_home(dir)}]
       end
 
-    env = Enum.to_list(HalC2.Settings.instance_env(id)) ++ home
+    exe = launcher(id, path)
+
+    env =
+      HalC2.ProviderCli.env(
+        [exe],
+        Enum.to_list(HalC2.Settings.instance_env(id)) ++ home,
+        %{cli: path, id: nil}
+      )
 
     # A spawn that cannot run at all (the binary went away in an update since
     # `path` was resolved) raises in the task; caught there, because as a
@@ -637,7 +645,11 @@ defmodule HalC2.Claude.Provider do
     task =
       Task.async(fn ->
         try do
-          {:ok, System.cmd(path, ["auth", "status"], env: env, stderr_to_stdout: true)}
+          {:ok,
+           System.cmd(exe, ["auth", "status"],
+             env: HalC2.Subprocess.Env.overlay(env),
+             stderr_to_stdout: true
+           )}
         rescue
           _ -> :error
         catch
@@ -660,6 +672,18 @@ defmodule HalC2.Claude.Provider do
     end
   rescue
     _ -> :unreadable
+  end
+
+  # The program instance `id` starts to run the claude at `path`: its dispatcher, though
+  # another copy may run through that by now.
+  defp launcher(id, path) do
+    with [exe | _] <- command(id),
+         found when is_binary(found) <- System.find_executable(exe),
+         true <- HalC2.ProviderCli.target(id, found) != found do
+      found
+    else
+      _ -> path
+    end
   end
 
   # Signed-in-ness as the last `initialize` read left it: a read that reported no
@@ -798,11 +822,11 @@ defmodule HalC2.Claude.Provider do
 
   def load(ids) when is_list(ids) do
     reads =
-      for id <- ids, path = executable(id), do: {{id, path}, id}
+      for id <- ids, path = executable(id), do: {id, path}
 
     results =
       reads
-      |> Task.async_stream(fn {key, id} -> {key, read_models(id)} end,
+      |> Task.async_stream(fn {id, path} -> read_models(id, path) end,
         timeout: :infinity,
         max_concurrency: 4
       )
@@ -837,19 +861,21 @@ defmodule HalC2.Claude.Provider do
   @spec load_instance(String.t()) :: :ok
   def load_instance(id) when is_binary(id), do: load([id])
 
-  defp read_models(id) do
+  # `{key, models}`, by the executable that answered: one that ended first gave way to
+  # another (`read_capabilities/1`).
+  defp read_models(id, path) do
     env = HalC2.Settings.instance_env(id)
-    read = capabilities(id, executable(id), true)
+    read = keep_capabilities(id, path)
 
     # Variables that changed during the read (a proxy's newer models) make it stale, and
     # the read their change started may have ended first: ask again.
     if HalC2.Settings.instance_env(id) != env do
-      read_models(id)
+      read_models(id, path)
     else
       case read do
-        {:ok, %{"models" => [_ | _] = models}} -> {:ok, models}
-        {:ok, _reply} -> :none
-        :error -> :error
+        {:ok, answered, %{"models" => [_ | _] = models}} -> {{id, answered}, {:ok, models}}
+        {:ok, answered, _reply} -> {{id, answered}, :none}
+        :error -> {{id, path}, :error}
       end
     end
   end
@@ -883,27 +909,33 @@ defmodule HalC2.Claude.Provider do
           {:ok, reply}
 
         _ ->
-          case read_capabilities(id) do
-            {:ok, reply} ->
-              records = :persistent_term.get(@capabilities, %{})
-
-              HalC2.PersistentTerm.put(
-                @capabilities,
-                Map.put(records, {id, path}, {reply, System.monotonic_time(:millisecond)})
-              )
-
-              {:ok, reply}
-
-            :error ->
-              :error
-          end
+          with {:ok, _answered, reply} <- keep_capabilities(id, path), do: {:ok, reply}
       end
     end
   end
 
-  # Without the user's hooks or MCP servers, as the usage probe runs it.
+  # Reads them afresh and keeps them under the executable that answered, `path` unless it
+  # gave way to another.
+  defp keep_capabilities(id, path) do
+    with {:ok, answered, reply} <- read_capabilities(id) do
+      answered = answered || path
+      records = :persistent_term.get(@capabilities, %{})
+
+      HalC2.PersistentTerm.put(
+        @capabilities,
+        Map.put(records, {id, answered}, {reply, System.monotonic_time(:millisecond)})
+      )
+
+      {:ok, answered, reply}
+    end
+  end
+
+  # Without the user's hooks or MCP servers, as the usage probe runs it. One that ends
+  # before it answers gives way to another installed `claude`. The reply comes with the one
+  # that gave it, nil for a `claude` that is not chosen (`HalC2.ProviderCli.starting/2`).
   defp read_capabilities(id) do
     Process.flag(:trap_exit, true)
+    claude = command(id)
 
     home =
       case home_path(id) do
@@ -915,7 +947,7 @@ defmodule HalC2.Claude.Provider do
       handler: self(),
       command:
         scrubbed_command(
-          command(id) ++ ["--settings", ~s({"disableAllHooks":true}), "--strict-mcp-config"],
+          claude ++ ["--settings", ~s({"disableAllHooks":true}), "--strict-mcp-config"],
           id
         ),
       persist_session: false,
@@ -932,27 +964,37 @@ defmodule HalC2.Claude.Provider do
         )
     ]
 
-    case Session.start_link(opts) do
+    started = HalC2.ProviderCli.starting(id, claude)
+
+    case Session.start_link([cli: started] ++ opts) do
       {:ok, session} ->
         result =
           receive do
             {:claude, ^session, {:initialized, {:ok, reply}}} ->
-              {:ok, reply}
+              HalC2.ProviderCli.worked(started)
+              {:ok, started[:cli], reply}
 
             {:claude, ^session, {:initialized, _error}} ->
               :error
 
-            {:EXIT, ^session, _reason} ->
-              :error
+            {:EXIT, ^session, reason} ->
+              HalC2.ProviderCli.failover(started, reason)
           after
             @probe_timeout -> :error
           end
 
         stop(session)
-        result
 
-      _ ->
-        :error
+        case result do
+          :next -> read_capabilities(id)
+          :none -> :error
+          result -> result
+        end
+
+      {:error, reason} ->
+        if HalC2.ProviderCli.failover(started, reason) == :next,
+          do: read_capabilities(id),
+          else: :error
     end
   catch
     _, _ -> :error
@@ -1690,17 +1732,21 @@ defmodule HalC2.Claude.Provider do
     end
   end
 
-  defp command(id) do
-    id
-    |> HalC2.Settings.instance_command(default_command())
-    |> resolve_command()
+  @doc """
+  The command instance `id` runs Claude Code with: its `binaryPath`, else the installed
+  `claude` that runs (`HalC2.ProviderCli.command/2`).
+  """
+  @spec command(String.t()) :: [String.t()]
+  def command(id) do
+    command = HalC2.Settings.instance_command(id, default_command())
+    id |> HalC2.ProviderCli.command(command) |> resolve_command()
   end
 
   # The instance's `claude` on this machine, or nil when it names nothing.
   defp executable(id) do
     with [executable | _] <- command(id),
          path when is_binary(path) <- System.find_executable(executable),
-         do: path,
+         do: HalC2.ProviderCli.target(id, path),
          else: (_ -> nil)
   end
 

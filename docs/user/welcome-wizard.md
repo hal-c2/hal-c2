@@ -80,7 +80,7 @@ remaining history.
 On desktop, the last step chooses light or dark, a theme and a layout. Each choice shows at once,
 and **Start using HAL-C2** keeps them. Continue without choosing anything to start with the defaults.
 
-All of it stays in **Settings → Appearance**. The [Theme editor](theme-editor.md) makes themes of
+All of it stays in **Settings › Appearance**. The [Theme editor](theme-editor.md) makes themes of
 your own, and a shell file of your own can replace the [layout](appearance.md#layout) entirely.
 
 You can continue without configuring agents or importing projects, or return to an earlier step

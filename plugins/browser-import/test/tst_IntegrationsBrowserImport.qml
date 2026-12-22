@@ -26,6 +26,8 @@ Item {
 
         width: test.width
         height: test.height
+        active: false
+        sourceComponent: IntegrationsSettings {}
     }
 
     TestCase {
@@ -45,8 +47,8 @@ Item {
             Shell.state = Object.assign({}, Shell.state, {
                 mcPlugins: mcPlugins
             });
-            loader.source = "";
-            loader.setSource(Qt.resolvedUrl("../../../packages/qml/HalC2/Bricks/IntegrationsSettings.qml"));
+            loader.active = false;
+            loader.active = true;
             tryVerify(() => loader.status === Loader.Ready && find("browserImportOpen") !== null);
             waitForRendering(loader.item);
         }

@@ -634,8 +634,8 @@ Feature: Codex
 
     Examples:
       | path             | message                                                                                                                                                         |
-      | the default      | Could not start Codex CLI (`codex`). Check Settings → Providers → Codex → Binary path on the server. Installing ChatGPT or Codex desktop may not add codex to PATH. |
-      | "/opt/bad/codex" | Could not start Codex CLI (`/opt/bad/codex`). Check Settings → Providers → Codex → Binary path on the server. Make sure the configured executable exists and can be run. |
+      | the default      | Could not start Codex CLI (`codex`). Check Settings › Providers › Codex › Binary path on the server. Installing ChatGPT or Codex desktop may not add codex to PATH. |
+      | "/opt/bad/codex" | Could not start Codex CLI (`/opt/bad/codex`). Check Settings › Providers › Codex › Binary path on the server. Make sure the configured executable exists and can be run. |
 
   Scenario: Codex that starts but fails its check shows why
     Given the Codex command starts but its status check fails with "invalid response"

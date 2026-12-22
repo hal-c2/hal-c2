@@ -1,6 +1,6 @@
 # Appearance and themes
 
-On desktop, open **Settings → Appearance** to choose a theme and follow the system
+On desktop, open **Settings › Appearance** to choose a theme and follow the system
 appearance or stay in light or dark mode. Each theme is shown as small pictures of the app, one
 for each appearance it has. Select a theme's name to use it for both. To use different themes for
 light and dark mode, select the light picture of one and the dark picture of another. Appearance
@@ -10,9 +10,9 @@ On desktop, use **Change theme** in the command palette to select a theme withou
 Press **Cmd+Option+A** on macOS or **Ctrl+Alt+A** on Windows/Linux to open the theme picker directly.
 **Change appearance** there chooses System, Light, or Dark independently of
 the theme. **Cmd+Option+Shift+A** on macOS or **Ctrl+Alt+Shift+A** on Windows/Linux cycles through
-those modes. Customize these shortcuts under **Settings → Keybindings**.
+those modes. Customize these shortcuts under **Settings › Keybindings**.
 
-On mobile, open **Settings → Appearance**. Mobile has its own themes and text,
+On mobile, open **Settings › Appearance**. Mobile has its own themes and text,
 code, and terminal preferences. It does not follow environment themes or defaults.
 
 On Android 12 or newer, choose the **Material You** theme in Appearance to use colors from
@@ -24,7 +24,7 @@ of the selected theme.
 
 ## Layout
 
-On desktop, **Settings → Appearance → Layout** shows the layouts HAL-C2 comes with, each with a
+On desktop, **Settings › Appearance › Layout** shows the layouts HAL-C2 comes with, each with a
 small picture of where things go. **Try** shows one at once and saves nothing: select **Keep** to
 stay with it, or **Back to what I had**. **Change layout** in the command palette offers the same
 choices.
@@ -61,27 +61,28 @@ themes stay listed here and drawn whether it runs or not.
 
 ## Environment themes
 
-Environment themes and defaults come from the desktop app's main local environment.
-Additional connections do not use them.
+Environment themes come from the desktop app's main local environment, or the server the terminal
+client is connected to. Additional connections do not use them.
 
-Select a published theme in **Settings → Appearance** to follow its palette as the server updates
+Select a published theme in **Settings › Appearance** to follow its palette as the server updates
 it. With the Theme editor on, **Duplicate** makes an independent copy you can edit. A saved custom theme with the same ID
 takes precedence. If the server stops publishing the selected theme, HAL-C2 falls back to its
 standard theme.
 
 In the terminal client, **Change theme** lists the themes the connected environment publishes after
-the built-in ones. The terminal client's choice lasts until it quits, and it does not apply the
-`hal-c2 theme set` default below.
+the built-in ones. The terminal client remembers your choice.
 
-Run this on the server to set a default and switch connected clients to it:
+Run this on the server to set a default and switch a connected terminal client to it:
 
 ```bash
 hal-c2 theme set nightfall
 ```
 
-Clients that are offline apply it when they reconnect. Each client applies the setting once;
+A terminal client that is offline applies it when it reconnects. It applies the setting once;
 choosing another theme afterward sticks until the next `hal-c2 theme set`. Run the command again to
-reapply it, even if the name is unchanged.
+reapply it, even if the name is unchanged. The terminal client follows the server it is connected to,
+not other machines in the cluster, and only for a theme that server publishes: a default naming a
+built-in theme changes nothing there.
 
 `hal-c2 theme clear` removes the default without changing anyone's current theme. `hal-c2 theme show` lists
 the default and published themes.

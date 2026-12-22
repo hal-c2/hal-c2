@@ -5,7 +5,7 @@ own API, as `folders` is) composed from the
 `HalC2.Bricks` module and a `theme.json` in the theme file format (plus the
 shell-only `window`, `radius` and `fonts` keys).
 
-The app ships their layouts: Settings → Appearance → Layout, or **Change layout**
+The app ships their layouts: Settings › Appearance › Layout, or **Change layout**
 in the command palette, tries and keeps one with your own theme. To change one,
 copy it into your config dir and the app reloads on save:
 

@@ -120,7 +120,7 @@ function serveWorktrees(ctx: SettingsWorld) {
     const location = locationOf(ctx);
     if (!location.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(location)) {
       throw new Error(
-        `The worktree location "${location}" must be an absolute folder on this machine, not a drive root. Change it in Settings → Storage.`,
+        `The worktree location "${location}" must be an absolute folder on this machine, not a drive root. Change it in Settings › Storage.`,
       );
     }
     const worktree = { path: `${location}/${REPO}/${newRef}`, refName: newRef };
@@ -185,7 +185,7 @@ step(
     await fillField(ctx, "trees");
     await createWorktreeNamed(ctx, "fix/other");
     expect(statusText(ctx)).toContain("Could not create the worktree");
-    expect(statusText(ctx)).toContain("Change it in Settings → Storage.");
+    expect(statusText(ctx)).toContain("Change it in Settings › Storage.");
     expect(ctx.fake!.server.worktrees).toHaveLength(2);
   },
 );

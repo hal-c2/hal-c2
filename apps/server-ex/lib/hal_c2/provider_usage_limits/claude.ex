@@ -25,11 +25,7 @@ defmodule HalC2.ProviderUsageLimits.Claude do
     "seven_day" => {"weekly", "Weekly", @week}
   }
 
-  def command(instance \\ "claudeAgent") do
-    instance
-    |> HalC2.Settings.instance_command(HalC2.Claude.Provider.default_command())
-    |> HalC2.Claude.Provider.resolve_command()
-  end
+  def command(instance \\ "claudeAgent"), do: HalC2.Claude.Provider.command(instance)
 
   def installed?(instance \\ "claudeAgent") do
     case command(instance) do

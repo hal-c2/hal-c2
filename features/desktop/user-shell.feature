@@ -63,21 +63,20 @@ Feature: The desktop's shell layout follows the user's file while it runs
 
   Rule: The user's shell layout may be written in Ljós's API
 
-    # Waits for the desktop's Ljós pin to move to a rev that compiles `.ljos` (#2400). The app
-    # already names `shell.ljos` before `shell.qml` and gives the loader that one.
-    @backlog @desktop @blocked
+    @desktop
     Scenario: A shell layout in Ljós's API is shown in place of the built-in one
       Given the user's shell layout is written in Ljós's API
-      When the app starts
+      When the released app starts
       Then the window shows the user's layout
       And no shell layout error is shown to the user
 
-    # Waits for the same pin (#2400).
+    # Waits for Ljós to run the `.ljos` file of the two (hal-c2/ljos-ui#1651): a released app
+    # shows the `.qml` one, and a `dev-qml` build shows the built-in layout and says why.
     @backlog @desktop @blocked
     Scenario: A shell layout in Ljós's API is used before one in QML beside it
       Given the user has a shell layout in QML
       And the user's shell layout is written in Ljós's API beside it
-      When the app starts
+      When the released app starts
       Then the window shows the layout written in Ljós's API
 
   Rule: A layout can be chosen in the app

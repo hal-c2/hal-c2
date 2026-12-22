@@ -1,6 +1,7 @@
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import { memoryColourTheme, type ColourThemeStore } from "../colourThemeSetting.ts";
 import type { PaletteCommand } from "../paletteState.ts";
 import type { TuiSettingsExtraGroup } from "../settingsState.ts";
 import { createAppearanceFeature } from "./appearance.ts";
@@ -21,6 +22,8 @@ import type { Feature, FeatureKit } from "./kit.ts";
 import { createWorkspaceFeature } from "./workspace.ts";
 
 export interface FeatureOptions extends Partial<EditorOptions>, Partial<PlansOptions> {
+  /** This device's theme choice; host passes its own. */
+  readonly colourTheme?: ColourThemeStore | undefined;
   readonly saveKeymap?: ((overrides: Record<string, string | null>) => void) | undefined;
 }
 
@@ -64,7 +67,7 @@ export function createFeatures(
     createTokenEconomizerFeature(kit),
     createPlannerFeature(kit),
     createReviewsFeature(kit),
-    createAppearanceFeature(kit),
+    createAppearanceFeature(kit, options.colourTheme ?? memoryColourTheme()),
     createContextFeature(kit),
     createReachFeature(kit),
     createEditorFeature(kit, {

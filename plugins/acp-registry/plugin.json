@@ -3,7 +3,7 @@
   "name": "ACP Registry",
   "version": "0.1.0",
   "apiVersion": 1,
-  "description": "Adds coding agents from the official ACP Registry as providers, installs them on the machine that runs HAL-C2, and runs them over ACP. A registry agent is on once you add it in Settings → Providers, and turning this plugin off takes every registry agent out without touching any other provider.",
+  "description": "Adds coding agents from the official ACP Registry as providers, installs them on the machine that runs HAL-C2, and runs them over ACP. A registry agent is on once you add it in Settings › Providers, and turning this plugin off takes every registry agent out without touching any other provider.",
   "author": {
     "name": "HAL-C2",
     "url": "https://github.com/hal-c2/hal-c2"

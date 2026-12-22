@@ -10,7 +10,8 @@ path at it and the module URIs are the directories under it.
 - `HalC2/Mobile/` — the phone's root (`import HalC2.Mobile`, `MobileShell.qml`),
   which mobile compiles over the desktop's `HalC2.Shell`.
 - `Ljos/Components/` — vendored `import Ljos.Components` UI primitives from
-  `hal-c2/ljos-components@737d3434` (`Card`, `Stat`, `Badge`, `Tabs`, `Table`,
+  `hal-c2/ljos-components@606facb1` with `avatar.ts` fixed for the type checker
+  ([ljos-components#23](https://github.com/hal-c2/ljos-components/issues/23)) (`Card`, `Stat`, `Badge`, `Tabs`, `Table`,
   `Look`, etc.), compiled into the desktop and mobile packs and synced with
   `HalC2.Shell.Theme` through `Ljos.Design.Colors`.
 - `themes.json` — the built-in theme palettes the shells resolve a theme

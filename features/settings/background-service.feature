@@ -302,15 +302,22 @@ Feature: Background activity and the background service
 
   Rule: The background service keeps the MC running
 
-    # Upstream #35968: refuse a Linux service for a T3 home systemd cannot load.
-    @backlog @mc
-    Scenario: Installation rejects an executable path systemd cannot load
-      Given the home puts a quote or backslash in the Linux service executable path
-      When the user installs the background service
-      Then the installer explains the invalid path before writing runtime or service state
+    # Upstream #35968 refused a home whose path systemd could not load. The MC quotes and
+    # escapes every value it writes into the unit instead (`HalC2.Service.unit_value/2`), so
+    # any home installs.
+    @mc
+    Scenario: A home whose path systemd would misread still gets a unit that runs it
+      Given the HAL-C2 home's path holds a quote, a backslash, a percent sign and a dollar sign
+      When the user installs the background service for that home
+      Then systemd reads the unit as starting the MC with that exact home and logging into it
+      And service status reads the same home back from the unit
 
-    # Upstream #35966: launcher repoints the unit the systemd manager loads.
-    @backlog @mc
+    # Upstream #35966: the launcher repointed the unit the systemd manager loads at each update.
+    # Dropped: the MC's unit runs the release's own bin/hal-c2-service, and an update installs
+    # into that release and names its version in releases/start_erl.data, so the unit never
+    # changes ("The service starts the MC again after an update restart"). Where the unit is
+    # written is "On Linux the service is installed where the user's service manager looks".
+    @dropped @mc
     Scenario: An update repairs the unit systemd actually loads
       Given the Linux service and the user manager have different configuration directories
       When the service updates its runtime
@@ -323,7 +330,10 @@ Feature: Background activity and the background service
       Then it reads service state from that exact home
 
     # Upstream #35691: t3 status no longer suggests --no-lan under a T3CODE_HOST override.
-    @backlog @mc @priority-low
+    # Dropped: the MC never listened on the network by default, so there is no --no-lan to
+    # suggest, and the unit sets the address it listens on itself (`install --lan`), which is
+    # what status reports ("The service status shows how other devices reach this machine").
+    @dropped @mc @priority-low
     Scenario: Service status respects an explicit listen address
       Given a host override decides where the service listens
       When the user checks service status
@@ -369,14 +379,21 @@ Feature: Background activity and the background service
       Then the service runs normally
 
     # Upstream #23878: a plain install rewrote a service that served another home onto the empty
-    # default one, so the user's projects and threads disappeared from the app.
-    @backlog @mc
-    Scenario: Installing the service refuses to move a service that serves another HAL-C2 home
+    # default one, so the user's projects and threads disappeared from the app, and upstream
+    # refused such an install. The MC keeps its documented repair instead
+    # (docs/user/background-service.md): an install names the home the service gets, so a repair
+    # gives the same flag again and one without it moves the service back to the usual
+    # directories, leaving the other home's files where they are. status, restart and uninstall
+    # read the home from the unit and need no flag.
+    @mc
+    Scenario: Installing the service sets the HAL-C2 home it serves
       Given the background service serves the HAL-C2 home "/srv/hal-c2"
-      When the user installs the background service for the default HAL-C2 home
-      Then the install is refused before anything is downloaded, stopped or rewritten
-      And the error names "/srv/hal-c2" and how to install for it
-      And service status, update, restart and uninstall name that home the same way and change nothing
+      When the user installs the background service again for "/srv/hal-c2"
+      Then the service serves "/srv/hal-c2"
+      And service status without a flag reads "/srv/hal-c2" from the service
+      When the user installs the background service without naming a home
+      Then the service serves the usual HAL-C2 directories
+      And the files in "/srv/hal-c2" are left as they were
 
     @backlog @mc
     Scenario: The service survives an agent process being killed for memory
@@ -514,14 +531,19 @@ Feature: Background activity and the background service
       Then the MC also answers on the local network with a pairing code as its lock
 
     # Upstream #27996: a service installed before the choice existed keeps listening on the network.
-    @backlog @mc
+    # Dropped: an MC service never listened on the network before `install --lan` (the MC's
+    # listen address has always defaulted to 127.0.0.1), so there is no old default to keep.
+    @dropped @mc
     Scenario: A service from before the choice keeps the local network and says so
       Given the background service was installed before the local network was a choice
       When the user checks the service status
       Then the status shows the local network as on, the old default
 
     # Upstream #27996: one command sets up how devices reach the machine, from a terminal or a script.
-    @backlog @mc
+    # Dropped: the MC's install never asks. It answers on this machine only unless `--lan` is
+    # given, with or without a terminal ("A new background service answers only on this machine
+    # until the local network is chosen"); row 2 is `install --lan`.
+    @dropped @mc
     Scenario Outline: Setting up the service <how>
       Given the background service is not installed
       When the user sets up the service <how>
@@ -534,7 +556,11 @@ Feature: Background activity and the background service
         | with no terminal and no choice given        | setup stops and prints the options to pass                    |
 
     # Upstream #27996: running setup again restarts only for a setting read at start.
-    @backlog @mc
+    # Dropped: the MC's install is also its repair and always starts the unit it writes, and
+    # `install --no-start` is the way to leave what runs running ("Installing without starting
+    # only rewrites the service files"). Agents keep working through the restart, so there are
+    # no running turns to warn about.
+    @dropped @mc
     Scenario: Setting up again restarts the service only when its listening changed
       Given the background service runs with the local network on
       When the user sets up the service again with the local network on
@@ -552,11 +578,16 @@ Feature: Background activity and the background service
       And it says anyone on the local network or tailnet can reach the port
 
     # Upstream #27996: where no background service can run, setup prints the command to run instead.
-    @backlog @mc @priority-low
-    Scenario: Without a background service setup names the command to run the MC in a terminal
-      Given the machine cannot run a background service
-      When the user sets up the service
-      Then setup prints the command that runs the MC in a terminal with the chosen routes
+    @mc @priority-low
+    Scenario Outline: Without a background service install names the command to run the MC in a terminal
+      Given the machine <why>
+      When the user installs the background service on the local network for the HAL-C2 home "/srv/hal-c2"
+      Then the install changes nothing and names the command that runs the MC in a terminal with that home on the local network
+
+      Examples:
+        | why                                       |
+        | has no service manager HAL-C2 supports    |
+        | runs systemd without a user manager       |
 
     # Upstream #31906: service hints lost the custom home passed on the command line.
     @backlog @mc

@@ -58,6 +58,21 @@ ShellWindow {{
     )
 }
 
+/// What the marker of [`LJOS_LAYOUT`] says.
+const LJOS_MARK: &str = "in Ljós's API";
+
+/// A layout the user may write in Ljós's API: the shell's window from the
+/// app's bricks, and the marker.
+const LJOS_LAYOUT: &str = r#"import Ljos.Ui
+import HalC2.Bricks
+
+ShellWindow {
+    firstRunGate: false
+
+    Text { objectName: "userShellMark"; text: "in Ljós's API" }
+}
+"#;
+
 /// A version of [`layout`] that does not compile.
 const BROKEN: &str =
     "import QtQuick\nimport HalC2.Bricks\n\nShellWindow {\n    Text { text: \"the edit\"\n";
@@ -228,6 +243,17 @@ pub fn register(steps: &mut Steps) {
         "the HAL-C2 home has no shell layout of the user's",
         |world, _, _| user_shell::write(world, None),
     );
+    steps.step("the user has a shell layout in QML", |world, _, _| {
+        world.part::<Layout>().mark = "in QML".into();
+        user_shell::write(world, Some(&layout("in QML")))
+    });
+    steps.step(
+        "the user's shell layout is written in Ljós's API(?: beside it)?",
+        |world, _, _| {
+            world.part::<Layout>().mark = LJOS_MARK.into();
+            user_shell::write_ljos(world, LJOS_LAYOUT)
+        },
+    );
     steps.step("the released app starts", |world, _, _| {
         user_shell::open(world)
     });
@@ -287,6 +313,19 @@ pub fn register(steps: &mut Steps) {
         user_shell::mark_log(world);
         user_shell::save(world, None)
     });
+    steps.step(
+        "the window shows (?:the user's layout|the layout written in Ljós's API)",
+        |world, _, _| {
+            let mark = world.part::<Layout>().mark.clone();
+            shows_mark(world, &mark)?;
+            expect!(
+                !user_shell::built_in(world),
+                "the built-in layout is shown; {}",
+                user_shell::describe(world)
+            );
+            Ok(())
+        },
+    );
     steps.step("the window shows the change", |world, _, _| {
         let mark = world.part::<Layout>().mark.clone();
         shows_mark(world, &mark)

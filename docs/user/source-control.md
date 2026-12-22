@@ -6,7 +6,7 @@ repositories, create pull requests, and review changes.
 ## Connect an account
 
 Install Git and configure authentication on the machine running your HAL-C2 server. For a remote
-environment, do this on the remote machine. After signing in, open **Settings → Source Control**
+environment, do this on the remote machine. After signing in, open **Settings › Source Control**
 and choose **Rescan**.
 
 ### GitHub
@@ -94,7 +94,7 @@ and cannot be chosen until it is ready.
 Use a thread's Git actions to commit, push, and create a pull request. HAL-C2 can generate commit
 messages, review titles, and descriptions from your changes.
 
-Choose the writing style and model in **Settings → Source Control**. **Repository conventions**
+Choose the writing style and model in **Settings › Source Control**. **Repository conventions**
 uses the project's instructions and recent commit subjects.
 
 ## Review changes beside a thread
@@ -126,7 +126,7 @@ GitLab calls these merge requests.
 GitHub, GitLab, and Azure DevOps support auto-merge while checks are outstanding. GitHub also
 supports approving waiting fork workflows and opening a revert pull request for a merged change.
 
-GitHub sharing is off by default. In Settings → Connections → GitHub sharing (Environments on mobile), choose
+GitHub sharing is off by default. In Settings › Connections › GitHub sharing (Environments on mobile), choose
 **Read PRs** or **Read and act** for each environment you trust to share GitHub access.
 Enable both the original environment and the environment answering its requests on this client.
 **Read and act** can use broader GitHub permissions than the original environment's credential;

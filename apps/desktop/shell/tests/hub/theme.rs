@@ -440,15 +440,22 @@ fn missing_roles_come_from_the_defaults() {
     publish(&hub, vec![theme("dusk", "light", "#020202")]);
     save(&hub, json!({"theme": "dusk"}));
     assert!(color(&hub, "text").starts_with('#'));
-    // The short form: a canvas and an accent paint the surfaces and accents.
+    // The short form: the surfaces and accents are grown from a canvas and an
+    // accent.
     publish(
         &hub,
         vec![
             json!({"id": "dusk", "appearance": "light", "canvas": "#040404", "accent": "#ff0000"}),
         ],
     );
-    assert_eq!(color(&hub, "sidebar"), "#040404");
-    assert_eq!(color(&hub, "focus"), "#ff0000");
+    let derived = derive_palette("#040404", "#ff0000");
+    for role in ["canvas", "sidebar", "accent", "focus", "text"] {
+        assert_eq!(
+            Some(color(&hub, role).as_str()),
+            derived[role].as_str(),
+            "{role}"
+        );
+    }
     // A name is its label when it has none.
     assert_eq!(offered_by_label(&hub, "dusk").unwrap()["id"], "dusk");
     // A theme with nothing drawable is not offered.

@@ -85,15 +85,15 @@ defmodule HalC2.Triage do
 
   @doc """
   The agent CLIs installed here, as the MC would run them: Claude's and Codex's
-  commands (`HalC2.Claude.Provider.default_command/0`, `HalC2.Codex.Installation.command/1`,
-  with the built-in instances' `binaryPath`) found on the PATH.
+  commands (`HalC2.Claude.Provider.command/1`, `HalC2.Codex.Installation.command/1`) for
+  the built-in instances, where they name a program.
   """
   @spec installed() :: [agent]
   def installed do
-    claude =
-      HalC2.Settings.instance_command("claudeAgent", HalC2.Claude.Provider.default_command())
-
-    commands = %{"claude" => claude, "codex" => HalC2.Codex.Installation.command("codex")}
+    commands = %{
+      "claude" => HalC2.Claude.Provider.command("claudeAgent"),
+      "codex" => HalC2.Codex.Installation.command("codex")
+    }
 
     for agent <- @agents,
         [exe | _] = commands[agent.id],

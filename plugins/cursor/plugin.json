@@ -3,7 +3,7 @@
   "name": "Cursor",
   "version": "0.1.0",
   "apiVersion": 1,
-  "description": "Runs Cursor through the Cursor SDK (`@cursor/sdk`), which HAL-C2 starts behind ACP: sign in from Settings → Providers, or with `CURSOR_API_KEY` in the instance's environment. Cursor is off until you enable it in Settings → Providers, and turning this plugin off takes Cursor out without touching any other provider.",
+  "description": "Runs Cursor through the Cursor SDK (`@cursor/sdk`), which HAL-C2 starts behind ACP: sign in from Settings › Providers, or with `CURSOR_API_KEY` in the instance's environment. Cursor is off until you enable it in Settings › Providers, and turning this plugin off takes Cursor out without touching any other provider.",
   "author": {
     "name": "HAL-C2",
     "url": "https://github.com/hal-c2/hal-c2"
