@@ -23,6 +23,8 @@ Rectangle {
     property bool touch: false
     readonly property var model: Shell.state.flows ?? null
     readonly property var flows: model ? model.flows : []
+    // This machine's list has not come yet, so an empty one says nothing.
+    readonly property bool listing: model === null || model.listing === true
     // The cluster's machines, this one first: {id, label, online, own}.
     readonly property var machines: model ? (model.machines ?? []) : []
     readonly property bool clustered: machines.length > 1
@@ -296,14 +298,24 @@ Rectangle {
                     }
 
                     ShellEmptyState {
+                        objectName: "flowsEmpty"
                         anchors.centerIn: parent
                         width: Math.min(implicitWidth, parent.width - 2 * Theme.space.xl)
-                        visible: flowList.count === 0
+                        visible: flowList.count === 0 && !page.listing
                         iconName: "git-fork"
                         title: qsTr("No flows yet")
                         description: qsTr("A flow runs nodes when something happens: a trigger, steps, and what to do with the result.")
                         actionText: qsTr("New flow")
                         onActionTriggered: page.askName("", "", newButton)
+                    }
+
+                    Label {
+                        objectName: "flowsLoading"
+                        anchors.centerIn: parent
+                        visible: flowList.count === 0 && page.listing
+                        text: qsTr("Loading the flows…")
+                        color: page.muted
+                        font.pixelSize: Theme.type.meta.size
                     }
                 }
             }

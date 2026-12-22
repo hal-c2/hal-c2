@@ -93,6 +93,7 @@ ColumnLayout {
             id: searchField
 
             objectName: "spaceSearchField"
+            font.pixelSize: Math.round(16 * Theme.fontScale)
             Layout.fillWidth: true
             placeholderText: qsTr("Search pages…")
             Accessible.name: qsTr("Search pages")

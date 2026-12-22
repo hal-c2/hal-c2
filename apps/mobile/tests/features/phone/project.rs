@@ -5,6 +5,7 @@
 
 use crate::harness::{Outcome, Q, Steps, text};
 use crate::phone::PhoneWorld;
+use crate::phone::home::home_more;
 use crate::steps::project::local_path;
 use crate::world::World;
 
@@ -15,23 +16,10 @@ fn dialog_open(world: &World) -> bool {
 }
 
 /// The user adds the folder `path` (as the environment's machine names it)
-/// from home's Add project button.
+/// from home's More, Add project.
 fn add_folder(world: &mut World, path: &str) -> Outcome {
     world.open()?;
-    world.wait_until(
-        |w| {
-            w.find("addProject")
-                .is_some_and(|button| w.flag(button, "visible") && w.flag(button, "enabled"))
-        },
-        |w| {
-            format!(
-                "home's Add project; the route is {}, the screen says: {}",
-                w.state("route"),
-                w.texts().join(" | ")
-            )
-        },
-    )?;
-    world.touch("addProject")?;
+    home_more(world, "addProject")?;
     world.wait_until(dialog_open, |_| "the Add project dialog".into())?;
     world.type_text(path)?;
     world.touch("addProjectAdd")?;

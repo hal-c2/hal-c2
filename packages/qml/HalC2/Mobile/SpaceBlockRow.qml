@@ -264,6 +264,7 @@ Rectangle {
 
                     CheckBox {
                         objectName: "spaceTick:" + row.text
+                        Layout.minimumWidth: 44
                         visible: row.kind === "checklist"
                         enabled: !row.readOnly
                         checked: row.checked

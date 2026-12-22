@@ -31,6 +31,7 @@ ColumnLayout {
         }
     }
 
+    // A tab is as wide as its words, and the bar scrolls once they do not fit.
     TabBar {
         id: tabs
 
@@ -39,18 +40,24 @@ ColumnLayout {
 
         TabButton {
             objectName: "spaceLinksTabOutgoing"
+            width: Math.max(implicitWidth, tabs.width / 3)
+            font.pixelSize: Math.round(14 * Theme.fontScale)
             text: qsTr("Outgoing (%1)").arg(Spaces.links.outgoing.count)
             onClicked: view.tab = "outgoing"
         }
 
         TabButton {
             objectName: "spaceLinksTabBacklinks"
+            width: Math.max(implicitWidth, tabs.width / 3)
+            font.pixelSize: Math.round(14 * Theme.fontScale)
             text: qsTr("Backlinks (%1)").arg(Spaces.links.backlinks.count)
             onClicked: view.tab = "backlinks"
         }
 
         TabButton {
             objectName: "spaceLinksTabDead"
+            width: Math.max(implicitWidth, tabs.width / 3)
+            font.pixelSize: Math.round(14 * Theme.fontScale)
             text: qsTr("Dead (%1)").arg(Spaces.links.deadCount)
             onClicked: view.tab = "dead"
         }
@@ -61,6 +68,7 @@ ColumnLayout {
         Layout.fillWidth: true
         padding: 16
         visible: text !== ""
+        horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap
         color: Theme.palette.color("textMuted", "#a1a1aa")
         font.pixelSize: Math.round(14 * Theme.fontScale)

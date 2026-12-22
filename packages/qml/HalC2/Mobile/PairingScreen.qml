@@ -67,7 +67,8 @@ Flickable {
             wrapMode: Text.Wrap
             color: Theme.palette.color("textMuted", "#a1a1aa")
             font.pixelSize: Math.round(14 * Theme.fontScale)
-            text: qsTr("Pair this device with a machine that runs HAL-C2. On that machine, create a pairing link in the desktop app under Settings › Connections, or run hal-c2 pair --tailscale. Then scan its QR code, or enter the link here.")
+            // The word joiners keep a line from ending inside the flag's dashes.
+            text: qsTr("Pair this device with a machine that runs HAL-C2. On that machine, create a pairing link in the desktop app under Settings › Connections, or run hal-c2 pair -\u2060-\u2060tailscale. Then scan its QR code, or enter the link here.")
         }
 
         // What pairing does on a device that already has an environment.
@@ -94,6 +95,7 @@ Flickable {
             id: link
 
             objectName: "pairingLink"
+            font.pixelSize: Math.round(16 * Theme.fontScale)
             Layout.fillWidth: true
             placeholderText: qsTr("Pairing link")
             // Material's hint colour is too faint to read on the theme's fields.

@@ -33,6 +33,7 @@ Popup {
         Label {
             Layout.fillWidth: true
             text: qsTr("Visible terminal output")
+            font.pixelSize: Math.round(15 * Theme.fontScale)
             font.weight: Font.DemiBold
             color: Theme.palette.color("text", "#e4e4e7")
         }
@@ -43,12 +44,13 @@ Popup {
             wrapMode: Text.Wrap
             text: sheet.context !== null && sheet.context.tooLarge ? qsTr("Select fewer lines to fit the context limit.") : qsTr("Tap the first and last line to select a range.")
             color: Theme.palette.color(sheet.context !== null && sheet.context.tooLarge ? "error" : "textMuted", "#a1a1aa")
+            font.pixelSize: Math.round(14 * Theme.fontScale)
         }
 
         ListView {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            implicitHeight: Math.min(contentHeight, 360)
+            implicitHeight: Math.min(contentHeight, 480)
             clip: true
             model: sheet.context !== null ? sheet.context.lines : []
 
@@ -61,26 +63,34 @@ Popup {
 
                 objectName: "terminalContextLine:" + index
                 width: ListView.view.width
-                height: 32
+                height: Math.max(44, output.implicitHeight + 16)
                 highlighted: selected
                 checkable: false
                 onClicked: Shell.dispatch("mobileTerminal.context.tap", { index: line.index })
 
                 contentItem: Text {
+                    id: output
+
                     text: line.modelData
                     elide: Text.ElideRight
                     font.family: Theme.fontTerminal.length > 0 ? Theme.fontTerminal : "monospace"
+                    font.pixelSize: Math.round(14 * Theme.fontScale)
                     color: Theme.palette.color(line.selected ? "text" : "textMuted", "#e4e4e7")
                     verticalAlignment: Text.AlignVCenter
                 }
             }
         }
 
-        RowLayout {
+        // One over the other where they do not fit beside each other.
+        GridLayout {
             Layout.fillWidth: true
-            spacing: 8
+            columns: cancel.implicitWidth + attach.implicitWidth + columnSpacing <= sheet.availableWidth ? 2 : 1
+            columnSpacing: 8
+            rowSpacing: 8
 
             MobileButton {
+                id: cancel
+
                 objectName: "terminalContextCancel"
                 Layout.fillWidth: true
                 subtle: true
@@ -89,6 +99,8 @@ Popup {
             }
 
             MobileButton {
+                id: attach
+
                 objectName: "terminalContextAttach"
                 Layout.fillWidth: true
                 enabled: sheet.context !== null && !sheet.context.tooLarge
