@@ -28,6 +28,7 @@ interface Item {
   order: number;
   /** Days past its baseline, as the MC counts it. */
   slip?: number;
+  baseline?: { start?: string | null; due?: string | null } | null;
 }
 
 interface View {
@@ -112,7 +113,7 @@ interface OtherPlan {
   runs: Run[];
 }
 
-type PlannerWorld = World & { planner?: Planner; others?: OtherPlan[] };
+export type PlannerWorld = World & { planner?: Planner; others?: OtherPlan[] };
 
 const FILTER = { text: "", statuses: [], labels: [], projects: [], owners: [], hideDone: false };
 const view = (id: string, name: string, layout: string, extra: Partial<View> = {}): View => ({
@@ -138,11 +139,11 @@ const ACTIONS: Action[] = [
   { id: "work", label: "Start work", scope: "item", kind: "work", apply: "apply" },
 ];
 
-const planner = (ctx: PlannerWorld) => {
+export const planner = (ctx: PlannerWorld) => {
   expect(ctx.planner, 'an MC running the plugin "planner"').toBeDefined();
   return ctx.planner!;
 };
-const itemNamed = (ctx: PlannerWorld, title: string) => {
+export const itemNamed = (ctx: PlannerWorld, title: string) => {
   const item = planner(ctx).items.find((each) => each.title === title);
   expect(item, `no task "${title}" in the plan`).toBeDefined();
   return item!;
@@ -257,6 +258,16 @@ step('an MC running the plugin "planner"', (ctx: PlannerWorld) => {
             milestone.after = [...milestone.after, input.id];
         }
         break;
+      case "link":
+        return {};
+      case "dismissChange": {
+        const run = state.runs.find((each) => each.id === input.runId);
+        const change = run?.changes.find((each) => each.id === input.changeId);
+        if (!change) throw new Error(`There is no change ${input.changeId}.`);
+        (change as Change & { dismissed?: boolean }).dismissed = input.dismissed;
+        state.publish();
+        return {};
+      }
       case "saveView":
         state.views = state.views.map((each) => (each.id === input.view.id ? input.view : each));
         state.publish();
@@ -346,7 +357,7 @@ step('an MC running the plugin "planner"', (ctx: PlannerWorld) => {
 
 // The page: walk the selection with ↑/↓ as a user would, to the row `wanted` picks.
 type Row = { readonly id: string; readonly text: string };
-async function walkTo(ctx: World, wanted: (row: Row) => boolean, what: string) {
+export async function walkTo(ctx: World, wanted: (row: Row) => boolean, what: string) {
   await settle(ctx);
   const selected = () => sectionState(ctx).rows.find((row) => row.selected);
   for (const key of ["Down", "Up"]) {
@@ -369,7 +380,7 @@ const taskRows = (ctx: World) =>
     .rows.filter((row) => row.id.startsWith("task:"))
     .map((row) => row.text.trim());
 
-async function choose(ctx: World, label: string) {
+export async function choose(ctx: World, label: string) {
   // A label as wide as its column has one space before its value, not two.
   await walkTo(
     ctx,
@@ -386,7 +397,7 @@ export function plannerViewOpener(ctx: PlannerWorld, name: string) {
 }
 
 /** The palette's "Planner…", then the view picked from the page's list of views. */
-async function openView(ctx: PlannerWorld, name: string) {
+export async function openView(ctx: PlannerWorld, name: string) {
   planner(ctx);
   if (!ctx.host || sectionState(ctx)?.id !== "planner") await command(ctx, "Planner…");
   expect(sectionState(ctx).id).toBe("planner");
@@ -396,7 +407,7 @@ async function openView(ctx: PlannerWorld, name: string) {
   expect(sectionState(ctx).rows.find((row) => row.selected)?.text).toContain("shown");
 }
 
-async function openTask(ctx: PlannerWorld, title: string) {
+export async function openTask(ctx: PlannerWorld, title: string) {
   await walkTo(ctx, isTask(title), `task "${title}"`);
   await pressKey(ctx, "Enter");
   await settle(ctx);
@@ -704,13 +715,13 @@ step(
 // --- actions and runs (planning/planner.feature, "Agents act on the plan through actions") ---
 
 /** The planner page of this machine, opened from the palette when it is not already. */
-async function openPlanner(ctx: PlannerWorld) {
+export async function openPlanner(ctx: PlannerWorld) {
   planner(ctx);
   if (!ctx.host || sectionState(ctx)?.id !== "planner") await command(ctx, "Planner…");
   expect(sectionState(ctx).id).toBe("planner");
 }
 
-const callsTo = (ctx: PlannerWorld, method: string) =>
+export const callsTo = (ctx: PlannerWorld, method: string) =>
   planner(ctx).calls.filter((call) => call.method === method);
 
 step("the canvas left {string} without a prompt", (ctx: PlannerWorld, label: string) => {
@@ -1271,7 +1282,7 @@ function publishThreads(ctx: PlannerWorld, state: Planner) {
 }
 
 /** A run of `label` on `titles` with its thread, as the plugin keeps one. */
-function addRun(ctx: PlannerWorld, label: string, titles: string[], status: string): Run {
+export function addRun(ctx: PlannerWorld, label: string, titles: string[], status: string): Run {
   const state = planner(ctx);
   for (const title of titles)
     if (!state.items.some((each) => each.title === title)) add(ctx, title);
