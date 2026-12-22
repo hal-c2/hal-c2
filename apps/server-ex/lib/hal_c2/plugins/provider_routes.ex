@@ -3,15 +3,16 @@ defmodule HalC2.Plugins.ProviderRoutes do
   Ephemeral, in-memory routing overrides a running plugin attaches to existing
   local provider instances (such as `"claudeAgent"`, `"codex"`, `"opencode"`,
   `"pi"`, or a user-configured `"acpRegistry"` instance), plus ephemeral proxy
-  endpoints a running plugin exposes (such as CLIProxyAPI for sandboxed reviews).
+  endpoints a running plugin exposes (such as CLIProxyAPI for sandboxed reviews),
+  and the models its proxy serves for the instances it sends there (`put_models/2`).
 
-  Routes and proxy endpoints live strictly in ETS and are never written to
+  Routes, proxy endpoints and models live strictly in ETS and are never written to
   `settings.json`:
   - The plugin must hold the `providers:configure` scope (`HalC2.Plugins.Host`).
   - Only one plugin may own a route for a given `instance_id` at a time.
   - Stopping, disabling, uninstalling, crash-looping, or revoking the plugin's
-    `providers:configure` scope clears all of its routes and proxy endpoints
-    immediately; restarting the MC starts with an empty table.
+    `providers:configure` scope clears all of its routes, proxy endpoints and
+    models immediately; restarting the MC starts with an empty table.
   - Because no settings file or provider home directory is edited, the user's
     saved credentials, sessions, and `settings.json` stay untouched.
   """
@@ -29,6 +30,7 @@ defmodule HalC2.Plugins.ProviderRoutes do
         }
   @type entry :: %{plugin_id: String.t(), route: route()}
   @type proxy_endpoint :: %{base: String.t(), key: String.t()}
+  @type served :: %{required(String.t()) => [map()] | %{optional(String.t()) => String.t()}}
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
@@ -116,6 +118,40 @@ defmodule HalC2.Plugins.ProviderRoutes do
 
   def proxy(_plugin_id), do: nil
 
+  @doc """
+  Atomically replaces the models `plugin_id`'s proxy serves, per provider instance:
+  `%{instance_id => %{"models" => [%{"slug", "name", "isLegacy"}], "env" => %{}}}`.
+  `"env"` holds variables that make the provider's own aliases follow those models;
+  `HalC2.Settings.instance_env/1` gives them to it under whatever the user set. An
+  instance's models go when its route does. `HalC2.Plugins.Host` lets a plugin name
+  only instances it added or routes.
+
+  Returns `{:ok, %{models: [id], env: [id]}}`: the instances whose list changed, and
+  those whose variables did.
+  """
+  @spec put_models(String.t(), %{optional(String.t()) => served()}) ::
+          {:ok, %{models: [String.t()], env: [String.t()]}} | {:error, String.t()}
+  def put_models(plugin_id, models) when is_binary(plugin_id) and is_map(models) do
+    with {:ok, normalized} <- validate_models(models) do
+      if Process.whereis(__MODULE__) do
+        GenServer.call(__MODULE__, {:put_models, plugin_id, normalized})
+      else
+        {:error, "Provider routes service is not running."}
+      end
+    end
+  end
+
+  @doc "What a plugin's proxy serves for `instance_id` (`put_models/2`), or `nil`."
+  @spec models(String.t()) :: served() | nil
+  def models(instance_id) do
+    if :ets.whereis(@table) != :undefined do
+      case :ets.lookup(@table, {:models, instance_id}) do
+        [{_key, {_plugin_id, served}}] -> served
+        [] -> nil
+      end
+    end
+  end
+
   @doc "The active routes currently owned by `plugin_id`, keyed by `instance_id`."
   @spec list(String.t()) :: %{optional(String.t()) => route()}
   def list(plugin_id) when is_binary(plugin_id) do
@@ -167,7 +203,7 @@ defmodule HalC2.Plugins.ProviderRoutes do
 
   @doc false
   # Updates the set of currently active plugins permitted to hold routes, clearing
-  # any routes or proxy endpoints whose owner is no longer in `active_ids`. Safe
+  # any routes, proxy endpoints or models whose owner is no longer in `active_ids`. Safe
   # when not running.
   @spec sync_active(MapSet.t(String.t())) :: {:ok, [String.t()]}
   def sync_active(%MapSet{} = active_ids) do
@@ -191,7 +227,8 @@ defmodule HalC2.Plugins.ProviderRoutes do
   end
 
   @doc false
-  # Marks `plugin_id` inactive and clears all of its routes and proxy endpoints atomically.
+  # Marks `plugin_id` inactive and clears all of its routes, proxy endpoints and models
+  # atomically.
   @spec deactivate(String.t()) :: {:ok, %{String.t() => [String.t()]}}
   def deactivate(plugin_id) when is_binary(plugin_id) do
     if Process.whereis(__MODULE__) do
@@ -295,6 +332,39 @@ defmodule HalC2.Plugins.ProviderRoutes do
     {:reply, :ok, state}
   end
 
+  def handle_call({:put_models, plugin_id, models}, _from, state) do
+    case active_in_table(plugin_id) do
+      :ok ->
+        # An instance another plugin routes is that plugin's to list.
+        models =
+          Map.reject(models, fn {instance_id, _served} ->
+            match?(%{plugin_id: owner} when owner != plugin_id, get(instance_id))
+          end)
+
+        previous = models_of(plugin_id)
+
+        for {instance_id, _served} <- previous,
+            not Map.has_key?(models, instance_id),
+            do: :ets.delete(@table, {:models, instance_id})
+
+        for {instance_id, served} <- models,
+            do: :ets.insert(@table, {{:models, instance_id}, {plugin_id, served}})
+
+        none = %{"models" => [], "env" => %{}}
+
+        changed = fn key ->
+          for id <- Enum.sort(Map.keys(Map.merge(previous, models))),
+              Map.get(previous, id, none)[key] != Map.get(models, id, none)[key],
+              do: id
+        end
+
+        {:reply, {:ok, %{models: changed.("models"), env: changed.("env")}}, state}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
+    end
+  end
+
   def handle_call({:sync_active, active_ids}, _from, state) do
     :ets.insert(@table, {@active_key, active_ids})
 
@@ -304,13 +374,18 @@ defmodule HalC2.Plugins.ProviderRoutes do
       for {instance_id, owner, _route} <- entries,
           is_binary(instance_id),
           not MapSet.member?(active_ids, owner) do
-        :ets.delete(@table, instance_id)
+        delete_route(instance_id)
         instance_id
       end
 
     for {{:proxy, owner}, _endpoint} <- entries,
         not MapSet.member?(active_ids, owner) do
       :ets.delete(@table, {:proxy, owner})
+    end
+
+    for {{:models, _instance_id} = key, {owner, _served}} <- entries,
+        not MapSet.member?(active_ids, owner) do
+      :ets.delete(@table, key)
     end
 
     {:reply, {:ok, Enum.sort(cleared)}, state}
@@ -338,6 +413,10 @@ defmodule HalC2.Plugins.ProviderRoutes do
     end
 
     :ets.delete(@table, {:proxy, plugin_id})
+
+    for {instance_id, _served} <- models_of(plugin_id),
+        do: :ets.delete(@table, {:models, instance_id})
+
     cleared = delete_owned(plugin_id)
     {:reply, {:ok, %{"cleared" => cleared}}, state}
   end
@@ -368,7 +447,7 @@ defmodule HalC2.Plugins.ProviderRoutes do
 
     removed =
       for instance_id <- Map.keys(previous), not Map.has_key?(routes, instance_id) do
-        :ets.delete(@table, instance_id)
+        delete_route(instance_id)
         instance_id
       end
 
@@ -379,13 +458,48 @@ defmodule HalC2.Plugins.ProviderRoutes do
 
   defp delete_owned(plugin_id) do
     for {instance_id, ^plugin_id, _route} <- :ets.match_object(@table, {:_, plugin_id, :_}) do
-      :ets.delete(@table, instance_id)
+      delete_route(instance_id)
       instance_id
     end
     |> Enum.sort()
   end
 
+  # The models listed for an instance were its route's proxy's.
+  defp delete_route(instance_id) do
+    :ets.delete(@table, instance_id)
+    :ets.delete(@table, {:models, instance_id})
+  end
+
+  defp models_of(plugin_id) do
+    for {{:models, instance_id}, {^plugin_id, served}} <-
+          :ets.match_object(@table, {{:models, :_}, {plugin_id, :_}}),
+        into: %{},
+        do: {instance_id, served}
+  end
+
   # --- Validation helpers ----------------------------------------------------------------
+
+  defp validate_models(models) do
+    Enum.reduce_while(models, {:ok, %{}}, fn
+      {id, %{"models" => rows} = served}, {:ok, acc} when is_binary(id) and is_list(rows) ->
+        with true <- Enum.all?(rows, &model_row?/1),
+             {:ok, env} <- validate_env(id, served["env"]) do
+          rows = Enum.map(rows, &Map.take(&1, ["slug", "name", "isLegacy"]))
+          {:cont, {:ok, Map.put(acc, id, %{"models" => rows, "env" => env})}}
+        else
+          false -> {:halt, {:error, "Each model for #{inspect(id)} needs a slug and a name."}}
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
+
+      {id, _served}, _acc ->
+        {:halt, {:error, "Models for #{inspect(id)} must be a map with a models list."}}
+    end)
+  end
+
+  defp model_row?(%{"slug" => slug, "name" => name}) when is_binary(slug) and is_binary(name),
+    do: String.trim(slug) != "" and String.trim(name) != ""
+
+  defp model_row?(_row), do: false
 
   defp validate_proxy(raw) when is_map(raw) do
     base = Map.get(raw, :base) || Map.get(raw, "base")
