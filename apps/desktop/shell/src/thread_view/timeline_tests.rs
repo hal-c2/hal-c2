@@ -449,6 +449,73 @@ fn only_a_settled_turns_answer_carries_its_meta() {
     assert_eq!(w.role(w.row("comment"), Role::Meta), false);
 }
 
+// timeline.feature: "A settled turn names the model that answered it".
+#[test]
+fn a_settled_turns_answer_names_the_version_an_alias_ran() {
+    let mut w = World::new();
+    w.open();
+    let run = w.start_run(Some(30), "running");
+    w.set(
+        "run",
+        &run,
+        json!({"modelSelection": {"instanceId": "claudeAgent", "model": "opus"}}),
+    );
+    w.add_item(
+        "assistant_message",
+        json!({"id": "answer", "text": "The cart now shows tax."}),
+    );
+    // Claude says which model it runs once the turn has started.
+    w.set("run", &run, json!({"appliedModel": "claude-opus-5-5[1m]"}));
+    w.drain();
+    // A running turn's reply has no meta yet, so no model either.
+    assert_eq!(w.role(w.row("answer"), Role::ServedModel), "");
+    w.view.redrawn.clear();
+    w.settle("completed", 30);
+    w.drain();
+    assert_eq!(
+        w.role(w.row("answer"), Role::ServedModel),
+        "claude-opus-5-5"
+    );
+    assert!(
+        w.view.redrawn.iter().any(|(id, _)| id == "answer"),
+        "the reply is not redrawn: {:?}",
+        w.view.redrawn
+    );
+    // A later report on the settled run redraws it with the new model.
+    w.view.redrawn.clear();
+    w.set("run", &run, json!({"appliedModel": "claude-sonnet-5-5"}));
+    w.drain();
+    assert_eq!(
+        w.role(w.row("answer"), Role::ServedModel),
+        "claude-sonnet-5-5"
+    );
+    assert!(w.view.redrawn.iter().any(|(id, _)| id == "answer"));
+}
+
+#[test]
+fn the_served_model_is_named_only_when_it_says_more_than_the_pick() {
+    let served = |picked: &str, applied: Option<&str>| {
+        let mut run = json!({"modelSelection": {"instanceId": "x", "model": picked}});
+        if let Some(applied) = applied {
+            run["appliedModel"] = json!(applied);
+        }
+        served_model(&obj(run))
+    };
+    // Nothing reported, or the model picked, dated or suffixed.
+    assert_eq!(served("opus", None), "");
+    assert_eq!(served("gpt-5.5", Some("gpt-5.5")), "");
+    assert_eq!(served("claude-opus-5-5[1m]", Some("claude-opus-5-5")), "");
+    assert_eq!(
+        served("claude-haiku-4-5", Some("claude-haiku-4-5-20251001")),
+        ""
+    );
+    assert_eq!(served("Claude-Opus-5-5", Some("claude-opus-5-5")), "");
+    // An alias's version, the provider's own choice, or another model.
+    assert_eq!(served("opus", Some("claude-opus-5-5")), "claude-opus-5-5");
+    assert_eq!(served("auto", Some("gpt-5.5")), "gpt-5.5");
+    assert_eq!(served("gpt-5.5", Some("gpt-5.4-mini")), "gpt-5.4-mini");
+}
+
 // streaming.feature: "A stopped turn says who stopped it".
 #[test]
 fn a_stopped_turn_says_who_stopped_it() {

@@ -81,6 +81,7 @@ const KEY: Record<string, string> = {
   "sidebar.scroll": "thread.next",
   "space.select": "space.next",
   "terminal.scroll": "terminal.scroll.lineUp",
+  "timeline.code.pan": "timeline.code.panRight",
   "composer.queue.resume": "leader.run.q",
   "composer.forceStop": "leader.run.x",
   "composer.run.resume": "leader.run.r",

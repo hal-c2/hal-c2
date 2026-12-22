@@ -124,6 +124,22 @@ defmodule HalC2.Git do
     end
   end
 
+  @doc """
+  Runs a program the caller streams itself, `fun.(argv, env)`, as `run/3` runs git with
+  `:stop_children` and a `:timeout` of `ms`: `argv` is the given one, wrapped, and `env`
+  the entries it must be started with. Once it runs past `ms`, or its caller dies, the
+  program and what it started are stopped. `fun` returns `{:ok, result}` for a run that
+  ended (anything else stops what is left of it); `within/2`'s result.
+  """
+  @spec stopping([String.t()], timeout, ([String.t()], [{String.t(), String.t()}] -> result)) ::
+          {:ok, result} | {:exit, term} | :timeout
+        when result: var
+  def stopping(argv, ms, fun) do
+    stopping_children({__MODULE__, make_ref()}, argv, fn argv, env ->
+      within(ms, fn -> fun.(argv, env) end)
+    end)
+  end
+
   defp run_git(cwd, args, opts) do
     # A bare repository among a project's files is not opened as the repository of the
     # folder it sits in, as its config and hooks would then run (a repository that is

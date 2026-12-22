@@ -135,6 +135,57 @@ defmodule HalC2.PullRequests.GitLab do
   end
 
   @doc """
+  `project`'s merge request `number` as the summary a watch reads
+  (`HalC2.PullRequests.summaries/1`), from `detail/2`'s reads: its state, branches,
+  head and checks state. `{:error, {:forbidden, message}}` when GitLab refused this
+  account the merge request: a 403, or a 404 for its project, which GitLab answers for
+  one the token cannot see as for one that is gone. A 401 (the sign-in) and a 404 for
+  the merge request alone are other failures, `{:error, reason}`.
+  """
+  def summary(project, number) do
+    case detail(project, number) do
+      {:ok, detail, _mr} ->
+        statuses = Enum.map(detail["checks"], & &1["status"])
+
+        failed =
+          for %{"status" => "failure"} = check <- detail["checks"],
+              do: %{"name" => check["name"], "url" => check["url"]}
+
+        detail
+        |> Map.take(
+          ~w(number title url author headBranch baseBranch state isDraft updatedAt mergedAt closedAt mergeability headSha)
+        )
+        |> Map.merge(%{
+          "checksState" =>
+            cond do
+              "failure" in statuses -> "failing"
+              "pending" in statuses -> "pending"
+              "success" in statuses -> "passing"
+              true -> nil
+            end,
+          "mergeQueue" => nil,
+          "mergeQueueRemoval" => nil
+        })
+        |> then(
+          &if(failed == [], do: &1, else: Map.put(&1, "failedChecks", Enum.take(failed, 10)))
+        )
+
+      {:error, {reason, said}} ->
+        if refused?(reason, said),
+          do: {:error, {:forbidden, "#{project.repository}!#{number}: #{said}"}},
+          else: {:error, reason}
+    end
+  end
+
+  # glab prints GitLab's own message and status, `glab: 403 Forbidden (HTTP 403)` or
+  # `glab: 404 Project Not Found (HTTP 404)`; a rate limit or the sign-in is classed
+  # apart first (`HalC2.SourceControl.Cli.classify/2`).
+  defp refused?(reason, said) when reason in [:failed, :not_found] and is_binary(said),
+    do: said =~ ~r/\(HTTP 403\)|\b403 Forbidden\b|\bProject Not Found\b/i
+
+  defp refused?(_reason, _said), do: false
+
+  @doc """
   `project`'s merge request `number` as `PullRequestActivity`: its conversation from
   its discussions, each one on a line or file of the diff a `reviewThreads` entry as
   well, and its commits. System notes (a push, a label) are no remarks and are left

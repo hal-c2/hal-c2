@@ -10,10 +10,31 @@ defmodule HalC2Plugins.CliProxyApi.Api do
   answer, `:missing` a 404, `:http` any other refusal, `:conflict` a 412 (the config
   changed under an `If-Match`). A redirect is not followed, and is an `:http`
   refusal. An https proxy's certificate is checked.
+
+  `models/2` is the one call that is not the management API's: agents make it too, with
+  the client key.
   """
 
   @prefix "/v8/management"
   @timeout 10_000
+
+  @doc """
+  The ids of the models the proxy at `base` serves, `GET /v1/models` with the client key
+  `key`: `{:ok, ids}` or `{:error, kind, message}`. An `:auth` here says nothing of the
+  management key.
+  """
+  def models(base, key) do
+    case request(%{base: base, key: key, prefix: "/v1"}, :get, "/models", [], nil, []) do
+      {:ok, %{"data" => data}, _} when is_list(data) ->
+        {:ok, for(%{"id" => id} <- data, is_binary(id) and id != "", do: id)}
+
+      {:ok, _, _} ->
+        {:error, :http, "The proxy's model list is not one."}
+
+      {:error, kind, message} ->
+        {:error, kind, message}
+    end
+  end
 
   def get(conn, path, query \\ []), do: request(conn, :get, path, query, nil, [])
   def delete(conn, path, query \\ []), do: request(conn, :delete, path, query, nil, [])
@@ -31,7 +52,8 @@ defmodule HalC2Plugins.CliProxyApi.Api do
   defp request(conn, method, path, query, body, headers) do
     url =
       String.trim_trailing(conn.base, "/") <>
-        @prefix <> path <> if(query == [], do: "", else: "?" <> URI.encode_query(query))
+        Map.get(conn, :prefix, @prefix) <>
+        path <> if(query == [], do: "", else: "?" <> URI.encode_query(query))
 
     headers = [{"authorization", "Bearer " <> conn.key} | headers]
     charlists = Enum.map(headers, fn {k, v} -> {to_charlist(k), to_charlist(v)} end)

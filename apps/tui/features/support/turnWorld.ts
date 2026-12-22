@@ -24,6 +24,8 @@ interface Fixture {
   readonly subagents: Fields[];
   /** The provider's own threads: the context they used, the work they still run. */
   providerThreads?: Fields[];
+  /** The agent processes that ran them, running or stopped. */
+  providerSessions?: Fields[];
   providerTurns?: Fields[];
   /** Fields of the thread itself (interaction mode, model). */
   thread: Fields;
@@ -34,7 +36,7 @@ export interface TurnWorld extends ThreadWorld {
   turns?: Fixture;
 }
 
-const time = (ms: number) => DateTime.makeUnsafe(new Date(ms));
+export const time = (ms: number) => DateTime.makeUnsafe(new Date(ms));
 
 /** The fixture of the open thread, opening it on first use. */
 export async function turns(ctx: TurnWorld): Promise<Fixture> {
@@ -96,7 +98,7 @@ export function projection(ctx: TurnWorld): OrchestrationV2ThreadProjection {
     attempts: [],
     nodes: [],
     subagents: fixture.subagents,
-    providerSessions: [],
+    providerSessions: fixture.providerSessions ?? [],
     providerThreads: fixture.providerThreads ?? [],
     providerTurns: fixture.providerTurns ?? [],
     runtimeRequests: fixture.requests,

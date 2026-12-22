@@ -384,6 +384,12 @@ defmodule HalC2.Plugins.Host do
     * `"targets"` → `%{"targets" => [%{...}]}` listing non-plugin local provider
       targets on this MC (`instanceId`, `driver`, `agentId`, `installed`,
       `enabled`, `displayName`).
+    * `"putModels"` `%{"models" => %{instanceId => %{"models" => [%{"slug", "name",
+      "isLegacy"}], "env" => %{name => value}}}}` → `%{"listed" => [instanceId]}`:
+      the models the plugin's proxy serves, in place of those it gave before
+      (`HalC2.Plugins.ProviderRoutes.put_models/2`). The picker of a Claude or Codex
+      instance lists them beside what its CLI does. An instance the plugin neither
+      added nor routes is left out.
   """
   def provider_routes(id, method, input \\ %{})
 
@@ -445,6 +451,24 @@ defmodule HalC2.Plugins.Host do
     with :ok <- permit(id, "providers:configure"),
          :ok <- HalC2.Plugins.ProviderRoutes.clear_proxy(id) do
       {:ok, %{"registered" => false}}
+    end
+  end
+
+  def provider_routes(id, "putModels", %{"models" => %{} = models}) do
+    added = added_instances(HalC2.Settings.settings() || %{}, id)
+
+    models =
+      Map.filter(models, fn {instance_id, _served} ->
+        instance_id in added or HalC2.Plugins.ProviderRoutes.routed_by?(instance_id, id)
+      end)
+
+    with :ok <- permit(id, "providers:configure"),
+         :ok <- HalC2.Plugins.ProviderRoutes.ensure_active(id),
+         {:ok, changed} <- HalC2.Plugins.ProviderRoutes.put_models(id, models) do
+      # What an alias runs is the CLI's to say, so it is asked again with the new ones.
+      reprobe_instances(changed.env)
+      if changed.models != [], do: HalC2.Settings.notify_providers()
+      {:ok, %{"listed" => Enum.sort(Map.keys(models))}}
     end
   end
 

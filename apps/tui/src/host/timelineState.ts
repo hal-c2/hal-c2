@@ -46,10 +46,12 @@ import {
   type WorkLogEntry,
 } from "../worklog.ts";
 import type { AttachmentPreview, AttachmentPreviews } from "./attachmentPreviews.ts";
+import type { TextChunk } from "@opentui/core";
 import { tableToCsv, tableToMarkdown } from "../markdownTable.ts";
 import { threadKey } from "./sidebarState.ts";
 import {
   chunk,
+  sliceChunks,
   markdownBlockLines,
   type CodeColouring,
   markdownLines,
@@ -93,11 +95,20 @@ export interface TimelineView {
   readonly collapsedTables: ReadonlySet<string>;
   /** Mermaid diagrams shown as their source, as `<message id>:diagram:<n>`. */
   readonly diagramSources: ReadonlySet<string>;
+  /** Code blocks with line wrap off, their long lines cut at the edge, as `<message id>:code:<n>`. */
+  readonly unwrappedCode: ReadonlySet<string>;
+  /** How far each unwrapped code block is panned sideways, in cells, by the same key. */
+  readonly codeOffsets: ReadonlyMap<string, number>;
+  /** The code block the keyboard's wrap and pan keys act on; none: the last one with a wide line. */
+  readonly codeFocus: string | null;
 }
 
 export const EMPTY_TIMELINE_VIEW: TimelineView = {
   collapsedTables: new Set(),
   diagramSources: new Set(),
+  unwrappedCode: new Set(),
+  codeOffsets: new Map(),
+  codeFocus: null,
   expandedGroups: new Set(),
   expandedFolds: new Set(),
   expandedMessages: new Set(),
@@ -109,7 +120,20 @@ export const EMPTY_TIMELINE_VIEW: TimelineView = {
 /** Why the latest run failed. A usage limit reads as a warning that names when to retry. */
 export interface TimelineError {
   readonly message: string;
-  readonly usageLimit: { readonly resetAt: string | null; readonly code?: string | null } | null;
+  readonly usageLimit: {
+    readonly resetAt: string | null;
+    readonly code?: string | null;
+    /**
+     * Resuming at `resetAt` after run `runId`: offered once the agent said when the limit
+     * resets, `scheduled` while the MC will carry the choice out.
+     */
+    readonly resume?: {
+      readonly threadId: string;
+      readonly runId: string;
+      readonly resetAt: string;
+      readonly scheduled: boolean;
+    } | null;
+  } | null;
   /** The user dismissed this failure (its run and message); another one shows again. */
   readonly dismissed: boolean;
 }
@@ -158,6 +182,8 @@ export interface TimelineLine {
     readonly action: string;
     readonly payload: unknown;
   }> | null;
+  /** The unwrapped code block this row belongs to: the wheel over it pans the block (`timeline.code.pan`). */
+  readonly pan?: string;
 }
 
 /** An image attachment's inline preview, `columns` × `rows` cells, aspect kept. */
@@ -277,6 +303,28 @@ export interface TimelineInput {
   /** How this device writes times (default: the locale's). */
   readonly timestampFormat?: TimestampFormat;
 }
+
+/** A code line `at` cells in, `window` wide, between its edge markers (‹ panned in, › more to the right). */
+function slideChunks(
+  text: StyledText,
+  at: number,
+  window: number,
+  fg: TextChunk["fg"],
+): StyledText {
+  const cells = textCells(text);
+  const body = sliceChunks(text, at, window);
+  const edge = (mark: string): TextChunk => ({
+    ...(body.chunks[0] ?? text.chunks[0]!),
+    text: mark,
+    ...(fg ? { fg } : {}),
+  });
+  return {
+    chunks: [edge(at > 0 ? "‹" : " "), ...body.chunks, ...(cells > at + window ? [edge("›")] : [])],
+  };
+}
+
+const textCells = (text: StyledText) =>
+  text.chunks.reduce((sum, part) => sum + Bun.stringWidth(part.text), 0);
 
 const line = (
   text: StyledText,
@@ -497,7 +545,8 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
     );
   }
 
-  // Codex's own goal for the thread: what it works toward, and why it is not (paused, limited).
+  // The provider's own goal for the thread: what it works toward, why it is not (paused,
+  // limited), and whether it is done.
   const goal = (detail as OrchestrationThread & TuiThreadExtras).goal;
   if (showingLatest && goal) {
     items.push(
@@ -516,6 +565,13 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
                     : palette.warning,
               }),
               chunk(` · ${goal.objective}`, { fg: palette.dim }),
+              ...(goal.checks === undefined
+                ? []
+                : [
+                    chunk(` · ${`${goal.checks} check${goal.checks === 1 ? "" : "s"}`}`, {
+                      fg: palette.dim,
+                    }),
+                  ]),
             ),
           ),
         ],
@@ -562,6 +618,27 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
                   text: styled(chunk("✕ dismiss", { fg: palette.dim })),
                 },
               ),
+          ...(error.usageLimit?.resume && !error.dismissed
+            ? [
+                line(
+                  styled(
+                    chunk(
+                      error.usageLimit.resume.scheduled
+                        ? `  ⧉ Resumes at ${formatDayAwareTimestamp(reset!, ctx.timestampFormat, input.nowMs)} · cancel`
+                        : `  ⧉ Resume at the reset`,
+                      { fg: palette.accent },
+                    ),
+                  ),
+                  "timeline.limit.resume",
+                  {
+                    threadId: error.usageLimit.resume.threadId,
+                    runId: error.usageLimit.resume.runId,
+                    resetAt: error.usageLimit.resume.resetAt,
+                    autoResume: !error.usageLimit.resume.scheduled,
+                  },
+                ),
+              ]
+            : []),
           ...(recovery && !error.dismissed
             ? [
                 line(
@@ -810,6 +887,13 @@ export function attachmentLabel(attachment: Pick<ImageAttachment, "name" | "size
   return `${TOOL_ICONS.imageView.glyph} ${attachment.name} · ${attachmentSize(Math.max(1024, attachment.sizeBytes))}`;
 }
 
+/** What a sent attachment is called in its row; a kind this build does not know, just its name. */
+function attachmentRowLabel(attachment: ImageAttachment | FileAttachment): string {
+  if (attachment.type === "file") return fileLabel(attachment as FileAttachment);
+  if (attachment.type === "image") return attachmentLabel(attachment);
+  return `${FILE_GLYPH} ${(attachment as { name: string }).name}`;
+}
+
 /** The attachment's link part: its URL, or why there is none yet. */
 function attachmentLinkText(link: AttachmentPreview["link"]): string {
   if (link.state === "ready") return link.url;
@@ -847,6 +931,9 @@ function attachmentLines(
   lineWidth: number,
   ctx: RowContext,
 ): TimelineLine[] {
+  if (attachment.type !== "image" && attachment.type !== "file") {
+    return [line(styled(chunk(attachmentRowLabel(attachment), { fg: ctx.palette.dim })))];
+  }
   const file = attachment.type === "file";
   const { link, image } = ctx.attachments(attachment.id, file ? "file" : "image");
   const label = file ? fileLabel(attachment as FileAttachment) : attachmentLabel(attachment);
@@ -874,6 +961,10 @@ function attachmentLines(
 }
 
 function pushRow(items: TimelineItem[], row: TimelineRow, ctx: RowContext): void {
+  if (row.kind === "notice") {
+    items.push(item(row.id, "notice", ctx.width, noticeLines(row.entry, ctx), { marginBottom: 1 }));
+    return;
+  }
   if (row.kind !== "turn-fold") {
     pushFoldable(items, row, ctx);
     return;
@@ -899,6 +990,14 @@ function pushRow(items: TimelineItem[], row: TimelineRow, ctx: RowContext): void
   if (expanded) for (const hidden of row.hiddenRows) pushFoldable(items, hidden, ctx, settled);
 }
 
+/** An extension's notification on its own: every line of it, wrapped under its mark. */
+function noticeLines(entry: WorkLogEntry, ctx: RowContext): TimelineLine[] {
+  const message = typeof entry.item?.message === "string" ? entry.item.message : entry.label;
+  return wrapCells(message, Math.max(1, ctx.width - 2)).map((text, index) =>
+    line(styled(chunk(index === 0 ? "• " : "  ", { fg: ctx.palette.dim }), chunk(text))),
+  );
+}
+
 /**
  * A row of the conversation; a `settled` turn's work reads as a summary, unless
  * it is one call, which reads as itself.
@@ -921,10 +1020,14 @@ function pushFoldable(
   const message = row.message;
   const rawBody = message.text.trim().length > 0 ? message.text : "…";
   const body = linkifyTimelineUrls(rawBody);
-  // Images draw (when the terminal can) and files list; a kind this build does not know has nothing to show.
+  // Images draw (when the terminal can) and files list; a kind this build does not know is
+  // listed by its name alone, with nothing to open.
   const images: Array<ImageAttachment | FileAttachment> = [
     ...(message.attachments ?? []).filter((attachment) => attachment.type === "image"),
     ...(message.attachments ?? []).filter((attachment) => attachment.type === "file"),
+    ...(message.attachments ?? []).filter(
+      (attachment) => attachment.type !== "image" && attachment.type !== "file",
+    ),
   ] as never;
 
   if (message.role === "user") {
@@ -940,15 +1043,7 @@ function pushFoldable(
             maxBubble,
             Math.max(
               images.reduce(
-                (max, attachment) =>
-                  Math.max(
-                    max,
-                    Bun.stringWidth(
-                      attachment.type === "file"
-                        ? fileLabel(attachment as FileAttachment)
-                        : attachmentLabel(attachment),
-                    ),
-                  ),
+                (max, attachment) => Math.max(max, Bun.stringWidth(attachmentRowLabel(attachment))),
                 0,
               ) +
                 2 +
@@ -962,6 +1057,8 @@ function pushFoldable(
     const sender = senderThreadId
       ? `↩ from ${ctx.threadTitle(senderThreadId) ?? "another agent"}`
       : null;
+    // A message HAL-C2 sent the agent itself says so.
+    const byHalC2 = (message as { sentByHalC2?: boolean }).sentByHalC2 ? "↩ from HAL-C2" : null;
     // A message waiting for its turn says so, and where it stands in line.
     const queued = (message as { queued?: TuiQueuedMessage }).queued;
     const waiting = queued ? `⏸ queued${queued.held ? " · held" : ""}` : null;
@@ -978,6 +1075,7 @@ function pushFoldable(
         Math.max(
           longest,
           sender ? Bun.stringWidth(sender) : 0,
+          byHalC2 ? Bun.stringWidth(byHalC2) : 0,
           waiting ? Bun.stringWidth(waiting) + queuedControlsWidth(queued!) : 0,
           marker && !waiting ? Bun.stringWidth(marker) : 0,
         ) + 4,
@@ -998,6 +1096,7 @@ function pushFoldable(
             }),
           ]
         : []),
+      ...(byHalC2 ? [line(styled(chunk(byHalC2, { fg: palette.dim })))] : []),
       ...(imageLines.length > 0 ? [...imageLines, line(styled(chunk("")))] : []),
     ];
     const collapsed = canCollapse && !expanded;
@@ -1097,13 +1196,18 @@ function stampLine(sentAt: string, ctx: RowContext): TimelineLine {
   );
 }
 
-/** Under a turn's last reply: copy it, and when it was written. */
+/**
+ * Under a turn's last reply: copy it, the model that answered when the provider named
+ * one other than the pick (the adapter marks it), and when it was written.
+ */
 function replyMetaLine(
   message: OrchestrationThread["messages"][number],
   ctx: RowContext,
 ): TimelineLine {
   const key = `${message.id}:reply`;
   const copied = ctx.copied === key;
+  const served = (message as { servedModel?: string }).servedModel;
+  const dot = { text: styled(chunk(" · ", { fg: ctx.palette.dim })), action: "", payload: null };
   return {
     ...line(styled(chunk(""))),
     parts: [
@@ -1116,7 +1220,10 @@ function replyMetaLine(
         action: "timeline.copy",
         payload: { key, text: message.text, label: "Reply" },
       },
-      { text: styled(chunk(" · ", { fg: ctx.palette.dim })), action: "", payload: null },
+      dot,
+      ...(served
+        ? [{ text: styled(chunk(served, { fg: ctx.palette.dim })), action: "", payload: null }, dot]
+        : []),
       {
         text: styled(
           chunk(formatDayAwareTimestamp(message.updatedAt, ctx.timestampFormat, ctx.nowMs), {
@@ -1133,7 +1240,8 @@ function replyMetaLine(
 /**
  * A reply's Markdown as lines. A click on a code block copies its source; a
  * table is followed by a row that copies it as Markdown or CSV and cuts its
- * cells to one line or wraps them again. A Mermaid diagram is drawn in
+ * cells to one line or wraps them again. A code block with a line wider than the timeline
+ * wraps it, or with wrap off cuts it at the edge (the copy keeps the whole line). A Mermaid diagram is drawn in
  * characters when the MC can, its title switching to its source and back; a
  * click on it copies its source. What was just copied shows it. A finished one-line
  * shell block offers to run its command in the thread's terminal (shellRun.ts).
@@ -1161,13 +1269,30 @@ function replyLines(
     ctx.codeColours,
   );
   const lines: TimelineLine[] = [];
+  // Code blocks with a line wider than the timeline: the only ones wrap makes a difference to,
+  // by the width of their widest line.
+  const wide = new Map<number, number>();
+  for (const block of blocks) {
+    if (!block.code || block.diagram) continue;
+    const cells = textCells(block.text);
+    if (cells > width) wide.set(block.code.index, Math.max(wide.get(block.code.index) ?? 0, cells));
+  }
+  // With wrap off the block slides as one through a window between its two edge markers:
+  // ‹ once it is panned in, › on a line with more past the right edge.
+  const window = width - 2;
   blocks.forEach((block, position) => {
     if (block.code) {
       const key = `${messageId}:code:${block.code.index}`;
+      const unwrapped = !block.diagram && ctx.view.unwrappedCode.has(key);
+      const widest = wide.get(block.code.index) ?? 0;
+      const farthest = Math.max(0, widest - window);
+      const at = Math.min(farthest, ctx.view.codeOffsets.get(key) ?? 0);
+      const slid = unwrapped && widest > 0;
+      const shown = slid ? slideChunks(block.text, at, window, palette.dim) : block.text;
       const text =
         ctx.copied === key
-          ? { chunks: block.text.chunks.map((part) => ({ ...part, fg: palette.success })) }
-          : block.text;
+          ? { chunks: shown.chunks.map((part) => ({ ...part, fg: palette.success })) }
+          : shown;
       const label = block.diagram ? "Diagram source" : "Code block";
       const command = runnableShellCommand(block.code, streaming);
       const toggle = command
@@ -1190,7 +1315,28 @@ function replyLines(
               payload: { key: diagramKey(block.diagram.index) },
             }
           : null;
-      lines.push(line(text, "timeline.copy", { key, text: block.code.source, label }, toggle));
+      lines.push({
+        ...line(text, "timeline.copy", { key, text: block.code.source, label }, toggle),
+        ...(slid ? { pan: key } : {}),
+      });
+      // Under a code block with a line past the edge: whether that line wraps or is cut.
+      if (widest > 0 && blocks[position + 1]?.code?.index !== block.code.index) {
+        lines.push({
+          ...line(styled(chunk(""))),
+          parts: [
+            {
+              text: styled(
+                chunk(
+                  `${ctx.view.codeFocus === key ? "▸ " : ""}${unwrapped ? "⇥ Wrap: off · Alt+←/→ pans" : "↩ Wrap: on"}`,
+                  { fg: palette.dim },
+                ),
+              ),
+              action: "timeline.code.wrap",
+              payload: { key, farthest },
+            },
+          ],
+        });
+      }
       return;
     }
     lines.push(textLine(block.text));

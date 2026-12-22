@@ -178,6 +178,62 @@ step(
   },
 );
 
+// xAI's billing period, as the MC turns it into a window: no usage percentage reads as 0% used.
+const GROK_PERIODS: Record<string, { kind: "weekly" | "monthly"; label: string; resets: string }> =
+  {
+    "a complete weekly billing period": {
+      kind: "weekly",
+      label: "Weekly",
+      resets: "2026-10-05T00:00:00.000Z",
+    },
+    "a complete monthly billing period": {
+      kind: "monthly",
+      label: "Monthly",
+      resets: "2026-10-01T00:00:00.000Z",
+    },
+  };
+
+step(
+  /^xAI reports (a complete weekly billing period|a complete monthly billing period|an incomplete billing period) without a usage percentage$/,
+  (ctx: SettingsWorld, period: string) => {
+    const billing = GROK_PERIODS[period];
+    const windows = billing
+      ? [
+          {
+            id: billing.kind,
+            kind: billing.kind,
+            label: billing.label,
+            usedPercent: 0,
+            resetsAt: billing.resets,
+          },
+        ]
+      : [];
+    setProviders(ctx, [
+      {
+        ...codexHere("dev@example.com", { checkedAt: iso(NOW_MS), windows }),
+        instanceId: "grok",
+        driver: "grok",
+        displayName: "Grok",
+      },
+    ]);
+  },
+);
+
+step(
+  /^Grok's (weekly|monthly) window reads 0% used with its reset time$/,
+  async (ctx: SettingsWorld, kind: string) => {
+    const grok = sectionState(ctx)
+      .lines.map((line) => line.trim())
+      .filter((line) => line !== "");
+    const label = kind === "weekly" ? "Weekly" : "Monthly";
+    const resets = kind === "weekly" ? "resets in 11d 14h" : "resets in 7d 14h";
+    expect(grok).toContain("Grok · 1 account");
+    expect(grok).toContain(`${label}: 100% left`);
+    expect(grok).toContain(`Grok · 100% left · ${resets}`);
+    expect(await paneWords(ctx)).toContain(`${label}: 100% left`);
+  },
+);
+
 step(
   "Grok's account is listed with the notice {string}",
   async (ctx: SettingsWorld, notice: string) => {

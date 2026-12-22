@@ -1364,14 +1364,15 @@ defmodule HalC2.PullRequests do
   end
 
   @doc """
-  Summaries for pull requests on this MC's GitHub, Forgejo, Bitbucket Cloud and Azure
-  DevOps hosts, keyed by the refs asked for (`%{"host", "repository", "number"}`, with `"projectId"`
+  Summaries for pull requests on this MC's GitHub, Forgejo, Bitbucket Cloud, Azure
+  DevOps and GitLab hosts, keyed by the refs asked for (`%{"host", "repository", "number"}`, with `"projectId"`
   when known, and `"knownActivities"` for GitHub activities that quote what was said,
   `HalC2.PullRequests.GitHub.summaries/3`). On GitHub they are read in one batch per host through any checkout
   there; on Forgejo through the ref's own checkout when it is on that server, else any
   checkout there (`HalC2.PullRequests.Forgejo`); on Bitbucket Cloud over its API, with
   no checkout (`HalC2.PullRequests.Bitbucket`); on Azure DevOps through a checkout of
-  the ref's repository (`HalC2.PullRequests.Azure`). A ref the host left unanswered is
+  the ref's repository (`HalC2.PullRequests.Azure`); on GitLab with `glab` through a
+  checkout on its host (`HalC2.PullRequests.GitLab.summary/2`). A ref the host left unanswered is
   absent; one no checkout here can answer for, or whose read failed (the host
   unreachable, a rate limit), is `{:error, reason}`, so a caller can tell the host
   saying nothing from not being heard. Bitbucket answers every ref: a pull request it
@@ -1386,15 +1387,18 @@ defmodule HalC2.PullRequests do
     all = Enum.filter(all_projects, &gate_on?(gates, &1.kind))
     forgejo = Enum.filter(all, &(&1.kind == "forgejo"))
     azure = Enum.filter(all, &(&1.kind == "azure-devops"))
+    gitlab = Enum.filter(all, &(&1.kind == "gitlab"))
     {on_bitbucket, refs} = Enum.split_with(refs, &bitbucket_ref?/1)
     {on_azure, refs} = Enum.split_with(refs, &(host_kind(&1["host"]) == "azure-devops"))
+    {on_gitlab, refs} = Enum.split_with(refs, &gitlab_ref?(&1, gitlab))
     {on_forgejo, rest} = Enum.split_with(refs, &(forgejo_route(&1, forgejo) != nil))
 
     Enum.reduce(
       [
         forgejo_summaries(on_forgejo, forgejo),
         bitbucket_summaries(on_bitbucket),
-        azure_summaries(on_azure, azure)
+        azure_summaries(on_azure, azure),
+        gitlab_summaries(on_gitlab, gitlab)
       ],
       github_summaries(
         rest,
@@ -1439,6 +1443,46 @@ defmodule HalC2.PullRequests do
       end
     end)
   end
+
+  # A GitLab merge request is read with `glab` through a checkout on its host: its own
+  # project, else one of the same repository, else any there (`glab api` names the
+  # project in its path, and GITLAB_HOST the host). A self-managed GitLab is known by a
+  # checkout on it.
+  defp gitlab_ref?(ref, projects),
+    do: host_kind(ref["host"]) == "gitlab" or Enum.any?(projects, &(&1.host == bare_host(ref)))
+
+  defp gitlab_summaries(refs, projects) do
+    Map.new(refs, fn ref ->
+      host = bare_host(ref)
+      repository = ref["repository"] || ""
+      on_host = Enum.filter(projects, &(&1.host == host))
+
+      project =
+        Enum.find(on_host, &(&1.id == ref["projectId"])) ||
+          Enum.find(on_host, &same?(&1.repository, repository)) || List.first(on_host)
+
+      number = ref["number"]
+
+      cond do
+        project == nil ->
+          {ref, {:error, :no_checkout}}
+
+        not (is_integer(number) and number > 0) ->
+          {ref, {:error, :unreadable}}
+
+        # The checkout's own spelling of the repository, else the link's.
+        true ->
+          project =
+            if same?(project.repository, repository),
+              do: project,
+              else: %{project | repository: repository}
+
+          {ref, GitLab.summary(project, number)}
+      end
+    end)
+  end
+
+  defp bare_host(ref), do: (ref["host"] || "") |> String.downcase() |> String.split(":") |> hd()
 
   defp forgejo_summaries(refs, projects) do
     refs

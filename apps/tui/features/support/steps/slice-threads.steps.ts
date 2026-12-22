@@ -1,12 +1,13 @@
 // tui/threads.feature: the archive (archived threads listed in a searchable
-// picker, sorted by archive date; one opens to be unarchived or deleted).
+// picker, sorted by archive date; one opens to be unarchived or deleted), and
+// threads/archive-delete.feature's archive scenarios.
 import { expect } from "bun:test";
 
 import type { TuiSelectState } from "../../../src/host/composerState.ts";
 import { step } from "../../steps.ts";
 import { objectRows } from "../design.ts";
-import { addThread, DEFAULT_NOW_MS, env, flush, ui } from "../environment.ts";
-import { chooseCommand } from "../threadUi.ts";
+import { addThread, change, DEFAULT_NOW_MS, env, flush, threadNamed, ui } from "../environment.ts";
+import { chooseCommand, fromMenu, listedTitles, selectThread, statusText } from "../threadUi.ts";
 import { pressKey, typeText, type World } from "../world.ts";
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -91,4 +92,65 @@ step("the archive lists the thread {string}", async (ctx: World, title: string) 
   await choose(ctx, title);
   expect(select(ctx).open).toBe(false);
   expect(ctx.host!.state.get("page")).toMatchObject({ kind: "thread", title });
+});
+
+// threads/archive-delete.feature: archiving waits for the thread's delegated
+// work, and an open archive follows what other devices archive and delete.
+
+step("an idle thread has a running task delegated through the MC", (ctx: World) => {
+  change(ctx, (environment) => {
+    environment.delegating.push(threadNamed(ctx, "Old spike").id);
+  });
+});
+
+step("the user tries to archive the thread", async (ctx: World) => {
+  await selectThread(ctx, "Old spike");
+  await fromMenu(ctx, "Old spike", "Archive thread");
+  await flush(ctx);
+});
+
+step("the MC refuses and leaves the thread available to receive the result", async (ctx: World) => {
+  await ui(ctx);
+  // The refusal says why, and nothing moved: still listed, still open, not archived.
+  expect(statusText(ctx)).toBe(
+    "Archive failed: Old spike has delegated tasks still working. Wait for them or stop them before archiving.",
+  );
+  expect((ctx.host!.state.get("status") as { kind: string }).kind).toBe("error");
+  expect(listedTitles(ctx)).toContain("Old spike");
+  expect(ctx.host!.state.get("page")).toMatchObject({ kind: "thread", title: "Old spike" });
+  expect(threadNamed(ctx, "Old spike").archivedAt).toBeNull();
+});
+
+step("the user is viewing archived threads", async (ctx: World) => {
+  archived(ctx, "Older spike", 3);
+  await openArchive(ctx);
+  expect(listed(ctx)).toEqual(["Sort: newest first", "Older spike"]);
+});
+
+step("another device archives a thread", async (ctx: World) => {
+  change(ctx, () => {
+    threadNamed(ctx, "Old spike").archivedAt = new Date(DEFAULT_NOW_MS).toISOString();
+  });
+  await flush(ctx);
+});
+
+step("another device deletes one of those threads", async (ctx: World) => {
+  change(ctx, (environment) => {
+    environment.threads = environment.threads.filter((thread) => thread.title !== "Older spike");
+  });
+  await flush(ctx);
+});
+
+step("the thread appears in the open archive without reopening it", async (ctx: World) => {
+  expect(select(ctx)).toMatchObject({ open: true, title: "archive" });
+  expect(listed(ctx)).toEqual(["Sort: newest first", "Old spike", "Older spike"]);
+  const rows = (await objectRows(ctx, "selectOverlay")).join("\n");
+  expect(rows).toContain("Old spike");
+});
+
+step("it disappears from the open archive", async (ctx: World) => {
+  expect(select(ctx)).toMatchObject({ open: true, title: "archive" });
+  expect(listed(ctx)).toEqual(["Sort: newest first"]);
+  const rows = (await objectRows(ctx, "selectOverlay")).join("\n");
+  expect(rows).not.toContain("Older spike");
 });

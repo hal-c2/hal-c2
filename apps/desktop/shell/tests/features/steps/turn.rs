@@ -25,6 +25,7 @@ use crate::{expect, fail};
 mod claude;
 mod questions;
 mod queue;
+mod stalled;
 
 const QUESTION: &str = "database";
 
@@ -750,6 +751,7 @@ fn register_tasks(steps: &mut Steps) {
 pub fn register(steps: &mut Steps) {
     claude::register(steps);
     questions::register(steps);
+    stalled::register(steps);
     queue::register(steps);
     // Threads.
     steps.step(

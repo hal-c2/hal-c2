@@ -21,7 +21,7 @@ struct Before(Option<(String, Value)>);
 
 /// The link to a new thread in the project of `repo` with `prompt`, and
 /// `extra` parameters after.
-fn new_link(repo: &str, prompt: &str, extra: &str) -> String {
+pub(crate) fn new_link(repo: &str, prompt: &str, extra: &str) -> String {
     let query: String = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("prompt", prompt)
         .append_pair("repo", repo)

@@ -21,8 +21,9 @@
 //! `modelPicker` (ShellModelPickerState), `composerStash` ({entries [{id,
 //! snippet, createdAt}], open, shortcut}) and `turn`, the route thread's
 //! requests: {threadKey, kind: thread | draft, running, sending (a draft's),
-//! approvals [{requestId, title, appName, detail, options [{decision, label,
-//! warning}], canRespond, responding, problem}], questions [{requestId,
+//! approvals [{requestId, title, appName, reason, why, detail, options
+//! [{decision, label, warning}], canRespond, responding, canReply, reply (the
+//! draft that declines it), problem}], questions [{requestId,
 //! questions [{id, ..., attachments}], canRespond, responding, problem}],
 //! plan {id, title, markdown} | null, queue, waiting, queueHeld,
 //! queueResuming, resumable, resuming}: the MC keeps a held queue until it

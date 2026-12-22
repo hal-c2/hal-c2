@@ -118,6 +118,17 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
       | Codex    | GPT-5.5                  | GPT-5.5          |
       | OpenCode | NVIDIA: Nemotron 3 Super | Nemotron 3 Super |
 
+  # New models keep landing behind the same alias, so "Opus" alone does not say which version
+  # runs. Claude Code names it (providers/claude.feature); the other providers' slugs name
+  # their model already, or report nothing an alias resolves to.
+  @shared
+  Scenario: The model picker says which version an alias runs
+    Given Claude offers "Opus" as an alias that runs "claude-opus-5-5"
+    And Claude offers "Sonnet 4.6" by its own id
+    When the user opens the model picker
+    Then "Opus" is listed as running "claude-opus-5-5"
+    And "Sonnet 4.6" is listed without another version
+
   # A bare version keeps its family prefix ("GPT-5.5" above): "5.5" alone would not say which
   # family it belongs to. Upstream #24205's own modelShortName test pins this; an earlier row
   # here said "5.5", which upstream never did.

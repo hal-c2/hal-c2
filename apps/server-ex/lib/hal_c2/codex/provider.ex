@@ -781,9 +781,29 @@ defmodule HalC2.Codex.Provider do
   end
 
   # The instance's own list (its account's models and configured tier); an instance
-  # not checked yet shows the built-in instance's, else the defaults.
-  defp entry_models(id),
-    do: listed_models(id) || :persistent_term.get(@key, @default_models)
+  # not checked yet shows the built-in instance's, else the defaults. Codex lists only
+  # the models it knows, never asking a proxy, so one a plugin's proxy serves besides
+  # (`HalC2.Plugins.ProviderRoutes.put_models/2`) follows them.
+  defp entry_models(id) do
+    listed = listed_models(id) || :persistent_term.get(@key, @default_models)
+    known = MapSet.new(listed, & &1["slug"])
+
+    served =
+      for %{"slug" => slug} = model <-
+            (HalC2.Plugins.ProviderRoutes.models(id) || %{})["models"] || [],
+          not MapSet.member?(known, current_slug(slug)) do
+        descriptors =
+          for {_id, descriptor} <- Enum.sort(fallback_descriptors(slug)), do: descriptor
+
+        Map.put(
+          model,
+          "capabilities",
+          if(descriptors != [], do: %{"optionDescriptors" => descriptors})
+        )
+      end
+
+    listed ++ served
+  end
 
   defp models_key("codex"), do: @key
   defp models_key(id), do: {@key, id}
