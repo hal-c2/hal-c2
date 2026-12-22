@@ -26,7 +26,7 @@ Feature: What a flow's nodes may do
     # (an SSO profile by device code), access keys kept in the secret store, a role taken
     # on with another connection, or the MC's own credentials.
 
-    @mc @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @mc @desktop @mobile @tui @backlog-mobile
     Scenario: The user adds a connection with access keys and checks who it is
       Given the user has opened the Integrations settings
       When the user adds the AWS connection "Prod keys" with an access key
@@ -34,7 +34,7 @@ Feature: What a flow's nodes may do
       Then the AWS connection "Prod keys" shows the account "111111111111" and its ARN
       And its access key shows as set but is never shown again
 
-    @mc @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @mc @desktop @mobile @tui @backlog-mobile
     Scenario: An SSO profile signs in with a device code
       Given the user has opened the Integrations settings
       And the AWS config has the SSO profile "prod"
@@ -44,7 +44,7 @@ Feature: What a flow's nodes may do
       When the user confirms the code
       Then the AWS connection "Prod" shows the account "111111111111" and its ARN
 
-    @mc @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @mc @desktop @mobile @tui @backlog-mobile
     Scenario: A role is taken on with another connection, which stays while it is used
       Given the user has opened the Integrations settings
       And the AWS connection "Base" with the MC's own credentials
@@ -57,7 +57,7 @@ Feature: What a flow's nodes may do
       When the user checks the AWS connection "Prod"
       Then the AWS connection "Prod" says to sign in again
 
-    @mc @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @mc @desktop @mobile @tui @backlog-mobile
     Scenario: The user forgets a connection's access key
       Given the user has opened the Integrations settings
       And the AWS connection "Prod keys" with an access key
