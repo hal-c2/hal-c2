@@ -112,9 +112,10 @@ defmodule HalC2.Settings.Shared do
       {:ok, rules} when unit == "keybindings" ->
         is_list(rules) and Enum.all?(rules, &rule?/1)
 
-      # Every client reads a held list as at least one option it understands.
+      # Every client reads a held list as at least one option it understands; options
+      # only another version knows stay in it (`SnoozeOptions.readable?/1`).
       {:ok, options} when unit == "snoozeOptions" ->
-        json?(options) and SnoozeOptions.invalid(options) == nil
+        json?(options) and SnoozeOptions.readable?(options)
 
       {:ok, value} ->
         json?(value)

@@ -28,6 +28,18 @@ defmodule HalC2.Settings.SnoozeOptions do
   def invalid(options) when is_list(options), do: Enum.find_value(options, &invalid_option/1)
   def invalid(_options), do: "Snooze options must be a list."
 
+  @doc """
+  Whether a list another member shares can be taken up: one with at least one option
+  this version reads. Clients skip the options they can't read and show the first eight
+  they can (`readSnoozeOptions`), so a list holding a newer version's options, or more
+  than eight, is kept whole for the members that read all of it. What this MC saves
+  itself is held to `invalid/1`.
+  """
+  def readable?(options) when is_list(options),
+    do: Enum.any?(options, &(invalid_option(&1) == nil))
+
+  def readable?(_options), do: false
+
   defp invalid_option(%{"kind" => "after", "minutes" => minutes})
        when is_integer(minutes) and minutes in 1..@max_minutes,
        do: nil

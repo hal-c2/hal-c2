@@ -5,8 +5,10 @@ defmodule HalC2.SettingsSharedPropTest do
   each other. Then the protocol over it: members with skewed clocks write and hear of
   each other's records in any order, and once every member has heard every other they
   all hold, per unit, the last write by `{at, by}`, and none holds anything it would
-  have to take back. A snooze options list no client can read (empty, too long) is
-  never stamped, so no member ever holds or takes one up.
+  have to take back. A snooze options list no client can read (empty, or with no option
+  this version knows) is never stamped, so no member ever holds or takes one up; one
+  that holds an option only a newer version knows, or more than eight, is stamped,
+  shared and taken up whole.
   """
 
   use ExUnit.Case, async: true
@@ -16,14 +18,19 @@ defmodule HalC2.SettingsSharedPropTest do
 
   @units ["keybindings", "defaultRuntimeMode", "worktreeSubmodules", "snoozeOptions"]
 
-  # What a write of "x", "y", "z" or "w" puts in `snoozeOptions`: two lists clients read,
-  # and two they cannot.
+  # What a write puts in `snoozeOptions`: lists clients read ("x" and "y"; "v" with an
+  # option a newer version knows beside one this one does; "w", over the eight shown),
+  # and lists they cannot ("z", empty; "u", only options this version doesn't know).
+  @unknown %{"kind" => "every", "weekday" => "friday", "time" => "17:00"}
   @snooze %{
     "x" => [%{"kind" => "after", "minutes" => 60}],
     "y" => [%{"kind" => "at", "day" => "tomorrow", "time" => "09:00"}],
+    "v" => [@unknown, %{"kind" => "after", "minutes" => 120}],
+    "w" => List.duplicate(%{"kind" => "after", "minutes" => 30}, 9),
     "z" => [],
-    "w" => List.duplicate(%{"kind" => "after", "minutes" => 30}, 9)
+    "u" => [@unknown]
   }
+  @unreadable ["z", "u"]
   @members ["mc-a", "mc-b", "mc-c"]
 
   # Times from a small range, so records tie on `at` and the writer decides.
@@ -69,7 +76,7 @@ defmodule HalC2.SettingsSharedPropTest do
   # (`proof/models/settings_shared.maude`) has them.
   defp event do
     frequency([
-      {3, {:write, oneof(@members), oneof(@units), oneof([:unset, "x", "y", "z", "w"])}},
+      {3, {:write, oneof(@members), oneof(@units), oneof([:unset | Map.keys(@snooze)])}},
       {3, {:deliver, oneof(@members), oneof(@members)}},
       {1, {:tick, range(1, 5)}}
     ])
@@ -127,14 +134,15 @@ defmodule HalC2.SettingsSharedPropTest do
       end
 
     records = Shared.local(before, values, [unit], at, member)
+    held = Map.fetch(before[unit] || %{}, "value")
 
     cond do
-      # Writing the value it already holds stamps nothing.
-      records == before ->
-        state
+      # Writing the value it already holds stamps nothing, nor does a list no client reads.
+      held == Map.fetch(values, unit) or (unit == "snoozeOptions" and value in @unreadable) ->
+        %{state | ok: state.ok and records == before}
 
-      # Nor does a list no client reads.
-      unit == "snoozeOptions" and value in ["z", "w"] ->
+      # Any other write is stamped after everything its writer had seen, so it wins there.
+      records == before ->
         %{state | ok: false}
 
       true ->
@@ -144,7 +152,6 @@ defmodule HalC2.SettingsSharedPropTest do
           state
           | members: Map.put(state.members, member, records),
             writes: [{unit, record} | state.writes],
-            # Stamped after everything its writer had seen, so it wins there.
             ok: state.ok and record["at"] > Shared.newest(before),
             now: state.now + 1
         }
