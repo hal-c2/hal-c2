@@ -64,6 +64,8 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     readonly moving?: OrchestrationV2ThreadMoveTarget | null;
     /** Set on the row a machine keeps for a thread that left (clusterClient.ts: `movedAway`). */
     readonly movedTo?: OrchestrationV2ThreadMoveTarget | null;
+    /** Only awaited background work is left: the thread reads Waiting, not Working. */
+    readonly waitingOnBackground?: boolean;
     /** The plugin that started it, such as a code review. */
     readonly plugin?: ThreadPluginMark | null;
     /** The label of the machine it lives on, when the shell spans several. */
@@ -178,6 +180,18 @@ function shellSession(thread: OrchestrationV2ThreadShell): OrchestrationThreadSh
   };
 }
 
+/**
+ * Whether the thread is held by background work: any task the MC lists as holding it
+ * (`pendingBackgroundTasks`), whatever else runs beside it, as the desktop reads it
+ * (sidebar_model.rs). A usage limit is what needs the user, so it never reads Waiting.
+ */
+export function waitsOnBackground(
+  thread: Pick<OrchestrationV2ThreadShell, "pendingBackgroundTasks" | "status" | "lastErrorClass">,
+): boolean {
+  if ((thread.pendingBackgroundTasks ?? []).length === 0) return false;
+  return !(thread.status === "failed" && thread.lastErrorClass === "usage_limit");
+}
+
 export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiThreadShell {
   return {
     id: thread.id,
@@ -227,6 +241,7 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
     hasPendingUserInput: thread.pendingRuntimeRequest?.kind === "user_input",
     hasActionableProposedPlan: thread.hasActionableProposedPlan,
     backgroundLiveness: (thread.pendingBackgroundTasks?.length ?? 0) > 0 ? "working" : null,
+    ...(waitsOnBackground(thread) ? { waitingOnBackground: true } : {}),
     ...(thread.moving ? { moving: thread.moving } : {}),
     ...(thread.movedTo ? { movedTo: thread.movedTo } : {}),
     ...(thread.plugin ? { plugin: thread.plugin } : {}),
@@ -418,7 +433,9 @@ const SUBAGENT_PLACEHOLDER = /^Child task ended with status\b/i;
 const NOTICE_RUN_WORKING = new Set(["preparing", "starting", "running", "waiting"]);
 
 /** Esc stops the thread's turn (composerState `interrupt`), the same `run.interrupt` the desktop's Stop sends. */
-const NOTICE_ACTION_HINTS: Record<string, string> = { interrupt: "Esc stops this turn" };
+const NOTICE_ACTION_HINTS: Record<string, string> = {
+  interrupt: "Esc stops this turn",
+};
 
 type SystemNotice = Extract<OrchestrationV2TurnItem, { type: "system_notice" }>;
 
@@ -473,7 +490,9 @@ function itemPayload(
         detail: item.output,
         itemType: item.type,
         status,
-        data: { item: { command: item.input, result: { output: item.output } } },
+        data: {
+          item: { command: item.input, result: { output: item.output } },
+        },
       };
     case "file_change": {
       const diff = fileChangeDiff(item);
@@ -606,7 +625,12 @@ function itemPayload(
       ]
         .filter((part) => part !== "")
         .join(" · ");
-      return { title: itemSummary(item), ...(detail ? { detail } : {}), status, data: item };
+      return {
+        title: itemSummary(item),
+        ...(detail ? { detail } : {}),
+        status,
+        data: item,
+      };
     }
     // The MC titles a run's end "Interrupted" and its message says who stopped it, or why
     // a hook did (turn_writer.ex `stopped_by`). The row leads with the message: it clips its tail.
@@ -748,7 +772,10 @@ export function runStopOf(
   );
   return request === undefined
     ? null
-    : { runId: request.runId!, unresponsive: request.unresponsiveAt !== undefined };
+    : {
+        runId: request.runId!,
+        unresponsive: request.unresponsiveAt !== undefined,
+      };
 }
 
 function allowableHostExtras(projection: Pick<OrchestrationV2ThreadProjection, "turnItems">) {

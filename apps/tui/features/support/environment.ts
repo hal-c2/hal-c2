@@ -81,6 +81,8 @@ export interface EnvThread {
   hasPendingApprovals: boolean;
   hasPendingUserInput: boolean;
   hasActionableProposedPlan: boolean;
+  /** Only awaited background work is left (`waitsOnBackground`): the row reads Waiting. */
+  waitingOnBackground?: boolean;
   /** The plugin that started it, such as a code review. */
   plugin?: { id: string; kind: string; listed: boolean } | null;
 }

@@ -16,6 +16,7 @@ import {
   presentTuiShell,
   compactsRun,
   presentTuiThread,
+  waitsOnBackground,
   type TuiQueuedMessage,
   type TuiThreadExtras,
 } from "./orchestrationV2Adapter.ts";
@@ -48,7 +49,11 @@ function shell(overrides: Partial<OrchestrationV2ThreadShell> = {}): Orchestrati
     branch: null,
     worktreePath: null,
     activeProviderThreadId: null,
-    lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
+    lineage: {
+      rootThreadId: threadId,
+      parentThreadId: null,
+      relationshipToParent: null,
+    },
     forkedFrom: null,
     createdBy: "user",
     creationSource: "web",
@@ -157,7 +162,11 @@ describe("orchestration V2 TUI presentation", () => {
     });
     const fork = shell({
       id: ThreadId.make("fork"),
-      lineage: { rootThreadId: threadId, parentThreadId: threadId, relationshipToParent: "fork" },
+      lineage: {
+        rootThreadId: threadId,
+        parentThreadId: threadId,
+        relationshipToParent: "fork",
+      },
     });
     const result = presentTuiShell({
       schemaVersion: 1,
@@ -349,10 +358,16 @@ describe("orchestration V2 TUI presentation", () => {
     const result = presentTuiThread({
       ...base,
       messages: [
-        message("typed", { createdBy: "user", creationSource: "web", text: "Add tax" }),
+        message("typed", {
+          createdBy: "user",
+          creationSource: "web",
+          text: "Add tax",
+        }),
         message("result", { notification }),
         // A thread stored before the MC put the notification on the message.
-        message("stored", { delegatedCompletion: { taskId: "task:1", status: "completed" } }),
+        message("stored", {
+          delegatedCompletion: { taskId: "task:1", status: "completed" },
+        }),
         // A wake-up stored before the MC put the notification on it.
         message("wake", {
           createdBy: "agent",
@@ -446,11 +461,18 @@ describe("orchestration V2 TUI presentation", () => {
     const result = presentTuiThread({
       ...base,
       runs: [
-        run("run-a", 3, { status: "queued", queueHeld: true, queuePosition: 1 }),
+        run("run-a", 3, {
+          status: "queued",
+          queueHeld: true,
+          queuePosition: 1,
+        }),
         run("run-b", 2, { status: "completed", queuePosition: null }),
       ],
       providerThreads: [
-        { id: "pt-1", pendingBackgroundTasks: [{ taskId: "bg-1", description: "dev server" }] },
+        {
+          id: "pt-1",
+          pendingBackgroundTasks: [{ taskId: "bg-1", description: "dev server" }],
+        },
       ],
     } as never);
 
@@ -520,7 +542,10 @@ describe("orchestration V2 TUI presentation", () => {
       queueHeld,
     });
     const held = presentTuiThread({ ...base, runs: [queued(true)] } as never);
-    const flowing = presentTuiThread({ ...base, runs: [queued(false)] } as never);
+    const flowing = presentTuiThread({
+      ...base,
+      runs: [queued(false)],
+    } as never);
 
     expect((held as TuiThreadExtras).queueHeld).toBe(true);
     expect((flowing as TuiThreadExtras).queueHeld).toBeUndefined();
@@ -602,7 +627,9 @@ describe("orchestration V2 TUI presentation", () => {
           },
         ],
       } as unknown as OrchestrationV2ThreadProjection;
-      return presentTuiThread(projected).activities[0]?.payload as { detail?: string };
+      return presentTuiThread(projected).activities[0]?.payload as {
+        detail?: string;
+      };
     };
 
     it("names the key that stops the turn while the notice's run works", () => {
@@ -685,5 +712,71 @@ describe("compactsRun", () => {
   it("is false without a run or before its message is read", () => {
     expect(compactsRun(undefined, [{ id: "m", text: "/compact" }])).toBe(false);
     expect(compactsRun(run, [])).toBe(false);
+  });
+});
+
+describe("waitsOnBackground", () => {
+  const task = (taskId: string, awaited = true) => ({
+    taskId,
+    taskType: "dynamic_tool",
+    ...(awaited ? { awaited: true as const } : {}),
+  });
+  const row = (over: Record<string, unknown>) =>
+    ({
+      status: "running",
+      lastErrorClass: null,
+      pendingBackgroundTasks: [],
+      runningBackgroundTasks: [],
+      ...over,
+    }) as never;
+
+  it("reads Waiting when only awaited work is left", () => {
+    const wait = task("wait");
+    expect(
+      waitsOnBackground(row({ pendingBackgroundTasks: [wait], runningBackgroundTasks: [wait] })),
+    ).toBe(true);
+  });
+
+  it("reads Waiting while a command that is not awaited runs too, as the desktop does", () => {
+    const wait = task("wait");
+    const command = { taskId: "cmd", taskType: "command_execution" };
+    expect(
+      waitsOnBackground(
+        row({
+          pendingBackgroundTasks: [wait],
+          runningBackgroundTasks: [wait, command],
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  it("is false with no pending work, and for a usage limit", () => {
+    expect(waitsOnBackground(row({}))).toBe(false);
+    expect(
+      waitsOnBackground(
+        row({
+          status: "failed",
+          lastErrorClass: "usage_limit",
+          pendingBackgroundTasks: [task("wait")],
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it("marks the sidebar's thread as waiting from what the MC sends", () => {
+    const shown = (over: Partial<OrchestrationV2ThreadShell>) =>
+      presentTuiShell({
+        schemaVersion: 1,
+        snapshotSequence: 1,
+        projects: [project],
+        threads: [shell(over)],
+        archivedThreads: [],
+      }).threads[0];
+    const waiting = { pendingBackgroundTasks: [task("wait")] };
+    expect(shown(waiting)?.waitingOnBackground).toBe(true);
+    expect(shown({})).not.toHaveProperty("waitingOnBackground");
+    expect(
+      shown({ ...waiting, status: "failed", lastErrorClass: "usage_limit" }),
+    ).not.toHaveProperty("waitingOnBackground");
   });
 });

@@ -4,6 +4,7 @@ import type { TuiThreadShell as OrchestrationThreadShell } from "./orchestration
 import type { OrchestrationShellSnapshot } from "./connection.ts";
 import {
   buildRows,
+  isWorking,
   nextSidebarRefreshAt,
   type Row,
   rowHeight,
@@ -364,5 +365,17 @@ describe("selection and row heights", () => {
       }).find((entry) => entry.kind === "thread")!;
       expect(rowHeight(row)).toBe(3);
     });
+  });
+});
+
+describe("isWorking", () => {
+  it("keeps a thread its agent waits on in the Working section while its dot reads Waiting", () => {
+    // What the adapter makes of a finished turn held by a task it delegated (desktop: sidebar_model.rs).
+    const held = thread("t1", "p1", {
+      session: { status: "ready" } as never,
+      waitingOnBackground: true,
+      backgroundLiveness: "working",
+    });
+    expect(isWorking(held)).toBe(true);
   });
 });
