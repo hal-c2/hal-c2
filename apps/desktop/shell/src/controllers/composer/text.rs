@@ -66,6 +66,16 @@ pub fn approval_title(kind: &str) -> &'static str {
     }
 }
 
+/// Why a Full access thread still asked (an approval's `fullAccessOverride`),
+/// in apps/tui/src/approvals.ts's words; empty for any other approval.
+pub fn full_access_why(full_access_override: &str) -> &'static str {
+    match full_access_override {
+        "provider_check" => "Full access still asks: Claude's own safety check",
+        "ask_rule" => "Full access still asks: your ask rule",
+        _ => "",
+    }
+}
+
 /// Whether the user could answer a question: either it offers options, or it
 /// allows a custom answer (`allowCustomAnswer` defaults to `true`).
 pub fn question_answerable(question: &Obj) -> bool {
@@ -380,6 +390,33 @@ pub fn with_excerpts(message: &mut Obj, excerpts: &[Excerpt]) {
     message.insert("context".into(), Json::Object(context));
 }
 
+/// Review comments added to question answers (by question), as a message
+/// carries them: each question's answer gets its comments' links (a list
+/// one more item of them), and the records they point at come back as the
+/// answer's `context`, none with no comments.
+pub fn with_comments(answers: &mut Obj, comments: &BTreeMap<String, Vec<Excerpt>>) -> Option<Json> {
+    let mut message = Obj::new();
+    for (question, excerpts) in comments {
+        let answer = answers.get(question).cloned().unwrap_or(Json::Null);
+        let typed = answer.as_str().unwrap_or_default().to_owned();
+        message.insert("text".into(), json!(typed));
+        with_excerpts(&mut message, excerpts);
+        let linked = text(&message, "text").to_owned();
+        if linked == typed {
+            continue;
+        }
+        let next = match answer {
+            Json::Array(mut items) => {
+                items.push(json!(linked));
+                Json::Array(items)
+            }
+            _ => json!(linked),
+        };
+        answers.insert(question.clone(), next);
+    }
+    message.remove("context")
+}
+
 /// What the stash menu shows of an entry: its text (a quote reads as its
 /// text and comment, assistantCitationsToPlainText) on one line, cut to 90;
 /// "(empty)" with none, else what it holds instead: "(N images)",
@@ -454,6 +491,19 @@ mod tests {
 
     fn obj(value: Json) -> Obj {
         value.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn only_a_full_access_override_says_why_it_asked() {
+        assert_eq!(
+            full_access_why("provider_check"),
+            "Full access still asks: Claude's own safety check"
+        );
+        assert_eq!(
+            full_access_why("ask_rule"),
+            "Full access still asks: your ask rule"
+        );
+        assert_eq!(full_access_why(""), "");
     }
 
     #[test]
@@ -674,6 +724,36 @@ mod tests {
         assert_eq!(records[1]["kind"], "review-comment");
         assert_eq!(records[1]["diff"], "+x");
         assert_eq!(message["context"]["version"], 1);
+    }
+
+    #[test]
+    fn comments_go_with_the_answers_they_were_added_to() {
+        let review = |id: &str| Excerpt {
+            line_start: 10,
+            line_end: 14,
+            text: "why".into(),
+            review: obj(json!({"filePath": "src/auth.ts", "diff": "+x"})),
+            ..excerpt(id)
+        };
+        let mut answers = obj(json!({"db": "<cfg/>", "cache": ["Redis"], "queue": "Kafka"}));
+        let comments = BTreeMap::from([
+            ("db".to_owned(), vec![review("a")]),
+            ("cache".to_owned(), vec![review("b")]),
+        ]);
+        let context = with_comments(&mut answers, &comments).unwrap();
+        let link = |id: &str| {
+            format!("[src/auth.ts L10-14](hal-c2-context://v1/review-comment/review_{id})")
+        };
+        assert_eq!(answers["db"], format!("<cfg/>\n\n{}", link("a")));
+        assert_eq!(answers["cache"], json!(["Redis", link("b")]));
+        assert_eq!(answers["queue"], "Kafka");
+        let records = context["records"].as_array().unwrap();
+        // Records follow the questions' ids: "cache" before "db".
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0]["text"], "why");
+        assert_eq!(records[0]["contextId"], "review_b");
+        assert_eq!(records[1]["contextId"], "review_a");
+        assert!(with_comments(&mut answers, &BTreeMap::new()).is_none());
     }
 
     #[test]

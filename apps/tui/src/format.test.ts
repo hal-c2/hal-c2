@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { clip, padClip, wrapCells } from "./format.ts";
+import { clip, clipMiddle, padClip, wrapCells } from "./format.ts";
 
 describe("clip", () => {
   it("Given text shorter than the width, when clipped, then returns it unchanged", () => {
@@ -79,5 +79,22 @@ describe("wrapCells", () => {
     const rows = wrapCells("y".repeat(100_000), 10, 3);
     expect(rows.length).toBeLessThanOrEqual(5);
     expect(rows[0]).toBe("y".repeat(10));
+  });
+});
+
+describe("clipMiddle", () => {
+  it("Given text that fits, then returns it unchanged", () => {
+    expect(clipMiddle("feature/cart", 12)).toBe("feature/cart");
+  });
+
+  it("Given a long branch, then it keeps both ends and exactly the width", () => {
+    const result = clipMiddle("feature/very-long-branch-name/cart", 15);
+    expect(result).toBe("feature…me/cart");
+    expect(Bun.stringWidth(result)).toBe(15);
+  });
+
+  it("Given a width of one or none, then it is an ellipsis or empty", () => {
+    expect(clipMiddle("feature/cart", 1)).toBe("…");
+    expect(clipMiddle("feature/cart", 0)).toBe("");
   });
 });

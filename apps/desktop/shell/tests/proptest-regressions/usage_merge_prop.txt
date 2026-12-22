@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc f8c0059e95e859693994a65279d490b9bb9d345c06af1c181f997d3fce79ebb9 # shrinks to answers = [Answer { time: 0, reads: [None, None, None] }, Answer { time: 0, reads: [None, None, None] }, Answer { time: 0, reads: [None, None, Some(Read { cost: 1, skipped: 1 })] }], order = [0, 1, 2]

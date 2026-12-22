@@ -337,6 +337,8 @@ export const OrchestrationV2LimitRecovery = Schema.Struct({
   resetAt: IsoDateTime,
   autoResume: Schema.Boolean,
   snooze: Schema.optional(Schema.Boolean),
+  /** The agent the choice was made for: the MC does not carry it out after a switch. */
+  instanceId: Schema.optional(Schema.NullOr(ProviderInstanceId)),
 });
 export type OrchestrationV2LimitRecovery = typeof OrchestrationV2LimitRecovery.Type;
 
@@ -741,9 +743,13 @@ export const OrchestrationV2ProviderThreadGoal = Schema.Struct({
     "budget_limited",
     "complete",
   ]),
-  tokensUsed: NonNegativeInt,
-  tokenBudget: Schema.NullOr(NonNegativeInt),
-  timeUsedSeconds: NonNegativeInt,
+  // Codex counts what its goal spent; Claude's goal has no budget and reports checks instead.
+  tokensUsed: Schema.optional(NonNegativeInt),
+  tokenBudget: Schema.optional(Schema.NullOr(NonNegativeInt)),
+  timeUsedSeconds: Schema.optional(NonNegativeInt),
+  /** Claude: how many times its Stop hook checked the goal, and what the last check found unmet. */
+  checks: Schema.optional(NonNegativeInt),
+  lastCheck: Schema.optional(Schema.String),
 });
 export type OrchestrationV2ProviderThreadGoal = typeof OrchestrationV2ProviderThreadGoal.Type;
 
@@ -856,6 +862,9 @@ export const OrchestrationV2ProviderTurnTokenUsage = Schema.Struct({
   cachedInputTokens: Schema.optional(NonNegativeInt),
   outputTokens: Schema.optional(NonNegativeInt),
   reasoningOutputTokens: Schema.optional(NonNegativeInt),
+  /** How long the prompt cache the request wrote lasts, and when it expires (Claude). */
+  promptCacheTtlMs: Schema.optional(PositiveInt),
+  promptCacheExpiresAt: Schema.optional(Schema.String),
   /** ISO timestamp of the provider's report; string so wire encoding is stable. */
   updatedAt: Schema.String,
 });
@@ -1357,6 +1366,8 @@ export const OrchestrationV2TurnItem = Schema.Union([
     sandboxHost: Schema.optional(Schema.String),
     /** The user allowed `sandboxHost`: it applies from the thread's next turn. */
     allowed: Schema.optional(Schema.Boolean),
+    /** An `error` notice reads as an error and stays in view when its turn folds; absent is an ordinary notice. */
+    level: Schema.optional(Schema.Literals(["error"])),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -2143,6 +2154,8 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     sandboxHost: Schema.optional(Schema.String),
     /** The user allowed `sandboxHost`: it applies from the thread's next turn. */
     allowed: Schema.optional(Schema.Boolean),
+    /** An `error` notice reads as an error and stays in view when its turn folds; absent is an ordinary notice. */
+    level: Schema.optional(Schema.Literals(["error"])),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
@@ -2805,7 +2818,8 @@ export const OrchestrationV2Command = Schema.Union([
     type: Schema.Literal("run.interrupt"),
     commandId: CommandId,
     threadId: ThreadId,
-    runId: RunId,
+    /** Without one, a Stop reaches the task this thread is a subagent of, and what it delegated. */
+    runId: Schema.optional(RunId),
     reason: Schema.optional(Schema.String),
     /** A user's Stop holds the queue behind the run (the default); cleanup sends false. */
     holdQueue: Schema.optional(Schema.Boolean),

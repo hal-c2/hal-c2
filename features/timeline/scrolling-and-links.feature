@@ -289,24 +289,24 @@ Feature: Moving through a thread and following links
     Given every turn of the thread is loaded
     Then no way to load earlier turns is offered
 
-  # Proved by tst_Timeline.qml (test_pageKeysScrollTheConversation), not yet by a step (hal-c2/hal-c2#213).
-  @desktop @backlog-desktop @backlog-mobile @backlog-tui
+  # Proved by tst_Timeline.qml (test_pageKeysScrollTheConversation), and by a TUI step; the desktop and mobile have no step for it yet (hal-c2/hal-c2#213).
+  @shared @backlog-desktop @backlog-mobile
   Scenario: The keyboard pages through the conversation
     Given a long thread with the keyboard on it
     When the user presses Page Up, Home, Page Down and End
     Then the view scrolls a page up, to the start, a page down and to the end
     And the view follows new output again once it is at the end
 
-  # Proved by tst_Composer.qml (test_pageKeysGoToTheConversation), not yet by a step (hal-c2/hal-c2#213).
-  @desktop @backlog-desktop @backlog-mobile @backlog-tui
+  # Proved by tst_Composer.qml (test_pageKeysGoToTheConversation), and by a TUI step; the desktop and mobile have no step for it yet (hal-c2/hal-c2#213).
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Page Up and Page Down from the composer scroll the conversation
     Given the user is typing a short message in the composer
     When the user presses Page Up
     Then the conversation scrolls a page up
     And the composer keeps the keyboard
 
-  # Proved by tst_Timeline.qml (test_jumpToTheEndIsAKeyboardButton), not yet by a step (hal-c2/hal-c2#213).
-  @desktop @backlog-desktop @backlog-mobile @backlog-tui
+  # Proved by tst_Timeline.qml (test_jumpToTheEndIsAKeyboardButton), and by a TUI step; the desktop and mobile have no step for it yet (hal-c2/hal-c2#213).
+  @shared @backlog-desktop @backlog-mobile
   Scenario: The scroll-to-end control is a button
     Given the user has scrolled away from the end
     Then "Scroll to end" is a raised button the keyboard reaches
@@ -550,7 +550,8 @@ Feature: Moving through a thread and following links
     When the user follows the link
     Then "a\b.txt" opens, not "a/b.txt"
 
-  @shared @backlog-tui
+  # TUI: no pointer selection in the conversation; "Quote part of a reply in the prompt…" picks the reply and the sentence.
+  @shared
   Scenario: The user cites part of a reply in the next message
     When the user selects a sentence in the agent's reply and cites it
     Then the composer holds a citation of that sentence
@@ -624,7 +625,7 @@ Feature: Moving through a thread and following links
       | "t2" is titled "Fix checkout" in the reply's environment | "Fix checkout" and opens "t2"         |
       | "t2" is not known in the reply's environment             | "Old name"                             |
 
-  @shared @backlog @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: Copying a thread link gives back a link by the thread's id
     Given a reply links to thread "t2"
     When the user copies the reply

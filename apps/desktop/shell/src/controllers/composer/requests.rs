@@ -17,7 +17,7 @@ use super::text::{
 };
 use super::{
     Composer, ModeKind, Recall, SettingMode, back, find_attachment, now_iso, publish_everywhere,
-    string, thread_of, toast, toast_error, unanswered, uuid,
+    same_selection, stale_selection, string, thread_of, toast, toast_error, unanswered, uuid,
 };
 use crate::composer_model as model;
 use crate::controller;
@@ -132,6 +132,20 @@ impl Composer {
             | "composer.citation.remove"
             | "composer.reviewComment.remove" => {
                 if target.is_empty() {
+                    return true;
+                }
+                // One a question's answer holds comes off the answer.
+                let off_answer = kept::write(engine, |d| {
+                    let mut found = false;
+                    for list in d.answer_excerpts.values_mut().flat_map(|q| q.values_mut()) {
+                        let before = list.len();
+                        list.retain(|e| e.id != id);
+                        found |= list.len() != before;
+                    }
+                    found
+                });
+                if off_answer {
+                    self.publish(engine);
                     return true;
                 }
                 let removed = kept::edit_draft(engine, &target, |kept| {
@@ -370,10 +384,17 @@ impl Composer {
             "composer.question.answer" => {
                 let request_id = string(payload, "requestId");
                 let mut fields = Obj::new();
-                fields.insert(
-                    "answers".into(),
-                    Json::Object(as_object(&payload["answers"]).clone()),
-                );
+                let mut answers = as_object(&payload["answers"]).clone();
+                let comments = kept::read(engine, |d| {
+                    d.answer_excerpts
+                        .get(&request_id)
+                        .cloned()
+                        .unwrap_or_default()
+                });
+                if let Some(context) = text::with_comments(&mut answers, &comments) {
+                    fields.insert("context".into(), context);
+                }
+                fields.insert("answers".into(), Json::Object(answers));
                 let attached = kept::read(engine, |d| {
                     d.answer_files.get(&request_id).cloned().unwrap_or_default()
                 });
@@ -661,7 +682,10 @@ impl Composer {
                     c.responding.remove(&request_id);
                     match result {
                         Ok(_) => {
-                            kept::write(engine, |d| d.answer_files.remove(&request_id));
+                            kept::write(engine, |d| {
+                                d.answer_files.remove(&request_id);
+                                d.answer_excerpts.remove(&request_id);
+                            });
                         }
                         Err(error) if stale_request(&error.message) => {
                             c.closed.insert(request_id);
@@ -1200,7 +1224,13 @@ impl Composer {
                         // Only this save's pick goes: a newer one, made
                         // against its own base, speaks for itself, whether
                         // its save is still to come or a send carried it.
-                        if current && c.pick_generation.get(&target).copied() == generation {
+                        // A thread already on the pick (a send carried it,
+                        // or another client chose it too) holds it as a
+                        // saved pick: it stays, and nothing was refused.
+                        if current
+                            && c.pick_generation.get(&target).copied() == generation
+                            && !same_selection(&stale_selection(&error.detail), &pick)
+                        {
                             kept::edit_draft(engine, &target, kept::Draft::drop_picks);
                             kept::save(engine);
                             c.toast_stale(

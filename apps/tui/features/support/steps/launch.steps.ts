@@ -283,6 +283,70 @@ step("it forgets the saved credential", (ctx: LaunchWorld) => {
   expect(savedSessions(ctx)).toEqual({});
 });
 
+// What the device keeps for the environment besides its session: threads it muted,
+// Space sections it folded, an update notice it dismissed (files in its shell dir).
+const LOCAL_VIEW = {
+  "muted-threads.json": ["thread-muted-here"],
+  "space-sections.json": ["project-1:pinned"],
+  "dismissed-updates.json": [`${FAKE_MC_ENVIRONMENT_ID}@9.9.9`],
+};
+
+function localView(ctx: LaunchWorld): Record<string, unknown> {
+  const dir = NodePath.join(baseDir(ctx), "shell");
+  return Object.fromEntries(
+    Object.keys(LOCAL_VIEW).map((name) => {
+      const path = NodePath.join(dir, name);
+      return [name, NodeFS.existsSync(path) ? JSON.parse(NodeFS.readFileSync(path, "utf8")) : null];
+    }),
+  );
+}
+
+step("a device whose session was revoked", async (ctx: LaunchWorld) => {
+  const remote = fakeMc(ctx, { pairingToken: PAIRING_TOKEN });
+  ctx.pairingLink = `${remote.origin}/?token=${PAIRING_TOKEN}`;
+  await startWithLink(ctx);
+  await connected(ctx);
+  expect((await leaveDirect(ctx)).code).toBe(0);
+  const dir = NodePath.join(baseDir(ctx), "shell");
+  NodeFS.mkdirSync(dir, { recursive: true });
+  for (const [name, value] of Object.entries(LOCAL_VIEW)) {
+    NodeFS.writeFileSync(NodePath.join(dir, name), `${JSON.stringify(value, null, 2)}\n`);
+  }
+  for (const session of remote.sessions) session.revoked = true;
+});
+
+step("the user pairs it again with a fresh link", async (ctx: LaunchWorld) => {
+  const remote = mc(ctx);
+  remote.pairingTokens.add("pair-again");
+  await startDirect(ctx, [
+    "--url",
+    `${remote.origin}/?token=pair-again`,
+    "--base-dir",
+    baseDir(ctx),
+  ]);
+});
+
+step("it reconnects with a new session", async (ctx: LaunchWorld) => {
+  await connected(ctx, 2);
+  const remote = mc(ctx);
+  expect(remote.tokenExchanges).toBe(2);
+  expect(remote.sessions.map((session) => session.revoked)).toEqual([true, false]);
+  const fresh = remote.sessions[1]!.bearerToken;
+  expect(remote.ticketBearers.at(-1)).toBe(fresh);
+  // The fresh session replaces the lost one under the environment's address.
+  const saved = savedSessions(ctx);
+  expect(Object.keys(saved)).toEqual([remote.origin]);
+  expect(saved[remote.origin]).toMatchObject({ bearerToken: fresh });
+});
+
+step("keeps its local view of the environment", async (ctx: LaunchWorld) => {
+  // The same environment as before, so what the device keeps for it still applies.
+  expect(sessionSockets(ctx)).toHaveLength(2);
+  expect(localView(ctx)).toEqual(LOCAL_VIEW);
+  expect((await leaveDirect(ctx)).code).toBe(0);
+  expect(localView(ctx)).toEqual(LOCAL_VIEW);
+});
+
 // --- colour ---
 
 step("the user's terminal is {word}", (ctx: LaunchWorld, name: string) => {

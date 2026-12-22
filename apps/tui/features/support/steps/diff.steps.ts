@@ -263,3 +263,23 @@ step("the old and new lines are shown one above the other", async (ctx: World) =
   expect(next).toHaveLength(1);
   expect(next[0]).toBeGreaterThan(old[0]!);
 });
+
+const RATE_LIMIT =
+  "Azure DevOps rate limit: TF400733 while reading src/cart.ts; try again in a minute";
+
+step("Azure DevOps reports TF400733 without an HTTP status while reading a file", (ctx: World) => {
+  scm(ctx).diffs.set("all", new Error(RATE_LIMIT));
+});
+
+step(
+  "the diff fails with a rate limit error instead of showing an empty file change",
+  async (ctx: World) => {
+    await openDiff(ctx);
+    const screen = await settle(ctx);
+    expect(diffState(ctx).status).toBe("error");
+    expect(diffState(ctx).files).toEqual([]);
+    expect(screen).toContain("rate limit");
+    expect(screen).toContain("TF400733");
+    expect(screen).not.toContain("no changes in this turn");
+  },
+);

@@ -1062,10 +1062,13 @@ fn workspace_image(path: &str, root: &str) -> String {
 }
 
 /// One answer as its preview reads (getQuestionAnswerText): text, a
-/// list's items joined, an object's `answers`.
+/// list's items joined, an object's `answers`. A link to context sent with
+/// it (a review comment) reads as its label; what the user typed stays.
 fn answer_text(value: &Json) -> String {
+    static CONTEXT_LINK: LazyLock<Regex> =
+        LazyLock::new(|| regex(r"\[([^\]]*)\]\(hal-c2-context://[^)]*\)"));
     match value {
-        Json::String(s) => s.clone(),
+        Json::String(s) => CONTEXT_LINK.replace_all(s, "$1").into_owned(),
         Json::Array(parts) => parts
             .iter()
             .map(answer_text)

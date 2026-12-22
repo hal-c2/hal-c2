@@ -401,7 +401,11 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       history: patch(current.history),
     }));
 
-  const setDeleted = Effect.fn("EnvironmentThreadState.setDeleted")(function* () {
+  // `rememberDeletion: false` is for a first read the MC answered 404: the thread may simply not
+  // exist yet, so the resume cache keeps its prior state and the next subscribe asks again.
+  const setDeleted = Effect.fn("EnvironmentThreadState.setDeleted")(function* (
+    rememberDeletion = true,
+  ) {
     yield* Ref.set(awaitingCompletion, false);
     yield* SubscriptionRef.set(state, {
       data: Option.none(),
@@ -409,7 +413,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       error: Option.none(),
       history: EMPTY_THREAD_HISTORY_META,
     });
-    yield* remember;
+    if (rememberDeletion) yield* remember;
     if (resumeCache !== undefined && resumeCache.owner !== owner) return;
     yield* cache.removeThread(environmentId, threadId).pipe(
       Effect.catch((error) =>
@@ -771,7 +775,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             case "missing": {
               // Definitive HTTP 404: clear any stale cache and do not open or
               // retry a socket subscription for this attempt.
-              yield* setDeleted();
+              yield* setDeleted(false);
               return yield* Effect.never;
             }
             case "unavailable": {

@@ -70,9 +70,9 @@ Feature: Loading a project's environment into agent sessions
     Then the session starts anyway and the turn completes
     And the thread shows the project environment was not loaded and to run "direnv allow"
 
-  # Each client draws the notice as any system notice in its timeline; no client runner
-  # drives a provider turn in an untrusted project yet.
-  @mc @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
+  # Each client draws the notice as any system notice in its timeline; the desktop and phone
+  # runners do not drive a provider turn in an untrusted project yet.
+  @mc @desktop @mobile @tui @backlog-desktop @backlog-mobile
   Scenario: An untrusted project does not run mise or direnv for a provider session
     Given "shop" is marked untrusted
     And "shop" loads its environment from mise and direnv
@@ -89,9 +89,8 @@ Feature: Loading a project's environment into agent sessions
     Then the session keeps HAL-C2's "HAL_C2_MCP_URL" and the instance's "CODEX_HOME"
 
   # Proven by apps/desktop-qt/tests/tst_ProjectSettings.qml (the environment row and its file);
-  # the phone shows the same ProjectSettings brick. The TUI's row is proven by
-  # apps/tui/src/host/sections/projects.test.ts.
-  @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
+  # the phone shows the same ProjectSettings brick.
+  @desktop @mobile @tui @backlog-desktop @backlog-mobile
   Scenario Outline: The user chooses where a project's environment comes from
     Given the user picked "shop" in settings
     When the user sets the project environment to <source>

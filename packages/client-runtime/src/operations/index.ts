@@ -23,6 +23,7 @@ export {
   snoozeThread,
   startThreadTurn,
   stopThreadSession,
+  stopThreadWithoutRun,
   unarchiveThread,
   unsettleThread,
   unsnoozeThread,

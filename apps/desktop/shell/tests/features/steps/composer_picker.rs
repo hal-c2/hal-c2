@@ -1877,4 +1877,43 @@ fn register_more(steps: &mut Steps) {
             )
         },
     );
+
+    // An existing thread offers every account its conversation can
+    // continue on (upstream #21406).
+    steps.step(
+        "the thread runs on one Codex account and a second Codex account can continue its conversation",
+        |world, _, _| {
+            let mut work = provider(
+                "codex_work",
+                "Codex Work",
+                vec![model("gpt-5-work", "GPT-5 Work")],
+            );
+            work["driver"] = json!("codex");
+            let mut list = providers(world);
+            list.push(work);
+            offer(world, list)?;
+            update_thread(
+                world,
+                json!({"latestRunId": "run-0",
+                       "runtime": {"status": "ready", "updatedAt": "2026-09-23T09:30:00Z"}}),
+            )
+        },
+    );
+    steps.step("the user opens the thread's model picker", |world, _, _| {
+        open_picker(world)
+    });
+    steps.step(
+        "both Codex accounts are offered for the thread",
+        |world, _, _| {
+            let brick = composer_brick(world)?;
+            for id in ["codex", "codex_work"] {
+                let rail = part(world, &format!("modelPickerProvider:{id}"))?;
+                expect!(brick.flag(world, rail, "visible"), "{id} is not offered");
+            }
+            // And the second one takes the thread.
+            let row = row_of(world, "gpt-5-work")?;
+            click(world, row)?;
+            expect_switched(world, "codex_work", "gpt-5-work")
+        },
+    );
 }
