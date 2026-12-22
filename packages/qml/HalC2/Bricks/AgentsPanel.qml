@@ -82,16 +82,21 @@ Rectangle {
             objectName: "agentRow-" + agentId
             width: ListView.view.width
             height: Math.max(30, lines.implicitHeight + 12)
-            enabled: opens
-            hoverEnabled: opens
+            focusPolicy: opens ? Qt.StrongFocus : Qt.NoFocus
+            hoverEnabled: true
+            // What the row had no room for: a long command, or large text.
+            ToolTip.visible: hovered && ToolTip.text.length > 0
+            ToolTip.text: [titleText, summaryText, metaText].filter(line => line.visible && line.truncated).map(line => line.text).join("\n")
+            ToolTip.delay: 400
             Accessible.role: opens ? Accessible.Button : Accessible.StaticText
             Accessible.name: row.title + ", " + (row.ended.length > 0 ? row.ended : row.statusLabel)
-            onClicked: Shell.dispatch("rightPanel.openThread", {
-                threadKey: row.childThreadKey
-            })
+            onClicked: if (row.opens)
+                Shell.dispatch("rightPanel.openThread", {
+                    threadKey: row.childThreadKey
+                })
             background: Rectangle {
                 radius: Theme.radiusSm
-                color: row.hovered || row.visualFocus ? Theme.palette.color("surfaceRaised", "#1f1f24") : "transparent"
+                color: row.opens && row.hovered || row.visualFocus ? Theme.palette.color("surfaceRaised", "#1f1f24") : "transparent"
                 border.width: row.visualFocus ? 1 : 0
                 border.color: Theme.palette.color("focus", "#3b82f6")
             }
@@ -123,6 +128,8 @@ Rectangle {
                 }
 
                 Text {
+                    id: summaryText
+
                     objectName: "agentSummary"
                     width: lines.width
                     visible: (row.kind === "subagent" || row.kind === "background") && text.length > 0
@@ -134,6 +141,8 @@ Rectangle {
                 }
 
                 Text {
+                    id: metaText
+
                     objectName: "agentMeta"
                     width: lines.width
                     visible: row.kind === "subagent" && text.length > 0

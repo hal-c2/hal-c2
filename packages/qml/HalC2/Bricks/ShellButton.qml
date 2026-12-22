@@ -99,6 +99,7 @@ Button {
             }
 
             Text {
+                visible: control.text.length > 0
                 text: control.keptEnd.length > 0 ? control.text.slice(0, -control.keptEnd.length).trim() : control.text
                 font: control.font
                 color: control.tint

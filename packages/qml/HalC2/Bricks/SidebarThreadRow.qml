@@ -319,11 +319,18 @@ Item {
 
     // Row actions never take focus: the keyboard cursor stays on the list
     // and reaches them through the context menu.
+    // Drawn 20px wide with 4px between two, and pressed as far as halfway to
+    // the next. Not a stop for Tab: the row takes the keys and opens the menu.
     component RowAction: ShellButton {
         subtle: true
         focusPolicy: Qt.NoFocus
-        implicitHeight: Theme.icon.lg
-        implicitWidth: Theme.icon.lg
+        Accessible.focusable: false
+        implicitHeight: Theme.icon.lg + 2 * Theme.space.xxs
+        implicitWidth: Theme.icon.lg + 2 * Theme.space.xxs
+        topInset: Theme.space.xxs
+        bottomInset: Theme.space.xxs
+        leftInset: Theme.space.xxs
+        rightInset: Theme.space.xxs
         iconSize: Theme.icon.sm
         iconTint: row.emphasized ? row.selectedForeground : (hovered ? row.textColor : row.secondaryColor)
     }
@@ -460,8 +467,8 @@ Item {
 
             Row {
                 anchors.right: parent.right
+                anchors.rightMargin: -Theme.space.xxs
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: Theme.space.xs
                 visible: row.slot === "actions"
 
                 RowAction {
@@ -545,17 +552,13 @@ Item {
             }
 
             // A woke row's alarm acknowledges the wake when clicked.
-            ShellButton {
+            RowAction {
                 objectName: "wokeDismiss"
                 anchors.right: parent.right
+                anchors.rightMargin: -Theme.space.xxs
                 y: Math.round(statusSlot.titleCenter - height / 2)
                 visible: row.slot === "status" && row.threadState === "woke"
-                subtle: true
-                focusPolicy: Qt.NoFocus
-                implicitWidth: Theme.icon.lg
-                implicitHeight: Theme.icon.lg
                 iconName: "alarm-clock"
-                iconSize: Theme.icon.sm
                 iconTint: row.emphasized ? row.selectedForeground : Theme.palette.color("warningForeground", "#f59e0b")
                 toolTip: qsTr("Dismiss woke")
                 Accessible.name: qsTr("Dismiss woke")
