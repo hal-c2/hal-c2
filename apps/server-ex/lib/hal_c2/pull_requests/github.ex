@@ -2483,7 +2483,7 @@ defmodule HalC2.PullRequests.GitHub do
 
       cond do
         oid = named(oids, sha) -> {:ok, oid}
-        length(read) >= @listed_commits -> compared_member(ctx, sha)
+        length(read) >= @listed_commits -> held_compared(ctx, sha, token, read)
         length(oids) == 100 -> listed_member(ctx, sha, token, page + 1, read)
         true -> not_its_commit()
       end
@@ -2494,6 +2494,14 @@ defmodule HalC2.PullRequests.GitHub do
   end
 
   defp named(oids, sha), do: Enum.find(oids, &String.starts_with?(&1, sha))
+
+  # An accepted commit is held with the listed ones.
+  defp held_compared(ctx, sha, token, read) do
+    with {:ok, oid} <- compared_member(ctx, sha) do
+      Held.put_commits(held_key(ctx), [oid | read], now(), token)
+      {:ok, oid}
+    end
+  end
 
   # A commit of the pull request is in its head's history and not in its base's.
   defp compared_member(ctx, sha) do

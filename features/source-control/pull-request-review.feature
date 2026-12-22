@@ -3117,6 +3117,7 @@ Feature: Reviewing a pull request
     Given pull request 42 has more commits than GitHub lists, "fee1600d" among the unlisted
     When the user opens the code of pull request 42 at the commit "fee1600"
     Then the changes of commit "fee1600d" are shown
+    And opening commit "fee1600" again does not look it up again
 
   @mc @priority-low
   Scenario Outline: A commit GitHub does not list is refused unless the pull request added it

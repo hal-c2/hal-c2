@@ -1852,6 +1852,18 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
     context
   end
 
+  step "opening commit {string} again does not look it up again", %{args: [sha]} = context do
+    lookups = fn ->
+      Enum.flat_map(["/commits?per_page", "/compare/"], &World.cli_calls(context, &1))
+    end
+
+    before = lookups.()
+    assert [%{"patch" => patch}] = diff_slices(context, %{"commit" => sha})
+    assert patch_counts(patch) == [{"src/tax.ts", {1, 0}}]
+    assert lookups.() == before
+    context
+  end
+
   step "GitHub was not asked for the changes of {string}", %{args: [sha]} = context do
     assert World.cli_calls(context, "repos/acme/shop/commits/#{sha}") == []
     context
