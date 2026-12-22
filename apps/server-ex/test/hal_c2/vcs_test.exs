@@ -514,6 +514,115 @@ defmodule HalC2.VcsTest do
     end
   end
 
+  # A pull gets a checkout's time limit and a direct status read git status's
+  # (hal-c2#3394): a git that hangs past it is stopped, with what it started, and the
+  # caller is told which git timed out.
+  describe "a pull or a status read with a git that hangs" do
+    setup %{tmp_dir: dir} do
+      on_exit(fn ->
+        Application.delete_env(:hal_c2, :git_command)
+        Application.delete_env(:hal_c2, :vcs_status_limits)
+        Application.delete_env(:hal_c2, :worktree_timeout)
+      end)
+
+      %{git: Path.join(dir, "git-blocks")}
+    end
+
+    @tag timeout: 20_000
+    test "a pull is stopped, git's children with it", %{repo: repo, other: other, git: git} do
+      File.write!(Path.join(other, "b.txt"), "b\n")
+      git!(other, ~w(add b.txt))
+      commit!(other, "from other")
+      git!(other, ~w(push -q))
+
+      Application.put_env(:hal_c2, :worktree_timeout, 500)
+      block(git, ~s(*"pull --ff-only"*))
+
+      assert {:error, %{"_tag" => "GitCommandError", "detail" => detail}} =
+               Vcs.pull(%{"cwd" => repo})
+
+      assert detail =~ "git pull timed out after 500 ms"
+      refute alive?(String.trim(File.read!(git <> ".child")))
+      refute File.exists?(Path.join(repo, "b.txt"))
+    end
+
+    @tag timeout: 20_000
+    test "a status read is told which git timed out", %{repo: repo, git: git} do
+      Application.put_env(:hal_c2, :vcs_status_limits, timeout: 500)
+      block(git, ~s(*"rev-parse --show-toplevel"*))
+
+      assert {:error, "git rev-parse timed out after 500 ms"} = Vcs.read_status(repo)
+      assert %{"isRepo" => false} = Vcs.local_status(repo)
+
+      assert {:error, %{"_tag" => "GitCommandError", "detail" => detail}} =
+               Vcs.refresh_status(%{"cwd" => repo})
+
+      assert detail =~ "git rev-parse timed out after 500 ms"
+    end
+
+    @tag timeout: 20_000
+    test "listing refs is told which git timed out", %{repo: repo, git: git} do
+      Application.put_env(:hal_c2, :vcs_status_limits, timeout: 500)
+      block(git, ~s(*"rev-parse --show-toplevel"*))
+
+      assert {:error, %{"_tag" => "GitCommandError", "detail" => detail}} =
+               Vcs.list_refs(%{"cwd" => repo})
+
+      assert detail =~ "git rev-parse timed out after 500 ms"
+    end
+
+    # hal-c2#3525: switching, creating a branch and `git init` are bounded too.
+    @tag timeout: 20_000
+    test "a switch is stopped, its checkout's children with it", %{repo: repo, git: git} do
+      git!(repo, ~w(branch other))
+      Application.put_env(:hal_c2, :worktree_timeout, 500)
+      block(git, ~s(*"checkout other"*))
+
+      assert {:error, %{"_tag" => "GitCommandError", "detail" => detail}} =
+               Vcs.switch_ref(%{"cwd" => repo, "refName" => "other"})
+
+      assert detail =~ "git checkout timed out after 500 ms"
+      refute alive?(String.trim(File.read!(git <> ".child")))
+      assert HalC2.Git.current_branch(repo) == "main"
+    end
+
+    @tag timeout: 20_000
+    test "creating a branch is told which git timed out", %{repo: repo, git: git} do
+      Application.put_env(:hal_c2, :vcs_status_limits, timeout: 500)
+      block(git, ~s(*"branch -- feature"*))
+
+      assert {:error, %{"_tag" => "GitCommandError", "detail" => detail}} =
+               Vcs.create_ref(%{"cwd" => repo, "refName" => "feature"})
+
+      assert detail =~ "git branch timed out after 500 ms"
+    end
+
+    @tag timeout: 20_000
+    test "an init is told it timed out", %{tmp_dir: dir, git: git} do
+      fresh = Path.join(dir, "fresh")
+      File.mkdir_p!(fresh)
+      Application.put_env(:hal_c2, :vcs_status_limits, timeout: 500)
+      block(git, ~s(*"init"))
+
+      assert {:error, %{"operation" => "vcs.init", "detail" => detail}} =
+               Vcs.init(%{"cwd" => fresh})
+
+      assert detail =~ "git init timed out after 500 ms"
+    end
+  end
+
+  # A git that blocks on a fifo in a child it records, on the runs `pattern` matches,
+  # until the test ends.
+  defp block(git, pattern) do
+    fifo = git <> ".fifo"
+    {_, 0} = System.cmd("mkfifo", [fifo])
+    on_exit(fn -> System.cmd("sh", ["-c", ~s(: 3<>"$1"), "sh", fifo]) end)
+    stand_in(git, ~s|#{pattern}) read x < "$0.fifo" & echo $! > "$0.child"; wait; exit 1;;|)
+  end
+
+  defp alive?(pid),
+    do: match?({_, 0}, System.cmd("sh", ["-c", ~s(kill -0 "$1" 2>/dev/null), "sh", pid]))
+
   # A git that hangs on the reads `hang` matches and logs every fetch it is asked for.
   defp stand_in(git, hang) do
     File.write!(git, """

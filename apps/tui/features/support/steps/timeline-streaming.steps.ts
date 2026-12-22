@@ -265,6 +265,28 @@ step("the reply's markdown is on the clipboard", async (ctx: StreamWorld) => {
   expect(hostState(ctx, "status")).toEqual({ kind: "success", text: "Reply copied." });
 });
 
+/** The reply a thread link sits in: the label is the title the link had when it was written. */
+let linkedReply = "";
+
+step("a reply links to thread {string}", async (ctx: StreamWorld, id: string) => {
+  linkedReply = `Continue in [Old name](hal-c2://thread/local/${id}) when you are ready.`;
+  await startRun(ctx, 30);
+  await addItem(ctx, "assistant_message", { id: "answer", text: linkedReply });
+  await settleRun(ctx, "completed", 30);
+});
+
+step(
+  "the copied text links {string} by its id, not by a baked title",
+  async (ctx: StreamWorld, id: string) => {
+    expect(ctx.clipboard).toHaveLength(1);
+    const copied = ctx.clipboard![0]!;
+    // Every thread link in the text names the thread by its id alone.
+    const links = [...copied.matchAll(/\]\((hal-c2:\/\/[^)\s]*)\)/g)].map((m) => m[1]);
+    expect(links).toEqual([`hal-c2://thread/local/${id}`]);
+    expect(copied).toBe(linkedReply);
+  },
+);
+
 step("the agent reasoned in Markdown", async (ctx: StreamWorld) => {
   await startRun(ctx);
   await addItem(ctx, "reasoning", {
@@ -588,4 +610,36 @@ step("the message is stamped {string}", async (ctx: StreamWorld, stamp: string) 
 step("its full time reads {string}", async (ctx: StreamWorld, full: string) => {
   await clickText(ctx, linesOf(stampOf(ctx))[0]!);
   expect(statusText(ctx)).toBe(full);
+});
+
+// --- the model that answered -----------------------------------------------------------
+
+step(
+  "the agent answered a turn picked as {string} that ran on {string}",
+  async (ctx: StreamWorld, picked: string, ran: string) => {
+    await startRun(ctx, 30);
+    const run = (await turns(ctx)).runs.at(-1)!;
+    run.modelSelection = { instanceId: "claude", model: picked };
+    run.appliedModel = ran;
+    await addItem(ctx, "assistant_message", { id: "answer", text: ANSWER });
+    await settleRun(ctx, "completed", 30);
+  },
+);
+
+/** The parts of the answer's time-and-copy row, as plain text. */
+function metaParts(ctx: StreamWorld): string[] {
+  const meta = messageItem(ctx, "answer").lines.find((line) => {
+    const parts = (line as { parts?: ReadonlyArray<{ text: ShownLine["text"] }> | null }).parts;
+    return parts?.some((part) => plain(part.text) === COPY) ?? false;
+  }) as { parts: ReadonlyArray<{ text: ShownLine["text"] }> } | undefined;
+  expect(meta).toBeDefined();
+  return meta!.parts.map((part) => plain(part.text));
+}
+
+step("the reply says {string} answered it", (ctx: StreamWorld, model: string) => {
+  expect(metaParts(ctx).slice(0, 3)).toEqual([COPY, " · ", model]);
+});
+
+step("the reply names no model that answered it", (ctx: StreamWorld) => {
+  expect(metaParts(ctx)).toHaveLength(3);
 });

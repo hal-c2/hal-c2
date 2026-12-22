@@ -702,6 +702,145 @@ defmodule HalC2.ProviderRoutesTest do
     end
   end
 
+  describe "the models a plugin's proxy serves" do
+    @opus %{"slug" => "claude-opus-5-6", "name" => "Claude Opus 5.6", "isLegacy" => false}
+    @alias_env %{
+      "ANTHROPIC_DEFAULT_OPUS_MODEL" => "claude-opus-5-6",
+      "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME" => "Opus 5.6"
+    }
+
+    setup do
+      sync_plugins()
+      :ok = ProviderRoutes.mark_active("cliproxyapi")
+    end
+
+    test "are replaced as a set, say what changed, and leave with their plugin" do
+      served = %{"models" => [@opus], "env" => @alias_env}
+
+      assert {:ok, %{models: ["claude-work"], env: ["claude-work"]}} =
+               ProviderRoutes.put_models("cliproxyapi", %{"claude-work" => served})
+
+      assert ProviderRoutes.models("claude-work") == served
+
+      assert {:ok, %{models: [], env: []}} =
+               ProviderRoutes.put_models("cliproxyapi", %{"claude-work" => served})
+
+      assert {:ok, %{models: ["claude-work", "codex"], env: ["claude-work"]}} =
+               ProviderRoutes.put_models("cliproxyapi", %{"codex" => %{"models" => [@opus]}})
+
+      assert ProviderRoutes.models("claude-work") == nil
+
+      # Models are not routes.
+      assert ProviderRoutes.all() == %{}
+      assert ProviderRoutes.list("cliproxyapi") == %{}
+
+      assert {:ok, _} = ProviderRoutes.deactivate("cliproxyapi")
+      assert ProviderRoutes.models("codex") == nil
+      assert {:error, _} = ProviderRoutes.put_models("cliproxyapi", %{"claude-work" => served})
+    end
+
+    test "are refused when malformed, with the set before kept" do
+      served = %{"models" => [@opus], "env" => %{}}
+      assert {:ok, _} = ProviderRoutes.put_models("cliproxyapi", %{"codex" => served})
+
+      for bad <- [
+            %{"codex" => %{}},
+            %{"codex" => %{"models" => [%{"slug" => "x"}]}},
+            %{"codex" => %{"models" => [%{"slug" => " ", "name" => "X"}]}},
+            %{"codex" => %{"models" => [@opus], "env" => %{"A" => 1}}}
+          ] do
+        assert {:error, message} = ProviderRoutes.put_models("cliproxyapi", bad)
+        assert is_binary(message)
+      end
+
+      assert ProviderRoutes.models("codex") == served
+    end
+
+    test "are listed only for an instance the plugin routes, and go with the route" do
+      install_plugin("cliproxyapi")
+      enable_plugin("cliproxyapi")
+      route = %{"env" => %{"ANTHROPIC_BASE_URL" => "http://127.0.0.1:8317"}}
+
+      assert {:ok, %{"routed" => ["claudeAgent"]}} =
+               Host.provider_routes("cliproxyapi", "put", %{"routes" => %{"claudeAgent" => route}})
+
+      served = %{"models" => [@opus], "env" => @alias_env}
+      models = %{"claudeAgent" => served, "codex" => served}
+
+      assert {:ok, %{"listed" => ["claudeAgent"]}} =
+               Host.provider_routes("cliproxyapi", "putModels", %{"models" => models})
+
+      assert ProviderRoutes.models("codex") == nil
+      env = Settings.instance_env("claudeAgent")
+      assert env["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "claude-opus-5-6"
+      assert env["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:8317"
+
+      assert {:ok, _} = Host.provider_routes("cliproxyapi", "clear")
+      assert ProviderRoutes.models("claudeAgent") == nil
+      refute Map.has_key?(Settings.instance_env("claudeAgent"), "ANTHROPIC_DEFAULT_OPUS_MODEL")
+    end
+
+    test "give their variables to an instance under the user's own" do
+      own = [%{"name" => "ANTHROPIC_DEFAULT_OPUS_MODEL", "value" => "claude-opus-5-5"}]
+
+      assert {:ok, _} =
+               Settings.update(
+                 &Map.put(&1, "providerInstances", %{
+                   "claude-work" => %{"driver" => "claudeAgent", "environment" => own}
+                 })
+               )
+
+      sync_plugins()
+      :ok = ProviderRoutes.mark_active("cliproxyapi")
+      env = Map.put(@alias_env, "ANTHROPIC_DEFAULT_HAIKU_MODEL", "claude-haiku-5-5")
+
+      assert {:ok, _} =
+               ProviderRoutes.put_models("cliproxyapi", %{
+                 "claude-work" => %{"models" => [@opus], "env" => env}
+               })
+
+      # Nor does the proxy's name label the model the user chose.
+      assert Settings.instance_env("claude-work") == %{
+               "ANTHROPIC_DEFAULT_OPUS_MODEL" => "claude-opus-5-5",
+               "ANTHROPIC_DEFAULT_HAIKU_MODEL" => "claude-haiku-5-5"
+             }
+    end
+
+    test "follow the ones Codex lists, each once", %{tmp_dir: tmp} do
+      path =
+        write_fake_codex(tmp, "fake-codex-served", [
+          %{"id" => "gpt-6-codex", "displayName" => "GPT-6 Codex", "isDefault" => true}
+        ])
+
+      assert {:ok, _} =
+               Settings.update(
+                 &Map.put(&1, "providerInstances", %{
+                   "codex-served" => %{
+                     "driver" => "codex",
+                     "enabled" => true,
+                     "config" => %{"binaryPath" => path}
+                   }
+                 })
+               )
+
+      sync_plugins()
+      :ok = ProviderRoutes.mark_active("cliproxyapi")
+      assert :ok = CodexProvider.load("codex-served")
+      assert [%{"slug" => slug, "name" => name}] = CodexProvider.entry("codex-served")["models"]
+
+      known = %{"slug" => slug, "name" => "The proxy's name", "isLegacy" => false}
+      newer = %{"slug" => "gpt-9", "name" => "GPT-9", "isLegacy" => false}
+
+      assert {:ok, _} =
+               ProviderRoutes.put_models("cliproxyapi", %{
+                 "codex-served" => %{"models" => [known, newer]}
+               })
+
+      assert [%{"slug" => ^slug, "name" => ^name}, %{"slug" => "gpt-9", "name" => "GPT-9"}] =
+               CodexProvider.entry("codex-served")["models"]
+    end
+  end
+
   describe "Codex single-instance load/1 and proxied capabilities fallback" do
     @fake_codex Path.expand("../support/fake_codex.py", __DIR__)
 

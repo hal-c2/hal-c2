@@ -25,6 +25,10 @@ export interface ClientResponses {
 }
 
 export interface ThreadWorld extends World {
+  /** The reset (ISO) of the usage limit the thread stopped on. */
+  limitReset?: string;
+  /** The title the thread's row carries (the Background names it). */
+  threadTitle?: string;
   thread?: OrchestrationThread;
   page?: TuiThreadPage;
   respond?: ClientResponses;
@@ -134,6 +138,8 @@ export interface QuestionFixture {
   readonly question: string;
   readonly options: ReadonlyArray<string>;
   readonly multiSelect?: boolean;
+  /** A text edit's current text (Pi's editor dialog). */
+  readonly initialAnswer?: string;
 }
 
 export function questionRequest(
@@ -153,6 +159,7 @@ export function questionRequest(
         question: entry.question,
         multiSelect: entry.multiSelect ?? false,
         options: entry.options.map((label) => ({ label, description: "" })),
+        ...(entry.initialAnswer === undefined ? {} : { initialAnswer: entry.initialAnswer }),
       })),
     },
   });

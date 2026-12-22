@@ -1,18 +1,19 @@
 defmodule HalC2.Test.FakeCliProxyApi do
   @moduledoc """
   CLIProxyAPI's management API (`/v8/management`) and its GitHub release downloads
-  (`/releases/<file>`), on a loopback port, for the CLIProxyAPI plugin's scenarios.
+  (`/releases/v<version>/<file>`), on a loopback port, for the CLIProxyAPI plugin's scenarios.
   `test/support/fake_cli_proxy_api.sh` stands in for the binary; this answers what the
-  plugin asks the proxy, in the shapes v8.1.29 gives (`internal/api/server_management_v8.go`).
+  plugin asks the proxy, in the shapes v8.1.35 gives (`internal/api/server_management_v8.go`).
 
   `start/0` returns `%{base, port, agent}`; `start/1` takes what starts its server from
   a child spec, for a caller with no ExUnit supervisor (a property case). The scenario
   sets what it holds with `update/2` (`refuse` to refuse every management key with that
   message, `queue` of usage records or `no_usage` to refuse the queue with that message,
-  `logs`, `credentials`, `keys`, `access`, `release` files, `hold` to keep every release
+  `logs`, `credentials`, `keys`, `access`, `release` files by `v<version>/<file>`, `hold` to keep every release
   download waiting, and `next`, `%{"GET /path" => [{status, body}]}`, answers the next
   requests to a management path gives instead of what it holds) and reads what it was
-  asked with `requests/1`.
+  asked with `requests/1`. Its one call for agents is `GET /v1/models`: `models` are the
+  ids it lists, and `refuse_agents` refuses a client key with that message.
   """
   @behaviour Plug
 
@@ -32,12 +33,13 @@ defmodule HalC2.Test.FakeCliProxyApi do
           plugins: [],
           device_providers: MapSet.new(["kimi", "kimi-ai", "xai", "meta"]),
           in_flight: [],
-          routing_strategy: "round-robin",
           config: %{},
           keys: %{},
           access: [],
+          models: [],
+          refuse_agents: nil,
           version: 1,
-          latest: "8.1.29",
+          latest: "8.1.35",
           release: %{},
           refuse_keys: nil,
           no_usage: nil,
@@ -152,6 +154,16 @@ defmodule HalC2.Test.FakeCliProxyApi do
 
       true ->
         management(conn.method, path, conn.query_params, body, if_match(conn), state)
+    end
+  end
+
+  # As v8.1.35 answers a client that is neither Claude Code nor Codex: ids and owners.
+  defp route(%{method: "GET", request_path: "/v1/models"}, _body, state) do
+    if state.refuse_agents do
+      {401, %{"error" => state.refuse_agents}, state}
+    else
+      data = for id <- state.models, do: %{"id" => id, "object" => "model", "owned_by" => "test"}
+      {200, %{"object" => "list", "data" => data}, state}
     end
   end
 
@@ -357,8 +369,13 @@ defmodule HalC2.Test.FakeCliProxyApi do
       else: saved(%{state | access: keys})
   end
 
-  defp management("GET", "/config/routing/strategy", _query, _body, _match, state),
-    do: {200, state.routing_strategy, [etag(state)], state}
+  # Like the proxy, a config with no `routing` section has no strategy to read.
+  defp management("GET", "/config/routing/strategy", _query, _body, _match, state) do
+    case get_in(state.config, ["routing", "strategy"]) do
+      nil -> {404, %{"error" => "not_found"}, state}
+      strategy -> {200, strategy, [etag(state)], state}
+    end
+  end
 
   defp management("PUT", "/config/routing/strategy", _query, body, match, state) do
     strategy = if is_map(body), do: body["strategy"], else: body
@@ -376,7 +393,7 @@ defmodule HalC2.Test.FakeCliProxyApi do
             Map.put(routing, "strategy", strategy)
           end)
 
-        saved(%{state | routing_strategy: strategy, config: config})
+        saved(%{state | config: config})
     end
   end
 

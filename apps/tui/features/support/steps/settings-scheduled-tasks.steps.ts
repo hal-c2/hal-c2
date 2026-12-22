@@ -2,7 +2,11 @@
 // page and its editor, against a fake MC that keeps each machine's tasks as
 // HalC2.ScheduledTasks does and answers `scheduledTasks.*`.
 import { expect } from "bun:test";
-import type { ScheduledTask, ScheduledTaskWebhookDelivery } from "@hal-c2/contracts";
+import {
+  scheduledTaskThreadMode,
+  type ScheduledTask,
+  type ScheduledTaskWebhookDelivery,
+} from "@hal-c2/contracts";
 
 import { step } from "../../steps.ts";
 import { localDateTime, toggleDay } from "../../../src/host/sections/scheduledTasks.ts";
@@ -38,12 +42,16 @@ interface FakeTasks {
   readonly tokens: Map<string, string>;
   /** Where senders reach each environment's webhooks (`webhookBaseUrl`); "" is this MC. */
   readonly advertised: Map<string, string>;
+  /** What each task's runs did, oldest first, by task id: the thread and whether it was a fresh session. */
+  readonly runs: Map<string, Array<{ threadId: string; freshSession: boolean; input: unknown }>>;
 }
 
 interface TasksWorld extends SettingsWorld {
   fakeTasks?: FakeTasks;
   /** A webhook task's URL before the user rotated it. */
   oldHookUrl?: string;
+  /** Projects whose folder is outside any Git repository (`ScheduledTasks.outside_git?/1`). */
+  outsideGit?: Set<string>;
 }
 
 const words = (text: string) => text.replace(/\s+/g, " ");
@@ -58,6 +66,7 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
     logs: new Map(),
     tokens: new Map(),
     advertised: new Map(),
+    runs: new Map(),
   };
   ctx.fakeTasks = fake;
   const server = mc(ctx);
@@ -77,12 +86,36 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
     const tasks = tasksOf(environmentId);
     const at = tasks.findIndex((task) => task.id === payload.id);
     if (at < 0 && payload.requireExisting === true) throw new Error("Schedule task not found.");
-    const { requireExisting: _requireExisting, ...fields } = payload;
+    const { requireExisting: _requireExisting, threadId: _threadId, ...fields } = payload;
+    // Where the MC keeps the thread: a save naming one binds it; one that says where runs go
+    // but names none keeps the stored one (a first run may have bound it since the form
+    // opened) unless it picks a new thread each run; an older save without either unbinds.
+    const stored = at < 0 ? undefined : tasks[at];
+    const says = "threadMode" in payload || "unbindThread" in payload;
+    const keeps =
+      typeof payload.threadId !== "string" &&
+      payload.unbindThread !== true &&
+      payload.threadMode !== "new_thread" &&
+      says;
+    const threadId =
+      typeof payload.threadId === "string"
+        ? payload.threadId
+        : keeps
+          ? (stored?.threadId ?? null)
+          : null;
+    // A new worktree asked for outside Git is saved as the project's folder
+    // (`ScheduledTasks.in_project_folder/2`): there is no repository to make one of.
+    const asked = fields.workspaceStrategy as { type?: string } | undefined;
+    if (asked?.type === "worktree" && ctx.outsideGit?.has(String(fields.projectId))) {
+      fields.workspaceStrategy = { type: "root" };
+    }
     const task = {
       lastRunStatus: "never",
       lastRunError: null,
-      ...(at < 0 ? {} : tasks[at]),
+      runCount: 0,
+      ...stored,
       ...fields,
+      threadId,
       id: payload.id ?? `task-${++fake.next}`,
       nextRunAt: payload.enabled ? "2099-01-01T09:00:00.000Z" : null,
     } as unknown as ScheduledTask;
@@ -153,6 +186,35 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
 
 const stored = (ctx: TasksWorld, environmentId = "") =>
   fakeTasks(ctx).byMachine.get(environmentId) ?? [];
+
+/**
+ * A run of the task as the MC does it: a new thread for the run, or the task's one thread
+ * (bound by its first run), the second run on starting a fresh session when the task says so.
+ * The request is the input of a webhook run.
+ */
+function runTask(ctx: TasksWorld, id: string, request?: unknown): void {
+  const fake = fakeTasks(ctx);
+  const tasks = stored(ctx);
+  const at = tasks.findIndex((known) => known.id === id);
+  const current = tasks[at]!;
+  const mode = scheduledTaskThreadMode(current);
+  const before = fake.runs.get(id) ?? [];
+  const threadId =
+    mode === "new_thread"
+      ? `thread-run-${++fake.next}`
+      : (current.threadId ?? `thread-run-${++fake.next}`);
+  fake.runs.set(id, [
+    ...before,
+    { threadId, freshSession: mode === "fresh_session" && before.length > 0, input: request },
+  ]);
+  tasks[at] = {
+    ...current,
+    ...(mode === "new_thread" ? {} : { threadId }),
+    runCount: current.runCount + 1,
+    lastRunStatus: "succeeded",
+  } as ScheduledTask;
+  mc(ctx).emitScheduledTasks([...tasks]);
+}
 
 function task(
   id: string,
@@ -1101,4 +1163,339 @@ step("the editor shows the task's new webhook URL", async (ctx: TasksWorld) => {
   expect(unwrapped(ctx)).not.toContain(ctx.oldHookUrl!);
   expect(statusLine(ctx).kind).toBe("success");
   expect(statusLine(ctx).text).toContain("Webhook URL rotated.");
+});
+
+// --- a refused send keeps its reason (upstream #32115) ---------------------------------------
+
+step("the local time zone of the MC is used for times of day", () => {});
+
+step("a scheduled task requests a fresh session in its bound thread", (ctx: TasksWorld) => {
+  seed(
+    ctx,
+    task("task-fresh", "Check CI", "demo", { threadId: "t1", threadMode: "fresh_session" }),
+  );
+});
+
+// What the MC stores when a due send is refused (`Handoff.too_big/1`, in `lastRunError`).
+const TOO_BIG =
+  "This message does not fit in the model's context window, even in a new conversation: its text takes about 1250 tokens, and 750 of the 1000 are free once the agent has room to work. Shorten it.";
+
+step("the MC refuses the send", async (ctx: TasksWorld) => {
+  const tasks = stored(ctx);
+  tasks[0] = { ...tasks[0]!, lastRunStatus: "failed", lastRunError: TOO_BIG } as ScheduledTask;
+  mc(ctx).emitScheduledTasks([...tasks]);
+  await settle(ctx);
+});
+
+step(
+  "the task's last error still gives the specific reason when reopened",
+  async (ctx: TasksWorld) => {
+    // Leave the page and open it again: the MC's list is read anew.
+    await openTasks(ctx);
+    await pressKey(ctx, "Esc");
+    await settle(ctx);
+    await openTasks(ctx);
+    const lines = words(taskLines(ctx, "Check CI").join(" "));
+    expect(lines).toContain("Last error: This message does not fit in the model's context window");
+    expect(await paneWords(ctx)).toContain("does not fit in the model's context window");
+  },
+);
+
+// --- a new worktree outside Git runs in the project folder (upstream #36821) -------------------
+
+step("a project folder is outside any Git repository", (ctx: TasksWorld) => {
+  ctx.outsideGit = new Set(["demo"]);
+});
+
+step("the user saves a scheduled task requesting a new worktree", async (ctx: TasksWorld) => {
+  await newTask(ctx);
+  // A new task starts in a new worktree.
+  await chooseWorkspace(ctx, "A new worktree");
+  await save(ctx);
+  expect(mc(ctx).callsTo("scheduledTasks.upsert")).toHaveLength(1);
+});
+
+step("the task is saved to run in the project folder", (ctx: TasksWorld) => {
+  expect(savedTask(ctx).workspaceStrategy).toEqual({ type: "root" });
+});
+
+step("its runs start there", async (ctx: TasksWorld) => {
+  // Reopened, the editor says the task runs in the project checkout, and offers no base
+  // branch to make a worktree from.
+  await chooseRow(ctx, "Check Sentry");
+  const page = words(pageText(ctx));
+  expect(page).toContain("Runs in The project checkout");
+  expect(page).not.toContain("Base branch");
+  expect(await paneWords(ctx)).toContain("Runs in The project checkout");
+});
+
+// Upstream #30326: where a task's runs go is chosen in the editor.
+const lastUpsert = (ctx: TasksWorld) =>
+  mc(ctx).callsTo("scheduledTasks.upsert").at(-1)!.payload as Record<string, unknown>;
+
+const DESTINATIONS = {
+  "New thread each run": "new_thread",
+  "One thread": "continue",
+  "One thread, fresh session each run": "fresh_session",
+} as const;
+
+/** Open the destination picker, which lists the ways runs go and the project's threads. */
+async function openDestination(ctx: TasksWorld): Promise<void> {
+  await chooseRow(ctx, "Destination");
+  expect(sectionState(ctx).title).toBe("scheduled tasks · Destination");
+}
+
+step(
+  /^the user creates the task "Check Sentry" with the destination "([^"]+)"$/,
+  async (ctx: TasksWorld, destination: keyof typeof DESTINATIONS) => {
+    await newTask(ctx);
+    // A new task starts with a thread each run.
+    expect(words(pageText(ctx))).toContain("Destination New thread each run");
+    await openDestination(ctx);
+    // The picker lists every way runs go, and what is picked is what the row then says.
+    for (const label of Object.keys(DESTINATIONS)) expect(pageText(ctx)).toContain(label);
+    await chooseRow(ctx, destination);
+    expect(sectionState(ctx).title).toBe("scheduled tasks · new task");
+    expect(words(pageText(ctx))).toContain(`Destination ${destination}`);
+    await save(ctx);
+    expect(lastUpsert(ctx)["threadMode"]).toBe(DESTINATIONS[destination]);
+  },
+);
+
+step("it has run twice", (ctx: TasksWorld) => {
+  const id = savedTask(ctx).id;
+  runTask(ctx, id);
+  runTask(ctx, id);
+  expect(fakeTasks(ctx).runs.get(id)).toHaveLength(2);
+});
+
+/** The task's runs, once the scenario has run it. */
+const runsOf = (ctx: TasksWorld) => fakeTasks(ctx).runs.get(stored(ctx)[0]!.id)!;
+
+step("each run started its own thread", (ctx: TasksWorld) => {
+  const [first, second] = runsOf(ctx);
+  expect(first!.threadId).not.toBe(second!.threadId);
+  expect(stored(ctx)[0]!.threadId).toBeNull();
+});
+
+step(
+  "both runs went into the thread its first run started, in one conversation",
+  (ctx: TasksWorld) => {
+    const [first, second] = runsOf(ctx);
+    expect(second!.threadId).toBe(first!.threadId);
+    expect(String(stored(ctx)[0]!.threadId)).toBe(first!.threadId);
+    expect([first!.freshSession, second!.freshSession]).toEqual([false, false]);
+  },
+);
+
+step("both runs went into that thread, the second starting a fresh session", (ctx: TasksWorld) => {
+  const [first, second] = runsOf(ctx);
+  expect(second!.threadId).toBe(first!.threadId);
+  expect(String(stored(ctx)[0]!.threadId)).toBe(first!.threadId);
+  expect([first!.freshSession, second!.freshSession]).toEqual([false, true]);
+});
+
+// Upstream #31379: a task's thread is moved from its editor, not by deleting the task.
+const THREAD_AT = "2026-05-31T09:00:00.000Z";
+
+step(
+  /^the task "([^"]+)" runs into the thread "([^"]+)" and has run three times$/,
+  (ctx: TasksWorld, title: string, thread: string) => {
+    const threads: Array<[string, string]> = [];
+    fixture(ctx).threads = threads;
+    for (const name of [thread, "Ops log", "Release notes"]) threads.push(["api", name]);
+    // Another project's thread is no destination for this task.
+    threads.push(["web", "Web log"]);
+    fixture(ctx).projects.push("web");
+    seed(
+      ctx,
+      task("task-sentry", title, "api", {
+        threadId: `thread-${thread}`,
+        threadMode: "continue",
+        runCount: 3,
+        lastRunAt: THREAD_AT,
+        schedule: { type: "interval", everyMs: 3_600_000 },
+        prompt: "Look at the new Sentry issues.",
+      }),
+    );
+    fakeTasks(ctx).logs.set(
+      "task-sentry",
+      [3, 2, 1].map((n) => ({
+        id: `run-${n}`,
+        receivedAt: `2026-05-3${n}T09:00:00.000Z`,
+        outcome: "accepted",
+        trigger: "scheduled",
+        detail: null,
+        status: "succeeded",
+        error: null,
+      })) as ScheduledTaskWebhookDelivery[],
+    );
+  },
+);
+
+step(
+  /^the user picks the thread "([^"]+)" in the same project as its destination$/,
+  async (ctx: TasksWorld, thread: string) => {
+    await openTasks(ctx);
+    await chooseRow(ctx, "Check Sentry");
+    expect(words(pageText(ctx))).toContain("Destination One thread: Sentry triage");
+    await openDestination(ctx);
+    // Only this project's threads: the other project's is not offered.
+    expect(pageText(ctx)).toContain(`Thread: ${thread}`);
+    expect(pageText(ctx)).not.toContain("Web log");
+    await chooseRow(ctx, `Thread: ${thread}`);
+    expect(words(pageText(ctx))).toContain(`Destination One thread: ${thread}`);
+    await save(ctx);
+  },
+);
+
+step(/^its next run goes into "([^"]+)"$/, (ctx: TasksWorld, thread: string) => {
+  const saved = savedTask(ctx);
+  expect(lastUpsert(ctx)).toMatchObject({
+    threadId: `thread-${thread}`,
+    threadMode: "continue",
+  });
+  runTask(ctx, saved.id);
+  expect(fakeTasks(ctx).runs.get(saved.id)!.at(-1)!.threadId).toBe(`thread-${thread}`);
+});
+
+step("it keeps its schedule, prompt and three past runs", async (ctx: TasksWorld) => {
+  // The save changed the thread alone; the three runs it ran before are still its log.
+  const saved = stored(ctx)[0]!;
+  expect(saved.schedule).toEqual({ type: "interval", everyMs: 3_600_000 });
+  expect(saved.prompt).toBe("Look at the new Sentry issues.");
+  expect(saved.runCount).toBe(4);
+  await chooseRow(ctx, "Check Sentry");
+  const runs = await recentRuns(ctx);
+  expect(runs.match(/On schedule · Succeeded/g)).toHaveLength(3);
+});
+
+step(
+  /^the destination can be searched among the project's threads or set back to "([^"]+)"$/,
+  async (ctx: TasksWorld, back: string) => {
+    await openDestination(ctx);
+    await chooseRow(ctx, "Filter");
+    await fillField(ctx, "release");
+    // Narrowed to the one match.
+    expect(pageText(ctx)).toContain("Thread: Release notes");
+    expect(pageText(ctx)).not.toContain("Thread: Sentry triage");
+    expect(pageText(ctx)).not.toContain("Thread: Ops log");
+    await chooseRow(ctx, "Filter");
+    await fillField(ctx, "");
+    await chooseRow(ctx, back);
+    expect(words(pageText(ctx))).toContain(`Destination ${back}`);
+    await save(ctx);
+    expect(lastUpsert(ctx)).toMatchObject({
+      threadMode: "new_thread",
+      threadId: null,
+    });
+    expect(stored(ctx)[0]!.threadId).toBeNull();
+  },
+);
+
+// Upstream #15085: a webhook trigger, chosen in the editor, runs the prompt on a request.
+step("a task whose trigger is a webhook", async (ctx: TasksWorld) => {
+  ctx.hostOptions = { ...ctx.hostOptions, origin: ORIGIN };
+  await newTask(ctx);
+  // The trigger is one of the editor's choices, after the timed ones.
+  for (
+    let turn = 0;
+    turn < 4 && !words(pageText(ctx)).includes("Schedule On a webhook");
+    turn += 1
+  ) {
+    await chooseRow(ctx, "Schedule");
+  }
+  expect(words(pageText(ctx))).toContain("Schedule On a webhook");
+  await save(ctx);
+  expect(savedTask(ctx).schedule).toEqual({ type: "webhook" });
+});
+
+step("something sends the task's secret URL a request", async (ctx: TasksWorld) => {
+  const id = stored(ctx)[0]!.id;
+  await chooseRow(ctx, "Check Sentry");
+  await settle(ctx);
+  // The editor shows the secret URL a sender uses; the MC runs the task it reaches, with
+  // the request as the run's input.
+  const url = `${ORIGIN}/hooks/scheduled-tasks/${id}/${fakeTasks(ctx).tokens.get(id)}`;
+  expect(unwrapped(ctx)).toContain(`URL${url}`);
+  expect(await paneWords(ctx)).toContain("Copy URL");
+  runTask(ctx, id, { body: { action: "opened" } });
+});
+
+step("the prompt runs with the request as its input", (ctx: TasksWorld) => {
+  const [run] = runsOf(ctx);
+  expect(run!.input).toEqual({ body: { action: "opened" } });
+  expect(stored(ctx)[0]!.runCount).toBe(1);
+  expect(stored(ctx)[0]!.prompt).toBe("Look at the new Sentry issues.");
+});
+
+// Upstream #22194: the run log says which filter turned a request away.
+const FILTERED = "Filter 2 (body.action) did not match.";
+
+step(
+  /^a webhook task with two filters, the second on "([^"]+)"$/,
+  (ctx: TasksWorld, path: string) => {
+    seed(
+      ctx,
+      task("task-hook", "Triage", "api", {
+        schedule: {
+          type: "webhook",
+          filters: [
+            { path: "headers.x-github-event", op: "equals", value: "pull_request" },
+            { path, op: "equals", value: "opened" },
+          ],
+        },
+        nextRunAt: null,
+        runCount: 0,
+        lastRunStatus: "never",
+      }),
+    );
+  },
+);
+
+step("a request matches the first filter but not the second", (ctx: TasksWorld) => {
+  const hooked = stored(ctx)[0]!;
+  const filters = (
+    hooked.schedule as unknown as { filters: Array<{ path: string; value: string }> }
+  ).filters;
+  const request: Record<string, string> = {
+    "headers.x-github-event": "pull_request",
+    "body.action": "closed",
+  };
+  // The MC logs the first filter that failed, and a filtered request is not a run.
+  const failed = filters.findIndex((filter) => request[filter.path] !== filter.value);
+  expect(failed).toBe(1);
+  fakeTasks(ctx).logs.set("task-hook", [
+    {
+      id: "delivery",
+      receivedAt: SKIPPED_AT,
+      outcome: "filtered",
+      detail: `Filter ${failed + 1} (${filters[failed]!.path}) did not match.`,
+      status: null,
+      error: null,
+    },
+  ] as ScheduledTaskWebhookDelivery[]);
+});
+
+step(
+  /^its delivery is logged as filtered with "([^"]+)"$/,
+  async (ctx: TasksWorld, says: string) => {
+    expect(says).toBe(FILTERED);
+    await openTasks(ctx);
+    await chooseRow(ctx, "Triage");
+    const runs = await recentRuns(ctx);
+    expect(runs).toContain(`Skipped · Filtered · ${localDateTime(new Date(SKIPPED_AT))} ${says}`);
+    await selectRow(ctx, "Delete task");
+    expect(await paneWords(ctx)).toContain("Skipped · Filtered");
+  },
+);
+
+step("it is not counted as a run", async (ctx: TasksWorld) => {
+  const runs = await recentRuns(ctx);
+  // Skipped, not a run of the task: nothing ran and its list row still says it never ran.
+  expect(runs).not.toContain("Webhook ·");
+  expect(stored(ctx)[0]!.runCount).toBe(0);
+  await pressKey(ctx, "Esc");
+  await settle(ctx);
+  expect(words(taskLines(ctx, "Triage").join(" "))).toContain("Never run");
 });

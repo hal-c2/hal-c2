@@ -129,6 +129,24 @@ describe("TUI server update scope gating", () => {
     expect(fake.settings.callsTo("server.updateServer")).toEqual([]);
   });
 
+  it("says why on the status line when the MC rejects a provider update", async () => {
+    const { fake, host } = bootUpdates({
+      sessionScopes: ["orchestration:read", "orchestration:operate", "terminal:operate"],
+    });
+    fake.settings.on("server.updateProvider", () => {
+      throw new Error("The connection to the server was lost.");
+    });
+    await host.settled();
+    await openUpdates(host);
+
+    host.dispatch("section.activate", { id: "provider-local\u0000codex" });
+    await host.settled();
+    expect(host.state.get("status")).toEqual({
+      kind: "error",
+      text: "The connection to the server was lost.",
+    });
+  });
+
   it("keeps manual command copy unblocked even when server-update scopes are missing", async () => {
     const { fake, host, copied } = bootUpdates({
       sessionScopes: ["orchestration:read", "orchestration:operate"],
@@ -144,5 +162,37 @@ describe("TUI server update scope gating", () => {
     await host.settled();
     expect(copied).toEqual(["npx hal-c2@1.4.0"]);
     expect(fake.settings.callsTo("server.updateServer")).toEqual([]);
+  });
+
+  it("asks again on reopening while an earlier opening's read is out, and drops that read's failure", async () => {
+    const { fake, host } = bootUpdates({
+      sessionScopes: ["orchestration:read", "orchestration:operate", "access:write"],
+    });
+    await host.settled();
+    fake.settings.session.hold = true;
+    const before = fake.settings.session.asked;
+    await openUpdates(host);
+    expect(fake.settings.session.asked).toBe(before + 1);
+
+    host.dispatch("section.close");
+    await openUpdates(host);
+    expect(fake.settings.session.asked).toBe(before + 2);
+
+    // The first opening's read fails; the reopened page does not show it.
+    fake.settings.session.refusal = "no";
+    fake.settings.answerSessions(1);
+    await host.settled();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    let page = host.state.get("settingsSection") as TuiSettingsSectionState;
+    expect(pageWords(page)).not.toContain("refused to describe your session");
+    expect(pageWords(page)).toContain("Update");
+
+    // The reopened read's own answer applies.
+    fake.settings.session.refusal = null;
+    fake.settings.answerSessions();
+    await host.settled();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    page = host.state.get("settingsSection") as TuiSettingsSectionState;
+    expect(pageWords(page)).not.toContain("refused to describe your session");
   });
 });

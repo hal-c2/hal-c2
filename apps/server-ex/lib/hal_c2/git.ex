@@ -9,6 +9,9 @@ defmodule HalC2.Git do
   # The process asking whether SSH answers for GitHub (`use_gh_for_github/0`).
   @asking HalC2.Git.GitHubSsh
 
+  # The time limit `bounded/2` gives the runs in its process, and the tag it ends them by.
+  @bound {__MODULE__, :bound}
+
   # How long a caller waits on its run's guard or watcher, which answer at once unless
   # the file system or the scheduler has stalled. A bound keeps the wait out of
   # `HalC2.Credo.WaitsInChangingCode`'s way; a helper past it is killed.
@@ -64,7 +67,7 @@ defmodule HalC2.Git do
   an enumerable of binaries streamed to it),
   `:max_bytes` (default 50 MB; bounds stdout, setting `truncated` past it, while
   stderr keeps its own rolling tail of `:max_bytes` without counting against stdout),
-  `:timeout` (ms; none by default), `:on_stderr` (called
+  `:timeout` (ms; none by default, or `bounded/2`'s), `:on_stderr` (called
   with each chunk of stderr as it arrives), `:on_stdout` (called with each chunk of
   stdout as it arrives, which is then not held: the result's `out` is empty; git is
   stopped once stdout passes `:max_bytes`, no more of it is passed on, and the
@@ -83,6 +86,61 @@ defmodule HalC2.Git do
   """
   @spec run(Path.t(), [String.t()], keyword) :: {:ok, result} | {:error, String.t()}
   def run(cwd, args, opts \\ []) do
+    case {opts[:timeout], Process.get(@bound)} do
+      {nil, {ms, tag}} ->
+        case run_git(cwd, args, Keyword.put(opts, :timeout, ms)) do
+          {:error, {:timeout, reason}} -> throw({tag, reason})
+          result -> result
+        end
+
+      _given ->
+        with {:error, {:timeout, reason}} <- run_git(cwd, args, opts), do: {:error, reason}
+    end
+  end
+
+  @doc """
+  Runs `fun` in place, giving every `run/3` in it that names no `:timeout` of its own
+  `ms`: `{:ok, result}`, or `{:error, "git <command> timed out after <ms> ms"}` once one
+  runs past it, which ends `fun` there. Within another `bounded/2` in the same process,
+  `fun` runs under that one's limit, and a timeout ends the outer one.
+  """
+  @spec bounded(timeout, (-> result)) :: {:ok, result} | {:error, String.t()} when result: var
+  def bounded(ms, fun) do
+    case Process.get(@bound) do
+      {_ms, _tag} ->
+        {:ok, fun.()}
+
+      nil ->
+        tag = make_ref()
+        Process.put(@bound, {ms, tag})
+
+        try do
+          {:ok, fun.()}
+        catch
+          :throw, {^tag, reason} -> {:error, reason}
+        after
+          Process.delete(@bound)
+        end
+    end
+  end
+
+  @doc """
+  Runs a program the caller streams itself, `fun.(argv, env)`, as `run/3` runs git with
+  `:stop_children` and a `:timeout` of `ms`: `argv` is the given one, wrapped, and `env`
+  the entries it must be started with. Once it runs past `ms`, or its caller dies, the
+  program and what it started are stopped. `fun` returns `{:ok, result}` for a run that
+  ended (anything else stops what is left of it); `within/2`'s result.
+  """
+  @spec stopping([String.t()], timeout, ([String.t()], [{String.t(), String.t()}] -> result)) ::
+          {:ok, result} | {:exit, term} | :timeout
+        when result: var
+  def stopping(argv, ms, fun) do
+    stopping_children({__MODULE__, make_ref()}, argv, fn argv, env ->
+      within(ms, fn -> fun.(argv, env) end)
+    end)
+  end
+
+  defp run_git(cwd, args, opts) do
     # A bare repository among a project's files is not opened as the repository of the
     # folder it sits in, as its config and hooks would then run (a repository that is
     # meant is named: `GIT_DIR`). Reads never take the index lock a user's git needs.
@@ -170,9 +228,14 @@ defmodule HalC2.Git do
 
       result =
         case if(key, do: stopping_children(key, argv, run), else: run.(argv, [])) do
-          {:ok, result} -> result
-          {:exit, reason} -> {:error, "git #{command_name(args)} exited: #{inspect(reason)}"}
-          :timeout -> {:error, "git #{command_name(args)} timed out after #{opts[:timeout]} ms"}
+          {:ok, result} ->
+            result
+
+          {:exit, reason} ->
+            {:error, "git #{command_name(args)} exited: #{inspect(reason)}"}
+
+          :timeout ->
+            {:error, {:timeout, "git #{command_name(args)} timed out after #{opts[:timeout]} ms"}}
         end
 
       case watching do

@@ -116,6 +116,9 @@ elif "--resume" in sys.argv and "--fork-session" not in sys.argv:
 if os.environ.get("FAKE_CLAUDE_ARGV_LOG"):
     with open(os.environ["FAKE_CLAUDE_ARGV_LOG"], "a") as f:
         f.write(json.dumps(sys.argv[1:]) + "\n")
+# FAKE_CLAUDE_PROCESS_IDS: background tool ids name the process too (agent-PID-N), unique
+# as Claude Code's are; without it every process numbers its own from agent-1.
+process_ids = f"{os.getpid()}-" if os.environ.get("FAKE_CLAUDE_PROCESS_IDS") else ""
 turn = 0
 session_rules = []  # Bash commands the session allows without asking
 asked_before_plan = False  # a "question first" turn waiting on its answer
@@ -417,9 +420,16 @@ for line in sys.stdin:
                  "commands": [{"name": n, "description": "", "argumentHint": ""} for n in json.loads(os.environ.get("FAKE_CLAUDE_COMMANDS", "[]"))]} if sub == "initialize" else {}
         # FAKE_CLAUDE_MODELS is the JSON list of models it reports (ModelInfo: value,
         # resolvedModel, displayName, description, supportedEffortLevels, ...). Unset, the
-        # reply has no models, as a Claude Code too old to list them answers.
+        # reply has no models, as a Claude Code too old to list them answers. As Claude Code
+        # does, an alias runs the model ANTHROPIC_DEFAULT_<ALIAS>_MODEL names, when set.
         if sub == "initialize" and os.environ.get("FAKE_CLAUDE_MODELS"):
             reply["models"] = json.loads(os.environ["FAKE_CLAUDE_MODELS"])
+            for row in reply["models"]:
+                alias = "OPUS" if row["value"] == "default" else row["value"].upper()
+                named = os.environ.get("ANTHROPIC_DEFAULT_" + alias + "_MODEL")
+                if named:
+                    row["resolvedModel"] = named + ("[1m]" if row["value"] == "default" else "")
+                    row["displayName"] = os.environ.get("ANTHROPIC_DEFAULT_" + alias + "_MODEL_NAME", named)
         # FAKE_CLAUDE_NO_ACCOUNT: an initialize that reports no sign-in.
         if sub == "initialize" and os.environ.get("FAKE_CLAUDE_NO_ACCOUNT"):
             reply.pop("account", None)
@@ -499,7 +509,14 @@ for line in sys.stdin:
             send({"type": "result", "subtype": "error_during_execution", "is_error": True, "terminal_reason": "aborted_streaming", "session_id": session})
         # A steer asking "what model are you?" is answered by the model the session runs now.
         answer = f"I am {running}" if "what model are you?" in steer_text else "steered: " + steer_text
-        send({"type": "assistant", "session_id": session, "message": {"id": "m-steer", "role": "assistant", "content": [{"type": "text", "text": answer}]}})
+        # "cache 1h" or "cache 5m" in a steer: its answer's request reports the cache it wrote,
+        # as a turn's does (below).
+        cached = re.search(r"\bcache (1h|5m)\b", steer_text)
+        if cached:
+            send({"type": "stream_event", "session_id": session, "event": {"type": "message_start", "message": {"id": "m-steer"}}})
+        usage = {"usage": {"input_tokens": 10, "cache_read_input_tokens": 139000, "cache_creation_input_tokens": 940, "output_tokens": 50,
+                           "cache_creation": {f"ephemeral_{cached.group(1)}_input_tokens": 940}}} if cached else {}
+        send({"type": "assistant", "session_id": session, "message": {"id": "m-steer", "role": "assistant", "content": [{"type": "text", "text": answer}], **usage}})
         # The answer names only the steer's prompt, not the one the turn started with.
         send({"type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": session,
               **({"user_message_uuids": [msg["uuid"]]} if msg.get("uuid") else {})})
@@ -526,8 +543,9 @@ for line in sys.stdin:
         send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}o", "role": "assistant", "content": [{"type": "text", "text": "The survey stopped"}]}})
         send({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": "The survey stopped",
               "origin": {"kind": "task-notification"}, "session_id": session})
-        # Then Claude starts the prompt it queued, unless it never runs one for it.
-        if "never start a turn" not in text:
+        # Then Claude starts the prompt it queued, unless it never runs one for it: the
+        # user's message says so, not the history handed over before it.
+        if "never start a turn" not in text.rsplit("</conversation_history>\n\n", 1)[-1]:
             lifecycle("started")
         orphaned = None
     send({"type": "system", "subtype": "init", "session_id": session, "model": running, "permissionMode": mode})
@@ -983,7 +1001,7 @@ for line in sys.stdin:
     # holds the turn's answer until the test lets it end (the gate file "turn-released"
     # in FAKE_CLAUDE_GATE), so messages can queue behind it.
     if "in the background" in text:
-        agent, bash = f"agent-{turn}", f"bash-{turn}"
+        agent, bash = f"agent-{process_ids}{turn}", f"bash-{process_ids}{turn}"
         if "only the command" not in text:
             send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}g", "role": "assistant", "content": [{"type": "tool_use", "id": agent, "name": "Agent", "input": {
                 "description": "Survey the repo", "prompt": "List what is in the repo", "subagent_type": "general-purpose", "run_in_background": True}}]}})
@@ -1168,7 +1186,8 @@ for line in sys.stdin:
         send({"type": "control_request", "request_id": "perm-1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": [
             {"question": "", "header": "", "multiSelect": False, "options": []}]}}})
         continue
-    if "ask" in text:
+    # "task" in a delegated result's taskId is not a request to ask.
+    if "ask" in text and not text.startswith("<delegated_task_result"):
         send({"type": "control_request", "request_id": "perm-1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": [
             {"question": "Which color?", "header": "Color", "multiSelect": False,
              "options": [{"label": "Red", "description": "Warm"}, {"label": "Blue", "description": ""}]}]}}})
@@ -1210,7 +1229,12 @@ for line in sys.stdin:
     for d in ["Hel", "lo from ", "claude"]:
         ev({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": d}})
     ev({"type": "content_block_stop", "index": 0})
-    send({"type": "assistant", "session_id": session, "uuid": f"uuid-{turn}", "message": {"id": f"m{turn}c", "role": "assistant", "content": [{"type": "text", "text": "Hello from claude"}]}})
+    # "cache 1h" or "cache 5m": the answer's request read 139,000 tokens of history from the
+    # prompt cache and wrote the rest to a cache that lasts that long, 140,000 in all.
+    cached = re.search(r"\bcache (1h|5m)\b", text.split("</conversation_history>")[-1])
+    answer = {"usage": {"input_tokens": 10, "cache_read_input_tokens": 139000, "cache_creation_input_tokens": 940, "output_tokens": 50,
+                        "cache_creation": {f"ephemeral_{cached.group(1)}_input_tokens": 940}}} if cached else {}
+    send({"type": "assistant", "session_id": session, "uuid": f"uuid-{turn}", "message": {"id": f"m{turn}c", "role": "assistant", "content": [{"type": "text", "text": "Hello from claude"}], **answer}})
     # "report your usage": the result carries the turn's token usage.
     usage = {"usage": {"input_tokens": 1000, "output_tokens": 50}} if "report your usage" in text else {}
     # FAKE_CLAUDE_CONTEXT_WINDOW: the result's modelUsage reports that window for the model.

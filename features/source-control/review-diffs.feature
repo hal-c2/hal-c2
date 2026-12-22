@@ -801,7 +801,7 @@ Feature: Reviewing working tree and branch changes
     Then the diff tab keeps loading files until the saved scroll position is reachable and restores it
 
   # Upstream #35929: TF400733 throttling fails diffs as rate-limited.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Azure DevOps throttling cannot produce a partial diff
     When Azure DevOps reports TF400733 without an HTTP status while reading a file
     Then the diff fails with a rate limit error instead of showing an empty file change

@@ -13,6 +13,9 @@ defmodule HalC2.Projection.BackgroundWork do
   monitor is as often a dev server or its watchdog as a wait, and only the agent
   knows which, so one holds only when the agent marked it as work it waits on
   (`"awaited"`, `hal_c2_background_wait`); subagents and other tasks always hold.
+
+  A turn still running holds the thread the same way while all it does is wait on
+  another thread: `thread_waits/2`.
   """
 
   import HalC2.Projection.JS, only: [get: 2, json: 1, trim: 1]
@@ -24,6 +27,8 @@ defmodule HalC2.Projection.BackgroundWork do
   @settled ~w(cancelled completed failed interrupted waiting)
   # Commands and monitors, as items and as roster task types: they hold only when awaited.
   @unless_awaited ~w(command_execution dynamic_tool local_bash monitor command)
+  # What a running turn does, as opposed to what it says (text, reasoning, plans) or asks.
+  @work ~w(command_execution compaction dynamic_tool file_change file_search subagent web_search)
 
   @type task :: %{required(String.t()) => String.t()}
 
@@ -72,6 +77,41 @@ defmodule HalC2.Projection.BackgroundWork do
       Enum.uniq_by(roster ++ items, & &1["taskId"])
     end
   end
+
+  @doc """
+  The calls a running `run` is blocked on when all the work it has in flight is waiting
+  on another thread (`hal_c2_thread_wait`, or `delegate_task` in wait mode), as awaited
+  tasks: the thread reads Waiting, not Working, until a call ends or other work starts
+  (upstream #21500). A delegated task's own item in this thread is its child's work,
+  not the run's. Empty otherwise, and for a run not yet running.
+  """
+  @spec thread_waits(map | nil, [map]) :: [task]
+  def thread_waits(%{"status" => "running", "id" => run_id}, turn_items) do
+    work =
+      Enum.filter(
+        turn_items,
+        &(get(&1, "runId") == run_id and get(&1, "type") in @work and
+            get(&1, "status") in @active_statuses and not delegated?(&1))
+      )
+
+    if work != [] and Enum.all?(work, &thread_wait?/1),
+      do: for(item <- work, do: item |> item_task() |> Map.put("awaited", true)),
+      else: []
+  end
+
+  def thread_waits(_run, _turn_items), do: []
+
+  # `HalC2.Orchestration.Delegation`'s item for a task it started.
+  defp delegated?(item), do: String.starts_with?(get(item, "id") || "", "turn-item:subagent:")
+
+  # Providers name an MCP tool with its server in front (`mcp__hal-c2__…`, `hal-c2.…`).
+  defp thread_wait?(%{"type" => "dynamic_tool", "toolName" => name} = item)
+       when is_binary(name) do
+    String.ends_with?(name, "hal_c2_thread_wait") or
+      (String.ends_with?(name, "delegate_task") and match?(%{"mode" => "wait"}, item["input"]))
+  end
+
+  defp thread_wait?(_item), do: false
 
   @doc "The tasks of `derive/1` that hold the thread Working."
   @spec holding([task]) :: [task]

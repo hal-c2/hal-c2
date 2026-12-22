@@ -1484,8 +1484,8 @@ defmodule HalC2.OrchestrationTest do
             {"thread.interaction-mode.set", %{"interactionMode" => "plan"}},
             {"thread.runtime-mode.set", %{"runtimeMode" => "approval-required"}},
             {"thread.pin", %{"orderKey" => "a0"}},
-            {"thread.visit", %{"visitedAt" => "2026-09-23T12:00:00.000Z"}},
-            {"thread.visit", %{"visitedAt" => "2026-09-23T11:00:00.000Z"}},
+            {"thread.visit", %{"visitedAt" => "2099-09-23T12:00:00.000Z"}},
+            {"thread.visit", %{"visitedAt" => "2099-09-23T11:00:00.000Z"}},
             {"thread.archive", %{}}
           ] do
         {:ok, _} =
@@ -1498,11 +1498,61 @@ defmodule HalC2.OrchestrationTest do
                "runtimeMode" => "approval-required",
                "pinOrderKey" => "a0",
                "pinnedAt" => pinned,
-               "lastVisitedAt" => "2026-09-23T12:00:00.000Z",
+               "lastVisitedAt" => "2099-09-23T12:00:00.000Z",
                "archivedAt" => archived
              } = StreamState.get(current(thread_id), "thread")[thread_id]
 
       assert is_binary(pinned) and is_binary(archived)
+    end
+
+    # A newer turn running does not hide the one that finished before it.
+    test "marking a thread unread while a newer turn runs reads back to the finished one" do
+      thread_id = launch("list the files")
+      state = await_run(thread_id, "completed")
+      [finished] = StreamState.list(state, "run")
+
+      running =
+        Map.merge(finished, %{
+          "id" => "run-newer-#{System.unique_integer([:positive])}",
+          "ordinal" => finished["ordinal"] + 1,
+          "status" => "running",
+          "completedAt" => nil
+        })
+
+      {:ok, _} =
+        HalC2.Streams.commit(thread_id, :thread, [{"run", running["id"], %{"s" => running}}])
+
+      assert {:ok, _} =
+               Orchestration.dispatch(%{"type" => "thread.mark-unread", "threadId" => thread_id})
+
+      assert thread(thread_id)["lastVisitedAt"] ==
+               HalC2.Projection.JS.iso(HalC2.Projection.JS.epoch_ms(finished["completedAt"]) - 1)
+    end
+
+    # A run held and cancelled before it started has a `completedAt` no client shows.
+    test "marking a thread unread passes over a run cancelled before it started" do
+      thread_id = launch("list the files")
+      state = await_run(thread_id, "completed")
+      [finished] = StreamState.list(state, "run")
+      later = HalC2.Projection.JS.epoch_ms(finished["completedAt"]) + 60_000
+
+      held =
+        Map.merge(finished, %{
+          "id" => "run-held-#{System.unique_integer([:positive])}",
+          "ordinal" => finished["ordinal"] + 1,
+          "status" => "cancelled",
+          "queueHeld" => true,
+          "startedAt" => nil,
+          "completedAt" => HalC2.Projection.JS.iso(later)
+        })
+
+      {:ok, _} = HalC2.Streams.commit(thread_id, :thread, [{"run", held["id"], %{"s" => held}}])
+
+      assert {:ok, _} =
+               Orchestration.dispatch(%{"type" => "thread.mark-unread", "threadId" => thread_id})
+
+      assert thread(thread_id)["lastVisitedAt"] ==
+               HalC2.Projection.JS.iso(HalC2.Projection.JS.epoch_ms(finished["completedAt"]) - 1)
     end
 
     test "an access change names the version of the rows that holds it" do
@@ -2807,6 +2857,24 @@ defmodule HalC2.OrchestrationTest do
       assert %{"text" => "hello"} = StreamState.get(current(thread_id), "message")[message_id]
     end
 
+    # A claimed document carries its text beside it (`<id>.docx.txt`), which goes with it.
+    test "an edit of a run that is no longer queued gives a document's copy and its text back" do
+      thread_id = launch("hello")
+      state = await_run(thread_id, "completed")
+      [%{"id" => run_id}] = runs(state)
+      upload = pending_document_upload()
+      before = attachment_files()
+
+      {:ok, _} =
+        queue_command("queued-run.edit", thread_id, run_id, %{
+          "text" => "too late",
+          "attachments" => [upload]
+        })
+
+      assert attachment_files() -- before == []
+      assert File.regular?(HalC2.Attachments.path(upload) <> ".txt")
+    end
+
     test "a queued message edited past 120,000 characters is folded, its file joining the others" do
       thread_id = launch("wait for it")
       _ = await_run(thread_id, "running")
@@ -3722,6 +3790,54 @@ defmodule HalC2.OrchestrationTest do
       assert restart["userMessageId"] == "m2"
       refute Map.has_key?(restart, "steeredByRunId")
     end
+  end
+
+  # What a session with no runtime left (one killed without its terminate/2) leaves
+  # running ends as it is released (hal-c2#3504), less the work that is not its to end:
+  # a monitor that runs for the life of a session, and a task the thread delegated,
+  # which runs on in its own thread.
+  test "releasing a dead session ends its tools, not its persistent monitors or delegated tasks" do
+    {thread_id, run_id} = recorded_run("completed")
+    :ok = HalC2.Shell.subscribe(self())
+    running = &Map.merge(%{"id" => &1, "runId" => run_id, "status" => "running"}, &2)
+
+    items = [
+      running.("bg-command", %{"type" => "command_execution", "input" => "npm run dev"}),
+      running.("bg-tool", %{"type" => "dynamic_tool", "input" => %{"command" => "watch"}}),
+      running.("bg-monitor", %{"type" => "dynamic_tool", "input" => %{"persistent" => true}}),
+      running.("bg-delegated", %{"type" => "subagent", "nodeId" => "task-delegated"})
+    ]
+
+    delegated = %{
+      "id" => "task-delegated",
+      "origin" => "app_owned",
+      "status" => "running",
+      "childThreadId" => "thread-delegated-child"
+    }
+
+    {:ok, _} =
+      HalC2.Streams.commit(
+        thread_id,
+        :thread,
+        [{"subagent", "task-delegated", %{"s" => delegated}}] ++
+          for(item <- items, do: {"turn-item", item["id"], %{"s" => item}})
+      )
+
+    await_shell_row(thread_id, &(length(&1["runningBackgroundTasks"] || []) == 3))
+    assert :ok = Orchestration.release_session(thread_id)
+    await_shell_row(thread_id, &(length(&1["runningBackgroundTasks"]) == 1))
+
+    statuses =
+      for item <- StreamState.list(current(thread_id), "turn-item"),
+          into: %{},
+          do: {item["id"], item["status"]}
+
+    assert statuses == %{
+             "bg-command" => "interrupted",
+             "bg-tool" => "interrupted",
+             "bg-monitor" => "running",
+             "bg-delegated" => "running"
+           }
   end
 
   describe "Codex background terminals" do
@@ -6878,9 +6994,24 @@ defmodule HalC2.OrchestrationTest do
   # writes, so that message closes it once the agent gets it; a message the MC or
   # another agent sends does not.
   test "only a message the user writes closes the questions asked in the background" do
-    thread_id = launch("hello")
-    state = await_run(thread_id, "completed")
-    [%{"id" => run_id}] = StreamState.list(state, "run")
+    # The MC's resume at a usage limit's reset is sent as the user. It continues a run
+    # held at the limit with the resume chosen (the MC refuses one no such hold stands
+    # behind), chosen before the question was asked: none is armed over a pending one.
+    thread_id = launch("usage limit")
+    state = await_run(thread_id, "failed")
+    shell = HalC2.Projection.Shell.thread_shell(state)
+    assert %{"lastErrorClass" => "usage_limit", "latestRunId" => stopped} = shell
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.metadata.update",
+        "threadId" => thread_id,
+        "limitRecovery" => %{
+          "runId" => stopped,
+          "resetAt" => shell["usageLimitResetAt"],
+          "autoResume" => true
+        }
+      })
 
     {:ok, _} =
       HalC2.Streams.commit(thread_id, :thread, [
@@ -6909,31 +7040,32 @@ defmodule HalC2.OrchestrationTest do
     request = fn -> StreamState.get(current(thread_id), "runtime-request")["q1"] end
 
     {:ok, _} =
+      send_message(thread_id, "m-limit", "hello", %{
+        "usageLimitContinuationOfRunId" => stopped,
+        "createdBy" => "user",
+        "creationSource" => "server"
+      })
+
+    _ = await_statuses(thread_id, ["failed", "completed"])
+    assert %{"status" => "pending"} = request.()
+
+    {:ok, _} =
       send_message(thread_id, "m-agent", "hello", %{
         "senderThreadId" => "thread-elsewhere",
         "createdBy" => "agent",
         "creationSource" => "mcp"
       })
 
-    _ = await_statuses(thread_id, ["completed", "completed"])
-
-    {:ok, _} =
-      send_message(thread_id, "m-limit", "hello", %{
-        "usageLimitContinuationOfRunId" => run_id,
-        "createdBy" => "user",
-        "creationSource" => "server"
-      })
-
-    _ = await_statuses(thread_id, ["completed", "completed", "completed"])
+    _ = await_statuses(thread_id, ~w(failed completed completed))
     assert %{"status" => "pending"} = request.()
 
     # Nor does one the provider never takes: the agent did not get it.
     {:ok, _} = send_message(thread_id, "m-refused", "refuse to start")
-    _ = await_statuses(thread_id, ~w(completed completed completed failed))
+    _ = await_statuses(thread_id, ~w(failed completed completed failed))
     assert %{"status" => "pending"} = request.()
 
     {:ok, _} = send_message(thread_id, "m-user", "hello")
-    _ = await_statuses(thread_id, ~w(completed completed completed failed completed))
+    _ = await_statuses(thread_id, ~w(failed completed completed failed completed))
 
     _ =
       await_state(
@@ -7092,6 +7224,22 @@ defmodule HalC2.OrchestrationTest do
       "mimeType" => "image/png",
       "sizeBytes" => byte_size(png)
     }
+  end
+
+  # An uploaded, not yet sent, document, its text read as it was stored.
+  defp pending_document_upload do
+    bytes = HalC2.Test.Documents.docx(HalC2.Test.Documents.docx_paragraph("Launch on Friday"))
+
+    {:ok, %{"attachmentId" => id, "relativeUrl" => "/api/attachments/upload/" <> token}} =
+      HalC2.Attachments.create_upload_url(%{
+        "type" => "file",
+        "name" => "plan.docx",
+        "mimeType" => "application/octet-stream",
+        "sizeBytes" => byte_size(bytes)
+      })
+
+    :ok = HalC2.Attachments.store(token, bytes)
+    %{"type" => "file", "id" => id, "name" => "plan.docx", "sizeBytes" => byte_size(bytes)}
   end
 
   # A pasted text a client folded and uploaded, as the desktop does with a long paste.

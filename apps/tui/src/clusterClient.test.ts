@@ -235,6 +235,79 @@ describe("makeClusterClient", () => {
     desktop.pushShell(shell([], [{ id: "alpha" }]));
 
     expect(rows(last())).toEqual(["alpha@desktop"]);
+    expect(last().movedAway).toEqual([]);
+  });
+
+  it("Given a thread that moved to a machine with no client here, then it is not listed but where it went is kept", async () => {
+    const { laptop, desktop, last } = await clustered();
+    // The cluster has renamed the machine since: it is named as the cluster names it now.
+    const movedTo = { label: "old-server", environmentId: "env-server" };
+
+    laptop.pushShell(shell([], [{ id: "alpha", movedTo }, { id: "beta" }]));
+    desktop.pushShell(shell([], []));
+
+    expect(rows(last())).toEqual(["beta@laptop"]);
+    expect<unknown>(last().movedAway).toEqual([
+      { id: "alpha", movedTo: { label: "server", environmentId: "env-server" } },
+    ]);
+  });
+
+  it("Given a thread that moved on again, then where it went last is kept", async () => {
+    const { laptop, desktop, last } = await clustered();
+
+    laptop.pushShell(
+      shell([], [{ id: "alpha", movedTo: { label: "desktop", environmentId: "env-desktop" } }]),
+    );
+    desktop.pushShell(
+      shell([], [{ id: "alpha", movedTo: { label: "server", environmentId: "env-server" } }]),
+    );
+
+    expect(rows(last())).toEqual([]);
+    expect<unknown>(last().movedAway).toEqual([
+      { id: "alpha", movedTo: { label: "server", environmentId: "env-server" } },
+    ]);
+  });
+
+  it("Given a thread that moved and was deleted where it went, then nothing says it lives on", async () => {
+    const { laptop, desktop, last } = await clustered();
+
+    laptop.pushShell(
+      shell([], [{ id: "alpha", movedTo: { label: "desktop", environmentId: "env-desktop" } }]),
+    );
+    desktop.pushShell(shell([], []));
+
+    expect(rows(last())).toEqual([]);
+    expect(last().movedAway).toEqual([]);
+  });
+
+  it("Given a thread that moved to a machine still loading its list, then where it went is kept and the machine is online", async () => {
+    const { laptop, last } = await clustered();
+
+    laptop.pushShell(
+      shell([], [{ id: "alpha", movedTo: { label: "desktop", environmentId: "env-desktop" } }]),
+    );
+
+    // The desktop is connected but has sent no list yet: a link says it is loading (conversation.ts).
+    expect<unknown>(last().movedAway).toEqual([
+      { id: "alpha", movedTo: { label: "desktop", environmentId: "env-desktop" } },
+    ]);
+    expect(last().machines?.find(({ id }) => id === "env-desktop")?.online).toBe(true);
+  });
+
+  it("Given a machine on its own that a thread left, then the thread is not listed but where it went is kept", async () => {
+    const laptop = machine("laptop", () => cluster([]));
+    const client = makeClusterClient(laptop.client, () => {
+      throw new Error("no member to connect to");
+    });
+    const shells: OrchestrationShellSnapshot[] = [];
+    client.subscribeShell((snapshot) => shells.push(snapshot));
+    await client.clusterStatus();
+
+    const movedTo = { label: "desktop", environmentId: "env-desktop" };
+    laptop.pushShell(shell([], [{ id: "alpha", movedTo }, { id: "beta" }]));
+
+    expect<unknown>(shells.at(-1)!.threads.map((thread) => thread.id)).toEqual(["beta"]);
+    expect<unknown>(shells.at(-1)!.movedAway).toEqual([{ id: "alpha", movedTo }]);
   });
 
   it("Given threads on two machines, when one is acted on, then its own machine is asked", async () => {

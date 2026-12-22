@@ -84,6 +84,8 @@ export const SidebarAutoSettleAfterDays = Schema.Number.check(
   }),
 );
 export type SidebarAutoSettleAfterDays = typeof SidebarAutoSettleAfterDays.Type;
+export const IdleCompactionMode = Schema.Literals(["onReturn", "beforeCacheExpires", "off"]);
+export type IdleCompactionMode = typeof IdleCompactionMode.Type;
 const DEFAULT_SIDEBAR_AUTO_SETTLE_AFTER_DAYS: SidebarAutoSettleAfterDays = 3;
 export const MIN_GLASS_OPACITY = 40;
 export const MAX_GLASS_OPACITY = 100;
@@ -965,6 +967,13 @@ export const ServerSettings = Schema.Struct({
   ),
   snoozeLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   autoResumeLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /**
+   * When a long idle Claude thread compacts: on the user's next send, before its prompt
+   * cache expires, or never. A Claude instance's `idleCompaction` config overrides it.
+   */
+  idleCompaction: IdleCompactionMode.pipe(Schema.withDecodingDefault(Effect.succeed("onReturn"))),
+  /** The on/off switch `idleCompaction` replaced, kept for older clients: on is "beforeCacheExpires". */
+  compactIdleThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   sidebarAutoSettleOnMerge: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /** Whether settling inactive threads spares those with a pull request. */
   sidebarAutoSettleKeepPullRequests: Schema.Boolean.pipe(
@@ -1281,6 +1290,8 @@ export const ServerSettingsPatch = Schema.Struct({
   sidebarShowSettledPluginThreads: Schema.optionalKey(Schema.Boolean),
   autoResumeLimitedThreads: Schema.optionalKey(Schema.Boolean),
   snoozeLimitedThreads: Schema.optionalKey(Schema.Boolean),
+  idleCompaction: Schema.optionalKey(IdleCompactionMode),
+  compactIdleThreads: Schema.optionalKey(Schema.Boolean),
   backgroundActivity: Schema.optionalKey(
     Schema.Struct({
       schemaVersion: Schema.optionalKey(Schema.Literal(1)),

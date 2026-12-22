@@ -1152,3 +1152,38 @@ step(
     expectColour((await cellAt(ctx, at.x, at.y)).span.fg, THEME.dim);
   },
 );
+
+// --- A message on its way until its MC takes it
+
+step("the user sends it before the MC answers", async (ctx: ComposerWorld) => {
+  let release!: () => void;
+  const answered = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  ctx.releaseSend = release;
+  ctx.cleanups.push(() => release());
+  ctx.fake!.override("sendReply", () => answered.then(() => undefined));
+  // The host does not settle while the send is out: settle only draws.
+  ctx.held = (ctx.held ?? 0) + 1;
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+  expect(callsTo(ctx, "sendReply")).toHaveLength(1);
+});
+
+step("the thread says the message is sending", async (ctx: World) => {
+  await settle(ctx);
+  expect(geometry(findObject(ctx, "sendingIndicator")).visible).toBe(true);
+  expect(await snapshot(ctx)).toContain("Sending…");
+});
+
+step("the MC takes the message", async (ctx: ComposerWorld) => {
+  ctx.releaseSend!();
+  ctx.held = (ctx.held ?? 1) - 1;
+  await settle(ctx);
+});
+
+step("the thread no longer says the message is sending", async (ctx: World) => {
+  await settle(ctx);
+  expect(geometry(findObject(ctx, "sendingIndicator")).visible).toBe(false);
+  expect(await snapshot(ctx)).not.toContain("Sending…");
+});

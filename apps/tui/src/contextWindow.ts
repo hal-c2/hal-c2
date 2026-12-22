@@ -12,8 +12,10 @@ export interface ContextWindowSnapshot {
   readonly remainingTokens: number | null;
   /** 0–100, or null when the max isn't known. */
   readonly usedPercentage: number | null;
-  /** Where the provider compacts by itself (`autoCompactThreshold`), or null when it did not say. */
-  readonly compactsAt: number | null;
+  /** Where the provider compacts on its own, when that is before the window's end. */
+  readonly autoCompactThreshold: number | null;
+  /** What the latest run processed, when the provider counted it (Cursor's ACP usage). */
+  readonly totals: { input: number; cached: number; output: number } | null;
 }
 
 function asFiniteNumber(value: unknown): number | null {
@@ -39,8 +41,30 @@ export function deriveContextWindow(
     const remainingTokens =
       maxTokens !== null ? Math.max(0, Math.round(maxTokens - usedTokens)) : null;
     const threshold = asFiniteNumber(payload?.autoCompactThreshold);
-    const compactsAt = threshold !== null && threshold > 0 ? threshold : null;
-    return { usedTokens, maxTokens, remainingTokens, usedPercentage, compactsAt };
+    // A threshold at or past the window's end is no compaction point; with no known
+    // window there is nothing to compare it against, so it stands.
+    const autoCompactThreshold =
+      threshold !== null && threshold > 0 && (maxTokens === null || threshold < maxTokens)
+        ? threshold
+        : null;
+    const input = asFiniteNumber(payload?.inputTokens);
+    const output = asFiniteNumber(payload?.outputTokens);
+    const totals =
+      input === null && output === null
+        ? null
+        : {
+            input: input ?? 0,
+            cached: asFiniteNumber(payload?.cachedInputTokens) ?? 0,
+            output: output ?? 0,
+          };
+    return {
+      usedTokens,
+      maxTokens,
+      remainingTokens,
+      usedPercentage,
+      autoCompactThreshold,
+      totals,
+    };
   }
   return null;
 }
@@ -62,16 +86,27 @@ export function meterBar(percentage: number | null, cells = 10): string {
   return "▓".repeat(filled) + "░".repeat(cells - filled);
 }
 
-/** "▓▓▓░░ 72% · 144k/200k" or "144k used" when the max is unknown. */
+/**
+ * "▓▓▓░░ 72% · 144k/200k" or "144k used" when the max is unknown, then
+ * " · compacts ~617k" where the provider says it compacts before the end, then the
+ * run's " · in … · cached … · out …" totals when the provider counted them.
+ */
 export function formatContextWindow(snapshot: ContextWindowSnapshot): string {
-  if (snapshot.maxTokens === null || snapshot.usedPercentage === null) {
-    return `${formatTokens(snapshot.usedTokens)} used`;
-  }
-  const percent = Math.round(snapshot.usedPercentage);
-  return `${meterBar(snapshot.usedPercentage, 8)} ${percent}% · ${formatTokens(snapshot.usedTokens)}/${formatTokens(snapshot.maxTokens)}`;
+  const fill = formatFill(snapshot);
+  const totals = snapshot.totals;
+  return totals === null
+    ? fill
+    : `${fill} · in ${formatTokens(totals.input)} · cached ${formatTokens(totals.cached)} · out ${formatTokens(totals.output)}`;
 }
 
-/** "compacts at 617k", or null when the provider did not say where it compacts. */
-export function formatCompaction(snapshot: ContextWindowSnapshot): string | null {
-  return snapshot.compactsAt === null ? null : `compacts at ${formatTokens(snapshot.compactsAt)}`;
+function formatFill(snapshot: ContextWindowSnapshot): string {
+  const compacts =
+    snapshot.autoCompactThreshold === null
+      ? ""
+      : ` · compacts ~${formatTokens(snapshot.autoCompactThreshold)}`;
+  if (snapshot.maxTokens === null || snapshot.usedPercentage === null) {
+    return `${formatTokens(snapshot.usedTokens)} used${compacts}`;
+  }
+  const percent = Math.round(snapshot.usedPercentage);
+  return `${meterBar(snapshot.usedPercentage, 8)} ${percent}% · ${formatTokens(snapshot.usedTokens)}/${formatTokens(snapshot.maxTokens)}${compacts}`;
 }

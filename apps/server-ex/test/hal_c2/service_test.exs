@@ -53,6 +53,7 @@ defmodule HalC2.ServiceTest do
              "loginctl enable-linger --no-ask-password " <> _,
              "systemctl --user daemon-reload",
              "systemctl --user enable hal-c2.service",
+             "systemctl --user reset-failed hal-c2.service",
              "systemctl --user restart --no-block hal-c2.service"
            ] = Storage.service_calls(log)
   end
@@ -145,6 +146,34 @@ defmodule HalC2.ServiceTest do
     assert SystemdUnit.values(unit, "Type") == ["notify"]
     assert SystemdUnit.values(unit, "NotifyAccess") == ["all"]
     assert SystemdUnit.values(unit, "TimeoutStartSec") == ["infinity"]
+  end
+
+  test "the local network is chosen on each install, and an install without it ends it" do
+    {:ok, %{"unitPath" => path, "localNetwork" => true, "current" => true}} =
+      Service.install(nil, lan: true)
+
+    assert "HAL_C2_MC_HOST=0.0.0.0" in SystemdUnit.values(File.read!(path), "Environment")
+
+    {:ok, %{"localNetwork" => false, "current" => true}} = Service.install()
+    refute File.read!(path) =~ "HAL_C2_MC_HOST"
+  end
+
+  # Upstream #36359: a unit systemd stopped restarting starts again once repaired.
+  test "a restart starts a unit systemd throttled", %{log: log} do
+    {:ok, _} = Service.install()
+    Storage.service_state(log, "active", false)
+    Storage.service_state(log, "start-limit-hit", true)
+
+    assert Service.restart() == {:ok, true}
+    assert Service.status()["problems"] == []
+  end
+
+  test "only install takes --lan and --no-start" do
+    for verb <- ~w(status restart uninstall), flag <- ~w(--lan --no-start) do
+      assert {:error, "usage: " <> _} = Service.command([verb, flag])
+    end
+
+    refute Service.status()["installed"]
   end
 
   # The programs a leaving MC kept, under the home it runs on now.

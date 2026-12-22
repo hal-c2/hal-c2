@@ -10,6 +10,7 @@ import {
   thread,
 } from "../../features/support/fakeClient.ts";
 import type { OrchestrationShellSnapshot } from "../connection.ts";
+import { LEADER_ACTIONS } from "../keymap.ts";
 import { createHost } from "./host.ts";
 
 const NOW = "2026-07-14T00:00:00.000Z";
@@ -66,6 +67,16 @@ describe("createHost", () => {
     host.dispatch("sidebar.filter.cancel");
     expect(get("sidebar").active).toHaveLength(2);
     expect(get("sidebar").filter).toBe("");
+  });
+
+  it("gives options without descriptions one row each, so every leader chord shows", () => {
+    const { host, connect, get } = boot();
+    connect();
+    host.dispatch("leader.open");
+    expect(get("mode")).toBe("leader");
+    // Two rows an option would window the leader's chords to half the overlay on 40 rows.
+    expect(get("select").rows).toHaveLength(LEADER_ACTIONS.length);
+    host.destroy();
   });
 
   it("collapses the docked list and follows resizes", () => {
@@ -142,6 +153,50 @@ describe("createHost", () => {
     const drawn = get("timeline");
     emitShell(rows);
     expect(get("timeline")).toBe(drawn);
+    host.destroy();
+  });
+
+  it("opens the thread a reply links to, and says when it is gone", () => {
+    const { host, connect, emitShell, emitThread, get } = boot();
+    connect();
+    const row = { updatedAt: NOW, session: null, latestTurn: null };
+    emitShell(
+      shell([
+        { id: "t1", projectId: "p1", title: "Thread one", ...row },
+        { id: "t2", projectId: "p1", title: "Write docs", ...row },
+      ] as unknown as OrchestrationShellSnapshot["threads"]),
+    );
+    host.dispatch("thread.open", { key: "local:t1" });
+    const reply = (id: string, text: string) => ({
+      id,
+      role: "assistant",
+      text,
+      createdAt: NOW,
+      updatedAt: NOW,
+      streaming: false,
+      turnId: null,
+    });
+    emitThread({
+      ...thread(),
+      messages: [
+        reply("m1", "See [Write docs](hal-c2://thread/env-other/t2)."),
+        reply("m2", "And [Old work](hal-c2://thread/env-other/t9)."),
+      ],
+    } as never);
+    const linked = (get("timeline").items as Array<{ lines: Array<any> }>)
+      .flatMap((item) => item.lines)
+      .filter((line) => line.action === "link.open");
+    expect(linked.map((line) => line.payload.url)).toEqual([
+      "hal-c2://thread/env-other/t2",
+      "hal-c2://thread/env-other/t9",
+    ]);
+
+    host.dispatch("link.open", linked[1].payload);
+    expect(get("status")).toMatchObject({ text: "Thread no longer available." });
+    expect(get("page")).toMatchObject({ kind: "thread", title: "Thread one" });
+
+    host.dispatch("link.open", linked[0].payload);
+    expect(get("sidebar").activeThreadKey).toBe("local:t2");
     host.destroy();
   });
 
@@ -292,6 +347,66 @@ describe("createHost", () => {
   });
 });
 
+// The model picker shows its search field once it has models to search, and keeps it
+// while a search finds none (clearing the query needs the field).
+describe("model picker search field", () => {
+  /** A macrotask turn runs every promise already settled. */
+  const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+  const open = async (listModels: () => Promise<unknown>) => {
+    const fake = fakeClient({ detail: thread() });
+    fake.override("listModels", listModels as never);
+    const host = createHost({
+      client: fake.client,
+      size: { columns: 140, rows: 40 },
+      log: () => {},
+      now: () => NOW,
+    });
+    fake.connect();
+    await settle();
+    host.dispatch("composer.modelPicker.toggle");
+    return { host, select: () => host.state.get("select") as any };
+  };
+
+  it("is not searchable while the models load", async () => {
+    const { host, select } = await open(() => new Promise(() => {}));
+    expect(select()).toMatchObject({ kind: "model", status: "loading", searchable: false });
+    host.destroy();
+  });
+
+  it("is not searchable when listing the models failed", async () => {
+    const { host, select } = await open(() => Promise.reject(new Error("offline")));
+    await settle();
+    expect(select()).toMatchObject({ kind: "model", status: "error", searchable: false });
+    host.destroy();
+  });
+
+  it("is not searchable when there are no models", async () => {
+    const { host, select } = await open(async () => []);
+    await settle();
+    expect(select()).toMatchObject({ kind: "model", status: "empty", searchable: false });
+    host.destroy();
+  });
+
+  it("stays searchable when a search finds nothing", async () => {
+    const { host, select } = await open(async () => [
+      {
+        instanceId: "codex",
+        model: "gpt-5",
+        label: "GPT-5",
+        providerLabel: "Codex",
+        capabilities: null,
+      },
+    ]);
+    await settle();
+    expect(select()).toMatchObject({ status: "ready", searchable: true });
+    host.dispatch("select.query.set", { query: "zzz" });
+    expect(select()).toMatchObject({ status: "empty", query: "zzz", searchable: true });
+    host.dispatch("select.query.set", { query: "" });
+    expect(select()).toMatchObject({ status: "ready", query: "", searchable: true });
+    host.destroy();
+  });
+});
+
 // features/settings/agent-sandbox.feature: the composer says when the thread's
 // project runs its agents in the sandbox, as the MC that owns the project names it
 // on its row, and follows it back off.
@@ -383,6 +498,63 @@ describe("command palette titles", () => {
     expect((get("palette").commands as Array<{ title: string }>).map((c) => c.title)).toContain(
       "Change theme",
     );
+    host.destroy();
+  });
+});
+
+// features/timeline/scrolling-and-links.feature, "The user cites part of a reply": a quote
+// is a chip on the prompt that can be taken off, and its comment cleared.
+describe("quotes in the prompt", () => {
+  const quoted = async () => {
+    const booted = boot();
+    booted.connect();
+    booted.emitThread({
+      ...thread(),
+      messages: [
+        { id: "m1", role: "assistant", text: "First. Second.", turnId: null, streaming: false },
+      ],
+    } as never);
+    await booted.host.idle();
+    booted.host.dispatch("reply.cite");
+    booted.host.dispatch("select.choose", { index: 0 });
+    booted.host.dispatch("select.choose", { index: 0 });
+    await booted.host.settled();
+    return booted;
+  };
+  const chips = (get: (key: string) => any) => get("composer").citations;
+
+  it("takes a chip off by its id and leaves the others", async () => {
+    const { host, get } = await quoted();
+    host.dispatch("reply.cite");
+    host.dispatch("select.choose", { index: 0 });
+    host.dispatch("select.choose", { index: 1 });
+    await host.settled();
+    const [first, second] = chips(get);
+    expect(chips(get)).toHaveLength(2);
+    host.dispatch("composer.citation.remove", { id: first.id });
+    expect(chips(get).map((chip: { id: string }) => chip.id)).toEqual([second.id]);
+    host.destroy();
+  });
+
+  it("comments on and removes the last quote from the palette, with no id", async () => {
+    const { host, get } = await quoted();
+    host.dispatch("citation.comment");
+    host.dispatch("ask.submit", { text: "Why?" });
+    expect(chips(get)[0]).toMatchObject({ commented: true });
+    host.dispatch("composer.citation.remove");
+    expect(chips(get)).toHaveLength(0);
+    host.destroy();
+  });
+
+  it("clears the comment of a quote with an empty one", async () => {
+    const { host, get } = await quoted();
+    const [chip] = chips(get);
+    host.dispatch("citation.comment", { id: chip.id });
+    host.dispatch("ask.submit", { text: "Is this rounded?" });
+    expect(chips(get)[0]).toMatchObject({ id: chip.id, commented: true });
+    host.dispatch("citation.comment", { id: chip.id });
+    host.dispatch("ask.submit", { text: "" });
+    expect(chips(get)[0]).toMatchObject({ id: chip.id, commented: false });
     host.destroy();
   });
 });

@@ -103,3 +103,27 @@ export function modelButtonName(model: NamedModel, driver: string | null | undef
     model.subProvider,
   );
 }
+
+/** A model name without its `[...]` suffix (`claude-opus-5-5[1m]`). */
+const unsuffixed = (name: string): string => name.replace(/\s*\[[^\]]*\]$/, "");
+
+/** A model name without its case, its `[...]` suffix or its release date (`-20251001`). */
+const plainModel = (name: string): string =>
+  unsuffixed(name.trim())
+    .toLowerCase()
+    .replace(/[-@]\d{8}$/, "");
+
+/**
+ * The model a run's provider reported answering on, when that says more than the
+ * pick: the version an alias such as `opus` runs, what `auto` chose, or another
+ * model. Null when it reported none or the same model, dated or suffixed, as the MC's
+ * AppliedModel reads them. Named without its suffix.
+ */
+export function servedModelName(
+  picked: string | null | undefined,
+  applied: string | null | undefined,
+): string | null {
+  const reported = applied?.trim() ?? "";
+  if (reported === "" || plainModel(reported) === plainModel(picked ?? "")) return null;
+  return unsuffixed(reported);
+}

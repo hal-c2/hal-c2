@@ -502,14 +502,14 @@ Feature: Scheduled tasks
     Then the description of "bindToCurrentThread" explains that omitting it binds to the current thread only for the thread's own project and otherwise starts a new thread per run
 
   # Upstream #32115: retain scheduled dispatch refusal reasons.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A scheduled send keeps the reason it was refused
     Given a scheduled task requests a fresh session in its bound thread
     When the MC refuses the send
     Then the task's last error still gives the specific reason when reopened
 
   # Upstream #36821: scheduled tasks in a non-Git project run in its folder instead of failing.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Scheduled tasks outside Git run in the project folder
     Given a project folder is outside any Git repository
     When the user saves a scheduled task requesting a new worktree

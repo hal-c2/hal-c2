@@ -47,11 +47,7 @@ defmodule HalC2.Orchestration.TurnWatch do
   The calling process drives run `run_id` of `thread_id` until `release/1`. Returns
   once the claim is in place, so a stop that sees the run running sees it driven.
   """
-  def claim(thread_id, run_id) do
-    GenServer.call(__MODULE__, {:claim, self(), thread_id, run_id})
-  catch
-    :exit, _ -> :ok
-  end
+  def claim(thread_id, run_id), do: call({:claim, self(), thread_id, run_id}, :ok)
 
   @doc """
   The supervisor `sup` stops with the plugin it runs (turned off, restarted,
@@ -60,21 +56,13 @@ defmodule HalC2.Orchestration.TurnWatch do
   saying `failure`, as at a crash. Nothing would end it otherwise, and the turn
   queued behind it would wait for good. Returns once those processes are marked.
   """
-  def stopping(sup, failure) do
-    GenServer.call(__MODULE__, {:stopping, sup, failure})
-  catch
-    :exit, _ -> :ok
-  end
+  def stopping(sup, failure), do: call({:stopping, sup, failure}, :ok)
 
   @doc """
   The processes that drive running turns, as `{run_id, thread_id, pid}`: Force stop
   finds the runtime of a provider plugin's turn here.
   """
-  def drivers do
-    GenServer.call(__MODULE__, :drivers)
-  catch
-    :exit, _ -> []
-  end
+  def drivers, do: call(:drivers, [])
 
   @doc "Run `run_id` ended; its process no longer drives it."
   def release(run_id), do: GenServer.cast(__MODULE__, {:release, run_id})
@@ -83,11 +71,7 @@ defmodule HalC2.Orchestration.TurnWatch do
   Whether a live process drives run `run_id`. An MC upgraded in place, where this
   process has not started yet, assumes one does.
   """
-  def driven?(run_id) do
-    GenServer.call(__MODULE__, {:driven?, run_id})
-  catch
-    :exit, _ -> true
-  end
+  def driven?(run_id), do: call({:driven?, run_id}, true)
 
   @doc """
   Run `run_id` of `thread_id` failed with an end the store did not record: `at`, when
@@ -107,11 +91,7 @@ defmodule HalC2.Orchestration.TurnWatch do
   (`leftover_ended/3`) is tried here until it records, and a runtime that crashes
   first ends it as interrupted. Returns once it is watched.
   """
-  def watch_leftover(thread_id, id) do
-    GenServer.call(__MODULE__, {:watch_leftover, self(), thread_id, id})
-  catch
-    :exit, _ -> :ok
-  end
+  def watch_leftover(thread_id, id), do: call({:watch_leftover, self(), thread_id, id}, :ok)
 
   @doc "Left-over provider turn `id` ended `status`, but the store refused it: tried here."
   def leftover_ended(thread_id, id, status),
@@ -158,6 +138,16 @@ defmodule HalC2.Orchestration.TurnWatch do
   """
   def attempted(run_id, timeout \\ 5_000),
     do: GenServer.call(__MODULE__, {:attempted, run_id}, timeout)
+
+  # The watch answers every call at once (ending a run runs in a task of its own), so a
+  # call waits as long as its queue does: one that gave up behind a long queue would read
+  # as answered when it was not, a claim as held (#3526). A watch that is not running,
+  # as while the MC stops, answers `default`.
+  defp call(request, default) do
+    GenServer.call(__MODULE__, request, :infinity)
+  catch
+    :exit, _ -> default
+  end
 
   @impl true
   def init(nil) do

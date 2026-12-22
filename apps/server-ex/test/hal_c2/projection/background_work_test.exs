@@ -265,4 +265,71 @@ defmodule HalC2.Projection.BackgroundWorkTest do
       refute Map.has_key?(task, "awaited")
     end
   end
+
+  describe "thread_waits/2" do
+    defp wait_call(id, name, status \\ "running", input \\ %{}) do
+      %{
+        "id" => id,
+        "runId" => "run-1",
+        "type" => "dynamic_tool",
+        "status" => status,
+        "toolName" => name,
+        "input" => input
+      }
+    end
+
+    defp item(id, type, status),
+      do: %{"id" => id, "runId" => "run-1", "type" => type, "status" => status}
+
+    @delegate_wait %{"mode" => "wait", "title" => "Review"}
+
+    test "a running turn blocked only on another thread holds it" do
+      running = run("run-1", 1, "running")
+
+      assert [%{"taskId" => "wait", "awaited" => true}] =
+               BackgroundWork.thread_waits(running, [
+                 wait_call("wait", "mcp__hal-c2__hal_c2_thread_wait"),
+                 item("text", "assistant_message", "running"),
+                 item("plan", "todo_list", "running"),
+                 item("done", "command_execution", "completed")
+               ])
+
+      # A delegated task's item is its child's work, and Codex names the tool by server.
+      assert [%{"taskId" => "call", "awaited" => true}] =
+               BackgroundWork.thread_waits(running, [
+                 wait_call("call", "hal-c2.delegate_task", "running", @delegate_wait),
+                 item("turn-item:subagent:task-1", "subagent", "running")
+               ])
+    end
+
+    test "other work in flight, or a delegation that does not wait, keeps it Working" do
+      running = run("run-1", 1, "running")
+      wait = wait_call("wait", "mcp__hal-c2__hal_c2_thread_wait")
+
+      for other <- [
+            item("cmd", "command_execution", "running"),
+            item("edit", "file_change", "pending"),
+            item("native-agent", "subagent", "running"),
+            wait_call("read", "mcp__hal-c2__hal_c2_thread_read")
+          ] do
+        assert BackgroundWork.thread_waits(running, [wait, other]) == []
+      end
+
+      assert BackgroundWork.thread_waits(running, [
+               wait_call("async", "mcp__hal-c2__delegate_task", "running", %{"mode" => "async"})
+             ]) == []
+    end
+
+    test "nothing holds once the wait ends, before the turn runs, or for another run" do
+      wait = wait_call("wait", "mcp__hal-c2__hal_c2_thread_wait")
+
+      assert BackgroundWork.thread_waits(run("run-1", 1, "running"), [
+               %{wait | "status" => "completed"}
+             ]) == []
+
+      assert BackgroundWork.thread_waits(run("run-1", 1, "starting"), [wait]) == []
+      assert BackgroundWork.thread_waits(run("run-2", 2, "running"), [wait]) == []
+      assert BackgroundWork.thread_waits(nil, [wait]) == []
+    end
+  end
 end

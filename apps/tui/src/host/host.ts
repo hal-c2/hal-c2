@@ -45,6 +45,7 @@ import {
   memoryEffortDisplay,
   type EffortDisplayStore,
 } from "./effortDisplaySetting.ts";
+import { memoryWorkingSection, type WorkingSectionStore } from "./workingSectionSetting.ts";
 import { TIMESTAMP_FORMAT_LABELS, TIMESTAMP_FORMATS } from "../timestampFormat.ts";
 import { createFilesController, type TuiFilesState } from "./filesState.ts";
 import { createCodeColours } from "./codeColours.ts";
@@ -186,6 +187,8 @@ export interface HostOptions {
   readonly timestampFormat?: TimestampFormatStore;
   /** Where this device keeps how the composer names the effort (default: this run only). */
   readonly effortDisplay?: EffortDisplayStore;
+  /** Where this device keeps whether busy threads fold into the Working section (default: this run only). */
+  readonly workingSection?: WorkingSectionStore;
   /** Where this device keeps the view the usage page was last set to (default: this run only). */
   readonly usageView?: UsageViewStore;
   /** Where this device keeps the Space pane's expanded project sections (default: this run only). */
@@ -295,6 +298,10 @@ const DECLINABLE_ACTIONS = new Set([
   "plan.implement",
   "userInput.reopen",
   "userInput.toggle",
+  "timeline.code.wrapFocused",
+  "timeline.code.panLeft",
+  "timeline.code.panRight",
+  "timeline.code.pan",
 ]);
 
 const payloadField = (payload: unknown, field: string): unknown =>
@@ -324,6 +331,8 @@ export function createHost(options: HostOptions): Host {
   const { client, log } = options;
   const now = options.now ?? (() => new Date().toISOString());
   const store = createStore(client, { now });
+  const workingSections = options.workingSection ?? memoryWorkingSection();
+  store.setWorkingShelf(workingSections.load());
 
   let mode: TuiMode = "compose";
   let size = options.size;
@@ -344,6 +353,7 @@ export function createHost(options: HostOptions): Host {
   let popoverRows = 0;
   let settlementSupported = false;
   let autoSettleOptOutSupported = false;
+  let environmentId: string | null = null;
   let scrollTop = 0;
   // PgUp / PgDn on a pane that scrolls itself (settings, the diff): the brick
   // named by `pane` scrolls by `by` rows each time `seq` changes.
@@ -366,6 +376,7 @@ export function createHost(options: HostOptions): Host {
     pluginTabs: NO_PLUGIN_TABS,
     pluginExtras: NO_PLUGIN_EXTRAS,
     plannerHeader: null,
+    reviewHeader: null,
     problems: { items: [] },
     connection: connectionState("connecting"),
     graphics: {
@@ -427,6 +438,12 @@ export function createHost(options: HostOptions): Host {
     },
     // A plugin started, stopped or changed its kinds: marks and what is listed follow.
     marksChanged: () => publishSidebar(),
+    openReview: (key, environmentId) =>
+      dispatch("section.open", {
+        id: "reviews",
+        review: key,
+        ...(environmentId === undefined ? {} : { environmentId }),
+      }),
   });
   const refreshPlugins = () => {
     if (plugins.port()) plugins.publish();
@@ -456,6 +473,7 @@ export function createHost(options: HostOptions): Host {
       now(),
       next.showSettledPluginThreads,
       pluginParts.listed,
+      next.workingShelf,
     );
 
   // Republish a key only when what it is derived from changed, so bindings
@@ -488,6 +506,7 @@ export function createHost(options: HostOptions): Host {
     composerWidth: () => composerSurfaceWidth(layout.chatWidth),
     paneReplacedChanged: () => publishLayout(),
     onQuestionChange: () => composer?.sync(),
+    rewind: () => composer?.rewind,
     ownChangesSettled: (threadId) => composer?.ownChangesSettled(threadId) ?? Promise.resolve(),
     copyToClipboard: options.copyToClipboard,
     mutedThreads: options.mutedThreads,
@@ -499,7 +518,14 @@ export function createHost(options: HostOptions): Host {
     (composer?.pickerRows() ?? 0) +
     (palette.isOpen() ? Math.floor(size.rows * 0.5) : 0) +
     (mode === "revert"
-      ? Math.min(revertableCheckpoints(store.getState().detail?.checkpoints ?? []).length, 8) + 3
+      ? Math.min(
+          Math.max(
+            revertableCheckpoints(store.getState().detail?.checkpoints ?? []).length,
+            (store.getState().detail?.messages ?? []).filter((message) => message.role === "user")
+              .length,
+          ),
+          8,
+        ) + 3
       : 0) +
     (mode === "confirmDelete" ? 4 : 0);
   const publishLayout = () => {
@@ -679,8 +705,10 @@ export function createHost(options: HostOptions): Host {
       prev.shell !== next.shell
     ) {
       publishPage();
+      // A header goes with the conversation: not before the thread's detail has loaded, when the
+      // pane still shows the "Select a thread" hint.
       const open =
-        next.selection?.kind === "thread"
+        next.selection?.kind === "thread" && next.detail?.id === next.selection.id
           ? next.shell?.threads.find((thread) => thread.id === next.selection!.id)
           : undefined;
       pluginParts.showThread(
@@ -815,6 +843,7 @@ export function createHost(options: HostOptions): Host {
     },
     interrupt: (threadId, runId) => client.interrupt(ThreadId.make(threadId), runId),
     interruptibleRun: (threadId) => client.interruptibleRun(ThreadId.make(threadId)),
+    stopWithoutRun: (threadId) => client.stopWithoutRun(ThreadId.make(threadId)),
     track: (request) => {
       const done = () => void requests.delete(request);
       requests.add(request);
@@ -1156,6 +1185,11 @@ export function createHost(options: HostOptions): Host {
     chatWidth: () => layout.chatWidth,
     addProject: () => void addProject.dispatch("project.add", {}),
     popover: () => popoverViewport(),
+    selectKey: (action) => {
+      const layers = (state.get("keybindings") as { layers: Record<string, KeymapLayer> }).layers;
+      const chord = effectiveChord(layers, options.keymapOverrides, "select", action);
+      return chord === null ? null : chordHint(chord);
+    },
     question: () => threadView.question(),
     inlineImages: (options.inlineImages ?? null) !== null,
     env: options.env ?? { VISUAL: process.env.VISUAL, EDITOR: process.env.EDITOR },
@@ -1297,9 +1331,9 @@ export function createHost(options: HostOptions): Host {
       case "flows.open":
         return handle("section.open", { id: "flows" });
       case "timeline.pageUp":
-        return handle("timeline.scroll", { by: -10 });
+        return handle("timeline.scroll", { page: -1 });
       case "timeline.pageDown":
-        return handle("timeline.scroll", { by: 10 });
+        return handle("timeline.scroll", { page: 1 });
       case "terminal.focus":
         // Ctrl+P in the prompt reaches the terminal only while it is open.
         if (!terminal.visible()) return false;
@@ -1351,6 +1385,10 @@ export function createHost(options: HostOptions): Host {
         return handle("userInput.move", { delta: -1 });
       case "userInput.next":
         return handle("userInput.move", { delta: 1 });
+      case "userInput.nextQuestion":
+        return handle("userInput.skip", { delta: 1 });
+      case "userInput.previousQuestion":
+        return handle("userInput.skip", { delta: -1 });
       case "checkpoint.revert.previous":
         return handle("checkpoint.revert.move", { delta: -1 });
       case "checkpoint.revert.next":
@@ -1439,7 +1477,9 @@ export function createHost(options: HostOptions): Host {
       }
       case "sidebar.section.toggle": {
         const section = payloadField(payload, "section");
-        if (section === "snoozed" || section === "settled") store.toggleSection(section);
+        if (section === "working" || section === "snoozed" || section === "settled") {
+          store.toggleSection(section);
+        }
         return true;
       }
       case "sidebar.more":
@@ -1649,6 +1689,10 @@ export function createHost(options: HostOptions): Host {
       }
       case "planner.applyRun":
         return pluginParts.applyRun();
+      case "review.publish":
+        return pluginParts.publishReview();
+      case "review.stop":
+        return pluginParts.stopReview();
       // Ctrl+PageDown / Ctrl+PageUp; with no plugin pages they are left to the view.
       case "pluginTabs.leave":
         pluginParts.select("");
@@ -1717,6 +1761,16 @@ export function createHost(options: HostOptions): Host {
         store.setStatus(`Times → ${TIMESTAMP_FORMAT_LABELS[format]}`, "success");
         return true;
       }
+      case "workingSection.toggle": {
+        const on = !store.getState().workingShelf;
+        workingSections.save(on);
+        store.setWorkingShelf(on);
+        store.setStatus(
+          on ? "Busy threads fold into the Working section." : "Busy threads list with the rest.",
+          "success",
+        );
+        return true;
+      }
       case "effortDisplay.pick":
         composer!.pick({
           title: "effort display",
@@ -1748,6 +1802,10 @@ export function createHost(options: HostOptions): Host {
         repaint();
         return true;
       }
+      // The palette was switched to an environment's theme (`features/appearance.ts`).
+      case "theme.repaint":
+        repaint();
+        return true;
       case "quit":
       case "app.quit":
         options.onQuit?.();
@@ -1791,6 +1849,7 @@ export function createHost(options: HostOptions): Host {
     restingMode,
     settlementSupported: () => settlementSupported,
     autoSettleOptOutSupported: () => autoSettleOptOutSupported,
+    environmentId: () => environmentId,
     copyToClipboard: options.copyToClipboard,
     offline: () => offline(),
     now,
@@ -1829,6 +1888,9 @@ export function createHost(options: HostOptions): Host {
       nowMs: () => Date.parse(now()),
       showDiff: (review) => threadView.showReview(review),
       addContext: (record) => composer!.addContext(record),
+      addCitation: (citation) => composer!.addCitation(citation),
+      citations: () => composer!.citations(),
+      commentCitation: (id, comment) => composer!.commentCitation(id, comment),
       terminalText: () => terminal.viewportText(),
       dispatch: (action, payload) => dispatch(action, payload),
       commandsChanged: () => palette.sync(),
@@ -1844,6 +1906,7 @@ export function createHost(options: HostOptions): Host {
   // The composer loads the new-thread defaults itself; this is the settlement flag.
   const ready = client.getServerConfig().then(
     (config) => {
+      environmentId = config.environment?.environmentId ?? null;
       settlementSupported = config.environment?.capabilities?.threadSettlement === true;
       autoSettleOptOutSupported = config.environment?.capabilities?.threadAutoSettleOptOut === true;
       publishSidebar();

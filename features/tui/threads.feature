@@ -19,7 +19,8 @@ Feature: Thread list and thread actions in the terminal
 
   @tui
   Scenario: The thread list is flat and stable by creation time
-    Given threads were created in the order "Alpha", "Beta", "Gamma"
+    Given the Working section is off
+    And threads were created in the order "Alpha", "Beta", "Gamma"
     When "Alpha" receives a new message
     Then the thread list order does not change
 
@@ -282,7 +283,7 @@ Feature: Thread list and thread actions in the terminal
 
   # The OpenTUI client's thread list (Sidebar.tsx): a rounded faint frame, the
   # "HAL-C2" header, a search box, the project row and the "Threads" heading
-  # over the list. Active threads are three-line cards; shelved ones are one line.
+  # over the list. Active threads are cards of a title line and a project line; shelved ones are one line.
 
   @tui
   Scenario: The thread list reads like the OpenTUI client
@@ -341,19 +342,17 @@ Feature: Thread list and thread actions in the terminal
     Then the add project page opens
 
   @tui @priority-high
-  Scenario: An active thread is a card with its project, age, title and branch
+  Scenario: An active thread is a card with its title, age, project and branch
     Given the thread "Alpha" was last active 5 minutes ago
     And the thread "Beta" is selected
     Then the card for "Alpha" reads:
       """
-      ○ shop                  5m
-        Alpha
-        feature/alpha
+      ○ Alpha                 5m
+        shop · feature/alpha
       """
     And a blank line follows the card for "Alpha"
-    And on the card for "Alpha" "shop" and "5m" are in the dim colour
+    And on the card for "Alpha" "shop · feature/alpha" and "5m" are in the dim colour
     And on the card for "Alpha" "Alpha" is bold in the text colour
-    And on the card for "Alpha" "feature/alpha" is in the dim colour
 
   @tui
   Scenario: The selected thread's card is highlighted
@@ -386,7 +385,7 @@ Feature: Thread list and thread actions in the terminal
   @tui
   Scenario: A long title is clipped with an ellipsis
     Given a thread titled "Investigate the flaky checkout test on the release branch"
-    Then its card shows "Investigate the flaky c…"
+    Then its card shows "Investigate the flak…"
 
   @tui
   Scenario: An empty list says how to start a thread

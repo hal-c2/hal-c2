@@ -33,7 +33,11 @@ defmodule HalC2.ClaudeSessionPropTest do
   (Upstream #36569). Claude's process exiting between turns ends that work too, and so
   does the user force stopping a later turn on the same process, which kills the
   runtime: the subagents read as interrupted, not running and not failed
-  (hal-c2#3319). Plan
+  (hal-c2#3319). Settling a thread whose runtime died (killed, never running its
+  terminate) ends the work it left listed (hal-c2#3504), and the work an import's
+  source listed on the thread's provider thread with it (hal-c2#3521); when that list
+  is all the thread has left, the work in its native subagents' child threads is no
+  run's of its to end, and runs on. Plan
   mode Claude entered itself lasts one turn: the next one runs in the thread's mode. A
   prompt Claude acknowledges but never starts a turn for fails, keeps the process, and
   keeps no room in the conversation for an answer that is not coming (#1735), unless
@@ -61,7 +65,10 @@ defmodule HalC2.ClaudeSessionPropTest do
   Between turns the `claude` binary can also go missing: a turn that needs a new
   process for it then fails before it begins, saying the provider could not
   start, and starts nothing; one that reuses the process up runs on as it
-  would. Restoring the binary lets turns start again.
+  would. Its message reached no Claude, so it reaches Claude with the next turn's,
+  before it, as a refused turn's does (Upstream #16287): the user wrote it in the
+  thread, and Claude answering as if it was never said would be answering another
+  conversation. Restoring the binary lets turns start again.
 
   Between turns the user can also mark the thread's project trusted or untrusted (it
   begins untrusted). Every process launches under the project's trust as it is then,
@@ -244,6 +251,79 @@ defmodule HalC2.ClaudeSessionPropTest do
     end
   end
 
+  # hal-c2#3504, checked by the model on every run, rare as PropEr draws it: a runtime
+  # killed with background work running leaves none listed once the user settles the
+  # thread, and the next turn's work is listed as its own.
+  test "settling a thread whose runtime died ends the work it left" do
+    start(false, true)
+
+    try do
+      calls = [
+        {:turn, [1, "claude-opus-4-6", true, :background]},
+        {:die_and_settle, [false]},
+        {:turn, [2, "claude-opus-4-6", true, :background]},
+        {:stop, []}
+      ]
+
+      commands =
+        for {{name, args}, n} <- Enum.with_index(calls, 1),
+            do: {:set, {:var, n}, {:call, __MODULE__, name, args}}
+
+      {history, state, result} = run_commands(__MODULE__, commands)
+      assert result == :ok, HalC2.Prop.report(commands, history, state, result)
+    after
+      stop_case()
+    end
+  end
+
+  # hal-c2#3521, as rare: an imported thread's roster, its source's background work,
+  # ends with the session the user settles, and the next turn's work is its own.
+  test "settling a thread ends the background work its import listed" do
+    start(false, true)
+
+    try do
+      calls = [
+        {:turn, [1, "claude-opus-4-6", true, :background]},
+        {:die_and_settle, [true]},
+        {:turn, [2, "claude-opus-4-6", true, :background]},
+        {:stop, []}
+      ]
+
+      commands =
+        for {{name, args}, n} <- Enum.with_index(calls, 1),
+            do: {:set, {:var, n}, {:call, __MODULE__, name, args}}
+
+      {history, state, result} = run_commands(__MODULE__, commands)
+      assert result == :ok, HalC2.Prop.report(commands, history, state, result)
+    after
+      stop_case()
+    end
+  end
+
+  # A settle that ends nothing but an import's list leaves the child threads of the
+  # thread's native subagents be: work a later run resumed there is its own.
+  test "settling a thread whose import listed its only work leaves its subagents' threads be" do
+    start(false, true)
+
+    try do
+      calls = [
+        {:turn, [1, "claude-opus-4-6", true, :hello]},
+        {:die_and_settle, [:alone]},
+        {:turn, [2, "claude-opus-4-6", true, :background]},
+        {:stop, []}
+      ]
+
+      commands =
+        for {{name, args}, n} <- Enum.with_index(calls, 1),
+            do: {:set, {:var, n}, {:call, __MODULE__, name, args}}
+
+      {history, state, result} = run_commands(__MODULE__, commands)
+      assert result == :ok, HalC2.Prop.report(commands, history, state, result)
+    after
+      stop_case()
+    end
+  end
+
   # The upgrade found on #1736, checked by the model on every run: a prompt an older
   # MC left unstarted may have been answered, however often it is adopted since.
   test "a prompt an older MC left keeps room for an answer" do
@@ -371,17 +451,17 @@ defmodule HalC2.ClaudeSessionPropTest do
 
   # launch: the selection the thread's Claude process runs ({model, fast mode on},
   #   `selection/2`), or nil before the first turn; broken: whether the `claude`
-  #   binary is missing, so a turn with no process up fails before it begins; session: whether that process
-  #   is up; background:
-  #   whether work it left running in the background still runs; refusing: whether a
-  #   process started now refuses HAL-C2's server; tools: whether the thread's process
-  #   took it; held: the turn whose message waits on Claude's answer about the
-  #   server (%{n, text, interrupted}), or nil; policy: what Claude's settings turn
-  #   off (`policy/1`); access: whether the thread's project lets agents reach
-  #   HAL-C2's server (`HalC2.Mcp.agent_access/1`); missed: the texts of turns refused
-  #   since a message last reached Claude, oldest first; lost: whether the session's
-  #   transcript lost what it held; marked: whether the last prompt handed the thread
-  #   over and Claude never started it; trusted: whether the project is trusted;
+  #   binary is missing, so a turn with no process up fails before it begins; session:
+  #   whether that process is up; background: whether work it left running in the
+  #   background still runs; refusing: whether a process started now refuses HAL-C2's
+  #   server; tools: whether the thread's process took it; held: the turn whose message
+  #   waits on Claude's answer about the server (%{n, text, interrupted, older,
+  #   handed}), or nil; policy: what Claude's settings turn off (`policy/1`); access:
+  #   whether the thread's project lets agents reach HAL-C2's server
+  #   (`HalC2.Mcp.agent_access/1`); missed: the texts of turns refused, or that could
+  #   not start, since a message last reached Claude, oldest first; lost: whether the
+  #   session's transcript lost what it held; marked: whether the last prompt handed the
+  #   thread over and Claude never started it; trusted: whether the project is trusted;
   #   launched_trusted: whether the thread's process launched trusted; unreadable:
   #   whether the project's trust cannot be read now (`unreadable/1`); said: whether
   #   the thread holds a message no Claude took, from a turn that could not start before
@@ -455,9 +535,11 @@ defmodule HalC2.ClaudeSessionPropTest do
   defp cut_off(%{session: true, background: true, launch: {model, fast}, n: n}),
     do: [
       {4, {:call, __MODULE__, :exit_between_turns, []}},
-      {4, {:call, __MODULE__, :force_stop, [n, model, fast]}}
+      {4, {:call, __MODULE__, :force_stop, [n, model, fast]}},
+      {4, {:call, __MODULE__, :die_and_settle, [boolean()]}}
     ]
 
+  defp cut_off(%{session: true}), do: [{1, {:call, __MODULE__, :die_and_settle, [:alone]}}]
   defp cut_off(_state), do: []
 
   defp model(%{launch: {model, _fast}}), do: frequency([{2, model}, {1, oneof(@models)}])
@@ -471,7 +553,8 @@ defmodule HalC2.ClaudeSessionPropTest do
   # fake answers a message by what it finds in it, so a refused "never start a turn"
   # would fail every turn that carries it, and a held turn's answer is checked whole.
   # Only a process handed HAL-C2's server is asked about it, so only one can hold. One
-  # that hands the thread over is not modelled.
+  # that hands the thread over is a first session after a turn that could not start
+  # (`said`) or none.
   def precondition(%{held: nil} = state, {:call, _, :held_turn, [_n, model, fast, _text]}),
     do:
       state.access and not reused?(state, model, fast) and not refused?(state, model, fast) and
@@ -490,6 +573,14 @@ defmodule HalC2.ClaudeSessionPropTest do
   # Force stop and an exit between turns cut off background work the process runs. The
   # turn force stopped carries no refused messages: the fake would answer those first.
   def precondition(%{held: nil} = state, {:call, _, :exit_between_turns, []}),
+    do: state.session and state.background
+
+  # A thread the user settles has its background work cut off by a runtime that died,
+  # or, `:alone`, none but what its import listed.
+  def precondition(%{held: nil} = state, {:call, _, :die_and_settle, [:alone]}),
+    do: state.session and not state.background
+
+  def precondition(%{held: nil} = state, {:call, _, :die_and_settle, [_imported]}),
     do: state.session and state.background
 
   def precondition(%{held: nil} = state, {:call, _, :force_stop, [_n, model, fast]}),
@@ -525,16 +616,21 @@ defmodule HalC2.ClaudeSessionPropTest do
       empty_compact?(state, text) ->
         state
 
-      # Nothing starts, nothing runs, and the failed message is not quoted on: the
-      # turn is over, failed, before any Claude heard of it. A process up for
-      # another selection is stopped first, ending the work it ran.
-      # Its message stays in the thread, so a first session is handed it.
+      # Nothing starts and nothing runs: the turn is over, failed, before any Claude
+      # heard of it. A process up for another selection is stopped first, ending the
+      # work it ran. Its message stays in the thread: a first session is handed it
+      # with the rest, and a session Claude already has is sent it with the next
+      # turn's, as a refused turn's. A `/compact` is not passed on.
       unstartable?(state, model, fast) ->
         %{
           state
           | session: false,
             background: false,
-            missed: [],
+            missed:
+              if(state.launch != nil and text != :compact,
+                do: state.missed ++ [text],
+                else: state.missed
+              ),
             said: state.said or text != :compact
         }
 
@@ -561,6 +657,9 @@ defmodule HalC2.ClaudeSessionPropTest do
   def next_state(state, _result, {:call, _, :exit_between_turns, []}),
     do: %{state | session: false, background: false}
 
+  def next_state(state, _result, {:call, _, :die_and_settle, [_imported]}),
+    do: %{state | session: false, background: false}
+
   def next_state(state, _result, {:call, _, :force_stop, [_n, _model, _fast]}),
     do: %{state | n: state.n + 1, session: false, background: false}
 
@@ -576,8 +675,17 @@ defmodule HalC2.ClaudeSessionPropTest do
         # A new process: one up before ends with the work it ran.
         background: false,
         tools: takes_tools?(state),
-        held: %{n: n, text: text, interrupted: false, older: false}
+        held: %{n: n, text: text, interrupted: false, older: false, handed: handed?(state)}
     }
+
+  # A held turn handed the thread that Claude never started leaves the handoff
+  # unconfirmed, as any turn's does (`marks?/2`): the next turn is handed it again.
+  def next_state(
+        %{held: %{text: :never_start, handed: true}} = state,
+        _result,
+        {:call, _, :release, [_n]}
+      ),
+      do: %{state | held: nil, marked: true, missed: state.missed ++ [:never_start]}
 
   def next_state(state, _result, {:call, _, :release, [_n]}), do: %{state | held: nil}
 
@@ -750,6 +858,12 @@ defmodule HalC2.ClaudeSessionPropTest do
   # (hal-c2#3319).
   def postcondition(_state, {:call, _, :exit_between_turns, []}, seen),
     do: interrupted?(seen.ended)
+
+  # Settling releases the dead runtime's session, which ends the work it left listed
+  # (hal-c2#3504), and what an import listed on its provider thread (hal-c2#3521),
+  # but the work a later run resumed in a native subagent's thread.
+  def postcondition(_state, {:call, _, :die_and_settle, [_imported]}, seen),
+    do: seen == %{listed: [], running: [], roster: [], children: []}
 
   def postcondition(_state, {:call, _, :force_stop, _}, seen),
     do: seen.status == "interrupted" and interrupted?(seen.ended)
@@ -1058,6 +1172,103 @@ defmodule HalC2.ClaudeSessionPropTest do
     [pid | _] = for %{"argv" => _, "pid" => pid} <- Enum.reverse(trace()), do: pid
     {_, 0} = System.cmd("kill", ["-9", to_string(pid)])
     %{ended: settled(running)}
+  end
+
+  # Claude's runtime dies without its terminate/2 (killed) while the background work
+  # it ran still runs, so nothing ended that work, and the user settles the thread:
+  # what the thread still lists and marks running. An `imported` thread's provider
+  # thread also lists work its import's source ran (`pendingBackgroundTasks`), as a
+  # thread imported from a previous server whose session ran background work does.
+  # One `:alone` had nothing running but that, while a native subagent's thread runs
+  # work a later run resumed there: `children` is that work if the settle ended it.
+  def die_and_settle(imported) do
+    if imported, do: import_roster()
+    resumed = if imported == :alone, do: [resumed_child()], else: []
+    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, @tid)
+    # The release reads the sidebar row, which has long caught up with the turn's end.
+    HalC2.Streams.flush_shell(@tid)
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+
+    receive do
+      {:DOWN, ^ref, :process, _, _} -> :ok
+    after
+      @wait_ms -> raise "the runtime did not die"
+    end
+
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.settle", "threadId" => @tid})
+    HalC2.Streams.flush_shell(@tid)
+    {"thread", row} = HalC2.Shell.row(node(), @tid)
+
+    running =
+      for %{"type" => type, "status" => status} = item <-
+            StreamState.list(current(@tid), "turn-item"),
+          type in ~w(command_execution subagent) and status in ~w(pending running waiting),
+          do: item["id"]
+
+    roster =
+      for thread <- StreamState.list(current(@tid), "provider-thread"),
+          task <- thread["pendingBackgroundTasks"] || [],
+          do: task["taskId"]
+
+    children =
+      for {child, item} <- resumed,
+          StreamState.get(current(child), "turn-item")[item]["status"] != "running",
+          do: item
+
+    %{listed: row["runningBackgroundTasks"], running: running, roster: roster, children: children}
+  end
+
+  # A native subagent done in the thread, whose own thread runs work a later run
+  # resumed it for: `{child thread, item}`.
+  defp resumed_child do
+    n = System.unique_integer([:positive])
+    child = "#{@tid}-resumed-#{n}"
+    item = "resumed-work-#{n}"
+
+    {:ok, _} =
+      HalC2.Streams.commit(@tid, :thread, [
+        {"subagent", "resumed-#{n}",
+         %{
+           "s" => %{
+             "id" => "resumed-#{n}",
+             "origin" => "provider_native",
+             "status" => "completed",
+             "childThreadId" => child
+           }
+         }}
+      ])
+
+    {:ok, _} =
+      HalC2.Streams.commit(child, :thread, [
+        {"turn-item", item, %{"s" => %{"id" => item, "threadId" => child, "status" => "running"}}}
+      ])
+
+    {child, item}
+  end
+
+  defp import_roster do
+    roster = [
+      %{"taskId" => "src-agent", "taskType" => "local_agent", "description" => "Survey"},
+      %{"taskId" => "src-bash", "taskType" => "local_bash", "description" => "npm run dev"}
+    ]
+
+    {:ok, _} =
+      HalC2.Streams.transact(@tid, :thread, fn state ->
+        changes =
+          for thread <- StreamState.list(state, "provider-thread"),
+              change =
+                Orchestration.upsert(
+                  state,
+                  "provider-thread",
+                  thread["id"],
+                  &Map.put(&1, "pendingBackgroundTasks", roster)
+                ),
+              change != nil,
+              do: change
+
+        {changes, {:ok, changes}}
+      end)
   end
 
   # The user force stops a turn Claude holds open on the process up while background

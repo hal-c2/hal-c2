@@ -41,6 +41,12 @@ Rectangle {
 
     readonly property string phase: status?.state ?? ""
     readonly property bool running: phase === "running" || phase === "connected"
+    // The release the user asked for on the page while it downloads, or once it failed.
+    readonly property unknown update: status?.update ?? null
+    // The plugin switches only the releases it downloads; a binary in its settings or
+    // on PATH is the user's.
+    readonly property bool ownsRelease: status !== null && status?.mode !== "connect" && status?.source !== "setting" && status?.source !== "path"
+    readonly property bool untested: status?.source === "download" && (status?.version ?? "") !== "" && status.version !== status.pinned
     readonly property bool wide: width >= 760
     readonly property bool narrow: width < 560
     readonly property string monoFont: Theme.fontMono.length > 0 ? Theme.fontMono : "monospace"
@@ -381,6 +387,33 @@ Rectangle {
         if (instance.state === "conflict" || instance.state === "remove_failed" || instance.state === "taken" || instance.state === "withheld")
             return "warning";
         return "neutral";
+    }
+
+    // The banner for a release newer than the one running, by who updates the proxy.
+    function updateLine() {
+        const latest = status?.latest ?? "";
+        if (latest === "")
+            return "";
+        const out = qsTr("CLIProxyAPI %1 is out.").arg(latest);
+        if (status?.source === "setting")
+            return out + " " + qsTr("The proxy runs the cli-proxy-api set in the plugin's settings, which the plugin does not update.");
+        if (status?.source === "path")
+            return out + " " + qsTr("The proxy runs the cli-proxy-api found on PATH, which the plugin does not update.");
+        if (page.ownsRelease)
+            return out + " " + qsTr("This plugin was tested with %1.").arg(status.pinned);
+        return out;
+    }
+
+    function updateProgressLine() {
+        if (update?.state === "downloading")
+            return qsTr("Downloading CLIProxyAPI %1… The proxy keeps running %2 until the download is checked.").arg(update.version).arg(status?.version ?? status?.pinned);
+        if (update?.state === "failed")
+            return qsTr("CLIProxyAPI %1 was not installed: %2 The proxy still runs %3.").arg(update.version).arg(update.message).arg(status?.version ?? status?.pinned);
+        return "";
+    }
+
+    function useRelease(version) {
+        page.start("useRelease", { version: version }, result => page.take(result));
     }
 
     function stateLine() {
@@ -726,8 +759,45 @@ Rectangle {
                 width: content.width
                 visible: text.length > 0
                 padding: 10
-                color: "warning"
-                text: page.status?.latest ? qsTr("CLIProxyAPI %1 is out. This plugin downloads %2, the version it was tested with, until the plugin is updated; set its binary to run another.").arg(page.status.latest).arg(page.status.pinned) : ""
+                color: "info"
+                text: page.updateLine()
+
+                Button {
+                    objectName: "cliproxyapiUpdateButton"
+                    visible: page.ownsRelease && (page.status?.latest ?? "") !== ""
+                    enabled: page.update?.state !== "downloading"
+                    color: "primary"
+                    size: "sm"
+                    text: qsTr("Update to %1").arg(page.status?.latest ?? "")
+                    onClicked: page.useRelease(page.status.latest)
+                }
+            }
+
+            Alert {
+                objectName: "cliproxyapiUpdateProgress"
+                width: content.width
+                visible: text.length > 0
+                padding: 10
+                color: page.update?.state === "failed" ? "error" : "info"
+                text: page.updateProgressLine()
+            }
+
+            Alert {
+                objectName: "cliproxyapiUntested"
+                width: content.width
+                visible: page.untested
+                padding: 10
+                color: "base"
+                text: page.untested ? qsTr("Running CLIProxyAPI %1, newer than %2, the release this plugin was tested with.").arg(page.status.version).arg(page.status.pinned) : ""
+
+                Button {
+                    objectName: "cliproxyapiBackToTested"
+                    enabled: page.update?.state !== "downloading"
+                    variant: "outline"
+                    size: "sm"
+                    text: qsTr("Back to %1 (tested)").arg(page.status?.pinned ?? "")
+                    onClicked: page.useRelease(page.status.pinned)
+                }
             }
 
             Text {
@@ -737,7 +807,9 @@ Rectangle {
                 text: page.status?.binary ? qsTr("%1 (%2)").arg(page.status.binary).arg(({
                     "setting": qsTr("from the plugin's settings"),
                     "path": qsTr("from PATH"),
-                    "download": qsTr("downloaded")
+                    "download": page.untested ? qsTr("downloaded, newer than the tested release")
+                        : page.status.version === page.status.pinned ? qsTr("downloaded, the release this plugin was tested with")
+                        : qsTr("downloaded")
                 })[page.status.source] ?? page.status.source) : ""
                 color: Look.muted
                 font.size: 11

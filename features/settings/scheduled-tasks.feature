@@ -162,7 +162,7 @@ Feature: Scheduled tasks
 
     # Upstream #30326: a task either started a new thread every run or grew one conversation
     # forever, and Settings could not make a one-thread task at all.
-    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+    @mc @shared @backlog-desktop @backlog-mobile
     Scenario Outline: A task's destination decides where its later runs go
       Given the user creates the task "Check Sentry" with the destination <destination>
       When it has run twice
@@ -190,7 +190,7 @@ Feature: Scheduled tasks
       Then the editor says deleting its thread deletes the task too
 
     # Upstream #31379: a task's destination was read-only, so moving it meant deleting and recreating it.
-    @mc @shared @mobile @backlog-desktop @backlog-mobile @backlog-tui
+    @mc @shared @mobile @backlog-desktop @backlog-mobile
     Scenario: A task is moved to another thread in its project
       Given the task "Check Sentry" runs into the thread "Sentry triage" and has run three times
       When the user picks the thread "Ops log" in the same project as its destination
@@ -836,7 +836,7 @@ Feature: Scheduled tasks
   Rule: Tasks can run on a webhook
 
     # Upstream #15085: scheduled tasks can run on a webhook
-    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+    @mc @shared @backlog-desktop @backlog-mobile
     Scenario: A task can run on a webhook
       Given a task whose trigger is a webhook
       When something sends the task's secret URL a request
@@ -992,7 +992,7 @@ Feature: Scheduled tasks
       Then the delivery is filtered
 
     # Upstream #22194: the log names the first filter that failed.
-    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+    @mc @shared @backlog-desktop @backlog-mobile
     Scenario: A filtered webhook delivery says which filter it failed
       Given a webhook task with two filters, the second on "body.action"
       When a request matches the first filter but not the second
