@@ -11,9 +11,7 @@
 # directory's name (glass/shell.qml).
 
 # An open thread.
-a11y-hidden-exposed HalC2/Bricks/Timeline.qml  # #3708
-a11y-target-size HalC2/Bricks/Markdown.qml  # #3708, and a code block of one line in #3746
-a11y-unnamed-interactive HalC2/Bricks/Markdown.qml  # #3708
+a11y-target-size HalC2/Bricks/Markdown.qml  # #3746, a code block of one line
 color-text-contrast HalC2/Bricks/Markdown.qml  # #3746
 a11y-target-size HalC2/Bricks/ThreadView.qml  # #3746
 color-text-contrast HalC2/Bricks/ThreadView.qml  # #3746
