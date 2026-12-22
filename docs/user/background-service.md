@@ -24,6 +24,11 @@ all that keeps them out. `<mc> status` says which one the service does, and an
 `install` without `--lan` takes it off the network again. `--no-start` leaves a
 running service on the version it runs, which `status` reports as `restart-pending`.
 
+`install` leaves the service alone while an update from a client is still restarting it,
+and when the service last ran a newer version than the file you are running, since an
+older version may not read what a newer one saved. To move back anyway, run
+`<mc> install --allow-downgrade`.
+
 Uninstalling the service leaves your projects, threads, and settings intact.
 Running `<mc> install` again repairs a service that `<mc> status` reports as
 broken.
@@ -44,6 +49,13 @@ that serves a different home alone and say how to name it.
 Give a repairing `install` the same flag again: without it, `install` moves the
 service back to the usual directories.
 
+An MC moves to a newer version from the client's update notice, which installs it
+and restarts the service when it has to. Agents keep working through a restart and
+the MC picks them up again when it is back; an agent it cannot reconnect to has its
+turn interrupted. A restart does interrupt terminals and remote clients, and
+`<mc> uninstall` stops the agents too. Follow [Updating HAL-C2](./updating.md) to
+match a remote client's version.
+
 ### Environment variables for the service
 
 The service takes little more than its `PATH` from your login shell. Give it other
@@ -62,13 +74,6 @@ CA_CERT="-----BEGIN CERTIFICATE-----
 
 A quoted value may span lines. The service's own `PATH`, its home and the address it
 answers on cannot be set there; use `--home-dir` and `--lan` for the last two.
-
-An MC moves to a newer version from the client's update notice, which installs it
-and restarts the service when it has to. Agents keep working through a restart and
-the MC picks them up again when it is back; an agent it cannot reconnect to has its
-turn interrupted. A restart does interrupt terminals and remote clients, and
-`<mc> uninstall` stops the agents too. Follow [Updating HAL-C2](./updating.md) to
-match a remote client's version.
 
 ## Drive threads from a script
 

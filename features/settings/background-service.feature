@@ -430,14 +430,14 @@ Feature: Background activity and the background service
       And the MC the service starts next has "HTTPS_PROXY" set
       But a variable the service sets for itself cannot be overridden from that file
 
-    @backlog @mc
+    @mc
     Scenario: Installing an older version over a newer service is refused
       Given the background service runs version 1.4.0
       When the user installs the background service from version 1.3.0
       Then the install is refused as a downgrade
       And it goes ahead only when the user explicitly allows a downgrade
 
-    @backlog @mc
+    @mc
     Scenario: Installing the service is refused while a remote update is pending
       Given a remote update is waiting to be applied
       When the user installs the background service
@@ -452,7 +452,7 @@ Feature: Background activity and the background service
 
     # Upstream #29901: an update run again without restarting said the service ran the new version
     # it had not switched to yet.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: An update that leaves the service waiting for a restart says which version still runs
       Given the background service was pointed at 0.1.6 and is waiting for a restart
       When the user updates to 0.1.6 again without restarting the service

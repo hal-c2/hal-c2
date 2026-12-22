@@ -139,7 +139,11 @@ defmodule HalC2.Steps.Settings.BackgroundService do
   step ~r/^the user installs the background service(?: again)?$/, context do
     context = if context[:host] == :windows, do: Storage.user(context, "Windows"), else: context
     context = Storage.service(context, "install")
-    assert context.service_output =~ ~r/^Background service (installed|updated)\. Logs: /
+
+    # With an update pending the refusal is the scenario's next step.
+    if !context[:update_pending],
+      do: assert(context.service_output =~ ~r/^Background service (installed|updated)\. Logs: /)
+
     context
   end
 
@@ -462,6 +466,103 @@ defmodule HalC2.Steps.Settings.BackgroundService do
   step "a running service is marked as waiting for a restart", context do
     assert service_state?(context, "active")
     assert %{"problems" => ["restart-pending"]} = status()
+    context
+  end
+
+  # --- installs that would move the service under its MC --------------------------------------
+
+  step "the background service runs version 1.4.0", context do
+    running_version("1.4.0")
+    context = Storage.service(context, "install")
+    assert service_state?(context, "active")
+    watched(context)
+  end
+
+  step "the user installs the background service from version 1.3.0", context do
+    running_version("1.3.0")
+    Storage.service(context, "install")
+  end
+
+  step "the install is refused as a downgrade", context do
+    assert context.service_output ==
+             "The background service runs 1.4.0, and this is the older 1.3.0, so it was left alone. " <>
+               "Run `hal-c2-mc install --allow-downgrade` to move it back to 1.3.0."
+
+    assert_service_unchanged(context)
+    context
+  end
+
+  step "it goes ahead only when the user explicitly allows a downgrade", context do
+    # Asking again is no consent.
+    context = Storage.service(context, "install")
+    assert context.service_output =~ "--allow-downgrade"
+    assert_service_unchanged(context)
+
+    context = Storage.service(context, ["install", "--allow-downgrade"])
+    assert context.service_output =~ ~r/^Background service updated\. Logs: /
+    assert "systemctl --user restart --no-block hal-c2.service" in calls(context)
+
+    # The service is on 1.3.0 now, so installing it again needs no consent.
+    context = Storage.service(context, "install")
+    assert context.service_output =~ ~r/^Background service updated\. Logs: /
+    context
+  end
+
+  step "a remote update is waiting to be applied", context do
+    running_version("1.4.0")
+    context = Storage.service(context, "install")
+
+    # What `HalC2.Upgrade` keeps from asking for the restart until the MC is back.
+    outcome =
+      Storage.as_release(fn ->
+        Path.join([HalC2.Paths.data_dir(), "upgrades", "outcome.json"])
+      end)
+
+    File.mkdir_p!(Path.dirname(outcome))
+
+    File.write!(
+      outcome,
+      ~s({"status":"restarting","fromVersion":"1.4.0","targetVersion":"1.5.0"})
+    )
+
+    context |> watched() |> Map.put(:update_pending, true)
+  end
+
+  step "the install is refused saying an update is pending", context do
+    assert context.service_output ==
+             "A remote update to 1.5.0 is still pending, so the service was left alone. " <>
+               "Wait for it to finish, then retry."
+
+    # Consent to a downgrade is none to interrupting an update.
+    context = Storage.service(context, ["install", "--allow-downgrade"])
+    assert context.service_output =~ "is still pending"
+    context
+  end
+
+  step "the service is left as it was", context do
+    assert_service_unchanged(context)
+    context
+  end
+
+  # Upstream #29901.
+  step "the background service was pointed at 0.1.6 and is waiting for a restart", context do
+    running_version("0.1.5")
+    context = Storage.service(context, "install")
+    running_version("0.1.6")
+    context = Storage.service(context, ["install", "--no-start"])
+    assert %{"problems" => ["restart-pending"]} = status()
+    context
+  end
+
+  step "the user updates to 0.1.6 again without restarting the service", context do
+    Storage.service(context, ["install", "--no-start"])
+  end
+
+  step "the update ends saying the service is still running the version before 0.1.6",
+       context do
+    assert context.service_output =~
+             ~r/\nThe service is still running 0\.1\.5\. Run `hal-c2-mc restart` to switch\.\z/
+
     context
   end
 
@@ -789,6 +890,27 @@ defmodule HalC2.Steps.Settings.BackgroundService do
     assert Storage.as_release(&HalC2.Service.installed_home/0) == {:mc, context.other_home}
     context
   end
+
+  # The version the installing `hal-c2-mc` is.
+  defp running_version(version) do
+    key = {HalC2.Upgrade, :version}
+    HalC2.PersistentTerm.put(key, version)
+    ExUnit.Callbacks.on_exit({:running_version, self()}, fn -> :persistent_term.erase(key) end)
+  end
+
+  # Keeps the unit as it is now, for `assert_service_unchanged/1`.
+  defp watched(context) do
+    File.rm(context.service_tools)
+    Map.put(context, :unit_before, File.read!(unit_path(context)))
+  end
+
+  defp assert_service_unchanged(context) do
+    assert File.read!(unit_path(context)) == context.unit_before
+    assert calls(context) == []
+    assert service_state?(context, "active")
+  end
+
+  defp calls(context), do: Storage.service_calls(context.service_tools)
 
   defp service_state?(context, name),
     do: File.exists?(Path.join(Path.dirname(context.service_tools), name))

@@ -9,6 +9,10 @@ defmodule HalC2.ServicePropTest do
   running and waits for a restart. A restart or uninstall from the other home leaves
   the service alone.
 
+  The installing `hal-c2-mc` is one of several versions. Putting an older one over what a
+  home's service last ran is refused unless the user allows it, and so is any install while
+  an update restarts that home's running service; neither changes anything.
+
   systemd may throttle the unit's restarts, which an install or restart that starts it
   clears, and an install while it has no user manager changes nothing and names the
   command that runs the MC in a terminal instead. launchd has neither: an install while
@@ -53,6 +57,7 @@ defmodule HalC2.ServicePropTest do
                 run_commands(__MODULE__, cmds)
               after
                 for key <- @env, do: Application.delete_env(:hal_c2, key)
+                :persistent_term.erase({HalC2.Upgrade, :version})
                 HalC2.Prop.restore_env()
                 File.rm_rf!(root)
               end
@@ -87,13 +92,23 @@ defmodule HalC2.ServicePropTest do
 
   # --- model -------------------------------------------------------------------------
 
-  # `unit` is the installed unit, `%{home:, lan:}`, or nil; `active` whether the
+  # `unit` is the installed unit, `%{home:, lan:, version:}`, or nil; `active` whether the
   # service manager runs it; `throttled` whether systemd refuses starts until reset;
-  # `pending` the homes marked as waiting for a restart.
+  # `pending` the homes marked as waiting for a restart, with the version they wait for;
+  # `ran` the version each home's service last ran; `updating` the homes an update is
+  # restarting.
   def initial_state, do: initial_state(:linux)
 
   def initial_state(platform),
-    do: %{platform: platform, unit: nil, active: false, throttled: false, pending: MapSet.new()}
+    do: %{
+      platform: platform,
+      unit: nil,
+      active: false,
+      throttled: false,
+      pending: %{},
+      ran: %{},
+      updating: MapSet.new()
+    }
 
   def command(state) do
     home = oneof([:this, :other])
@@ -103,18 +118,20 @@ defmodule HalC2.ServicePropTest do
         :linux ->
           [
             {1, {:call, __MODULE__, :install_without_user_manager, [home, boolean()]}},
+            {1, {:call, __MODULE__, :boot, [unit_version(state)]}},
             {1, {:call, __MODULE__, :throttle, []}}
           ]
 
         :darwin ->
           [
-            {1, {:call, __MODULE__, :install_logged_out, [home, boolean()]}},
-            {1, {:call, __MODULE__, :login, []}}
+            {1, {:call, __MODULE__, :install_logged_out, [home, boolean(), version()]}},
+            {1, {:call, __MODULE__, :login, [unit_version(state)]}}
           ]
       end
 
     frequency([
-      {4, {:call, __MODULE__, :install, [home, boolean(), boolean()]}},
+      {5, {:call, __MODULE__, :install, [home, boolean(), boolean(), version(), boolean()]}},
+      {1, {:call, __MODULE__, :update, [home, boolean()]}},
       {2, {:call, __MODULE__, :restart, [home]}},
       {2, {:call, __MODULE__, :uninstall, [home]}},
       {3, {:call, __MODULE__, :status, [home]}},
@@ -123,37 +140,91 @@ defmodule HalC2.ServicePropTest do
     ])
   end
 
+  defp version, do: oneof(["1.3.0", "1.4.0", "1.10.0"])
+
+  defp unit_version(%{unit: nil}), do: nil
+  defp unit_version(%{unit: unit}), do: unit.version
+
+  # An MC boots only from an installed unit systemd runs, on the version installed.
+  def precondition(state, {:call, _, :boot, [version]}),
+    do: state.active and version != nil and version == unit_version(state)
+
+  def precondition(state, {:call, _, :login, [version]}), do: version == unit_version(state)
   def precondition(_state, _call), do: true
 
-  def next_state(state, _result, {:call, _, :install, [home, lan, start]}) do
-    state = %{state | unit: %{home: home, lan: lan}}
+  # Why an install is refused, or nil.
+  defp refused(state, home, version, allow) do
+    here = state.unit != nil and state.unit.home == home
 
     cond do
+      here and state.active and MapSet.member?(state.updating, home) -> :update_pending
+      here and not allow and older?(version, state.ran[home]) -> :downgrade
+      true -> nil
+    end
+  end
+
+  defp older?(_version, nil), do: false
+  defp older?(version, ran), do: Version.compare(version, ran) == :lt
+
+  # The MC of the unit's home runs `version` from now on.
+  defp runs(state, home, version) do
+    pending = state.pending
+    waits = older?(version, pending[home])
+
+    %{
+      state
+      | active: true,
+        ran: Map.put(state.ran, home, version),
+        pending: if(waits, do: pending, else: Map.delete(pending, home))
+    }
+  end
+
+  def next_state(state, _result, {:call, _, :install, [home, lan, start, version, allow]}) do
+    installed = %{state | unit: %{home: home, lan: lan, version: version}}
+
+    cond do
+      refused(state, home, version, allow) ->
+        state
+
       start ->
-        %{state | active: true, throttled: false, pending: MapSet.delete(state.pending, home)}
+        runs(
+          %{installed | throttled: false, pending: Map.delete(state.pending, home)},
+          home,
+          version
+        )
 
       state.active ->
-        %{state | pending: MapSet.put(state.pending, home)}
+        %{installed | pending: Map.put(state.pending, home, version)}
 
       true ->
-        state
+        %{installed | pending: Map.delete(state.pending, home)}
     end
   end
 
   # The agent that ran was booted out before the new one failed to load, and what waited
   # for a restart still does.
-  def next_state(state, _result, {:call, _, :install_logged_out, [home, lan]}),
-    do: %{state | unit: %{home: home, lan: lan}, active: false}
+  def next_state(state, _result, {:call, _, :install_logged_out, [home, lan, version]}) do
+    if refused(state, home, version, false),
+      do: state,
+      else: %{state | unit: %{home: home, lan: lan, version: version}, active: false}
+  end
 
   # The agent loads, if there is one, and its MC finds itself on the installed version.
-  def next_state(%{unit: %{home: home}} = state, _result, {:call, _, :login, []}),
-    do: %{state | active: true, pending: MapSet.delete(state.pending, home)}
+  def next_state(%{unit: %{home: home}} = state, _result, {:call, _, event, [version]})
+      when event in [:login, :boot],
+      do: runs(state, home, version)
 
   def next_state(%{unit: %{home: home}} = state, _result, {:call, _, :restart, [home]}),
-    do: %{state | active: true, throttled: false, pending: MapSet.delete(state.pending, home)}
+    do: %{state | active: true, throttled: false, pending: Map.delete(state.pending, home)}
 
   def next_state(%{unit: %{home: home}} = state, _result, {:call, _, :uninstall, [home]}),
     do: %{state | unit: nil, active: false}
+
+  def next_state(state, _result, {:call, _, :update, [home, true]}),
+    do: %{state | updating: MapSet.put(state.updating, home)}
+
+  def next_state(state, _result, {:call, _, :update, [home, false]}),
+    do: %{state | updating: MapSet.delete(state.updating, home)}
 
   def next_state(state, _result, {:call, _, :crash, []}), do: %{state | active: false}
   def next_state(state, _result, {:call, _, :throttle, []}), do: %{state | throttled: true}
@@ -161,16 +232,35 @@ defmodule HalC2.ServicePropTest do
 
   # --- postconditions ----------------------------------------------------------------
 
-  def postcondition(state, {:call, _, :install, [_home, _lan, start]}, {result, calls}) do
+  def postcondition(
+        state,
+        {:call, _, :install, [home, _lan, start, version, allow]},
+        {result, calls}
+      ) do
     verb = if state.unit, do: "updated", else: "installed"
 
-    match?({:ok, "Background service " <> _}, result) and
-      String.contains?(elem(result, 1), verb) and
-      (start or not Enum.any?(calls, &(&1 =~ ~r/ ((re)?start|bootstrap|bootout) /)))
+    case refused(state, home, version, allow) do
+      nil ->
+        match?({:ok, "Background service " <> _}, result) and
+          String.contains?(elem(result, 1), verb) and
+          left_running?(state, home, start, version, elem(result, 1)) and
+          (start or not Enum.any?(calls, &(&1 =~ ~r/ ((re)?start|bootstrap|bootout) /)))
+
+      reason ->
+        refusal?(reason, state, home, version, result) and calls == []
+    end
   end
 
-  def postcondition(_state, {:call, _, :install_logged_out, _}, {result, _calls}),
-    do: match?({:error, "`launchctl bootstrap " <> _}, result)
+  def postcondition(
+        state,
+        {:call, _, :install_logged_out, [home, _lan, version]},
+        {result, calls}
+      ) do
+    case refused(state, home, version, false) do
+      nil -> match?({:error, "`launchctl bootstrap " <> _}, result)
+      reason -> refusal?(reason, state, home, version, result) and calls == []
+    end
+  end
 
   def postcondition(
         _state,
@@ -209,7 +299,7 @@ defmodule HalC2.ServicePropTest do
   def postcondition(state, {:call, _, :status, [home]}, {status, text}) do
     unit = state.unit
     lan = unit != nil and unit.lan
-    pending = MapSet.member?(state.pending, home)
+    pending = is_map_key(state.pending, home)
 
     problems =
       cond do
@@ -234,16 +324,66 @@ defmodule HalC2.ServicePropTest do
       (unit == nil or String.contains?(text, network))
   end
 
-  def postcondition(_state, {:call, _, event, []}, _result)
-      when event in [:crash, :throttle, :login],
+  def postcondition(_state, {:call, _, event, _}, _result)
+      when event in [:crash, :throttle, :login, :boot, :update],
       do: true
+
+  defp refusal?(:update_pending, _state, _home, _version, result),
+    do: match?({:error, "A remote update to 1.11.0 is still pending" <> _}, result)
+
+  defp refusal?(:downgrade, state, home, version, result) do
+    match?({:error, _}, result) and
+      String.contains?(
+        elem(result, 1),
+        "runs #{state.ran[home]}, and this is the older #{version}"
+      ) and
+      String.contains?(elem(result, 1), "--home-dir #{dir(home)}") and
+      String.contains?(elem(result, 1), "--allow-downgrade`")
+  end
+
+  # An install names a version still running only when it is not the one just installed.
+  defp left_running?(state, _home, start, _version, text) when start or not state.active,
+    do: not String.contains?(text, "still running")
+
+  defp left_running?(state, home, _start, version, text) do
+    ran = state.ran[home]
+
+    still =
+      cond do
+        state.unit.home != home or ran == version -> "as it was before"
+        ran == nil -> "the version before #{version}"
+        true -> ran
+      end
+
+    String.contains?(
+      text,
+      "still running #{still}. Run `hal-c2-mc restart --home-dir #{dir(home)}`"
+    )
+  end
 
   # --- commands ----------------------------------------------------------------------
 
-  def install(home, lan, start) do
-    flags = if(lan, do: ["--lan"], else: []) ++ if(start, do: [], else: ["--no-start"])
-    run(home, ["install" | flags])
+  def install(home, lan, start, version, allow) do
+    flags =
+      for {flag, true} <- [
+            {"--lan", lan},
+            {"--no-start", not start},
+            {"--allow-downgrade", allow}
+          ],
+          do: flag
+
+    run(home, ["install" | flags], version)
   end
+
+  # An update of `home`'s MC to 1.11.0 that asked for its restart, or the end of it.
+  def update(home, true) do
+    File.mkdir_p!(Path.dirname(outcome(home)))
+    File.write!(outcome(home), ~s({"status":"restarting","targetVersion":"1.11.0"}))
+  end
+
+  def update(home, false), do: File.rm(outcome(home))
+
+  defp outcome(home), do: Path.join([dir(home), "data", "upgrades", "outcome.json"])
 
   # An install on a systemd without a user manager, which it then has again.
   def install_without_user_manager(home, lan) do
@@ -258,25 +398,29 @@ defmodule HalC2.ServicePropTest do
   end
 
   # An install over SSH while nobody is logged in at the Mac: launchd loads no agent.
-  def install_logged_out(home, lan) do
+  def install_logged_out(home, lan, version) do
     log = Path.join(case_bin(), "calls.log")
     Storage.service_state(log, "start-fails", true)
 
     try do
-      run(home, ["install" | if(lan, do: ["--lan"], else: [])])
+      run(home, ["install" | if(lan, do: ["--lan"], else: [])], version)
     after
       Storage.service_state(log, "start-fails", false)
     end
   end
 
-  # The user logs in at the Mac: launchd loads the agent there is, whose MC says at boot
-  # which version it runs.
-  def login do
-    if home = HalC2.Service.installed_home() do
-      File.touch!(running_file())
-      Application.put_env(:hal_c2, :home, home)
-      HalC2.Service.started(HalC2.Upgrade.version())
-    end
+  # The user logs in at the Mac: launchd loads the agent there is.
+  def login(nil), do: :ok
+
+  def login(version) do
+    File.touch!(running_file())
+    boot(version)
+  end
+
+  # The service's MC says at boot which version it runs.
+  def boot(version) do
+    Application.put_env(:hal_c2, :home, HalC2.Service.installed_home())
+    HalC2.Service.started(version)
   end
 
   def restart(home), do: run(home, ["restart"])
@@ -297,8 +441,9 @@ defmodule HalC2.ServicePropTest do
   def throttle, do: File.touch!(Path.join(case_bin(), "start-limit-hit"))
 
   # The command as `home`'s `hal-c2-mc` runs it, and what it asked the service manager to change.
-  defp run(home, args) do
+  defp run(home, args, version \\ "1.10.0") do
     at(home)
+    HalC2.PersistentTerm.put({HalC2.Upgrade, :version}, version)
     log = Path.join(case_bin(), "calls.log")
     seen = length(Storage.service_calls(log))
     result = HalC2.Service.command(args ++ ["--home-dir", dir(home)])

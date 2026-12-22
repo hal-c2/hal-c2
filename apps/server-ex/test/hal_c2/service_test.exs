@@ -207,8 +207,111 @@ defmodule HalC2.ServiceTest do
     assert Service.status()["problems"] == []
   end
 
-  test "only install takes --lan and --no-start" do
-    for verb <- ~w(status restart uninstall), flag <- ~w(--lan --no-start) do
+  describe "an install over a newer version" do
+    setup %{tmp_dir: dir} do
+      on_exit(fn ->
+        :persistent_term.erase({HalC2.Upgrade, :version})
+        System.delete_env("RELEASE_ROOT")
+      end)
+
+      version("1.4.0")
+      {:ok, _} = Service.install()
+      version("1.3.0")
+      %{root: Path.join(dir, "release")}
+    end
+
+    test "is refused with the command that allows it, flags and home kept", %{tmp_dir: dir} do
+      home = Path.join(dir, "flagged")
+      Application.put_env(:hal_c2, :home, {:mc, home})
+      version("1.4.0")
+      {:ok, _} = Service.command(["install", "--home-dir", home])
+      version("1.3.0")
+
+      assert {:error, message} =
+               Service.command(["install", "--lan", "--no-start", "--home-dir", home])
+
+      assert message =~
+               "`hal-c2-mc install --home-dir #{home} --lan --no-start --allow-downgrade`"
+    end
+
+    # The single-file MC names its own version as the next to start before `install` runs.
+    test "leaves the release on the version the service runs", %{root: root} do
+      release(root, ["1.3.0", "1.4.0"])
+      System.put_env("RELEASE_ROOT", root)
+
+      assert {:error, _} = Service.install()
+      assert File.read!(Path.join(root, "releases/start_erl.data")) == "16.0 1.4.0\n"
+      # So that the same file, run again with consent, unpacks and names itself again.
+      refute File.exists?(Path.join(root, "releases/1.3.0.installed"))
+      assert File.exists?(Path.join(root, "releases/1.4.0.installed"))
+    end
+
+    test "leaves the release on the newer version still waiting for a restart", %{root: root} do
+      release(root, ["1.3.0", "1.4.0", "1.5.0"])
+      System.put_env("RELEASE_ROOT", root)
+      Service.mark_restart_pending("1.5.0")
+
+      assert {:error, _} = Service.install()
+      assert File.read!(Path.join(root, "releases/start_erl.data")) == "16.0 1.5.0\n"
+    end
+
+    test "goes ahead once the service ran the older version, or is removed" do
+      # A rollback: the service came up on 1.3.0.
+      Service.started("1.3.0")
+      assert {:ok, _} = Service.install()
+
+      Service.started("1.4.0")
+      assert {:error, _} = Service.install()
+      :ok = Service.uninstall()
+      assert {:ok, _} = Service.install()
+    end
+
+    test "is not refused for a home the service does not serve", %{tmp_dir: dir} do
+      other = Path.join(dir, "other")
+      Application.put_env(:hal_c2, :home, {:mc, other})
+      assert {:ok, _} = Service.install({:mc, other})
+    end
+  end
+
+  # An update nobody will finish must not stand in the way of the repair.
+  test "an install over an update a stopped service never finished goes ahead", %{log: log} do
+    {:ok, _} = Service.install()
+    outcome = Path.join([HalC2.Paths.data_dir(), "upgrades", "outcome.json"])
+    File.mkdir_p!(Path.dirname(outcome))
+    File.write!(outcome, ~s({"status":"restarting","targetVersion":"9.9.9"}))
+
+    assert {:error, "A remote update to 9.9.9 is still pending" <> _} = Service.install()
+    Storage.service_state(log, "active", false)
+    assert {:ok, _} = Service.install()
+  end
+
+  test "a service from before it kept its version runs the version before this one" do
+    on_exit(fn -> :persistent_term.erase({HalC2.Upgrade, :version}) end)
+    version("1.4.0")
+    {:ok, _} = Service.install()
+
+    assert {:ok, %{"stillRunning" => "as it was before"}} = Service.install(nil, start: false)
+    File.rm!(Path.join(HalC2.Paths.state_dir(), ".service-version"))
+
+    assert {:ok, %{"stillRunning" => "the version before 1.4.0"}} =
+             Service.install(nil, start: false)
+  end
+
+  defp version(version), do: HalC2.PersistentTerm.put({HalC2.Upgrade, :version}, version)
+
+  # A release root as the single-file MC of the first version left it.
+  defp release(root, [own | _] = versions) do
+    for version <- versions do
+      File.mkdir_p!(Path.join([root, "releases", version]))
+      File.write!(Path.join([root, "releases", version <> ".installed"]), "")
+    end
+
+    File.write!(Path.join([root, "releases", "start_erl.data"]), "16.0 #{own}\n")
+  end
+
+  test "only install takes --lan, --no-start and --allow-downgrade" do
+    for verb <- ~w(status restart uninstall),
+        flag <- ~w(--lan --no-start --allow-downgrade) do
       assert {:error, "usage: " <> _} = Service.command([verb, flag])
     end
 
