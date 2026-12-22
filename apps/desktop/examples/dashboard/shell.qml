@@ -366,18 +366,15 @@ ShellWindow {
         Rectangle {
             id: glass
 
-            readonly property int bead: 20
-            readonly property int gap: 3
-            // Beads settle into the dips of the row below: two, one, two, one.
+            readonly property int bead: 18
+            readonly property int gap: 2
+            // Beads settle into the dips of the row below: three, two, three.
             readonly property real rise: bead - 2
             readonly property int rows: Math.max(1, Math.floor((height - 2 * Theme.space.xs - bead) / rise) + 1)
-            readonly property int holds: Math.floor(rows / 2) * 3 + rows % 2 * 2
+            readonly property int holds: Math.floor(rows / 2) * 5 + rows % 2 * 3
 
-            Layout.fillHeight: true
-            Layout.minimumHeight: 40
-            Layout.preferredWidth: 2 * bead + gap + 2 * Theme.space.xs
-            Layout.maximumHeight: 180
-            Layout.topMargin: Theme.space.sm
+            Layout.preferredHeight: 112
+            Layout.preferredWidth: 3 * bead + 2 * gap + 2 * Theme.space.xs
             Layout.alignment: Qt.AlignHCenter
             radius: Theme.space.sm
             color: root.raised
@@ -388,8 +385,8 @@ ShellWindow {
                 Rectangle {
                     required property int index
 
-                    readonly property int row: Math.floor(index / 3) * 2 + (index % 3 === 2 ? 1 : 0)
-                    readonly property real across: index % 3 === 2 ? 0.5 : index % 3
+                    readonly property int row: Math.floor(index / 5) * 2 + (index % 5 > 2 ? 1 : 0)
+                    readonly property real across: index % 5 > 2 ? index % 5 - 2.5 : index % 5
 
                     x: Theme.space.xs + across * (glass.bead + glass.gap)
                     y: glass.height - Theme.space.xs - glass.bead - row * glass.rise
@@ -1077,7 +1074,6 @@ ShellWindow {
 
                                             Jar {
                                                 Layout.fillWidth: true
-                                                Layout.fillHeight: true
                                                 Layout.preferredWidth: 1
                                                 label: qsTr("Working")
                                                 value: root.working
@@ -1086,7 +1082,6 @@ ShellWindow {
 
                                             Jar {
                                                 Layout.fillWidth: true
-                                                Layout.fillHeight: true
                                                 Layout.preferredWidth: 1
                                                 label: qsTr("Need you")
                                                 value: root.needsYou
@@ -1095,7 +1090,6 @@ ShellWindow {
 
                                             Jar {
                                                 Layout.fillWidth: true
-                                                Layout.fillHeight: true
                                                 Layout.preferredWidth: 1
                                                 label: qsTr("Failed")
                                                 value: root.failed
