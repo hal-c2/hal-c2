@@ -5,9 +5,10 @@
 //! (unarchive) and a way out (delete) for each.
 //!
 //! The list is fetched, not streamed (features/parity/rpc.feature): opening
-//! the section, refreshing, an action landing, or the online environments
-//! changing asks each reachable online environment for its
-//! `orchestration.getArchivedShellSnapshot`.
+//! the section, refreshing, an action landing, the online environments
+//! changing, or the shell's rows changing which threads are archived (one
+//! archived, unarchived or deleted on another device) asks each reachable
+//! online environment for its `orchestration.getArchivedShellSnapshot`.
 //!
 //! Publishes `archivedThreads`: {open, status: loading | error | empty |
 //! ready, title, description (why nothing is listed), groups [{key, title,
@@ -18,7 +19,7 @@
 //! user wants deletes confirmed). The palette's "archivedThreads.open"
 //! opens the section.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use chrono::{DateTime, Utc};
@@ -67,6 +68,17 @@ fn archived_at(thread: &Json) -> &str {
     }
 }
 
+/// The keys of the archived threads the shell holds.
+fn archived(engine: &Engine) -> BTreeSet<String> {
+    store::with(engine, |s| {
+        s.threads()
+            .iter()
+            .filter(|t| t.archived_at.is_some())
+            .map(|t| t.key())
+            .collect()
+    })
+}
+
 pub struct ArchivedThreads {
     bridge: Bridge,
     me: Me<ArchivedThreads>,
@@ -76,6 +88,10 @@ pub struct ArchivedThreads {
     open: bool,
     /// The environments last asked, and which have not answered.
     asked: Vec<String>,
+    /// The archived threads the shell held (keys) when the list was last
+    /// asked for: the shell's rows follow every device's archives and
+    /// deletes, so a change to these is the cue to ask again.
+    archived: BTreeSet<String>,
     pending: HashSet<String>,
     /// Bumped per load, so an answer to an older one is dropped.
     generation: u64,
@@ -97,6 +113,7 @@ impl Controller for ArchivedThreads {
             active: false,
             open: false,
             asked: Vec::new(),
+            archived: BTreeSet::new(),
             pending: HashSet::new(),
             generation: 0,
             error: String::new(),
@@ -118,11 +135,12 @@ impl Controller for ArchivedThreads {
                 me.run(engine, |c, engine| c.set_open(engine, open));
             });
         // An environment that comes or goes changes whose archive can be
-        // listed.
+        // listed; a thread archived, unarchived or deleted anywhere changes
+        // what it lists.
         let me = self.me.clone();
         store::on_changed(engine, move |engine| {
             me.run(engine, |c, engine| {
-                if c.open && c.online(engine) != c.asked {
+                if c.open && (c.online(engine) != c.asked || archived(engine) != c.archived) {
                     c.load(engine);
                 }
             });
@@ -247,6 +265,7 @@ impl ArchivedThreads {
             // next time.
             self.generation += 1;
             self.asked.clear();
+            self.archived.clear();
             self.pending.clear();
             self.projects.clear();
             self.threads.clear();
@@ -275,6 +294,7 @@ impl ArchivedThreads {
         self.generation += 1;
         let generation = self.generation;
         self.asked = self.online(engine);
+        self.archived = archived(engine);
         self.pending = self.asked.iter().cloned().collect();
         self.error.clear();
         for environment_id in self.asked.clone() {

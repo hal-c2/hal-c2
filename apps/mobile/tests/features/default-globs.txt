@@ -139,6 +139,8 @@ threads/creating.feature:A new thread started while the last one sets up*
 threads/creating.feature:A thread whose start fails gets its prompt back*
 threads/creating.feature:A failed thread creation is reported
 threads/creating.feature:A new thread cannot be created while the environment is offline
+threads/archive-delete.feature:An open archive follows changes from another device
+threads/archive-delete.feature:Deleting an archived thread elsewhere removes it from the open archive
 threads/unread-and-status.feature:A turn waiting only on another thread reads Waiting
 threads/unread-and-status.feature:A question the agent does not wait on*
 providers/codex.feature:A plan Codex marked finished*
