@@ -120,9 +120,7 @@ export const THREAD_STATUS_GLYPHS: ReadonlyArray<string> = [
  * Resolve a thread's status to a dot, in the same priority order the web sidebar
  * uses. Always returns a status (idle is the fallback) so list rows show a dot.
  */
-export function resolveThreadStatus(
-  thread: OrchestrationThreadShell,
-): ThreadStatus {
+export function resolveThreadStatus(thread: OrchestrationThreadShell): ThreadStatus {
   // On its way to another machine: nothing else can happen to it until it arrives.
   if (thread.moving) {
     return {
@@ -379,16 +377,13 @@ export const COLOUR_THEME_CHOICES: ReadonlyArray<{
 }));
 
 /** `NO_COLOR` (https://no-color.org): set to anything but the empty string. */
-export const noColorRequested = (
-  env: Readonly<Record<string, string | undefined>>,
-): boolean => env.NO_COLOR !== undefined && env.NO_COLOR !== "";
+export const noColorRequested = (env: Readonly<Record<string, string | undefined>>): boolean =>
+  env.NO_COLOR !== undefined && env.NO_COLOR !== "";
 
 /** A theme an environment publishes, by its id, as the picker and `theme` state name it. */
 export const environmentThemeKey = (id: string) => `environment:${id}`;
 
-const startingTheme: ColourThemeId = noColorRequested(process.env)
-  ? "none"
-  : "terminal";
+const startingTheme: ColourThemeId = noColorRequested(process.env) ? "none" : "terminal";
 
 /** A built-in theme's id, or `environmentThemeKey` of a published one. */
 let colourTheme: string = startingTheme;
@@ -404,10 +399,7 @@ export const THEME: Palette = COLOUR_THEMES[startingTheme].palette();
 
 function paintWith(id: string, palette: Palette): void {
   colourTheme = id;
-  Object.assign(
-    THEME as { -readonly [K in keyof Palette]: Palette[K] },
-    palette,
-  );
+  Object.assign(THEME as { -readonly [K in keyof Palette]: Palette[K] }, palette);
 }
 
 /** Switch the palette; the host repaints what it already drew (`theme.set`). */
@@ -419,8 +411,7 @@ export function setColourTheme(id: ColourThemeId): void {
 export function setEnvironmentTheme(theme: EnvironmentTheme): void {
   const roles = environmentThemePalette(theme);
   const palette = { ...roles } as Record<keyof Palette, string | RGBA>;
-  for (const role of Object.keys(roles) as Array<keyof Palette>)
-    palette[role] = rgb(roles[role]);
+  for (const role of Object.keys(roles) as Array<keyof Palette>) palette[role] = rgb(roles[role]);
   paintWith(environmentThemeKey(theme.id), palette as Palette);
 }
 

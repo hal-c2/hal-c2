@@ -1540,7 +1540,7 @@ export function createComposer(options: ComposerOptions): Composer {
     const viewport = options.popover?.() ?? { width: 80, maxRows: 10 };
     const labelRoom = Math.max(8, viewport.width - 6);
     // A searchable list's field takes a row of the budget too.
-    const searchRow = current.request?.searchable ? 1 : 0;
+    const searchRow = isSearchable(current) ? 1 : 0;
     const window = Math.max(1, Math.floor((viewport.maxRows - searchRow) / rowsPerOption(current)));
     const start = Math.min(
       Math.max(0, current.index - Math.floor(window / 2)),
@@ -1586,12 +1586,14 @@ export function createComposer(options: ComposerOptions): Composer {
             ...(disabled ? { disabled } : {}),
           })),
           index: picker.index,
-          searchable: picker.request?.searchable === true,
+          searchable: isSearchable(picker),
           query: picker.query ?? "",
           emptyText:
-            picker.query && picker.request?.noMatchText
-              ? picker.request.noMatchText
-              : "nothing to choose",
+            picker.query && picker.kind === "model"
+              ? "No models found"
+              : picker.query && picker.request?.noMatchText
+                ? picker.request.noMatchText
+                : "nothing to choose",
           rows: selectRows(picker),
         }
       : {
@@ -1607,11 +1609,19 @@ export function createComposer(options: ComposerOptions): Composer {
           emptyText: "nothing to choose",
           rows: [],
         };
+  /**
+   * The model picker is searchable once it has models to search (and while a search
+   * finds none); a choice picker when its asker says so.
+   */
+  const isSearchable = (shown: Picker) =>
+    shown.kind === "model"
+      ? shown.status === "ready" || (shown.query ?? "") !== ""
+      : shown.request?.searchable === true;
   const pickerRows = () =>
     picker
       ? Math.max(picker.options.length, 1) * rowsPerOption(picker) +
         3 +
-        (picker.request?.searchable ? 1 : 0)
+        (isSearchable(picker) ? 1 : 0)
       : 0;
   /** Narrow a searchable menu to the options whose label or description holds the query. */
   const searchMenu = (query: string) => {
@@ -1765,16 +1775,41 @@ export function createComposer(options: ComposerOptions): Composer {
   // The providers whose older models the open model picker lists, and whether it lists the hidden ones.
   let legacyShown = new Set<string>();
   let hiddenShown = false;
-  const modelPickerOptions = (models: ReadonlyArray<ModelOption>): SelectOption[] =>
-    modelPickerRows(models, legacyShown, settings, hiddenShown).map((row) => {
+  // What the model search holds; searching lists every model, older and hidden ones included.
+  let modelQuery = "";
+  const modelOptionRow = (
+    option: ModelOption,
+    marks: { favorite: boolean; hidden: boolean },
+  ): SelectOption => {
+    const source = option.sourceLabel ?? option.providerLabel;
+    return {
+      label: marks.favorite ? `★ ${option.label}` : option.label,
+      description: marks.hidden ? `${source} · hidden` : source,
+      value: JSON.stringify({ instanceId: option.instanceId, model: option.model }),
+    };
+  };
+  const modelPickerOptions = (models: ReadonlyArray<ModelOption>): SelectOption[] => {
+    const needle = modelQuery.trim().toLowerCase();
+    if (needle !== "") {
+      return models
+        .filter((option) =>
+          [option.label, option.model, option.sourceLabel ?? "", option.providerLabel].some(
+            (text) => text.toLowerCase().includes(needle),
+          ),
+        )
+        .map((option) =>
+          modelOptionRow(option, {
+            favorite: isModelFavorite(settings, option.instanceId, option.model),
+            hidden: isModelHidden(settings, option.instanceId, option.model),
+          }),
+        );
+    }
+    return modelPickerRows(models, legacyShown, settings, hiddenShown).map((row) => {
       if (row.kind === "model") {
-        return {
-          label: row.favorite ? `★ ${row.option.label}` : row.option.label,
-          description: row.hidden
-            ? `${row.option.providerLabel} · hidden`
-            : row.option.providerLabel,
-          value: JSON.stringify({ instanceId: row.option.instanceId, model: row.option.model }),
-        };
+        return modelOptionRow(row.option, {
+          favorite: row.favorite === true,
+          hidden: row.hidden === true,
+        });
       }
       if (row.kind === "hiddenModels") {
         return {
@@ -1789,6 +1824,20 @@ export function createComposer(options: ComposerOptions): Composer {
         value: JSON.stringify({ legacy: row.instanceId }),
       };
     });
+  };
+  const searchModels = (query: string) => {
+    modelQuery = query;
+    updatePicker("model", (current) => {
+      const options = modelPickerOptions(modelOptions);
+      return {
+        ...current,
+        query,
+        options,
+        index: 0,
+        status: options.length > 0 ? "ready" : "empty",
+      };
+    });
+  };
   /** Rebuild the open model picker's rows, the highlight staying on the same row when it is still listed. */
   const refreshModelPicker = (focus?: string) => {
     updatePicker("model", (current) => {
@@ -1857,6 +1906,7 @@ export function createComposer(options: ComposerOptions): Composer {
     if (toggles("model")) return;
     if (!newDraft && !openPage() && !selectedDetail()) return;
     const selection = activeModel();
+    modelQuery = "";
     openPicker({
       kind: "model",
       title: "model",
@@ -4013,7 +4063,10 @@ export function createComposer(options: ComposerOptions): Composer {
         return changeModelPreference("hidden");
       case "select.query.set": {
         const query = field(payload, "query");
-        if (typeof query === "string") searchMenu(query);
+        if (typeof query === "string") {
+          if (picker?.kind === "model") searchModels(query);
+          else searchMenu(query);
+        }
         return true;
       }
       default:

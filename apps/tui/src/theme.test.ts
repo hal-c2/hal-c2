@@ -1,9 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import {
-  getBaseAttributes,
-  MarkdownRenderable,
-  TextAttributes,
-} from "@opentui/core";
+import { getBaseAttributes, MarkdownRenderable, TextAttributes } from "@opentui/core";
 import { createTestRenderer } from "@opentui/core/testing";
 
 import type { TuiThreadShell as OrchestrationThreadShell } from "./orchestrationV2Adapter.ts";
@@ -17,9 +13,7 @@ import {
 } from "./theme.ts";
 
 /** Minimal thread-shell fixture — only the fields the status resolvers read. */
-const tshell = (
-  over: Partial<OrchestrationThreadShell>,
-): OrchestrationThreadShell =>
+const tshell = (over: Partial<OrchestrationThreadShell>): OrchestrationThreadShell =>
   ({
     hasPendingApprovals: false,
     hasPendingUserInput: false,
@@ -41,9 +35,7 @@ describe("resolveThreadStatus", () => {
   });
 
   it("Given awaiting input (no approval), then it resolves to awaiting-input", () => {
-    expect(resolveThreadStatus(tshell({ hasPendingUserInput: true })).key).toBe(
-      "awaiting-input",
-    );
+    expect(resolveThreadStatus(tshell({ hasPendingUserInput: true })).key).toBe("awaiting-input");
   });
 
   it("Given only awaited background work, then it reads Waiting, not Working", () => {
@@ -59,17 +51,14 @@ describe("resolveThreadStatus", () => {
 
   it("Given a pending approval and awaited work, then the approval wins", () => {
     expect(
-      resolveThreadStatus(
-        tshell({ hasPendingApprovals: true, waitingOnBackground: true }),
-      ).key,
+      resolveThreadStatus(tshell({ hasPendingApprovals: true, waitingOnBackground: true })).key,
     ).toBe("pending-approval");
   });
 
   it("Given a running session and no flags, then it resolves to working", () => {
-    expect(
-      resolveThreadStatus(tshell({ session: { status: "running" } as never }))
-        .key,
-    ).toBe("working");
+    expect(resolveThreadStatus(tshell({ session: { status: "running" } as never })).key).toBe(
+      "working",
+    );
   });
 
   it("Given no session, then it falls back to idle", () => {
@@ -102,18 +91,12 @@ describe("resolveProjectStatus", () => {
 describe("relativeTime", () => {
   const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
 
-  it("Given < 60s, then 'now'", () =>
-    expect(relativeTime(ago(5_000))).toBe("now"));
-  it("Given 90s, then '1m'", () =>
-    expect(relativeTime(ago(90_000))).toBe("1m"));
-  it("Given ~3h, then '3h'", () =>
-    expect(relativeTime(ago(3 * 3_600_000))).toBe("3h"));
-  it("Given ~2d, then '2d'", () =>
-    expect(relativeTime(ago(2 * 86_400_000))).toBe("2d"));
+  it("Given < 60s, then 'now'", () => expect(relativeTime(ago(5_000))).toBe("now"));
+  it("Given 90s, then '1m'", () => expect(relativeTime(ago(90_000))).toBe("1m"));
+  it("Given ~3h, then '3h'", () => expect(relativeTime(ago(3 * 3_600_000))).toBe("3h"));
+  it("Given ~2d, then '2d'", () => expect(relativeTime(ago(2 * 86_400_000))).toBe("2d"));
   it("Given a future timestamp, then 'now'", () =>
-    expect(relativeTime(new Date(Date.now() + 60_000).toISOString())).toBe(
-      "now",
-    ));
+    expect(relativeTime(new Date(Date.now() + 60_000).toISOString())).toBe("now"));
 });
 
 describe("ansi", () => {
@@ -176,8 +159,7 @@ describe("createTuiSyntaxStyle", () => {
       expect(
         Array.from(attributes).every(
           (attribute) =>
-            (getBaseAttributes(attribute) & TextAttributes.BOLD) ===
-            TextAttributes.BOLD,
+            (getBaseAttributes(attribute) & TextAttributes.BOLD) === TextAttributes.BOLD,
         ),
       ).toBe(true);
     } finally {

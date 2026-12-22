@@ -272,10 +272,11 @@ defmodule HalC2.Plugins.Bundled.Claude do
             label: "Compact idle threads",
             type: "choice",
             description:
-              "When a long idle thread compacts its history, so the next message costs less.",
+              "Overrides the global Compact idle Claude threads setting for this instance: " <>
+                "when a long idle thread compacts its history, so the next message costs less.",
             default: "default",
             options: [
-              %{"value" => "default", "label" => "Use the default"},
+              %{"value" => "default", "label" => "Use the global setting"},
               %{"value" => "onReturn", "label" => "When you return"},
               %{"value" => "beforeCacheExpires", "label" => "Before the cache expires (beta)"},
               %{"value" => "off", "label" => "Never"}

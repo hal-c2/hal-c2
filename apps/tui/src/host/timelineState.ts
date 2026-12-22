@@ -1045,6 +1045,8 @@ function pushFoldable(
     const sender = senderThreadId
       ? `↩ from ${ctx.threadTitle(senderThreadId) ?? "another agent"}`
       : null;
+    // A message HAL-C2 sent the agent itself says so.
+    const byHalC2 = (message as { sentByHalC2?: boolean }).sentByHalC2 ? "↩ from HAL-C2" : null;
     // A message waiting for its turn says so, and where it stands in line.
     const queued = (message as { queued?: TuiQueuedMessage }).queued;
     const waiting = queued ? `⏸ queued${queued.held ? " · held" : ""}` : null;
@@ -1061,6 +1063,7 @@ function pushFoldable(
         Math.max(
           longest,
           sender ? Bun.stringWidth(sender) : 0,
+          byHalC2 ? Bun.stringWidth(byHalC2) : 0,
           waiting ? Bun.stringWidth(waiting) + queuedControlsWidth(queued!) : 0,
           marker && !waiting ? Bun.stringWidth(marker) : 0,
         ) + 4,
@@ -1081,6 +1084,7 @@ function pushFoldable(
             }),
           ]
         : []),
+      ...(byHalC2 ? [line(styled(chunk(byHalC2, { fg: palette.dim })))] : []),
       ...(imageLines.length > 0 ? [...imageLines, line(styled(chunk("")))] : []),
     ];
     const collapsed = canCollapse && !expanded;
