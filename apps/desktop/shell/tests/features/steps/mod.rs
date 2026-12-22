@@ -13,6 +13,7 @@ pub mod attachment_viewer;
 pub mod aws_settings;
 pub mod centre;
 pub mod checkpoint_edit;
+pub mod claude_compaction;
 pub mod cliproxyapi;
 pub mod clone;
 pub mod cluster;
@@ -203,6 +204,7 @@ pub fn register(steps: &mut Steps) {
     appearance_rows::register(steps);
     archived_threads::register(steps);
     centre::register(steps);
+    claude_compaction::register(steps);
     checkpoint_edit::register(steps);
     cliproxyapi::register(steps);
     clone::register(steps);

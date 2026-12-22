@@ -13,7 +13,7 @@ import type {
 import { shouldCollapseUserMessage } from "@hal-c2/shared/chatMessages";
 
 import { CHAT_CONTENT_MAX_WIDTH } from "../layout.ts";
-import { deriveContextWindow, formatContextWindow } from "../contextWindow.ts";
+import { deriveContextWindow, formatCompaction, formatContextWindow } from "../contextWindow.ts";
 import { buildFileTree, collectDirPaths, flattenFileTree } from "../fileTree.ts";
 import { clip, wrapCells } from "../format.ts";
 import { runnableShellCommand } from "../shellRun.ts";
@@ -543,6 +543,7 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
   const workingFrom = working ? workingStartedAt(detail) : null;
   const elapsed = working ? workingElapsedSeconds(workingFrom, input.nowMs) : null;
   const contextWindow = deriveContextWindow(detail.activities);
+  const compaction = contextWindow ? formatCompaction(contextWindow) : null;
 
   return {
     kind: "thread",
@@ -562,6 +563,7 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
                     ? palette.warning
                     : palette.success,
           }),
+          compaction !== null && chunk(` · ${compaction}`, { fg: palette.dim }),
         )
       : null,
     items,

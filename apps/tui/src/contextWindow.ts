@@ -12,6 +12,8 @@ export interface ContextWindowSnapshot {
   readonly remainingTokens: number | null;
   /** 0–100, or null when the max isn't known. */
   readonly usedPercentage: number | null;
+  /** Where the provider compacts by itself (`autoCompactThreshold`), or null when it did not say. */
+  readonly compactsAt: number | null;
 }
 
 function asFiniteNumber(value: unknown): number | null {
@@ -36,7 +38,9 @@ export function deriveContextWindow(
       maxTokens !== null && maxTokens > 0 ? Math.min(100, (usedTokens / maxTokens) * 100) : null;
     const remainingTokens =
       maxTokens !== null ? Math.max(0, Math.round(maxTokens - usedTokens)) : null;
-    return { usedTokens, maxTokens, remainingTokens, usedPercentage };
+    const threshold = asFiniteNumber(payload?.autoCompactThreshold);
+    const compactsAt = threshold !== null && threshold > 0 ? threshold : null;
+    return { usedTokens, maxTokens, remainingTokens, usedPercentage, compactsAt };
   }
   return null;
 }
@@ -65,4 +69,9 @@ export function formatContextWindow(snapshot: ContextWindowSnapshot): string {
   }
   const percent = Math.round(snapshot.usedPercentage);
   return `${meterBar(snapshot.usedPercentage, 8)} ${percent}% · ${formatTokens(snapshot.usedTokens)}/${formatTokens(snapshot.maxTokens)}`;
+}
+
+/** "compacts at 617k", or null when the provider did not say where it compacts. */
+export function formatCompaction(snapshot: ContextWindowSnapshot): string | null {
+  return snapshot.compactsAt === null ? null : `compacts at ${formatTokens(snapshot.compactsAt)}`;
 }

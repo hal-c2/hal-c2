@@ -524,7 +524,7 @@ fn answer(world: &mut World, accepted: bool) -> Outcome {
     )
 }
 
-fn provider(instance_id: &str, driver: &str, name: &str, fields: Value) -> Value {
+pub(super) fn provider(instance_id: &str, driver: &str, name: &str, fields: Value) -> Value {
     let mut entry = json!({
         "instanceId": instance_id,
         "driver": driver,
@@ -688,7 +688,12 @@ fn saved_enabled(world: &World, instance_id: &str) -> bool {
 /// This machine's settings gain the instance, as another client would add
 /// it, and the machine lists it; it shows once its settings are there to
 /// edit.
-fn seed_instance(world: &mut World, instance_id: &str, instance: Value, listed: Value) -> Outcome {
+pub(super) fn seed_instance(
+    world: &mut World,
+    instance_id: &str,
+    instance: Value,
+    listed: Value,
+) -> Outcome {
     open_panel(world)?;
     let mut instances = saved_instances(world);
     instances.insert(instance_id.to_owned(), instance);

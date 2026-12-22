@@ -97,7 +97,7 @@ fn seen(world: &World) -> String {
     )
 }
 
-fn open_details(world: &mut World) -> Outcome {
+pub(super) fn open_details(world: &mut World) -> Outcome {
     let view = composer(world)?;
     world.wait_for("the meter to show", |w| {
         view.find_visible(w, "contextWindowMeter")
@@ -131,6 +131,27 @@ fn open_details(world: &mut World) -> Outcome {
         },
         |w| format!("the context window's details to open; {}", seen(w)),
     )
+}
+
+/// The provider's report, read on a shown meter (on, unless the scenario
+/// said where its setting stands).
+pub(super) fn report_with_meter(world: &mut World, context_usage: Json) -> Outcome {
+    composer(world)?;
+    if !world.mc.part::<MeterSetting>().said {
+        Settings::of(world.engine()).set(world.engine(), "contextWindowMeterEnabled", json!(true));
+    }
+    let used = context_usage["usedTokens"].as_f64();
+    report(world, context_usage)?;
+    world.wait_for_with(move |w| reading(w)["usedTokens"].as_f64() == used, seen)
+}
+
+/// The text of the composer's `object_name`, when it is drawn.
+pub(super) fn details_text(world: &mut World, object_name: &str) -> Outcome<Option<String>> {
+    let view = composer(world)?;
+    Ok(view
+        .find(world, object_name)?
+        .filter(|&item| view.flag(world, item, "visible"))
+        .map(|item| view.text_of(world, item, "text")))
 }
 
 pub fn register(steps: &mut Steps) {

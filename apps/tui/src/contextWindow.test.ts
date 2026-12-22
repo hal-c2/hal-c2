@@ -3,6 +3,7 @@ import { describe, expect, it } from "bun:test";
 import type { OrchestrationThreadActivity } from "@hal-c2/contracts";
 import {
   deriveContextWindow,
+  formatCompaction,
   formatContextWindow,
   formatTokens,
   meterBar,
@@ -34,6 +35,7 @@ describe("deriveContextWindow", () => {
       maxTokens: 200_000,
       remainingTokens: 56_000,
       usedPercentage: 72,
+      compactsAt: null,
     });
   });
 
@@ -41,6 +43,15 @@ describe("deriveContextWindow", () => {
     const snapshot = deriveContextWindow([ctxActivity(1234, null, "2026-06-19T00:00:00.000Z")]);
     expect(snapshot?.usedPercentage).toBeNull();
     expect(snapshot?.remainingTokens).toBeNull();
+  });
+
+  it("Given a compaction point, then it names where the provider compacts", () => {
+    const activity = ctxActivity(120_000, 1_000_000, "2026-06-19T00:00:00.000Z");
+    const snapshot = deriveContextWindow([
+      { ...activity, payload: { usedTokens: 120_000, autoCompactThreshold: 617_000 } },
+    ] as OrchestrationThreadActivity[]);
+    expect(snapshot && formatCompaction(snapshot)).toBe("compacts at 617k");
+    expect(formatCompaction(deriveContextWindow([activity])!)).toBeNull();
   });
 
   it("Given no context-window activities, then it returns null", () => {
@@ -72,6 +83,7 @@ describe("formatting", () => {
         maxTokens: 200_000,
         remainingTokens: 56_000,
         usedPercentage: 72,
+        compactsAt: null,
       }),
     ).toContain("72% · 144k/200k");
     expect(
@@ -80,6 +92,7 @@ describe("formatting", () => {
         maxTokens: null,
         remainingTokens: null,
         usedPercentage: null,
+        compactsAt: null,
       }),
     ).toBe("1.2k used");
   });
