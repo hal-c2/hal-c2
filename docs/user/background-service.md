@@ -44,6 +44,25 @@ that serves a different home alone and say how to name it.
 Give a repairing `install` the same flag again: without it, `install` moves the
 service back to the usual directories.
 
+### Environment variables for the service
+
+The service takes little more than its `PATH` from your login shell. Give it other
+variables, such as a proxy, in a file named `service.env` in HAL-C2's config folder:
+`~/.config/hal-c2/elixir/service.env`, or `<dir>/config/service.env` with
+`--home-dir <dir>`. Installing and updating leave the file alone, and a change takes
+effect at the next `<mc> restart`.
+
+```sh
+HTTPS_PROXY=http://proxy.example:3128
+HAL_C2_MC_PORT=3800
+CA_CERT="-----BEGIN CERTIFICATE-----
+...
+-----END CERTIFICATE-----"
+```
+
+A quoted value may span lines. The service's own `PATH`, its home and the address it
+answers on cannot be set there; use `--home-dir` and `--lan` for the last two.
+
 An MC moves to a newer version from the client's update notice, which installs it
 and restarts the service when it has to. Agents keep working through a restart and
 the MC picks them up again when it is back; an agent it cannot reconnect to has its

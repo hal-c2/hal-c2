@@ -654,6 +654,62 @@ defmodule HalC2.Steps.Settings.BackgroundService do
     context
   end
 
+  # --- the service's own variables (upstream #19486) ----------------------------------------
+
+  step "the user set {string} in the service environment file in the HAL-C2 home",
+       %{args: [name]} = context do
+    home = Mc.tmp_dir(context.mc, "srv-home")
+    file = Path.join([home, "config", "service.env"])
+    File.mkdir_p!(Path.dirname(file))
+
+    text = """
+    # through the office proxy
+    #{name}="http://proxy.example:3128"
+    HAL_C2_MC_HOST=0.0.0.0
+    HAL_C2_MC_HOME=/nowhere
+    PATH=/nowhere
+    """
+
+    File.write!(file, text)
+    context = Storage.service(context, ["install", "--home-dir", home])
+    Map.merge(context, %{service_home: home, env_file: file, env_text: text, env_name: name})
+  end
+
+  step "the background service is installed again or updated", context do
+    home = context.service_home
+    context = Storage.service(context, ["install", "--home-dir", home])
+    assert context.service_output =~ ~r/^Background service updated\. Logs: /
+    # What an update leaves the service to do.
+    context = Storage.service(context, ["install", "--no-start", "--home-dir", home])
+    Storage.service(context, "restart")
+  end
+
+  step "the file is left as it was", context do
+    assert File.read!(context.env_file) == context.env_text
+    context
+  end
+
+  step "the MC the service starts next has {string} set", %{args: [name]} = context do
+    World.put_os_env(name, "http://inherited.example")
+    # A release run in a terminal has its shell's environment.
+    World.put_os_env("HAL_C2_WAIT_FOR_HOME", nil)
+    World.put_os_env("HAL_C2_MC_HOME", context.service_home)
+    Storage.boot_config(:prod)
+    assert System.get_env(name) == "http://inherited.example"
+
+    boot = boot_service(context)
+    assert System.get_env(name) == "http://proxy.example:3128"
+    Map.put(context, :service_boot, boot)
+  end
+
+  step "a variable the service sets for itself cannot be overridden from that file", context do
+    assert context.service_boot[:home] == {:mc, context.service_home}
+    assert context.service_boot[:host] == nil
+    refute System.get_env("PATH") =~ "/nowhere"
+    assert System.get_env("HAL_C2_MC_HOST") == nil
+    context
+  end
+
   # --- JAVA_HOME from the login shell (upstream #22856) -------------------------------------
 
   step "the user's login shell sets JAVA_HOME to {string}", %{args: [java]} = context do
@@ -700,6 +756,21 @@ defmodule HalC2.Steps.Settings.BackgroundService do
         File.regular?(path),
         into: %{},
         do: {Path.relative_to(path, dir), File.read!(path)}
+  end
+
+  # The config a release boots with under the installed unit: its variables, and the home
+  # its command names, which `hal-c2-data-dir` puts in the environment.
+  defp boot_service(context) do
+    unit = File.read!(unit_path(context))
+    env = unit |> Storage.unit_env() |> Map.new()
+
+    for name <- ~w(HAL_C2_WAIT_FOR_HOME HAL_C2_MC_HOST HAL_C2_HOST),
+        do: World.put_os_env(name, env[name])
+
+    [exec] = SystemdUnit.values(unit, "ExecStart")
+    ["--home-dir", home] = exec |> SystemdUnit.exec() |> Enum.take(-2)
+    World.put_os_env("HAL_C2_MC_HOME", home)
+    Storage.boot_config(:prod)
   end
 
   # The address a release started with the installed unit's environment listens on.

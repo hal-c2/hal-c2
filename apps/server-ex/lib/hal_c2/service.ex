@@ -28,6 +28,9 @@ defmodule HalC2.Service do
   (`mark_restart_pending/1`) until the service starts on it or a later version
   (`started/1`), or `restart` runs.
 
+  `install` rewrites the unit, so the variables a user adds for the service's MC go in a
+  file of their own (`HalC2.Service.Env`).
+
   A release reaches it as `bin/hal-c2-service install|status|restart|uninstall`
   (`main/1`), a checkout as `mix hal_c2.service`.
   """
@@ -320,7 +323,7 @@ defmodule HalC2.Service do
   # Who can reach the service's MC (upstream #27996): this machine alone, or anyone who
   # reaches its port, with the pairing code the only thing keeping them out.
   defp network(true, _home) do
-    port = Application.get_env(:hal_c2, :port, 3790)
+    port = service_port()
 
     "local network on, with a pairing code as its lock. Anyone on the local network or tailnet can reach port #{port}."
   end
@@ -328,6 +331,16 @@ defmodule HalC2.Service do
   defp network(false, home) do
     lan = Enum.join(["hal-c2-mc install" | home_words(home)] ++ ["--lan"], " ")
     "this machine only. Run `#{lan}` to let other devices on the local network pair with it."
+  end
+
+  # The port the service's MC takes: `service.env`'s, when it sets one.
+  defp service_port do
+    with {:ok, %{"HAL_C2_MC_PORT" => port}} <-
+           HalC2.Service.Env.vars(Application.get_env(:hal_c2, :home)) do
+      port
+    else
+      _ -> Application.get_env(:hal_c2, :port, 3790)
+    end
   end
 
   defp with_home(text, home, lan) do

@@ -422,7 +422,7 @@ Feature: Background activity and the background service
         | sets JAVA_HOME to "/usr/lib/jvm/21"  | /usr/lib/jvm/21               |
 
     # Upstream #19486: installing or updating rewrote the unit or plist and lost custom entries.
-    @backlog @mc
+    @mc
     Scenario: The service's own environment file survives reinstalls and updates
       Given the user set "HTTPS_PROXY" in the service environment file in the HAL-C2 home
       When the background service is installed again or updated

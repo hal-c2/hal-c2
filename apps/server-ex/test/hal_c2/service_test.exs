@@ -187,6 +187,16 @@ defmodule HalC2.ServiceTest do
     refute File.read!(path) =~ "HAL_C2_MC_HOST"
   end
 
+  test "the port others can reach is the one service.env gives the service" do
+    {:ok, _} = Service.install(nil, lan: true)
+    assert Service.format_status(Service.status()) =~ "can reach port 3790."
+
+    file = HalC2.Service.Env.path(Application.get_env(:hal_c2, :home))
+    File.mkdir_p!(Path.dirname(file))
+    File.write!(file, "HAL_C2_MC_PORT=3800\n")
+    assert Service.format_status(Service.status()) =~ "can reach port 3800."
+  end
+
   # Upstream #36359: a unit systemd stopped restarting starts again once repaired.
   test "a restart starts a unit systemd throttled", %{log: log} do
     {:ok, _} = Service.install()
