@@ -159,7 +159,8 @@ defmodule HalC2.Claude.Session do
 
             {:error, reason} ->
               # A program the spawner could not exec is gone before it is written to.
-              stop = ended(%{sub: sub, heard: false, spawner: false, exit: nil}, reason)
+              gone = %{sub: sub, heard: false, spawner: false, exit: nil}
+              stop = ended(gone, {:shutdown, {:write, reason}})
               stop_program(sub)
               {:error, stop}
           end
@@ -235,9 +236,9 @@ defmodule HalC2.Claude.Session do
     do: {:noreply, checkpoint(%{state | offset: offset}, false)}
 
   def handle_info(:mcp_deadline, %{mcp_wait: true} = state),
-    do: {:stop, :mcp_servers_unanswered, state}
+    do: {:stop, {:shutdown, :mcp_servers_unanswered}, state}
 
-  def handle_info({:subprocess_eof, _reader}, state), do: {:stop, ended(state, :normal), state}
+  def handle_info({:subprocess_eof, _reader}, state), do: {:stop, ended(state, :eof), state}
 
   # A program the MC keeps learns of a write it could not take only afterwards.
   def handle_info({:subprocess_write_failed, _reader, reason}, state),
@@ -254,22 +255,25 @@ defmodule HalC2.Claude.Session do
     end
   end
 
-  # How a session whose program is gone (its output ended, or it could not be written
-  # to) stops: `{:shutdown, :cannot_start}` for a program that said nothing and that the
-  # spawner could not exec (its line on stderr, exit 125), for the turn to name where
-  # the binary path is set; `{:shutdown, :oom_killed}` for one an out-of-memory kill in
-  # its scope ended (`Subprocess.oom_killed?/1`); `{:shutdown, {:exited, status, stderr}}`
-  # for one whose exit the turn can name: any exit of a program that said nothing, with
-  # the last lines of its stderr (its only account of why), and a failing exit of one
-  # that did, without; `otherwise` for any other. The spawner's line and the exit status come from other
-  # processes than the output, so either may still be on its way: the exit status always
-  # comes, for a program this MC started.
+  # How a session whose program is gone (its output ended, `:eof`, or it could not be
+  # written to) stops, for the turn to say (`HalC2.Claude.Ending`):
+  # `{:shutdown, :cannot_start}` for a program that said nothing and that the spawner
+  # could not exec (its line on stderr, exit 125); `{:shutdown, :oom_killed}` for one an
+  # out-of-memory kill in its scope ended (`Subprocess.oom_killed?/1`);
+  # `{:shutdown, {:exited, status, stderr}}` for any other, with the last lines of its
+  # stderr when it said nothing else (its only account of why) and a nil status when it
+  # left none, as when the scope it was to run in could not start; but `otherwise` for
+  # one that could not be written to and left neither. The spawner's line and the exit
+  # status come from other processes than the output, so either may still be on its way:
+  # the exit status always comes, for a program this MC started.
   defp ended(state, otherwise) do
     deadline = System.monotonic_time(:millisecond) + @spawner_wait_ms
 
     ending = await_end(%{state | spawner: state.spawner and not state.heard}, deadline)
     # A clean exit is never an out-of-memory kill: only ask systemd about the others.
     oom_killed = elem(ending, 1) != 0 and Subprocess.oom_killed?(state.sub)
+
+    said = if state.heard, do: "", else: stderr(state)
 
     case {state.heard, ending} do
       {false, {spawner, status}} when spawner or status == 125 ->
@@ -279,14 +283,11 @@ defmodule HalC2.Claude.Session do
       {_, {_, status}} when oom_killed and status != 0 ->
         {:shutdown, :oom_killed}
 
-      {false, {_, status}} when is_integer(status) ->
-        {:shutdown, {:exited, status, stderr(state)}}
-
-      {true, {_, status}} when is_integer(status) and status != 0 ->
-        {:shutdown, {:exited, status, ""}}
-
-      _ ->
+      {_, {_, nil}} when otherwise != :eof and said == "" ->
         otherwise
+
+      {_, {_, status}} ->
+        {:shutdown, {:exited, status, said}}
     end
   end
 

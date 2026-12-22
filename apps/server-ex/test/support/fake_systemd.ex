@@ -8,6 +8,8 @@ defmodule HalC2.Test.FakeSystemd do
     `setpgid`, preserving PID and start time, passing every argument verbatim) and
     registers `<unit>` under `<dir>/slices/<slice>/<unit>`. The scope's properties are
     in its `wrap` event.
+    As `systemd-run --user` does, it fails without the XDG_RUNTIME_DIR the MC has: the
+    user manager's socket is there.
   - `list_scopes/1` reads the agents' units under `<dir>/slices/<slice>/` (a real
     listing names `halc2-agent-*`, so terminals' scopes are left out).
   - `stop_scope/2` removes the unit registration and signals only processes whose
@@ -126,7 +128,7 @@ defmodule HalC2.Test.FakeSystemd do
       "properties" => properties
     })
 
-    [wrapper, unit, slice, dir | cmd]
+    [wrapper, unit, slice, dir, System.get_env("XDG_RUNTIME_DIR", "") | cmd]
   end
 
   def set_slice_properties(slice, properties) do
@@ -341,7 +343,12 @@ defmodule HalC2.Test.FakeSystemd do
     unit="$1"
     slice="$2"
     state_dir="$3"
-    shift 3
+    runtime_dir="$4"
+    shift 4
+    if [ "$runtime_dir" != "${XDG_RUNTIME_DIR-}" ]; then
+      echo "Failed to connect to user scope bus via local transport" >&2
+      exit 1
+    fi
     export HAL_C2_FAKE_SCOPE="$unit"
     mkdir -p "$state_dir/slices/$slice"
     : > "$state_dir/slices/$slice/$unit"

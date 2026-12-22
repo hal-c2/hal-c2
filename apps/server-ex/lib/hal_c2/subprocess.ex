@@ -224,17 +224,31 @@ defmodule HalC2.Subprocess do
     contained_in(cmd, opts, spec)
   end
 
+  # How `systemd-run --user`, which starts an agent's scope outside the sandbox, finds
+  # the user manager.
+  @session_bus_env ~w(XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS)
+
+  # `HalC2.AgentSandbox.env/2` is the environment of the whole launch, `systemd-run`
+  # included, and a review's blanks the session bus, without which no scope starts
+  # (hal-c2/hal-c2#3631). So those blanks become an `env -u` between the scope and the
+  # sandbox's driver: neither the driver nor anything in the sandbox has the variables.
   defp contained_in(cmd, opts, spec) do
     env = HalC2.AgentSandbox.env(Enum.to_list(opts[:env] || []), spec)
+
+    {bus, launch_env} =
+      Enum.split_with(env, fn {name, v} -> name in @session_bus_env and v == "" end)
+
+    without_bus = if bus == [], do: [], else: ["env" | Enum.flat_map(bus, &["-u", elem(&1, 0)])]
 
     cmd = fn dir ->
       if dir,
         do: :ok = HalC2.AgentSandbox.Proxy.used_by(dir, spec.hosts, Map.get(spec, :thread_id))
 
-      spec.driver.wrap(if(is_function(cmd, 1), do: cmd.(dir), else: cmd), env, spec)
+      argv = if is_function(cmd, 1), do: cmd.(dir), else: cmd
+      without_bus ++ spec.driver.wrap(argv, env, spec)
     end
 
-    {:ok, cmd, Keyword.put(opts, :env, env)}
+    {:ok, cmd, Keyword.put(opts, :env, launch_env)}
   end
 
   defp start_durable(thread_id, cmd, opts) do

@@ -30,7 +30,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   import HalC2.Orchestration.TurnWriter
 
-  alias HalC2.Claude.Budget
+  alias HalC2.Claude.{Budget, Ending}
   alias HalC2.Claude.LiveSettings
   alias HalC2.Claude.Provider
   alias HalC2.Subprocess.Durable
@@ -642,18 +642,12 @@ defmodule HalC2.Claude.ThreadRuntime do
         end
 
       {:error, reason} ->
-        Logger.warning("claude turn failed to start: #{inspect(reason)}")
+        Logger.warning(
+          "claude #{state.thread_id}: the turn failed to start: #{Ending.summary(reason)}"
+        )
+
         unsent(state, turn)
-
-        failure =
-          case reason do
-            {:shutdown, :cannot_start} -> start_failure("Claude", binary_hint())
-            {:shutdown, {:exited, _status, _stderr}} -> exit_failure(reason)
-            {:shutdown, :oom_killed} -> exit_failure(reason)
-            reason -> start_failure("Claude", reason)
-          end
-
-        finish(state, "failed", failure)
+        finish(state, "failed", start_refused(reason))
         {:reply, :ok, %{state | turn: nil, last_ids: last_ids}}
     end
   end
@@ -1255,6 +1249,11 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   def handle_info({:EXIT, session, reason}, %{session: session} = state) do
+    stopped? = state.turn != nil and state.interrupted
+
+    if not stopped? and not HalC2.Orchestration.Recovery.stopping?(),
+      do: log_ending(state, reason)
+
     state =
       cond do
         state.turn && state.interrupted ->
@@ -1271,11 +1270,11 @@ defmodule HalC2.Claude.ThreadRuntime do
         # the conversation.
         state.turn && prompt_unstarted?(state) ->
           unsent(state, state.turn)
-          finish(state, "failed", exit_failure(reason))
+          finish(state, "failed", Ending.failure(reason))
           %{state | turn: nil, items: %{}, blocks: %{}, requests: %{}}
 
         state.turn ->
-          end_turn(state, "failed", exit_failure(reason))
+          end_turn(state, "failed", Ending.failure(reason))
 
         # Between turns the exit cut off the background work it ran, as a release does.
         true ->
@@ -1285,7 +1284,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     # A wake waiting for its run ends there, cut short, and the work it started with it.
     wake =
       if match?(%{buffer: [_ | _]}, state.wake),
-        do: Map.merge(state.wake, %{open: false, cut: "failed"})
+        do: Map.merge(state.wake, %{open: false, cut: "failed", failure: Ending.failure(reason)})
 
     {:noreply, %{state | session: nil, wake: wake}}
   end
@@ -3004,7 +3003,9 @@ defmodule HalC2.Claude.ThreadRuntime do
         state
 
       state.session == nil and (wake.open or buffer != []) ->
-        end_turn(state, "failed", UserFacingErrors.turn_failure(:event_stream))
+        # Why its session ended, when it ended while the wake waited.
+        failure = wake[:failure] || UserFacingErrors.turn_failure(:event_stream)
+        end_turn(state, "failed", failure)
 
       wake.open ->
         state
@@ -5336,42 +5337,22 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp prompt_unstarted?(_state), do: false
 
-  # The spawner could not exec the CLI (`HalC2.Claude.Session`): where to fix it.
-  defp exit_failure({:shutdown, :cannot_start}), do: "Claude could not start: #{binary_hint()}"
+  # The CLI went without being asked to: why, for the server log its turn's failure
+  # points at.
+  defp log_ending(state, reason) do
+    {level, during} = if state.turn, do: {:warning, "its turn"}, else: {:info, "no turn"}
 
-  # The kernel ended the CLI's scope for using too much memory (`HalC2.Claude.Session`).
-  defp exit_failure({:shutdown, :oom_killed}), do: UserFacingErrors.turn_failure(:oom_killed)
+    Logger.log(
+      level,
+      "claude #{state.thread_id}: the session ended during #{during}: #{Ending.summary(reason)}"
+    )
+  end
 
-  # A CLI that ended on its own: how it ended, and what it said on stderr when it said
-  # nothing else (`HalC2.Claude.Session`), for the user to retry or fix.
-  defp exit_failure({:shutdown, {:exited, status, ""}}),
-    do:
-      "Claude #{exit_text(status)}. Retry the turn; if it keeps failing, check the provider and server logs."
-
-  defp exit_failure({:shutdown, {:exited, status, stderr}}),
-    do: "Claude #{exit_text(status)}: #{stderr}"
-
-  defp exit_failure(_reason), do: UserFacingErrors.turn_failure(:event_stream)
-
-  # A program a signal ended exits with 128 plus the signal's number, as shells report it.
-  @signals %{
-    1 => "SIGHUP",
-    2 => "SIGINT",
-    3 => "SIGQUIT",
-    4 => "SIGILL",
-    6 => "SIGABRT",
-    8 => "SIGFPE",
-    9 => "SIGKILL",
-    11 => "SIGSEGV",
-    13 => "SIGPIPE",
-    14 => "SIGALRM",
-    15 => "SIGTERM"
-  }
-
-  defp exit_text(status) when status > 128 and status < 160,
-    do: "was terminated by #{Map.get(@signals, status - 128, "signal #{status - 128}")}"
-
-  defp exit_text(status), do: "exited with code #{status}"
+  # The run's failure when its session could not start: how its program ended, or why
+  # none was started, without the terms such a reason may hold (`Ending.summary/1`).
+  defp start_refused({:shutdown, _} = reason), do: Ending.failure(reason)
+  defp start_refused(why) when is_binary(why), do: start_failure("Claude", why)
+  defp start_refused(reason), do: start_failure("Claude", Ending.summary(reason))
 
   # Where a Claude that cannot be started is fixed.
   defp binary_hint, do: HalC2.Subprocess.Priority.binary_hint("Claude")
