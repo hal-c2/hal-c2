@@ -3,7 +3,8 @@
 // point, Claude's goal as a row of the timeline, the refusal of /goal pause and resume, a
 // proxy's cooldown on a thread's error, and the notice that Claude's settings limited Full
 // access. The fake MC sends what the MC's Claude runtime emits (claude/thread_runtime.ex,
-// claude/provider.ex); the steps check what the TUI shows and sends.
+// claude/provider.ex, provider_usage_limits/claude.ex); the steps check what the TUI shows
+// and sends.
 import { expect } from "bun:test";
 import { ProviderInstanceId } from "@hal-c2/contracts";
 import * as DateTime from "effect/DateTime";
@@ -30,7 +31,6 @@ import {
 import {
   addItem,
   itemsOf,
-  lastOf,
   linesOf,
   NOW_MS,
   settleRun,
@@ -57,6 +57,8 @@ const iso = (ms: number) => new Date(ms).toISOString();
 // --- The plan the account is on ---------------------------------------------------------------
 
 /** What the MC calls each subscription `claude auth status` reports (claude/provider.ex). */
+// The label the MC's usage probe puts on `auth` for each subscription id `initialize` reports
+// (HalC2.ProviderUsageLimits.Claude.account/2, tested in provider_usage_limits_test.exs).
 const PLANS: Record<string, string> = {
   claude_max_5x_subscription: "Claude Max Subscription",
   max5: "Claude Max Subscription",
@@ -87,7 +89,7 @@ step("Claude's usage has been checked", async (ctx: ClaudeRestWorld) => {
   const label = PLANS[ctx.subscription!];
   expect(label, `no plan for ${ctx.subscription}`).toBeDefined();
   fixture(ctx).local.providers = [
-    claudeEntry({ auth: { status: "authenticated", type: "max", label } }),
+    claudeEntry({ auth: { status: "authenticated", type: ctx.subscription, label } }),
   ] as never;
   await connected(ctx);
   await runPaletteCommand(ctx, "Providers");

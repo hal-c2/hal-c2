@@ -39,7 +39,12 @@ export function deriveContextWindow(
     const remainingTokens =
       maxTokens !== null ? Math.max(0, Math.round(maxTokens - usedTokens)) : null;
     const threshold = asFiniteNumber(payload?.autoCompactThreshold);
-    const autoCompactThreshold = threshold !== null && threshold > 0 ? threshold : null;
+    // A threshold at or past the window's end is no compaction point; with no known
+    // window there is nothing to compare it against, so it stands.
+    const autoCompactThreshold =
+      threshold !== null && threshold > 0 && (maxTokens === null || threshold < maxTokens)
+        ? threshold
+        : null;
     return { usedTokens, maxTokens, remainingTokens, usedPercentage, autoCompactThreshold };
   }
   return null;

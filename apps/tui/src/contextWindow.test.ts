@@ -44,6 +44,17 @@ describe("deriveContextWindow", () => {
     expect(deriveContextWindow([activity])?.autoCompactThreshold).toBe(617_000);
   });
 
+  it("Given a threshold at or past the window's end, then the snapshot drops it", () => {
+    const at = (threshold: number, maxTokens: number | null) => {
+      const activity = ctxActivity(1000, maxTokens, "2026-06-19T00:00:00.000Z");
+      (activity.payload as Record<string, unknown>).autoCompactThreshold = threshold;
+      return deriveContextWindow([activity])?.autoCompactThreshold;
+    };
+    expect(at(200_000, 200_000)).toBeNull();
+    expect(at(250_000, 200_000)).toBeNull();
+    expect(at(250_000, null)).toBe(250_000);
+  });
+
   it("Given no max, then the percentage and remaining are null", () => {
     const snapshot = deriveContextWindow([ctxActivity(1234, null, "2026-06-19T00:00:00.000Z")]);
     expect(snapshot?.usedPercentage).toBeNull();
