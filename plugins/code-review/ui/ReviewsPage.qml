@@ -234,7 +234,6 @@ Item {
         return "";
     }
 
-    // Resumes a paused queue on `environment` now.
     // " · Severity" for a finding that has one, else nothing.
     function severityText(severity) {
         if (!severity)
@@ -242,6 +241,7 @@ Item {
         return " · " + (({ high: "🔴 High", medium: "🟡 Medium", low: "🔵 Low", blocking: "🔴 High", suggestion: "🟡 Medium", nit: "🔵 Low" })[severity] ?? severity);
     }
 
+    // Resumes a paused queue on `environment` now.
     function resume(environment) {
         page.ask("resume", {}, environment);
     }
