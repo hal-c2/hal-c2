@@ -70,9 +70,14 @@ defmodule HalC2.ClaudeProviderTest do
 
     Application.put_env(:hal_c2, :home, dir)
     Application.put_env(:hal_c2, :claude_command, [claude])
+    # A Claude behind a proxy (the caller's own ANTHROPIC_BASE_URL) also lists the
+    # manifest's models; these tests are about the directly signed-in CLI.
+    base_url = System.get_env("ANTHROPIC_BASE_URL")
+    System.delete_env("ANTHROPIC_BASE_URL")
     reset()
 
     on_exit(fn ->
+      if base_url, do: System.put_env("ANTHROPIC_BASE_URL", base_url)
       Application.delete_env(:hal_c2, :claude_command)
       System.delete_env("FAKE_CLAUDE_MODELS")
       reset()
@@ -120,6 +125,17 @@ defmodule HalC2.ClaudeProviderTest do
     assert model("sonnet")["aliases"] == ["claude-sonnet-5-5"]
     assert model("claude-fable-5-1[1m]")["aliases"] == []
     assert Enum.all?(models(), &(&1["isCustom"] == false and &1["isLegacy"] == false))
+  end
+
+  test "a model picked by an alias names the model the CLI runs for it" do
+    reports(@reported)
+    :ok = Provider.load()
+
+    assert model("opus")["resolvedModel"] == "claude-opus-5-5"
+    assert model("sonnet")["resolvedModel"] == "claude-sonnet-5-5"
+    # An id that is already the model's own says nothing more.
+    refute Map.has_key?(model("claude-fable-5-1[1m]"), "resolvedModel")
+    refute Map.has_key?(model("claude-haiku-4-5-20251001"), "resolvedModel")
   end
 
   test "a listed model the manifest knows keeps the manifest's extra options" do

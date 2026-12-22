@@ -1094,6 +1094,8 @@ defmodule HalC2.Claude.Provider do
   # `resolvedModel` an alias, so a thread saved under the canonical id finds the row
   # that covers it. The `default` row names the CLI's default: the row it resolves to
   # is marked default and takes `default` as an alias, or it stays as a model of its own.
+  # A row picked by an alias (`opus`) also names, as `resolvedModel`, the model the
+  # installed CLI runs for it, so the picker can say which version that is.
   def cli_models(reported, opts \\ []) do
     rows =
       for %{"value" => value} = row <- reported, is_binary(value) and value != "", do: row
@@ -1127,6 +1129,8 @@ defmodule HalC2.Claude.Provider do
           "adapter" => cli_adapter(row, profile)
         }
 
+        model = if alias?(row), do: Map.put(model, "resolvedModel", resolved_id(row)), else: model
+
         {model, Enum.reduce(aliases, claimed, &MapSet.put(&2, String.downcase(&1)))}
       end)
 
@@ -1134,6 +1138,11 @@ defmodule HalC2.Claude.Provider do
   end
 
   defp resolved(row), do: String.downcase(row["resolvedModel"] || row["value"])
+
+  # Whether the row's value names its model by an alias rather than by the model's
+  # own id: `opus` does, `claude-opus-5-5[1m]` resolving to itself does not.
+  defp alias?(row),
+    do: is_binary(row["resolvedModel"]) and resolved(row) != String.downcase(row["value"])
 
   # The manifest profile of the model a row resolves to, without a context suffix
   # such as `[1m]`, or an empty one when the manifest does not know it.
