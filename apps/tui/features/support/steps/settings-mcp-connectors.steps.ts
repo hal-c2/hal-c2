@@ -211,4 +211,29 @@ step("the MCP connectors can be added, edited, turned off and removed", async (c
   expect(connectorsOf(ctx)).toEqual([]);
   expect(ctx.secrets!.has(`${id}/TOKEN`)).toBe(false);
   expect(words(pageText(ctx))).toContain("No connectors yet");
+
+  // An http(s) address makes an HTTP connector: a URL and headers, no command.
+  await chooseAndFill(ctx, "Add connector", "docs");
+  await fillField(ctx, "https://mcp.example.test/v1");
+  expect(connectorsOf(ctx)).toMatchObject([
+    { name: "docs", transport: "http", url: "https://mcp.example.test/v1", headers: [] },
+  ]);
+  expect(connectorsOf(ctx)[0].command).toBeUndefined();
+  const httpId = connectorsOf(ctx)[0].id;
+  // The URL must stay an http(s) address; one that is not is refused and nothing is saved.
+  await chooseAndFill(ctx, "URL", "ftp://mcp.example.test");
+  expect(connectorsOf(ctx)[0].url).toBe("https://mcp.example.test/v1");
+  await chooseAndFill(ctx, "URL", "http://mcp.example.test/v2");
+  expect(connectorsOf(ctx)[0].url).toBe("http://mcp.example.test/v2");
+  // A header is an entry like a variable, and a secret one is sealed the same way.
+  await chooseAndFill(ctx, "Add header", "Authorization");
+  await chooseRow(ctx, "Authorization is a secret");
+  await chooseAndFill(ctx, "Header Authorization", TOKEN);
+  expect(connectorsOf(ctx)[0].headers).toEqual([
+    { name: "Authorization", value: "", sensitive: true, valueRedacted: true },
+  ]);
+  expect(ctx.secrets!.get(`${httpId}/Authorization`)).toBe(TOKEN);
+  expect(words(pageText(ctx))).toContain("Header Authorization Secret · set");
+  expect(JSON.stringify(documentOf(ctx).settings)).not.toContain(TOKEN);
+  expect(pageText(ctx)).not.toContain(TOKEN);
 });

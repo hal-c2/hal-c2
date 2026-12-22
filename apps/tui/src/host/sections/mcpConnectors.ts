@@ -529,6 +529,8 @@ export function mcpConnectorsSection(host: SectionHost): SettingsSection {
             machineId = machines[(machines.indexOf(on) + 1) % machines.length]!.id;
             connectors = null;
             projects = [];
+            projectError = null;
+            error = null;
             openId = null;
             load();
             host.refresh();
