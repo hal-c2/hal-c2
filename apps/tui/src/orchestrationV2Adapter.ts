@@ -653,7 +653,8 @@ function presentActivity(
   return {
     id: item.id as unknown as OrchestrationThreadActivity["id"],
     tone:
-      item.type === "error" && !item.retry
+      (item.type === "error" && !item.retry) ||
+      (item.type === "system_notice" && item.level === "error")
         ? "error"
         : item.type === "approval_request" || item.type === "user_input_request"
           ? "approval"
