@@ -6,7 +6,7 @@ import { expect } from "bun:test";
 
 import { threadKey } from "../../../src/host/sidebarState.ts";
 import { step } from "../../steps.ts";
-import { shell } from "../fakeClient.ts";
+import { shell, thread } from "../fakeClient.ts";
 import { plugin, republish, type McPluginWorld, state } from "../mcPluginWorld.ts";
 import { listedTitles, selectThread } from "../threadUi.ts";
 import { boot, findObject, settle, snapshot } from "../world.ts";
@@ -91,7 +91,32 @@ step("the thread's row shows the mark {string} gives {string} threads", async (c
 
 step("the user opens that thread", async (ctx: MarksWorld) => {
   await selectThread(ctx, THREAD.title);
+  await loadThread(ctx);
+});
+
+/** The thread's detail arrives from the MC: the conversation and the header appear together. */
+async function loadThread(ctx: MarksWorld): Promise<void> {
+  ctx.fake!.emitThread({ ...thread(), id: THREAD.id as never, title: THREAD.title });
   await settle(ctx);
+}
+
+step("the user selects that thread and its detail has not loaded", async (ctx: MarksWorld) => {
+  await selectThread(ctx, THREAD.title);
+  await settle(ctx);
+});
+
+step("no plugin header is shown over the placeholder", async (ctx: MarksWorld) => {
+  expect(await snapshot(ctx)).toContain("Select a thread to view its conversation.");
+  expect(() => findObject(ctx, "reviewHeader")).toThrow();
+  expect(await snapshot(ctx)).not.toContain(`Reviewing ${THREAD.title}`);
+});
+
+step("the thread's detail loads", loadThread);
+
+step("the plugin's header is shown above the conversation", async (ctx: MarksWorld) => {
+  expect(findObject(ctx, "reviewHeader").get("visible")).toBe(true);
+  expect(await snapshot(ctx)).toContain(`Reviewing ${THREAD.title}`);
+  expect(await snapshot(ctx)).not.toContain("Select a thread to view its conversation.");
 });
 
 step(
