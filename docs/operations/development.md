@@ -64,9 +64,9 @@ Prefer a container? See [Dev container](../internals/devcontainer.md) for VS Cod
 
 ### Driving the desktop
 
-The Qt desktop's cua-driver sandbox retired with it
-([#1841](https://github.com/hal-c2/hal-c2/issues/1841) tracks rebuilding the audit on the
-Ljós desktop's inspector: `mise run desktop:inspect`, `:observe` and `:audit`).
+`mise run desktop:inspect` and `:observe` show the running desktop's objects and what changes in them.
+`mise run desktop:audit` and `mise run mobile:audit` judge the shells without a window, at each place and look in
+their `audit/places`; an error `audit/allow` does not name fails them.
 
 ## State
 

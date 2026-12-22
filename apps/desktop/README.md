@@ -35,6 +35,7 @@ mise run desktop                                   # the window; --mc-origin URL
 mise run desktop:check                             # compile the QML; fails when a file does not
 mise run desktop:render                            # .hal-c2/desktop.png without a window
 mise run desktop:audit                             # Ljós's design audit at each place in audit/places
+mise run desktop:audit --shell apps/desktop/examples/glass --load   # at one place, here an example layout
 mise run desktop:render -- --action settings.open --action 'theme.mode {"mode":"dark"}'
 ```
 

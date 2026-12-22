@@ -525,6 +525,27 @@ fn a_plugin_page_is_a_tab_with_its_own_title_and_the_keys_step_through_them() {
 }
 
 #[test]
+fn a_page_is_selected_by_name_while_one_version_of_it_runs() {
+    let hub = hub_with(plain(), &[]);
+    shell(
+        &hub,
+        &[("a", "env-1"), ("b", "env-2")],
+        vec![project("a", "p1")],
+    );
+    plugins(&hub, "env-1", "r1", vec![reviews("r1", "inbox")]);
+    hub.dispatch("tabs.select", json!({"key": "reviews/other"}));
+    assert_eq!(tab(&hub), "threads", "no such page");
+    hub.dispatch("tabs.select", json!({"key": "reviews/inbox"}));
+    assert_eq!(tab(&hub), "reviews/inbox@r1");
+
+    // Two versions are two tabs, and the name is neither.
+    hub.dispatch("tabs.select", json!({"key": "threads"}));
+    plugins(&hub, "env-2", "r2", vec![reviews("r2", "inbox")]);
+    hub.dispatch("tabs.select", json!({"key": "reviews/inbox"}));
+    assert_eq!(tab(&hub), "threads");
+}
+
+#[test]
 fn a_tab_follows_its_page_to_the_next_version_and_leaves_with_the_plugin() {
     let hub = hub_with(plain(), &[]);
     plugins(&hub, "env-1", "r1", vec![reviews("r1", "inbox")]);

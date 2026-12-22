@@ -1,8 +1,10 @@
 # Error findings of `hal-c2-ljos --audit` the guard lets through, one per
-# line: RULE PATH  # the ljos-ui issue that makes it a false positive.
+# line: RULE PATH  # the pull request or issue that takes the line away: the
+# fix that is on its way, or the ljos-ui issue that makes it a false
+# positive. The list only gets shorter: a finding with neither is fixed.
 # PATH, relative to the checkout, is the QML file the finding is at or one
 # its message names (what covers a control, for layout-occluded), with the
 # line of the one element the issue is about: an edit that moves it fails the
 # audit until the line here moves too, and nothing else in the file is let
-# through.
-
+# through. An example layout's file is under its directory's name
+# (glass/shell.qml).

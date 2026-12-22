@@ -1,19 +1,65 @@
-# The places `mise run desktop:audit` audits the shell at, one per line:
-# the hal-c2-ljos options that reach it (`--settle 500` is the shell as it
-# opens). The shell runs with no MC, past the first-run wizard but for a
-# place with `--first-run`. `--load` is the shell busy under the audit's own
-# MC (shell/src/loaded.rs): 90 threads in 6 projects and the code-review
-# plugin, with news every 250 ms while the health checks let time pass.
---first-run --settle 500
---settle 500
---load --settle 1500
---action settings.navigate={"to":"/settings/general"}
---action settings.navigate={"to":"/settings/appearance"}
---action settings.navigate={"to":"/settings/diagnostics"}
---action settings.navigate={"to":"/settings/open-source-licenses"}
---action settings.navigate={"to":"/settings/snap-shot"}
+# The places `mise run desktop:audit` audits the shell at, one per line: the
+# hal-c2-ljos options that reach it, as words of the shell (quote JSON and
+# looks). Each runs by itself, with no MC and past the first-run wizard but
+# for `--first-run`. `--load` is the shell busy under the audit's own MC
+# (shell/src/design_audit/): threads in every state on two machines, one of
+# them down, and the checkout's plugins, with news every 250 ms while the
+# health checks let time pass. `--shell DIR` is a layout of the user's.
+#
+# `--matrix` is the looks a place is judged in, `current` (light, normal
+# contrast, 1280x800) when it has none. They share the place's one run, so a
+# look is cheaper than a place: dark where there are colours of its own, large
+# text in a small window where there is a layout of its own.
+
+# With no MC.
+--settle 500 --matrix 'current; scheme=dark contrast=high; font-scale=2 size=640x480; reduced-motion=true'
+
+# The first-run wizard's steps: the connection, the agents, the import.
+--first-run --settle 500 --matrix 'current; scheme=dark; font-scale=2 size=640x480'
+--load --first-run --settle 1500 --action onboarding.continue
+--load --first-run --settle 1500 --action onboarding.continue --action onboarding.continue
+
+# Threads: the list, then one open in each state that draws its own.
+--load --settle 1500 --matrix 'current; scheme=dark; font-scale=2 size=640x480'
+--load --settle 1500 --action 'thread.open={"key":"env-audit:t1"}' --matrix 'current; scheme=dark; scheme=dark contrast=high; font-scale=2 size=640x480; reduced-motion=true'
+--load --settle 1500 --action 'thread.open={"key":"env-audit:t2"}' --matrix 'current; scheme=dark'
+--load --settle 1500 --action 'thread.open={"key":"env-audit:t3"}' --matrix 'current; scheme=dark'
+--load --settle 1500 --action 'thread.open={"key":"env-audit:t7"}'
+--load --settle 1500 --action 'thread.open={"key":"env-away:a0"}'
+
+# The panels beside a thread.
+--load --settle 1500 --action 'thread.open={"key":"env-audit:t1"}' --action 'panel.open={"tab":"agents"}'
+--load --settle 1500 --action 'thread.open={"key":"env-audit:t5"}' --action 'panel.open={"tab":"diff"}' --matrix 'current; scheme=dark'
+--load --settle 1500 --action 'thread.open={"key":"env-audit:t5"}' --action 'panel.open={"tab":"pullRequests"}'
+
+# Settings and the pages of the app's own.
+--action 'settings.navigate={"to":"/settings/general"}' --matrix 'current; scheme=dark; font-scale=2 size=640x480'
+--action 'settings.navigate={"to":"/settings/appearance"}' --matrix 'current; scheme=dark'
+--action 'settings.navigate={"to":"/settings/diagnostics"}'
+--action 'settings.navigate={"to":"/settings/open-source-licenses"}'
+--action 'settings.navigate={"to":"/settings/snap-shot"}'
 --action keybindings.open
 --action connections.open
---action usage.open
---action pullRequests.open
---action commandPalette.toggle
+--load --settle 1500 --action usage.open --matrix 'current; scheme=dark'
+--load --settle 1500 --action pullRequests.open
+--action commandPalette.toggle --matrix 'current; scheme=dark; font-scale=2 size=640x480'
+
+# The plugins' pages.
+--load --settle 1500 --action 'tabs.select={"key":"browser-import/browser-import"}'
+--load --settle 1500 --action 'tabs.select={"key":"cliproxyapi/cliproxyapi"}'
+--load --settle 1500 --action 'tabs.select={"key":"code-review/reviews"}' --matrix 'current; scheme=dark'
+--load --settle 1500 --action 'tabs.select={"key":"issue-tracker/issue-tracker"}' --matrix 'current; scheme=dark'
+--load --settle 1500 --action 'tabs.select={"key":"ljos-studio/studio"}'
+--load --settle 1500 --action 'tabs.select={"key":"maintenance/maintenance"}'
+--load --settle 1500 --action 'tabs.select={"key":"memory/memory"}'
+--load --settle 1500 --action 'tabs.select={"key":"observability/observability"}'
+--load --settle 1500 --action 'tabs.select={"key":"office/office"}'
+--load --settle 1500 --action 'tabs.select={"key":"planner/planner"}' --matrix 'current; scheme=dark'
+--load --settle 1500 --action 'tabs.select={"key":"token-economizer/token-economizer"}'
+
+# The example layouts, with a thread open.
+--shell apps/desktop/examples/dashboard --load --settle 1500 --action 'thread.open={"key":"env-audit:t1"}'
+--shell apps/desktop/examples/folders --load --settle 1500 --action 'thread.open={"key":"env-audit:t1"}'
+--shell apps/desktop/examples/glass --load --settle 1500 --action 'thread.open={"key":"env-audit:t1"}'
+--shell apps/desktop/examples/minimal --load --settle 1500 --action 'thread.open={"key":"env-audit:t1"}'
+--shell apps/desktop/examples/terminal --load --settle 1500 --action 'thread.open={"key":"env-audit:t1"}'

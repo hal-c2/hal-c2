@@ -1,0 +1,3 @@
+# Error findings of `hal-c2-mobile --audit` the guard lets through, one per
+# line, as apps/desktop/audit/allow: RULE PATH  # the pull request or issue
+# that takes the line away.

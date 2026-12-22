@@ -60,7 +60,7 @@
 //! load, the picture is the built-in shell with the error over it, as in the
 //! window, and the run fails and says why.
 //!
-//! `--load` has a picture or an audit show the shell busy (src/loaded.rs):
+//! `--load` has a picture or an audit show the shell busy (src/design_audit/loaded.rs):
 //! under an MC of its own with a working day's threads and a plugin, whose
 //! news comes on the picture's clock. The shell keeps those threads as any
 //! MC's, so it takes a `--home-dir` of its own.
@@ -98,6 +98,7 @@ use hal_c2_shell::controllers::alerts::AlertController;
 use hal_c2_shell::controllers::connection_health::ConnectionHealth;
 use hal_c2_shell::controllers::desktop_update;
 use hal_c2_shell::controllers::onboarding::Onboarding;
+use hal_c2_shell::design_audit::{self, Audit, loaded, user_files_failed};
 use hal_c2_shell::desktop_host::DesktopHost;
 use hal_c2_shell::mc::{Connection, Disconnected, Mc};
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -112,8 +113,6 @@ use hal_c2_shell::{Launch, desktop_host, single_instance, store};
 use ljos::prelude::{Engine, LogLevel};
 use ljos::render::{Fonts, Picture};
 use ljos::{App, ColorSpace, ShellConfig};
-
-mod loaded;
 
 /// The entry: Main.ljos, the ShellLoader (src/runtime.rs).
 const ROOT: &str = hal_c2_shell::runtime::MAIN;
@@ -245,6 +244,9 @@ fn parse() -> Result<Options, String> {
                 .or_else(|| args.next())
                 .ok_or_else(|| format!("{name} needs a value"))
         };
+        if o.audit.option(&name, &mut value)? {
+            continue;
+        }
         match name.as_str() {
             "--url" => o.url = Some(value()?),
             "--app-id" => o.app_id = Some(value()?).filter(|id| !id.trim().is_empty()),
@@ -274,26 +276,8 @@ fn parse() -> Result<Options, String> {
                 o.steps.push(Step::Key(chord));
             }
             "--check" => o.check = true,
-            "--audit" => o.audit.on = true,
-            "--matrix" => {
-                let v = value()?;
-                o.audit.matrix = v.parse().map_err(|e| format!("--matrix {v}: {e}"))?;
-            }
-            "--rules" => o
-                .audit
-                .rules
-                .extend(value()?.split(',').map(str::trim).map(str::to_owned)),
             "--touch" => o.audit.touch = true,
-            "--act" => {
-                o.audit.act = match value()?.as_str() {
-                    "true" => true,
-                    "false" => false,
-                    v => return Err(format!("--act takes true or false, not {v:?}")),
-                }
-            }
-            "--json" => o.audit.json = true,
             "--load" => o.load = true,
-            "--allow" => o.audit.allow = Some(value()?.into()),
             "--render" => o.render = Some(value()?.into()),
             "--screenshot" => o.screenshot = Some(value()?.into()),
             "--size" => {
@@ -778,82 +762,25 @@ impl Capture {
     }
 }
 
-/// `--audit` and the options only it reads.
-struct Audit {
-    on: bool,
-    matrix: ljos_audit::Matrix,
-    rules: Vec<String>,
-    touch: bool,
-    act: bool,
-    json: bool,
-    allow: Option<PathBuf>,
-}
-
-impl Default for Audit {
-    fn default() -> Audit {
-        Audit {
-            on: false,
-            matrix: ljos_audit::Matrix::Current,
-            rules: Vec::new(),
-            touch: false,
-            act: true,
-            json: false,
-            allow: None,
-        }
-    }
-}
-
 /// What [`settle_and_output`] makes of the scene once it settles.
 enum Output<'a> {
     Png(&'a Path),
     Audit(&'a Audit),
 }
 
-/// [`settle_and_output`] in Ljós's headless shell, the one run without a
-/// window that lays the user's files over the pack (`App::user_qml`, as the
-/// window's does). An engine from `build_engine` applies none of them, so a
-/// picture of one would be of the built-in shell whatever `<config>` holds,
-/// and without the plugin pages McPlugin fetches into the cache. The work is
-/// done in the setup, before the shell's first pass, and the run quits as
-/// that pass ends.
+/// [`settle_and_output`] with the user's files, as the window shows them.
 fn render_headless(app: App, options: Options, capture: Capture) -> Result<bool, String> {
     let config = ShellConfig::new("HAL-C2")
         .with_size(options.size.0 as f32, options.size.1 as f32)
         .with_color_space(ColorSpace::Untagged);
-    let app = with_user_files(app, &options)
-        .shell_config(config)
-        .on_message(|_: &Engine, _: Message| {});
-    let done: Rc<std::cell::RefCell<Option<Result<bool, String>>>> = Rc::default();
-    let kept = done.clone();
-    let setup = move |setup: &mut ljos::Setup<'_, Message>| {
-        let engine = Engine::clone(setup.engine());
+    let app = with_user_files(app, &options);
+    design_audit::run_headless(app, config, move |engine| {
         let out = match options.screenshot.as_ref().or(options.render.as_ref()) {
             Some(png) => Output::Png(png),
             None => Output::Audit(&options.audit),
         };
-        match settle_and_output(engine.clone(), &options, out, capture) {
-            Ok((failed, root)) => {
-                *kept.borrow_mut() = Some(Ok(failed));
-                engine.request_quit();
-                Ok(root)
-            }
-            Err(e) => {
-                *kept.borrow_mut() = Some(Err(e.clone()));
-                Err(e.into())
-            }
-        }
-    };
-    match app.run_headless_with(setup) {
-        Ok(()) => done
-            .borrow_mut()
-            .take()
-            .unwrap_or_else(|| Err("the shell did not run".into())),
-        Err(e) => Err(done
-            .borrow_mut()
-            .take()
-            .and_then(Result::err)
-            .unwrap_or_else(|| e.to_string())),
-    }
+        settle_and_output(engine.clone(), &options, out, capture)
+    })
 }
 
 /// A picture without a window: the shell once its MC's first snapshot is in
@@ -875,10 +802,7 @@ fn settle_and_output(
     // window of its own, where its popups find their overlay. Before it is
     // made: a `Window` made unhosted stays an item of the loader for good.
     ljos_controls::WindowSystem::of(&engine).set_host(|| {});
-    if matches!(out, Output::Audit(_)) {
-        // What the turns do from the first one the shell's QML runs.
-        ljos_audit::watch(&engine);
-    }
+    options.audit.watch(&engine);
     let picture = Picture::new(options.size.0, options.size.1).settle(capture.settle_ms);
     picture.install(&engine);
     report_warnings(&engine);
@@ -1017,11 +941,7 @@ fn settle_and_output(
     let out = match out {
         Output::Png(out) => out,
         Output::Audit(audit) => {
-            // A harness that does not load would pass as the built-in shell.
-            if let Some(e) = user_files_failed(&engine) {
-                return Err(e);
-            }
-            let failed = audited(&engine, &picture, root, audit)?;
+            let failed = audit.report(&engine, &picture, root)?;
             store::flush(&engine);
             return Ok((failed, loader));
         }
@@ -1040,12 +960,6 @@ fn settle_and_output(
     Ok((capture.failure.is_some(), loader))
 }
 
-/// Why the config dir's QML is not what the shell shows, if it is not.
-fn user_files_failed(engine: &Engine) -> Option<String> {
-    hal_c2_shell::runtime::user_shell_failed(engine)
-        .map(|e| format!("the config dir's QML did not load: {e}"))
-}
-
 /// The loader Main.ljos made and the window a picture is of: what its
 /// ShellLoader shows.
 fn shown(engine: &Engine) -> Result<(ljos::ObjectId, ljos::ObjectId), String> {
@@ -1055,129 +969,6 @@ fn shown(engine: &Engine) -> Result<(ljos::ObjectId, ljos::ObjectId), String> {
         format!("no shell to draw: {why}")
     })?;
     Ok((loader, window))
-}
-
-/// `--audit`'s report of `root` as `picture` would draw it, on stdout; true
-/// when it has an error `audit.allow` does not name.
-fn audited(
-    engine: &Engine,
-    picture: &Picture,
-    root: ljos::ObjectId,
-    audit: &Audit,
-) -> Result<bool, String> {
-    use ljos_audit::Severity;
-    let allow = match &audit.allow {
-        Some(file) => Allowed::read(file)?,
-        None => Allowed::default(),
-    };
-    let mut options = if audit.touch {
-        ljos_audit::Options::mobile()
-    } else {
-        ljos_audit::Options::desktop()
-    };
-    options.matrix = audit.matrix.clone();
-    options.act = audit.act;
-    // The health checks that let time pass run on the picture's clock.
-    options.clock = picture.clock().into();
-    let options = options.only(&audit.rules).map_err(|e| e.to_string())?;
-    let mut before = None;
-    let mut scene = picture
-        .scene_seen(engine, root, |e, s| {
-            before = Some(Arc::new(ljos_audit::Placement::of(e, s)));
-        })
-        .map_err(|e| e.to_string())?;
-    let options = ljos_audit::Options { before, ..options };
-    let mut report = ljos_audit::audit(engine, &mut scene, picture.now(), &options);
-    // What `--allow` names is said apart, so the report shows what it hides.
-    let (allowed, findings): (Vec<_>, Vec<_>) = std::mem::take(&mut report.findings)
-        .into_iter()
-        .partition(|f| f.severity() == Severity::Error && allow.which(f).is_some());
-    report.findings = findings;
-    if audit.json {
-        let mut json = report.json();
-        json["allowed"] = allowed.iter().map(ljos_audit::Finding::json).collect();
-        println!("{json}");
-    } else {
-        // Places from the checkout's root.
-        let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../..")
-            .canonicalize()
-            .map(|p| format!("file://{}", p.display()))
-            .unwrap_or_default();
-        print!("{}", report.by_rule(&checkout));
-        // How many each line let through; `--json` lists them.
-        let mut counts = vec![0; allow.0.len()];
-        for i in allowed.iter().filter_map(|f| allow.which(f)) {
-            counts[i] += 1;
-        }
-        for ((rule, path), n) in allow.0.iter().zip(counts).filter(|(_, n)| *n > 0) {
-            println!("allowed: {n} {rule} {path}");
-        }
-        let points: Vec<String> = report.points.iter().map(ToString::to_string).collect();
-        println!(
-            "{} error(s), {} warning(s), {} hint(s), {} allowed, at {} point(s): {}",
-            report.count(Severity::Error),
-            report.count(Severity::Warning),
-            report.count(Severity::Hint),
-            allowed.len(),
-            points.len(),
-            points.join("; ")
-        );
-    }
-    Ok(report.count(Severity::Error) > 0)
-}
-
-/// `--allow`'s lines: a rule and the end of a QML file's path, optionally
-/// with a line (`Bricks/DefaultLayout.qml:144`). Each error of that rule at
-/// that place, or whose message names it, is let through.
-#[derive(Default)]
-struct Allowed(Vec<(String, String)>);
-
-impl Allowed {
-    fn read(file: &Path) -> Result<Allowed, String> {
-        let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
-        Allowed::parse(&text).map_err(|n| format!("{}:{n}: not `RULE PATH`", file.display()))
-    }
-
-    /// The lines of `text`, or the number of the first that is not `RULE PATH`.
-    fn parse(text: &str) -> Result<Allowed, usize> {
-        let mut lines = Vec::new();
-        for (n, line) in text.lines().enumerate() {
-            let line = line.split('#').next().unwrap_or("").trim();
-            if line.is_empty() {
-                continue;
-            }
-            let mut words = line.split_whitespace();
-            match (words.next(), words.next(), words.next()) {
-                (Some(rule), Some(path), None) => lines.push((rule.to_owned(), path.to_owned())),
-                _ => return Err(n + 1),
-            }
-        }
-        Ok(Allowed(lines))
-    }
-
-    /// The line that lets `finding` through, if one does.
-    fn which(&self, finding: &ljos_audit::Finding) -> Option<usize> {
-        self.lets_through(finding.code, finding.place.as_deref(), &finding.message)
-    }
-
-    /// The line that lets through a finding of rule `code` at `place`
-    /// (`file:///…/File.qml:12:5`) saying `message`, if one does.
-    fn lets_through(&self, code: &str, place: Option<&str>, message: &str) -> Option<usize> {
-        // The place without its column (`…/File.qml:12`), and without its line.
-        let line = place
-            .and_then(|p| p.rsplit_once(':'))
-            .map_or("", |(rest, _)| rest);
-        let file = line.rsplit_once(':').map_or("", |(rest, _)| rest);
-        self.0.iter().position(|(rule, path)| {
-            let at = format!("/{path}");
-            rule == code
-                && (line.ends_with(&at)
-                    || file.ends_with(&at)
-                    // A place the message names: `(file:///…/File.qml:115:5)`.
-                    || message.contains(&format!("{at}:")))
-        })
-    }
 }
 
 /// What other threads tell the window's.
@@ -1472,76 +1263,7 @@ fn install_dev_desktop_entry() {
 
 #[cfg(test)]
 mod tests {
-    use super::{Allowed, load_fits, offscreen};
-
-    const LAYOUT: &str = "file:///ci/packages/qml/HalC2/Bricks/DefaultLayout.qml:144:21";
-
-    #[test]
-    fn allow_reads_rule_and_path_skipping_comments() {
-        let allowed =
-            Allowed::parse("# a comment\n\na11y-target-size Bricks/DefaultLayout.qml:144  # why\n")
-                .unwrap();
-        assert_eq!(
-            allowed.0,
-            [(
-                "a11y-target-size".to_owned(),
-                "Bricks/DefaultLayout.qml:144".to_owned()
-            )]
-        );
-        assert_eq!(Allowed::parse("ok a.qml\nlone-rule\n").err(), Some(2));
-        assert_eq!(Allowed::parse("rule a.qml extra").err(), Some(1));
-    }
-
-    #[test]
-    fn allow_with_a_line_lets_through_that_line_only() {
-        let allowed = Allowed::parse("a11y-target-size Bricks/DefaultLayout.qml:144").unwrap();
-        assert_eq!(
-            allowed.lets_through("a11y-target-size", Some(LAYOUT), ""),
-            Some(0)
-        );
-        let other = LAYOUT.replace(":144:", ":14:");
-        assert_eq!(
-            allowed.lets_through("a11y-target-size", Some(&other), ""),
-            None
-        );
-        assert_eq!(
-            allowed.lets_through("layout-occluded", Some(LAYOUT), ""),
-            None
-        );
-    }
-
-    #[test]
-    fn allow_without_a_line_takes_the_whole_file_on_a_path_boundary() {
-        let allowed = Allowed::parse("a11y-target-size DefaultLayout.qml").unwrap();
-        assert_eq!(
-            allowed.lets_through("a11y-target-size", Some(LAYOUT), ""),
-            Some(0)
-        );
-        let suffix = Allowed::parse("a11y-target-size Layout.qml").unwrap();
-        assert_eq!(
-            suffix.lets_through("a11y-target-size", Some(LAYOUT), ""),
-            None
-        );
-        assert_eq!(allowed.lets_through("a11y-target-size", None, ""), None);
-    }
-
-    #[test]
-    fn allow_matches_the_place_a_message_names() {
-        let allowed = Allowed::parse("layout-occluded Bricks/ShellWindow.qml:115").unwrap();
-        let by = |line: u32| {
-            format!(
-                "the button is covered by the item (file:///ci/packages/qml/HalC2/Bricks/ShellWindow.qml:{line}:5)"
-            )
-        };
-        assert_eq!(
-            allowed.lets_through("layout-occluded", Some(LAYOUT), &by(115)),
-            Some(0)
-        );
-        assert_eq!(
-            allowed.lets_through("layout-occluded", Some(LAYOUT), &by(146)),
-            None
-        );
-    }
+    use super::{load_fits, offscreen};
 
     #[test]
     fn load_goes_with_a_picture_on_a_home_and_an_mc_of_its_own() {

@@ -1,0 +1,103 @@
+# shellcheck shell=bash
+# Sourced (not a task: it is not executable) by desktop:audit and
+# mobile:audit, from the app's directory: Ljós's design audit of a shell at
+# each place in audit/places, several at a time.
+#
+#   design_audit PACKAGE [--audit options]...
+#
+# With an --action or a --shell among the options it is that one place;
+# otherwise every place, each with the options added. Each runs in a home of
+# its own, past the first-run wizard unless the place says --first-run, and
+# with no MC but its own (--load) or one the options name. `--shell DIR`
+# (from the checkout's root) runs a copy of that directory's shell.qml as the
+# user's, so nothing is written beside the original.
+#
+# HAL_C2_AUDIT_JOBS is how many run at a time (half the processors, at most
+# 4); HAL_C2_AUDIT_TIMEOUT the seconds one may take (180).
+
+# One place: `audit_place HOME OPTION...`.
+audit_place() {
+  local home="$1" first_run='' shell='' args=()
+  shift
+  while (($#)); do
+    case "$1" in
+      --first-run) first_run=1 ;;
+      --shell)
+        shell="$2"
+        shift
+        ;;
+      *) args+=("$1") ;;
+    esac
+    shift
+  done
+  local config="$home/config/shell"
+  mkdir -p "$config"
+  if [[ -n "$shell" ]]; then
+    # Under its own name, so audit/allow can say `glass/shell.qml`.
+    config="$home/$(basename "$shell")"
+    cp -R "../../$shell" "$config"
+    args+=(--config-dir "$config")
+  fi
+  [[ -n "$first_run" ]] ||
+    echo '{"onboardingCompletedAt":"2026-01-01T00:00:00.000Z"}' >"$config/preferences.json"
+  local limit=()
+  # macOS has no timeout(1) of its own.
+  ! command -v timeout >/dev/null || limit=(timeout "${HAL_C2_AUDIT_TIMEOUT:-180}")
+  env -u HAL_C2_MC_ORIGIN -u HAL_C2_MC_TOKEN ${limit[@]+"${limit[@]}"} "$audit_shell" \
+    --audit --home-dir "$home" --allow audit/allow ${args[@]+"${args[@]}"}
+}
+
+design_audit() {
+  local package="$1" cargo=(mise exec -- cargo)
+  shift
+  # CI has the toolchain on its path and no mise.
+  [[ -z "${CI:-}" ]] || cargo=(cargo)
+  audit_scratch="$(mktemp -d "${TMPDIR:-/tmp}/hal-c2-audit.XXXXXX")"
+  trap 'rm -rf "$audit_scratch"' EXIT
+  # HAL_C2_AUDIT_BINARY is a shell built already.
+  audit_shell="${HAL_C2_AUDIT_BINARY:-}"
+  if [[ -z "$audit_shell" ]]; then
+    audit_shell="$("${cargo[@]}" build --release -q -p "$package" --message-format=json-render-diagnostics |
+      grep -o '"executable":"[^"]*"' | tail -n 1 | cut -d '"' -f 4)"
+  fi
+
+  if [[ " $* " == *" --action"* || " $* " == *" --shell "* ]]; then
+    audit_place "$audit_scratch/home" "$@"
+    return
+  fi
+
+  local jobs="${HAL_C2_AUDIT_JOBS:-}" line places=() pids=() words i failed=()
+  if [[ -z "$jobs" ]]; then
+    jobs=$(($(getconf _NPROCESSORS_ONLN) / 2))
+    jobs=$((jobs > 4 ? 4 : jobs < 1 ? 1 : jobs))
+  fi
+  while IFS= read -r line; do
+    [[ -z "${line// /}" || "$line" == \#* ]] || places+=("$line")
+  done <audit/places
+  for i in "${!places[@]}"; do
+    # The pool: a new place starts when one of the running ones ends.
+    while (($(jobs -pr | wc -l) >= jobs)); do sleep 0.1; done
+    # A place is the shell's words: JSON and looks are quoted.
+    eval "words=(${places[i]})"
+    audit_place "$audit_scratch/$i" "${words[@]}" "$@" >"$audit_scratch/$i.log" 2>&1 &
+    pids[i]=$!
+  done
+  for i in "${!places[@]}"; do
+    local code=0
+    wait "${pids[i]}" || code=$?
+    echo "== ${places[i]}"
+    cat "$audit_scratch/$i.log"
+    case "$code" in
+      0) ;;
+      124) failed+=("${places[i]} (took over ${HAL_C2_AUDIT_TIMEOUT:-180} s)") ;;
+      1) failed+=("${places[i]}") ;;
+      *) failed+=("${places[i]} (did not run: exit $code)") ;;
+    esac
+  done
+  if ((${#failed[@]})); then
+    printf '\n%s of %s places failed:\n' "${#failed[@]}" "${#places[@]}" >&2
+    printf '  %s\n' "${failed[@]}" >&2
+    return 1
+  fi
+  echo "${#places[@]} places, no errors that audit/allow does not name"
+}
