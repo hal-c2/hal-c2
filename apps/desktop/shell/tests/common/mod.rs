@@ -40,12 +40,59 @@ pub fn compile(files: &[(&str, &str)], qmldirs: &[(&str, &str)]) -> MapSource {
 /// The shell's QML in `roots`, with the user's files, compiled against the
 /// standard modules and `HalC2.Shell` as a `--qml-dir` run compiles it
 /// (`qml::compile`, which only a `dev-qml` build has), printing nothing.
+///
+/// A compile takes seconds of a debug build and the same files give the same
+/// result, so the tests of one binary share it: what is compiled is keyed by
+/// what the directories hold (their files' names and bytes, not where they
+/// are, as each example shell installs into a directory of its own).
 pub fn compile_roots(roots: &Roots) -> ljos::dev::Compiled {
+    use std::collections::HashMap;
+    use std::hash::{Hash, Hasher};
+    use std::sync::Mutex;
+
+    /// Each file under `dir`, by relative path, with its bytes.
+    fn hash_dir(dir: &Path, under: &Path, into: &mut impl Hasher) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+            .map(|e| e.expect("a directory entry").path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            path.strip_prefix(under).unwrap().hash(into);
+            if path.is_dir() {
+                hash_dir(&path, under, into);
+            } else {
+                std::fs::read(&path)
+                    .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+                    .hash(into);
+            }
+        }
+    }
+
+    static COMPILED: Mutex<Option<HashMap<u64, (MapSource, Vec<ljos::dev::Diagnostic>)>>> =
+        Mutex::new(None);
+
     let dirs = roots.dirs().unwrap_or_else(|e| panic!("{e}"));
-    let snapshot = ljos::engine();
-    hal_c2_shell::register(&snapshot);
-    let paths: Vec<&Path> = dirs.iter().map(PathBuf::as_path).collect();
-    ljos::dev::compile_quiet(&paths, Some(&snapshot)).unwrap_or_else(|e| panic!("{e}"))
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for dir in &dirs {
+        dir.file_name().hash(&mut hasher);
+        hash_dir(dir, dir, &mut hasher);
+    }
+    let key = hasher.finish();
+    // Held while compiling, so that tests that want the same files wait for
+    // the one compile instead of each making their own.
+    let mut compiled = COMPILED.lock().unwrap_or_else(|e| e.into_inner());
+    let (source, diagnostics) = compiled.get_or_insert_default().entry(key).or_insert_with(|| {
+        let snapshot = ljos::engine();
+        hal_c2_shell::register(&snapshot);
+        let paths: Vec<&Path> = dirs.iter().map(PathBuf::as_path).collect();
+        let made = ljos::dev::compile_quiet(&paths, Some(&snapshot)).unwrap_or_else(|e| panic!("{e}"));
+        (made.source, made.diagnostics)
+    });
+    ljos::dev::Compiled {
+        source: source.clone(),
+        diagnostics: diagnostics.clone(),
+    }
 }
 
 /// The engine of an app with `source`, the shell started over `mc`.

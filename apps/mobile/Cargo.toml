@@ -157,6 +157,14 @@ ljos_shell = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "00ca229f2a6
 [profile.dev]
 debug = "line-tables-only"
 
+# The dependencies, Ljós and its QuickJS among them, optimized: a test opens
+# the whole shell, which at opt-level 0 takes seconds of loading and
+# compiling QML before it asserts anything (#3489). The shell's own crates
+# keep the dev profile, so an edit still rebuilds fast. `apps/desktop` and
+# `apps/mobile` set the same, for they share a target directory in CI.
+[profile.dev.package."*"]
+opt-level = 1
+
 [profile.release]
 codegen-units = 1
 lto = "thin"
