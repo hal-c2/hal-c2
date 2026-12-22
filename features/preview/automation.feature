@@ -388,6 +388,16 @@ Feature: Agents drive the preview browser
       Then the action runs on the desktop's page
       And the agent and the user see the same page
 
+    # The other side of the same deadline: a desktop that attaches after it has given up cannot
+    # answer within the limit, so the action ends on its timeout rather than on a page of its own.
+    @backlog @desktop
+    Scenario: A desktop that attaches too late to answer lets the action time out
+      Given an agent acts on a tab that the desktop shows
+      And the desktop has not attached the tab's page yet
+      When the desktop attaches the page too late to answer within the action's time limit
+      Then the action fails with a timeout that says it waited for the desktop's page
+      And no other page is opened for the tab
+
     # Upstream #18146: threads that share a provider session keep their browser tabs apart.
     @mc
     Scenario: Threads sharing a provider session keep their own browser tabs
