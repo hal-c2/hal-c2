@@ -197,6 +197,16 @@ defmodule HalC2.Orchestration.LimitRecovery do
       recovery["autoResume"] == true and not switched_agent?(recovery, thread)
   end
 
+  @doc """
+  Whether `recovery` was made for an agent other than the one `thread` is on now. Such a
+  choice is not carried out by the agent the user switched to, nor kept by an update that
+  leaves it out. A recovery naming no agent (older data) counts as made for this one.
+  """
+  def switched_agent?(%{"instanceId" => made_for}, thread) when is_binary(made_for),
+    do: get_in(thread, ["modelSelection", "instanceId"]) != made_for
+
+  def switched_agent?(_recovery, _thread), do: false
+
   # A subagent's caller that is archived, deleted or settled, as the MC it lives on has it
   # (not the record a move left behind); one no MC knows any more is gone.
   defp caller_put_away?(%{
@@ -219,12 +229,6 @@ defmodule HalC2.Orchestration.LimitRecovery do
   end
 
   defp caller_put_away?(_thread), do: false
-
-  # A choice made for one agent is not carried out by another the user switched to.
-  defp switched_agent?(%{"instanceId" => made_for}, thread) when is_binary(made_for),
-    do: get_in(thread, ["modelSelection", "instanceId"]) != made_for
-
-  defp switched_agent?(_recovery, _thread), do: false
 
   defp held_queue?(state),
     do:
