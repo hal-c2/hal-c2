@@ -380,6 +380,15 @@ Feature: Moving a thread and its agent to another machine
       Then the user is told the thread is on "desktop", which cannot be reached from here
       And nothing opens
 
+    # A machine that is connected but has sent no list yet will list the thread in a moment.
+    @shared @backlog-desktop @backlog-mobile
+    Scenario: A link to a thread on a machine still loading its list says to try again
+      Given the user copied a link to "Alpha" while it lived on "laptop"
+      And "Alpha" has since moved to "desktop", which is still loading its list
+      When the user follows the link
+      Then the user is told "desktop" is still loading and to try again in a moment
+      And nothing opens
+
     @shared @backlog-mobile @priority-low
     Scenario: A notification from before the move opens the thread where it lives now
       Given the user was notified that "Alpha" finished while it lived on "laptop"
