@@ -182,6 +182,9 @@ const field = (payload: unknown, name: string): unknown =>
 const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
+/** Cells one Alt+←/→ slides a code block (the planner list's step). */
+const CODE_PAN_STEP = 16;
+
 const toggled = (set: ReadonlySet<string>, id: string): Set<string> => {
   const next = new Set(set);
   if (!next.delete(id)) next.add(id);
@@ -286,6 +289,23 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           : null,
       dismissed: dismissedErrors.get(detail.id) === key,
     };
+  };
+
+  /** The code blocks with a line wider than the timeline, in order, with how far each can pan. */
+  const wideCode = () =>
+    (timeline?.items ?? []).flatMap((item) =>
+      item.lines.flatMap((entry) =>
+        (entry.parts ?? []).flatMap((part) =>
+          part.action === "timeline.code.wrap"
+            ? [part.payload as { key: string; farthest: number }]
+            : [],
+        ),
+      ),
+    );
+  /** The block the code keys act on: the one last touched, else the newest wide one. */
+  const focusedCode = () => {
+    const blocks = wideCode();
+    return blocks.find((block) => block.key === view.codeFocus) ?? blocks.at(-1);
   };
 
   const publishTimeline = () => {
@@ -1317,9 +1337,36 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       case "timeline.table.toggle":
         setView({ collapsedTables: toggled(view.collapsedTables, String(field(payload, "key"))) });
         return true;
+      // Wrap on or off for a block (a click on its row, or Alt+W for the focused one); wrap on
+      // starts it from its left edge again.
       case "timeline.code.wrap":
-        setView({ unwrappedCode: toggled(view.unwrappedCode, String(field(payload, "key"))) });
+      case "timeline.code.wrapFocused": {
+        const key =
+          action === "timeline.code.wrap" ? String(field(payload, "key")) : focusedCode()?.key;
+        if (key === undefined) return false;
+        const offsets = new Map(view.codeOffsets);
+        offsets.delete(key);
+        setView({
+          unwrappedCode: toggled(view.unwrappedCode, key),
+          codeOffsets: offsets,
+          codeFocus: key,
+        });
         return true;
+      }
+      // Alt+←/→ slide the focused unwrapped block, as ←/→ slide the planner's list.
+      case "timeline.code.panLeft":
+      case "timeline.code.panRight": {
+        const block = focusedCode();
+        if (!block || !view.unwrappedCode.has(block.key)) return false;
+        const at = view.codeOffsets.get(block.key) ?? 0;
+        const step = action === "timeline.code.panLeft" ? -CODE_PAN_STEP : CODE_PAN_STEP;
+        const offsets = new Map(view.codeOffsets).set(
+          block.key,
+          Math.max(0, Math.min(block.farthest, at + step)),
+        );
+        setView({ codeOffsets: offsets, codeFocus: block.key });
+        return true;
+      }
       case "timeline.diagram.toggle":
         setView({ diagramSources: toggled(view.diagramSources, String(field(payload, "key"))) });
         return true;

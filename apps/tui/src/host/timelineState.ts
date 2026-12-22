@@ -45,11 +45,12 @@ import {
   type WorkLogEntry,
 } from "../worklog.ts";
 import type { AttachmentPreview, AttachmentPreviews } from "./attachmentPreviews.ts";
+import type { TextChunk } from "@opentui/core";
 import { tableToCsv, tableToMarkdown } from "../markdownTable.ts";
 import { threadKey } from "./sidebarState.ts";
 import {
   chunk,
-  clipChunks,
+  sliceChunks,
   markdownBlockLines,
   type CodeColouring,
   markdownLines,
@@ -95,12 +96,18 @@ export interface TimelineView {
   readonly diagramSources: ReadonlySet<string>;
   /** Code blocks with line wrap off, their long lines cut at the edge, as `<message id>:code:<n>`. */
   readonly unwrappedCode: ReadonlySet<string>;
+  /** How far each unwrapped code block is panned sideways, in cells, by the same key. */
+  readonly codeOffsets: ReadonlyMap<string, number>;
+  /** The code block the keyboard's wrap and pan keys act on; none: the last one with a wide line. */
+  readonly codeFocus: string | null;
 }
 
 export const EMPTY_TIMELINE_VIEW: TimelineView = {
   collapsedTables: new Set(),
   diagramSources: new Set(),
   unwrappedCode: new Set(),
+  codeOffsets: new Map(),
+  codeFocus: null,
   expandedGroups: new Set(),
   expandedFolds: new Set(),
   expandedMessages: new Set(),
@@ -276,6 +283,25 @@ export interface TimelineInput {
   readonly workspaceRoot?: string | null;
   /** How this device writes times (default: the locale's). */
   readonly timestampFormat?: TimestampFormat;
+}
+
+/** A code line `at` cells in, `window` wide, between its edge markers (‹ panned in, › more to the right). */
+function slideChunks(
+  text: StyledText,
+  at: number,
+  window: number,
+  fg: TextChunk["fg"],
+): StyledText {
+  const cells = textCells(text);
+  const body = sliceChunks(text, at, window);
+  const edge = (mark: string): TextChunk => ({
+    ...(body.chunks[0] ?? text.chunks[0]!),
+    text: mark,
+    ...(fg ? { fg } : {}),
+  });
+  return {
+    chunks: [edge(at > 0 ? "‹" : " "), ...body.chunks, ...(cells > at + window ? [edge("›")] : [])],
+  };
 }
 
 const textCells = (text: StyledText) =>
@@ -1136,17 +1162,26 @@ function replyLines(
     ctx.codeColours,
   );
   const lines: TimelineLine[] = [];
-  // Code blocks with a line wider than the timeline: the only ones wrap makes a difference to.
-  const wide = new Set(
-    blocks
-      .filter((block) => block.code && !block.diagram && textCells(block.text) > width)
-      .map((block) => block.code!.index),
-  );
+  // Code blocks with a line wider than the timeline: the only ones wrap makes a difference to,
+  // by the width of their widest line.
+  const wide = new Map<number, number>();
+  for (const block of blocks) {
+    if (!block.code || block.diagram) continue;
+    const cells = textCells(block.text);
+    if (cells > width) wide.set(block.code.index, Math.max(wide.get(block.code.index) ?? 0, cells));
+  }
+  // With wrap off the block slides as one through a window between its two edge markers:
+  // ‹ once it is panned in, › on a line with more past the right edge.
+  const window = width - 2;
   blocks.forEach((block, position) => {
     if (block.code) {
       const key = `${messageId}:code:${block.code.index}`;
       const unwrapped = !block.diagram && ctx.view.unwrappedCode.has(key);
-      const shown = unwrapped ? clipChunks(block.text, width) : block.text;
+      const widest = wide.get(block.code.index) ?? 0;
+      const farthest = Math.max(0, widest - window);
+      const at = Math.min(farthest, ctx.view.codeOffsets.get(key) ?? 0);
+      const slid = unwrapped && widest > 0;
+      const shown = slid ? slideChunks(block.text, at, window, palette.dim) : block.text;
       const text =
         ctx.copied === key
           ? { chunks: shown.chunks.map((part) => ({ ...part, fg: palette.success })) }
@@ -1175,14 +1210,19 @@ function replyLines(
           : null;
       lines.push(line(text, "timeline.copy", { key, text: block.code.source, label }, toggle));
       // Under a code block with a line past the edge: whether that line wraps or is cut.
-      if (wide.has(block.code.index) && blocks[position + 1]?.code?.index !== block.code.index) {
+      if (widest > 0 && blocks[position + 1]?.code?.index !== block.code.index) {
         lines.push({
           ...line(styled(chunk(""))),
           parts: [
             {
-              text: styled(chunk(unwrapped ? "⇥ Wrap: off" : "↩ Wrap: on", { fg: palette.dim })),
+              text: styled(
+                chunk(
+                  `${ctx.view.codeFocus === key ? "▸ " : ""}${unwrapped ? "⇥ Wrap: off · Alt+←/→ pans" : "↩ Wrap: on"}`,
+                  { fg: palette.dim },
+                ),
+              ),
               action: "timeline.code.wrap",
-              payload: { key },
+              payload: { key, farthest },
             },
           ],
         });

@@ -15,7 +15,7 @@ import {
   serveMermaid,
 } from "../fakeMermaid.ts";
 import { expectSource, type MermaidWorld } from "./mermaid.steps.ts";
-import { findObject, settle as settleUi, snapshot, type World } from "../world.ts";
+import { findObject, pressKey, settle as settleUi, snapshot, type World } from "../world.ts";
 import { clickText, hostState, plain, recorded, settle } from "../threadWorld.ts";
 import {
   addItem,
@@ -194,18 +194,34 @@ step("the long line scrolls sideways", async (ctx: MarkdownWorld) => {
   // The block says which state it is in.
   expect(screen).toContain("Wrap: off");
   expect(screen).not.toContain("Wrap: on");
-  // The long line is one row cut at the edge, the rest of the block under it.
+  // The long line is one row cut at the edge, › saying there is more, the rest of the block under it.
   const [long, ...rest] = screen.split("\n").filter((row) => row.includes("const words"));
-  expect(long).toContain("…");
+  expect(long).toContain("›");
   expect(long).not.toContain("word39");
   expect(rest).toEqual([]);
-  // Nothing of the line spills onto a row of its own.
   expect(screen.split("\n").filter((row) => row.includes('"word')).length).toBe(1);
   expect(screen).toContain("return words;");
+  // Panning right (Alt+→) slides the whole block until the end of the line shows.
+  let panned = screen;
+  for (let guard = 0; guard < 40 && !panned.includes('"word39"'); guard += 1) {
+    await pressKey(ctx, "alt+right");
+    await settleUi(ctx);
+    panned = await snapshot(ctx);
+  }
+  const line = rowOf(panned, '"word39"');
+  expect(line).toContain("‹");
+  expect(line).toContain("];");
+  expect(line).not.toContain("›");
+  // Its start is off screen, and the block moved as one: its other line left with it.
+  expect(panned).not.toContain("const words");
+  expect(panned).not.toContain("return words;");
   // Cut on screen only: the code block still copies whole.
   const code = codeLines(ctx);
   expect(copyOf(code[0]!)!.text).toBe(`${LONG_LINE}\nreturn words;`);
 });
+
+const rowOf = (screen: string, text: string) =>
+  screen.split("\n").find((row) => row.includes(text)) ?? "";
 
 step("the user turns line wrap on for the code block", async (ctx: MarkdownWorld) => {
   await clickText(ctx, "Wrap: off");

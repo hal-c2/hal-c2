@@ -295,6 +295,9 @@ const DECLINABLE_ACTIONS = new Set([
   "plan.implement",
   "userInput.reopen",
   "userInput.toggle",
+  "timeline.code.wrapFocused",
+  "timeline.code.panLeft",
+  "timeline.code.panRight",
 ]);
 
 const payloadField = (payload: unknown, field: string): unknown =>

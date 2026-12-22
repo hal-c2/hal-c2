@@ -349,13 +349,11 @@ function cutCells(word: ReadonlyArray<TextChunk>, width: number): [TextChunk[], 
   return [head, []];
 }
 
-/** A styled line cut to `width` cells, an ellipsis marking what lies past the edge. */
-export function clipChunks(text: StyledText, width: number): StyledText {
-  const cells = text.chunks.reduce((sum, part) => sum + Bun.stringWidth(part.text), 0);
-  if (cells <= width) return text;
-  const [head] = cutCells(text.chunks, Math.max(0, width - 1));
-  const last = head.at(-1) ?? text.chunks[0]!;
-  return { chunks: [...head, { ...last, text: "…" }] };
+/** The `width` cells of a styled line that start `from` cells in. */
+export function sliceChunks(text: StyledText, from: number, width: number): StyledText {
+  const [, rest] = cutCells(text.chunks, from);
+  const [head] = cutCells(rest, width);
+  return { chunks: head };
 }
 
 const FENCE = /^[ \t]{0,3}(`{3,}|~{3,})/;

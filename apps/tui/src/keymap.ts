@@ -54,6 +54,11 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       },
       { keys: "PgUp/PgDn", description: "Scroll the conversation", chords: ["pageup", "pagedown"] },
       {
+        keys: "Alt+W · Alt+←/→",
+        description: "Code block with a wide line: wrap on / off, then slide it sideways",
+        chords: ["alt+w", "alt+left", "alt+right"],
+      },
+      {
         keys: "Ctrl+End",
         description: "Back to the end of the conversation",
         chords: ["ctrl+end"],
@@ -336,6 +341,11 @@ const COMPOSE: KeymapLayer = {
   ...THREAD_JUMPS,
   pageup: "timeline.pageUp",
   pagedown: "timeline.pageDown",
+  // A code block with a line wider than the timeline: wrap on / off, and slide it when off.
+  // With none, the keys stay the prompt's own (word movement).
+  "alt+w": "timeline.code.wrapFocused",
+  "alt+left": "timeline.code.panLeft",
+  "alt+right": "timeline.code.panRight",
   // Plain End stays the prompt's own cursor-to-end.
   "ctrl+end": "timeline.showEnd",
   up: "approval.previous",
