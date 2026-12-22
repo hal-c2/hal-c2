@@ -181,15 +181,18 @@ export function providersSection(host: SectionHost): SettingsSection {
     signIn = null;
   };
 
-  /** What a sign-in's state tells the user: the link to open, else the MC's own words. */
-  const signInText = (state: {
-    readonly phase?: string;
-    readonly message?: string | null;
-    readonly authorizationUrl?: string | null;
-  }) => {
+  /** What a sign-in to `account` tells the user: the link to open, else the MC's own words. */
+  const signInText = (
+    account: "OpenAI" | "Cursor",
+    state: {
+      readonly phase?: string;
+      readonly message?: string | null;
+      readonly authorizationUrl?: string | null;
+    },
+  ) => {
     const link = state.authorizationUrl ?? null;
     if (state.phase === "waiting" && link) {
-      return { message: `Open ${link} to sign in with OpenAI.`, tone: "dim" as const };
+      return { message: `Open ${link} to sign in with ${account}.`, tone: "dim" as const };
     }
     if (!state.message) return null;
     return {
@@ -227,7 +230,7 @@ export function providersSection(host: SectionHost): SettingsSection {
               if (!current()) return;
               record.id = state.flowId ?? record.id;
               record.over = ["succeeded", "failed", "cancelled"].includes(state.phase ?? "");
-              signIn = signInText(state) ?? signIn;
+              signIn = signInText("OpenAI", state) ?? signIn;
               flow =
                 state.flowId &&
                 (state.phase === "waiting" || state.phase === "verifying") &&
@@ -266,7 +269,7 @@ export function providersSection(host: SectionHost): SettingsSection {
     stopSignIn =
       client.subscribeProviderAuth?.(provider.instanceId, (state) => {
         if (!current()) return;
-        signIn = signInText(state) ?? signIn;
+        signIn = signInText("Cursor", state) ?? signIn;
         // Signed in or turned away: the page shows the account the MC kept, if any.
         if (state.phase === "succeeded" || state.phase === "failed") load();
         host.refresh();

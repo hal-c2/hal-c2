@@ -25,7 +25,9 @@ export function slackSection(host: SectionHost): SettingsSection {
   /** Slack's refusal of the last connect, or the page's own: shown until a status replaces it. */
   let error: string | null = null;
   let pending: "connect" | "disconnect" | null = null;
+  /** Loads and changes count apart: a reload (machines changed) must not drop a change's reply. */
   let generation = 0;
+  let changing = 0;
 
   const machine = () =>
     machines.find((candidate) => candidate.id === machineId) ??
@@ -68,26 +70,26 @@ export function slackSection(host: SectionHost): SettingsSection {
 
   /** `slack.connect` / `slack.disconnect`: each answers with the connection as it now is. */
   const change = (method: "connect" | "disconnect", payload: unknown) => {
-    const asked = ++generation;
+    const asked = ++changing;
     pending = method;
     error = null;
     host.refresh();
     void host.track(
       call<SlackStatus>(`slack.${method}`, payload).then(
         (next) => {
-          if (asked !== generation) return;
+          if (asked !== changing) return;
           pending = null;
           status = next;
           host.refresh();
         },
         (cause: unknown) => {
-          if (asked !== generation) return;
+          if (asked !== changing) return;
           pending = null;
           error = errorText(cause);
           // Slack refusing the tokens forgets them: read what the MC holds now.
           void call<SlackStatus>("slack.status").then(
             (now) => {
-              if (asked === generation) status = now;
+              if (asked === changing) status = now;
               host.refresh();
             },
             () => host.refresh(),
@@ -162,11 +164,13 @@ export function slackSection(host: SectionHost): SettingsSection {
       loadError = null;
       error = null;
       pending = null;
+      changing += 1;
       machineId = null;
       load();
     },
     close: () => {
       generation += 1;
+      changing += 1;
     },
     page: () => {
       const items: SectionItem[] = [];
@@ -180,6 +184,9 @@ export function slackSection(host: SectionHost): SettingsSection {
           run: () => {
             machineId = machines[(machines.indexOf(target) + 1) % machines.length]!.id;
             status = null;
+            // A change still in flight was the other machine's.
+            pending = null;
+            changing += 1;
             load();
             host.refresh();
           },
