@@ -8,7 +8,7 @@ defmodule HalC2.Projection.Check do
   a running stream holds its state in memory and would write over a rebuild.
   """
 
-  alias HalC2.{Projection, Search, Store, StreamState}
+  alias HalC2.{Patch, Projection, Search, Store, StreamState}
 
   require Logger
 
@@ -17,6 +17,7 @@ defmodule HalC2.Projection.Check do
           | {:unexpected, String.t()}
           | {:unreadable, String.t()}
           | {:unreadable_source, source :: String.t(), fork :: String.t()}
+          | {:repaired, String.t()}
           | {:behind, String.t(), at :: non_neg_integer, log :: pos_integer}
           | {:format, String.t(), version :: term}
 
@@ -43,12 +44,19 @@ defmodule HalC2.Projection.Check do
     unexpected =
       for {id, _} <- shells, not Map.has_key?(status, id), do: {:unexpected, id}
 
-    Enum.sort(problems ++ unexpected)
+    # Pages and flows have no row to be wrong, but fold their logs as threads do.
+    repaired =
+      for kind <- ~w(space flow),
+          {id, _last} <- Store.stream_ends(path, kind),
+          match?({:ok, _, _, true}, read(path, id, kind)),
+          do: {:repaired, id}
+
+    Enum.sort(problems ++ unexpected ++ repaired)
   end
 
   # A stream as its snapshot and the events after it fold: `{:ok, expects_row?,
-  # fork source}`, `:unreadable`, or `{:format, version}` for a snapshot in a shape this
-  # MC does not know.
+  # fork source, repaired?}`, `:unreadable`, or `{:format, version}` for a snapshot in a
+  # shape this MC does not know.
   defp read(path, id, kind) do
     case snapshot_version(path, id) do
       :unreadable ->
@@ -78,15 +86,54 @@ defmodule HalC2.Projection.Check do
     state = StreamState.load(path, id)
     entity = StreamState.get(state, kind)[id]
     source = if kind == "thread", do: get_in(entity || %{}, ["forkedFrom", "threadId"])
-    {:ok, entity != nil, source}
+    {:ok, entity != nil, source, repaired?(path, id, state)}
   rescue
     _ -> :unreadable
+  end
+
+  # Whether a row the state left out as damaged is one no longer: restored, or gone with
+  # a compaction that could read it. Only its entity's events say so.
+  defp repaired?(_path, _id, %{damaged: []}), do: false
+
+  defp repaired?(path, id, %{damaged: damaged}) do
+    {first, last} = Enum.min_max(damaged)
+
+    entities =
+      Store.reduce_stream(
+        path,
+        id,
+        first - 1,
+        MapSet.new(),
+        &if(&1.seq in damaged, do: MapSet.put(&2, &1.entity), else: &2),
+        through: last
+      )
+
+    {_entities, still} =
+      Store.reduce_stream(
+        path,
+        id,
+        0,
+        {%{}, MapSet.new()},
+        fn event, {folded, still} ->
+          key = {event.kind, event.entity}
+          event = Store.readable(event, folded[key], path, id)
+
+          cond do
+            is_map_key(event, :damaged) -> {folded, MapSet.put(still, event.seq)}
+            StreamState.void?(event) -> {folded, still}
+            true -> {Map.put(folded, key, Patch.apply(folded[key], event.patch)), still}
+          end
+        end,
+        entities: entities
+      )
+
+    not Enum.all?(damaged, &(&1 in still))
   end
 
   defp problems(id, _last, :unreadable, _shell, _status), do: [{:unreadable, id}]
   defp problems(id, _last, {:format, v}, _shell, _status), do: [{:format, id, v}]
 
-  defp problems(id, last, {:ok, expects?, source}, shell, status) do
+  defp problems(id, last, {:ok, expects?, source, repaired?}, shell, status) do
     row =
       case shell do
         nil -> nil
@@ -99,6 +146,7 @@ defmodule HalC2.Projection.Check do
         else: []
 
     fork ++
+      if(repaired?, do: [{:repaired, id}], else: []) ++
       cond do
         row == :unreadable -> [{:unreadable, id}]
         expects? and row == nil -> [{:missing, id}]
@@ -154,7 +202,7 @@ defmodule HalC2.Projection.Check do
   defp put_row(store, path, id, state) do
     with {kind, _} = row <- Projection.row(path, id, state),
          :ok <- Store.put_shell(store, id, state.seq, row) do
-      if kind == "thread", do: Search.index_thread(id, state)
+      if kind == "thread", do: Search.index_thread(id, state, store)
       :ok
     else
       nil -> :ok
@@ -170,6 +218,9 @@ defmodule HalC2.Projection.Check do
 
   def describe({:unreadable_source, source, fork}),
     do: "#{fork} is a fork of #{source}, whose projection can no longer be read"
+
+  def describe({:repaired, id}),
+    do: "#{id} was read without changes that were damaged and can be read again"
 
   def describe({:behind, id, at, log}),
     do: "#{id}'s sidebar row is at sequence #{at}, its log at #{log}"

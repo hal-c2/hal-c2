@@ -369,7 +369,7 @@ defmodule HalC2.StoreTest do
 
     Store.index_messages("t1", messages)
     _ = :sys.get_state(Store)
-    assert [{"t1", "user", "one", "a"}] = Store.search_messages(path, "%one%", 10)
+    assert [{"t1", _, "user", "one", "a"}] = Store.search_messages(path, "%one%", 10)
 
     # The second row cannot be stored, so the first must not stay either.
     log =
@@ -385,7 +385,7 @@ defmodule HalC2.StoreTest do
     assert log =~ "the store ignored messages of t1"
 
     assert Store.search_messages(path, "%three%", 10) == []
-    assert Store.search_messages(path, "%two%", 10) == [{"t1", "user", "two", "b"}]
+    assert Store.search_messages(path, "%two%", 10) == [{"t1", "m2", "user", "two", "b"}]
   end
 
   test "typed messages are counted per day, and one deleted is forgotten", %{path: path} do
@@ -430,7 +430,7 @@ defmodule HalC2.StoreTest do
     start_supervised!({Store, path: path})
 
     assert Store.typed_messages_since(path, "2026-01-01") == []
-    assert [{"t1", "user", "old", _}] = Store.search_messages(path, "%old%", 10)
+    assert [{"t1", _, "user", "old", _}] = Store.search_messages(path, "%old%", 10)
     assert Store.untyped_messages?(path)
 
     Store.index_messages("t1", [{"m1", "user", "old", "2026-01-01T09:00:00Z", true}])
@@ -457,7 +457,7 @@ defmodule HalC2.StoreTest do
     :ok = Sqlite3.close(db)
     start_supervised!({Store, path: path})
 
-    assert [{"t1", "user", "École fermée, don’t", _}] =
+    assert [{"t1", _, "user", "École fermée, don’t", _}] =
              Store.search_messages(path, ["%ecole%", "%don't%"], 10)
 
     assert Store.search_messages(path, ["%ecole%", "%absent%"], 10) == []
@@ -484,7 +484,7 @@ defmodule HalC2.StoreTest do
     :ok = Sqlite3.close(db)
     start_supervised!({Store, path: path})
 
-    assert [{"t1", "user", "Café fermé", _}, {"t1", "user", "Café ouvert", _}] =
+    assert [{"t1", _, "user", "Café fermé", _}, {"t1", _, "user", "Café ouvert", _}] =
              Store.search_messages(path, ["%cafe%"], 10)
 
     assert unfolded(path) == 0
@@ -513,7 +513,7 @@ defmodule HalC2.StoreTest do
     assert unfolded(path) == 0
 
     assert Store.search_messages(path, ["%cafe%"], 10) == []
-    assert [{"t1", "user", "Thé fermé", _}] = Store.search_messages(path, ["%the%"], 10)
+    assert [{"t1", _, "user", "Thé fermé", _}] = Store.search_messages(path, ["%the%"], 10)
   end
 
   test "a text re-indexed with only its case or accents changed is found at once", %{
@@ -524,7 +524,7 @@ defmodule HalC2.StoreTest do
     Store.index_messages("t1", [{"m1", "user", "CAFÉ OUVERT", "2026-01-01T09:00:00Z", true}])
     _ = :sys.get_state(Store)
 
-    assert [{"t1", "user", "CAFÉ OUVERT", _}] = Store.search_messages(path, ["%cafe%"], 10)
+    assert [{"t1", _, "user", "CAFÉ OUVERT", _}] = Store.search_messages(path, ["%cafe%"], 10)
     assert unfolded(path) == 0
   end
 
