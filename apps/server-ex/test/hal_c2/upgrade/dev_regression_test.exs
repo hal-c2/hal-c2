@@ -63,4 +63,25 @@ defmodule HalC2.Upgrade.DevRegressionTest do
     assert Dev.new_otp_apps(lib, running) == [:xmerl]
     assert Dev.new_otp_apps(lib, [{:xmerl, "2.0", "/otp/lib/xmerl-2.0"} | running]) == []
   end
+
+  test "a reload whose MC newly needs an OTP application asks for a restart",
+       %{tmp_dir: tmp} do
+    previous = Application.get_env(:hal_c2, :home)
+    Application.put_env(:hal_c2, :home, {:root, Path.join(tmp, "home")})
+    on_exit(fn -> Application.put_env(:hal_c2, :home, previous) end)
+
+    # A build whose MC needs two OTP applications this node has never loaded.
+    ebin = Path.join([tmp, "build", "lib", "hal_c2", "ebin"])
+    File.mkdir_p!(ebin)
+    keys = [vsn: ~c"0.1.0", modules: [], applications: [:kernel, :otp_b, :otp_a]]
+
+    File.write!(
+      Path.join(ebin, "hal_c2.app"),
+      :io_lib.format(~c"~p.~n", [{:application, :hal_c2, keys}])
+    )
+
+    assert Dev.reload(Path.join(tmp, "build")) ==
+             {:error,
+              "this needs a restart: the MC newly needs OTP applications (otp_a, otp_b), and a reload only swaps code"}
+  end
 end
