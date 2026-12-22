@@ -2559,9 +2559,47 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     context
   end
 
+  # The run the user discards is the one the list shows them.
   step "the user discards the review of \#{int}", %{args: [number]} = context do
-    {reply, context} = plugin(context, "discard", %{"key" => key(context, number)})
-    Map.put(context, :reply, reply)
+    {shown, context} = shown(context, number)
+    discard(context, number, shown["threadId"])
+  end
+
+  step "the user is asked whether to discard the review of \#{int}",
+       %{args: [number]} = context do
+    {shown, context} = shown(context, number)
+    Map.put(context, :asked, shown)
+  end
+
+  step "the new review of \#{int} fails too", %{args: [number]} = context do
+    asked = context.asked["threadId"]
+
+    {review, context} =
+      await_review(
+        context,
+        number,
+        &(&1["status"] == "failed" and &1["threadId"] not in [nil, asked])
+      )
+
+    Map.put(context, :review, review)
+  end
+
+  step "the user confirms discarding the review of \#{int}", %{args: [number]} = context do
+    discard(context, number, context.asked["threadId"])
+  end
+
+  step "the user is told the review of \#{int} was run again and nothing was discarded",
+       context do
+    assert {:error, message, %{"reason" => "replaced"}} = context.reply
+    assert message =~ "was run again since you were asked; nothing was discarded"
+    context
+  end
+
+  step "the review of \#{int} is still the new one", %{args: [number]} = context do
+    {shown, context} = shown(context, number)
+    assert %{"status" => "failed", "threadId" => thread} = shown
+    assert thread == context.review["threadId"]
+    context
   end
 
   step "the user is told the review of \#{int} is running", context do
@@ -3429,7 +3467,9 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
 
     key = "#{context.repository}##{number}"
     assert {:ok, _} = on_plugin(context, label, "stop", %{"key" => key})
-    assert {:ok, _} = on_plugin(context, label, "discard", %{"key" => key})
+    assert {:ok, %{"reviews" => reviews}} = on_plugin(context, label, "reviews")
+    thread = Enum.find(reviews, &(&1["key"] == key))["threadId"]
+    assert {:ok, _} = on_plugin(context, label, "discard", %{"key" => key, "threadId" => thread})
     letting_go = Task.async(fn -> File.write(release, "go\n", [:raw]) end)
     assert :ok = Task.await(letting_go, 15_000)
     context
@@ -4097,6 +4137,20 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   defp await_review!(context, number, fun), do: context |> await_review(number, fun) |> elem(1)
 
   defp review(snapshot, number), do: Enum.find(snapshot["reviews"], &(&1["number"] == number))
+
+  # The review of `number` as the `reviews` list shows it now.
+  defp shown(context, number) do
+    {reply, context} = plugin(context, "reviews", %{})
+    assert {:ok, snapshot} = reply
+    {review(snapshot, number), context}
+  end
+
+  # Discards the review of `number`, naming the run `thread_id` as the user was shown it.
+  defp discard(context, number, thread_id) do
+    input = %{"key" => key(context, number), "threadId" => thread_id}
+    {reply, context} = plugin(context, "discard", input)
+    Map.put(context, :reply, reply)
+  end
 
   # The base branch the Reviews page shows `number` going into.
   defp shown_base(number),

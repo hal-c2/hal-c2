@@ -5,6 +5,7 @@ import { expect } from "bun:test";
 
 import { step } from "../../steps.ts";
 import {
+  answer,
   closePluginPage,
   openPluginPage,
   plugin,
@@ -131,6 +132,15 @@ function world(ctx: ReviewsWorld) {
         find(input.key).status = "published";
         state.publish();
         return {};
+      case "discard": {
+        // As the plugin does: a run other than the one the user was shown stays.
+        const found = find(input.key);
+        if (input.threadId !== found.threadId)
+          throw new Error("The review was run again since you were asked.");
+        state.reviews.splice(state.reviews.indexOf(found), 1);
+        state.publish();
+        return {};
+      }
       default:
         return {};
     }
@@ -362,6 +372,56 @@ step("the review of #{int} is waiting with two comments", (ctx: ReviewsWorld, nu
     ],
   });
 });
+
+step(
+  "the review of #{int} is waiting with two comments from its run",
+  (ctx: ReviewsWorld, number: number) => {
+    put(ctx, number, "waiting", {
+      verdict: "request-changes",
+      threadId: `t-review-${number}`,
+      comments: [
+        {
+          id: "c1",
+          path: "src/cache.ts",
+          line: 4,
+          severity: "high",
+          body: "Entries live forever.",
+        },
+        { id: "c2", path: "src/cache.ts", line: 9, severity: "nit", body: "Name this better." },
+      ],
+    });
+  },
+);
+
+step(
+  "the review of #{int} is waiting with a medium finding on line {int} of {string} kept for the summary",
+  (ctx: ReviewsWorld, number: number, line: number, path: string) => {
+    put(ctx, number, "waiting", {
+      verdict: "comment",
+      general: [{ path, line, severity: "medium" }],
+    });
+  },
+);
+
+step("the finding is shown as {string} with its severity", (ctx: ReviewsWorld, place: string) => {
+  expect(words(ctx)).toContain(`${place} · Medium`);
+});
+
+step("the user discards the review from the page", async (ctx: ReviewsWorld) => {
+  await chooseRow(ctx, "Discard");
+  await answer(ctx, true);
+});
+
+step(
+  "the MC is asked to discard the run of #{int} the page showed, and #{int} is no longer listed",
+  (ctx: ReviewsWorld, number: number) => {
+    expect(callsTo(ctx, "discard")).toEqual([
+      { method: "discard", input: { key: `r${number}`, threadId: `t-review-${number}` } },
+    ]);
+    expect(world(ctx).reviews.some((each) => each.number === number)).toBe(false);
+    expect(words(ctx)).not.toContain(`#${number} `);
+  },
+);
 
 step("its verdict, summary and comments are shown", (ctx: ReviewsWorld) => {
   const text = words(ctx);

@@ -18,7 +18,8 @@ defmodule HalC2.CodeReviewPropTest do
   which a run that began already ignores, or is killed inside its claim's lock), refuse
   posts, refuse comments on a file too large to diff (they go into the body), look
   for pull requests, start, retry, stop (once as a run reads the pull request), report,
-  dismiss, discard and publish reviews, end turns (one of them stopped by the
+  dismiss, discard (naming the run the list shows, none, or an earlier one, which
+  is refused) and publish reviews, end turns (one of them stopped by the
   provider's usage limit, which parks its review in the queue and starts nothing else
   until the limit resets, restarts included, unless the user asks for a review, looks,
   resumes the queue, picks another model or signs in to another account of the instance
@@ -779,7 +780,7 @@ defmodule HalC2.CodeReviewPropTest do
         {2, {:call, __MODULE__, :approve, [key, frequency([{4, true}, {1, false}])]}},
         {1, {:call, __MODULE__, :unapprove, [key]}},
         {2, {:call, __MODULE__, :dismiss, [commented, oneof([1, 2]), boolean()]}},
-        {2, {:call, __MODULE__, :discard, [key]}},
+        {2, {:call, __MODULE__, :discard, [key, shown()]}},
         {if(running == [], do: 1, else: 2), {:call, __MODULE__, :stop, [stopped]}},
         {1, {:call, __MODULE__, :start_stop, [key]}},
         {if(m.held_runs == [], do: 1, else: 2),
@@ -875,6 +876,10 @@ defmodule HalC2.CodeReviewPropTest do
         {"trustedLogins", oneof([[], ["hubot"]])},
         {"label", oneof(~w(agent-review ship-it))}
       ])
+
+  # The run a discard names: mostly the one the list shows now, else none or an
+  # earlier one by its place among the review's runs (`run/2`).
+  defp shown, do: frequency([{6, :current}, {1, nil}, {1, choose(1, 3)}])
 
   # A setting saved while a look reads GitHub; `:relisted` takes hubot off the
   # trusted logins and puts it back.
@@ -1086,11 +1091,21 @@ defmodule HalC2.CodeReviewPropTest do
   defp step(m, {:call, _, :take, [key]}),
     do: {put_review(m, key, Map.put(m.reviews[key], :sandbox, true)), :error}
 
-  defp step(m, {:call, _, :discard, [key]}) do
+  # A discard names the run the user was shown (#3481): the one the review has now, as
+  # the list shows it (none while it is queued or not started), or another, refused.
+  defp step(m, {:call, _, :discard, [key, shown]}) do
     case m.reviews[key] do
-      nil -> {m, :error}
-      %{status: s} when s in [:running, :publishing] -> {m, :error}
-      _ -> {pump(%{m | reviews: Map.delete(m.reviews, key)}), :ok}
+      nil ->
+        {m, :error}
+
+      %{status: s, run: k} = r ->
+        current = if s in [:queued, :ready], do: nil, else: k
+
+        cond do
+          shown != :current and shown != current -> {m, :error}
+          r.status in [:running, :publishing] -> {m, :error}
+          true -> {pump(%{m | reviews: Map.delete(m.reviews, key)}), :ok}
+        end
     end
   end
 
@@ -1133,7 +1148,7 @@ defmodule HalC2.CodeReviewPropTest do
 
   defp step(m, {:call, c, :relist_discard, [key, display]}) do
     {m, :ok} = step(m, {:call, c, :save, [{"display", display}]})
-    step(m, {:call, c, :discard, [key]})
+    step(m, {:call, c, :discard, [key, :current]})
   end
 
   defp step(m, {:call, _, :publish, [key, fresh]}) do
@@ -2182,7 +2197,7 @@ defmodule HalC2.CodeReviewPropTest do
   def dismiss(key, i, flag),
     do: observe(call("dismiss", %{"key" => key, "commentId" => "c#{i}", "dismissed" => flag}))
 
-  def discard(key), do: observe(discarding(key))
+  def discard(key, shown), do: observe(discarding(key, shown))
 
   # The take another machine's handoff sends this one (`take/1`) of a review that must
   # be sandboxed. `take/1` itself refuses it here before the plugin's server hears of
@@ -2355,7 +2370,7 @@ defmodule HalC2.CodeReviewPropTest do
       end
 
     Application.delete_env(:hal_c2, :streams_hook)
-    reply = discarding(key)
+    reply = discarding(key, :current)
     if listing, do: send(listing, :go)
     observe(reply)
   end
@@ -2375,10 +2390,19 @@ defmodule HalC2.CodeReviewPropTest do
 
   def hold_lister(_server, _test, _stage, _stream_id), do: :ok
 
-  # Discards the review, keeping the thread it had for `observe` to check.
-  defp discarding(key) do
+  # Discards the review, naming the run `shown` (`shown/0`), and keeps the thread it had
+  # for `observe` to check. A run never seen is one the review cannot have.
+  defp discarding(key, shown) do
     tid = GenServer.call(@server, :reviews)[key]["threadId"]
-    reply = call("discard", %{"key" => key})
+
+    named =
+      case shown do
+        :current -> tid
+        nil -> nil
+        k -> tid(key, k) || "unseen"
+      end
+
+    reply = call("discard", %{"key" => key, "threadId" => named})
     if reply == :ok and tid, do: Process.put(:cr_discarded, [tid | Process.get(:cr_discarded)])
     reply
   end

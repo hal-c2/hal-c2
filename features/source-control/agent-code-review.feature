@@ -1471,6 +1471,18 @@ Feature: Agent code review
       Then the user is told the review of #12 is running
       And the review of #12 is still running in the same thread
 
+    # #3481: a discard names the run the user was asked about, so a review run again
+    # between the question and the confirm is the new run's, not theirs to drop.
+    @mc
+    Scenario: A review run again between the question and the confirm is not discarded
+      Given the review of #12 failed
+      And the user is asked whether to discard the review of #12
+      When the user retries the review of #12
+      And the new review of #12 fails too
+      And the user confirms discarding the review of #12
+      Then the user is told the review of #12 was run again and nothing was discarded
+      And the review of #12 is still the new one
+
     @mc
     Scenario: A review the plugin stopped during can be tried again, and still takes its findings
       Given a review of #12 is running
@@ -1751,6 +1763,21 @@ Feature: Agent code review
       When the user opens the review of #13 on the "Reviews" page
       Then its verdict, summary and comments are shown
       And the user can dismiss comments, and publish it once shown how it is posted
+
+    # #3482: findings on lines the diff does not show are posted in the summary, their
+    # words with them; the page shows each at its place as well.
+    @desktop @mobile @tui
+    Scenario: The reviews page shows the findings kept for the summary at their place
+      Given the review of #13 is waiting with a medium finding on line 9 of "src/cache.ts" kept for the summary
+      When the user opens the review of #13 on the "Reviews" page
+      Then the finding is shown as "src/cache.ts:9" with its severity
+
+    @desktop @mobile @tui
+    Scenario: The reviews page discards the run of the review it shows
+      Given the review of #13 is waiting with two comments from its run
+      When the user opens the review of #13 on the "Reviews" page
+      And the user discards the review from the page
+      Then the MC is asked to discard the run of #13 the page showed, and #13 is no longer listed
 
     # #1801, #1802: the agent read a pull request anyone can open, so what it wrote is
     # untrusted. The page's QML tests cover this (tst_ReviewsPage); the runners' steps are #1808.
