@@ -183,15 +183,18 @@ export function providersSection(host: SectionHost): SettingsSection {
     signIn = null;
   };
 
-  /** What a sign-in's state tells the user: the link to open, else the MC's own words. */
-  const signInText = (state: {
-    readonly phase?: string;
-    readonly message?: string | null;
-    readonly authorizationUrl?: string | null;
-  }) => {
+  /** What a sign-in to `account` tells the user: the link to open, else the MC's own words. */
+  const signInText = (
+    account: "OpenAI" | "Cursor",
+    state: {
+      readonly phase?: string;
+      readonly message?: string | null;
+      readonly authorizationUrl?: string | null;
+    },
+  ) => {
     const link = state.authorizationUrl ?? null;
     if (state.phase === "waiting" && link) {
-      return { message: `Open ${link} to sign in with OpenAI.`, tone: "dim" as const };
+      return { message: `Open ${link} to sign in with ${account}.`, tone: "dim" as const };
     }
     if (!state.message) return null;
     return {
@@ -229,7 +232,7 @@ export function providersSection(host: SectionHost): SettingsSection {
               if (!current()) return;
               record.id = state.flowId ?? record.id;
               record.over = ["succeeded", "failed", "cancelled"].includes(state.phase ?? "");
-              signIn = signInText(state) ?? signIn;
+              signIn = signInText("OpenAI", state) ?? signIn;
               flow =
                 state.flowId &&
                 (state.phase === "waiting" || state.phase === "verifying") &&
@@ -256,6 +259,32 @@ export function providersSection(host: SectionHost): SettingsSection {
             host.refresh();
           },
         ),
+    );
+  };
+
+  /** Signs in to Cursor: the sign-in's own stream tells how it goes, a rejected account in the MC's words. */
+  const connectCursor = (provider: WireProvider) => {
+    stopSignIn?.();
+    const at = visit;
+    const mine = ++attempt;
+    const current = () => visit === at && attempt === mine;
+    stopSignIn =
+      client.subscribeProviderAuth?.(provider.instanceId, (state) => {
+        if (!current()) return;
+        signIn = signInText("Cursor", state) ?? signIn;
+        // Signed in or turned away: the page shows the account the MC kept, if any.
+        if (state.phase === "succeeded" || state.phase === "failed") load();
+        host.refresh();
+      }) ?? null;
+    void host.track(
+      client.mcCall("provider.auth.start", { instanceId: provider.instanceId }).then(
+        () => {},
+        (cause) => {
+          if (!current()) return;
+          signIn = { message: errorText(cause), tone: "warning" };
+          host.refresh();
+        },
+      ),
     );
   };
 
@@ -527,11 +556,23 @@ export function providersSection(host: SectionHost): SettingsSection {
         run: () =>
           edit(provider, (current) => ({ ...current, enabled: provider.enabled === false })),
       });
-      if (provider.status === "warning" && provider.message) {
+      if ((provider.status === "warning" || provider.status === "error") && provider.message) {
         items.push({ kind: "note", text: provider.message, tone: "warning" });
       }
       if (provider.auth?.status === "authenticated" && provider.auth.label) {
         items.push({ kind: "note", text: `Plan: ${provider.auth.label}` });
+      }
+      if (provider.driver === "cursor") {
+        if (provider.auth?.status !== "authenticated") {
+          items.push({
+            kind: "row",
+            id: "connect-cursor",
+            label: "Sign in to Cursor",
+            value: "",
+            run: () => connectCursor(provider),
+          });
+        }
+        if (signIn !== null) items.push({ kind: "note", text: signIn.message, tone: signIn.tone });
       }
       if (provider.driver === "codex") items.push(...codexAccountRows(provider, config));
       if (fields.length === 0) {

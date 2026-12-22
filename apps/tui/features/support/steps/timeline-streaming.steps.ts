@@ -265,6 +265,28 @@ step("the reply's markdown is on the clipboard", async (ctx: StreamWorld) => {
   expect(hostState(ctx, "status")).toEqual({ kind: "success", text: "Reply copied." });
 });
 
+/** The reply a thread link sits in: the label is the title the link had when it was written. */
+let linkedReply = "";
+
+step("a reply links to thread {string}", async (ctx: StreamWorld, id: string) => {
+  linkedReply = `Continue in [Old name](hal-c2://thread/local/${id}) when you are ready.`;
+  await startRun(ctx, 30);
+  await addItem(ctx, "assistant_message", { id: "answer", text: linkedReply });
+  await settleRun(ctx, "completed", 30);
+});
+
+step(
+  "the copied text links {string} by its id, not by a baked title",
+  async (ctx: StreamWorld, id: string) => {
+    expect(ctx.clipboard).toHaveLength(1);
+    const copied = ctx.clipboard![0]!;
+    // Every thread link in the text names the thread by its id alone.
+    const links = [...copied.matchAll(/\]\((hal-c2:\/\/[^)\s]*)\)/g)].map((m) => m[1]);
+    expect(links).toEqual([`hal-c2://thread/local/${id}`]);
+    expect(copied).toBe(linkedReply);
+  },
+);
+
 step("the agent reasoned in Markdown", async (ctx: StreamWorld) => {
   await startRun(ctx);
   await addItem(ctx, "reasoning", {

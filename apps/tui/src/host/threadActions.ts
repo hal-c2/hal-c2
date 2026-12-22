@@ -18,6 +18,7 @@ import type { Row } from "../sidebar.logic.ts";
 import { projectLabel, type TuiThreadShell } from "../orchestrationV2Adapter.ts";
 import type { Store } from "../store.ts";
 import { THEME } from "../theme.ts";
+import { workspacePreparationFailed } from "../workspacePreparation.ts";
 import { buildThreadContextMenuItems, type ThreadContextMenuAction } from "../threadMenu.logic.ts";
 import type { TuiMode, TuiSize } from "./layoutState.ts";
 import type { PaletteCommand } from "./paletteState.ts";
@@ -89,6 +90,8 @@ export interface ThreadActionsContext {
   /** The server understands thread.auto-settle.set (`capabilities.threadAutoSettleOptOut`). */
   readonly autoSettleOptOutSupported?: () => boolean;
   readonly copyToClipboard?: ((text: string) => boolean) | undefined;
+  /** The environment's own id (from the server config); null until it is known. */
+  readonly environmentId?: () => string | null;
   /** The connection to the environment is lost: what it would have to do is refused here. */
   readonly offline: () => boolean;
   /** The clock (ISO), for what a thread may do now and the snooze choices. */
@@ -103,6 +106,10 @@ interface ThreadSubmenu {
   readonly items: ReadonlyArray<ContextMenuItem>;
   readonly choose: (id: string) => void;
 }
+
+/** The link the desktop's reader opens a thread by (`hal-c2://thread/<environment>/<thread>`). */
+export const threadLink = (environmentId: string, threadId: string): string =>
+  `hal-c2://thread/${environmentId}/${threadId}`;
 
 const field = (payload: unknown, name: string): unknown =>
   typeof payload === "object" && payload !== null
@@ -344,6 +351,14 @@ export function createThreadActions(ctx: ThreadActionsContext) {
         return;
       case "copy-thread-id":
         return copy(thread.id, "Thread ID");
+      case "copy-thread-link": {
+        const environmentId = ctx.environmentId?.() ?? null;
+        if (environmentId === null) {
+          store.setStatus("The environment is not known yet.", "warning");
+          return;
+        }
+        return copy(threadLink(environmentId, thread.id), "Link");
+      }
       case "snooze":
         // The same rule the server enforces: a thread that waits on the user stays in view.
         if (!canSnooze(thread, { now: ctx.now() })) {
@@ -450,8 +465,26 @@ export function createThreadActions(ctx: ThreadActionsContext) {
           payload,
         });
       }
+      list.push({
+        id: "copy-thread-link",
+        title: "Copy thread link",
+        keywords: "url share hal-c2 reference",
+        action: "thread.copy",
+        payload: { ...payload, what: "link" },
+      });
       list.push({ id: "delete", title: "Delete thread", action: "thread.delete", payload });
       list.push({ id: "stop", title: "Stop session", action: "thread.stop", payload });
+      // The failure shows in the timeline; this is the way back in. The entry goes with it.
+      const open = store.getState().detail;
+      if (open?.id === thread.id && workspacePreparationFailed(open)) {
+        list.push({
+          id: "retry-workspace",
+          title: "Retry workspace preparation",
+          keywords: "worktree setup failed again",
+          action: "thread.retry-workspace",
+          payload,
+        });
+      }
     }
     // The thread list's project scope (the old sidebar's project picker).
     const scopeId = store.getState().projectScopeId;
@@ -609,12 +642,32 @@ export function createThreadActions(ctx: ThreadActionsContext) {
           report(client.stopSession(thread.id as never), "Session stopped.", "Stop failed");
         return true;
       }
+      case "thread.retry-workspace": {
+        const thread = threadFromPayload(payload);
+        if (!thread) return true;
+        if (ctx.offline()) {
+          store.setStatus("Retry failed: the environment is offline.", "error");
+          return true;
+        }
+        void client.retryWorktreeSetup(thread.id as never).then(
+          (retried) =>
+            retried
+              ? store.setStatus("Retrying the preparation.", "success")
+              : store.setStatus(
+                  "Nothing to retry: the preparation is not waiting on you.",
+                  "warning",
+                ),
+          (error: unknown) => store.setStatus(`Retry failed: ${errorText(error)}`, "error"),
+        );
+        return true;
+      }
       case "thread.copy": {
         const thread = threadFromPayload(payload);
         const what = field(payload, "what");
         if (!thread) return true;
         if (what === "path") runMenuAction(thread, "copy-path");
         else if (what === "branch") runMenuAction(thread, "copy-branch");
+        else if (what === "link") runMenuAction(thread, "copy-thread-link");
         else runMenuAction(thread, "copy-thread-id");
         return true;
       }

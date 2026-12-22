@@ -915,7 +915,24 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
   const providerThread =
     projection.providerThreads.find((entry) => entry.id === thread.activeProviderThreadId) ??
     projection.providerThreads.at(-1);
-  const contextUsage = providerThread?.contextUsage ?? null;
+  // The latest run's token totals ride beside the fill: a run's total is not how full the
+  // context is, so they stay separate numbers (Cursor reports both).
+  const runTotals = providerThread
+    ? projection.providerTurns
+        .filter((turn) => turn.providerThreadId === providerThread.id && turn.tokenUsage)
+        .toSorted((a, b) => a.ordinal - b.ordinal)
+        .at(-1)?.tokenUsage
+    : undefined;
+  const contextUsage = providerThread?.contextUsage
+    ? {
+        ...providerThread.contextUsage,
+        ...(runTotals?.inputTokens !== undefined ? { inputTokens: runTotals.inputTokens } : {}),
+        ...(runTotals?.cachedInputTokens !== undefined
+          ? { cachedInputTokens: runTotals.cachedInputTokens }
+          : {}),
+        ...(runTotals?.outputTokens !== undefined ? { outputTokens: runTotals.outputTokens } : {}),
+      }
+    : null;
   // A queued message is not a turn yet: the latest turn is the newest run that began.
   const begun = projection.runs.filter((run) => run.status !== "queued");
   const settled =

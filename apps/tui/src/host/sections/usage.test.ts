@@ -13,7 +13,7 @@ import {
   USAGE_VIEW_FILE,
 } from "../usageViewSetting.ts";
 import type { SectionHost, SectionItem } from "../settingsSections.ts";
-import { usageByProvider, usageSection } from "./usage.ts";
+import { mergeUsage, usageByProvider, usageSection } from "./usage.ts";
 
 // Only the fields usageByProvider reads.
 const bucket = (provider: string, outputTokens: number, costUsd: number, records = 1) => ({
@@ -59,6 +59,81 @@ describe("usage per provider", () => {
   });
 });
 
+describe("usage merged across environments", () => {
+  // A directory as the MC fingerprints it, read by `host` at `home`.
+  const read = (provider: string, home: string, extra: object = {}) => ({
+    fingerprint: { hostId: "h", provider, resolvedHomePath: home, volumeId: "disk" },
+    status: "ok",
+    malformedRecords: 0,
+    ...extra,
+  });
+  const answer = (id: string, readAt: string, sources: object[], buckets: object[]) => ({
+    id,
+    label: id,
+    summary: { readAt, sources, buckets } as unknown as UsageSummary,
+  });
+
+  it("counts a directory two environments read once, by the newer read", () => {
+    const merged = mergeUsage([
+      answer(
+        "laptop",
+        "2026-03-10T11:00:00Z",
+        [read("codex", "/home/a/.codex"), read("claude", "/home/a/.claude")],
+        [bucket("codex", 5, 1.5), bucket("claude", 5, 2)],
+      ),
+      answer(
+        "server",
+        "2026-03-10T11:30:00Z",
+        [read("codex", "/home/a/.codex")],
+        [bucket("codex", 5, 6)],
+      ),
+    ]);
+    expect(merged.totals.map((t) => [t.provider, t.costUsd])).toEqual([
+      ["codex", 6],
+      ["claude", 2],
+    ]);
+    expect(merged.duplicates).toEqual(["laptop: /home/a/.codex"]);
+  });
+
+  it("gives the skipped records of the counted directories once, in one sum", () => {
+    const shared = read("claude", "/srv/.claude", { malformedRecords: 5 });
+    const merged = mergeUsage([
+      answer(
+        "a",
+        "2026-03-10T11:00:00Z",
+        [read("codex", "/a", { malformedRecords: 1 }), shared],
+        [],
+      ),
+      answer(
+        "b",
+        "2026-03-10T11:00:00Z",
+        [read("codex", "/b", { malformedRecords: 11 }), shared],
+        [],
+      ),
+    ]);
+    expect(merged.skippedRecords).toBe(17);
+  });
+
+  it("sums a proxy's accounts across environments and keeps it beside the totals", () => {
+    const proxy = (home: string, requests: number) =>
+      read("cliproxyapi", home, {
+        label: "CLIProxyAPI",
+        countsInTotals: false,
+        accounts: [{ account: "a@example.com", requests, totalTokens: requests, costUsd: 1 }],
+      });
+    const merged = mergeUsage([
+      answer("a", "2026-03-10T11:00:00Z", [proxy("/a", 2)], [bucket("cliproxyapi", 1, 1)]),
+      answer("b", "2026-03-10T11:00:00Z", [proxy("/b", 3)], [bucket("cliproxyapi", 1, 1)]),
+    ]);
+    expect(merged.totals).toHaveLength(1);
+    expect(merged.totals[0]!.inTotals).toBe(false);
+    expect(merged.totals[0]!.label).toBe("CLIProxyAPI");
+    expect(merged.totals[0]!.accounts).toEqual([
+      { account: "a@example.com", requests: 5, totalTokens: 5, costUsd: 2 },
+    ]);
+  });
+});
+
 describe("the remembered usage view", () => {
   it("keeps a choice the page offers and falls back to a week of cost for anything else", () => {
     expect(parseUsageView({ metric: "tokens", days: 90 })).toEqual({ metric: "tokens", days: 90 });
@@ -81,7 +156,7 @@ describe("the remembered usage view", () => {
 
 describe("the usage page's reads", () => {
   // One machine whose reads are counted; `track` collects them so a test can wait on them.
-  function harness(contractVersion = 6) {
+  function harness(contractVersion: number | null = 6) {
     let reads = 0;
     const pending: Promise<unknown>[] = [];
     const machine = {
@@ -97,7 +172,9 @@ describe("the usage page's reads", () => {
       client: {
         mcCall: async () => {
           reads += 1;
-          return { contractVersion, buckets: [], sources: [] };
+          return contractVersion === null
+            ? { buckets: [], sources: [] }
+            : { contractVersion, buckets: [], sources: [] };
         },
       },
       machines: async () => [machine],
@@ -141,5 +218,8 @@ describe("the usage page's reads", () => {
     const older = harness(3);
     await older.settle();
     expect(text(older)).toContain("older server version");
+    const unversioned = harness(null);
+    await unversioned.settle();
+    expect(text(unversioned)).toContain("older server version");
   });
 });

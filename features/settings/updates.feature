@@ -90,21 +90,21 @@ Feature: Updating the server, the desktop app and providers
   clearly whether they worked.
 
   # Upstream #24062: npm provider updates only offer versions npm will install.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Provider updates respect npm's minimum release age
     Given npm would install an older version than the latest published release
     When the user checks a global npm provider for updates
     Then only the version npm would install is offered if it is newer than the installed one
 
   # Upstream #24062: npm provider updates only offer versions npm will install.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: An up-to-date npm provider reads as current
     Given npm finds nothing newer than the installed version it would install
     When the user checks a global npm provider for updates
     Then the provider reads as current
 
   # Upstream #24062: npm provider updates only offer versions npm will install.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: An unsuccessful npm check leaves the available version unknown
     When npm cannot check an installed provider's eligible releases
     Then the user sees no advertised update based on the registry tag alone
@@ -1300,7 +1300,7 @@ Feature: Updating the server, the desktop app and providers
         | an error line 500 characters long                              | its first 200 characters     |
 
     # Upstream #22506: a timeout keeps its own message.
-    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+    @mc @shared @backlog-desktop @backlog-mobile
     Scenario: A provider update that times out says so
       Given updating Codex takes longer than the MC waits
       When the user updates Codex

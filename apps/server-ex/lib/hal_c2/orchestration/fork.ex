@@ -538,7 +538,11 @@ defmodule HalC2.Orchestration.Fork do
   # attachments folder.
   # sobelow_skip ["Traversal.FileModule"]
   defp discard(ids) do
-    for id <- ids, path = HalC2.Attachments.path(%{"id" => id}), do: File.rm(path)
+    for id <- ids, path = HalC2.Attachments.path(%{"id" => id}) do
+      File.rm(path)
+      File.rm(path <> ".txt")
+    end
+
     :ok
   end
 

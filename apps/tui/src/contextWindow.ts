@@ -14,6 +14,8 @@ export interface ContextWindowSnapshot {
   readonly usedPercentage: number | null;
   /** Where the provider compacts on its own, when that is before the window's end. */
   readonly autoCompactThreshold: number | null;
+  /** What the latest run processed, when the provider counted it (Cursor's ACP usage). */
+  readonly totals: { input: number; cached: number; output: number } | null;
 }
 
 function asFiniteNumber(value: unknown): number | null {
@@ -45,7 +47,24 @@ export function deriveContextWindow(
       threshold !== null && threshold > 0 && (maxTokens === null || threshold < maxTokens)
         ? threshold
         : null;
-    return { usedTokens, maxTokens, remainingTokens, usedPercentage, autoCompactThreshold };
+    const input = asFiniteNumber(payload?.inputTokens);
+    const output = asFiniteNumber(payload?.outputTokens);
+    const totals =
+      input === null && output === null
+        ? null
+        : {
+            input: input ?? 0,
+            cached: asFiniteNumber(payload?.cachedInputTokens) ?? 0,
+            output: output ?? 0,
+          };
+    return {
+      usedTokens,
+      maxTokens,
+      remainingTokens,
+      usedPercentage,
+      autoCompactThreshold,
+      totals,
+    };
   }
   return null;
 }
@@ -69,9 +88,18 @@ export function meterBar(percentage: number | null, cells = 10): string {
 
 /**
  * "▓▓▓░░ 72% · 144k/200k" or "144k used" when the max is unknown, then
- * " · compacts ~617k" where the provider says it compacts before the end.
+ * " · compacts ~617k" where the provider says it compacts before the end, then the
+ * run's " · in … · cached … · out …" totals when the provider counted them.
  */
 export function formatContextWindow(snapshot: ContextWindowSnapshot): string {
+  const fill = formatFill(snapshot);
+  const totals = snapshot.totals;
+  return totals === null
+    ? fill
+    : `${fill} · in ${formatTokens(totals.input)} · cached ${formatTokens(totals.cached)} · out ${formatTokens(totals.output)}`;
+}
+
+function formatFill(snapshot: ContextWindowSnapshot): string {
   const compacts =
     snapshot.autoCompactThreshold === null
       ? ""

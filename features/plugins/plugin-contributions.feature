@@ -149,6 +149,14 @@ Feature: What plugins add to the clients
       Then the plugin's header for "review" threads is shown above the conversation
       And the header is given the thread it is shown for
 
+    @tui
+    Scenario: A plugin thread's header waits for the thread to load
+      Given "code-review" started a "review" thread
+      When the user selects that thread and its detail has not loaded
+      Then no plugin header is shown over the placeholder
+      When the thread's detail loads
+      Then the plugin's header is shown above the conversation
+
     @desktop @mobile @tui
     Scenario: A thread the plugin keeps out of the list is not in the thread list
       Given "code-review" started a "review" thread that is not listed

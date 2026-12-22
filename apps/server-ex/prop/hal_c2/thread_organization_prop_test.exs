@@ -61,6 +61,13 @@ defmodule HalC2.ThreadOrganizationPropTest do
   never decided again (hal-c2/hal-c2#1743); only one whose recording failed is decided
   now.
 
+  A visit only moves the thread's read watermark forward. A thread's first message starts
+  the watermark just before it, so the turn it starts can read unread; no other command
+  but a visit or a mark as unread moves it. Marking a thread unread puts the watermark a
+  millisecond before its latest run finished, and is refused while no run has finished
+  (upstream #15607). Visits and marks as unread are quiet: the thread's activity time
+  stays put.
+
   Turns run on the fake Codex app-server in `test/support/fake_codex.py`; every message
   says "wait", so its turn runs until it is interrupted or the thread is deleted.
   """
@@ -84,7 +91,10 @@ defmodule HalC2.ThreadOrganizationPropTest do
   # How far from now a client's clock stamped a user message (`stamp/3`).
   @stamped %{m5: -300_000, m30: -30_000, p30: 30_000, p5: 300_000}
   @organization ~w(settledOverride settledAt unsettledAt snoozedUntil snoozedAt pinnedAt
-                   pinOrderKey activeOrderKey archivedAt deletedAt autoSettleDisabledAt)
+                   pinOrderKey activeOrderKey archivedAt deletedAt autoSettleDisabledAt
+                   lastVisitedAt)
+  # Visit times a client can send: long before any run here, and long after.
+  @visits %{past: "2020-01-01T00:00:00.000Z", future: "2099-01-01T00:00:00.000Z"}
   @stamps ~w(settledAt unsettledAt snoozedAt pinnedAt archivedAt deletedAt autoSettleDisabledAt)
 
   setup_all do
@@ -181,7 +191,9 @@ defmodule HalC2.ThreadOrganizationPropTest do
       {1, {:call, __MODULE__, :archive, [tid]}},
       {1, {:call, __MODULE__, :unarchive, [tid]}},
       {1, {:call, __MODULE__, :delete, [tid]}},
-      {4, {:call, __MODULE__, :stamp, [tid, oneof(Map.keys(@stamped)), "u#{next}"]}}
+      {4, {:call, __MODULE__, :stamp, [tid, oneof(Map.keys(@stamped)), "u#{next}"]}},
+      {2, {:call, __MODULE__, :visit, [tid, oneof(Map.keys(@visits))]}},
+      {2, {:call, __MODULE__, :mark_unread, [tid]}}
     ]
 
     live = for {t, %{status: s}} <- threads, s != :deleted, do: t
@@ -217,8 +229,15 @@ defmodule HalC2.ThreadOrganizationPropTest do
     # Idle threads a launch can leave a run preparing on, whose archive goes ahead.
     preparable = for t <- idle, threads[t].status == :live, threads[t].task != :working, do: t
 
+    # Threads that ran a turn, whose latest run may have finished, to mark unread.
+    finished = for t <- live, threads[t].ran, do: t
+
     frequency(
       always ++
+        if(finished == [],
+          do: [],
+          else: [{4, {:call, __MODULE__, :mark_unread, [oneof(finished)]}}]
+        ) ++
         if(snoozes == [],
           do: [],
           else: [{8, {:call, __MODULE__, :retry_snooze, oneof(snoozes)}}]
@@ -458,6 +477,9 @@ defmodule HalC2.ThreadOrganizationPropTest do
     do: %{thread | status: :archived}
 
   defp organized(thread, :delegate, [_, task]), do: %{thread | task: task}
+
+  # Read state is not organization: `watermark?/5` checks it against the real thread.
+  defp organized(thread, fun, _) when fun in [:visit, :mark_unread], do: thread
 
   defp organized(thread, :unarchive, _), do: %{thread | status: :live}
   defp organized(thread, :delete, _), do: %{thread | status: :deleted, running: false}
@@ -748,7 +770,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
   end
 
   def postcondition(state, {:call, _, fun, args} = call, {reply, before, now, window}) do
-    {expected, applied?} = outcome(state, call)
+    {expected, applied?} = state |> outcome(call) |> unread_outcome(call, before)
     next = next_state(state, nil, call)
     tid = List.first(args)
 
@@ -775,8 +797,13 @@ defmodule HalC2.ThreadOrganizationPropTest do
     # Arranging the active list and turning auto-settle off and on are not activity:
     # the thread's last activity time, and so its auto-settle idle clock, stays put.
     checks =
-      if fun in [:active_reorder, :auto_settle_set] and applied?,
+      if fun in [:active_reorder, :auto_settle_set, :visit, :mark_unread] and applied?,
         do: [{tid, now[tid].updated_at == before[tid].updated_at} | checks],
+        else: checks
+
+    checks =
+      if tid in @threads,
+        do: [{tid, watermark?(call, expected, before[tid], now[tid], window)} | checks],
         else: checks
 
     # A snooze is stamped when it is sent, replacing the stamp it finds even when it
@@ -815,6 +842,46 @@ defmodule HalC2.ThreadOrganizationPropTest do
 
     reply_ok? and Enum.all?(checks, fn {_, ok} -> ok end)
   end
+
+  # Whether the thread's latest run has finished is the real thread's to say: a run
+  # interrupted, steered to its end, cancelled or left preparing each end their own way.
+  defp unread_outcome({:ok, true}, {:call, _, :mark_unread, [tid]}, before) do
+    case before[tid] do
+      %{completed: nil} -> {{:error, "Thread #{tid} has no completed run to mark unread."}, false}
+      _ -> {:ok, true}
+    end
+  end
+
+  defp unread_outcome(outcome, _call, _before), do: outcome
+
+  # The read watermark after a command: a visit moves it forward only, a mark as unread
+  # puts it just before the latest run finished, the first message starts it, and
+  # nothing else moves it.
+  defp watermark?(call, expected, %{fields: _} = before, %{fields: now}, window),
+    do: watermark(call, expected, before, now["lastVisitedAt"], window)
+
+  defp watermark?({:call, _, :create, _}, :ok, nil, %{fields: now}, _window),
+    do: now["lastVisitedAt"] == nil
+
+  defp watermark?(_call, _expected, _before, _now, _window), do: true
+
+  defp watermark({:call, _, :mark_unread, _}, :ok, before, visited, _window),
+    do: visited == JS.iso(JS.epoch_ms(before.completed) - 1)
+
+  defp watermark({:call, _, :visit, [_, at]}, :ok, before, visited, _window) do
+    previous = before.fields["lastVisitedAt"]
+    sent = @visits[at]
+    visited == if(is_binary(previous) and previous >= sent, do: previous, else: sent)
+  end
+
+  defp watermark({:call, _, fun, _}, :ok, %{fields: %{"lastVisitedAt" => nil}}, visited, window)
+       when fun in [:send, :wake, :steer_queued] do
+    {sent, replied} = window
+    within?(visited, {DateTime.add(sent, -1, :millisecond), replied})
+  end
+
+  defp watermark(_call, _expected, before, visited, _window),
+    do: visited == before.fields["lastVisitedAt"]
 
   defp settled_idle?(state, {:call, _, fun, [tid | _]}, :ok)
        when fun in [:settle, :settle_after_turn, :auto_settle],
@@ -1094,6 +1161,9 @@ defmodule HalC2.ThreadOrganizationPropTest do
       end
     end)
   end
+
+  def visit(tid, at), do: organize(tid, "thread.visit", %{"visitedAt" => @visits[at]})
+  def mark_unread(tid), do: organize(tid, "thread.mark-unread")
 
   def unarchive(tid), do: organize(tid, "thread.unarchive")
   def delete(tid), do: organize(tid, "thread.delete")
@@ -1448,6 +1518,17 @@ defmodule HalC2.ThreadOrganizationPropTest do
             fields: Map.new(@organization, &{&1, JS.get(thread, &1)}),
             row: Map.new(@organization -- ["activeOrderKey"], &{&1, row[&1]}),
             running: Enum.any?(statuses, &(&1 in @active)),
+            # The finish a mark as unread reads back to: the row's latest run's, or while
+            # a newer one runs, the newest started run's that finished.
+            completed:
+              (fn runs ->
+                 HalC2.Projection.Shell.latest_run(runs)["completedAt"] ||
+                   runs
+                   |> Enum.reject(&HalC2.Projection.Shell.held_never_started?/1)
+                   |> Enum.map(& &1["completedAt"])
+                   |> Enum.filter(&is_binary/1)
+                   |> Enum.max_by(&JS.epoch_ms/1, fn -> nil end)
+               end).(StreamState.list(state, "run")),
             request: JS.get(thread, "settleRequest") != nil,
             sessions:
               Map.new(
