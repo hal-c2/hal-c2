@@ -1725,7 +1725,9 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   hasActionableProposedPlan: Schema.Boolean,
   // Normalized post-settlement background work that holds the thread Working (sidebar
   // Waiting pills): subagents, and commands or monitors the agent marked as awaited.
-  // Empty when the latest root run is still active or no pending work remains.
+  // While the latest root run is still running it holds only the calls that run is
+  // blocked on when all it does is wait on another thread (thread wait, delegate_task
+  // in wait mode); otherwise empty while a run is active or no pending work remains.
   pendingBackgroundTasks: Schema.optional(Schema.Array(OrchestrationV2PendingBackgroundTask)).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),

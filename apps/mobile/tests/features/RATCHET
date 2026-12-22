@@ -1124,6 +1124,8 @@ threads/settle.feature: Settling dismisses questions the agent is waiting on
 threads/sidebar-list.feature: Settled threads a plugin started stay out of the settled section
 threads/sidebar-list.feature: The user can list settled plugin threads in the settled section
 threads/sidebar-list.feature: Very long settled shelves are shown a page at a time
+threads/unread-and-status.feature: A question the agent does not wait on still shows the thread waiting for an answer
+threads/unread-and-status.feature: A turn waiting only on another thread reads Waiting
 timeline/approvals-and-questions.feature: A provider's warning is shown with the option it applies to
 timeline/approvals-and-questions.feature: A question stays answerable after its turn ends
 timeline/approvals-and-questions.feature: A question with nothing the user could answer is not shown
