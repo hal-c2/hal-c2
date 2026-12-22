@@ -208,12 +208,13 @@ you confirm; one day means 24 hours. On desktop, you can also snooze
 several selected threads together. Choose **Wake thread** to bring a thread back early.
 
 The choices in the **Snooze** menu are yours to pick: up to eight, kept by the
-environment, so every device connected to it offers the same ones. Each is a
+environment, so every device connected to it shares the same list. Each is a
 duration such as "In 2 hours" or a day and time such as "Tomorrow at 21:00" or
-"Monday at 18:00". A choice is named for the day it wakes on, so on Sunday
-"Monday at 18:00" reads **Tomorrow**; a time later today is left out once it is
-less than an hour away, and two choices that wake at the same minute are offered
-once. Open **Settings → Snooze options** on desktop or phone, or **Snooze
+"Monday at 18:00". Which of them a menu offers, and what it calls them, follows
+that device's local time: a choice is named for the day it wakes on, so on
+Sunday "Monday at 18:00" reads **Tomorrow**; a time later today is left out once
+it is less than an hour away, and of two choices that wake at the same minute
+only the first in your list is offered. Open **Settings → Snooze options** on desktop or phone, or **Snooze
 options** from the terminal client's command palette, to change, add or remove
 them, or reset them to the five defaults. At least one option is always kept:
 to start over, reset them.
