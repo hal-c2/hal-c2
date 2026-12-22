@@ -119,6 +119,17 @@ defmodule HalC2.ClaudeChildTaskTest do
       says(context, [notice_result("Both passed"), activity("idle")])
       assert_one_answer(context, "Both passed")
     end
+
+    # The notice held first, which Claude's idle word released, is not the one that times
+    # out: the one kept has time of its own.
+    test "end the task when the notice kept past idle is never answered", %{context: context} do
+      Application.put_env(:hal_c2, :claude_notice_hold_ms, 50)
+      on_exit(fn -> Application.delete_env(:hal_c2, :claude_notice_hold_ms) end)
+      says(context, [activity("running"), notice("build"), init(), empty_turn()])
+      says(context, [notice("tests"), activity("idle")])
+      assert_one_answer(context, "They are running")
+      World.await_value(context, "child", fn _ -> commands(context)["tests"] == "completed" end)
+    end
   end
 
   # A command that ends once the turn asked the model for the last time is news for a

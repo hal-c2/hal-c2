@@ -482,8 +482,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       end
 
       # So does a hold on notices Claude has not answered yet.
-      with [%{"task_id" => task_id} | _] <- Enum.reverse(restored.notices),
-           do: hold_notices(task_id)
+      hold_notices(restored.notices)
 
       # And a wake waiting for its run, whose delivery went with the old MC (#3108).
       owned_wake(restored)
@@ -1068,7 +1067,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
       # Claude is at the turn that answers them and has said nothing yet.
       match?(%{running: true}, state.activity) ->
-        hold_notices(task_id)
+        hold_notices(state.notices)
         {:noreply, state}
 
       true ->
@@ -2773,7 +2772,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp receive_message(message, %{turn: nil, wake: nil} = state) do
     cond do
       hold_notice?(state, message) ->
-        if state.notices == [], do: hold_notices(message["task_id"])
+        if state.notices == [], do: hold_notices([message])
         %{state | notices: [message | state.notices]}
 
       # Of several notices that come together, Claude answers all in the last one's turn
@@ -2952,11 +2951,14 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp hold_notice?(_state, _message), do: false
 
   # A Claude that answers a notice starts within seconds; one that never does must not
-  # hold the thread working for good, so the first notice held releases them all
-  # (`{:release_notices, task_id}`) unless they have gone first.
-  defp hold_notices(task_id) do
+  # hold the thread working for good, so the oldest notice held (`notices` has the newest
+  # first) releases them all (`{:release_notices, task_id}`) unless it has gone first.
+  # Whoever lets that one go and keeps others holds those anew.
+  defp hold_notices([]), do: :ok
+
+  defp hold_notices(notices) do
     hold = Application.get_env(:hal_c2, :claude_notice_hold_ms, 30_000)
-    Process.send_after(self(), {:release_notices, task_id}, hold)
+    Process.send_after(self(), {:release_notices, List.last(notices)["task_id"]}, hold)
   end
 
   # Held notices end their commands: the run that holds the thread working now is
@@ -2976,6 +2978,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp unanswered(state, notices) do
     thread_id = state.thread_id
     kept = state.notices -- notices
+    hold_notices(kept)
     released = %{release_notices(%{state | notices: notices}) | notices: kept}
 
     if state.activity != nil or Enum.any?(notices, & &1["emptyTurn"]),
