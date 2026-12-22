@@ -23,6 +23,8 @@ Item {
     property var projects: []
     property string projectId: ""
     property var overview: null
+    // The machine's projects are being asked for, until they or a refusal come.
+    property bool opening: false
     property bool loading: false
     property string busy: ""
     property string refusal: ""
@@ -66,10 +68,13 @@ Item {
         page.refusal = "";
         page.notice = "";
         page.busy = "";
-        if (page.environment.length === 0)
+        page.loading = false;
+        page.opening = page.environment.length > 0;
+        if (!page.opening)
             return;
         page.ask("status", {}, (result, error) => page.status = error ? null : result);
         page.ask("projects", {}, (result, error) => {
+            page.opening = false;
             if (error) {
                 page.refusal = error;
                 return;
@@ -86,6 +91,7 @@ Item {
         page.refusal = "";
         if (page.projectId.length === 0) {
             page.overview = null;
+            page.loading = false;
             return;
         }
         page.loading = true;
@@ -280,9 +286,9 @@ Item {
                 }
 
                 StatusIcon {
-                    visible: page.status === null || page.loading || page.busy.length > 0
+                    visible: page.opening || page.loading || page.busy.length > 0
                     name: "circle-dashed"
-                    motion: page.status === null ? "pulse" : "spin"
+                    motion: "spin"
                     size: Theme.icon.sm
                     color: page.muted
                 }
@@ -358,7 +364,8 @@ Item {
                 }
 
                 RowLayout {
-                    width: parent.width
+                    // Wide enough for a 320 px picker, and never wider than the page.
+                    width: Math.min(parent.width, 320 + formatPicker.implicitWidth + exportButton.implicitWidth + 2 * spacing)
                     visible: page.documents.length > 0
                     spacing: 8
 
@@ -366,7 +373,6 @@ Item {
                         objectName: "studioDeckEntry"
                         outline: true
                         Layout.fillWidth: true
-                        Layout.maximumWidth: 320
                         model: page.documents
                         currentIndex: page.entryIndex
                         Accessible.name: qsTr("Deck from")
@@ -374,6 +380,8 @@ Item {
                     }
 
                     ShellComboBox {
+                        id: formatPicker
+
                         objectName: "studioDeckFormat"
                         outline: true
                         implicitWidth: 100
@@ -384,14 +392,12 @@ Item {
                     }
 
                     ShellButton {
+                        id: exportButton
+
                         objectName: "studioExportDeck"
                         enabled: page.busy.length === 0
                         text: page.busy === "exportDeck" ? qsTr("Exporting…") : qsTr("Export deck")
                         onClicked: page.exportDeck()
-                    }
-
-                    Item {
-                        Layout.fillWidth: true
                     }
                 }
 
