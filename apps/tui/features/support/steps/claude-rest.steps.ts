@@ -19,15 +19,7 @@ import {
   sectionState,
   type SettingsWorld,
 } from "../settingsWorld.ts";
-import {
-  deferred,
-  hostState,
-  plain,
-  clickText,
-  recorded,
-  settle,
-  updateThread,
-} from "../threadWorld.ts";
+import { deferred, hostState, plain, settle, updateThread } from "../threadWorld.ts";
 import {
   addItem,
   itemsOf,
@@ -469,55 +461,4 @@ step("the pool's cooldown ends in 5 minutes", async (ctx: ClaudeRestWorld) => {
   const [notice] = itemsOf(ctx, "notice");
   expect(linesOf(notice!).join("\n")).toMatch(/^⚠ Usage limit reached · retry at 9\/23 10:05 AM/);
   expect(await snapshot(ctx)).toContain("retry at 9/23 10:05 AM");
-});
-
-// --- Full access that Claude's settings limited ---------------------------------------------------
-
-step(
-  "the project's or the managed Claude settings restrict bypassing permissions",
-  async (ctx: ClaudeRestWorld) => {
-    await turns(ctx);
-  },
-);
-
-step(
-  "a Claude thread in Full access wants to run a tool those settings guard",
-  async (ctx: ClaudeRestWorld) => {
-    await updateThread(ctx, () => ({
-      runtimeMode: "full-access",
-      modelSelection: {
-        instanceId: ProviderInstanceId.make("claudeAgent"),
-        model: "claude-opus-5-5",
-      },
-    }));
-    await startRun(ctx, 30);
-    // The MC says once why Full access asks (thread_runtime.ex @bypass_notices), then Claude asks.
-    await addItem(ctx, "system_notice", {
-      nativeItemRef: { nativeId: "bypass-disabled" },
-      message:
-        "Claude's settings turn off bypassing permissions here, so this Full access thread asks before the tools they guard run.",
-    });
-    await addItem(ctx, "approval_request", {
-      requestId: "request-1",
-      requestKind: "command",
-      prompt: "rm -rf build",
-    });
-  },
-);
-
-step("the user is asked for permission", async (ctx: ClaudeRestWorld) => {
-  const approvals = hostState(ctx, "approvals");
-  expect(approvals.count).toBe(1);
-  expect(approvals.items[0].label).toBe("command: rm -rf build");
-  expect(await snapshot(ctx)).toContain("command: rm -rf build");
-  expect(recorded(ctx, "approve")).toEqual([]);
-});
-
-step("the thread says Claude's settings limited Full access", async (ctx: ClaudeRestWorld) => {
-  // The MC's notice is a work row, folded behind the approval's; the user opens the fold.
-  await clickText(ctx, "previous tool call");
-  await settle();
-  expect((await snapshot(ctx)).replace(/[│\s]+/g, " ")).toContain(
-    "Claude's settings turn off bypassing permissions",
-  );
 });
