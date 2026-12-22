@@ -112,6 +112,7 @@ files/adding-projects.feature: A clone on another machine of the cluster shows i
 files/adding-projects.feature: A failed or cancelled clone offers to remove the project it created
 files/adding-projects.feature: A finished clone offers to open its project
 files/adding-projects.feature: A folder the environment refuses to add says why
+files/adding-projects.feature: A phone user with no projects is invited to add one
 files/adding-projects.feature: Adding a folder from the desktop and mobile apps registers it and starts a thread
 files/adding-projects.feature: Adding an existing project from the desktop and mobile apps opens its latest thread
 files/adding-projects.feature: Clone progress is shown while the user keeps working
