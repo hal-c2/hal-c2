@@ -8,6 +8,7 @@ mod common;
 mod agents_panel;
 mod alerts;
 mod alerts_parity_prop;
+mod answer_comments_prop;
 mod archived_threads;
 mod attachment_viewer_brick;
 mod attachment_viewer_parity_prop;

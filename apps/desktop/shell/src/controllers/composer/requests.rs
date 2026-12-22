@@ -134,6 +134,20 @@ impl Composer {
                 if target.is_empty() {
                     return true;
                 }
+                // One a question's answer holds comes off the answer.
+                let off_answer = kept::write(engine, |d| {
+                    let mut found = false;
+                    for list in d.answer_excerpts.values_mut().flat_map(|q| q.values_mut()) {
+                        let before = list.len();
+                        list.retain(|e| e.id != id);
+                        found |= list.len() != before;
+                    }
+                    found
+                });
+                if off_answer {
+                    self.publish(engine);
+                    return true;
+                }
                 let removed = kept::edit_draft(engine, &target, |kept| {
                     let before = kept.excerpts.len();
                     let thread = kept
@@ -370,10 +384,17 @@ impl Composer {
             "composer.question.answer" => {
                 let request_id = string(payload, "requestId");
                 let mut fields = Obj::new();
-                fields.insert(
-                    "answers".into(),
-                    Json::Object(as_object(&payload["answers"]).clone()),
-                );
+                let mut answers = as_object(&payload["answers"]).clone();
+                let comments = kept::read(engine, |d| {
+                    d.answer_excerpts
+                        .get(&request_id)
+                        .cloned()
+                        .unwrap_or_default()
+                });
+                if let Some(context) = text::with_comments(&mut answers, &comments) {
+                    fields.insert("context".into(), context);
+                }
+                fields.insert("answers".into(), Json::Object(answers));
                 let attached = kept::read(engine, |d| {
                     d.answer_files.get(&request_id).cloned().unwrap_or_default()
                 });
@@ -661,7 +682,10 @@ impl Composer {
                     c.responding.remove(&request_id);
                     match result {
                         Ok(_) => {
-                            kept::write(engine, |d| d.answer_files.remove(&request_id));
+                            kept::write(engine, |d| {
+                                d.answer_files.remove(&request_id);
+                                d.answer_excerpts.remove(&request_id);
+                            });
                         }
                         Err(error) if stale_request(&error.message) => {
                             c.closed.insert(request_id);
