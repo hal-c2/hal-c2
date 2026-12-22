@@ -761,6 +761,8 @@ settings/updates.feature: The phone lists only the enabled providers of an envir
 settings/updates.feature: The phone shows a provider update until it ends
 settings/updates.feature: The user copies the update command instead
 settings/updates.feature: Updating every machine confirms desktop hosts first
+settings/usage.feature: An environment on a newer usage format is left out and the app is named as behind
+settings/usage.feature: Skipped session records are reported once, with the total
 source-control/agent-code-review.feature: A push while the reviews page is open is shown before it can be approved
 source-control/agent-code-review.feature: A review thread is marked as a review in the thread list
 source-control/agent-code-review.feature: A review thread shows the pull request and the verdict above the conversation
