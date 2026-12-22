@@ -77,8 +77,14 @@ defmodule HalC2Plugins.CliProxyApi.Release do
     end
   end
 
-  @doc "Whether `version` is a plain release version, such as `8.1.35`."
-  def plain?(version), do: is_binary(version) and version =~ ~r/\A\d{1,4}\.\d{1,4}\.\d{1,6}\z/
+  @doc """
+  Whether `version` is a plain release version, such as `8.1.35`. No leading zeros:
+  `Version.compare/2` raises on them.
+  """
+  def plain?(version),
+    do:
+      is_binary(version) and
+        version =~ ~r/\A(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,5})\z/
 
   @doc """
   The binary to run for release `version`: `{:ok, path, source}` with `source`
