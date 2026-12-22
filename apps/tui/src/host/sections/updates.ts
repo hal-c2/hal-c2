@@ -381,6 +381,7 @@ export function updatesSection(
             ok: false,
             text: `Failed: ${errorText(cause)}`,
           });
+          host.status(errorText(cause), "error");
           host.refresh();
         },
       );
