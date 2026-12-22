@@ -191,6 +191,7 @@ pub mod usage_limits_command;
 pub mod user_shell;
 pub mod viewing;
 pub mod window;
+pub mod window_chrome;
 pub mod workspace;
 
 /// Every domain's steps.
@@ -377,5 +378,6 @@ pub fn register(steps: &mut Steps) {
     user_shell::register(steps);
     viewing::register(steps);
     window::register(steps);
+    window_chrome::register(steps);
     workspace::register(steps);
 }
