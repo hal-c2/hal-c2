@@ -122,9 +122,9 @@ export function awsSection(host: SectionHost): SettingsSection {
       }),
     );
 
-  const signIn = (): SectionItem[] => {
+  const signIn = (connection: AwsConnection): SectionItem[] => {
     const sign = status?.signIn;
-    if (sign === null || sign === undefined) return [];
+    if (sign === null || sign === undefined || sign.connection !== connection.id) return [];
     const items: SectionItem[] = [{ kind: "blank" }];
     if (sign.status === "failed") {
       items.push({
@@ -196,7 +196,7 @@ export function awsSection(host: SectionHost): SettingsSection {
     if (users.length > 0) {
       items.push({ kind: "note", text: `Used by ${users.join(", ")}`, tone: "dim" });
     }
-    items.push(...identity(connection), ...signIn(), { kind: "blank" });
+    items.push(...identity(connection), ...signIn(connection), { kind: "blank" });
     const act = (id: string, label: string, run: () => void, tone?: "error") =>
       items.push({ kind: "row", id, label, ...(tone ? { tone } : {}), run: () => !busy && run() });
     act("act:check", "Check who it signs in as", () => void call("verify", { id: connection.id }));
