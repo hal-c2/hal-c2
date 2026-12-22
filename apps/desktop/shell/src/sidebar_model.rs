@@ -2386,18 +2386,23 @@ fn local_at<Tz: TimeZone>(zone: &Tz, date: NaiveDate, hour: u32) -> Option<DateT
     })
 }
 
-/// `date` at `hour`:`minute` in `zone`; a time a daylight saving change
-/// skips lands as many hours on as it takes, as JavaScript's `setHours` and
-/// QDateTime move it.
+/// `date` at `hour`:`minute` in `zone`. A time a daylight saving change
+/// skips moves on by the change, as JavaScript's `setHours` moves it (the
+/// TUI's resolveSnoozePresets): read at the offset before the change, so on
+/// Lord Howe's half-hour jump 02:15 is 02:45, and on a one-hour jump 03:15.
 fn local_at_time<Tz: TimeZone>(
     zone: &Tz,
     date: NaiveDate,
     hour: u32,
     minute: u32,
 ) -> Option<DateTime<Tz>> {
-    (hour..24).find_map(|h| {
-        zone.from_local_datetime(&date.and_hms_opt(h, minute, 0)?)
-            .earliest()
+    let local = date.and_hms_opt(hour, minute, 0)?;
+    zone.from_local_datetime(&local).earliest().or_else(|| {
+        let before = zone
+            .offset_from_utc_datetime(&(local - Duration::days(1)))
+            .fix();
+        let utc = local - Duration::seconds(i64::from(before.local_minus_utc()));
+        Some(zone.from_utc_datetime(&utc))
     })
 }
 
@@ -2483,16 +2488,13 @@ pub fn snooze_presets<Tz: TimeZone>(
             }
         })
         .collect();
-    // Stable, so the first in the user's list wins a tie.
+    // Duplicates go in the user's order, before the sort: within a minute the
+    // seconds would otherwise pick the one kept.
+    let mut minutes = HashSet::new();
+    resolved.retain(|(wake, ..)| minutes.insert(wake.timestamp_millis().div_euclid(MINUTE_MS)));
     resolved.sort_by_key(|(wake, ..)| wake.timestamp_millis());
     let mut presets: Vec<SnoozePreset> = Vec::new();
-    let mut last_minute = None;
     for (wake, id, label, names_day) in resolved {
-        let minute = wake.timestamp_millis().div_euclid(MINUTE_MS);
-        if last_minute == Some(minute) {
-            continue;
-        }
-        last_minute = Some(minute);
         let time = time_of_day(&wake, timestamp_format, locale);
         let when_label = if wake.date_naive() == today || names_day {
             time

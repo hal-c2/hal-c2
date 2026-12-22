@@ -398,6 +398,33 @@ describe("resolveSnoozePresets", () => {
     );
   });
 
+  it("keeps the first in the user's list where two wake at the same minute", () => {
+    // At 10:00:30 "In 2 hours" wakes at 12:00:30, after "Today at 12:00" by the clock but in
+    // the same minute; it comes first in the list, so it is the one offered.
+    const now = new Date(2026, 3, 8, 10, 0, 30);
+    const presets = resolveSnoozePresets(now, [
+      { kind: "after", minutes: 120 },
+      { kind: "at", day: "today", time: "12:00" },
+    ]);
+    expect(presets.map((preset) => preset.id)).toEqual(["after:120"]);
+  });
+
+  it("moves a time a daylight saving change skips on by the change, as every client does", () => {
+    // Lord Howe Island jumps half an hour, 02:00 to 02:30, on 4 October 2026: 02:15 is
+    // 02:45, not the next whole hour (sidebar_model.rs pins the same on desktop and phone).
+    const zone = process.env.TZ;
+    process.env.TZ = "Australia/Lord_Howe";
+    try {
+      const [tomorrow] = resolveSnoozePresets(new Date(2026, 9, 3, 12), [
+        { kind: "at", day: "tomorrow", time: "02:15" },
+      ]);
+      expect(tomorrow!.snoozedUntil).toBe("2026-10-03T15:45:00.000Z");
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
+  });
+
   it("shows the weekday beside a time on another day the label does not name", () => {
     const presets = resolveSnoozePresets(localDate(2026, 4, 8, 22), [
       { kind: "after", minutes: 180 },

@@ -335,16 +335,21 @@ export function resolveSnoozePresets(
   now: Date,
   snoozeOptions: ReadonlyArray<SnoozeOption> = DEFAULT_SNOOZE_OPTIONS,
 ): ReadonlyArray<SnoozePreset> {
+  // Duplicates go in the user's order, before the sort: within a minute the
+  // seconds would otherwise pick the one kept.
+  const minutes = new Set<number>();
   const resolved = snoozeOptions
     .map((option) => resolveOption(option, now))
-    .filter((option): option is ResolvedOption => option !== null)
+    .filter((option): option is ResolvedOption => {
+      if (option === null) return false;
+      const minute = Math.floor(option.wakeMs / MINUTE_MS);
+      if (minutes.has(minute)) return false;
+      minutes.add(minute);
+      return true;
+    })
     .toSorted((left, right) => left.wakeMs - right.wakeMs);
   const presets: SnoozePreset[] = [];
-  let lastMinute: number | null = null;
   for (const option of resolved) {
-    const minute = Math.floor(option.wakeMs / MINUTE_MS);
-    if (minute === lastMinute) continue;
-    lastMinute = minute;
     const wake = new Date(option.wakeMs);
     const sameDay = wake.toDateString() === now.toDateString();
     presets.push({

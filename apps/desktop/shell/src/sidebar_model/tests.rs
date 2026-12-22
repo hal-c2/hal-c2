@@ -958,6 +958,81 @@ fn snooze_options_are_named_for_when_they_wake() {
 }
 
 #[test]
+fn the_first_option_wins_a_wake_minute() {
+    // At 10:00:30 "In 2 hours" wakes at 12:00:30, after "Today at 12:00" by
+    // the clock but in the same minute; it is first in the list, so it stays.
+    let zone = FixedOffset::east_opt(0).unwrap();
+    let now = zone.with_ymd_and_hms(2026, 9, 23, 10, 0, 30).unwrap();
+    let options = [
+        snooze_options::parse("In 2 hours").unwrap(),
+        snooze_options::parse("Today at 12:00").unwrap(),
+    ];
+    let ids: Vec<String> = snooze_presets(&now, &options, "24-hour", &Locale::named("en_US"))
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(ids, ["after:120"]);
+}
+
+#[test]
+fn a_skipped_time_moves_on_by_the_change() {
+    // Lord Howe Island jumps half an hour, 02:00 to 02:30, on 2026-10-04:
+    // 02:15 is 02:45, as JavaScript's setHours (and so the TUI) has it.
+    #[derive(Clone, Copy, Debug)]
+    struct LordHowe;
+    fn summer() -> FixedOffset {
+        FixedOffset::east_opt(11 * 3600).unwrap()
+    }
+    fn winter() -> FixedOffset {
+        FixedOffset::east_opt(10 * 3600 + 1800).unwrap()
+    }
+    impl TimeZone for LordHowe {
+        type Offset = FixedOffset;
+        fn from_offset(_: &FixedOffset) -> LordHowe {
+            LordHowe
+        }
+        fn offset_from_local_date(&self, _: &NaiveDate) -> chrono::LocalResult<FixedOffset> {
+            chrono::LocalResult::Single(winter())
+        }
+        fn offset_from_local_datetime(
+            &self,
+            local: &NaiveDateTime,
+        ) -> chrono::LocalResult<FixedOffset> {
+            let gap = NaiveDate::from_ymd_opt(2026, 10, 4)
+                .unwrap()
+                .and_hms_opt(2, 0, 0)
+                .unwrap();
+            if *local < gap {
+                chrono::LocalResult::Single(winter())
+            } else if *local < gap + Duration::minutes(30) {
+                chrono::LocalResult::None
+            } else {
+                chrono::LocalResult::Single(summer())
+            }
+        }
+        fn offset_from_utc_date(&self, _: &NaiveDate) -> FixedOffset {
+            winter()
+        }
+        fn offset_from_utc_datetime(&self, utc: &NaiveDateTime) -> FixedOffset {
+            let change = NaiveDate::from_ymd_opt(2026, 10, 3)
+                .unwrap()
+                .and_hms_opt(15, 30, 0)
+                .unwrap();
+            if *utc < change { winter() } else { summer() }
+        }
+    }
+    let now = LordHowe.from_utc_datetime(
+        &NaiveDate::from_ymd_opt(2026, 10, 3)
+            .unwrap()
+            .and_hms_opt(1, 30, 0)
+            .unwrap(),
+    );
+    let options = [snooze_options::parse("Tomorrow at 02:15").unwrap()];
+    let presets = snooze_presets(&now, &options, "24-hour", &Locale::named("en_US"));
+    assert_eq!(presets[0].snoozed_until, "2026-10-03T15:45:00.000Z");
+}
+
+#[test]
 fn snooze_options_read_leniently() {
     let read = |value: Value| snooze_options::read(Some(&value));
     // No key, or no list: the defaults.
