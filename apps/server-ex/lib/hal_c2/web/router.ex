@@ -91,7 +91,8 @@ defmodule HalC2.Web.Router do
     <body style="font:15px system-ui;max-width:34em;margin:4em auto;padding:0 1em;line-height:1.5">
     <h1 style="font-size:1.3em">HAL-C2 MC: #{Plug.HTML.html_escape(label)}</h1>
     <p>This is a pairing link for a HAL-C2 MC. To connect, copy the full address from the
-    address bar and paste it into <b>HAL-C2 → Settings → Connections → Add environment</b>.</p>
+    address bar and paste it into <b>HAL-C2 → Settings → Connections → Add environment</b>.
+    A cluster invite goes in <b>Settings → Cluster</b> on the machine that joins.</p>
     <p>Pairing links work once and expire after 5 minutes.</p>
     </body>
     """)
