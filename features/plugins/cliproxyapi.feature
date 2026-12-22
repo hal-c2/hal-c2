@@ -30,7 +30,7 @@
 Feature: CLIProxyAPI
   The CLIProxyAPI plugin runs CLIProxyAPI on the machine, or connects to one already
   running, and routes Claude and Codex through it: "Claude via CLIProxyAPI" and "Codex
-  via CLIProxyAPI" appear in Settings → Providers, and their agents use the accounts
+  via CLIProxyAPI" appear in Settings › Providers, and their agents use the accounts
   signed in to the proxy, taking turns, or the API keys given to it. Its page signs
   accounts in, shows what each account and model used, the proxy's log and the
   upstream API keys.
@@ -294,8 +294,8 @@ Feature: CLIProxyAPI
       Given the user saves Connect to "http://192.0.2.10:8317" with the management key "their-secret"
       When the user tries to turn the CLIProxyAPI plugin on
       Then turning the CLIProxyAPI plugin on is refused saying "use https for one elsewhere"
-      And Settings → Providers has no "plugin_cliproxyapi_claude"
-      And Settings → Providers has no "plugin_cliproxyapi_codex"
+      And Settings › Providers has no "plugin_cliproxyapi_claude"
+      And Settings › Providers has no "plugin_cliproxyapi_codex"
 
     @mc
     Scenario: An instance the MC could not take out under refused Connect settings says so
@@ -304,7 +304,7 @@ Feature: CLIProxyAPI
       And Connect to "http://192.0.2.10:8317" with the management key "their-secret" was saved in its place
       And the settings file cannot be read
       When the plugin's server crashes
-      Then Settings → Providers has "plugin_cliproxyapi_claude" named "Claude via CLIProxyAPI"
+      Then Settings › Providers has "plugin_cliproxyapi_claude" named "Claude via CLIProxyAPI"
       And the page shows "Claude via CLIProxyAPI" as not removed, saying "Could not read"
 
     @mc
@@ -314,8 +314,8 @@ Feature: CLIProxyAPI
       And turning the CLIProxyAPI plugin on is refused saying "use https for one elsewhere"
       When the user saves Connect to the fake CLIProxyAPI with the management key "their-secret"
       And the user turns the CLIProxyAPI plugin on
-      Then Settings → Providers has "plugin_cliproxyapi_claude" named "Claude via CLIProxyAPI"
-      And Settings → Providers has "plugin_cliproxyapi_codex" named "Codex via CLIProxyAPI"
+      Then Settings › Providers has "plugin_cliproxyapi_claude" named "Claude via CLIProxyAPI"
+      And Settings › Providers has "plugin_cliproxyapi_codex" named "Codex via CLIProxyAPI"
 
     @mc
     Scenario: Run put in place of a refused Connect routes agents through the proxy it runs
@@ -324,8 +324,8 @@ Feature: CLIProxyAPI
       And turning the CLIProxyAPI plugin on is refused saying "use https for one elsewhere"
       When the user switches the CLIProxyAPI plugin to run the fake binary
       And the user turns the CLIProxyAPI plugin on
-      Then Settings → Providers has "plugin_cliproxyapi_claude" named "Claude via CLIProxyAPI"
-      And Settings → Providers has "plugin_cliproxyapi_codex" named "Codex via CLIProxyAPI"
+      Then Settings › Providers has "plugin_cliproxyapi_claude" named "Claude via CLIProxyAPI"
+      And Settings › Providers has "plugin_cliproxyapi_codex" named "Codex via CLIProxyAPI"
       And the page shows the proxy "running"
 
     @mc
@@ -649,20 +649,20 @@ Feature: CLIProxyAPI
     @mc
     Scenario: The plugin adds Claude and Codex, routed through the proxy
       Given the CLIProxyAPI plugin runs the fake binary
-      Then Settings → Providers has "plugin_cliproxyapi_claude" named "Claude via CLIProxyAPI"
+      Then Settings › Providers has "plugin_cliproxyapi_claude" named "Claude via CLIProxyAPI"
       And the agent of "plugin_cliproxyapi_claude" is sent to the proxy with the plugin's client key and no API key
       And the agent of "plugin_cliproxyapi_claude" keeps its Claude home in the plugin's data folder
-      And Settings → Providers has "plugin_cliproxyapi_codex" named "Codex via CLIProxyAPI"
+      And Settings › Providers has "plugin_cliproxyapi_codex" named "Codex via CLIProxyAPI"
       And the agent of "plugin_cliproxyapi_codex" uses the proxy as its model provider, with the plugin's client key
 
     @mc @desktop @mobile @backlog-mobile
     Scenario: An extra standalone provider is added only on request and kept across restarts
       Given the CLIProxyAPI plugin runs the fake binary
       When the user adds standalone provider "opencode"
-      Then Settings → Providers has "plugin_cliproxyapi_opencode" named "OpenCode via CLIProxyAPI"
+      Then Settings › Providers has "plugin_cliproxyapi_opencode" named "OpenCode via CLIProxyAPI"
       And the standalone OpenCode provider uses the proxy with the plugin's client key
       When the user turns the CLIProxyAPI plugin off and on again
-      Then Settings → Providers has "plugin_cliproxyapi_opencode" named "OpenCode via CLIProxyAPI"
+      Then Settings › Providers has "plugin_cliproxyapi_opencode" named "OpenCode via CLIProxyAPI"
 
     @mc
     Scenario: A new port moves the instances to it, keeping the user's name
@@ -671,59 +671,59 @@ Feature: CLIProxyAPI
       When the user sets the CLIProxyAPI port to 18555
       Then the agent of "plugin_cliproxyapi_claude" is sent to "http://127.0.0.1:18555"
       And the agent of "plugin_cliproxyapi_codex" is sent to "http://127.0.0.1:18555/v1"
-      And Settings → Providers has "plugin_cliproxyapi_claude" named "Claude (pool)"
+      And Settings › Providers has "plugin_cliproxyapi_claude" named "Claude (pool)"
       And the proxy runs again as a new process
 
     @mc
     Scenario: Turning the plugin off takes its instances out, and on again brings them back
       Given the CLIProxyAPI plugin runs the fake binary
       When the user turns the CLIProxyAPI plugin off
-      Then Settings → Providers has no "plugin_cliproxyapi_claude"
-      And Settings → Providers has no "plugin_cliproxyapi_codex"
+      Then Settings › Providers has no "plugin_cliproxyapi_claude"
+      And Settings › Providers has no "plugin_cliproxyapi_codex"
       When the user turns the CLIProxyAPI plugin on
-      Then Settings → Providers has "plugin_cliproxyapi_claude" named "Claude via CLIProxyAPI"
-      And Settings → Providers has "plugin_cliproxyapi_codex" named "Codex via CLIProxyAPI"
+      Then Settings › Providers has "plugin_cliproxyapi_claude" named "Claude via CLIProxyAPI"
+      And Settings › Providers has "plugin_cliproxyapi_codex" named "Codex via CLIProxyAPI"
 
     @mc
     Scenario: An instance the user deleted stays deleted until the user adds it back
       Given the CLIProxyAPI plugin runs the fake binary
-      When the user deletes "plugin_cliproxyapi_codex" in Settings → Providers
+      When the user deletes "plugin_cliproxyapi_codex" in Settings › Providers
       Then the page shows "Codex via CLIProxyAPI" as removed
       When the user sets the CLIProxyAPI port to 18556
       And the user turns the CLIProxyAPI plugin off and on again
-      Then Settings → Providers has no "plugin_cliproxyapi_codex"
-      And Settings → Providers has "plugin_cliproxyapi_claude" named "Claude via CLIProxyAPI"
+      Then Settings › Providers has no "plugin_cliproxyapi_codex"
+      And Settings › Providers has "plugin_cliproxyapi_claude" named "Claude via CLIProxyAPI"
       When the user adds "Codex via CLIProxyAPI" back from the page
-      Then Settings → Providers has "plugin_cliproxyapi_codex" named "Codex via CLIProxyAPI"
+      Then Settings › Providers has "plugin_cliproxyapi_codex" named "Codex via CLIProxyAPI"
 
     @mc
     Scenario: An instance the user deleted while the plugin was down stays deleted
       Given the CLIProxyAPI plugin runs the fake binary
       And the plugin's server is busy
-      When the user deletes "plugin_cliproxyapi_codex" in Settings → Providers
+      When the user deletes "plugin_cliproxyapi_codex" in Settings › Providers
       And the plugin's server crashes
       Then the page shows "Codex via CLIProxyAPI" as removed
-      And Settings → Providers has no "plugin_cliproxyapi_codex"
+      And Settings › Providers has no "plugin_cliproxyapi_codex"
 
     @mc
     Scenario: An instance of the user's under the plugin's id stays theirs, and the page says why
       Given the user has a Codex instance of their own as "plugin_cliproxyapi_codex" named "My Codex"
       And the CLIProxyAPI plugin runs the fake binary
-      Then Settings → Providers has "plugin_cliproxyapi_codex" named "My Codex"
+      Then Settings › Providers has "plugin_cliproxyapi_codex" named "My Codex"
       And the page shows "Codex via CLIProxyAPI" as not added, saying "a provider instance of the user's"
-      And Settings → Providers has "plugin_cliproxyapi_claude" named "Claude via CLIProxyAPI"
+      And Settings › Providers has "plugin_cliproxyapi_claude" named "Claude via CLIProxyAPI"
 
     @mc
     Scenario: Adding back an instance the user has taken the id of says so, and keeps saying it
       Given the CLIProxyAPI plugin runs the fake binary
-      When the user deletes "plugin_cliproxyapi_codex" in Settings → Providers
+      When the user deletes "plugin_cliproxyapi_codex" in Settings › Providers
       Then the page shows "Codex via CLIProxyAPI" as removed
       Given the user has a Codex instance of their own as "plugin_cliproxyapi_codex" named "My Codex"
       When the user adds "Codex via CLIProxyAPI" back from the page
       Then the page shows "Codex via CLIProxyAPI" as not added, saying "a provider instance of the user's"
       When the user turns the CLIProxyAPI plugin off and on again
       Then the page shows "Codex via CLIProxyAPI" as not added, saying "a provider instance of the user's"
-      And Settings → Providers has "plugin_cliproxyapi_codex" named "My Codex"
+      And Settings › Providers has "plugin_cliproxyapi_codex" named "My Codex"
 
   Rule: Local providers can be taken over without duplicate instances
 
@@ -741,15 +741,15 @@ Feature: CLIProxyAPI
       Then the local provider routes point at the proxy without duplicates
       And the page shows local provider "claude" as "routed" on "claudeAgent"
       And the page shows local provider "gemini" as "routed" on "gemini-local"
-      And Settings → Providers has no "plugin_cliproxyapi_claude"
-      And Settings → Providers has no "plugin_cliproxyapi_codex"
+      And Settings › Providers has no "plugin_cliproxyapi_claude"
+      And Settings › Providers has no "plugin_cliproxyapi_codex"
       And the local Claude account files stay where the user keeps them
       When the user turns the CLIProxyAPI plugin off and on again
       Then the local provider routes point at the proxy without duplicates
       When the user disables local provider takeover
       Then no local providers are routed through the plugin
-      And Settings → Providers has "plugin_cliproxyapi_claude" named "Claude via CLIProxyAPI"
-      And Settings → Providers has "plugin_cliproxyapi_codex" named "Codex via CLIProxyAPI"
+      And Settings › Providers has "plugin_cliproxyapi_claude" named "Claude via CLIProxyAPI"
+      And Settings › Providers has "plugin_cliproxyapi_codex" named "Codex via CLIProxyAPI"
 
     @mc @desktop @mobile @backlog-mobile
     Scenario: Takeover can be limited to one local provider
@@ -760,8 +760,8 @@ Feature: CLIProxyAPI
       And the CLIProxyAPI plugin runs the fake binary
       When the user enables local provider takeover only for "codex"
       Then the page shows local provider "codex" as "routed" on "codex"
-      And Settings → Providers has no "plugin_cliproxyapi_codex"
-      And Settings → Providers has "plugin_cliproxyapi_claude" named "Claude via CLIProxyAPI"
+      And Settings › Providers has no "plugin_cliproxyapi_codex"
+      And Settings › Providers has "plugin_cliproxyapi_claude" named "Claude via CLIProxyAPI"
       And the local provider "claudeAgent" has no plugin route
 
     @mc @desktop @mobile @backlog-mobile
