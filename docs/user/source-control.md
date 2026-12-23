@@ -181,8 +181,8 @@ A thread can hold several pull requests, including reviews from another reposito
 Use **Link pull request** in the command palette or **Linked pull requests** panel, or right-click a
 pull request link in the conversation. Creating a pull request from Git actions links it automatically,
 and so does an agent opening one with `gh pr create` or pushing the thread's worktree as a GitHub
-pull request under another branch name. Agents can also link pull requests with the
-`link_pull_request` tool. When a delegated task finishes, the pull requests its agent linked move to
+pull request under another branch name. Agents can also link and unlink pull requests with HAL-C2's
+tools, one or several at once, for their own thread or another in the project. When a delegated task finishes, the pull requests its agent linked move to
 the thread that delegated it, so later reviews and checks wake that thread instead of the finished
 task.
 
