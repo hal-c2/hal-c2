@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema";
-import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { PositiveInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 
 /**
@@ -76,6 +76,12 @@ export const TerminalAttachInput = Schema.Struct({
    * closed meanwhile is reported `closed` instead of being opened again.
    */
   resume: Schema.optional(Schema.Boolean),
+  /**
+   * How many bytes of scrollback the client keeps: the snapshot answering this attach,
+   * and each that catches the client up later, has at most the newest that many as its
+   * `history`. Without it the MC sends all it has.
+   */
+  maxHistoryBytes: Schema.optional(PositiveInt),
 });
 export type TerminalAttachInput = typeof TerminalAttachInput.Type;
 
