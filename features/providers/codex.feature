@@ -1204,6 +1204,7 @@ Feature: Codex
     Then Codex waits up to ten seconds for it
     And the server's tools are in the first turn
     But a server that takes longer is left out of the first turn and joins a later one
+    And a wait the user's Codex configuration sets is kept
     And the user can still stop the turn while Codex waits
 
   @mc

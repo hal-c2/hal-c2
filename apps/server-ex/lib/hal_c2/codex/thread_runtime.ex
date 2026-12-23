@@ -52,11 +52,11 @@ defmodule HalC2.Codex.ThreadRuntime do
   # How long after the user's stop of a command its end is that stop's doing.
   @command_stop_ms 10_000
 
-  # How long Codex may take to read the workspace's configuration ahead of a turn.
+  # How long Codex may take to read the workspace's configuration (`configured/3`).
   @config_read_ms 5_000
 
-  # How long Codex waits, from a thread's opening, for its MCP servers to start; its own
-  # default is one second. A slower server's tools join a later turn.
+  # How long Codex waits, from a thread's opening, for its MCP servers to start, unless its
+  # configuration says; its own default is one second. A slower server's tools join a later turn.
   @mcp_startup_grace_ms 10_000
 
   # runtimeMode -> {approvalPolicy, approvalsReviewer, sandboxPolicy type}. Auto lets Codex's own reviewer answer what it would ask the user.
@@ -2267,8 +2267,10 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp ensure_native_thread(state, %{fork: %{thread: source, turn: last} = fork} = turn) do
     state = state |> workers_only(turn) |> trusted(turn)
 
+    opened = thread_params(state, turn)
+
     params =
-      thread_params(state, turn)
+      opened
       |> Map.put("threadId", source)
       |> then(&if(last, do: Map.put(&1, "lastTurnId", last), else: &1))
       |> then(&if(fork[:path], do: Map.put(&1, "path", fork[:path]), else: &1))
@@ -2277,7 +2279,7 @@ defmodule HalC2.Codex.ThreadRuntime do
       {:ok, %{"thread" => %{"id" => id}}} -> trim_fork(state, fork, source, id)
       {:error, reason} -> {:error, reason, state}
     end
-    |> opened_with(thread_params(state, turn))
+    |> opened_with(opened)
   end
 
   defp ensure_native_thread(state, turn) do
@@ -2520,8 +2522,15 @@ defmodule HalC2.Codex.ThreadRuntime do
         do: %{},
         else: %{"projects" => %{turn.cwd => %{"trust_level" => "untrusted"}}}
 
+    # What the thread names wins over the configuration, so a wait set there is named again.
+    grace =
+      case configured(state.conn, turn.cwd, "mcp_optional_startup_grace_ms") do
+        ms when is_integer(ms) -> ms
+        _ -> @mcp_startup_grace_ms
+      end
+
     config =
-      %{"mcp_optional_startup_grace_ms" => @mcp_startup_grace_ms}
+      %{"mcp_optional_startup_grace_ms" => grace}
       |> Map.merge(mcp)
       |> Map.merge(toggles)
       |> Map.merge(trust)
@@ -2627,18 +2636,24 @@ defmodule HalC2.Codex.ThreadRuntime do
   # The reasoning summary the workspace's Codex configuration asks for. The turn has to name
   # one, and what it names wins over the configuration.
   defp reasoning_summary(conn, cwd) do
+    case configured(conn, cwd, "model_reasoning_summary") do
+      summary when is_binary(summary) -> summary
+      _ -> "auto"
+    end
+  end
+
+  # What Codex's configuration, as it stands in `cwd`, sets `key` to; nil when it sets
+  # nothing or cannot be read.
+  defp configured(conn, cwd, key) do
     params = %{"cwd" => cwd, "includeLayers" => false}
 
     case Connection.call(conn, "config/read", params, @config_read_ms) do
-      {:ok, %{"config" => %{"model_reasoning_summary" => summary}}} when is_binary(summary) ->
-        summary
-
-      _ ->
-        "auto"
+      {:ok, %{"config" => %{^key => value}}} -> value
+      _ -> nil
     end
   catch
-    # Too slow, or the app-server is gone, which the turn's own start then says.
-    :exit, _ -> "auto"
+    # Too slow, or the app-server is gone, which the call after this one then says.
+    :exit, _ -> nil
   end
 
   # HAL-C2's instructions for a default turn with the `hal-c2` server

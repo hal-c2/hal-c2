@@ -60,9 +60,7 @@ defmodule HalC2.Steps.Providers.CodexSession do
         "a configuration that fails to read" -> "model_reasoning_summary = \n"
       end
 
-    path = Path.join(World.project(context).root, ".codex/config.toml")
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, toml)
+    configure(context, toml)
     context
   end
 
@@ -71,6 +69,13 @@ defmodule HalC2.Steps.Providers.CodexSession do
     assert [%{"summary" => ^summary}] = turn_starts(context)
     context
   end
+
+  defp configure(context, toml) do
+    File.mkdir_p!(Path.dirname(config_path(context)))
+    File.write!(config_path(context), toml)
+  end
+
+  defp config_path(context), do: Path.join(World.project(context).root, ".codex/config.toml")
 
   # --- a launcher that fails -----------------------------------------------------------
 
@@ -146,6 +151,16 @@ defmodule HalC2.Steps.Providers.CodexSession do
     context = World.post_message(context, title, "which MCP servers do you have now")
     World.await_runs(context, title, ["completed", "completed"])
     assert answers(context, title) == ["docs", "docs archive"]
+    context
+  end
+
+  step "a wait the user's Codex configuration sets is kept", context do
+    title = "Own wait"
+    configure(context, "mcp_optional_startup_grace_ms = 60000\n")
+    context = World.launch_on(context, title, "codex", "which MCP servers do you have")
+    World.await_runs(context, title, ["completed"])
+    assert answers(context, title) == ["docs archive"]
+    File.rm!(config_path(context))
     context
   end
 

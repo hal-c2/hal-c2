@@ -3,8 +3,8 @@
 #
 # FAKE_CODEX_PROBE_DELAY_MS delays the initialize answer, a slow but healthy start.
 # FAKE_CODEX_SERVICE_TIER is the `service_tier` config/read answers with.
-# config/read also has the `model_reasoning_summary` of the `.codex/config.toml` in the
-# directory it asks about, and fails when the key there has no value.
+# config/read also has the `model_reasoning_summary` and `mcp_optional_startup_grace_ms` of
+# the `.codex/config.toml` in the directory it asks about, and fails when either has no value.
 # FAKE_CODEX_CATALOG plays Codex's shared model catalog (pingdotgg/t3code#18200):
 # initialize reports CODEX_HOME as `codexHome`, model/list answers from
 # `$CODEX_HOME/models_cache.json`, and the first model/list refreshes that file as the
@@ -46,11 +46,12 @@ def handle(method, mid, params, send):
         config = {"service_tier": tier} if tier else {}
         path = os.path.join(params.get("cwd") or "/nonexistent", ".codex", "config.toml")
         if os.path.isfile(path):
-            summary = re.search(r"^model_reasoning_summary *= *(.*)$", open(path).read(), re.M)
-            if summary and not summary[1]:
-                send({"id": mid, "error": {"code": -32603, "message": "error loading config: missing value"}})
-                return True
-            config["model_reasoning_summary"] = json.loads(summary[1]) if summary else None
+            for key in ("model_reasoning_summary", "mcp_optional_startup_grace_ms"):
+                found = re.search(rf"^{key} *= *(.*)$", open(path).read(), re.M)
+                if found and not found[1]:
+                    send({"id": mid, "error": {"code": -32603, "message": "error loading config: missing value"}})
+                    return True
+                config[key] = json.loads(found[1]) if found else None
         send({"id": mid, "result": {"config": config}})
         return True
     return False
