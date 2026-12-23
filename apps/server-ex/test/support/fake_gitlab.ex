@@ -21,7 +21,8 @@ defmodule HalC2.Test.FakeGitLab do
 
   @doc """
   Starts it with a merge request at commit `head-1`. Options: `:version` (GitLab's own,
-  "18.9.0-ee"), `:refs` (false: the merge request reports no diff revisions).
+  "18.9.0-ee"), `:refs` (false: the merge request reports no diff revisions), `:seat`
+  (false: it takes one reviewer, and somebody else is it).
   """
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -59,8 +60,14 @@ defmodule HalC2.Test.FakeGitLab do
   """
   def fail(faults), do: GenServer.call(__MODULE__, {:fail, faults})
 
+  @doc "The next read of the merge request's notes breaks off unanswered."
+  def lose_notes, do: GenServer.call(__MODULE__, :lose_notes)
+
   @doc "Pushes a commit: the merge request's head becomes `head-<n>`."
   def push, do: GenServer.call(__MODULE__, :push)
+
+  @doc "Somebody else becomes the one reviewer the merge request takes, as with `seat: false`."
+  def take_seat, do: GenServer.call(__MODULE__, :take_seat)
 
   @doc "Somebody else's remark on the merge request."
   def remark(author, body), do: GenServer.call(__MODULE__, {:remark, author, body})
@@ -68,8 +75,8 @@ defmodule HalC2.Test.FakeGitLab do
   @doc """
   What the merge request holds: its `notes` in order (`body`, `line`, `position`,
   `author`), `approved` (the commit the user approved, or nil), `changes_requested` (how
-  often they asked for changes), `standing` (their reviewer state now, nil or
-  "REQUESTED_CHANGES") and `writes`, each request that asked for a change, in order.
+  often they asked for changes), `standing` (nil, or "REQUESTED_CHANGES" while their
+  request stands) and `writes`, each request that asked for a change, in order.
   """
   def state, do: GenServer.call(__MODULE__, :state)
 
@@ -86,14 +93,17 @@ defmodule HalC2.Test.FakeGitLab do
        listener: listener,
        version: opts[:version] || "18.9.0-ee",
        refs: Keyword.get(opts, :refs, true),
+       seat: Keyword.get(opts, :seat, true),
        head: 1,
        next: 100,
        notes: [],
+       said: [],
        approved: nil,
        changes_requested: 0,
        standing: nil,
        writes: [],
-       faults: []
+       faults: [],
+       notes_lost: false
      }}
   end
 
@@ -135,8 +145,12 @@ defmodule HalC2.Test.FakeGitLab do
 
   def handle_call({:fail, faults}, _from, state), do: {:reply, :ok, %{state | faults: faults}}
 
+  def handle_call(:lose_notes, _from, state), do: {:reply, :ok, %{state | notes_lost: true}}
+
   # GitLab keeps an approval through a push unless the project says otherwise.
   def handle_call(:push, _from, state), do: {:reply, :ok, %{state | head: state.head + 1}}
+
+  def handle_call(:take_seat, _from, state), do: {:reply, :ok, %{state | seat: false}}
 
   def handle_call({:remark, author, body}, _from, state),
     do: {:reply, :ok, elem(note(state, author, body, nil), 1)}
@@ -150,16 +164,20 @@ defmodule HalC2.Test.FakeGitLab do
     body = if input == "", do: %{}, else: JSON.decode!(input)
     path = String.replace(path, ~r/^projects\/[^\/]+\/merge_requests\/\d+/, "mr")
 
-    if "--method" in rest and not reads?(path, body),
-      do: write(path, body, state),
-      else: {:reply, read(path, body, rest, state), state}
+    cond do
+      "--method" in rest ->
+        write(path, body, state)
+
+      state.notes_lost and String.starts_with?(path, "mr/notes") ->
+        {:reply, {1, broken(path)}, %{state | notes_lost: false}}
+
+      true ->
+        {:reply, read(path, body, rest, state), state}
+    end
   end
 
   def handle_call({:glab, args, _input}, _from, state),
     do: {:reply, {1, "fake glab: #{Enum.join(args, " ")}"}, state}
-
-  defp reads?("graphql", %{"query" => query}), do: not String.contains?(query, "mutation")
-  defp reads?(_path, _body), do: false
 
   defp write(path, body, state) do
     {fault, faults} = List.pop_at(state.faults, 0, :ok)
@@ -211,22 +229,29 @@ defmodule HalC2.Test.FakeGitLab do
         {{1, "glab: 401 Unauthorized (HTTP 401)"}, state}
 
       true ->
+        state = say(state, "approved this merge request")
         {ok(%{"iid" => 7}), %{state | approved: sha, standing: nil}}
     end
   end
 
+  # GitLab announces the request before it looks for the user among the reviewers, and
+  # takes back their approval only after.
+  # https://gitlab.com/gitlab-org/gitlab/-/blob/v18.9.0-ee/app/services/merge_requests/update_reviewer_state_service.rb
   defp carry_out("graphql", _body, state) do
     if Version.compare(String.replace(state.version, "-ee", ""), "18.9.0") == :lt do
       {{1, "glab: Field 'mergeRequestRequestChanges' doesn't exist on type 'Mutation'"}, state}
     else
-      done = %{"errors" => []}
+      errors = if state.seat, do: [], else: ["Reviewer not found"]
+      state = say(state, "requested changes")
 
-      {ok(%{"data" => %{"reviewer" => done, "changes" => done}}),
+      {ok(%{
+         "data" => %{"reviewer" => %{"errors" => []}, "changes" => %{"errors" => errors}}
+       }),
        %{
          state
          | changes_requested: state.changes_requested + 1,
            standing: "REQUESTED_CHANGES",
-           approved: nil
+           approved: if(state.seat, do: nil, else: state.approved)
        }}
     end
   end
@@ -236,13 +261,19 @@ defmodule HalC2.Test.FakeGitLab do
     {note, %{state | next: state.next + 1, notes: state.notes ++ [note]}}
   end
 
+  # What GitLab itself writes on the merge request in the user's name.
+  defp say(state, body) do
+    note = %{id: state.next, author: @user, body: body, position: nil, system: true}
+    %{state | next: state.next + 1, said: [note | state.said]}
+  end
+
   defp json(note) do
     position = note.position && Map.put_new(note.position, "new_path", nil)
 
     %{
       "id" => note.id,
       "body" => note.body,
-      "system" => false,
+      "system" => Map.get(note, :system, false),
       "author" => %{"username" => note.author},
       "position" => position
     }
@@ -273,8 +304,8 @@ defmodule HalC2.Test.FakeGitLab do
     %{"page" => page, "per_page" => size} = URI.decode_query(query)
     {page, size} = {String.to_integer(page), String.to_integer(size)}
 
-    state.notes
-    |> Enum.reverse()
+    (state.notes ++ state.said)
+    |> Enum.sort_by(& &1.id, :desc)
     |> Enum.slice((page - 1) * size, size)
     |> Enum.map(&json/1)
     |> ok()
@@ -304,15 +335,6 @@ defmodule HalC2.Test.FakeGitLab do
     if Enum.any?(rest, &(&1 =~ "metadata")), do: facts(state), else: approvals(state)
   end
 
-  defp read("graphql", %{"query" => _}, _rest, state) do
-    asked = %{"reviewState" => state.standing || "UNREVIEWED"}
-    reviewers = [%{"username" => @user, "mergeRequestInteraction" => asked}]
-
-    ok(%{
-      "data" => %{"project" => %{"mergeRequest" => %{"reviewers" => %{"nodes" => reviewers}}}}
-    })
-  end
-
   defp read(path, _body, _rest, _state), do: {1, "glab: 404 Not Found (HTTP 404) #{path}"}
 
   defp facts(state) do
@@ -327,6 +349,8 @@ defmodule HalC2.Test.FakeGitLab do
   end
 
   defp approvals(state) do
+    standing = if state.seat, do: state.standing
+
     row = %{
       "iid" => "7",
       "approved" => true,
@@ -334,7 +358,7 @@ defmodule HalC2.Test.FakeGitLab do
       "approvalsLeft" => 0,
       "approvedBy" => %{"nodes" => if(state.approved, do: [%{"username" => @user}], else: [])},
       "reviewers" => %{
-        "nodes" => [%{"mergeRequestInteraction" => %{"reviewState" => state.standing}}]
+        "nodes" => [%{"mergeRequestInteraction" => %{"reviewState" => standing}}]
       }
     }
 

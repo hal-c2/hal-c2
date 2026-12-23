@@ -4,7 +4,8 @@ defmodule HalC2.GitLabReviewPropTest do
   line comments, with or without a summary, sent and sent again to a GitLab
   (`HalC2.Test.FakeGitLab`) that refuses some requests, loses others before or after it
   carried them out, and gains commits and other people's remarks in between, while the MC
-  dies before or after any request. It checks what `pullRequests.submitReview` promises:
+  dies before or after any request. The merge request has room for the user among its
+  reviewers, or somebody else is the one it takes. It checks what `pullRequests.submitReview` promises:
 
   - however often a review is sent, each of its remarks is posted once at most, and
     changes are requested once at most;
@@ -29,7 +30,7 @@ defmodule HalC2.GitLabReviewPropTest do
   property "a review sent in pieces is never half approved nor posted twice",
     numtests: HalC2.Prop.numtests(150),
     max_size: 18 do
-    forall cmds <- commands(__MODULE__) do
+    forall {seat, cmds} <- {boolean(), commands(__MODULE__)} do
       trap_exit do
         HalC2.Prop.explain(
           fn ->
@@ -37,7 +38,7 @@ defmodule HalC2.GitLabReviewPropTest do
 
             HalC2.Prop.start_services([
               {HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")},
-              FakeGitLab
+              {FakeGitLab, seat: seat}
             ])
 
             HalC2.Prop.put_env(:glab_command, FakeGitLab.write_cli(dir))
@@ -48,7 +49,7 @@ defmodule HalC2.GitLabReviewPropTest do
             |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
             |> aggregate(command_names(cmds))
           end,
-          fn -> %{cmds: cmds} end
+          fn -> %{seat: seat, cmds: cmds} end
         )
       end
     end

@@ -41,15 +41,14 @@ defmodule HalC2.PullRequests.GitLabReview do
   }
   """
 
-  @review_state """
-  query($projectPath: ID!, $iid: String!) {
-    project(fullPath: $projectPath) {
-      mergeRequest(iid: $iid) {
-        reviewers { nodes { username mergeRequestInteraction { reviewState } } }
-      }
-    }
-  }
-  """
+  # What GitLab answers a request for changes from a user it could not make a reviewer, as
+  # where a merge request has one reviewer at most and somebody else is it. It has taken
+  # and announced the request by then; only its list of reviewers does not show it.
+  @no_reviewer "Reviewer not found"
+
+  # The notes GitLab writes itself when a user gives a verdict, in every language.
+  @asked "requested changes"
+  @approved "approved this merge request"
 
   @doc """
   Sends `review` (`PullRequestSubmitReviewInput`) of `project`'s merge request `number`:
@@ -313,7 +312,9 @@ defmodule HalC2.PullRequests.GitLabReview do
           with {:ok, notes} <- notes_since(project, number, held["since"]) do
             posted = arrived(held["posted"], notes, viewer, remarks)
             record = %{"since" => held["since"], "remarks" => ids(remarks), "posted" => posted}
-            with :ok <- keep(key, record), do: {:ok, Map.put(record, "resumed", true)}
+
+            with :ok <- keep(key, record),
+                 do: {:ok, Map.put(record, "asked", asked?(notes, viewer))}
           end
       end
     end
@@ -327,6 +328,18 @@ defmodule HalC2.PullRequests.GitLabReview do
     do: held["remarks"] != ids(remarks) or System.system_time(:second) - at > @resend_seconds
 
   defp ended?(held, remarks), do: not Enum.any?(ids(remarks), &(&1 in held["remarks"]))
+
+  # Whether the user's request for changes stands already, from an attempt before this
+  # one: asking twice would announce it twice.
+  defp asked?(notes, viewer) do
+    verdicts =
+      for %{"system" => true, "body" => body} = note <- notes,
+          body in [@asked, @approved],
+          get_in(note, ["author", "username"]) == viewer,
+          do: {note["id"], body}
+
+    match?({_, @asked}, Enum.max(verdicts, fn -> nil end))
+  end
 
   # `posted` with the remarks GitLab holds that nobody wrote down, each note taken once.
   # GitLab may have moved a comment's line since, so the file and the words decide.
@@ -449,7 +462,7 @@ defmodule HalC2.PullRequests.GitLabReview do
   # --- the requests ---------------------------------------------------------------
 
   defp request_changes(%{verdict: "request-changes"} = sending, record) do
-    if record["resumed"] == true and requested?(sending) do
+    if record["asked"] == true do
       {:ok, record}
     else
       variables = %{
@@ -460,6 +473,7 @@ defmodule HalC2.PullRequests.GitLabReview do
 
       case graphql(sending.project, @request_changes, variables) do
         {:ok, %{"changes" => %{"errors" => []}}} -> {:ok, record}
+        {:ok, %{"changes" => %{"errors" => [@no_reviewer]}}} -> {:ok, record}
         {:ok, data} -> {:error, {:request_changes, {:failed, reasons(data)}}, record}
         {:error, failure} -> {:error, {:request_changes, failure}, record}
       end
@@ -473,24 +487,6 @@ defmodule HalC2.PullRequests.GitLabReview do
     case for {_, %{"errors" => errors}} when is_list(errors) <- data, said <- errors, do: said do
       [] -> "GitLab gave no reason."
       reasons -> reasons |> Enum.uniq() |> Enum.join(" ")
-    end
-  end
-
-  # Whether the user's request for changes stands already, from an attempt before this
-  # one: asking twice would announce it twice.
-  defp requested?(sending) do
-    variables = %{projectPath: sending.project.repository, iid: "#{sending.number}"}
-
-    with {:ok, data} <- graphql(sending.project, @review_state, variables),
-         [_ | _] = reviewers <-
-           get_in(data, ["project", "mergeRequest", "reviewers", "nodes"]) do
-      Enum.any?(
-        reviewers,
-        &(&1["username"] == sending.viewer and
-            get_in(&1, ["mergeRequestInteraction", "reviewState"]) == "REQUESTED_CHANGES")
-      )
-    else
-      _ -> false
     end
   end
 

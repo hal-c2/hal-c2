@@ -15,7 +15,7 @@ defmodule HalC2.PullRequests.GitLabReviewTest do
 
   setup %{tmp_dir: dir} = tags do
     start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
-    start_supervised!({FakeGitLab, Map.to_list(Map.take(tags, [:version, :refs]))})
+    start_supervised!({FakeGitLab, Map.to_list(Map.take(tags, [:version, :refs, :seat]))})
     previous = Application.fetch_env(:hal_c2, :glab_command)
     Application.put_env(:hal_c2, :glab_command, FakeGitLab.write_cli(dir))
 
@@ -166,6 +166,47 @@ defmodule HalC2.PullRequests.GitLabReviewTest do
 
     assert [{"graphql", %{"variables" => variables}} | _] = FakeGitLab.state().writes
     assert variables == %{"projectPath" => "acme/shop", "iid" => "7", "viewer" => ["tanuki"]}
+  end
+
+  test "a retry that cannot read what arrived before asks for nothing again",
+       %{project: project} do
+    FakeGitLab.fail([:lost])
+    assert {:error, _} = GitLabReview.submit(project, 7, review("request-changes"))
+
+    FakeGitLab.lose_notes()
+    assert {:error, _} = GitLabReview.submit(project, 7, review("request-changes"))
+    assert %{changes_requested: 1, writes: [_]} = FakeGitLab.state()
+
+    assert :ok = GitLabReview.submit(project, 7, review("request-changes"))
+    assert FakeGitLab.state().changes_requested == 1
+    assert bodies() == @all
+  end
+
+  # GitLab announces such a request and then answers "Reviewer not found".
+  @tag seat: false
+  test "changes are requested, once, where somebody else is the only reviewer",
+       %{project: project} do
+    FakeGitLab.fail([:ok, :refused])
+
+    assert {:error, {:failed, said}} = GitLabReview.submit(project, 7, review("request-changes"))
+    assert said =~ "GitLab did not take the comment on src/cart.ts line 11: "
+    assert said =~ "changes are requested. " <> @again
+
+    assert :ok = GitLabReview.submit(project, 7, review("request-changes"))
+    assert %{changes_requested: 1, standing: "REQUESTED_CHANGES"} = FakeGitLab.state()
+    assert bodies() == @all
+  end
+
+  test "changes are requested again once the user has approved in between",
+       %{project: project} do
+    approval = %{"verdict" => "approve", "body" => "", "comments" => []}
+    assert :ok = GitLabReview.submit(project, 7, review("request-changes"))
+    assert :ok = GitLabReview.submit(project, 7, approval)
+    assert FakeGitLab.state().standing == nil
+
+    assert :ok = GitLabReview.submit(project, 7, review("request-changes"))
+    assert %{changes_requested: 2, standing: "REQUESTED_CHANGES"} = FakeGitLab.state()
+    assert bodies() == @all
   end
 
   @tag version: "18.8.0-ee"

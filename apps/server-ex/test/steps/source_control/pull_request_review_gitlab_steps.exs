@@ -87,6 +87,19 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewGitLab do
     context
   end
 
+  step "GitLab takes one reviewer, and somebody else is it", context do
+    :ok = FakeGitLab.take_seat()
+    context
+  end
+
+  step "changes are requested once, and the comments and summary are posted", context do
+    assert {:ok, _} = context.reply
+    held = FakeGitLab.state()
+    assert %{changes_requested: 1, standing: "REQUESTED_CHANGES"} = held
+    assert Enum.map(held.notes, & &1.body) == remarks(context) ++ [context.summary]
+    context
+  end
+
   step "the merge request reads {string}", %{args: [words]} = context do
     assert decision(context) == decision_named(words)
     context

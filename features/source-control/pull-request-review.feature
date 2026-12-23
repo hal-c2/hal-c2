@@ -3209,6 +3209,15 @@ Feature: Reviewing a pull request
     Then the user is told GitLab's reason
     And none of the line comments is posted
 
+  # GitLab announces such a request and then answers "Reviewer not found": the MC took that for
+  # a refusal, so each try asked again and none posted the comments.
+  @mc @priority-low
+  Scenario: Changes can be requested on a GitLab merge request whose one reviewer is somebody else
+    Given the user wrote 3 line comments and a summary for a GitLab merge request
+    And GitLab takes one reviewer, and somebody else is it
+    When the user submits the review with the verdict "request changes"
+    Then changes are requested once, and the comments and summary are posted
+
   # Upstream #30549: a reviewer requesting changes outranks an approval, as on GitHub.
   @mc @priority-low
   Scenario: A GitLab reviewer requesting changes outranks an approval
