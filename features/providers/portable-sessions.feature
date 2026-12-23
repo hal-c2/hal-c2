@@ -182,6 +182,15 @@ Feature: Carrying an agent's own session to another machine
     And the user sends a message in "Alpha"
     Then the agent on "desktop" continues the carried session
 
+  @mc @plugin-claude
+  Scenario: A project opened through a symlink keeps its Claude session across a move
+    Given "shop" is opened through a symlink on "laptop" and on "desktop"
+    And "Alpha" runs on Claude with a native session on "laptop"
+    When "Alpha" moves to "desktop"
+    Then the copy is where Claude looks for the folder the link leads to on "desktop"
+    When the user sends a message in "Alpha"
+    Then the agent on "desktop" continues the carried session
+
   @mc
   Scenario: A destination provider that cannot read the session falls back to the handoff
     Given "Alpha" runs on Claude and "desktop" has an older Claude than "laptop"

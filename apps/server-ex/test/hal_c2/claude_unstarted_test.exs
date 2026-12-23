@@ -227,6 +227,58 @@ defmodule HalC2.ClaudeUnstartedTest do
     assert history =~ "User: never start a turn, mid-answer"
   end
 
+  # A settle that ends background work a dead process left leaves the next turn a note
+  # naming it. Claude takes neither the turn that cannot start nor the prompt it never
+  # starts a turn for, so the note goes with each prompt until Claude starts one.
+  test "the note about ended background work goes again until Claude starts a turn",
+       %{context: context, command: command, tmp_dir: dir} do
+    Application.put_env(:hal_c2, :claude_command, command)
+    World.post_message(context, @thread, "survey in the background")
+    World.await_latest_run(context, @thread, "completed")
+    kill_claude(context)
+    assert :ok = HalC2.Orchestration.release_session(World.thread_id(context, @thread))
+    assert note(context) =~ "npm run build"
+
+    Application.put_env(:hal_c2, :claude_command, [Path.join(dir, "no-claude")])
+    World.post_message(context, @thread, "try once")
+    World.await_latest_run(context, @thread, "failed")
+    assert note(context) =~ "npm run build"
+
+    Application.put_env(:hal_c2, :claude_command, command)
+    before = length(said(context))
+    World.post_message(context, @thread, "never start a turn")
+    World.await_runs(context, @thread, ~w(completed completed failed failed))
+    World.post_message(context, @thread, "where are we")
+    World.await_latest_run(context, @thread, "completed")
+    World.post_message(context, @thread, "and now")
+    World.await_runs(context, @thread, ~w(completed completed failed failed completed completed))
+
+    assert [never_started, taken, "and now"] = Enum.drop(said(context), before)
+
+    for sent <- [never_started, taken] do
+      assert "<server_restart>\nThe process you ran in stopped" <> _ = sent
+      assert sent =~ "the command `npm run build`"
+      assert length(String.split(sent, "<server_restart>")) == 2
+    end
+
+    assert note(context) == nil
+  end
+
+  defp note(context) do
+    id = World.thread_id(context, @thread)
+    (id |> HalC2.Streams.state() |> HalC2.StreamState.get("thread"))[id]["restartNote"]
+  end
+
+  # The thread's Claude runtime dies without its terminate/2, as one out of memory does,
+  # once the sidebar row, which a release reads, lists the work it left.
+  defp kill_claude(context) do
+    HalC2.Streams.flush_shell(World.thread_id(context, @thread))
+    [{runtime, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, @thread))
+    ref = Process.monitor(runtime)
+    Process.exit(runtime, :kill)
+    assert_receive {:DOWN, ^ref, :process, _, _}, 5_000
+  end
+
   # The user messages Claude's processes read, oldest first.
   defp said(context) do
     for %{"in" => %{"type" => "user", "message" => %{"content" => content}}} <-

@@ -120,6 +120,9 @@ defmodule HalC2.Steps.SourceControl.CheckpointDiffs do
     Map.put(context, :reply, reply)
   end
 
+  # The review's steps share the assertions; its first source is the working tree.
+  defp patch(%{reply: {:ok, %{"sources" => [%{"diff" => diff} | _]}}}), do: diff
+
   defp patch(context) do
     assert {:ok, %{"diff" => diff}} = context.reply
     diff

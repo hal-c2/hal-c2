@@ -154,6 +154,195 @@ defmodule HalC2.Steps.Files.AddingProjects do
     listed(context, title)
   end
 
+  step "a folder holds a bare repository and its worktrees but has no checkout of its own",
+       context do
+    source = World.git_repo(context, "source")
+    container = Host.path(context, "/home/sam/shop")
+    File.mkdir_p!(container)
+    World.git!(container, ["clone", "-q", "--bare", source, Path.join(container, ".bare")])
+    File.write!(Path.join(container, ".git"), "gitdir: ./.bare\n")
+    World.git!(container, ["worktree", "add", "-q", Path.join(container, "main"), "main"])
+    World.git!(container, ["worktree", "add", "-q", "-b", "topic", Path.join(container, "topic")])
+    Map.put(context, :container, container)
+  end
+
+  step "the user adds the containing folder as a project", context do
+    create(context, "/home/sam/shop", %{})
+  end
+
+  step "the folder is refused and an actual worktree can be added", context do
+    assert {:error, error, _} = context.reply
+
+    assert error =~
+             "#{context.container} holds a repository's worktrees but is not a checkout itself. " <>
+               "Add one of its worktrees as the project instead."
+
+    assert projects() == []
+    assert Enum.sort(File.ls!(context.container)) == [".bare", ".git", "main", "topic"]
+
+    context = create(context, "/home/sam/shop/topic", %{})
+    assert {:ok, _} = context.reply
+    listed(context, "topic")
+  end
+
+  step "the checkout of {string} has the ignored files {string} and {string} and the ignored folder {string}",
+       %{args: [title, first, second, folder]} = context do
+    context = World.create_project(context, title)
+    root = World.project(context, title).root
+    File.write!(Path.join(root, ".gitignore"), Enum.join([first, second, folder <> "/"], "\n"))
+    File.write!(Path.join(root, "notes.txt"), "not ignored\n")
+    for file <- [first, second], do: File.write!(Path.join(root, file), "KEY=1\n")
+    # A file of the folder that a rule names too stays out with its folder.
+    File.mkdir_p!(Path.join(root, folder <> "/pkg"))
+    for file <- ["index.js", first], do: File.write!(Path.join([root, folder, "pkg", file]), "")
+    context
+  end
+
+  step "a client asks for the checkout's ignored files", context do
+    {reply, context} =
+      World.call(context, "projects.listIgnoredFiles", %{"cwd" => World.project(context).root})
+
+    assert {:ok, %{"files" => files, "truncated" => false}} = reply
+    assert Enum.all?(files, &(&1["byteLength"] == byte_size("KEY=1\n")))
+    Map.put(context, :listing, Enum.map(files, & &1["path"]))
+  end
+
+  # The one folder by name: a bare `"<name>" is not` would claim other domains' lines.
+  step ~r/^"(?<folder>node_modules)" is not$/, %{args: [folder]} = context do
+    refute Enum.any?(context.listing, &String.starts_with?(&1, folder))
+    context
+  end
+
+  # --- checkouts on two machines -----------------------------------------------------
+
+  step "{string} on {string} has no Git remote yet and {string} is connected",
+       %{args: [title, _laptop, _server]} = context do
+    context |> server() |> World.create_project(title)
+  end
+
+  step "an agent turn adds a Git remote to {string} and finishes", %{args: [title]} = context do
+    context = watch_projects(context)
+    id = World.project(context, title).id
+    assert row = context.watched[{node_name(), id}]
+    refute row["repositoryIdentity"]
+
+    run = %{"command" => "git remote add origin https://example.com/acme/shop.git", "run" => true}
+
+    context
+    |> World.create_thread("Publish", title)
+    |> World.run_turn("Publish", "run command " <> JSON.encode!(run))
+  end
+
+  step "the MC refreshes {string}'s repository identity in the background and publishes it to connected clients",
+       %{args: [title]} = context do
+    id = World.project(context, title).id
+    # Nothing is asked of the MC from here on: the row comes by itself.
+    context = await_projects(context, &(&1[{node_name(), id}]["repositoryIdentity"] != nil))
+    identity = context.watched[{node_name(), id}]["repositoryIdentity"]
+    assert identity["canonicalKey"] == "example.com/acme/shop"
+    Map.put(context, :identity, identity)
+  end
+
+  # What the MC gives a client to offer it by: a remote another machine can clone, and a
+  # connected machine that takes clones and has no checkout of that repository.
+  step "\"Run on\" offers \"Add to another machine\" right away without waiting for caches to expire",
+       context do
+    assert context.identity["locator"]["remoteUrl"] == "https://example.com/acme/shop.git"
+    server = Atom.to_string(context.peer.name)
+    assert %{"online" => true, "environment" => environment} = context.watched_mcs[server]
+    assert environment["environmentId"] == context.peer.environment
+    assert environment["capabilities"]["projectCloneTracking"] == true
+    refute Enum.any?(context.watched, fn {{mc, _id}, _row} -> mc == server end)
+    context
+  end
+
+  step "{string} has a checkout on {string}", %{args: [title, _laptop]} = context do
+    bare =
+      CloneGate.repo(
+        Mc.tmp_dir(context.mc, "repos"),
+        %{"README.md" => "shop\n"},
+        Path.join(Mc.tmp_dir(context.mc, "hosted"), "shop.git")
+      )
+
+    # The host's address leads to `bare`, on the second MC too: it starts with this
+    # environment.
+    git_env(%{"url.#{Path.dirname(bare)}/.insteadOf" => "https://example.com/acme/"})
+    context = context |> server() |> World.create_project(title)
+    root = World.project(context, title).root
+    World.git!(root, ~w(remote add origin git@example.com:acme/shop.git))
+    :ok = HalC2.Projects.identify_repository(World.project(context, title).id)
+
+    context
+    |> watch_projects()
+    |> await_projects(&(&1[{node_name(), "shop"}]["repositoryIdentity"] != nil))
+  end
+
+  step "a clone of the same repository finishes on {string}", %{args: [_server]} = context do
+    dest = Path.join(context.peer.home <> "-fs", "shop")
+    File.mkdir_p!(Path.dirname(dest))
+    peer = Atom.to_string(context.peer.name)
+    followed = Mc.sub(Mc.connect(context.mc), 1, %{"type" => "projectClones", "mc" => peer})
+    {_, followed} = Mc.await(followed, &(&1["t"] == "projectClones"))
+
+    {reply, client} =
+      Mc.call(World.client(context), context.peer.environment, "projectClone.start", %{
+        "projectId" => "shop-on-server",
+        "title" => "shop",
+        "createdAt" => World.iso_from_now(0),
+        "remoteUrl" => "https://example.com/acme/shop.git",
+        "destinationPath" => dest
+      })
+
+    assert {:ok, _} = reply
+
+    Mc.await(followed, fn frame ->
+      frame["t"] == "projectClones" and match?([%{"phase" => "done"}], frame["clones"])
+    end)
+
+    assert File.read!(Path.join(dest, "README.md")) == "shop\n"
+    World.put_client(context, client)
+  end
+
+  step "the new checkout is grouped with {string} straight away", %{args: [title]} = context do
+    server = {Atom.to_string(context.peer.name), "shop-on-server"}
+    # Nothing is asked of either MC from here on: the row comes by itself.
+    context = await_projects(context, &(&1[server]["repositoryIdentity"] != nil))
+    laptop = {node_name(), World.project(context, title).id}
+
+    # Clients group the checkouts whose key is the same.
+    assert context.watched[server]["repositoryIdentity"]["canonicalKey"] ==
+             context.watched[laptop]["repositoryIdentity"]["canonicalKey"]
+
+    context
+  end
+
+  step "the repository {string} has a favicon", %{args: [_repository]} = context do
+    icon = ~s(<svg xmlns="http://www.w3.org/2000/svg"><title>shop</title></svg>)
+    Map.put(context, :favicon, icon)
+  end
+
+  step "a clone of {string} finishes into an empty folder", %{args: [repository]} = context do
+    dest = "/home/sam/shop"
+    File.mkdir_p!(Host.path(context, dest))
+    files = Map.put(@gated_files, "favicon.svg", context.favicon)
+    context = gated_clone(context, repository, dest, files)
+
+    # A client that shows the project meanwhile finds no icon in it.
+    {{404, _}, context} = icon(context, repository)
+
+    context = to_checkout(context)
+    CloneGate.release(context.gate, "ok")
+    await_clone(context, &(&1["phase"] == "done"), 15_000)
+  end
+
+  step "the project's icon is the repository's favicon, not a letter", context do
+    {icon, context} = icon(context, "shop")
+    assert icon == {200, context.favicon}
+    # Nor was a letter set for it.
+    refute World.await_row(context.clone.id, & &1)["icon"]
+    context
+  end
+
   # --- clones ----------------------------------------------------------------------
 
   step "a client starts cloning {string} into {string}", %{args: [url, dest]} = context do
@@ -656,27 +845,17 @@ defmodule HalC2.Steps.Files.AddingProjects do
     CloneGate.release(context.gate, "ok")
     context = await_clone(context, &(&1["phase"] == "done"), 15_000)
 
-    # A client following the shell while the MC names each project's repository, as
-    # it does when it starts.
-    id = context.clone.id
-    client = Mc.connect(context.mc) |> Mc.sub(91, %{"type" => "shell"})
-    {snapshot, client} = Mc.await(client, &(&1["t"] == "shell" and &1["id"] == 91))
-    # The shell has the project's row by now.
-    World.await_row(id, & &1)
-    :ok = HalC2.Projects.identify_repositories()
+    project = {node_name(), context.clone.id}
 
-    {update, _client} =
-      Mc.await(client, fn frame ->
-        frame["t"] == "shell.rows" and
-          Enum.any?(frame["rows"], &match?([^id, "project", %{"repositoryIdentity" => _}], &1))
-      end)
+    context =
+      context |> watch_projects() |> await_projects(&(&1[project]["repositoryIdentity"] != nil))
 
-    assert [[^id, "project", row]] = for([^id, _, _] = r <- update["rows"], do: r)
+    row = context.watched[project]
 
     assert %{"canonicalKey" => "example.com/acme/shop", "locator" => %{"remoteUrl" => ^url}} =
              row["repositoryIdentity"]
 
-    refute inspect({snapshot, update}) =~ "s3cret"
+    refute inspect(context.watched) =~ "s3cret"
     context
   end
 
@@ -929,6 +1108,50 @@ defmodule HalC2.Steps.Files.AddingProjects do
     context
   end
 
+  # A second MC, "server", in the cluster of the scenario's own.
+  defp server(context) do
+    {mc, peer} = Mc.cluster(context.mc)
+    Map.merge(context, %{mc: mc, peer: peer, clients: %{}})
+  end
+
+  defp node_name, do: Atom.to_string(node())
+
+  # A client following the shell: the project rows it has, by MC and id
+  # (`context.watched`), and the MCs it was told of (`context.watched_mcs`).
+  defp watch_projects(context) do
+    client = Mc.connect(context.mc) |> Mc.sub(92, %{"type" => "shell"})
+    {snapshot, client} = Mc.await(client, &(&1["t"] == "shell" and &1["id"] == 92))
+    rows = for [mc, id, "project", row] <- snapshot["rows"], into: %{}, do: {{mc, id}, row}
+    mcs = Map.new(snapshot["mcs"], &{&1["mc"], &1})
+    Map.merge(context, %{watcher: client, watched: rows, watched_mcs: mcs})
+  end
+
+  # Follows it until its rows satisfy `fun`.
+  defp await_projects(context, fun) do
+    if fun.(context.watched) do
+      context
+    else
+      {frame, client} = Mc.await(context.watcher, &(&1["t"] == "shell.rows"), 10_000)
+      rows = for [id, "project", row] <- frame["rows"], into: %{}, do: {{frame["mc"], id}, row}
+
+      await_projects(
+        %{context | watcher: client, watched: Map.merge(context.watched, rows)},
+        fun
+      )
+    end
+  end
+
+  # What the client of a project's icon is served, as `{status, body}`.
+  defp icon(context, title) do
+    resource = %{"_tag" => "project-favicon", "cwd" => World.project(context, title).root}
+
+    {{:ok, %{"relativeUrl" => url}}, context} =
+      call(context, "assets.createUrl", %{"resource" => resource})
+
+    {status, _headers, body} = Mc.request(context.mc, :get, url)
+    {{status, body}, context}
+  end
+
   # An RPC whose reply races the `projectClones` frames it causes: those stay
   # queued on the socket for `await_clone/3`.
   defp call(context, method, payload) do
@@ -1062,10 +1285,10 @@ defmodule HalC2.Steps.Files.AddingProjects do
 
   # A clone of `repository` into `dest` whose git waits at its fetch gate
   # (`context.gate`), having made the folder's `.git`.
-  defp gated_clone(context, repository, dest) do
+  defp gated_clone(context, repository, dest, files \\ @gated_files) do
     context = gates(context)
     id = World.slug(Path.basename(dest))
-    bare = CloneGate.repo(Mc.tmp_dir(context.mc, "repos"), @gated_files)
+    bare = CloneGate.repo(Mc.tmp_dir(context.mc, "repos"), files)
     git_env(gate_config(context, %{}))
     url = CloneGate.transport_url(context.gate_port, "fetch-#{id}", bare)
     context = start_clone(context, url, dest)

@@ -247,6 +247,61 @@ defmodule HalC2.StreamsColdTest do
     assert rows(Streams.state("th")) == whole(path, "th")
   end
 
+  # hal-c2/hal-c2#3082, hal-c2/hal-c2#3083
+  test "a long one with a damaged row after it loses that row alone", %{path: path} do
+    previous = Application.get_env(:hal_c2, :stream_max_legacy_bytes)
+    Application.put_env(:hal_c2, :stream_max_legacy_bytes, 1)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:hal_c2, :stream_max_legacy_bytes, previous),
+        else: Application.delete_env(:hal_c2, :stream_max_legacy_bytes)
+    end)
+
+    for i <- 1..8, do: run("th", i, 3)
+
+    {:ok, last} =
+      Streams.commit("th", :thread, [
+        {"message", "r8-m", %{"s" => %{"role" => "user", "text" => "walrus"}}},
+        {"message", "r8-m", %{"a" => %{"text" => "!"}}}
+      ])
+
+    stop("th")
+    legacy = legacy(path, "th", last - 2)
+
+    # The first is no patch, and the second leaves the append no text to add to.
+    for {patch, text, damaged} <- [
+          {~s({"s":"text"}), "q8!", [last - 1]},
+          {~s({"s":{"role":"user","text":2}}), 2, [last]}
+        ] do
+      sql!(path, "UPDATE events SET patch = '#{patch}' WHERE seq = #{last - 1}")
+      sql!(path, "DELETE FROM hot_snapshots")
+      sql!(path, "DELETE FROM cold")
+      put_legacy(path, "th", legacy.seq, legacy)
+
+      Store.index_messages("th", [
+        {"r8-m", "user", "walrus!", "2026-11-01T10:00:00.000Z", true}
+      ])
+
+      :sys.get_state(Store)
+      assert [{"th", "r8-m", _, _, _}] = Store.search_messages(path, "%walrus%", 10)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        pid = Streams.ensure("th")
+        state = Streams.state("th")
+        assert StreamState.fetch(state, "message", "r8-m")["text"] == text
+        assert state.damaged == damaged
+        :ok = Server.await_cold(pid)
+        assert Streams.state("th").damaged == damaged
+      end)
+
+      # The index has what the load read, not what it held from before.
+      :sys.get_state(Store)
+      assert Store.search_messages(path, "%walrus%", 10) == []
+      stop("th")
+    end
+  end
+
   # Boot read every thread with no hot snapshot through its stream, opening idle ones.
   test "the search backfill opens only a thread too long to read at once", %{path: path} do
     previous = Application.get_env(:hal_c2, :stream_max_legacy_bytes)
@@ -277,7 +332,7 @@ defmodule HalC2.StreamsColdTest do
     :ok = HalC2.Search.backfill()
 
     assert Registry.lookup(HalC2.Streams.Registry, "short") == []
-    assert [{"short", "user", "quiet one", _}] = Store.search_messages(path, "%quiet%", 10)
+    assert [{"short", _, "user", "quiet one", _}] = Store.search_messages(path, "%quiet%", 10)
     # The long one is read through its stream, which migrates it a page at a time.
     assert [_] = Registry.lookup(HalC2.Streams.Registry, "th")
   end

@@ -69,6 +69,8 @@ defmodule HalC2.ThreadMove do
          :ok <- movable(state(id), thread),
          {:ok, dest} <- destination(to, thread),
          :ok <- online(dest, thread),
+         # What a rewind left to record stays on this machine.
+         :ok <- HalC2.Orchestration.Rollback.finish_left(id),
          :ok <- save_terminals(id),
          have = has(dest, thread, opts[:project]),
          {:ok, archive} <- build(id, have: have) do

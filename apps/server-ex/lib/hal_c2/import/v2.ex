@@ -24,10 +24,19 @@ defmodule HalC2.Import.V2 do
   later repair did; a detail its v2 thread holds, even as null, is kept.
 
   An event whose payload cannot be read (not JSON, or JSON that is not an object) is
-  left out, and the rest of its stream and the streams after it go on. The source is
-  never written, so it stays as it was; the report names each one left out
-  (`describe/1`). Anything else an event's import trips on fails the import, naming
-  the stream and the event.
+  left out, and the rest of its stream and the streams after it go on. That goes for
+  the version 1 events a migrated thread's details come from too. An event whose time
+  cannot be read is kept: its place in the stream comes from its sequence, and its time
+  only says when the thread last changed, while leaving it out could lose a message, or
+  a whole version 1 thread with its `thread.created`. It takes the time of the event
+  imported before it in its stream, or with none before it the one its payload gives.
+
+  The source is never written, so it stays as it was; the report names each event left
+  out (`unreadable`) and each kept so (`retimed`), once (`describe/1`). A resumed import
+  reads its streams from the start, so its report has what the stopped one had come to.
+  Anything else an event's import trips on fails the import, naming the stream and the
+  event. Neither the report nor such an error quotes a payload, which can hold what the
+  user wrote.
 
   Options: `:only`, the stream ids to import, and `:rewrite`, a function every event's
   payload goes through first (`HalC2.ThreadArchive.rewriter/4`, to land in another project).
@@ -78,10 +87,11 @@ defmodule HalC2.Import.V2 do
           events: non_neg_integer,
           source_bytes: non_neg_integer,
           bytes: non_neg_integer,
-          unreadable: [unreadable]
+          unreadable: [unreadable],
+          retimed: [unreadable]
         }
 
-  @typedoc "An event left out: its stream, its `sequence` in the source, its type and why."
+  @typedoc "An event not imported as it was: its stream, its `sequence` in the source, its type and why."
   @type unreadable :: %{
           stream: String.t(),
           sequence: integer,
@@ -111,7 +121,8 @@ defmodule HalC2.Import.V2 do
         events: 0,
         source_bytes: 0,
         bytes: 0,
-        unreadable: []
+        unreadable: [],
+        retimed: []
       }
 
       progress = progress(db, streams, opts[:progress])
@@ -131,7 +142,7 @@ defmodule HalC2.Import.V2 do
             )
 
           Map.merge(totals, stream_report, fn
-            :unreadable, a, b -> a ++ b
+            _k, a, b when is_list(a) -> a ++ b
             _k, a, b -> a + b
           end)
           |> Map.update!(:streams, &(&1 + 1))
@@ -165,7 +176,7 @@ defmodule HalC2.Import.V2 do
     fn read -> report.(read, total) end
   end
 
-  @doc "One line naming an event the import left out and why."
+  @doc "One line naming an event of the report and what of it could not be read."
   @spec describe(unreadable) :: String.t()
   def describe(%{stream: stream, sequence: sequence, type: type, reason: reason}),
     do: "#{stream}, event #{sequence} (#{type}): #{reason}"
@@ -231,13 +242,19 @@ defmodule HalC2.Import.V2 do
     :ok = Sqlite3.bind(stmt, [aggregate, stream_id, if(legacy?, do: 1, else: 0)])
     stream_kind = if aggregate == "project", do: :project, else: :thread
 
+    {v1_details, unreadable} =
+      if aggregate == "thread" and not legacy?,
+        do: v1_details(db, stream_id, rewrite),
+        else: {nil, []}
+
     acc = %{
       stream_id: stream_id,
       latest: %{},
       bound_sessions: MapSet.new(),
       v1: if(legacy?, do: HalC2.Import.V1Thread.new(stream_id)),
-      v1_details:
-        if(aggregate == "thread" and not legacy?, do: v1_details(db, stream_id, rewrite)),
+      v1_details: v1_details,
+      # The time of the last event imported, for one whose own cannot be read.
+      at: nil,
       rewrite: rewrite,
       progress: progress,
       pending: [],
@@ -252,7 +269,8 @@ defmodule HalC2.Import.V2 do
       events: 0,
       source_bytes: 0,
       bytes: 0,
-      unreadable: []
+      unreadable: unreadable,
+      retimed: []
     }
 
     acc = step(db, stmt, acc, store, stream_kind, stream_id)
@@ -268,16 +286,17 @@ defmodule HalC2.Import.V2 do
     HalC2.Projection.rebuild(store, stream_id)
 
     acc
-    |> Map.update!(:unreadable, &Enum.reverse/1)
-    |> Map.take([:source_events, :events, :source_bytes, :bytes, :unreadable])
+    |> Map.update!(:unreadable, &Enum.sort_by(&1, fn left_out -> left_out.sequence end))
+    |> Map.update!(:retimed, &Enum.reverse/1)
+    |> Map.take([:source_events, :events, :source_bytes, :bytes, :unreadable, :retimed])
   end
 
-  # The `@v1_details` a migrated thread's version 1 events give it, or nil for none.
-  # An event that cannot be read gives none.
+  # The `@v1_details` a migrated thread's version 1 events give it, or nil for none, and
+  # the events that could not be read. Nothing here uses an event's own time.
   defp v1_details(db, stream_id, rewrite) do
     {:ok, stmt} =
       Sqlite3.prepare(db, """
-      SELECT event_type, payload_json, occurred_at FROM orchestration_events
+      SELECT sequence, event_type, payload_json, occurred_at FROM orchestration_events
       WHERE aggregate_kind = 'thread' AND stream_id = ?1 AND application_event_version = 1
         AND event_type IN (#{Enum.map_join(@v1_detail_events, ", ", &"'#{&1}'")})
       ORDER BY sequence
@@ -287,28 +306,39 @@ defmodule HalC2.Import.V2 do
     {:ok, rows} = Sqlite3.fetch_all(db, stmt)
     :ok = Sqlite3.release(db, stmt)
 
-    v1 =
-      Enum.reduce(rows, HalC2.Import.V1Thread.new(stream_id), fn [type, json, at], v1 ->
-        case JSON.decode(json) do
-          {:ok, %{} = payload} ->
-            elem(HalC2.Import.V1Thread.apply(v1, type, rewrite.(payload), at), 0)
+    {v1, unreadable} =
+      Enum.reduce(rows, {HalC2.Import.V1Thread.new(stream_id), []}, fn
+        [sequence, type, json, at], {v1, unreadable} ->
+          case payload(json) do
+            {:ok, payload} ->
+              {v1, _changes} =
+                applying(stream_id, sequence, type, fn ->
+                  HalC2.Import.V1Thread.apply(v1, type, rewrite.(payload), at)
+                end)
 
-          _ ->
-            v1
-        end
+              {v1, unreadable}
+
+            {:error, reason} ->
+              {v1, [named(stream_id, sequence, type, reason) | unreadable]}
+          end
       end)
 
     details =
       for {k, v} <- Map.take(v1.thread || %{}, @v1_details), v != nil, into: %{}, do: {k, v}
 
-    if details != %{}, do: details
+    {if(details != %{}, do: details), unreadable}
   end
+
+  defp named(stream_id, sequence, type, reason),
+    do: %{stream: stream_id, sequence: sequence, type: type, reason: reason}
 
   defp step(db, stmt, acc, store, stream_kind, stream_id) do
     {status, rows} =
       case Sqlite3.multi_step(db, stmt, 500) do
         {:rows, rows} -> {:more, rows}
         {:done, rows} -> {:done, rows}
+        # The source itself cannot be read on from here (a damaged file, say).
+        stopped -> raise "#{stream_id} could not be read #{read_to(acc)}: #{stopped(stopped)}"
       end
 
     acc =
@@ -316,29 +346,19 @@ defmodule HalC2.Import.V2 do
         acc = %{
           acc
           | source_events: acc.source_events + 1,
-            source_bytes: acc.source_bytes + byte_size(json)
+            source_bytes: acc.source_bytes + byte_size(json || "")
         }
 
         acc =
           case payload(json) do
             {:ok, payload} ->
-              try do
+              applying(stream_id, sequence, type, fn ->
+                {acc, occurred_at} = timed(acc, sequence, type, payload, occurred_at)
                 diff_event(acc, type, acc.rewrite.(payload), occurred_at)
-              rescue
-                # The import's own refusals already name the stream; any other failure,
-                # a RuntimeError from applying the event included, gets it here.
-                error in Refused ->
-                  reraise error, __STACKTRACE__
-
-                error ->
-                  reraise "#{stream_id}, event #{sequence} (#{type}) could not be imported: " <>
-                            Exception.message(error),
-                          __STACKTRACE__
-              end
+              end)
 
             {:error, reason} ->
-              left_out = %{stream: stream_id, sequence: sequence, type: type, reason: reason}
-              %{acc | unreadable: [left_out | acc.unreadable]}
+              %{acc | unreadable: [named(stream_id, sequence, type, reason) | acc.unreadable]}
           end
 
         if acc.pending_count >= @batch, do: flush(acc, store, stream_kind, stream_id), else: acc
@@ -348,7 +368,34 @@ defmodule HalC2.Import.V2 do
     if status == :more, do: step(db, stmt, acc, store, stream_kind, stream_id), else: acc
   end
 
+  # Applies an event, naming it in what goes wrong. The import's own refusals already
+  # name the stream; any other failure, a RuntimeError included, gets it here.
+  defp applying(stream_id, sequence, type, apply) do
+    apply.()
+  rescue
+    error in Refused ->
+      reraise error, __STACKTRACE__
+
+    error ->
+      reraise "#{stream_id}, event #{sequence} (#{type}) could not be imported: #{why(error)}",
+              __STACKTRACE__
+  end
+
+  defp read_to(%{source_events: 0}), do: "from its start"
+  defp read_to(%{source_events: read}), do: "after its first #{read} events"
+
+  # SQLite's own words, which name no value of a row.
+  defp stopped({:error, reason}) when is_binary(reason), do: reason
+  defp stopped(_), do: "its database is busy"
+
+  # Only a message raised in words is passed on: the ones Elixir makes (of a KeyError or
+  # an ArgumentError, say) can quote the payload.
+  defp why(%RuntimeError{message: message}), do: message
+  defp why(error), do: inspect(error.__struct__)
+
   # An event's payload, or why it cannot be read.
+  defp payload(nil), do: {:error, "it has no payload"}
+
   defp payload(json) do
     case JSON.decode(json) do
       {:ok, %{} = payload} -> {:ok, payload}
@@ -360,27 +407,43 @@ defmodule HalC2.Import.V2 do
   defp json_error({:unexpected_end, at}), do: "it ends early, at byte #{at}"
   defp json_error({:invalid_byte, at, _byte}), do: "unexpected byte at #{at}"
   defp json_error({:unexpected_sequence, at, _bytes}), do: "unexpected text at byte #{at}"
-  defp json_error(reason), do: inspect(reason)
+  defp json_error(_), do: "it cannot be decoded"
 
-  defp unix_ms(iso) do
-    case DateTime.from_iso8601(iso) do
-      {:ok, dt, _} -> DateTime.to_unix(dt, :millisecond)
-      {:error, _} -> raise ArgumentError, "its time #{inspect(iso)} cannot be read"
+  # The time an event is imported with, in `acc.at` and as text: its own, or when that
+  # cannot be read a stand-in. The same on every run, as a resume needs.
+  defp timed(acc, sequence, type, payload, occurred_at) do
+    case unix_ms(occurred_at) do
+      nil ->
+        at = acc.at || unix_ms(payload["updatedAt"]) || unix_ms(payload["createdAt"]) || 0
+        named = named(acc.stream_id, sequence, type, "its time cannot be read")
+        {%{acc | at: at, retimed: [named | acc.retimed]}, iso(at)}
+
+      at ->
+        {%{acc | at: at}, occurred_at}
     end
   end
 
+  defp unix_ms(iso) when is_binary(iso) do
+    case DateTime.from_iso8601(iso) do
+      {:ok, dt, _} -> DateTime.to_unix(dt, :millisecond)
+      {:error, _} -> nil
+    end
+  end
+
+  defp unix_ms(_), do: nil
+
+  defp iso(ms), do: ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
+
   defp diff_event(%{v1: %{} = v1} = acc, type, payload, occurred_at) do
     {v1, changes} = HalC2.Import.V1Thread.apply(v1, type, payload, occurred_at)
-    at = unix_ms(occurred_at)
 
     Enum.reduce(changes, %{acc | v1: v1}, fn
-      {kind, id, nil}, acc -> remove(acc, kind, id, at)
-      {kind, id, entity}, acc -> upsert(acc, kind, id, entity, at)
+      {kind, id, nil}, acc -> remove(acc, kind, id, acc.at)
+      {kind, id, entity}, acc -> upsert(acc, kind, id, entity, acc.at)
     end)
   end
 
-  defp diff_event(acc, type, payload, occurred_at),
-    do: diff_v2(acc, type, payload, unix_ms(occurred_at))
+  defp diff_event(acc, type, payload, _occurred_at), do: diff_v2(acc, type, payload, acc.at)
 
   defp diff_v2(acc, "provider-session.detached", payload, at) do
     case entity("provider-session.detached", payload) do

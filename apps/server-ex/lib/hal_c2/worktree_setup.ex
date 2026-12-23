@@ -891,6 +891,134 @@ defmodule HalC2.WorktreeSetup do
     end
   end
 
+  # The question `check_remote_base/2` asks never opens a prompt: a sign-in only the user
+  # could answer is no answer.
+  @no_prompt [
+    {"GIT_TERMINAL_PROMPT", "0"},
+    {"GIT_ASKPASS", "false"},
+    {"SSH_ASKPASS_REQUIRE", "never"},
+    {"GCM_INTERACTIVE", "never"}
+  ]
+
+  @doc """
+  Whether a launch that fetches first can still get its base, asked before its thread is
+  made: `{:error, message}` when the remote answers that it has no such branch
+  (hal-c2#3146). The remote is asked only when its answer decides the launch. A base
+  with a local branch, tag or commit of its own starts from that when the fetch brings
+  nothing, and a saved one (`"fallbackBase"`) gives way (`usable_base/3`). A remote that
+  gives no clear answer within `HalC2.Vcs.status_fetch_wait/0` (offline, a refused
+  sign-in) leaves the launch to its setup.
+
+  Runs git in the calling process, the caller's own request.
+  """
+  @spec check_remote_base(Path.t(), map) :: :ok | {:error, String.t()}
+  def check_remote_base(
+        root,
+        %{"type" => "worktree", "startFromOrigin" => true, "baseRef" => base} = strategy
+      )
+      when is_binary(base) and base != "" do
+    with true <- strategy["fallbackBase"] != true,
+         # The setup refuses one git would read as an option.
+         false <- String.starts_with?(base, "-"),
+         {remote, ref, sources} <- only_remote(root, base),
+         {:ok, %{status: 2}} <-
+           HalC2.Git.run(root, ["ls-remote", "--exit-code", "--", remote | sources],
+             timeout: HalC2.Vcs.status_fetch_wait(),
+             max_bytes: 64 * 1024,
+             env: @no_prompt
+           ) do
+      {:error, missing_base(root, base, remote, ref)}
+    else
+      _ -> :ok
+    end
+  end
+
+  def check_remote_base(_root, _strategy), do: :ok
+
+  defp missing_base(root, base, remote, ref) do
+    "refs/remotes/" <> name = ref
+    lost = if full_name(root, ref), do: "has deleted", else: "does not have"
+
+    advice =
+      case HalC2.Git.ok(root, ["symbolic-ref", "--quiet", "refs/remotes/#{remote}/HEAD"]) do
+        {:ok, head} when head in [ref, ref <> "\n"] ->
+          "Run `git remote set-head #{remote} --auto` in #{root} to point \"#{remote}/HEAD\" at its default branch now, " <>
+            "or launch from that branch."
+
+        _ ->
+          "Launch from a branch it still has."
+      end
+
+    "The base ref \"#{base}\" names \"#{name}\", a branch the remote \"#{remote}\" #{lost}. " <>
+      advice
+  end
+
+  # `{remote, tracking ref, the remote's refs}` when only the remote's copy of `base` can
+  # start a worktree: `base` is a remote-tracking ref, or names nothing here but the
+  # branch the setup would fetch. nil when anything local does.
+  defp only_remote(root, base) do
+    case full_name(root, base) do
+      "refs/remotes/" <> _ = ref ->
+        Enum.find_value(HalC2.Git.remotes(root), fn remote ->
+          case sources(root, remote, ref) do
+            [] -> nil
+            sources -> {remote, ref, sources}
+          end
+        end)
+
+      nil ->
+        # A commit the checkout lacks can be fetched by its full id, which no ref names.
+        with false <- Regex.match?(~r/^([0-9a-f]{40}|[0-9a-f]{64})$/i, base),
+             {remote, branch} <- fetch_source(root, base),
+             true <- remote in HalC2.Git.remotes(root) do
+          branch = String.replace_prefix(branch, remote <> "/", "")
+          {remote, "refs/remotes/#{remote}/#{branch}", [branch]}
+        else
+          _ -> nil
+        end
+
+      _local ->
+        nil
+    end
+  end
+
+  # The full name of the ref `name` stands for, "" for a commit named another way, or nil
+  # when it names nothing.
+  defp full_name(root, name) do
+    args = ~w(rev-parse --verify --quiet --symbolic-full-name --end-of-options)
+
+    case HalC2.Git.ok(root, args ++ [name]) do
+      {:ok, out} -> String.trim(out)
+      _ -> nil
+    end
+  end
+
+  # The refs of `remote` its fetch refspecs copy to the tracking ref `ref`. Not always a
+  # branch: GitHub's `refs/pull/*/head` is often fetched to `refs/remotes/origin/pr/*`.
+  defp sources(root, remote, ref) do
+    case HalC2.Git.ok(root, ["config", "--get-all", "remote.#{remote}.fetch"]) do
+      {:ok, out} ->
+        for spec <- String.split(out, "\n", trim: true),
+            [from, to] <- [spec |> String.trim_leading("+") |> String.split(":", parts: 2)],
+            source = source(from, String.split(to, "*", parts: 2), ref),
+            do: source
+
+      _ ->
+        []
+    end
+  end
+
+  defp source(from, [ref], ref), do: from
+
+  defp source(from, [before, rest], ref) do
+    middle = byte_size(ref) - byte_size(before) - byte_size(rest)
+
+    if middle > 0 and String.starts_with?(ref, before) and String.ends_with?(ref, rest),
+      do: String.replace(from, "*", binary_part(ref, byte_size(before), middle))
+  end
+
+  defp source(_from, _to, _ref), do: nil
+
   # The remote and branch `base` tracks, a remote-tracking ref (`origin/main`), else
   # origin's branch of its name; nil without any of those.
   defp fetch_source(root, base) do

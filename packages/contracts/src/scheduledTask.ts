@@ -240,7 +240,7 @@ export const ScheduledTask = Schema.Struct({
   runCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   /**
    * Why a task that is on could not arm, or why the MC cannot save changes to its tasks
-   * (it could not read the saved ones); cleared once it can.
+   * (it could not read or write the saved ones); cleared once it can.
    */
   triggerError: Schema.optional(Schema.String),
   /** A webhook task's: whether its signature has a secret. Its URL is `scheduledTasks.webhookUrl`'s. */

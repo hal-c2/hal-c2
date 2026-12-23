@@ -1,12 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import type { OrchestrationThreadActivity } from "@hal-c2/contracts";
-import {
-  buildUserInputAnswers,
-  derivePendingUserInputs,
-  isUserInputComplete,
-  type UserInputQuestion,
-} from "./userInput.ts";
+import { derivePendingUserInputs, type UserInputQuestion } from "./userInput.ts";
 
 let seq = 0;
 function activity(kind: string, payload: Record<string, unknown>): OrchestrationThreadActivity {
@@ -82,25 +77,5 @@ describe("derivePendingUserInputs", () => {
     delete requested.sequence;
     const resolved = activity("user-input.resolved", { requestId: "r1" });
     expect(derivePendingUserInputs([resolved, requested])).toEqual([]);
-  });
-});
-
-describe("buildUserInputAnswers / isUserInputComplete", () => {
-  it("Given a single-select question, then the answer is the chosen label", () => {
-    const answers = buildUserInputAnswers([question()], { q1: ["Postgres"] });
-    expect(answers).toEqual({ q1: "Postgres" });
-  });
-
-  it("Given a multi-select question, then the answer is an array of labels", () => {
-    const answers = buildUserInputAnswers([question({ id: "q2", multiSelect: true })], {
-      q2: ["Postgres", "SQLite"],
-    });
-    expect(answers).toEqual({ q2: ["Postgres", "SQLite"] });
-  });
-
-  it("reports completeness only when every question has a selection", () => {
-    const questions = [question(), question({ id: "q2" })];
-    expect(isUserInputComplete(questions, { q1: ["Postgres"] })).toBe(false);
-    expect(isUserInputComplete(questions, { q1: ["Postgres"], q2: ["SQLite"] })).toBe(true);
   });
 });

@@ -20,6 +20,9 @@ defmodule HalC2.RestartNotePropTest do
     continuation starts, whose message says so, consumes the note without repeating it;
     a scheduled task's fresh-session run (`Handoff.fresh_session/6`) hears it as the
     user's turn would;
+  - a turn its provider never confirms (one that could not start, or a prompt it never
+    started a turn for) hears the note and leaves it to the next, whichever unconfirmed
+    turn before it confirms late;
   - a session-long monitor or a delegated task, which runs on in its own thread, is
     never named, and a restart leaves the task running;
   - a wake (`HalC2.Orchestration.Wake`) whose run had not reached its provider when the
@@ -40,7 +43,7 @@ defmodule HalC2.RestartNotePropTest do
   use PropCheck.StateM
 
   alias HalC2.Orchestration
-  alias HalC2.Orchestration.{Handoff, Recovery}
+  alias HalC2.Orchestration.{Handoff, Recovery, TurnWriter}
   alias HalC2.StreamState
 
   @moduletag timeout: :infinity
@@ -116,6 +119,10 @@ defmodule HalC2.RestartNotePropTest do
             {2, {:call, __MODULE__, :send, [state.runs + 1]}}
           ]
         ) ++
+        if(starting?(state) or state.open != [],
+          do: [],
+          else: [{2, {:call, __MODULE__, :lose, [state.runs + 1, started_by(state)]}}]
+        ) ++
         if(starting?(state) or state.runs == 0,
           do: [],
           else: [{2, {:call, __MODULE__, :wake, [state.runs + 1]}}]
@@ -136,6 +143,10 @@ defmodule HalC2.RestartNotePropTest do
   def precondition(state, {:call, _, :turn, [n, _, _]}),
     do: not starting?(state) and n == state.runs + 1
 
+  # A run that failed names no work an earlier one left, so it follows none.
+  def precondition(state, {:call, _, :lose, [n, _]}),
+    do: not starting?(state) and state.open == [] and n == state.runs + 1
+
   def precondition(state, {:call, _, :send, [n]}),
     do: not starting?(state) and n == state.runs + 1
 
@@ -148,6 +159,9 @@ defmodule HalC2.RestartNotePropTest do
 
   def next_state(state, _result, {:call, _, :turn, [n, kinds, _]}),
     do: %{state | runs: n, last: n, open: Enum.map(kinds, &named/1), released: false, note: nil}
+
+  def next_state(state, _result, {:call, _, :lose, [n, _]}),
+    do: %{state | runs: n, last: n, released: false}
 
   def next_state(state, _result, {:call, _, :wake, [n]}), do: %{state | runs: n, wake: n}
   def next_state(state, _result, {:call, _, :send, [n]}), do: %{state | runs: n, sent: n}
@@ -185,16 +199,11 @@ defmodule HalC2.RestartNotePropTest do
   defp noted?(work, note),
     do: is_binary(note) and Enum.all?(work, &String.contains?(note, &1))
 
-  def postcondition(state, {:call, _, :turn, [_, _, how]}, context) do
-    case if(how == :continuation, do: nil, else: state.note) do
-      nil ->
-        context == nil or not String.contains?(context, "<server_restart>")
+  def postcondition(state, {:call, _, :turn, [_, _, how]}, context),
+    do: hears?(state, how, context)
 
-      work ->
-        is_binary(context) and String.contains?(context, "<server_restart>") and
-          Enum.all?(work, &String.contains?(context, &1))
-    end
-  end
+  def postcondition(state, {:call, _, :lose, [_, how]}, context),
+    do: hears?(state, how, context)
 
   def postcondition(state, {:call, _, :restart, _}, %{
         woken: woken,
@@ -231,40 +240,27 @@ defmodule HalC2.RestartNotePropTest do
   defp named(:persistent), do: nil
   defp named(:delegated), do: nil
 
+  # What the prompt says of the ended work: its note when one is due, else nothing.
+  defp hears?(state, how, context) do
+    case if(how == :continuation, do: nil, else: state.note) do
+      nil ->
+        context == nil or not String.contains?(context, "<server_restart>")
+
+      work ->
+        is_binary(context) and String.contains?(context, "<server_restart>") and
+          Enum.all?(work, &String.contains?(context, &1))
+    end
+  end
+
   # --- commands -------------------------------------------------------------------
 
-  # Turn `n` starts, which hands over what the thread's context holds for it, and
-  # finishes with `kinds` left running in the background. Returns the context. A
-  # continuation's message says what the restart ended itself, so its run hears no note.
+  # Turn `n` starts, which hands over what the thread's context holds for it, its
+  # provider confirms it, and it finishes with `kinds` left running in the background.
+  # Returns the context.
   def turn(n, kinds, how) do
     run = "run-#{n}"
-
-    message =
-      if how == :continuation,
-        do: "message:restart-continuation:run-#{n - 1}",
-        else: "message:user-#{n}"
-
-    context =
-      HalC2.Streams.transact(@thread, :thread, fn state ->
-        provider_thread = StreamState.get(state, "provider-thread")[@provider_thread]
-
-        ids = %{
-          driver: "claudeAgent",
-          run: run,
-          message: message,
-          thread: @thread,
-          provider_thread: @provider_thread
-        }
-
-        handoff = if how == :fresh, do: &Handoff.fresh_session/6, else: &Handoff.plan/6
-        plan = handoff.(state, provider_thread, ids, n, at(n, 0), %{text: "", attachments: []})
-
-        # The run reads every field of either plan (`hold` once went missing from one).
-        unless Enum.sort(Map.keys(plan)) == @plan_fields,
-          do: raise("#{how} plan fields: #{inspect(Enum.sort(Map.keys(plan)))}")
-
-        {plan.changes, plan.context}
-      end)
+    context = hand_over(n, how)
+    confirm(n)
 
     items =
       for {kind, i} <- Enum.with_index(kinds),
@@ -274,22 +270,78 @@ defmodule HalC2.RestartNotePropTest do
 
     commit(
       [
-        {"run", run,
-         %{
-           "id" => run,
-           "ordinal" => n,
-           "status" => "completed",
-           "providerThreadId" => @provider_thread,
-           "startedAt" => at(n, 0),
-           "completedAt" => at(n, 30),
-           "updatedAt" => at(n, 30)
-         }},
+        ended_run(n, "completed"),
         {"provider-session", @session,
          %{"id" => @session, "providerThreadId" => @provider_thread, "status" => "ready"}}
       ] ++ items
     )
 
     context
+  end
+
+  # Turn `n` starts as `turn/3`'s does and fails, its provider never having confirmed
+  # it; the run before it does so only now. Returns the context.
+  def lose(n, how) do
+    context = hand_over(n, how)
+    confirm(n - 1)
+    commit([ended_run(n, "failed")])
+    context
+  end
+
+  defp ended_run(n, status) do
+    run = "run-#{n}"
+
+    {"run", run,
+     %{
+       "id" => run,
+       "ordinal" => n,
+       "status" => status,
+       "providerThreadId" => @provider_thread,
+       "startedAt" => at(n, 0),
+       "completedAt" => at(n, 30),
+       "updatedAt" => at(n, 30)
+     }}
+  end
+
+  # Run `n` reached its provider.
+  defp confirm(n) do
+    ids = %{run: "run-#{n}", thread: @thread, provider_thread: @provider_thread}
+
+    HalC2.Streams.transact(@thread, :thread, fn state ->
+      {TurnWriter.confirmed(state, ids), :ok}
+    end)
+  end
+
+  # What run `n` hands over as it starts. A continuation's message says what the restart
+  # ended itself, so its run hears no note.
+  defp hand_over(n, how) do
+    run = "run-#{n}"
+
+    message =
+      if how == :continuation,
+        do: "message:restart-continuation:run-#{n - 1}",
+        else: "message:user-#{n}"
+
+    HalC2.Streams.transact(@thread, :thread, fn state ->
+      provider_thread = StreamState.get(state, "provider-thread")[@provider_thread]
+
+      ids = %{
+        driver: "claudeAgent",
+        run: run,
+        message: message,
+        thread: @thread,
+        provider_thread: @provider_thread
+      }
+
+      handoff = if how == :fresh, do: &Handoff.fresh_session/6, else: &Handoff.plan/6
+      plan = handoff.(state, provider_thread, ids, n, at(n, 0), %{text: "", attachments: []})
+
+      # The run reads every field of either plan (`hold` once went missing from one).
+      unless Enum.sort(Map.keys(plan)) == @plan_fields,
+        do: raise("#{how} plan fields: #{inspect(Enum.sort(Map.keys(plan)))}")
+
+      {plan.changes, plan.context}
+    end)
   end
 
   # The provider woke the thread by itself (`HalC2.Orchestration.Wake`), and the wake's
