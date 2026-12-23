@@ -92,7 +92,7 @@ if OPENCODE_2:
 CHILD = "0f8e2a4c-5b6d-4e7f-8a9b-1c2d3e4f5a6b"
 PORT = int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv else None
 # Whether sessions keep their messages and title.
-KEEPS = PORT or OPENCODE_2
+KEEPS = PORT or VERSION.startswith("2.")
 SESSIONS = os.environ.get("FAKE_ACP_SESSIONS") or (KEEPS and tempfile.mkdtemp())
 ids = [0]
 
@@ -124,7 +124,7 @@ def set_directory(sid, cwd):
         f.write(cwd)
 
 # OpenCode's own commands over those sessions (`fake_opencode_cli.py`).
-if sys.argv[1:2] and sys.argv[1] in ("export", "import", "session") and os.environ.get("FAKE_ACP_SESSIONS"):
+if sys.argv[1:2] and sys.argv[1] in ("db", "export", "import", "session") and os.environ.get("FAKE_ACP_SESSIONS"):
     sys.dont_write_bytecode = True
     import fake_opencode_cli
     fake_opencode_cli.run(sys.argv[1:])
