@@ -142,6 +142,27 @@ defmodule HalC2.VcsTest do
   end
 
   # A new worktree started from origin bases on the default branch, wherever the checkout is.
+  # Upstream #36716: staged and unstaged counts were added together before the first commit.
+  test "before the first commit a file counts what it holds, not each edit of it", %{
+    tmp_dir: dir
+  } do
+    repo = Path.join(dir, "unborn")
+    git!(dir, ["init", "-q", "-b", "main", repo])
+
+    for name <- ~w(edited.txt staged.txt deleted.txt),
+        do: File.write!(Path.join(repo, name), "one\n")
+
+    git!(repo, ~w(add .))
+    File.write!(Path.join(repo, "edited.txt"), "two\nthree\n")
+    File.rm!(Path.join(repo, "deleted.txt"))
+
+    assert %{"workingTree" => %{"files" => files, "insertions" => 3, "deletions" => 0}} =
+             Vcs.local_status(repo)
+
+    assert %{"edited.txt" => {2, 0}, "staged.txt" => {1, 0}, "deleted.txt" => {0, 0}} ==
+             Map.new(files, &{&1["path"], {&1["insertions"], &1["deletions"]}})
+  end
+
   test "a project in a subfolder counts lines by the paths status lists, whatever diff.relative says",
        %{repo: repo} do
     sub = Path.join(repo, "sub")

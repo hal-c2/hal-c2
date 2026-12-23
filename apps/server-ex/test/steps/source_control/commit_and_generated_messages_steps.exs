@@ -139,6 +139,7 @@ defmodule HalC2.Steps.SourceControl.CommitAndGeneratedMessages do
        %{args: [title, folder]} = context do
     larger = World.git_repo(context, "monorepo")
     World.commit!(larger, %{Path.join(folder, "README.md") => "# #{title}\n"}, "Add #{title}")
+    World.github_remote(context, larger, "acme/monorepo")
     nested = Path.join(larger, folder)
 
     for path <- context.changed do
@@ -695,6 +696,321 @@ defmodule HalC2.Steps.SourceControl.CommitAndGeneratedMessages do
     prompts = Shared.writer_prompts(context)
     assert [_ | _] = prompts
     for prompt <- prompts, do: refute(prompt =~ "\e[")
+    context
+  end
+
+  # --- what else the writer model sees ------------------------------------------------------
+
+  # A stand-in for gpg signs every commit and says so when git checks one.
+  step "the user's git config shows commit signatures in git log", context do
+    gpg = Path.join(HalC2.Test.Mc.tmp_dir(context.mc, "gpg"), "gpg")
+
+    File.write!(gpg, """
+    #!/bin/sh
+    case "$*" in
+      *--verify*)
+        echo "gpg: Good signature from HAL-C2" >&2
+        echo "[GNUPG:] GOODSIG 0123456789ABCDEF HAL-C2" ;;
+      *)
+        cat > /dev/null
+        echo "[GNUPG:] SIG_CREATED D" >&2
+        printf -- '-----BEGIN PGP SIGNATURE-----\\n\\nc2ln\\n-----END PGP SIGNATURE-----\\n' ;;
+    esac
+    """)
+
+    File.chmod!(gpg, 0o755)
+
+    for {key, value} <- [
+          {"gpg.program", gpg},
+          {"user.signingkey", "hal-c2"},
+          {"commit.gpgsign", "true"},
+          {"log.showSignature", "true"}
+        ],
+        do: World.git!(context.cwd, ["config", key, value])
+
+    World.git!(context.cwd, ~w(checkout -q -b feature/tax))
+    World.commit!(context.cwd, %{"notes.md" => "Notes\n"}, "Add signed notes")
+    assert World.git!(context.cwd, ~w(log -1 --format=%s)) =~ "gpg: Good signature"
+    context
+  end
+
+  step "the writing style is Repository conventions", context do
+    World.put_settings(context, %{
+      "sourceControlWritingStyle" => @styles["Repository conventions"]
+    })
+  end
+
+  step "the recent commit subjects and the pull request's commits the writer model sees hold no signature lines",
+       context do
+    result(context)
+    commit_prompt = prompt(context, "git commit messages")
+    pr_prompt = prompt(context, "change request content")
+
+    assert commit_prompt =~
+             "Recent commit subjects from this repository:\nAdd signed notes\n"
+
+    commits = World.git!(context.cwd, ["log", "-2", "--no-show-signature", "--format=%h %s"])
+    assert commits =~ "Add signed notes"
+    assert section(pr_prompt, "Commits:", "Diff stat:") == String.trim(commits)
+    for prompt <- [commit_prompt, pr_prompt], do: refute(prompt =~ "signature")
+    context
+  end
+
+  step "the user's git config sets diff.relative", context do
+    World.git!(context.cwd, ["config", "diff.relative", "true"])
+    context
+  end
+
+  step "the change also touches {string}", %{args: [path]} = context do
+    World.git!(context.cwd, ~w(checkout -q -b feature/tax))
+    file = Path.join(context.larger, path)
+    File.mkdir_p!(Path.dirname(file))
+    File.write!(file, "export const rate = 2\n")
+    context
+  end
+
+  step "the patch, diff stat and pull request changes the writer model sees include {string}",
+       %{args: [path]} = context do
+    result(context)
+    commit = prompt(context, "git commit messages")
+    pr = prompt(context, "change request content")
+
+    for text <- [
+          section(commit, "Staged files:", "Staged patch:"),
+          section(commit, "Staged patch:"),
+          section(pr, "Diff stat:", "Diff patch:"),
+          section(pr, "Diff patch:")
+        ],
+        do: assert(text =~ path)
+
+    context
+  end
+
+  defp prompt(context, kind) do
+    prompts = Shared.writer_prompts(context)
+    Enum.find(prompts, &(&1 =~ kind)) || flunk("no #{kind} prompt among #{inspect(prompts)}")
+  end
+
+  # The text under the heading `from`, up to the heading `to`.
+  defp section(prompt, from, to \\ nil) do
+    [_, text] = String.split(prompt, from <> "\n", parts: 2)
+    text = if to, do: text |> String.split("\n" <> to, parts: 2) |> hd(), else: text
+    String.trim(text)
+  end
+
+  # Someone else's work reached the remote's branch, which the user fetched but did not pull.
+  step "the local {string} is behind {string}", %{args: [local, upstream]} = context do
+    other = HalC2.Test.Mc.tmp_dir(context.mc, "someone-else")
+    World.git!(other, ["clone", "-q", "-b", local, context.bare, "."])
+    World.git!(other, ~w(config user.email other@example.com))
+    World.git!(other, ~w(config user.name Other))
+    World.commit!(other, %{"invoices.ts" => "export const invoices = 1\n"}, "Add invoices")
+    World.git!(other, ["push", "-q", "origin", local])
+    World.git!(context.cwd, ~w(fetch -q origin))
+    assert World.git!(context.cwd, ["rev-list", "--count", "#{local}..#{upstream}"]) == "1"
+    context
+  end
+
+  step "the user runs \"Create PR\" for a branch based on {string}", %{args: [base]} = context do
+    World.git!(context.cwd, [
+      "checkout",
+      "-q",
+      "--no-track",
+      "-b",
+      "feature/tax",
+      "origin/#{base}"
+    ])
+
+    World.git!(context.cwd, ["add", "-A"])
+    World.git!(context.cwd, ["commit", "-q", "-m", "Add tax to the cart"])
+    context |> record_base("feature/tax", base) |> commit(%{"action" => "create_pr"})
+  end
+
+  step "the writer is given the commits and changes since {string}",
+       %{args: [upstream]} = context do
+    result(context)
+    prompt = prompt(context, "change request content")
+    sha = World.git!(context.cwd, ~w(rev-parse --short HEAD))
+
+    assert World.git!(context.cwd, ~w(rev-parse HEAD~1)) ==
+             World.git!(context.cwd, ["rev-parse", upstream])
+
+    assert section(prompt, "Commits:", "Diff stat:") == "#{sha} Add tax to the cart"
+    for path <- context.changed, do: assert(section(prompt, "Diff patch:") =~ path)
+    refute section(prompt, "Commits:") =~ "invoices"
+    context
+  end
+
+  # --- what the writer's answer becomes ------------------------------------------------------
+
+  @family "👩\u200D👩\u200D👧"
+  @subjects %{
+    "a subject longer than 72 characters" =>
+      "Add the tax rate to every line of the cart and show it beside the total in the summary",
+    "empty" => "",
+    # The 71st and 72nd characters are made of several code points each.
+    "a subject longer than 72 characters, with an emoji and accented letters at the cut" =>
+      String.duplicate("a", 70) <> "e\u0301" <> @family <> "e\u0301 and more"
+  }
+
+  step ~r/^the writer model answers the commit message (?<raw>.+)$/, %{args: [raw]} = context do
+    answer = Map.fetch!(@subjects, raw)
+    World.put_env("FAKE_TEXT_ANSWER", JSON.encode!(%{"subject" => answer, "body" => ""}))
+    context |> Map.put(:answered, answer) |> commit(%{})
+  end
+
+  step "the commit subject is {string}", %{args: [subject]} = context do
+    assert result(context)["commit"]["subject"] == subject
+    assert subject(context.cwd) == subject
+    context
+  end
+
+  step "the commit subject is cut to at most 72 characters", context do
+    result(context)
+    subject = subject(context.cwd)
+    assert String.length(subject) in 60..72
+    assert String.starts_with?(context.answered, subject)
+    context
+  end
+
+  step "the commit subject is cut to at most 72 characters without splitting one", context do
+    result(context)
+    assert subject(context.cwd) == String.duplicate("a", 70) <> "e\u0301" <> @family
+    context
+  end
+
+  step "the user chose Conventional Commits for generated messages", context do
+    World.put_settings(context, %{"sourceControlWritingStyle" => @styles["Conventional Commits"]})
+  end
+
+  step "the writer proposes {string}", %{args: [subject]} = context do
+    World.put_env("FAKE_TEXT_ANSWER", JSON.encode!(%{"subject" => subject, "body" => ""}))
+    commit(context, %{})
+  end
+
+  step "the suggested subject is {string}", %{args: [subject]} = context do
+    assert result(context)["commit"]["subject"] == subject
+    context
+  end
+
+  # A writer that follows the conversation answers with the state of the checks; one that
+  # is given the branch alone describes it.
+  @status "Two checks are still running. I will report back once they are green."
+  @described "## Summary\n- Adds a tax rate to the cart\n\n## Testing\n- Not run"
+
+  step "the thread's conversation ends with the user asking the agent to watch the pull request's checks",
+       context do
+    World.put_env(
+      "FAKE_TEXT_ANSWER",
+      JSON.encode!(%{"title" => "Add tax to the cart", "body" => @described})
+    )
+
+    context
+    |> World.numbered_run("work", 1, "completed")
+    |> World.add_message("work", "user", "Add tax to the cart", nil, %{"runId" => "run-1"})
+    |> World.add_message("work", "user", "Watch the pull request's checks", nil, %{
+      "runId" => "run-1"
+    })
+  end
+
+  step "the user opens a pull request without writing its text", context do
+    World.put_env(
+      "FAKE_TEXT_ANSWER_WHEN",
+      JSON.encode!(%{
+        "Watch the pull request's checks" => %{
+          "title" => "Watching the checks",
+          "body" => @status
+        }
+      })
+    )
+
+    context
+    |> pushed_branch("feature/tax")
+    |> commit(%{"action" => "create_pr", "threadId" => World.thread_id(context, "work")})
+  end
+
+  step "the title and description describe the branch's changes", context do
+    assert result(context)["pr"]["title"] == "Add tax to the cart"
+    assert [%{"bodyFile" => %{"text" => @described}}] = World.cli_calls(context, "pr create")
+
+    # The conversation is given as reference, and the task is said again after it.
+    prompt = prompt(context, "change request content")
+    assert [_, after_request] = String.split(prompt, "Watch the pull request's checks", parts: 2)
+    assert after_request =~ "End of thread history."
+    assert after_request =~ "Now write the title and body for the commits and diff above."
+    context
+  end
+
+  step "a description that only reports a status is not accepted", context do
+    assert [steered, again] = Shared.writer_prompts(context)
+    assert steered =~ "Watch the pull request's checks"
+    refute again =~ "Watch the pull request's checks"
+    assert section(again, "Diff patch:") != ""
+    context
+  end
+
+  # --- the first commit ------------------------------------------------------------------------
+
+  step "the user staged a new one-line file and replaced that line without staging again",
+       context do
+    World.git!(context.cwd, ~w(checkout -q --orphan first))
+    World.git!(context.cwd, ~w(rm -rqf --cached .))
+    file = Path.join(context.cwd, "rate.ts")
+    File.write!(file, "export const rate = 1\n")
+    World.git!(context.cwd, ~w(add rate.ts))
+    File.write!(file, "export const rate = 2\n")
+    context
+  end
+
+  step "the user prepares the first commit with all changes", context do
+    {listed, context} = listed(context)
+    Map.put(context, :listed, listed)
+  end
+
+  step "the file shows one addition and no deletions", context do
+    assert %{"insertions" => 1, "deletions" => 0} =
+             Enum.find(context.listed["files"], &(&1["path"] == "rate.ts"))
+
+    context
+  end
+
+  # --- the description's file ------------------------------------------------------------------
+
+  step "the user runs \"Create PR\" and the host accepts or refuses the pull request", context do
+    context = pushed_branch(context, "feature/tax")
+    accepts = %{"args" => ["pr create"], "stdout" => "https://github.com/acme/shop/pull/7\n"}
+    refuses = %{"args" => ["pr create"], "stderr" => "GraphQL: No commits\n", "exit" => 1}
+
+    context = context |> World.cli_rules([refuses]) |> commit(%{"action" => "create_pr"})
+    assert World.failure(context) =~ "gh pr create failed"
+
+    context = context |> World.cli_rules([accepts]) |> commit(%{"action" => "create_pr"})
+    assert result(context)["pr"]["number"] == 7
+    context
+  end
+
+  step "the description file in the MC's temporary folder is gone", context do
+    assert [_, _] = calls = World.cli_calls(context, "pr create")
+    scratch = Path.join(HalC2.Paths.scratch_dir(), "mc")
+
+    for %{"bodyFile" => file} <- calls do
+      assert %{"text" => "claude body", "mode" => "0o600", "path" => path} = file
+      assert String.starts_with?(path, scratch <> "/")
+      refute File.exists?(Path.dirname(path))
+    end
+
+    context
+  end
+
+  step "a description that cannot be written there fails the action with {string}",
+       %{args: [message]} = context do
+    scratch = Path.join(HalC2.Paths.scratch_dir(), "mc")
+    File.rm_rf!(scratch)
+    File.write!(scratch, "")
+
+    context = commit(context, %{"action" => "create_pr"})
+    assert World.failure(context) == message
+    assert length(World.cli_calls(context, "pr create")) == 2
     context
   end
 

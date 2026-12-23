@@ -694,18 +694,20 @@ defmodule HalC2.Vcs do
 
   @top_relative ~w(-c diff.relative=false)
 
-  # Line counts against HEAD; before the first commit, staged plus unstaged.
+  # Line counts of the working tree against HEAD; before the first commit, against the
+  # empty tree, so a file staged and then edited again counts what it holds now.
   defp numstat(cwd) do
-    case Git.run(cwd, @top_relative ++ ~w(diff HEAD --numstat -z --)) do
-      {:ok, %{status: 0, out: out}} ->
+    case Git.ok(cwd, @top_relative ++ ~w(diff HEAD --numstat -z --)) do
+      {:ok, out} ->
         parse_numstat(out)
 
       _ ->
-        Map.merge(
-          numstat_of(cwd, ~w(diff --numstat -z)),
-          numstat_of(cwd, ~w(diff --cached --numstat -z)),
-          fn _, {a, b, p}, {c, d, q} -> {a + c, b + d, p || q} end
-        )
+        with {:error, _} <- Git.ok(cwd, ~w(rev-parse --verify --quiet HEAD)),
+             {:ok, tree} <- Git.ok(cwd, ~w(hash-object -t tree /dev/null)) do
+          numstat_of(cwd, ["diff", String.trim(tree), "--numstat", "-z", "--"])
+        else
+          _ -> %{}
+        end
     end
   end
 
