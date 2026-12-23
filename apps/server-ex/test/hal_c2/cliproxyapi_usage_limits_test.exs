@@ -960,6 +960,29 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     assert stored_references() == %{kept["secret"] => @reference}
   end
 
+  test "an old key that cannot be deleted is named in the log until it goes", %{
+    url: url,
+    dir: dir
+  } do
+    {:ok, hub} = Hubs.add(dir, %{"url" => url, "key" => @key})
+    path = key_path(dir, hub)
+    # A folder in the key's place: deleting it as a file fails for every user.
+    File.rm!(path)
+    File.mkdir!(path)
+
+    # The change itself is made.
+    log = ExUnit.CaptureLog.capture_log(fn -> assert :ok = Hubs.remove(dir, hub["id"]) end)
+    assert Hubs.list(dir) == []
+    assert log =~ "old management key could not be deleted from #{path}"
+
+    assert ExUnit.CaptureLog.capture_log(fn -> Hubs.forget_unnamed(dir) end) =~ path
+
+    File.rmdir!(path)
+    File.write!(path, @key)
+    refute ExUnit.CaptureLog.capture_log(fn -> Hubs.forget_unnamed(dir) end) =~ path
+    refute File.exists?(path)
+  end
+
   # A hub's key as Limits reads it, or why it has none.
   defp key(dir, id) do
     {_, key} = Hubs.read_key(dir, Hubs.get(dir, id))

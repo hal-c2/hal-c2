@@ -27,6 +27,8 @@ defmodule HalC2Plugins.CliProxyApi.Hubs do
 
   alias HalC2.Plugins.Host
 
+  require Logger
+
   @plugin "cliproxyapi"
 
   @doc """
@@ -165,7 +167,8 @@ defmodule HalC2Plugins.CliProxyApi.Hubs do
   @doc """
   Forgets every key file and secret reference no hub names, left by a change that was cut
   short or a reference that could not be dropped. One that still cannot be is left for the
-  next time. With a ledger that cannot be read nothing is forgotten.
+  next time, with a warning that names a key file still on disk. With a ledger that cannot
+  be read nothing is forgotten.
   """
   def forget_unnamed(dir) do
     with {:ok, hubs} <- read(dir) do
@@ -180,10 +183,21 @@ defmodule HalC2Plugins.CliProxyApi.Hubs do
       named = Enum.map(kept_here, &Path.basename(key_path(dir, key_name(&1))))
 
       with {:ok, files} <- File.ls(keys),
-           do: Enum.each(files -- named, &File.rm(Path.join(keys, &1)))
+           do: Enum.each(files -- named, &forget_file(Path.join(keys, &1)))
     end
 
     :ok
+  end
+
+  # The user may have moved this key to a vault to have no copy here.
+  defp forget_file(path) do
+    with {:error, reason} when reason != :enoent <- File.rm(path) do
+      Logger.warning(
+        "cliproxyapi: a hub's old management key could not be deleted from #{path}: " <>
+          "#{:file.format_error(reason)}. It is no longer used. Deleting it is tried again " <>
+          "at the next change of a hub and when the plugin starts."
+      )
+    end
   end
 
   defp key_name(hub), do: hub["keyFile"] || hub["id"]
