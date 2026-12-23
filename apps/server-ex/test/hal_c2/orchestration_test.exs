@@ -6077,6 +6077,43 @@ defmodule HalC2.OrchestrationTest do
       assert File.exists?("b.txt")
     end
 
+    # hal-c2/hal-c2#3082: a restore reads where every other thread took its checkpoints.
+    test "another thread's damaged checkpoint rows do not stop a restore", %{work: work} do
+      thread_id = launch_in(work, "write a.txt", "codex")
+      await_statuses(thread_id, ["completed"])
+      {:ok, _} = send_message(thread_id, "msg-user-2", "write b.txt")
+      await_statuses(thread_id, ["completed", "completed"])
+
+      :ok = HalC2.Shell.subscribe(self())
+      scope = &{"checkpoint-scope", "scope-other", &1}
+
+      {:ok, last} =
+        HalC2.Streams.commit("thread-other", :thread, [
+          {"thread", "thread-other", %{"s" => %{"id" => "thread-other", "title" => "Other"}}},
+          scope.(%{"s" => %{"cwd" => Path.join(work, "elsewhere"), "name" => "root"}}),
+          scope.(%{"s" => %{"name" => "main"}}),
+          scope.(%{"a" => %{"name" => "!"}})
+        ])
+
+      assert_receive {:hal_c2_shell, {:rows, _, [{"thread-other", _}]}}, 1_000
+
+      # The first is no patch, and the second leaves the append no text to add to.
+      for patch <- [~s({"s":"text"}), ~s({"s":{"name":1}})] do
+        {:ok, db} = Exqlite.Sqlite3.open(HalC2.Store.path())
+        sql = "UPDATE events SET patch = '#{patch}' WHERE seq = #{last - 1}"
+        :ok = Exqlite.Sqlite3.execute(db, sql)
+        :ok = Exqlite.Sqlite3.close(db)
+
+        ExUnit.CaptureLog.capture_log(fn ->
+          extra = %{"commandId" => "cmd-rollback-#{patch}"}
+          send(self(), {:rolled_back, rollback(thread_id, 1, extra)})
+        end)
+
+        assert_received {:rolled_back, {:ok, _}}
+        refute File.exists?(Path.join(work, "b.txt"))
+      end
+    end
+
     # More untracked repositories with no commit than a capture looks through: git
     # cannot stage the folder, for root too.
     defp unsaveable(work) do

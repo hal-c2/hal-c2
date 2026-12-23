@@ -744,12 +744,16 @@ defmodule HalC2.Orchestration.Rollback do
   # included) just to see where its checkpoints were taken. The log is
   # append-only, so nothing a snapshot holds is missing here.
   defp scope_cwds(thread_id) do
-    HalC2.Store.path()
+    path = HalC2.Store.path()
+
+    path
     |> HalC2.Store.reduce_stream(
       thread_id,
       0,
       %{},
       fn event, scopes ->
+        event = HalC2.Store.readable(event, scopes[event.entity], path, thread_id)
+
         cond do
           StreamState.void?(event) ->
             scopes

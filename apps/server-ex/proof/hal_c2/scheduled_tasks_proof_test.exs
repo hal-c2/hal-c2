@@ -86,11 +86,11 @@ defmodule HalC2.ScheduledTasksProofTest do
       "HalC2.ScheduledTasks state :path" =>
         "where the tasks are saved; the model keeps them across a crash without a file",
       "HalC2.ScheduledTasks.changeable/0" =>
-        "refuses a user's change while the saved tasks cannot be read, before it reaches any modelled call; the model has no file",
+        "refuses a user's change while the saved tasks cannot be read or written, before it reaches any modelled call; the model has no file",
       "HalC2.ScheduledTasks handle_call :changeable" => "the same refusal as changeable/0",
       "HalC2.ScheduledTasks handle_call :file_error" => @plain,
       "HalC2.ScheduledTasks state :file_error" =>
-        "why the saved tasks cannot be read; the model keeps its tasks without a file",
+        "why the saved tasks cannot be read or written; the model keeps its tasks without a file",
       "HalC2.ScheduledTasks state :loaded" =>
         "whether the saved tasks were taken in; the model's are always in memory, and the property checks taking them in late",
       "HalC2.ScheduledTasks state :unreadable" =>

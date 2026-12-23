@@ -215,3 +215,4 @@ BrowserDeviceToolbar 1.0 BrowserDeviceToolbar.qml
 BrowserResizeHandles 1.0 BrowserResizeHandles.qml
 DevicesPicker 1.0 DevicesPicker.qml
 AgentCue 1.0 AgentCue.qml
+AgentTally 1.0 AgentTally.qml

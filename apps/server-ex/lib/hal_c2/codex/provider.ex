@@ -701,7 +701,8 @@ defmodule HalC2.Codex.Provider do
   @doc """
   The launch arguments set on a Codex instance (`launchArgs`), split as a shell
   would. Every Codex process the MC starts for the instance takes them: its sessions
-  and this check after `app-server`, and `codex exec` those it has (`exec_args/1`).
+  and this check after `app-server`, and `codex exec` those it has (`exec_args/1`). Those of
+  a ChatGPT account HAL-C2 connects end with where its login is (`HalC2.Codex.Home.login_args/1`).
   """
   @spec launch_args(String.t() | nil) :: {:ok, [String.t()]} | {:error, String.t()}
   def launch_args(instance) do
@@ -716,7 +717,9 @@ defmodule HalC2.Codex.Provider do
           HalC2.Settings.instance_setting(instance, "launchArgs") || ""
       end
 
-    {:ok, apply_route_args(instance, OptionParser.split(configured))}
+    {:ok,
+     apply_route_args(instance, OptionParser.split(configured)) ++
+       HalC2.Codex.Home.login_args(instance)}
   rescue
     RuntimeError -> {:error, "the launch arguments in settings have a quote that is never closed"}
   end

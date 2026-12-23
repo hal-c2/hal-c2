@@ -28,6 +28,9 @@ A client that keeps a thread keeps three things with it.
   starts over. Without the handle a kept offset would be replayed against a log it did not come
   from, or against a copy that never held what is now asked for. Change `Wire.version/0`
   whenever trimming changes what a client stores.
+  A log with damaged rows has another handle too, one that names those rows: a client may have
+  applied them before they were damaged. A catch-up is never a replay there, because the MC reads
+  a damaged row as no change and a client would not know to.
 - **Window**: a long thread opens as its newest runs. The window's floor is a run ordinal; turn
   items, messages and nodes of earlier runs are not held, everything else is. Earlier runs arrive
   as pages when the client asks. The MC does not hold them in memory either

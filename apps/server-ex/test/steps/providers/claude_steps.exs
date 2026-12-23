@@ -424,8 +424,8 @@ defmodule HalC2.Steps.Providers.Claude do
 
   # Models as Claude Code 2.1.293 lists them at `initialize`: a `default` row naming the
   # model it resolves to, aliases with their canonical ids, a model the manifest does
-  # not know (Sonnet 5.5), and one it gates on a newer Claude Code than the fake's 2.1.0
-  # (Opus 5.5).
+  # not know (the made-up Nova 1), and one it gates on a newer Claude Code than the
+  # fake's 2.1.0 (Opus 5.5).
   @listed [
     %{
       "value" => "default",
@@ -468,6 +468,13 @@ defmodule HalC2.Steps.Providers.Claude do
       "supportedEffortLevels" => ~w(low medium high max),
       "supportsAdaptiveThinking" => true,
       "supportsAutoMode" => true
+    },
+    %{
+      "value" => "claude-nova-1",
+      "resolvedModel" => "claude-nova-1",
+      "displayName" => "Nova 1",
+      "supportsEffort" => true,
+      "supportedEffortLevels" => ~w(low medium high xhigh max)
     }
   ]
 
@@ -578,7 +585,8 @@ defmodule HalC2.Steps.Providers.Claude do
     assert [
              %{"slug" => "opus", "name" => "Opus 5.5", "isDefault" => true},
              %{"slug" => "sonnet", "name" => "Sonnet 5.5", "isDefault" => false},
-             %{"slug" => "claude-sonnet-4-6", "name" => "Sonnet 4.6", "isDefault" => false}
+             %{"slug" => "claude-sonnet-4-6", "name" => "Sonnet 4.6", "isDefault" => false},
+             %{"slug" => "claude-nova-1", "name" => "Nova 1", "isDefault" => false}
            ] = context.models
 
     context
@@ -618,7 +626,7 @@ defmodule HalC2.Steps.Providers.Claude do
 
   step "a listed model the manifest does not know offers only Claude Code's reasoning levels",
        context do
-    model = listed_model(context, "sonnet")
+    model = listed_model(context, "claude-nova-1")
     assert ~w(low medium high xhigh max) == choices(model, "effort")
     assert [%{"id" => "effort"}] = model["capabilities"]["optionDescriptors"]
     context
@@ -5335,11 +5343,12 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
-  # Upstream #34564. Neither model is in the manifest. Sonnet 5.5 runs with Sonnet 5's
-  # options (`HalC2.Claude.Provider.launch/3`), at its high effort; Haiku 5.5 extends no
-  # manifest model, so the steer names the effort it keeps: dropping it needs a new process.
+  # Upstream #34564. The turn runs at high effort, which the steer keeps: dropping it
+  # needs a new process. Haiku 5.5 needs Claude Code 2.1.293.
   step "a Claude turn is running on Claude Sonnet 5.5", context do
-    running_on(context, "claude-sonnet-5-5", [])
+    context
+    |> World.fake_providers(claude_version: "2.1.293")
+    |> running_on("claude-sonnet-5-5", [%{"id" => "effort", "value" => "high"}])
   end
 
   step "the user switches to Claude Haiku 5.5 and steers with \"what model are you?\"",
@@ -5356,8 +5365,8 @@ defmodule HalC2.Steps.Providers.Claude do
 
   step "the steer is answered by Claude Haiku 5.5", context do
     World.await_runs(context, @thread, ["completed"])
-    assert "I am claude-haiku-5-5" in World.replies(context, @thread)
-    assert flag_changes(context) == [%{"model" => "claude-haiku-5-5"}]
+    assert "I am claude-haiku-5-5[1m]" in World.replies(context, @thread)
+    assert flag_changes(context) == [%{"model" => "claude-haiku-5-5[1m]"}]
     assert :sys.get_state(context.runtime).session == context.first_session
     context
   end
