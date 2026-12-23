@@ -132,6 +132,9 @@ struct Shown {
     going: Option<ObjectId>,
 }
 
+/// What [`on_shown`] calls.
+type ShownHook = Rc<dyn Fn(&Engine)>;
+
 #[derive(Default)]
 struct RuntimeState {
     /// The config dir, the user's shell's, when there is one.
@@ -144,7 +147,7 @@ struct RuntimeState {
     /// While the loaders are given another layout: what they say on the way
     /// is not yet news ([`on_shown`]).
     choosing: Cell<bool>,
-    shown_hooks: RefCell<Vec<Rc<dyn Fn(&Engine)>>>,
+    shown_hooks: RefCell<Vec<ShownHook>>,
 }
 
 impl RuntimeState {
@@ -249,6 +252,16 @@ pub fn layout_failure(engine: &Engine) -> Option<String> {
         return None;
     }
     Some(loader_error(engine, loader)).filter(|why| !why.is_empty())
+}
+
+/// Why the last save of the user's files was refused, for a user with a shell
+/// of their own: their layout is then an earlier version, not the file they
+/// have. None once a save applies. A plugin's fault is not of a save: it is
+/// named by its address, and the user's files by their path in the config dir.
+pub fn refused_save(engine: &Engine) -> Option<String> {
+    let fault = engine.last_reload_error()?;
+    let dir = RuntimeState::of(engine).config_dir.borrow().clone()?;
+    (user_shell(&dir).is_some() && dir.join(&fault.file).exists()).then(|| fault.to_string())
 }
 
 /// Calls `f` after the first window's shell, or what it says of itself,

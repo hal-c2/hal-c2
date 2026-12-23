@@ -282,6 +282,8 @@ Feature: Appearance
 
     @desktop
     Scenario: The layouts are in the command palette
+      Given the HAL-C2 home has no shell layout of the user's
+      And the released app starts
       When the user runs "Change layout" from the palette
       Then the palette shows the "Change layout" submenu
       When the user chooses "Minimal"

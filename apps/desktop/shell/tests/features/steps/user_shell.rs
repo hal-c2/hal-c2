@@ -210,7 +210,14 @@ pub fn register(steps: &mut Steps) {
     );
     steps.step(
         "the user's shell layout file no longer loads",
-        |world, _, _| user_shell::save(world, Some(BROKEN)),
+        |world, _, _| {
+            user_shell::save(world, Some(BROKEN))?;
+            world.wait_within(
+                user_shell::PATIENCE,
+                |w| runtime::refused_save(w.engine()).is_some(),
+                |w| format!("the save to be refused; {}", user_shell::describe(w)),
+            )
+        },
     );
     steps.step("no layout is said not to have loaded", |world, _, _| {
         world.pump()?;

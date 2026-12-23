@@ -126,7 +126,6 @@ Feature: Keybindings
         | composer.stash               | mod+s               | outside a terminal         | aligned |
         | composer.previousWorktree    | mod+shift+l         | outside a terminal         | aligned |
         | preview.toggle               | mod+shift+j         | anywhere                   | aligned |
-        | shellLayout.back             | mod+alt+shift+b     | anywhere                   | aligned |
         | thread.jump.1                | mod+1               | anywhere                   | aligned |
         | thread.jump.2                | mod+2               | anywhere                   | aligned |
         | thread.jump.3                | mod+3               | anywhere                   | aligned |
@@ -143,6 +142,7 @@ Feature: Keybindings
         | composer.sendAlternate    | mod+enter       | in the composer while a turn runs | aligned |
         | composer.sendBackground   | mod+alt+enter   | in the composer of a new thread   | aligned |
         | thread.undo               | mod+z           | outside text fields and terminals | aligned |
+        | shellLayout.back          | mod+alt+shift+b | trying another layout             | aligned |
 
       # preview.refresh, focusUrl and the zoom keys act on the page in the in-app browser
       # (BrowserPanel), so only while it has the keyboard; elsewhere mod+= zooms the app.

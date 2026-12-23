@@ -1,6 +1,7 @@
 //! The layout as a state machine: layouts tried, kept and gone back from,
 //! the preference written elsewhere, the user's shell file written, broken
-//! and removed, windows opened and closed, and the app started again. Every
+//! and removed, a save of it refused, windows opened and closed, and the app
+//! started again. Every
 //! window always shows the layout tried or else the one kept, the built-in
 //! one in the place of one that does not load; only keeping one is saved,
 //! and the user's file is never touched.
@@ -43,6 +44,8 @@ enum Op {
     PressBack,
     Prefer(Option<&'static str>),
     Write(File),
+    /// Ljós refused the last save, or a later one applied.
+    Refuse(bool),
     OpenWindow,
     CloseWindow,
     Restart,
@@ -60,6 +63,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => Just(Op::PressBack),
         2 => proptest::sample::select(&PREFERRED[..]).prop_map(Op::Prefer),
         3 => file().prop_map(Op::Write),
+        2 => any::<bool>().prop_map(Op::Refuse),
         1 => Just(Op::OpenWindow),
         1 => Just(Op::CloseWindow),
         1 => Just(Op::Restart),
@@ -72,6 +76,7 @@ struct Model {
     kept: &'static str,
     trying: Option<&'static str>,
     failure: Option<&'static str>,
+    refused: bool,
     second: bool,
 }
 
@@ -109,10 +114,16 @@ impl Model {
         } else {
             id
         };
-        if self.trying != Some(id) {
-            self.trying = Some(id);
-            self.failure = None;
+        if self.trying == Some(id) {
+            return;
         }
+        if id == YOURS && self.refused && self.file != File::None {
+            self.trying = None;
+            self.failure = Some(YOURS);
+            return;
+        }
+        self.trying = Some(id);
+        self.failure = None;
     }
 
     fn back(&mut self) {
@@ -159,6 +170,7 @@ fn every_window_shows_the_layout_tried_or_kept_in_any_order() {
             kept: Model::read(kept),
             trying: None,
             failure: None,
+            refused: false,
             second: false,
         };
         let mut saved = json!(kept);
@@ -203,6 +215,10 @@ fn every_window_shows_the_layout_tried_or_kept_in_any_order() {
                     desk.write(file);
                     m.file = file;
                 }
+                Op::Refuse(refused) => {
+                    desk.refuse(refused);
+                    m.refused = refused;
+                }
                 Op::OpenWindow => {
                     controller::open_window(&desk.hub.engine, Some(SECOND));
                     desk.hub.advance(1);
@@ -219,6 +235,7 @@ fn every_window_shows_the_layout_tried_or_kept_in_any_order() {
                     drop(desk);
                     desk = site.start(m.file);
                     m.back();
+                    m.refused = false;
                     m.second = false;
                 }
             }

@@ -266,8 +266,23 @@ impl ShellLayouts {
         if self.trying == Some(id) {
             return;
         }
+        // Ljós keeps showing the last version of the user's shell that loads,
+        // which is not the file they mean.
+        if id == YOURS
+            && let Some(why) = runtime::refused_save(engine)
+        {
+            return self.give_back(engine, id, why);
+        }
         self.trying = Some(id);
         self.failure = None;
+        self.show(engine);
+    }
+
+    /// The layout `id`, asked for, does not load: the one kept is shown.
+    fn give_back(&mut self, engine: &Engine, id: &'static str, why: String) {
+        self.end_trial(engine);
+        let text = format!("You are back at the layout you had. {why}");
+        self.tell_failure(engine, Failure { id, why }, &text);
         self.show(engine);
     }
 
@@ -346,10 +361,7 @@ impl ShellLayouts {
                 }
             }
             Some(why) if self.trying.is_some() => {
-                self.end_trial(engine);
-                let text = format!("You are back at the layout you had. {why}");
-                self.tell_failure(engine, Failure { id: current, why }, &text);
-                return self.show(engine);
+                return self.give_back(engine, current, why);
             }
             // The user's own is the error overlay's to tell of.
             Some(why) if current != YOURS => {

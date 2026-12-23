@@ -12,7 +12,7 @@ use hal_c2_shell::controllers::shell_layouts::{BACK, PREFERENCE};
 use hal_c2_shell::json::Json;
 use hal_c2_shell::qml::Roots;
 use hal_c2_shell::runtime;
-use ljos::MapSource;
+use ljos::{MapSource, ReloadFault};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -149,6 +149,24 @@ impl Desk<'_> {
             .engine
             .set_component_source(self.site.sources[file as usize].clone());
         runtime::reload(&self.hub.engine);
+        self.hub.advance(1);
+    }
+
+    /// The last save of the user's shell file was refused, or a later one
+    /// applied: the shell shown stays the last that loaded, as Ljós has it.
+    pub fn refuse(&self, refused: bool) {
+        self.fault(refused.then_some("shell.qml"));
+    }
+
+    fn fault(&self, file: Option<&str>) {
+        let engine = &self.hub.engine;
+        engine.set_last_reload_error(file.map(|file| ReloadFault {
+            file: file.to_owned(),
+            line: 2,
+            column: 10,
+            message: "Nonsense is not a type".to_owned(),
+        }));
+        runtime::reloaded(engine);
         self.hub.advance(1);
     }
 
@@ -321,6 +339,45 @@ fn a_layout_that_does_not_load_gives_back_the_one_before_and_says_why() {
     // The next one that does clears it.
     desk.try_layout("terminal");
     assert_eq!(desk.state()["error"], Json::Null);
+}
+
+/// Ljós refuses such a save and goes on with the version before it, which is
+/// not what the user would get by choosing their layout.
+#[test]
+fn the_users_layout_is_not_tried_while_its_last_save_is_refused() {
+    let site = Site::new();
+    site.reset(File::Good, Some("minimal"));
+    let desk = site.start(File::Good);
+    desk.try_layout("terminal");
+    desk.refuse(true);
+    desk.try_layout("yours");
+    assert_eq!(desk.shown_in(MAIN), "minimal");
+    let state = desk.state();
+    assert_eq!(state["trying"], "");
+    assert_eq!(state["error"]["title"], "Your layout did not load");
+    let toasts = desk.toasts();
+    assert_eq!(toasts.len(), 1, "{toasts:?}");
+    assert_eq!(
+        toasts[0]["description"],
+        "You are back at the layout you had. shell.qml:2:10: Nonsense is not a type"
+    );
+
+    // Mended, it is tried as any other.
+    desk.refuse(false);
+    desk.try_layout("yours");
+    assert_eq!(desk.shown_in(MAIN), "mine");
+    assert_eq!(desk.state()["error"], Json::Null);
+}
+
+#[test]
+fn a_plugin_that_does_not_load_says_nothing_of_the_users_layout() {
+    let site = Site::new();
+    site.reset(File::Good, Some("minimal"));
+    let desk = site.start(File::Good);
+    desk.fault(Some("file:///cache/mc-plugins/weather/Panel.qml"));
+    desk.try_layout("yours");
+    assert_eq!(desk.shown_in(MAIN), "mine");
+    assert_eq!(desk.state()["trying"], "yours");
 }
 
 #[test]
