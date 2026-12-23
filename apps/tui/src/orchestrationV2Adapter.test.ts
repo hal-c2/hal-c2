@@ -15,11 +15,13 @@ import * as DateTime from "effect/DateTime";
 import {
   presentTuiShell,
   compactsRun,
+  drawnMessageText,
   presentTuiThread,
   waitsOnBackground,
   type TuiQueuedMessage,
   type TuiThreadExtras,
 } from "./orchestrationV2Adapter.ts";
+import { drawnPlanMarkdown } from "./proposedPlan.ts";
 
 const now = DateTime.makeUnsafe("2026-08-11T10:00:00.000Z");
 const projectId = ProjectId.make("project-1");
@@ -256,6 +258,72 @@ describe("orchestration V2 TUI presentation", () => {
     });
     // One recorded before the MC named the worker has no link.
     expect(notice({})?.payload).not.toHaveProperty("childThreadId");
+  });
+
+  describe("text that holds escape sequences", () => {
+    const DIRTY = "\x1b[31mred\x1b[0m\x07 \x1b]0;title\x07done";
+    const CLEAN = "red done";
+    const message = (role: "user" | "assistant", text: string) => ({
+      id: `${role}-message`,
+      threadId,
+      runId: null,
+      nodeId: null,
+      role,
+      text,
+      attachments: [],
+      streaming: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const present = (fields: Record<string, unknown>) =>
+      presentTuiThread({ ...projection(), ...fields } as never);
+
+    it("loses them from a reply, and keeps the user's own message as sent beside its drawn text", () => {
+      const { messages } = present({
+        messages: [message("user", DIRTY), message("assistant", DIRTY)],
+      });
+      expect(messages.map((entry) => entry.text)).toEqual([DIRTY, CLEAN]);
+      expect(messages.map(drawnMessageText)).toEqual([CLEAN, CLEAN]);
+    });
+
+    it("leaves nothing of one split over two pieces of a streamed reply", () => {
+      const reply = (text: string) =>
+        present({ messages: [message("assistant", text)] }).messages[0]!.text;
+      expect(reply("a \x1b]0;ti")).toBe("a ");
+      expect(reply("a \x1b]0;title\x07b \x1b[3")).toBe("a b ");
+      expect(reply("a \x1b]0;title\x07b \x1b[31mc")).toBe("a b c");
+    });
+
+    it("loses them from an error row", () => {
+      const base = projection();
+      const item = {
+        ...base.turnItems[0]!,
+        type: "error",
+        status: "failed",
+        failure: { class: "provider_error", code: "x", message: DIRTY, retryable: false },
+      };
+      const { activities } = present({
+        turnItems: [item],
+        visibleTurnItems: [{ ...base.visibleTurnItems[0]!, item }],
+      });
+      expect(JSON.stringify(activities)).toContain(CLEAN);
+      expect(JSON.stringify(activities)).not.toMatch(/\\u001b|\\u0007/);
+    });
+
+    it("draws a plan without them and implements it as written", () => {
+      const plan = {
+        id: "plan-1",
+        kind: "proposed_plan",
+        runId: null,
+        status: "active",
+        markdown: `# Plan\n${DIRTY}`,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const [proposed] = present({ plans: [plan] }).proposedPlans;
+      expect(proposed!.planMarkdown).toBe(`# Plan\n${DIRTY}`);
+      expect(drawnPlanMarkdown(proposed!)).toBe(`# Plan\n${CLEAN}`);
+    });
   });
 
   it("maps visible V2 turn items into timeline activities", () => {

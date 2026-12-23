@@ -58,6 +58,7 @@ defmodule HalC2.Steps.Threads do
   end
 
   step "{string} is pinned", %{args: [thread]} = context do
+    context = ensure_thread(context, thread)
     World.patch_thread(context, thread, %{"pinnedAt" => World.iso_from_now(-1000)})
   end
 
@@ -303,6 +304,411 @@ defmodule HalC2.Steps.Threads do
       )
     end)
 
+    context
+  end
+
+  # What held the thread open until now is that wait alone: it ends as its provider would
+  # end the command, and nothing asks for a sweep.
+  step "the agent's wait on CI ends", context do
+    drain_settlement(World.thread_id(context, "Ship checkout"))
+    assert World.row(context, "Ship checkout")["settledOverride"] == nil
+
+    World.put_entity(context, "Ship checkout", "turn-item", context.ci_wait, %{
+      "s" => %{"status" => "completed", "completedAt" => World.iso_from_now(0)}
+    })
+  end
+
+  # Its pull request merged during the turn, so only the subagent holds it open.
+  step "a thread whose turn ended while a subagent still worked", context do
+    thread = "Ship checkout"
+    run = "run-#{System.unique_integer([:positive])}"
+    item = "item-#{System.unique_integer([:positive])}"
+
+    context =
+      context
+      |> settings()
+      |> World.add_message(thread, "user", "Ship it", World.iso_from_now(-60_000))
+      |> World.add_run(thread, "running", World.iso_from_now(-59_000), %{"id" => run})
+      |> link(thread, 5)
+      |> World.put_entity(thread, "turn-item", item, %{
+        "s" => %{
+          "id" => item,
+          "threadId" => World.thread_id(context, thread),
+          "runId" => run,
+          "ordinal" => System.unique_integer([:positive, :monotonic]),
+          "type" => "subagent",
+          "status" => "running"
+        }
+      })
+      |> sync(thread, 5, %{"state" => "merged", "mergedAt" => World.iso_from_now(0)})
+      |> World.end_run(thread, run)
+
+    drain_settlement(World.thread_id(context, thread))
+    assert World.row(context, thread)["settledOverride"] == nil
+    Map.put(context, :recorded_subagent, {thread, item})
+  end
+
+  @doc "Ends the subagent `a thread whose turn ended while a subagent still worked` recorded."
+  def finish_recorded_subagent(%{recorded_subagent: {thread, item}} = context) do
+    World.put_entity(context, thread, "turn-item", item, %{
+      "s" => %{"status" => "completed", "completedAt" => World.iso_from_now(0)}
+    })
+  end
+
+  step "the thread is checked for settling at once, without waiting for the next sweep",
+       context do
+    {thread, _item} = context.recorded_subagent
+    World.await_row(World.thread_id(context, thread), &(&1["settledOverride"] == "settled"))
+    context
+  end
+
+  step "{string} has been snoozed for {int} days with no activity",
+       %{args: [thread, days]} = context do
+    at = World.iso_from_now(-World.days(days))
+
+    context
+    |> World.patch_thread(thread, %{"createdAt" => at})
+    |> World.add_message(thread, "user", "Ship it", at)
+    |> World.patch_thread(thread, %{
+      "snoozedAt" => at,
+      "snoozedUntil" => World.iso_from_now(World.days(1))
+    })
+  end
+
+  step ~r/^the user (?<how>wakes|pins) "(?<thread>Ship checkout)"$/,
+       %{args: [how, thread]} = context do
+    type = if how == "wakes", do: "thread.unsnooze", else: "thread.pin"
+    organize(context, thread, type)
+  end
+
+  step "the snooze of {string} ends", %{args: [thread]} = context do
+    World.patch_thread(context, thread, %{"snoozedUntil" => World.iso_from_now(-1_000)})
+  end
+
+  # The wake is moved into the past, as if the time had gone by. A pin alone keeps a
+  # thread active, so one woken by its pin is unpinned first.
+  step "it settles only after a further day with no activity", context do
+    thread = "Ship checkout"
+
+    context =
+      if World.thread(context, thread)["pinnedAt"],
+        do: organize(context, thread, "thread.unpin"),
+        else: context
+
+    field =
+      if World.thread(context, thread)["snoozedUntil"],
+        do: "snoozedUntil",
+        else: "lastSnoozeWakeAt"
+
+    woke = &World.patch_thread(context, thread, %{field => World.iso_from_now(-&1 * 3_600_000)})
+
+    woke.(23)
+    :ok = Settlement.sweep()
+    drain_settlement(World.thread_id(context, thread))
+    assert World.row(context, thread)["settledOverride"] == nil
+
+    woke.(25)
+    :ok = Settlement.sweep()
+    drain_settlement(World.thread_id(context, thread))
+    assert World.row(context, thread)["settledOverride"] == "settled"
+    context
+  end
+
+  # The agent is in a turn, its thread linked to a pull request the host has open. Each
+  # read of the host tells the test (`await_read/2`).
+  step "the agent ran gh pr merge or close, or the glab equivalent", context do
+    context
+    |> on_github()
+    |> merging(5, %{})
+    |> Map.put(:shell_commands, ["gh pr close 5", "glab mr merge 5", "gh pr merge 5 --squash"])
+  end
+
+  step "the thread is linked to an open merge request", context do
+    merging(context, 7, %{
+      "host" => "gitlab.com",
+      "url" => "https://gitlab.com/acme/shop/-/merge_requests/7"
+    })
+  end
+
+  step "the thread is linked to an open pull request on Forgejo", context do
+    merging(context, 7, %{
+      "host" => "codeberg.org",
+      "url" => "https://codeberg.org/acme/shop/pulls/7"
+    })
+  end
+
+  step "the agent runs {string} and the command ends", %{args: [command]} = context do
+    run_command(context, command)
+  end
+
+  @doc """
+  Runs each of the shell commands `the agent ran gh pr merge or close, ...` names, the
+  host having merged the pull request by the end of the last, whose read is left for the
+  scenario to await.
+  """
+  def end_commands(%{shell_commands: commands} = context) do
+    {last, others} = List.pop_at(commands, -1)
+
+    for command <- others do
+      run_command(context, command)
+      await_read(context, command)
+    end
+
+    host_answers(%{"state" => "merged", "mergedAt" => World.iso_from_now(0)})
+    run_command(context, last)
+  end
+
+  step ~r/^the (?:pull|merge) request is read fresh before the run ends$/, context do
+    await_read(context, "the command")
+    assert World.latest_run(context, "Ship checkout")["status"] == "running"
+    context
+  end
+
+  step "the thread settles as soon as its turn ends", context do
+    World.complete_codex_turn(context, "Ship checkout")
+
+    World.await_row(
+      World.thread_id(context, "Ship checkout"),
+      &(&1["settledOverride"] == "settled")
+    )
+
+    context
+  end
+
+  # A sweep has just read the branch, so the MC holds that its pull request is open.
+  step "the thread's branch has an open pull request that is not linked to it", context do
+    Mc.ensure(HalC2.PullRequests.Branches)
+
+    context =
+      context
+      |> settings()
+      |> on_github()
+      |> branch_pull("OPEN")
+      |> World.patch_thread("Ship checkout", %{"branch" => "feature/tax"})
+
+    :ok = Settlement.sweep()
+    reads = length(World.cli_calls(context, ""))
+    assert reads > 0
+    :ok = Settlement.sweep()
+    assert length(World.cli_calls(context, "")) == reads
+    assert World.row(context, "Ship checkout")["settledOverride"] == nil
+    context
+  end
+
+  step "the agent merges it with gh pr merge and the turn ends", context do
+    context =
+      context
+      |> World.running_turn("Ship checkout")
+      |> branch_pull("MERGED")
+      |> run_command("gh pr merge --squash")
+
+    World.complete_codex_turn(context, "Ship checkout")
+    Map.put(context, :turn_ended, System.monotonic_time(:millisecond))
+  end
+
+  step "the branch's pull request is read fresh", context do
+    World.await_row(
+      World.thread_id(context, "Ship checkout"),
+      &(&1["settledOverride"] == "settled")
+    )
+
+    assert World.cli_calls(context, "--head feature/tax") != []
+    Map.put(context, :settled_after, System.monotonic_time(:millisecond) - context.turn_ended)
+  end
+
+  step "the thread settles within two seconds of its turn ending", context do
+    assert context.settled_after < 2_000
+    context
+  end
+
+  # One of each kind: a subagent the provider started itself, and a delegated task.
+  step "its agent starts a subagent thread or delegates a task", context do
+    context = context |> settings() |> World.running_turn("Cart totals")
+    {_, runtime} = World.codex_runtime(context, "Cart totals")
+
+    native = %{
+      "threadId" => runtime.native_thread_id,
+      "turnId" => runtime.turn.native_turn_id,
+      "item" => %{
+        "type" => "collabAgentToolCall",
+        "id" => "collab-1",
+        "tool" => "spawnAgent",
+        "prompt" => "Check the totals",
+        "senderThreadId" => runtime.native_thread_id,
+        "receiverThreadIds" => ["native-child-1"],
+        "status" => "inProgress",
+        "agentsStates" => %{}
+      }
+    }
+
+    World.codex_notify(context, "Cart totals", "item/started", native)
+
+    {:ok, %{"childThreadId" => delegated}} =
+      World.mcp_tool(context, "Cart totals", "delegate_task", %{
+        "task" => "say Checked",
+        "mode" => "async"
+      })
+
+    [%{"childThreadId" => started}] =
+      World.await_value(context, "Cart totals", fn state ->
+        case Enum.filter(
+               HalC2.StreamState.list(state, "subagent"),
+               &(&1["origin"] != "app_owned" and &1["childThreadId"] != nil)
+             ) do
+          [] -> nil
+          found -> found
+        end
+      end)
+
+    Map.merge(context, %{children: [started, delegated], native_subagent: native})
+  end
+
+  step "the new thread is not pinned", context do
+    for id <- context.children, do: assert(World.await_row(id, & &1)["pinnedAt"] == nil)
+    context
+  end
+
+  step "{string} stays pinned", %{args: [thread]} = context do
+    assert World.row(context, thread)["pinnedAt"] != nil
+    context
+  end
+
+  # The parent hears the delegated task's result in a turn of its own before the user
+  # settles it. Until then its idle subagents stay as they are.
+  step "the new thread settles once {string} settles and the new thread is idle",
+       %{args: [thread]} = context do
+    ended =
+      Map.update!(
+        context.native_subagent,
+        "item",
+        &Map.merge(&1, %{
+          "status" => "completed",
+          "agentsStates" => %{
+            "native-child-1" => %{"status" => "completed", "message" => "They add up"}
+          }
+        })
+      )
+
+    World.codex_notify(context, thread, "item/completed", ended)
+    World.complete_codex_turn(context, thread)
+
+    # The result's text has the fake Codex hold the turn that reads it open.
+    World.await_thread(context, thread, fn state ->
+      match?(
+        %{"ordinal" => 2, "status" => "running"},
+        HalC2.Projection.Shell.latest_run(HalC2.StreamState.list(state, "run"))
+      )
+    end)
+
+    World.complete_codex_turn(context, thread)
+
+    World.await_thread(context, thread, fn state ->
+      not Enum.any?(
+        HalC2.StreamState.list(state, "run"),
+        &(&1["status"] in ~w(preparing starting running queued))
+      ) and
+        Enum.all?(HalC2.StreamState.list(state, "subagent"), fn task ->
+          task["status"] == "completed" and
+            get_in(task, ["completionDelivery", "state"]) != "pending"
+        end)
+    end)
+
+    # The provider's own subagent has no run in its thread; the delegated one's is over.
+    idle? = &(&1["activityRunStatus"] == nil and &1["status"] in ~w(idle completed))
+    for id <- context.children, do: World.await_row(id, idle?)
+    :ok = Settlement.sweep()
+    for id <- context.children, do: assert(World.await_row(id, idle?)["settledOverride"] == nil)
+
+    context = organize(context, thread, "thread.settle")
+    for id <- context.children, do: World.await_row(id, &(&1["settledOverride"] == "settled"))
+    context
+  end
+
+  # The subagent's branch is one a sweep of an ordinary thread would look up.
+  step "{string} has an idle subagent thread", %{args: [thread]} = context do
+    World.github_remote(context, World.project(context, "shop").root, "acme/shop")
+    context = context |> settings() |> World.fake_cli() |> ensure_thread(thread)
+
+    context
+    |> World.create_thread("Check totals")
+    |> World.patch_thread("Check totals", %{
+      "branch" => "feature/tax",
+      "lineage" => %{
+        "parentThreadId" => World.thread_id(context, thread),
+        "relationshipToParent" => "subagent",
+        "rootThreadId" => World.thread_id(context, thread)
+      }
+    })
+    |> World.add_run("Check totals", "completed")
+    |> tap(fn context ->
+      :ok = Settlement.sweep()
+      assert World.row(context, "Check totals")["settledOverride"] == nil
+    end)
+  end
+
+  # On its own, after days without activity; nothing says so to its subagent's thread.
+  step "{string} settles", %{args: [thread]} = context do
+    at = World.iso_from_now(-World.days(4))
+
+    context =
+      context
+      |> World.patch_thread(thread, %{"createdAt" => at})
+      |> World.add_message(thread, "user", "Add them up", at)
+
+    :ok = Settlement.sweep()
+    World.await_row(World.thread_id(context, thread), &(&1["settledOverride"] == "settled"))
+    context
+  end
+
+  step "{string} is settled by the user while settling on its own is off",
+       %{args: [thread]} = context do
+    context
+    |> write_settings(%{
+      "sidebarAutoSettleOnMerge" => false,
+      "sidebarAutoSettleAfterDays" => nil
+    })
+    |> organize(thread, "thread.settle")
+  end
+
+  step "the subagent thread settles", context do
+    World.await_row(
+      World.thread_id(context, "Check totals"),
+      &(&1["settledOverride"] == "settled")
+    )
+
+    context
+  end
+
+  step "no pull request is looked up for the subagent thread", context do
+    assert World.cli_calls(context) == []
+    context
+  end
+
+  # The host's answer changes between the link's last read and the settle.
+  step "thread {string} is linked to pull request {int}, which merges as the thread is settled",
+       %{args: [thread, number]} = context do
+    host_answers(%{"state" => "open"})
+
+    context =
+      context |> settings() |> on_github() |> ensure_thread(thread) |> link(thread, number)
+
+    Mc.ensure({HalC2.PullRequests.Sync, interval: nil})
+    :ok = HalC2.PullRequests.Sync.sweep()
+    assert [%{"snapshot" => %{"state" => "open"}}] = pull_requests(context, thread)
+    host_answers(%{"state" => "merged", "mergedAt" => World.iso_from_now(0)})
+    context
+  end
+
+  step "{string} shows pull request {int} as merged", %{args: [thread, number]} = context do
+    row =
+      World.await_row(World.thread_id(context, thread), fn row ->
+        Enum.any?(
+          row["pullRequests"] || [],
+          &(&1["number"] == number and &1["snapshot"]["state"] == "merged")
+        )
+      end)
+
+    assert row["settledOverride"] == "settled"
     context
   end
 
@@ -6409,6 +6815,102 @@ defmodule HalC2.Steps.Threads do
     context
   end
 
+  defp ensure_thread(context, thread) do
+    if context.threads[thread], do: context, else: World.create_thread(context, thread)
+  end
+
+  defp organize(context, thread, type) do
+    {{:ok, _}, context} =
+      World.dispatch(context, %{"type" => type, "threadId" => World.thread_id(context, thread)})
+
+    :ok = HalC2.Streams.flush_shell(World.thread_id(context, thread))
+    :ok = GenServer.call(HalC2.Shell, :sync)
+    context
+  end
+
+  # "Ship checkout" in a turn of its agent's, linked to pull request `number`, which the
+  # sync has read as open.
+  defp merging(context, number, link) do
+    host_answers(%{"state" => "open"})
+
+    context =
+      context
+      |> settings()
+      |> World.running_turn("Ship checkout")
+      |> link("Ship checkout", number, link)
+
+    Mc.ensure({HalC2.PullRequests.Sync, interval: nil})
+    :ok = HalC2.PullRequests.Sync.sweep()
+    context = Map.put(context, :reading, number)
+    await_read(context, "the link")
+    drain_reads()
+    context
+  end
+
+  # The project "shop" on GitHub, where none of its pull requests is in a stack.
+  defp on_github(context) do
+    World.github_remote(context, World.project(context, "shop").root, "acme/shop")
+    World.cli_rules(context, [%{"args" => ["stacks?pull_request="], "stdout" => []}])
+  end
+
+  # What every pull request host answers from now on; each read tells the test.
+  defp host_answers(answer) do
+    test = self()
+
+    World.put_app_env(:pull_request_reader, fn refs ->
+      send(test, {:pull_requests_read, Enum.map(refs, & &1["number"])})
+      Map.new(refs, &{&1, Map.put(answer, "title", "PR #{&1["number"]}")})
+    end)
+  end
+
+  defp await_read(%{reading: number}, after_what) do
+    assert_receive {:pull_requests_read, [^number]},
+                   5_000,
+                   "pull request #{number} was not read after #{after_what}"
+  end
+
+  defp drain_reads do
+    receive do
+      {:pull_requests_read, _} -> drain_reads()
+    after
+      0 -> :ok
+    end
+  end
+
+  # The agent runs `command` in its turn, as its provider reports it.
+  defp run_command(context, command) do
+    id = "cmd-#{System.unique_integer([:positive])}"
+    item = %{"type" => "commandExecution", "id" => id, "command" => command}
+    World.codex_notify(context, "Ship checkout", "item/started", %{"item" => item})
+
+    World.codex_notify(context, "Ship checkout", "item/completed", %{
+      "item" => Map.merge(item, %{"status" => "completed", "exitCode" => 0})
+    })
+  end
+
+  # The branch's latest pull request, and the repository's only open one while open.
+  defp branch_pull(context, state) do
+    at = if state == "MERGED", do: World.iso_from_now(0)
+
+    entry = %{
+      "number" => 5,
+      "url" => "https://github.com/acme/shop/pull/5",
+      "state" => state,
+      "headRefName" => "feature/tax",
+      "mergedAt" => at,
+      "closedAt" => at
+    }
+
+    World.cli_rules(context, [
+      %{"args" => ["pr list", "--head feature/tax"], "stdout" => [entry]},
+      %{
+        "repository" => "acme/shop",
+        "stdin" => ["PullRequestListOpen"],
+        "pulls" => if(state == "OPEN", do: [entry], else: [])
+      }
+    ])
+  end
+
   defp pull_requests(context, thread),
     do: HalC2.Projection.PullRequests.of(World.thread(context, thread))
 
@@ -6417,17 +6919,20 @@ defmodule HalC2.Steps.Threads do
   defp wait_on_ci(context, thread) do
     id = "item-#{System.unique_integer([:positive])}"
 
-    World.put_entity(context, thread, "turn-item", id, %{
+    context
+    |> World.put_entity(thread, "turn-item", id, %{
       "s" => %{
         "id" => id,
         "threadId" => World.thread_id(context, thread),
         "runId" => context.recorded_turn,
+        "ordinal" => System.unique_integer([:positive, :monotonic]),
         "type" => "command_execution",
         "status" => "running",
         "input" => "gh run watch --exit-status",
         "awaited" => true
       }
     })
+    |> Map.put(:ci_wait, id)
   end
 
   # Until Settlement has acted on every row the shell has sent it, and the row shows
@@ -6508,19 +7013,24 @@ defmodule HalC2.Steps.Threads do
     do:
       Map.merge(a, b, fn _, x, y -> if is_map(x) and is_map(y), do: deep_merge(x, y), else: y end)
 
-  defp link(context, thread, number) do
+  defp link(context, thread, number, fields \\ %{}) do
     id = World.thread_id(context, thread)
 
     {:ok, _} =
-      HalC2.Orchestration.dispatch(%{
-        "type" => "thread.pull-request.link",
-        "threadId" => id,
-        "host" => "github.com",
-        "repository" => "acme/shop",
-        "number" => number,
-        "url" => "https://github.com/acme/shop/pull/#{number}",
-        "source" => "manual"
-      })
+      HalC2.Orchestration.dispatch(
+        Map.merge(
+          %{
+            "type" => "thread.pull-request.link",
+            "threadId" => id,
+            "host" => "github.com",
+            "repository" => "acme/shop",
+            "number" => number,
+            "url" => "https://github.com/acme/shop/pull/#{number}",
+            "source" => "manual"
+          },
+          fields
+        )
+      )
 
     World.await_row(id, &(&1["pullRequests"] != nil and &1["pullRequests"] != []))
     context

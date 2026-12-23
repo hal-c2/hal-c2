@@ -24,7 +24,7 @@ defmodule HalC2.Projection.Shell do
   # (`HalC2.ThreadMove`). `plugin` marks a thread a plugin started (`HalC2.Plugins.Host`).
   # `watchesStoppedAt` is when the user's Stop ended its watches (`HalC2.PullRequests.Wakes`).
   @optional_fields ~w(linkedPullRequest branchPullRequest activeOrderKey autoSettleDisabledAt historyOrigin
-                     moving movedTo plugin watchesStoppedAt)
+                     lastSnoozeWakeAt moving movedTo plugin watchesStoppedAt)
 
   @spec thread_shell(StreamState.t(), StreamState.t() | Timeline.resolve() | nil) :: map
   def thread_shell(%StreamState{} = state, source \\ nil) do

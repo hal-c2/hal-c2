@@ -3302,8 +3302,15 @@ defmodule HalC2.Orchestration.Delegation do
   defp target(thread, nil), do: {:ok, thread["modelSelection"]}
 
   defp target(thread, target) do
-    providers = HalC2.Settings.providers_for(thread["projectId"])
     inherited = thread["modelSelection"] || %{}
+
+    providers =
+      HalC2.Environment.providers_for_targets(
+        thread["projectId"],
+        [target],
+        inherited["instanceId"]
+      )
+
     driver = target["driverKind"]
 
     with {:ok, instance} <-

@@ -180,12 +180,23 @@ defmodule HalC2.Settings.ModelPreferences do
     end
   end
 
-  @doc "The slugs the user hid for the provider instance `provider` in `settings`."
-  @spec hidden(map, String.t()) :: [String.t()]
-  def hidden(settings, provider) do
-    case preferences(settings)[provider] do
-      %{"hiddenModels" => hidden} when is_list(hidden) -> hidden
-      _ -> []
-    end
+  @doc """
+  The user's slugs for the provider instance `provider` in `settings`: those they hid, their
+  favourites, and the order they put models in (one it leaves out follows).
+  """
+  @spec of(map, String.t()) :: %{
+          hidden: [String.t()],
+          favorites: [String.t()],
+          order: [String.t()]
+        }
+  def of(settings, provider) do
+    entry = if is_map(preferences(settings)[provider]), do: preferences(settings)[provider]
+    list = &if(is_list(entry[&1]), do: entry[&1], else: [])
+
+    %{
+      hidden: list.("hiddenModels"),
+      favorites: for(f <- favorites(settings), f["provider"] == provider, do: f["model"]),
+      order: list.("modelOrder")
+    }
   end
 end

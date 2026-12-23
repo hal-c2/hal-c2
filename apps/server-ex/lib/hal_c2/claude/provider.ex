@@ -786,7 +786,9 @@ defmodule HalC2.Claude.Provider do
   end
 
   defp run_version(path) do
-    case System.cmd(path, ["--version"], stderr_to_stdout: true) do
+    env = HalC2.Subprocess.Env.overlay()
+
+    case System.cmd(path, ["--version"], stderr_to_stdout: true, env: env) do
       {output, 0} -> {:ok, version_token(output) || "unknown"}
       # A program that cannot be executed at all (a launcher whose interpreter
       # is gone) fails before it can say anything: an empty failure is the OS's.

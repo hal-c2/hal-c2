@@ -1108,7 +1108,11 @@ defmodule HalC2.Acp.Catalog do
       spawn_monitor(fn ->
         result =
           try do
-            Exile.stream(cmd, env: env, stderr: :redirect_to_stdout, ignore_epipe: true)
+            Exile.stream(cmd,
+              env: HalC2.Subprocess.Env.overlay(env),
+              stderr: :redirect_to_stdout,
+              ignore_epipe: true
+            )
             |> Enum.reduce_while({[], 0, nil}, fn
               {:exit, status}, {out, size, _} ->
                 {:cont, {out, size, status}}

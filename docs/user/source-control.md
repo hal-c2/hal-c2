@@ -65,6 +65,9 @@ export HAL_C2_BITBUCKET_API_TOKEN="your-token"
 The access token takes precedence if both are configured. Restart the server after changing these
 variables.
 
+To publish a repository to Bitbucket, the token also needs the repository admin permission
+(`admin:repository:bitbucket` for an API token), which Bitbucket asks for to create one.
+
 ### Azure DevOps
 
 Install [Azure CLI](https://learn.microsoft.com/en-us/cli/azure/), add the DevOps extension, and sign in:
@@ -88,6 +91,10 @@ working in the folder, they stay, and you can retry once it has ended.
 For a local Git repository without a remote, **Publish Repository** creates a hosted repository,
 adds it as `origin`, and pushes your commits. If there are no commits yet, it creates the remote;
 make your first commit before pushing.
+
+Put an organization, a GitLab group, or an Azure DevOps project before the name to publish there,
+as in `acme/notes`. Bitbucket always needs `workspace/repository`. If the first push fails, the
+repository already exists and is your checkout's remote: push again rather than publishing again.
 
 Publishing asks for the host, then the repository name and its visibility, and shows a summary to
 confirm before anything is created. A host that is not installed or signed in says how to fix it
@@ -139,6 +146,8 @@ same review again posts only the rest.
 
 GitHub, GitLab, and Azure DevOps support auto-merge while checks are outstanding. GitHub also
 supports approving waiting fork workflows and opening a revert pull request for a merged change.
+Approving covers the commit you were shown: if the author pushes in the meantime, nothing more is
+approved, so look at the new changes and approve again.
 
 GitHub sharing is off by default. In Settings › Connections › GitHub sharing (Environments on mobile), choose
 **Read PRs** or **Read and act** for each environment you trust to share GitHub access.

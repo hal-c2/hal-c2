@@ -1,5 +1,6 @@
 defmodule HalC2.EnvironmentProvidersTest do
   use ExUnit.Case, async: false
+  import HalC2.Test.Shell, only: [sh: 1]
 
   @moduletag :tmp_dir
   @fake_codex Path.expand("../support/fake_codex.py", __DIR__)
@@ -85,5 +86,77 @@ defmodule HalC2.EnvironmentProvidersTest do
 
     refute Map.has_key?(codex(), "displayName")
     refute Map.has_key?(codex(), "accentColor")
+  end
+
+  describe "the providers for an agent's targets" do
+    # OpenCode, whose command was missing at its last probe and is there now, beside a
+    # healthy Grok. Each logs the messages its agent reads.
+    setup %{tmp_dir: dir} do
+      on_exit(fn -> for id <- ~w(opencode grok), do: HalC2.Acp.forget(id) end)
+
+      {:ok, _} =
+        HalC2.Settings.update(fn settings ->
+          Map.put(
+            settings,
+            "providers",
+            Map.new(~w(opencode grok), fn id ->
+              {id, %{"enabled" => true, "binaryPath" => Path.join(dir, id)}}
+            end)
+          )
+        end)
+
+      agent(dir, "grok")
+      HalC2.Acp.reload("grok")
+      HalC2.Acp.reload("opencode")
+      agent(dir, "opencode")
+      refute status("grok") == "error"
+      assert status("opencode") == "error"
+      %{grok: probes(dir, "grok")}
+    end
+
+    test "a failed one they name is probed once more, and no other", %{tmp_dir: dir, grok: grok} do
+      targets = [%{"providerInstanceId" => "opencode"}, %{"driverKind" => "opencode"}, nil]
+      providers = HalC2.Environment.providers_for_targets(nil, targets, "grok")
+
+      assert Enum.find(providers, &(&1["instanceId"] == "opencode"))["status"] == "ready"
+      assert probes(dir, "opencode") == 1
+
+      # Healthy now, so naming it again probes nothing.
+      HalC2.Environment.providers_for_targets(nil, targets, "grok")
+      assert probes(dir, "opencode") == 1
+      assert probes(dir, "grok") == grok
+    end
+
+    test "one they do not name, or that is switched off, is left alone", %{tmp_dir: dir} do
+      HalC2.Environment.providers_for_targets(nil, [nil, %{"driverKind" => "grok"}], "grok")
+      assert status("opencode") == "error"
+
+      {:ok, _} =
+        HalC2.Settings.update(&put_in(&1, ["providers", "opencode", "enabled"], false))
+
+      HalC2.Environment.providers_for_targets(nil, [nil], "opencode")
+      assert probes(dir, "opencode") == 0
+    end
+
+    defp status(id),
+      do: Enum.find(HalC2.Environment.providers(), &(&1["instanceId"] == id))["status"]
+
+    defp agent(dir, id) do
+      File.write!(Path.join(dir, id), """
+      #!/bin/sh
+      if [ "$1" = --version ]; then echo 9.9.9; exit; fi
+      export FAKE_ACP_TRACE=#{sh(Path.join(dir, id <> ".jsonl"))}
+      exec python3 -u #{sh(Path.expand("../support/fake_acp.py", __DIR__))} "$@"
+      """)
+
+      File.chmod!(Path.join(dir, id), 0o755)
+    end
+
+    defp probes(dir, id) do
+      case File.read(Path.join(dir, id <> ".jsonl")) do
+        {:ok, log} -> length(String.split(log, "session/new")) - 1
+        {:error, :enoent} -> 0
+      end
+    end
   end
 end
