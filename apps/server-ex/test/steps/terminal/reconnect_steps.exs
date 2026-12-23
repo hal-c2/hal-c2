@@ -700,12 +700,12 @@ defmodule HalC2.Steps.Terminal.Reconnect do
   # A title of over 9 MiB, more than a history keeps. No client reads it: the MC's save
   # of the terminal says when it is printed.
   step "the history limit cuts through a long window title command followed by {string}",
-       %{args: ["OK" = text]} = context do
+       %{args: ["OK"]} = context do
     {_, context} = Terminal.open!(context)
     title = "yes 'window title' | head -n 750000 | tr '\\n' ' '"
     command = "printf '\\033]0;'; #{title}; printf '\\aO''K\\n'\n"
     context = Terminal.write(context, "default", command)
-    Terminal.await_persisted(context, context.terminal, line(text), 20_000)
+    Terminal.await_persisted(context, context.terminal, ~r/OK\r?\n/, 20_000)
     context
   end
 

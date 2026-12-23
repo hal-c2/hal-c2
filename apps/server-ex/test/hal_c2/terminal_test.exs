@@ -437,21 +437,6 @@ defmodule HalC2.TerminalTest do
       await_output("still-here")
     end
 
-    test "an attach is sent no more history than it asks for", %{input: input} do
-      assert {:ok, %{"status" => "running"}} = Terminal.attach(input, self())
-      {:ok, nil} = Terminal.write(Map.put(input, "data", "seq 2000; echo la''st\n"))
-      await_output("last")
-      attach = fn limit -> Terminal.attach(Map.put(input, "maxHistoryBytes", limit), self()) end
-
-      {:ok, %{"history" => whole, "sequence" => sequence}} = Terminal.attach(input, self())
-      assert {:ok, %{"history" => newest, "sequence" => ^sequence}} = attach.(1_000)
-      assert byte_size(newest) in 900..1_000
-      assert String.ends_with?(whole, newest)
-
-      for nonsense <- [0, -1, 1.5, "512", nil, %{}],
-          do: assert({:ok, %{"history" => ^whole}} = attach.(nonsense))
-    end
-
     # The error an attach's failed start produces reaches the attacher once:
     # as the plain event the attach handler sends, not again as a capture.
     test "a shell that cannot start tells the attaching pid its error once", %{input: input} do
@@ -466,6 +451,21 @@ defmodule HalC2.TerminalTest do
       assert message =~ "No shell found"
       refute_received {:hal_c2_terminal_attach, ^key, %{"type" => "error"}}
       refute_received {:hal_c2_terminal, ^key, %{"type" => "error"}}
+    end
+
+    test "an attach is sent no more history than it asks for", %{input: input} do
+      assert {:ok, %{"status" => "running"}} = Terminal.attach(input, self())
+      {:ok, nil} = Terminal.write(Map.put(input, "data", "seq 2000; echo la''st\n"))
+      await_output("last")
+      attach = fn limit -> Terminal.attach(Map.put(input, "maxHistoryBytes", limit), self()) end
+
+      {:ok, %{"history" => whole, "sequence" => sequence}} = Terminal.attach(input, self())
+      assert {:ok, %{"history" => newest, "sequence" => ^sequence}} = attach.(1_000)
+      assert byte_size(newest) in 900..1_000
+      assert String.ends_with?(whole, newest)
+
+      for nonsense <- [0, -1, 1.5, "512", nil, %{}],
+          do: assert({:ok, %{"history" => ^whole}} = attach.(nonsense))
     end
 
     test "a shell runs commands, resizes, clears, and reports its exit", %{input: input} do

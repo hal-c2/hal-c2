@@ -48,10 +48,10 @@ defmodule HalC2.Terminal do
   @excluded_env_prefixes ~w(HAL_C2_ VITE_ RELEASE_)
   @appimage_env ~w(APPIMAGE APPDIR ARGV0 OWD)
   @appimage_search_paths ~w(PATH LD_LIBRARY_PATH XDG_DATA_DIRS GSETTINGS_SCHEMA_DIR)
-  # An encrypted home (eCryptfs) allows file names of at most 143 bytes, other
-  # filesystems 255, up to which older MCs named a history after its ids.
-  @max_file_name 143
-  @max_older_file_name 255
+  # Older MCs named a history after its ids up to what most filesystems allow; an
+  # encrypted home (eCryptfs) allows 143 bytes.
+  @max_file_name 255
+  @max_history_name 143
   @hashed_prefix "terminal-hashed_"
   # A terminal opened again from its saved scrollback starts with at most what a
   # client replays; a running one keeps up to `History`'s `max_bytes`.
@@ -1227,7 +1227,7 @@ defmodule HalC2.Terminal do
   defp legacy_log(thread_id) do
     name = String.replace(thread_id, ~r/[^a-zA-Z0-9._-]/, "_") <> ".log"
 
-    if thread_id =~ @owns_legacy_log and byte_size(name) <= @max_older_file_name,
+    if thread_id =~ @owns_legacy_log and byte_size(name) <= @max_file_name,
       do: terminals_path(name)
   end
 
@@ -1320,7 +1320,7 @@ defmodule HalC2.Terminal do
 
   # The ids are in the file name so that the name alone says whose scrollback it is.
   # Ids too long for that are hashed, with the terminal's id in a file beside it.
-  defp history_path(thread_id, terminal_id, max_name \\ @max_file_name) do
+  defp history_path(thread_id, terminal_id, max_name \\ @max_history_name) do
     name = "terminal_#{encode_id(thread_id)}_#{encode_id(terminal_id)}.log"
 
     if byte_size(name) <= max_name,
@@ -1329,7 +1329,7 @@ defmodule HalC2.Terminal do
   end
 
   defp older_path(thread_id, terminal_id),
-    do: history_path(thread_id, terminal_id, @max_older_file_name)
+    do: history_path(thread_id, terminal_id, @max_file_name)
 
   defp hashed_history?(path), do: String.starts_with?(Path.basename(path), @hashed_prefix)
   defp id_path(path), do: Path.rootname(path, ".log") <> ".id"
