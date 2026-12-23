@@ -30,7 +30,7 @@ var groups = ["App", "Agents", "Code", "Connections", "Plugins"];
 var sections = [
     { to: "/settings/general", label: "General", group: "App", icon: "settings", brick: "GeneralSettings", rows: Rows.general,
       keywords: "project grouping auto-resume snooze limited threads auto-settle merged inactive notifications time format response streaming whitespace diff layout proactive panels skills slash rich text composer collapse send shortcut follow-up provider update checks continue restarts origin worktree add project unpin archive delete confirmation quit text generation model legacy plan context window sidebar" },
-    { to: "/settings/snooze-options", label: "Snooze options", brick: "SnoozeOptionsSettings", requires: "snoozeOptions",
+    { to: "/settings/snooze-options", label: "Snooze options", group: "App", icon: "alarm-clock", brick: "SnoozeOptionsSettings", requires: "snoozeOptions",
       detail: "The times a thread can be snoozed until",
       keywords: "snooze options choices presets times wake later remind reset defaults" },
     { to: "/settings/diagnostics", label: "Diagnostics", brick: "DiagnosticsSettings", under: "/settings/general",
