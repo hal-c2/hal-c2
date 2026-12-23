@@ -448,14 +448,15 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
 
   # Upstream #36360: a successful Claude or Pi handoff completes the old run and starts its continuation.
   # Upstream #24545: a handoff that worked marked the old run as interrupted by the provider.
-  @backlog @mc @shared
+  @backlog-tui @backlog-desktop @backlog-mobile @mc @shared
   Scenario: A handoff that worked does not show the old run as interrupted
     When the agent of "caller" hands off to a worktree on new branch "feature/x" with a continuation prompt
     And the continuation starts in the worktree
     Then the thread does not show the run before the handoff as interrupted
+
   # Upstream #27588: an agent's clone took the two-minute deadline of a clone a client waits on,
   # and its failure did not say it had timed out.
-  @backlog @mc
+  @mc
   Scenario: An agent's clone is not cut off after two minutes
     Given the agent of "caller" clones a repository that takes five minutes to transfer
     Then the clone keeps running until git finishes

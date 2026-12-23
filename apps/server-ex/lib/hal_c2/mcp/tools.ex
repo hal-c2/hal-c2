@@ -193,6 +193,16 @@ defmodule HalC2.Mcp.Tools do
     end
   end
 
+  def begin_call("hal_c2_project_clone", args, %{thread_id: id} = caller) when is_binary(id) do
+    case caller_row(caller) do
+      {:ok, me} ->
+        clone_wait(HalC2.Mcp.Tools.Projects.begin_clone(args, Map.put(caller, :row, me)))
+
+      error ->
+        {:done, error}
+    end
+  end
+
   def begin_call(name, args, caller), do: {:done, call(name, args, caller)}
 
   # `HalC2.Pump` matches messages by tag, so a local wait consumes `:hal_c2_stream`
@@ -212,6 +222,9 @@ defmodule HalC2.Mcp.Tools do
       {:receive, tags, timeout, next} -> {:receive, tags, timeout, {:delegate_wait, next}}
     end
   end
+
+  def step({:clone_wait, clone}, event),
+    do: clone_wait(HalC2.Mcp.Tools.Projects.step_clone(clone, event))
 
   def step({:thread_wait, tw_state}, _event) do
     try do
@@ -245,6 +258,11 @@ defmodule HalC2.Mcp.Tools do
   def step({:remote_thread_wait, rw}, :timeout) do
     timeout_remote_thread_wait(rw)
   end
+
+  defp clone_wait({:receive, tags, timeout, clone}),
+    do: {:receive, tags, timeout, {:clone_wait, clone}}
+
+  defp clone_wait({:done, _answer} = done), do: done
 
   @doc "Runs a tool: `{:ok, result}` or `{:error, code, message}` (`OrchestratorMcpFailure`)."
   # An agent outside any thread acts as no thread: it reaches the tools that name what
@@ -282,6 +300,9 @@ defmodule HalC2.Mcp.Tools do
   # Delegated tasks belong to their caller thread (`HalC2.Orchestration.Delegation`).
   def call("delegate_task", args, %{thread_id: id} = caller) when is_binary(id),
     do: HalC2.Pump.run(__MODULE__, {:call, "delegate_task", args, caller})
+
+  def call("hal_c2_project_clone", args, %{thread_id: id} = caller) when is_binary(id),
+    do: HalC2.Pump.run(__MODULE__, {:call, "hal_c2_project_clone", args, caller})
 
   def call("task_status", %{"taskId" => id}, caller),
     do:

@@ -2,6 +2,7 @@ defmodule HalC2.McpTest do
   use ExUnit.Case, async: false
 
   alias HalC2.{Orchestration, StreamState}
+  alias HalC2.Test.CloneGate
 
   @moduletag :tmp_dir
   @fake_codex Path.expand("../support/fake_codex.py", __DIR__)
@@ -755,6 +756,28 @@ defmodule HalC2.McpTest do
     refute text =~ "not a git repository"
   end
 
+  test "a run the user stops after its handoff is still interrupted, its continuation held" do
+    {caller, tool} = caller("wait for it")
+
+    assert {:ok, %{"continuation" => %{"status" => "scheduled"}}} =
+             tool.("hal_c2_worktree_handoff", %{
+               "branch" => "feature/stopped",
+               "startFromOrigin" => false,
+               "continuationPrompt" => "carry on"
+             })
+
+    [run, _] = runs(await_statuses(caller, ["running", "queued"]))
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => caller,
+        "runId" => run["id"]
+      })
+
+    await_statuses(caller, ["interrupted", "queued"])
+  end
+
   test "an agent renames and pins its thread, and links its pull requests" do
     {caller, tool} = caller("wait for it")
 
@@ -1499,9 +1522,99 @@ defmodule HalC2.McpTest do
 
   defp own_thread(id), do: id |> current() |> StreamState.get("thread") |> Map.fetch!(id)
 
-  # A running thread of the project and a function calling tools as its agent.
   defp thread_row(id), do: StreamState.get(current(id), "thread")[id]
 
+  describe "an agent's clone" do
+    setup %{dir: dir} do
+      on_exit(CloneGate.git_config(%{"protocol.ext.allow" => "always"}))
+
+      on_exit(fn ->
+        for key <- [:clone_timeout, :agent_clone_timeout, :acp_max_wait_ms],
+            do: Application.delete_env(:hal_c2, key)
+      end)
+
+      port = CloneGate.listen()
+      bare = CloneGate.repo(dir, %{"README.md" => "hi\n"})
+      dest = Path.join(dir, "checkout")
+
+      %{
+        dest: dest,
+        clone: %{
+          "remoteUrl" => CloneGate.transport_url(port, "clone", bare),
+          "destinationPath" => dest
+        }
+      }
+    end
+
+    test "outlasts the limit of a clone a client waits on", %{dest: dest, clone: clone} do
+      {_caller, tool} = caller("wait for it")
+      Application.put_env(:hal_c2, :clone_timeout, 300)
+      agent = Task.async(fn -> tool.("hal_c2_project_clone", clone) end)
+      gate = CloneGate.await("clone")
+
+      # Started later, so the agent's is past the limit once this one is.
+      assert {:error, %{"detail" => detail}} =
+               HalC2.SourceControl.clone(%{clone | "destinationPath" => dest <> "-client"})
+
+      assert detail =~ "timed out"
+      CloneGate.release(gate, "ok")
+      assert {:ok, %{"cwd" => ^dest}} = Task.await(agent, 30_000)
+      assert File.read!(Path.join(dest, "README.md")) == "hi\n"
+    end
+
+    test "that never ends is stopped, saying it timed out", %{dest: dest, clone: clone} do
+      {_caller, tool} = caller("wait for it")
+      Application.put_env(:hal_c2, :agent_clone_timeout, 300)
+
+      assert {:error, error} = tool.("hal_c2_project_clone", clone)
+      assert error =~ "timed out"
+      refute File.exists?(dest)
+    end
+
+    # A provider over ACP drops a tool call after a minute.
+    test "that outlasts its tool call goes on, and its end wakes the thread", %{
+      dest: dest,
+      clone: clone
+    } do
+      start_supervised!(HalC2.Orchestration.Wake)
+      Application.put_env(:hal_c2, :acp_max_wait_ms, 0)
+      fake = Path.expand("../support/fake_acp.py", __DIR__)
+      Application.put_env(:hal_c2, :acp_commands, %{"opencode" => ["python3", "-u", fake]})
+      on_exit(fn -> Application.delete_env(:hal_c2, :acp_commands) end)
+      on_opencode = %{"modelSelection" => %{"instanceId" => "opencode", "model" => "m"}}
+
+      for {verdict, outcome, said} <- [
+            {"no such repository", "failed", "has failed: "},
+            {"ok", "completed", "has finished. It is in #{dest}"}
+          ] do
+        caller = launch("wait for it", on_opencode)
+        await_statuses(caller, ["running"])
+        await_row(caller)
+        tool = tool(caller, "opencode")
+
+        assert {:ok, %{"status" => "running", "cwd" => ^dest, "note" => note}} =
+                 tool.("hal_c2_project_clone", clone)
+
+        assert note =~ "A message in this thread says when"
+        CloneGate.release(CloneGate.await("clone"), verdict)
+        :ok = HalC2.Orchestration.Wake.drain()
+
+        state = await_statuses(caller, ["running", "queued"])
+        [run, queued] = runs(state)
+        message = StreamState.get(state, "message")[queued["userMessageId"]]
+        assert message["text"] =~ said
+        assert message["createdBy"] == "system"
+        assert message["originRunId"] == run["id"]
+
+        assert %{"source" => %{"kind" => "background_task"}, "outcome" => ^outcome} =
+                 message["notification"]
+
+        assert File.exists?(dest) == (verdict == "ok")
+      end
+    end
+  end
+
+  # A running thread of the project and a function calling tools as its agent.
   defp caller(text, overrides \\ %{}) do
     thread_id = launch(text, overrides)
     await_statuses(thread_id, ["running"])
@@ -1509,8 +1622,8 @@ defmodule HalC2.McpTest do
     {thread_id, tool(thread_id)}
   end
 
-  defp tool(thread_id) do
-    %{authorization: auth} = HalC2.Mcp.server(thread_id, "codex")
+  defp tool(thread_id, instance \\ "codex") do
+    %{authorization: auth} = HalC2.Mcp.server(thread_id, instance)
 
     fn name, arguments ->
       request = %{
@@ -1575,15 +1688,21 @@ defmodule HalC2.McpTest do
   defp runs(state), do: state |> StreamState.list("run") |> Enum.sort_by(& &1["ordinal"])
 
   # Waits until the thread's runs, in order, have these statuses.
+  # Subscribes once: each subscription sends the thread's state, so one per look would
+  # answer itself forever.
   defp await_statuses(thread_id, statuses) do
     :ok = HalC2.Streams.subscribe(thread_id, self(), nil)
+    statuses(thread_id, statuses)
+  end
+
+  defp statuses(thread_id, statuses) do
     state = current(thread_id)
 
     if Enum.map(runs(state), & &1["status"]) == statuses do
       state
     else
       receive do
-        {:hal_c2_stream, ^thread_id, _} -> await_statuses(thread_id, statuses)
+        {:hal_c2_stream, ^thread_id, _} -> statuses(thread_id, statuses)
       after
         5_000 ->
           flunk(

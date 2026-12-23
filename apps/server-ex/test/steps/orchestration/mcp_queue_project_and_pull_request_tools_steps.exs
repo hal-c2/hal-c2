@@ -11,6 +11,7 @@ defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
   import ExUnit.Assertions
 
   alias HalC2.StreamState
+  alias HalC2.Test.CloneGate
   alias HalC2.Test.Mc.World
 
   @long String.duplicate("x", 20_000)
@@ -704,6 +705,50 @@ defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
     context
   end
 
+  # A client's clone, started after the agent's and given up on, is the receipt that its
+  # two minutes (here a fraction of a second) have passed while the agent's still runs.
+  step "the agent of {string} clones a repository that takes five minutes to transfer",
+       %{args: [caller]} = context do
+    ExUnit.Callbacks.on_exit(CloneGate.git_config(%{"protocol.ext.allow" => "always"}))
+    context = Map.put(context, :gate_port, CloneGate.listen())
+    World.put_app_env(:clone_timeout, 300)
+
+    slow = gated_clone(context, "slow")
+
+    clone =
+      Task.async(fn -> World.mcp_tool(context, caller, "hal_c2_project_clone", slow) end)
+
+    gate = CloneGate.await("slow")
+
+    assert {:error, %{"detail" => detail}} =
+             HalC2.SourceControl.clone(gated_clone(context, "client"))
+
+    assert detail =~ "timed out"
+    Map.merge(context, %{cloner: caller, clone: slow["destinationPath"], cloning: {clone, gate}})
+  end
+
+  step "the clone keeps running until git finishes", context do
+    {clone, gate} = context.cloning
+    assert Task.yield(clone, 0) == nil
+    CloneGate.release(gate, "ok")
+    assert {:ok, %{"cwd" => cwd}} = Task.await(clone, 30_000)
+    assert cwd == context.clone
+    assert File.read!(Path.join(cwd, "README.md")) == "slow\n"
+    context
+  end
+
+  step "a clone that does time out fails saying it timed out", context do
+    World.put_app_env(:agent_clone_timeout, 300)
+    stuck = gated_clone(context, "stuck")
+
+    assert {:error, "orchestration_error", message} =
+             World.mcp_tool(context, context.cloner, "hal_c2_project_clone", stuck)
+
+    assert message =~ "timed out"
+    refute File.exists?(stuck["destinationPath"])
+    context
+  end
+
   # --- worktrees -------------------------------------------------------------------
 
   step("the agent of {string} asks for its worktree status", %{args: [caller]} = context,
@@ -833,6 +878,44 @@ defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
     assert StreamState.get(state, "message")[queued["userMessageId"]]["text"] ==
              "carry on in the worktree"
 
+    context
+  end
+
+  # The agent ends its turn after the handoff, as its tool tells it to; the fake one does
+  # so once it is steered.
+  step "the continuation starts in the worktree", context do
+    assert {:ok, %{"worktreePath" => path}} = context.mcp_result
+    [before, _continuation] = World.runs(context, "caller") |> Enum.sort_by(& &1["ordinal"])
+    assert before["status"] == "running"
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(
+        World.message_command(context, "caller", "end the turn", %{
+          "dispatchMode" => %{"type" => "steer_active", "targetRunId" => before["id"]}
+        })
+      )
+
+    World.await_thread(context, "caller", fn state ->
+      run = Enum.max_by(StreamState.list(state, "run"), & &1["ordinal"])
+      run["id"] != before["id"] and run["status"] == "completed"
+    end)
+
+    assert %{"cwd" => ^path} =
+             context
+             |> World.codex_requests("turn/start")
+             |> Enum.find(&match?([%{"text" => "carry on in the worktree"} | _], &1["input"]))
+
+    Map.put(context, :run_before, before["id"])
+  end
+
+  step "the thread does not show the run before the handoff as interrupted", context do
+    state = World.state(context, "caller")
+    assert StreamState.get(state, "run")[context.run_before]["status"] == "completed"
+
+    # Neither the run's own entries nor a notice in the thread say it was cut off.
+    items = StreamState.list(state, "turn-item")
+    assert Enum.any?(items, &(&1["runId"] == context.run_before))
+    assert for(i <- items, i["status"] in ~w(interrupted cancelled failed), do: i) == []
     context
   end
 
@@ -1430,6 +1513,17 @@ defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
 
     if ids != [], do: World.await_row(List.last(ids), & &1)
     context
+  end
+
+  # The arguments of a clone whose transfer waits at the gate `name`.
+  defp gated_clone(context, name) do
+    bare =
+      CloneGate.repo(HalC2.Test.Mc.tmp_dir(context.mc, "repos"), %{"README.md" => name <> "\n"})
+
+    %{
+      "remoteUrl" => CloneGate.transport_url(context.gate_port, name, bare),
+      "destinationPath" => Path.join(HalC2.Test.Mc.tmp_dir(context.mc, "clones"), name)
+    }
   end
 
   defp tool(context, caller, name, arguments \\ %{}),

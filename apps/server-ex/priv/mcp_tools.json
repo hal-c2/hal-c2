@@ -2142,7 +2142,7 @@
   },
   {
     "name": "hal_c2_project_clone",
-    "description": "Clone a repository using the app's source-control service. This only clones; register the returned cwd with hal_c2_project_create. An existing destination is not adopted or removed on failure.",
+    "description": "Clone a repository using the app's source-control service. This only clones; register the returned cwd with hal_c2_project_create. An existing destination is not adopted or removed on failure. A clone may take up to 50 minutes; one that outlasts this call answers status \"running\", and a message in this thread says how it ended.",
     "inputSchema": {
       "type": "object",
       "properties": {
