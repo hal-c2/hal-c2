@@ -660,10 +660,29 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     |> open(number, %{"headRefOid" => head, "updatedAt" => "2026-09-05T00:00:00Z"})
   end
 
-  # The pull request's head moves on the host while the list still shows the one before.
+  # A commit on top of the pull request's head, on the host while the list still shows
+  # the one before.
   step "\#{int} is pushed again before {string} lists it", %{args: [number, @id]} = context do
-    push_head(context, number, %{"src/limits.ts" => @limits <> "export const later = 1;\n"})
+    source = context.source
+    World.git!(source, ["checkout", "-q", "--detach", context.heads[number]])
+    files = %{"src/limits.ts" => @limits <> "export const later = 1;\n"}
+    World.commit!(source, files, "Pull request #{number}, pushed again")
+    World.git!(source, ["push", "-q", "origin", "HEAD:refs/pull/#{number}/head"])
     context
+  end
+
+  # As above, with the new head in place of the old one, whose history has it no more.
+  step "\#{int} is force-pushed before {string} lists it", %{args: [number, @id]} = context do
+    files = %{"src/limits.ts" => @limits <> "export const later = 1;\n"}
+    Map.put(context, :unlisted_head, push_head(context, number, files))
+  end
+
+  step "the host lists the head \#{int} was force-pushed to", %{args: [number]} = context do
+    head = context.unlisted_head
+
+    context
+    |> put_in([:heads, number], head)
+    |> open(number, %{"headRefOid" => head, "updatedAt" => "2026-09-04T00:00:00Z"})
   end
 
   # The new head is on the pull request's branch, which is what GitHub lists, while
@@ -2505,6 +2524,17 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   step "the review of \#{int} is failed saying {string}", %{args: [number, why]} = context do
     {review, context} = await_review(context, number, &(&1["status"] == "failed"))
     assert String.ends_with?(review["error"], why), "the review says #{inspect(review["error"])}"
+    Map.put(context, :review, review)
+  end
+
+  step "the review of \#{int} is failed as the host does not serve the approved commit",
+       %{args: [number]} = context do
+    {review, context} = await_review(context, number, &(&1["status"] == "failed"))
+    head = String.slice(context.heads[number], 0, 7)
+
+    assert review["error"] =~
+             "is not at its head commit #{head}, which could not be fetched by its id either"
+
     Map.put(context, :review, review)
   end
 
