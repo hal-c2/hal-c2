@@ -100,7 +100,7 @@ defmodule HalC2.Terminal do
       {pid, cwd} ->
         # Closed meanwhile (`close_idle/2`, another client): attached as if it had been,
         # once the lease of a start is given back.
-        with {:ok, nil} <- attach_to(pid, input, cwd, subscriber),
+        with :closed <- attach_to(pid, input, cwd, subscriber),
              do: attach(asked, subscriber)
     end
   end
@@ -109,15 +109,17 @@ defmodule HalC2.Terminal do
     case running_attach_env(input) do
       # A shell that exited may start again here, in a worktree removed since.
       {:ok, input} ->
-        attach = fn -> call(pid, {:attach, input, subscriber}) end
+        attach = fn -> ask(pid, {:attach, input, subscriber}) end
 
-        if is_binary(cwd) and call(pid, {:starts?, input}) == true,
-          do: starting(input, cwd, attach),
-          else: attach.()
+        case is_binary(cwd) and ask(pid, {:starts?, input}) do
+          true -> starting(input, cwd, attach)
+          false -> attach.()
+          :closed -> :closed
+        end
 
       # Only starting a shell needs the provider: a running one can still be attached.
       {:error, _} = refused ->
-        call(pid, {:attach_running, input, subscriber, refused})
+        ask(pid, {:attach_running, input, subscriber, refused})
     end
   end
 
@@ -150,9 +152,9 @@ defmodule HalC2.Terminal do
          do: starting(input, cwd, fn -> start_session(input, {:restart, input}) end)
   end
 
-  # A start that reaches a terminal as it closes is for the next one.
+  # A start that finds a terminal which closes before it answers is for the next one.
   defp start_session(input, message) do
-    with {:ok, nil} <- call(ensure(input), message), do: start_session(input, message)
+    with :closed <- ask(ensure(input), message), do: start_session(input, message)
   end
 
   # A shell starts holding its worktree's (else its folder's) lease, its folder checked
@@ -317,10 +319,8 @@ defmodule HalC2.Terminal do
   end
 
   defp lookup(thread_id, terminal_id) do
-    case Registry.lookup(@registry, {thread_id, terminal_id}) do
-      [{pid, _}] -> pid
-      [] -> nil
-    end
+    # Never a dead one the registry still lists, which an attach would find again.
+    GenServer.whereis(via(thread_id, terminal_id))
   end
 
   defp via(thread_id, terminal_id), do: {:via, Registry, {@registry, {thread_id, terminal_id}}}
@@ -337,6 +337,14 @@ defmodule HalC2.Terminal do
 
     :exit, {:normal, _} ->
       {:ok, nil}
+  end
+
+  # For a caller that goes on with the next terminal: `:closed` when this one was gone
+  # already, or closed before it answered.
+  defp ask(pid, message) do
+    GenServer.call(pid, message, @call_timeout)
+  catch
+    :exit, {reason, _} when reason in [:noproc, :normal] -> :closed
   end
 
   # A `providerInstanceId` runs the shell as that provider does: the instance's

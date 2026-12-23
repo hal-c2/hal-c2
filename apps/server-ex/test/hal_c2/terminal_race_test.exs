@@ -402,6 +402,70 @@ defmodule HalC2.TerminalRaceTest do
       assert session(input) != pid
     end
 
+    # The open is held between finding the terminal and calling it (#3965's review).
+    test "an open whose terminal closed once it was found starts a new shell", %{input: input} do
+      input = prompt(input)
+      pid = session(input)
+      supervisor = Process.whereis(HalC2.Terminal.Supervisor)
+      :sys.suspend(supervisor)
+      open = asking(fn -> Terminal.open(input) end, :start_child)
+      :erlang.suspend_process(open.pid)
+      :sys.resume(supervisor)
+      # The supervisor has answered with the running terminal.
+      :sys.get_state(supervisor)
+      assert close_idle(input) == :closed
+      :erlang.resume_process(open.pid)
+
+      assert {:ok, %{"status" => "running", "history" => history}} = Task.await(open)
+      assert history =~ "ready$ "
+      assert session(input) != pid
+    end
+
+    # It closes on the attach's first question, and is gone for the attach itself.
+    test "an attach whose terminal closes as it asks starts a new shell", %{input: input} do
+      input = prompt(input)
+      pid = session(input)
+      attach = attach_to_closing(input)
+      assert {:ok, %{"status" => "running", "history" => history}} = Task.await(attach)
+      assert history =~ "ready$ "
+      assert session(input) != pid
+    end
+
+    test "a resumed attach whose terminal closes as it asks is told so", %{input: input} do
+      input = prompt(input)
+      attach = attach_to_closing(Map.put(input, "resume", true))
+      assert {:closed, %{"type" => "closed"}} = Task.await(attach)
+      assert Terminal.running(input["threadId"]) == []
+    end
+
+    defp attach_to_closing(input) do
+      test = self()
+      pid = session(input)
+      :sys.suspend(pid)
+      send(pid, {:"$gen_call", {test, make_ref()}, {:close, false}})
+      attach = asking(fn -> Terminal.attach(input, test) end, :starts?)
+      :sys.resume(pid)
+      attach
+    end
+
+    # A task running `fun`, once it has sent its call named `request`.
+    defp asking(fun, request) do
+      task =
+        Task.async(fn ->
+          receive do: (:go -> fun.())
+        end)
+
+      pid = task.pid
+      :erlang.trace(pid, true, [:send])
+      send(pid, :go)
+
+      assert_receive {:trace, ^pid, :send, {:"$gen_call", _, call}, _}
+                     when elem(call, 0) == request
+
+      :erlang.trace(pid, false, [:send])
+      task
+    end
+
     # A `ps` that says it was asked and answers once `go` is there.
     defp hold_ps(dir) do
       ps = Path.join(dir, "ps")
