@@ -45,6 +45,7 @@ defmodule HalC2.Subprocess do
   """
 
   alias Exile.Process, as: Proc
+  alias HalC2.AgentSandbox.Shim
   alias HalC2.Subprocess.Durable
   alias HalC2.Subprocess.Orphans
   alias HalC2.Subprocess.Priority
@@ -213,10 +214,14 @@ defmodule HalC2.Subprocess do
   defp contained(cmd, opts, nil), do: {:ok, cmd, opts}
 
   # A review's sandbox closes with its lease (`HalC2.ReviewSandbox`): a program launched
-  # after that would open its egress listener again, so it is refused instead.
+  # after that would open its egress listener again, so it is refused instead. Its shims
+  # are resolved here, where the user's mise answers for them and not the review's.
   defp contained(cmd, opts, %{review: true} = spec) do
-    with {:ok, endpoint} <- HalC2.AgentSandbox.Proxy.listen_review(spec.hosts, spec.thread_id),
-         do: contained_in(cmd, opts, %{spec | endpoint: endpoint})
+    with {:ok, launch} <- without_shims(cmd, Enum.to_list(opts[:env] || []), spec),
+         {:ok, endpoint} <- HalC2.AgentSandbox.Proxy.listen_review(spec.hosts, spec.thread_id) do
+      spec = %{spec | endpoint: endpoint, readable: Enum.uniq(spec.readable ++ launch.readable)}
+      contained_in(launch.argv, Keyword.put(opts, :env, launch.env), spec)
+    end
   end
 
   # The proxy listener the program goes out through stays open while the process that
@@ -232,6 +237,12 @@ defmodule HalC2.Subprocess do
 
     contained_in(cmd, opts, spec)
   end
+
+  defp without_shims(cmd, env, spec) when is_list(cmd),
+    do: Shim.resolve(cmd, env, [spec.workspace | spec.writable])
+
+  # Not known before the launch: a shim it names finds no configuration in the review.
+  defp without_shims(cmd, env, _spec), do: {:ok, %{argv: cmd, env: env, readable: []}}
 
   # How `systemd-run --user`, which starts an agent's scope outside the sandbox, finds
   # the user manager.

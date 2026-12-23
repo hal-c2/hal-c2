@@ -253,7 +253,9 @@ defmodule HalC2.ProviderCli do
   defp ran(%{cli: cli} = started, name), do: if(name(cli) == name, do: started)
   defp ran(nil, _name), do: nil
 
-  defp ahead(path, cli, name) do
+  @doc "`path` with the folder of `cli` ahead of any other that has a `name`."
+  @spec ahead(String.t(), String.t(), String.t()) :: String.t()
+  def ahead(path, cli, name) do
     dir = Path.dirname(cli)
 
     {before, rest} =
@@ -470,7 +472,10 @@ defmodule HalC2.ProviderCli do
          do: existing(Path.join(HalC2.Paths.user_home(), ".local/bin/mise"))
   end
 
-  defp dispatcher?(path), do: dispatchers?(Path.dirname(path))
+  @doc "Whether `path` is one of Omarchy's dispatchers, which run the next CLI on the PATH."
+  @spec dispatcher?(String.t()) :: boolean
+  def dispatcher?(path), do: dispatchers?(Path.dirname(path))
+
   defp dispatchers?(dir), do: String.ends_with?(String.trim_trailing(dir, "/"), @dispatchers)
 
   # --- checking -----------------------------------------------------------------------
