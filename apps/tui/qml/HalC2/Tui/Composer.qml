@@ -347,6 +347,16 @@ Item {
                 flexGrow: 1
                 height: 1
                 focus: dock.showAnswer && Shell.state.mode === "userInput"
+                // Undo brings back erased text: Ctrl+Z, or Ctrl+_ as most terminals send
+                // the field's own Ctrl+-.
+                keyBindings: [
+                    { name: "z", ctrl: true, action: "undo" },
+                    { name: "_", ctrl: true, action: "undo" },
+                    // Setting bindings drops the one-line field's own Enter.
+                    { name: "return", action: "submit" },
+                    { name: "kpenter", action: "submit" },
+                    { name: "linefeed", action: "submit" }
+                ]
                 placeholderText: "Type your own answer, or leave blank to use the selected option"
                 placeholderColor: Theme.colors.dim
                 color: Theme.colors.text

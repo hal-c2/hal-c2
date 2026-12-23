@@ -164,7 +164,12 @@ export interface ComposerOptions {
   /** How the picker's hint spells the chord that runs `action` there (keymap.json included); null when none does. */
   readonly selectKey?: (action: string) => string | null;
   /** The agent's open question (not set aside), which the composer answers. */
-  readonly question?: () => { readonly visibleOptions: number; readonly primary: string } | null;
+  readonly question?: () => {
+    readonly visibleOptions: number;
+    readonly primary: string;
+    /** Enter would answer the question shown; the button is dim otherwise. */
+    readonly ready: boolean;
+  } | null;
   /** Attachment chips carry an 8×3 preview (the terminal draws inline images). */
   readonly inlineImages?: boolean;
   readonly palette?: Palette;
@@ -1381,7 +1386,9 @@ export function createComposer(options: ComposerOptions): Composer {
         showOptions,
         primary: answering
           ? styled(
-              chunk(`▸ ${question?.primary ?? "Submit answer"}`, { fg: palette.accent }),
+              chunk(`▸ ${question?.primary ?? "Submit answer"}`, {
+                fg: question?.ready === false ? palette.dim : palette.accent,
+              }),
               chunk(" ⏎", { fg: palette.dim }),
             )
           : working

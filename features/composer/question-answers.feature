@@ -307,7 +307,7 @@ Feature: Answering the agent's questions from the composer
 
   # Upstream #23626: Enter moved past an unanswered question, and the last question could then
   # never be submitted.
-  @shared @backlog-tui @priority-high
+  @shared @priority-high
   Scenario: Enter does not move past an unanswered question
     Given the agent asked "Which database?" and "Which cache?" in one request
     And the composer is empty
@@ -464,7 +464,7 @@ Feature: Answering the agent's questions from the composer
 
   # Upstream #34855: review comment chips added to a pending question answer dropped their file,
   # line range, comment text and diff when submitted.
-  @shared @backlog-tui @priority-high
+  @shared @priority-high
   Scenario: Review comments attached to a question answer reach the agent with their full text
     Given the agent is waiting on an answer to a pending question
     And the user adds a review comment on "src/auth.ts" lines 10 to 14 to the answer
@@ -472,14 +472,14 @@ Feature: Answering the agent's questions from the composer
     Then the agent receives the file path, line range, comment text and diff lines of that review comment
 
   # Upstream #35574: a question answer restored with undo is no longer sent twice.
-  @shared @backlog-tui @priority-high
+  @shared @priority-high
   Scenario: Undo restores an answer without leaving a second copy
     Given the user types an answer and chooses an option instead
     When the user restores the text with Undo and submits it
     Then the thread draft no longer contains that answer
 
   # Upstream #35897: answer history no longer shows provider context from review comments.
-  @shared @backlog-tui @priority-high
+  @shared @priority-high
   Scenario: Answer history distinguishes review context from typed text
     Given the user submits a review comment with an answer containing literal XML
     When the user reads the answer in history

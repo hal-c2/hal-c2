@@ -6,12 +6,14 @@ import { THEME } from "../../../src/theme.ts";
 import { step } from "../../steps.ts";
 import { cellAt, cellOn, expectColour, rectOf, textAt } from "../design.ts";
 import { PROVIDERS } from "../fakeClient.ts";
+import { chooseCommand } from "../threadUi.ts";
 import { findObject, pressKey, settle as settleHost, snapshot, typeText } from "../world.ts";
 import { prepareHost, seedLocalFiles, type ComposerWorld } from "./composer.steps.ts";
 import {
   activity,
   approvalRequest,
   approvalResolved,
+  checkpoint,
   clickText,
   deferred,
   hostState,
@@ -30,6 +32,7 @@ import {
 interface AnswerWorld extends ThreadWorld {
   typedAnswer?: string;
   failAnswer?: (error: unknown) => void;
+  historyScreen?: string;
 }
 
 // One Background for the prompt, its controls and approvals: the thread world
@@ -409,6 +412,7 @@ step("no option is toggled", (ctx: ThreadWorld) => {
 });
 
 step("the user answers the first", async (ctx: ThreadWorld) => {
+  await pick(ctx, ["Postgres"]);
   await pressKey(ctx, "Enter");
   await settle();
 });
@@ -418,10 +422,11 @@ step("the second question is shown", async (ctx: ThreadWorld) => {
   const screen = await snapshot(ctx);
   expect(screen).toContain("Which cache?");
   expect(screen).toContain("(2 of 2)");
-  expect(screen).toContain("▸ ( ) Redis");
+  expect(screen).toContain("( ) Redis");
 });
 
 step("the answers are sent together after the last one", async (ctx: ThreadWorld) => {
+  await pick(ctx, ["Redis"]);
   await pressKey(ctx, "Enter");
   await settle();
   expectAnswer(ctx, { q1: "Postgres", q2: "Redis" });
@@ -720,4 +725,212 @@ export async function expectQuestionShown(ctx: ThreadWorld, question: string) {
 
 step("no answer has been sent", (ctx: ThreadWorld) => {
   expect(recorded(ctx, "respondUserInput")).toEqual([]);
+});
+
+// Upstream #23626: neither Enter nor the answer button passes a question with no answer.
+step('the user presses Enter before answering "Which database?"', async (ctx: ThreadWorld) => {
+  await pressKey(ctx, "Enter");
+  await settle();
+});
+
+step('"Which database?" is still shown and Next stays unavailable', async (ctx: ThreadWorld) => {
+  const stillThere = async () => {
+    await expectQuestionShown(ctx, "Which database?");
+    expect(recorded(ctx, "respondUserInput")).toEqual([]);
+  };
+  await stillThere();
+  const button = await cellOn(ctx, "▸ Next question", "▸");
+  expectColour(button.span.fg, THEME.dim);
+  await clickText(ctx, "Next question");
+  await settle();
+  await stillThere();
+});
+
+step("the user picks {string} and then {string}", async (ctx: ThreadWorld, ...labels: string[]) => {
+  for (const label of labels) {
+    await pick(ctx, [label]);
+    await pressKey(ctx, "Enter");
+    await settle();
+  }
+});
+
+step("both answers are sent to the agent", (ctx: ThreadWorld) => {
+  expectAnswer(ctx, { q1: "Postgres", q2: "Redis" });
+});
+
+// Upstream #35574. Choosing an option in place of typed text is erasing the text
+// (typed wins over the highlight) and moving to the option; Undo is the field's own.
+step("the user types an answer and chooses an option instead", async (ctx: AnswerWorld) => {
+  ctx.typedAnswer = "MySQL";
+  await typeText(ctx, "MySQL");
+  await pressKey(ctx, "Ctrl+U");
+  await pick(ctx, ["SQLite"]);
+  expect(hostState(ctx, "userInput").customAnswer).toBe("");
+});
+
+step("the user restores the text with Undo and submits it", async (ctx: AnswerWorld) => {
+  await pressKey(ctx, "Ctrl+Z");
+  expect(hostState(ctx, "userInput").customAnswer).toBe(ctx.typedAnswer);
+  expect(findObject(ctx, "userInputAnswer").get("text")).toBe(ctx.typedAnswer);
+  await pressKey(ctx, "Enter");
+  await settle();
+  expectAnswer(ctx, { q1: ctx.typedAnswer });
+});
+
+step("the thread draft no longer contains that answer", async (ctx: AnswerWorld) => {
+  // The request resolves, so the prompt's own draft is what shows again.
+  await updateThread(ctx, (detail) => ({
+    activities: [
+      ...detail.activities,
+      activity("act-req-1-resolved", 30, {
+        tone: "info",
+        kind: "user-input.resolved",
+        summary: "User input resolved",
+        payload: { requestId: "req-1" },
+      }),
+    ],
+  }));
+  expect(hostState(ctx, "mode")).toBe("compose");
+  expect(findObject(ctx, "composerInput").get("text")).toBe("");
+  expect(recorded(ctx, "respondUserInput")).toHaveLength(1);
+});
+
+// Upstream #34855. The note is made where the diff is read, so it is made with the
+// same keys as a note for the next prompt; while a question waits it joins the answer.
+const AUTH_LINES = [10, 11, 12, 13, 14].map((line) => `+  const step${line} = check(${line});`);
+const AUTH_DIFF = [
+  "diff --git a/src/auth.ts b/src/auth.ts",
+  "--- a/src/auth.ts",
+  "+++ b/src/auth.ts",
+  "@@ -9,0 +10,5 @@",
+  ...AUTH_LINES,
+].join("\n");
+const AUTH_NOTE = "Check the token before reading it";
+
+step("the agent is waiting on an answer to a pending question", async (ctx: ThreadWorld) => {
+  await expectQuestionShown(ctx, "Which database?");
+});
+
+async function noteOnAuth(ctx: ThreadWorld) {
+  ctx.respond!.getFullThreadDiff = async () => AUTH_DIFF;
+  await updateThread(ctx, () => ({ checkpoints: [checkpoint(1, ["src/auth.ts"], 5, null)] }));
+  // ^K is the answer field's own while a question waits: the palette is behind ^X.
+  await pressKey(ctx, "Ctrl+X");
+  await typeText(ctx, "k");
+  await chooseCommand(ctx, "View all changes");
+  await settle();
+  expect(hostState(ctx, "mode")).toBe("diff");
+  await pressKey(ctx, "c");
+  await settle();
+  // The first changed line, then the last one the note runs through.
+  await pressKey(ctx, "Enter");
+  await settle();
+  for (let line = 10; line < 14; line += 1) await pressKey(ctx, "Down");
+  await pressKey(ctx, "Enter");
+  await settle();
+  await typeText(ctx, AUTH_NOTE);
+  await pressKey(ctx, "Enter");
+  await settle();
+  await pressKey(ctx, "Esc");
+  await settle();
+}
+
+step(
+  "the user adds a review comment on {string} lines {int} to {int} to the answer",
+  async (ctx: ThreadWorld, path: string, first: number, last: number) => {
+    expect([path, first, last]).toEqual(["src/auth.ts", 10, 14]);
+    await noteOnAuth(ctx);
+    // Back at the question, which says what the answer carries.
+    expect(hostState(ctx, "mode")).toBe("userInput");
+    expect(await snapshot(ctx)).toContain("▪ src/auth.ts L10-14");
+  },
+);
+
+step("the user submits the answer", async (ctx: ThreadWorld) => {
+  await pressKey(ctx, "Enter");
+  await settle();
+});
+
+step(
+  "the agent receives the file path, line range, comment text and diff lines of that review comment",
+  (ctx: ThreadWorld) => {
+    const [call, ...more] = recorded(ctx, "respondUserInput");
+    expect(more).toEqual([]);
+    const [, requestId, answers, context] = call as [
+      string,
+      string,
+      Record<string, string>,
+      { version: number; records: Array<Record<string, unknown>> },
+    ];
+    expect(requestId).toBe("req-1");
+    expect(context.version).toBe(1);
+    expect(context.records).toHaveLength(1);
+    const [record] = context.records;
+    expect(record).toMatchObject({
+      kind: "review-comment",
+      filePath: "src/auth.ts",
+      rangeLabel: "+10 to +14",
+      label: "src/auth.ts L10-14",
+      text: AUTH_NOTE,
+      diff: AUTH_LINES.join("\n"),
+    });
+    // The answer names the comment, so the agent reads it where it belongs.
+    expect(answers.q1).toStartWith("Postgres");
+    expect(answers.q1).toContain(`(hal-c2-context://v1/review-comment/${record!.contextId})`);
+  },
+);
+
+// Upstream #35897. The MC keeps the answer as typed, its links pointing at the
+// records; the row in history is made from that.
+const TYPED_XML = "<b>keep</b>";
+
+step(
+  "the user submits a review comment with an answer containing literal XML",
+  async (ctx: ThreadWorld) => {
+    await noteOnAuth(ctx);
+    await typeText(ctx, TYPED_XML);
+    await pressKey(ctx, "Enter");
+    await settle();
+    const [, requestId, answers, context] = recorded(ctx, "respondUserInput")[0] as [
+      string,
+      string,
+      Record<string, string>,
+      unknown,
+    ];
+    await updateThread(ctx, (detail) => ({
+      activities: [
+        ...detail.activities,
+        activity("act-req-1-resolved", 30, {
+          tone: "approval",
+          kind: "user-input.resolved",
+          summary: "Input requested",
+          payload: {
+            requestId,
+            turnItem: {
+              id: "item-req-1",
+              type: "user_input_request",
+              requestId,
+              questions: [DATABASE()],
+              questionAnswer: { requestId, answers, attachmentsByQuestionId: {}, context },
+            },
+          },
+        }),
+      ],
+    }));
+  },
+);
+
+step("the user reads the answer in history", async (ctx: AnswerWorld) => {
+  ctx.historyScreen = await snapshot(ctx);
+  expect(ctx.historyScreen).toContain("Which database? →");
+});
+
+step("the typed XML remains and the provider's context envelope is hidden", (ctx: AnswerWorld) => {
+  const screen = ctx.historyScreen!;
+  expect(screen).toContain(`Which database? → ${TYPED_XML} src/auth.ts L10-14`);
+  // Neither the link that carries the comment nor the record behind it.
+  expect(screen).not.toContain("hal-c2-context");
+  expect(screen).not.toContain("review_comment");
+  expect(screen).not.toContain(AUTH_NOTE);
+  expect(screen).not.toContain(AUTH_LINES[0]!);
 });

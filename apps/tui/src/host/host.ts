@@ -1438,6 +1438,8 @@ export function createHost(options: HostOptions): Host {
     }
     // A paste the composer does not take (plain text) is inserted by the prompt.
     if (action === "composer.paste") return composer!.dispatch(action, payload);
+    // A comment held by the open question comes off before the prompt's chips.
+    if (action === "composer.context.remove" && threadView.dispatch(action, payload)) return true;
     if (composer!.dispatch(action, payload)) return true;
     if (threadActions.dispatch(action, payload)) return true;
     // ↑/↓ walk the approvals only while the prompt is empty (then they edit it).
@@ -1900,7 +1902,8 @@ export function createHost(options: HostOptions): Host {
       },
       nowMs: () => Date.parse(now()),
       showDiff: (review) => threadView.showReview(review),
-      addContext: (record) => composer!.addContext(record),
+      addContext: (record) =>
+        threadView.addAnswerContext(record) ? "answer" : composer!.addContext(record) && "prompt",
       addCitation: (citation) => composer!.addCitation(citation),
       citations: () => composer!.citations(),
       commentCitation: (id, comment) => composer!.commentCitation(id, comment),

@@ -1,4 +1,5 @@
 import type {
+  OrchestrationV2TurnItem,
   MermaidRenderResult,
   OrchestrationCheckpointSummary,
   OrchestrationThread,
@@ -11,6 +12,7 @@ import type {
   TuiThreadExtras,
 } from "../orchestrationV2Adapter.ts";
 import { shouldCollapseUserMessage } from "@hal-c2/shared/chatMessages";
+import { replaceComposerContextReferences } from "@hal-c2/shared/composerContextReferences";
 
 import { CHAT_CONTENT_MAX_WIDTH } from "../layout.ts";
 import { deriveContextWindow, formatContextWindow } from "../contextWindow.ts";
@@ -1459,7 +1461,33 @@ function fileChanges(entry: WorkLogEntry): ReadonlyArray<{ path: string; oldPath
 // A file change's row opens its diff.
 // A command's row opens into its output, below the call and muted.
 // A failed call whose detail does not fit beside its label gives the detail whole, wrapped, below it.
+/**
+ * The rows of an answered question: each question and its answer as the user wrote
+ * it, a review comment by its name. The context envelope the provider was sent is
+ * not the answer, so it is not shown.
+ */
+function answerRows(entry: WorkLogEntry, ctx: RowContext): string[] | null {
+  const item = entry.item as Partial<OrchestrationV2TurnItem> | undefined;
+  if (item?.type !== "user_input_request" || !item.questionAnswer) return null;
+  const { answers } = item.questionAnswer;
+  return (item.questions ?? []).flatMap((question) => {
+    const answer = answers[question.id];
+    if (answer === undefined) return [];
+    const said = replaceComposerContextReferences(
+      [answer].flat().map(String).join(", "),
+      (reference) => reference.label,
+    );
+    return wrapCells(`${question.question} → ${said}`, Math.max(8, ctx.width - 6));
+  });
+}
+
 function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): TimelineLine[] {
+  const answered = answerRows(entry, ctx);
+  if (answered)
+    return [
+      line(text),
+      ...answered.map((row) => line(styled(chunk(`    ${row}`, { fg: ctx.palette.text })))),
+    ];
   const wrapped = errorDetailRows(entry, ctx);
   if (wrapped)
     return [
