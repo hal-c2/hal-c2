@@ -1721,11 +1721,16 @@ defmodule HalC2.TextGeneration do
       else: subject |> String.slice(0, 72) |> String.trim_trailing()
   end
 
-  @doc "A git branch name fragment from free text (`update` when nothing is left)."
+  @doc """
+  A git branch name fragment from free text (`update` when nothing is left). Accented
+  letters keep their plain letter; a Latin letter without one (`ß`) is left out, so it
+  does not split its word.
+  """
   def branch_fragment(raw) do
     raw
     |> String.trim()
-    |> String.downcase()
+    |> HalC2.TextFold.fold()
+    |> String.replace(~r/(?![a-z])\p{Latin}/u, "")
     |> String.replace(~r/['"`]/, "")
     |> String.replace(~r{^[./\s_-]+|[./\s_-]+$}, "")
     |> String.replace(~r{[^a-z0-9/_-]+}, "-")

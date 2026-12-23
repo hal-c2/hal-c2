@@ -92,6 +92,21 @@ defmodule HalC2.PullRequests.CheckoutKeptTest do
     assert rev!(path, "HEAD") == head
   end
 
+  test "a fork's branch keeps the plain letters of its accented name",
+       %{dir: dir, origin: origin, seed: seed, work: work, head: head} do
+    git!(seed, ["push", "-q", origin, "feature:refs/pull/5/head"])
+
+    fork =
+      Map.merge(gh_pr(head), %{"headRefName" => "fix/Añadir-café", "isCrossRepository" => true})
+
+    rules!(dir, [%{"args" => ["pr view 5"], "stdout" => fork}])
+
+    assert {:ok, %{"branch" => "hal-c2/pr-5/fix/anadir-cafe", "worktreePath" => path}} =
+             prepare(work, "5", "worktree")
+
+    assert rev!(path, "HEAD") == head
+  end
+
   test "a worktree for a pull request whose branch follows another upstream is not reset onto it",
        %{dir: dir, origin: origin, seed: seed, work: work, head: head} do
     rules!(dir, [%{"args" => ["pr view 5"], "stdout" => gh_pr(head)}])
@@ -359,8 +374,10 @@ defmodule HalC2.PullRequests.CheckoutKeptTest do
 
   defp rev!(dir, rev), do: dir |> git!(["rev-parse", rev]) |> String.trim()
 
+  # Without this machine's global git settings, which CI does not have.
   defp git!(dir, args) do
-    {out, 0} = System.cmd("git", args, cd: dir, stderr_to_stdout: true)
+    env = [{"GIT_CONFIG_GLOBAL", "/dev/null"}]
+    {out, 0} = System.cmd("git", args, cd: dir, env: env, stderr_to_stdout: true)
     out
   end
 end

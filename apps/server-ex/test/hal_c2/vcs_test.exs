@@ -695,6 +695,82 @@ defmodule HalC2.VcsTest do
     assert %{"hasUpstream" => true} = Vcs.remote_status(repo)
   end
 
+  # A git that fails in a repository is not "no repository here", which offers to make one.
+  test "refs git cannot read are an error with what git said", %{repo: repo} do
+    File.write!(Path.join(repo, ".git/refs/heads/broken"), String.duplicate("1", 40) <> "\n")
+
+    assert {:error, %{"_tag" => "GitCommandError", "detail" => detail}} =
+             Vcs.list_refs(%{"cwd" => repo})
+
+    assert detail =~ "missing object"
+    assert detail =~ "refs/heads/broken"
+  end
+
+  test "a repository with a broken config is an error, not a folder without a repository",
+       %{repo: repo} do
+    File.write!(Path.join(repo, ".git/config"), "[bad\n", [:append])
+
+    assert {:error, %{"_tag" => "GitCommandError", "detail" => detail}} =
+             Vcs.list_refs(%{"cwd" => repo})
+
+    assert detail =~ "bad config line"
+  end
+
+  test "a git that cannot be started is an error only where there is a repository",
+       %{repo: repo} do
+    plain = Path.join(outside_any_repository(), "plain")
+    File.mkdir_p!(plain)
+    previous = Application.get_env(:hal_c2, :git_command)
+    Application.put_env(:hal_c2, :git_command, "/nonexistent/hal-c2-git")
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:hal_c2, :git_command, previous),
+        else: Application.delete_env(:hal_c2, :git_command)
+    end)
+
+    assert {:ok, %{"isRepo" => false}} = Vcs.list_refs(%{"cwd" => plain})
+
+    assert {:error, %{"detail" => "git could not be started" <> _}} =
+             Vcs.list_refs(%{"cwd" => repo})
+  end
+
+  test "folders without a checkout list no refs and are no repository", %{repo: repo} do
+    dir = outside_any_repository()
+    plain = Path.join(dir, "plain")
+    bare = Path.join(dir, "bare.git")
+    # A worktree whose repository is gone.
+    orphan = Path.join(dir, "orphan")
+    Enum.each([plain, orphan], &File.mkdir_p!/1)
+    File.write!(Path.join(orphan, ".git"), "gitdir: #{dir}/gone/.git/worktrees/orphan\n")
+    git!(dir, ["init", "-q", "--bare", bare])
+
+    for cwd <- [plain, bare, orphan, Path.join(repo, ".git"), Path.join(dir, "missing")] do
+      assert {:ok, %{"isRepo" => false, "refs" => []}} = Vcs.list_refs(%{"cwd" => cwd})
+    end
+  end
+
+  # `tmp_dir` is inside this checkout, which a folder in it would read as its own.
+  defp outside_any_repository do
+    dir = Path.join(System.tmp_dir!(), "hal-c2-refs-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    dir
+  end
+
+  test "a remote ref without a commit date is listed after the ones that have it",
+       %{repo: repo} do
+    git!(repo, ~w(-c user.name=T -c user.email=t@example.com tag -a v1 -m v1))
+    tag = repo |> git!(~w(rev-parse refs/tags/v1)) |> String.trim()
+    git!(repo, ["update-ref", "refs/remotes/origin/v1", tag])
+    git!(repo, ~w(update-ref refs/remotes/origin/topic main))
+
+    assert {:ok, %{"refs" => refs}} = Vcs.list_refs(%{"cwd" => repo, "refKind" => "remote"})
+
+    assert ["origin/v1", "origin/topic"] =
+             refs |> Enum.map(& &1["name"]) |> Enum.reverse() |> Enum.take(2)
+  end
+
   test "pull fast-forwards, and says when there is nothing to pull", %{repo: repo, other: other} do
     assert {:ok, %{"status" => "skipped_up_to_date"}} = Vcs.pull(%{"cwd" => repo})
 
@@ -830,6 +906,16 @@ defmodule HalC2.VcsTest do
     git!(repo, ~w(branch temp))
     assert {:ok, "hal-c2-fix-cart"} = Vcs.rename_branch(repo, "temp", "hal-c2/fix-cart")
     assert {:ok, "feature/cart"} = Vcs.rename_branch(repo, "hal-c2-fix-cart", "feature/cart")
+  end
+
+  test "two titles that make the same branch name each get a branch", %{repo: repo} do
+    [one, two] =
+      Enum.map(["fix/Café", "fix/cafe"], &HalC2.TextGeneration.branch_fragment/1)
+
+    assert one == two
+    for n <- 1..2, do: git!(repo, ["branch", "temp-#{n}"])
+    assert {:ok, "fix/cafe"} = Vcs.rename_branch(repo, "temp-1", one)
+    assert {:ok, "fix/cafe-1"} = Vcs.rename_branch(repo, "temp-2", two)
   end
 
   # `:global`'s lock let waiters retry after random sleeps of up to 8 s, in any order: a
@@ -1238,8 +1324,10 @@ defmodule HalC2.VcsTest do
     end
   end
 
+  # Without this machine's global git settings, which CI does not have.
   defp git!(dir, args) do
-    {out, 0} = System.cmd("git", args, cd: dir, stderr_to_stdout: true)
+    env = [{"GIT_CONFIG_GLOBAL", "/dev/null"}]
+    {out, 0} = System.cmd("git", args, cd: dir, env: env, stderr_to_stdout: true)
     out
   end
 end
