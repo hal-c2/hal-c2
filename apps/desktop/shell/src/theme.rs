@@ -14,7 +14,7 @@
 //! `fontUi` is the application's font ([`set_application_font`]), set from
 //! the saved theme before the root is made and again whenever it changes.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -278,6 +278,8 @@ struct ThemeState {
     /// The roles solved for contrast ([`roles::legible_ratio`]), which every
     /// field and button asks for, until the theme changes.
     legible: RefCell<HashMap<String, Color>>,
+    /// How many times the theme was shown ([`show`]).
+    shows: Cell<u64>,
     changes: Arc<Changes>,
 }
 
@@ -814,14 +816,19 @@ fn show(engine: &Engine) {
     let Ok(obj) = engine.singleton::<ThemeStore>() else {
         return;
     };
-    let file = state.file.borrow();
-    let base = state.base.borrow();
-    let d = Derived::of(&file, &base);
-    let cx = Cx::new(engine, obj);
-    let atom = |s: &str| Atom::from(s);
-    // Reduce Transparency: the window is solid, whatever the file asks.
-    let see_through = file.loaded && !platform_window::reduced_transparency(engine);
-    engine.batch(|| {
+    let turn = state.shows.get() + 1;
+    state.shows.set(turn);
+    // The end of the batch runs what waits on the properties, and on the
+    // system's settings when one of those is why this runs. That may choose
+    // another theme, so nothing of this one is borrowed by then.
+    let (loaded, dark, link, (transparent, blur, glass), follows_system) = engine.batch(|| {
+        let file = state.file.borrow();
+        let base = state.base.borrow();
+        let d = Derived::of(&file, &base);
+        let cx = Cx::new(engine, obj);
+        let atom = |s: &str| Atom::from(s);
+        // Reduce Transparency: the window is solid, whatever the file asks.
+        let see_through = file.loaded && !platform_window::reduced_transparency(engine);
         let _ = cx.set(ThemeStore::LOADED, file.loaded);
         let _ = cx.set(ThemeStore::BASE_LOADED, !base.theme.is_null());
         let _ = cx.set(ThemeStore::ID, atom(&file.id));
@@ -873,18 +880,24 @@ fn show(engine: &Engine) {
         let _ = cx.set(ThemeStore::FRAMELESS, !file.loaded || file.frameless);
         let _ = cx.set(ThemeStore::WINDOW_MENU_BAR, file.window_menu_bar);
         let _ = cx.notify(ThemeStore::PALETTE.index);
+        (
+            file.loaded,
+            d.appearance != "light",
+            d.link,
+            (
+                file.window_transparent,
+                file.window_blur,
+                file.window_liquid_glass,
+            ),
+            file.follows_system_appearance,
+        )
     });
+    // The theme chosen meanwhile is shown already.
+    if state.shows.get() != turn {
+        return;
+    }
     // ShellRuntime::applyWindowTheme: what the window and the application
-    // take from the theme. After the borrows: the platform's answer can run
-    // bindings.
-    let (loaded, dark, link) = (file.loaded, d.appearance != "light", d.link);
-    let (transparent, blur, glass) = (
-        file.window_transparent,
-        file.window_blur,
-        file.window_liquid_glass,
-    );
-    let follows_system = file.follows_system_appearance;
-    drop((d, base, file));
+    // take from the theme.
     sync_design_colors(engine, dark, link);
     set_application_font(engine);
     platform_window::apply_window_theme(

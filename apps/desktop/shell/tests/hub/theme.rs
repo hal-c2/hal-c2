@@ -216,6 +216,26 @@ fn the_look_follows_the_system_scheme_while_it_runs() {
     assert_eq!(device(&hub)["appearance"], "system");
 }
 
+// The second change arrives while the theme is still being shown for the
+// first: it closed the app ("RefCell already borrowed").
+#[test]
+fn the_system_can_change_its_scheme_and_its_text_size_at_once() {
+    let (hub, _dir) = hub();
+    for (dark, scale) in [(true, 2.0), (false, 1.0), (true, 1.5), (false, 2.0)] {
+        ljos::testing::update_system_prefs(&hub.engine, |p| {
+            p.font_scale = scale;
+            p.color_scheme = if dark {
+                ColorScheme::Dark
+            } else {
+                ColorScheme::Light
+            };
+        });
+        let appearance = if dark { "dark" } else { "light" };
+        assert_eq!(hub.published("theme")["appearance"], appearance);
+        assert_eq!(theme_store(&hub, "appearance"), appearance);
+    }
+}
+
 #[test]
 fn menus_and_dialogs_are_nearly_opaque_by_default() {
     let (hub, _dir) = hub();

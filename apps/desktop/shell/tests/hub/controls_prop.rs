@@ -1,6 +1,7 @@
 //! What a control needs to be read, as a state machine: the interface size
-//! and the system's text scale changed, light or dark chosen and themes
-//! saved, in any order. A control always has the room its text has now, and
+//! and the system's text scale changed, light or dark chosen or left to the
+//! system, the system changing its scheme and its text scale at once, and
+//! themes saved, in any order. A control always has the room its text has now, and
 //! its outline and hint read on the surfaces drawn now, not on those of the
 //! theme before.
 
@@ -8,7 +9,7 @@ use hal_c2_shell::Launch;
 use hal_c2_shell::controllers::settings::Settings;
 use hal_c2_shell::controllers::theme::{Mode, Themes};
 use hal_c2_shell::theme::{ThemeStore, drawn_color};
-use ljos::prelude::Color;
+use ljos::prelude::{Color, ColorScheme, Value};
 use proptest::prelude::*;
 use serde_json::json;
 use tempfile::TempDir;
@@ -31,7 +32,10 @@ const LINE: f64 = 18.0;
 enum Op {
     Size(i32),
     SystemScale(f64),
-    Dark(bool),
+    /// One change of the system's settings, as its settings app reports it.
+    System(f64, bool),
+    /// Light, dark or, for none, as the system is.
+    Mode(Option<bool>),
     Save(usize),
 }
 
@@ -39,7 +43,9 @@ fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         (12..=20).prop_map(Op::Size),
         proptest::sample::select(&SCALES[..]).prop_map(Op::SystemScale),
-        any::<bool>().prop_map(Op::Dark),
+        (proptest::sample::select(&SCALES[..]), any::<bool>())
+            .prop_map(|(scale, dark)| Op::System(scale, dark)),
+        any::<Option<bool>>().prop_map(Op::Mode),
         (0..CANVASES.len()).prop_map(Op::Save),
     ]
 }
@@ -80,8 +86,23 @@ impl World {
                 ljos::testing::update_system_prefs(engine, |p| p.font_scale = scale);
                 self.system = scale;
             }
-            Op::Dark(dark) => {
-                let mode = if dark { Mode::Dark } else { Mode::Light };
+            Op::System(scale, dark) => {
+                ljos::testing::update_system_prefs(engine, |p| {
+                    p.font_scale = scale;
+                    p.color_scheme = if dark {
+                        ColorScheme::Dark
+                    } else {
+                        ColorScheme::Light
+                    };
+                });
+                self.system = scale;
+            }
+            Op::Mode(dark) => {
+                let mode = match dark {
+                    None => Mode::System,
+                    Some(true) => Mode::Dark,
+                    Some(false) => Mode::Light,
+                };
                 self.hub
                     .with_controller::<Themes, _>(|t, e| assert!(t.set_mode(e, mode)));
             }
@@ -114,6 +135,19 @@ impl World {
     }
 
     fn check(&self) {
+        // The bricks and the components both draw the theme chosen last.
+        let engine = &self.hub.engine;
+        let theme = engine.singleton::<ThemeStore>().unwrap();
+        let shown = engine.to_js_string(&engine.read_by_name(theme, "appearance"));
+        assert_eq!(&*shown, self.hub.published("theme")["appearance"]);
+        let design = engine
+            .singleton_by_name("Ljos.Design", "Colors")
+            .expect("Ljos.Design's Colors");
+        let canvas = match engine.read_by_name(design, "canvas") {
+            Value::Color(canvas) => canvas,
+            other => panic!("the canvas of Ljos.Design is {other:?}"),
+        };
+        assert_eq!(canvas, self.drawn("canvas"), "the canvas of Ljos.Design");
         let line = (LINE * f64::from(self.size) / 16.0 * self.system).round();
         for (name, height) in HEIGHTS {
             let wanted = height + (line - LINE).max(0.0);
