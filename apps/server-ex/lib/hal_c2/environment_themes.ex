@@ -34,14 +34,13 @@ defmodule HalC2.EnvironmentThemes do
   end
 
   @doc """
-  Reads the folder now: `{:changed, themes}` when the set changed, for a caller that
-  tells the watchers itself (`HalC2.Settings`, so a new default follows its theme),
-  else `:same`.
+  Reads the folder now and answers the set published, for `HalC2.Settings`, which tells
+  the watchers. `:error` when the themes cannot be asked.
   """
   def refresh do
-    GenServer.call(__MODULE__, :refresh)
+    {:ok, GenServer.call(__MODULE__, :refresh)}
   catch
-    :exit, _ -> :same
+    :exit, _ -> :error
   end
 
   @impl true
@@ -56,15 +55,14 @@ defmodule HalC2.EnvironmentThemes do
 
   def handle_call(:refresh, _from, state) do
     next = check(state)
-    reply = if next.themes == state.themes, do: :same, else: {:changed, next.themes}
-    {:reply, reply, next}
+    {:reply, next.themes, next}
   end
 
   @impl true
   def handle_info(:check, state) do
     schedule()
     next = check(state)
-    if next.themes != state.themes, do: HalC2.Settings.notify_themes(next.themes)
+    if next.themes != state.themes, do: HalC2.Settings.notify_themes()
     {:noreply, next}
   end
 

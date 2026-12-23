@@ -735,7 +735,7 @@ defmodule HalC2.Settings do
   def notify_upgraded(outcome), do: GenServer.cast(__MODULE__, {:upgraded, outcome})
 
   @doc "Tells watchers the published themes changed (`HalC2.EnvironmentThemes`)."
-  def notify_themes(themes), do: GenServer.cast(__MODULE__, {:themes_changed, themes})
+  def notify_themes, do: GenServer.cast(__MODULE__, :themes_changed)
 
   @doc "Tells watchers the usage-limit source snapshots changed (`HalC2.UsageLimitSources`)."
   def notify_usage_limit_sources(sources),
@@ -1216,8 +1216,8 @@ defmodule HalC2.Settings do
     {:noreply, state}
   end
 
-  def handle_cast({:themes_changed, themes}, state) do
-    HalC2.Watchers.notify(state.watchers, {:hal_c2_themes, node(), themes})
+  def handle_cast(:themes_changed, state) do
+    tell_themes(state)
     {:noreply, state}
   end
 
@@ -1318,14 +1318,18 @@ defmodule HalC2.Settings do
 
   # A default that names a theme file written a moment ago (`mix hal_c2.theme`) must
   # not reach a watcher before the theme does, and the two are checked on their own
-  # timers, so a change of default reads the themes folder first.
+  # timers, so a change of default reads the themes folder and tells the set first, also
+  # when the themes' own check has found it: that notice may still be waiting here.
   defp tell_themes_first(state, settings) do
     keys = ~w(defaultTheme defaultThemeSetAt)
 
-    with true <- Map.take(settings, keys) != Map.take(state.settings, keys),
-         {:changed, themes} <- HalC2.EnvironmentThemes.refresh() do
-      HalC2.Watchers.notify(state.watchers, {:hal_c2_themes, node(), themes})
-    end
+    if Map.take(settings, keys) != Map.take(state.settings, keys), do: tell_themes(state)
+  end
+
+  # Always the set as it is now, so an older one never follows a newer one to a watcher.
+  defp tell_themes(state) do
+    with {:ok, themes} <- HalC2.EnvironmentThemes.refresh(),
+         do: HalC2.Watchers.notify(state.watchers, {:hal_c2_themes, node(), themes})
   end
 
   # `shared` is what the records are before this document's shared keys are compared

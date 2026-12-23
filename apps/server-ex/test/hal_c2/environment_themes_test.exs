@@ -201,11 +201,7 @@ defmodule HalC2.EnvironmentThemesTest do
   end
 
   test "watchers get a new theme before the default that names it", %{themes: dir, tmp_dir: tmp} do
-    Application.put_env(:hal_c2, :settings_check_ms, nil)
-    on_exit(fn -> Application.delete_env(:hal_c2, :settings_check_ms) end)
-    start_supervised!(HalC2.Settings)
-    start_supervised!(HalC2.EnvironmentThemes)
-    :ok = HalC2.Settings.watch(self())
+    watch_settings()
 
     # As the command leaves them when neither of the MC's timers has fired yet.
     write(dir, "desk.json", theme("Desk"))
@@ -215,5 +211,63 @@ defmodule HalC2.EnvironmentThemesTest do
     assert_receive first, 1_000
     assert {:hal_c2_themes, _, [%{"id" => "desk"}]} = first
     assert_receive {:hal_c2_settings, _, %{"defaultTheme" => "desk"}}, 1_000
+  end
+
+  test "a theme found by its own check still comes before the default that names it",
+       %{themes: dir, tmp_dir: tmp} do
+    watch_settings()
+
+    # Settings takes up the new default first, and the themes are checked before it is done.
+    :sys.suspend(HalC2.Settings)
+    write(tmp, "settings.json", %{"defaultTheme" => "desk"})
+    send(HalC2.Settings, :check)
+    write(dir, "desk.json", theme("Desk"))
+    check_themes()
+    :sys.resume(HalC2.Settings)
+
+    assert_receive first, 1_000
+    assert {:hal_c2_themes, _, [%{"id" => "desk"}]} = first
+    assert_receive {:hal_c2_settings, _, %{"defaultTheme" => "desk"}}, 1_000
+  end
+
+  test "an older set never follows a newer one", %{themes: dir, tmp_dir: tmp} do
+    watch_settings()
+
+    # The first set is announced but not yet passed on when the file changes again, and
+    # the default's own reading of the folder finds the second.
+    :sys.suspend(HalC2.Settings)
+    write(tmp, "settings.json", %{"defaultTheme" => "desk"})
+    send(HalC2.Settings, :check)
+    write(dir, "desk.json", theme("First"))
+    check_themes()
+    write(dir, "desk.json", theme("The second"))
+    :sys.resume(HalC2.Settings)
+    :sys.get_state(HalC2.Settings)
+
+    names = for {:hal_c2_themes, _, [%{"name" => name}]} <- received(), do: name
+    assert names != []
+    assert Enum.uniq(names) == ["The second"]
+  end
+
+  defp watch_settings do
+    Application.put_env(:hal_c2, :settings_check_ms, nil)
+    on_exit(fn -> Application.delete_env(:hal_c2, :settings_check_ms) end)
+    start_supervised!(HalC2.Settings)
+    start_supervised!(HalC2.EnvironmentThemes)
+    :ok = HalC2.Settings.watch(self())
+  end
+
+  # The themes' own timer firing, and done with when this returns.
+  defp check_themes do
+    send(HalC2.EnvironmentThemes, :check)
+    HalC2.EnvironmentThemes.current()
+  end
+
+  defp received do
+    receive do
+      message -> [message | received()]
+    after
+      0 -> []
+    end
   end
 end
