@@ -547,10 +547,11 @@ defmodule HalC2.TextGeneration do
     instance = selection["instanceId"] || "claudeAgent"
     effort = option(selection, "effort")
     effort = if HalC2.Claude.Provider.offers_option?(model, "effort", instance), do: effort
+    settings = Map.merge(settings, HalC2.Claude.Provider.alias_settings(model, instance))
 
     args =
       ~w(-p --output-format json --json-schema) ++
-        [JSON.encode!(schema), "--model", model] ++
+        [JSON.encode!(schema), "--model", HalC2.Claude.Provider.cli_name(model, instance)] ++
         if(is_binary(effort), do: ["--effort", effort], else: []) ++
         ["--settings", JSON.encode!(settings), "--tools", ""] ++
         if(HalC2.Projects.trusted?(HalC2.Projects.at(cwd)),

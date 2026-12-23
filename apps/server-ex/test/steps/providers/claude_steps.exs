@@ -8378,7 +8378,8 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
-  step ~r/^a Claude turn runs on (?<model>(?!it ).+)$/, %{args: [model]} = context do
+  step ~r/^a Claude turn runs on (?<model>(?!it |that custom model$).+)$/,
+       %{args: [model]} = context do
     {slug, options} =
       case model do
         "Opus 4.6" ->
@@ -12125,6 +12126,158 @@ defmodule HalC2.Steps.Providers.Claude do
     World.await_row(id, &(&1["runningBackgroundTasks"] == []))
     assert id in HalC2.Orchestration.IdleSessions.check()
     assert Orphans.gone?(pid)
+    context
+  end
+
+  # --- skills named in a handoff's history (upstream #34497) ---------------------------------
+
+  step "a thread is handed off to Claude with inline history containing {string}",
+       %{args: ["$" <> name = mention]} = context do
+    context = context |> project_skill(name) |> World.fake_providers()
+    context = World.launch_on(context, @thread, "codex", "Please run #{mention} once it is green")
+    World.await_runs(context, @thread, ["completed"])
+
+    # The skill is one the user may run in this folder.
+    skills =
+      HalC2.Claude.Skills.user_invocable(
+        "claudeAgent",
+        context[:workspace] || World.project(context).root
+      )
+
+    assert {nil, "/" <> ^name} = HalC2.Claude.Skills.dispatch(mention, skills)
+    switch_provider(context, "claudeAgent", "claude-opus-4-6")
+  end
+
+  step "the user sends a new message that does not invoke {string}",
+       %{args: [mention]} = context do
+    text = "where are we"
+    refute text =~ mention
+    context = World.post_message(context, @thread, text)
+    World.await_runs(context, @thread, ["completed", "completed"])
+    context
+  end
+
+  step "Claude does not dispatch the {string} skill from the handoff history",
+       %{args: ["$" <> name = mention]} = context do
+    [content] =
+      for %{"in" => %{"type" => "user", "message" => %{"content" => content}}} <-
+            World.provider_log(context, "claude"),
+          do: content
+
+    # Claude Code expands a command only at the start of a message's last block.
+    prompt = if is_binary(content), do: content, else: List.last(content)["text"]
+    refute String.trim_leading(prompt) =~ ~r{^/}
+    refute inspect(content) =~ "/#{name}"
+
+    # The mention is still there to read, and the user's message is last.
+    assert last_prompt(context) =~ "Please run #{mention} once it is green"
+    assert String.ends_with?(prompt, "where are we")
+    context
+  end
+
+  # --- the name a model goes to Claude Code by (upstream #34938, #24695) ----------------------
+
+  step "a custom Claude model is named {string}", %{args: [name]} = context do
+    context =
+      context
+      |> World.fake_providers()
+      |> write_settings(fn settings ->
+        put_in(
+          settings,
+          [Access.key("providerInstances", %{}), "claudeAgent"],
+          %{"driver" => "claudeAgent", "config" => %{"customModels" => [name]}}
+        )
+      end)
+
+    {providers, context} = World.provider_list(context)
+    assert %{"isCustom" => true} = Enum.find(claude(providers)["models"], &(&1["slug"] == name))
+    Map.put(context, :custom_model, name)
+  end
+
+  step "a Claude turn runs on that custom model", context do
+    context =
+      World.launch_on(context, @thread, "claudeAgent", "hello", %{
+        "modelSelection" => %{"instanceId" => "claudeAgent", "model" => context.custom_model}
+      })
+
+    World.await_runs(context, @thread, ["completed"])
+    context
+  end
+
+  # `ANTHROPIC_DEFAULT_<ALIAS>_MODEL` says what the alias runs.
+  step "Claude Code is configured so the {string} alias resolves to {string} instead of a built-in model",
+       %{args: [alias_name, model]} = context do
+    argv = last_argv(context)
+    assert flag_value(argv, "--model") == model
+    assert alias_env(argv) == %{alias_variable(alias_name) => model}
+    context
+  end
+
+  # `--settings` comes ahead of the user's, project's and local settings files, so only the
+  # user's own `--settings` could get in its way.
+  step "a user's settings environment cannot override that mapping", context do
+    name = context.custom_model
+    release_claude(context)
+
+    context =
+      write_settings(context, fn settings ->
+        put_in(
+          settings,
+          ["providerInstances", "claudeAgent", "config", "launchArgs"],
+          "--settings '" <>
+            JSON.encode!(%{
+              "env" => %{alias_variable(name) => "claude-opus-4-6", "MINE" => "kept"}
+            }) <> "'"
+        )
+      end)
+
+    context = World.post_message(context, @thread, "again")
+    World.await_runs(context, @thread, ["completed", "completed"])
+
+    assert alias_env(last_argv(context)) == %{alias_variable(name) => name, "MINE" => "kept"}
+    context
+  end
+
+  defp alias_variable(name), do: "ANTHROPIC_DEFAULT_#{String.upcase(name)}_MODEL"
+  defp alias_env(argv), do: JSON.decode!(flag_value(argv, "--settings"))["env"]
+
+  # The rows Claude Code reports there: upstream #24695's, for `ANTHROPIC_DEFAULT_*_MODEL` and
+  # an `availableModels` list of the same ids.
+  step "Claude Code is configured against Bedrock or Vertex with a reported model allowlist",
+       context do
+    World.put_os_env("CLAUDE_CODE_USE_BEDROCK", "1")
+
+    World.put_os_env(
+      "FAKE_CLAUDE_MODELS",
+      JSON.encode!([
+        %{"value" => "default", "resolvedModel" => "global.anthropic.claude-opus-4-6-v1"},
+        %{"value" => "opus", "resolvedModel" => "global.anthropic.claude-opus-4-6-v1"},
+        %{"value" => "haiku", "resolvedModel" => "global.anthropic.claude-haiku-4-5"}
+      ])
+    )
+
+    context = World.fake_providers(context)
+    :ok = HalC2.Claude.Provider.load()
+    context
+  end
+
+  step "the user selects a catalog model in the composer and sends a prompt", context do
+    context =
+      World.launch_on(context, @thread, "claudeAgent", "hello", %{
+        "modelSelection" => %{"instanceId" => "claudeAgent", "model" => "claude-haiku-4-5"}
+      })
+
+    World.await_runs(context, @thread, ["completed"])
+    context
+  end
+
+  step "the MC maps the selection to the allowlist row's reported model alias so Claude runs that chosen model",
+       context do
+    assert flag_value(last_argv(context), "--model") == "haiku"
+    # The thread keeps the model that was picked.
+    assert [%{"modelSelection" => %{"model" => "claude-haiku-4-5"}}] =
+             World.runs(context, @thread)
+
     context
   end
 end

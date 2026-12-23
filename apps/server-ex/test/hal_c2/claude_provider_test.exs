@@ -636,6 +636,108 @@ defmodule HalC2.ClaudeProviderTest do
     assert "demo" in for(command <- Provider.entry()["slashCommands"], do: command["name"])
   end
 
+  @bedrock [
+    %{"value" => "default", "resolvedModel" => "global.anthropic.claude-opus-5-5"},
+    %{"value" => "opus", "resolvedModel" => "global.anthropic.claude-opus-5-5"},
+    %{"value" => "sonnet", "resolvedModel" => "claude-sonnet-4-6@20251117"},
+    %{
+      "value" => "us.anthropic.claude-opus-4-6-v1[1m]",
+      "resolvedModel" => "us.anthropic.claude-opus-4-6-v1[1m]"
+    },
+    %{"value" => "haiku", "resolvedModel" => "us.anthropic.claude-haiku-4-5-20251001-v1:0"}
+  ]
+
+  test "a catalog model Bedrock or Vertex serves under its own id runs by the listed name" do
+    reports(@bedrock)
+    :ok = Provider.load()
+
+    for {picked, options, name} <- [
+          {"claude-haiku-4-5", %{}, "haiku"},
+          {"haiku-4.5", %{}, "haiku"},
+          {"claude-opus-5-5", %{}, "opus"},
+          {"claude-sonnet-4-6", %{}, "sonnet"},
+          {"claude-sonnet-4-6[1m]", %{}, "sonnet[1m]"},
+          {"claude-opus-4-6", %{"contextWindow" => "1m"}, "us.anthropic.claude-opus-4-6-v1[1m]"},
+          {"claude-opus-4-6", %{"contextWindow" => "200k"}, "us.anthropic.claude-opus-4-6-v1"},
+          # Not in the list, so there is no other name for it.
+          {"claude-opus-4-8", %{}, "claude-opus-4-8"},
+          {"claude-opus-4-8-custom", %{}, "claude-opus-4-8-custom"}
+        ],
+        do: assert({picked, Provider.launch(picked, options).model} == {picked, name})
+
+    # The writer of titles and commits, which takes no context window.
+    assert Provider.cli_name("claude-haiku-4-5") == "haiku"
+    assert Provider.launch("claude-opus-5-5", %{}).context_window == 1_000_000
+  end
+
+  test "Anthropic's own ids stay as they are, even where an alias names the model" do
+    reports(@reported)
+    :ok = Provider.load()
+    assert Provider.cli_name("claude-opus-5-5") == "claude-opus-5-5"
+    assert Provider.cli_name("claude-haiku-4-5") == "claude-haiku-4-5"
+    assert Provider.cli_name("opus") == "opus"
+  end
+
+  defp custom_models(models, env \\ []) do
+    HalC2.Settings.update(
+      &Map.put(&1, "providerInstances", %{
+        "claudeAgent" => %{
+          "driver" => "claudeAgent",
+          "config" => %{"customModels" => models},
+          "environment" => for({name, value} <- env, do: %{"name" => name, "value" => value})
+        }
+      })
+    )
+  end
+
+  test "a custom model named like an alias of Claude Code's is sent as it is" do
+    for {name, variable} <- [
+          {"opus", "ANTHROPIC_DEFAULT_OPUS_MODEL"},
+          {"sonnet", "ANTHROPIC_DEFAULT_SONNET_MODEL"},
+          {"haiku", "ANTHROPIC_DEFAULT_HAIKU_MODEL"},
+          {"fable", "ANTHROPIC_DEFAULT_FABLE_MODEL"}
+        ] do
+      custom_models([%{"slug" => name, "name" => "Ours"}])
+      launch = Provider.launch(name, %{"effort" => "high"})
+      assert launch.model == name
+      assert launch.effort == "high"
+      assert launch.settings == %{"env" => %{variable => name}}
+      refute Provider.known?(name)
+      assert Provider.too_old(name) == nil
+    end
+
+    # Without the custom model, the alias is the catalog's.
+    custom_models(["my-model"])
+    assert %{model: "claude-" <> _, settings: settings} = Provider.launch("opus", %{})
+    refute Map.has_key?(settings, "env")
+    assert Provider.launch("my-model", %{}).settings == %{}
+  end
+
+  test "a custom model named like a row Claude Code lists wins only on the user's endpoint" do
+    reports(@reported)
+    :ok = Provider.load()
+    custom_models(["opus"])
+    # Signed in to Anthropic, `opus` can only be Claude's.
+    refute Provider.custom_alias?("opus")
+    assert Provider.launch("opus", %{}).model == "opus[1m]"
+
+    custom_models([%{"slug" => "opus", "name" => "Ours"}], [
+      {"ANTHROPIC_BASE_URL", "https://gateway.example.test"}
+    ])
+
+    :ok = Provider.load()
+    assert Provider.launch("opus", %{}).model == "opus"
+
+    # The picker shows what it runs.
+    %{"models" => models} =
+      Enum.find(HalC2.Environment.providers(), &(&1["instanceId"] == "claudeAgent"))
+
+    assert [%{"name" => "Ours", "isCustom" => true} = row] =
+             Enum.filter(models, &(&1["slug"] == "opus"))
+
+    refute Map.has_key?(row, "resolvedModel")
+  end
+
   defp script(path, body) do
     File.mkdir_p!(Path.dirname(path))
     File.write!(path, "#!/bin/sh\n" <> body)

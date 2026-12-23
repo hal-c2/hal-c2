@@ -3235,7 +3235,7 @@ Feature: Claude
 
   # Upstream #34938: custom Claude models named opus, sonnet, haiku or fable were expanded by the
   # Claude CLI to its built-in models instead of reaching the API unchanged.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A custom Claude model named like a built-in alias reaches the API unchanged
     Given a custom Claude model is named "opus"
     When a Claude turn runs on that custom model
@@ -3465,7 +3465,7 @@ Feature: Claude
 
   # Upstream #34497: switching a thread to Claude with inline handoff history caused Claude to
   # dispatch $skill mentions that appeared in the quoted handoff transcript.
-  @backlog @mc
+  @mc
   Scenario: Claude does not dispatch skill mentions appearing inside handoff history
     Given a thread is handed off to Claude with inline history containing "$deploy"
     When the user sends a new message that does not invoke "$deploy"
@@ -3473,7 +3473,7 @@ Feature: Claude
 
   # Upstream #24695: on Bedrock or Vertex with a model allowlist, Claude Code ignored the catalog
   # model picked in the composer because the provider sent the catalog slug instead of the reported alias.
-  @backlog @mc
+  @mc
   Scenario: Claude on Bedrock or Vertex runs the allowlisted model chosen in the composer
     Given Claude Code is configured against Bedrock or Vertex with a reported model allowlist
     When the user selects a catalog model in the composer and sends a prompt

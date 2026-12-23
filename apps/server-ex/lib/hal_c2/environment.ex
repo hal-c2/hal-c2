@@ -570,10 +570,32 @@ defmodule HalC2.Environment do
           if Enum.any?(models ++ added, &(&1["slug"] == slug)), do: added, else: added ++ [model]
       end
 
-    if added == [], do: entry, else: Map.put(entry, "models", models ++ added)
+    models = if driver == "claudeAgent", do: renamed_aliases(models, custom, id), else: models
+    if models ++ added == [], do: entry, else: Map.put(entry, "models", models ++ added)
   end
 
   defp with_custom_models(entry), do: entry
+
+  # A row Claude Code lists for an alias the user gave a model of their own
+  # (`HalC2.Claude.Provider.custom_alias?/2`) shows that model, which is what it runs.
+  defp renamed_aliases(models, custom, id) do
+    for %{"slug" => slug} = row <- models do
+      with true <- HalC2.Claude.Provider.custom_alias?(slug, id),
+           %{} = model <-
+             Enum.find_value(List.wrap(custom), fn setting ->
+               with %{"slug" => ^slug} = model <- custom_model(setting, "claudeAgent", nil),
+                    do: model,
+                    else: (_ -> nil)
+             end) do
+        row
+        |> Map.delete("resolvedModel")
+        |> Map.merge(model)
+        |> Map.update("aliases", [], &Enum.filter(&1, fn name -> name == "default" end))
+      else
+        _ -> row
+      end
+    end
+  end
 
   defp custom_model(slug, driver, fallback) when is_binary(slug),
     do: custom_model(%{"slug" => slug}, driver, fallback)
