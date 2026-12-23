@@ -65,7 +65,7 @@ defmodule HalC2.PullRequests.ForgejoActionsTest do
         "workspaceRoot" => repo
       })
 
-    assert_receive {:hal_c2_shell, {:rows, _, [{"fj", _}]}}, 1_000
+    assert_receive {:hal_c2_shell, {:rows, _, [{"fj", _}]}}, HalC2.Test.Wait.ms()
     :ok
   end
 

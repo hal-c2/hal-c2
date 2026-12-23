@@ -393,7 +393,7 @@ defmodule HalC2.WorkspaceTest do
           "workspaceRoot" => path
         })
 
-      assert_receive {:hal_c2_shell, {:rows, _, [{^id, _}]}}, 1_000
+      assert_receive {:hal_c2_shell, {:rows, _, [{^id, _}]}}, HalC2.Test.Wait.ms()
     end
 
     # Nor are they listed among the ignored files of the project around it.

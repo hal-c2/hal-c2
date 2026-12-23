@@ -165,7 +165,7 @@ defmodule HalC2.PullRequests.CheckWaitsTest do
         :ok
 
       _ ->
-        assert_receive {:hal_c2_shell, {:rows, _, _}}, 2_000
+        assert_receive {:hal_c2_shell, {:rows, _, _}}, HalC2.Test.Wait.ms()
         row_shows()
     end
   end
