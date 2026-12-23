@@ -192,8 +192,18 @@ defmodule HalC2.PullRequestSyncPropTest do
           {2, {:call, __MODULE__, :archive, [oneof(@threads)]}},
           {3, {:call, __MODULE__, :unarchive, [oneof(@threads)]}},
           {1, {:call, __MODULE__, :damage, [oneof(@threads)]}}
-        ] ++ refused_apart(state) ++ unknown
+        ] ++ requests_twice(state) ++ refused_apart(state) ++ unknown
     )
+  end
+
+  # Two requests in a row for a linked pull request, each with what the host answers it.
+  defp requests_twice(state) do
+    answer = {oneof([:open, :open, :open, :closed]), oneof(@mergeable)}
+
+    case for {n, _} <- state.linked, active(state, n) != [], do: n do
+      [] -> []
+      linked -> [{8, {:call, __MODULE__, :request_twice, [oneof(linked), answer, answer]}}]
+    end
   end
 
   # A pull request both threads link, finished, is asked for and refused while one of
@@ -249,6 +259,9 @@ defmodule HalC2.PullRequestSyncPropTest do
 
   def precondition(state, {:call, _, :link, [thread, n]}),
     do: thread not in state.archived and thread not in Map.get(state.linked, n, [])
+
+  def precondition(state, {:call, _, :request_twice, [n, _first, _second]}),
+    do: active(state, n) != []
 
   def precondition(state, {:call, _, :relink_late, [thread, n, _out, _later]}),
     do: thread in active(state, n)
@@ -318,6 +331,9 @@ defmodule HalC2.PullRequestSyncPropTest do
   def next_state(state, _result, {:call, _, :request, [n]}),
     do: if(Map.has_key?(state.linked, n), do: request_read(state, n), else: state)
 
+  def next_state(state, _result, {:call, _, :request_twice, [n, first, second]}),
+    do: state |> changed(n, first) |> request_read(n) |> changed(n, second) |> request_read(n)
+
   def next_state(state, _result, {:call, _, :seen, [n, seen]}),
     do: if(seen_differs?(state, n, seen), do: request_read(state, n), else: state)
 
@@ -341,6 +357,12 @@ defmodule HalC2.PullRequestSyncPropTest do
 
   def next_state(state, _result, {:call, _, :unarchive, [thread]}),
     do: %{state | archived: MapSet.delete(state.archived, thread)}
+
+  # The host's answer for `n` becomes `answer`, and GitHub's `mergeable` with it.
+  defp changed(state, n, {answer, mergeable}) do
+    state = says(state, n, answer)
+    if n in @github, do: put_in(state.mergeable[n], mergeable), else: state
+  end
 
   # The threads linking `n` a sweep sees: an archived one's links are not in it.
   defp active(state, n),
@@ -380,18 +402,15 @@ defmodule HalC2.PullRequestSyncPropTest do
   # What the host was asked about, in order of number, and the comments whose text was
   # read: the newest of each pull request read, unless a link to it holds it already.
   # The new link shows nothing while its own first read is out. That read starts as soon
-  # as the row shows the link, so the rows of the others may not hold yet what the late
-  # answer wrote them, and a comment it brought may have its text read twice.
+  # as the row shows the link, and goes by what the late answer wrote the others.
   def postcondition(state, {:call, _, :relink_late, [thread, n, out, later]} = call, result) do
     {before_first_read, {asked, bodies, links}} = result
     state_out = says(state, n, out)
     first = news(state_out, [n])
 
-    bodies_may_be =
-      for rows <- [request_read(state_out, n), state_out],
-          do: Enum.sort(first ++ news(replaced(rows, thread, n, later), [n]))
+    then = news(replaced(request_read(state_out, n), thread, n, later), [n])
 
-    before_first_read == {nil, nil} and asked == [n, n] and bodies in bodies_may_be and
+    before_first_read == {nil, nil} and asked == [n, n] and bodies == Enum.sort(first ++ then) and
       links_hold?(next_state(state, nil, call), links)
   end
 
@@ -402,6 +421,16 @@ defmodule HalC2.PullRequestSyncPropTest do
       end)
 
     held?
+  end
+
+  # The second read goes by what the first one wrote, whatever the rows show by then.
+  def postcondition(state, {:call, _, :request_twice, [n, first, second]} = call, result) do
+    {asked, bodies, links} = result
+    before = changed(state, n, first)
+    between = before |> request_read(n) |> changed(n, second)
+
+    asked == [n, n] and bodies == Enum.sort(news(before, [n]) ++ news(between, [n])) and
+      links_hold?(next_state(state, nil, call), links)
   end
 
   def postcondition(state, {:call, _, :sweeps, [k]}, {asked, bodies, links}) do
@@ -739,6 +768,21 @@ defmodule HalC2.PullRequestSyncPropTest do
       HalC2.PullRequests.Sync.request(ref(n))
 
       flush_sync()
+    end)
+  end
+
+  # Two requests in a row, the host answering each one its own: the rows follow their
+  # threads a moment later, so most often the second comes before they show the first.
+  def request_twice(n, first, second) do
+    settle()
+
+    asked(fn ->
+      for {answer, mergeable} <- [first, second] do
+        if n in @github, do: mergeable_says(n, mergeable)
+        host_says(n, answer)
+        HalC2.PullRequests.Sync.request(ref(n))
+        flush_sync()
+      end
     end)
   end
 

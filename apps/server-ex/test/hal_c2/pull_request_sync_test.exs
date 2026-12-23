@@ -1026,6 +1026,35 @@ defmodule HalC2.PullRequestSyncTest do
     assert made == for(link <- pull_requests(id), do: link["linkedAt"])
   end
 
+  # What was read of a pull request is kept for it, not for a link (`PullRequests.Reads`).
+  test "a link added back asks the host, whatever is kept from the link before", %{dir: dir} do
+    previous = System.get_env("GH_TOKEN")
+    System.put_env("GH_TOKEN", "gho_kept")
+
+    on_exit(fn ->
+      if previous, do: System.put_env("GH_TOKEN", previous), else: System.delete_env("GH_TOKEN")
+    end)
+
+    start_supervised!(HalC2.PullRequests.Reads)
+    id = thread!("t-kept-read")
+    {:ok, _} = link(id, 5, "manual")
+    await_row(id, &match?([%{"number" => 5}], &1["pullRequests"]))
+    rules!(dir, [summary_rule("MERGED", Entities.now()), stack_rule(404)])
+    start_supervised!({Sync, interval: nil})
+    :ok = Sync.sweep()
+    assert ["merged"] = for(snapshot <- snapshots(id), do: snapshot["state"])
+    assert map_size(HalC2.PullRequests.merged([ref(5)])) == 1
+
+    # An answer no merged pull request gives, so one filled in from what is kept would show.
+    rules!(dir, [summary_rule("OPEN", nil), stack_rule(404)])
+    relink!(id, 5)
+    assert [%{"linkedAt" => made, "snapshot" => nil}] = pull_requests(id)
+    await_row(id, &match?([%{"linkedAt" => ^made}], &1["pullRequests"]))
+    :ok = Sync.sweep()
+    assert ["open"] = for(snapshot <- snapshots(id), do: snapshot["state"])
+    assert [_, _ | _] = graphql_calls(dir, "PullRequestSummaries")
+  end
+
   test "a link added back counts its refusals from none", %{dir: dir} do
     rules!(dir, [stack_rule(404)])
     answered!()
@@ -1225,6 +1254,30 @@ defmodule HalC2.PullRequestSyncTest do
       handled!(sync)
       assert [%{"snapshot" => %{"state" => ^state}}] = pull_requests(id)
     end
+  end
+
+  # As above: the row still shows what the first of the two reads replaced.
+  test "an answer asked for keeps the mergeability the thread shows, not the row's", %{dir: dir} do
+    rules!(dir, [stack_rule(404)])
+    answered!()
+    id = thread!("t-two-merges")
+    {:ok, _} = link(id, 5, "manual")
+    await_row(id, &match?([%{"number" => 5}], &1["pullRequests"]))
+    sync = start_supervised!({Sync, interval: nil})
+    says = &Map.merge(late_answer({:ok, "open"}), %{"headSha" => "h1", "mergeability" => &1})
+
+    ask = fn answer ->
+      Sync.request(ref(5))
+      assert_receive {:reading, reader}, 30_000
+      send(reader, {:answer, says.(answer)})
+      handled!(sync)
+      hd(pull_requests(id))["snapshot"]["mergeability"]
+    end
+
+    assert ask.("mergeable") == "mergeable"
+    await_row(id, &match?([%{"snapshot" => %{}}], &1["pullRequests"]))
+    assert ask.("conflicting") == "conflicting"
+    assert ask.("unknown") == "conflicting"
   end
 
   test "a late answer links no stack layers for a link removed or added back since" do

@@ -257,11 +257,35 @@ defmodule HalC2.PullRequests.Sync do
   # The links `row` leaves out, as its thread holds them now.
   defp left_out(row) do
     carried = MapSet.new(carried(row))
+    for link <- held(row), not MapSet.member?(carried, Links.key(link)), do: link
+  end
 
-    # A thread whose stored links are malformed syncs the ones it can read: its
-    # row counts the unreadable ones as omitted.
-    {_, all} = HalC2.PullRequests.fetch_all_links(row)
-    for link <- Links.visible(all), not MapSet.member?(carried, Links.key(link)), do: link
+  # The links `row`'s thread holds now, those it can read when some are malformed.
+  defp held(row) do
+    case HalC2.StreamState.get(HalC2.Streams.state(row["id"]), "thread")[row["id"]] do
+      nil -> Links.visible(row["pullRequests"] || [])
+      thread -> Links.visible(Links.of(thread))
+    end
+  end
+
+  # What a sweep goes by of `row`: the links it carries, but every link to a pull request
+  # in `wanted`, left out of the row or not, as its thread holds it now. A read asked for
+  # can come so soon after another that the row does not show yet what that one wrote, or
+  # that the link was replaced; and what a link kept (`omitted/2`) says is changed by the
+  # answer. The links a row leaves out are finished: only a wanted one can be due.
+  defp entries(state, row, wanted) do
+    wanted? = &MapSet.member?(wanted, Links.key(&1))
+    {state, omitted} = if MapSet.size(wanted) == 0, do: {state, []}, else: omitted(state, row)
+    {asked, others} = Enum.split_with(Links.visible(row["pullRequests"] || []), wanted?)
+    left_out? = Enum.any?(omitted, wanted?)
+
+    links =
+      if asked != [] or left_out?, do: others ++ Enum.filter(held(row), wanted?), else: others
+
+    state =
+      if left_out?, do: %{state | omitted: Map.delete(state.omitted, row["id"])}, else: state
+
+    {for(link <- links, do: {row, link}), state}
   end
 
   defp carried(row), do: Enum.map(row["pullRequests"] || [], &Links.key/1)
@@ -279,33 +303,11 @@ defmodule HalC2.PullRequests.Sync do
       | omitted: Map.take(state.omitted, for(row <- rows, omits?(row), do: row["id"]))
     }
 
-    # The links a row leaves out are finished: only one asked for can be due.
     wanted = only || MapSet.union(state.requested, state.retry_stacks)
-
-    {left_out, state} =
-      if MapSet.size(wanted) == 0 do
-        {[], state}
-      else
-        Enum.flat_map_reduce(rows, state, fn row, state ->
-          {state, links} = omitted(state, row)
-          wanted? = &MapSet.member?(wanted, Links.key(&1))
-
-          # The answer is for the link the thread has now, as it is now: it may have been
-          # replaced or marked refused since it was kept. The answer changes it again.
-          if Enum.any?(links, wanted?) do
-            {for(link <- left_out(row), wanted?.(link), do: {row, link}),
-             %{state | omitted: Map.delete(state.omitted, row["id"])}}
-          else
-            {[], state}
-          end
-        end)
-      end
+    {entries, state} = Enum.flat_map_reduce(rows, state, &entries(&2, &1, wanted))
 
     groups =
-      for {row, link} <-
-            for(row <- rows, link <- Links.visible(row["pullRequests"] || []), do: {row, link}) ++
-              left_out,
-          reduce: %{} do
+      for {row, link} <- entries, reduce: %{} do
         groups -> Map.update(groups, Links.key(link), [{row, link}], &(&1 ++ [{row, link}]))
       end
 
@@ -472,7 +474,7 @@ defmodule HalC2.PullRequests.Sync do
       }
 
       Enum.reduce(entries, {state, linked}, fn {row, link}, {state, linked} ->
-        {ok?, linked} = sync_entry(row, link, fields, fetched, now, linked, asked?)
+        {ok?, linked} = sync_entry(row, link, fields, fetched, now, linked)
 
         {if(ok?, do: state, else: %{state | retry_stacks: MapSet.put(state.retry_stacks, key)}),
          linked}
@@ -482,7 +484,7 @@ defmodule HalC2.PullRequests.Sync do
 
   # Siblings are linked before the snapshot is written, so a terminal snapshot cannot
   # settle the thread before its stack is complete.
-  defp sync_entry(row, link, fields, fetched, now, linked, asked?) do
+  defp sync_entry(row, link, fields, fetched, now, linked) do
     fields = carried(fields, link, now)
     next_stack = if fetched == :unchanged, do: link["stack"], else: elem(fetched, 1)
     host = Links.normalize(link)["host"]
@@ -518,10 +520,8 @@ defmodule HalC2.PullRequests.Sync do
       end
 
     # A read the host answered ends a refusal (`refused/4`), and one begun late enough
-    # after a push ends its mark, so either is written even when nothing else changed. So
-    # is one asked for: it can come so soon after another read that `link`, from the
-    # sidebar row, does not show yet what that one wrote.
-    if not asked? and link["snapshot"] != nil and same_snapshot?(link["snapshot"], fields) and
+    # after a push ends its mark, so either is written even when nothing else changed.
+    if link["snapshot"] != nil and same_snapshot?(link["snapshot"], fields) and
          link["stack"] == next_stack and link["accessRefused"] == nil and
          not Links.push_read?(link, now) do
       {ok?, linked}
