@@ -285,6 +285,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2.Plugins.Host.turn_answer/3" => @host,
       "HalC2.Plugins.Host.run_active?/3" => @host,
       "HalC2.Plugins.Host.provider_instances/3" => @host,
+      "HalC2.Plugins.Host.secret_references/3" => @host,
       "HalC2.Plugins.Host.provider_routes/3" => @host,
       "HalC2.Plugins.Host.reprobe_instances/1" => @host,
       "HalC2.Plugins.Host.browser_profiles/3" => @host,
