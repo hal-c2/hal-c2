@@ -159,6 +159,34 @@ defmodule HalC2.EnvironmentThemesTest do
     assert Enum.sort(File.ls!(dir)) == ["desk.json", "linked.json"]
   end
 
+  test "a file too large to be a theme is not read or replaced", %{themes: dir, tmp_dir: tmp} do
+    large = sized(33 * 1024)
+    write(dir, "desk.json", large)
+
+    assert {:error, message} =
+             HalC2.EnvironmentThemes.publish(source(tmp, "desk.json", theme("New")))
+
+    assert message =~ "larger than 32 KB"
+    assert File.read!(Path.join(dir, "desk.json")) == large
+    refute File.exists?(Path.join(tmp, "settings.json"))
+  end
+
+  test "a command does not publish while another one is at it", %{themes: dir, tmp_dir: tmp} do
+    file = source(tmp, "desk.json", theme("Desk"))
+
+    # What another process running the command holds from its first look to its last write.
+    assert {:error, message} =
+             HalC2.HomeLock.with_lock(Path.join(tmp, "themes.lock"), fn ->
+               HalC2.EnvironmentThemes.publish(file)
+             end)
+
+    assert message =~ "Another command is publishing a theme"
+    assert File.ls!(dir) == []
+    refute File.exists?(Path.join(tmp, "settings.json"))
+
+    assert {:ok, "desk"} = HalC2.EnvironmentThemes.publish(file)
+  end
+
   test "an id never leaves the themes folder, and a link there is replaced, not followed",
        %{themes: dir, tmp_dir: tmp} do
     file = source(tmp, "new.json", theme("New"))
@@ -247,6 +275,16 @@ defmodule HalC2.EnvironmentThemesTest do
     names = for {:hal_c2_themes, _, [%{"name" => name}]} <- received(), do: name
     assert names != []
     assert Enum.uniq(names) == ["The second"]
+  end
+
+  test "watchers get themes that were read too late for whoever asked", %{themes: dir} do
+    watch_settings()
+    :sys.suspend(HalC2.EnvironmentThemes)
+    write(dir, "desk.json", theme("Desk"))
+    assert HalC2.EnvironmentThemes.refresh(20) == :error
+    :sys.resume(HalC2.EnvironmentThemes)
+
+    assert_receive {:hal_c2_themes, _, [%{"id" => "desk"}]}, 1_000
   end
 
   defp watch_settings do

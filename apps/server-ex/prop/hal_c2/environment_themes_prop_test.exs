@@ -15,6 +15,7 @@ defmodule HalC2.EnvironmentThemesPropTest do
   use PropCheck
   use PropCheck.StateM
 
+  import HalC2.Prop, only: [explain: 2]
   alias HalC2.EnvironmentThemes
 
   @moduletag timeout: :infinity
@@ -28,21 +29,29 @@ defmodule HalC2.EnvironmentThemesPropTest do
     numtests: HalC2.Prop.numtests(100),
     max_size: 40 do
     forall cmds <- commands(__MODULE__) do
-      dir = HalC2.Prop.scratch_home("themes")
+      trap_exit do
+        explain(fn -> run(cmds) end, fn -> inspect(cmds, limit: :infinity) end)
+      end
+    end
+  end
+
+  defp run(cmds) do
+    dir = HalC2.Prop.scratch_home("themes")
+
+    try do
       HalC2.Prop.put_env(:theme_check_ms, nil)
       File.mkdir_p!(Path.join(dir, "themes"))
       File.mkdir_p!(Path.join(dir, "source"))
-      {:ok, server} = EnvironmentThemes.start_link(nil)
+      HalC2.Prop.start_services([EnvironmentThemes])
 
       {history, state, result} = run_commands(__MODULE__, cmds)
-
-      GenServer.stop(server)
-      HalC2.Prop.restore_env()
-      File.rm_rf!(dir)
 
       (result == :ok)
       |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
       |> aggregate(command_names(cmds))
+    after
+      HalC2.Prop.stop_services()
+      File.rm_rf!(dir)
     end
   end
 
@@ -121,7 +130,9 @@ defmodule HalC2.EnvironmentThemesPropTest do
 
   defp accepts?(files, id, kind) do
     after_ = published(Map.put(files, id, kind))
-    id in @ids and id in after_ and published(files) -- after_ == []
+
+    # A file too large to be a theme is not replaced either.
+    id in @ids and files[id] != :too_big and id in after_ and published(files) -- after_ == []
   end
 
   # --- the calls ----------------------------------------------------------------------

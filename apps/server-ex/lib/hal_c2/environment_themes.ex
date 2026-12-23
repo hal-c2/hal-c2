@@ -35,10 +35,11 @@ defmodule HalC2.EnvironmentThemes do
 
   @doc """
   Reads the folder now and answers the set published, for `HalC2.Settings`, which tells
-  the watchers. `:error` when the themes cannot be asked.
+  the watchers. `:error` when the themes cannot be asked, or not within `timeout`; the
+  watchers then hear of a change once it has been read (`check/1`).
   """
-  def refresh do
-    {:ok, GenServer.call(__MODULE__, :refresh)}
+  def refresh(timeout \\ 5_000) do
+    {:ok, GenServer.call(__MODULE__, :refresh, timeout)}
   catch
     :exit, _ -> :error
   end
@@ -61,17 +62,21 @@ defmodule HalC2.EnvironmentThemes do
   @impl true
   def handle_info(:check, state) do
     schedule()
-    next = check(state)
-    if next.themes != state.themes, do: HalC2.Settings.notify_themes()
-    {:noreply, next}
+    {:noreply, check(state)}
   end
 
+  # Every change found is announced, also one a `refresh/1` asked for: its caller may
+  # have stopped waiting, and the next check would find nothing new.
   defp check(state) do
     stamp = stamp()
 
-    if stamp == state.stamp,
-      do: state,
-      else: %{state | stamp: stamp, themes: read()}
+    if stamp == state.stamp do
+      state
+    else
+      themes = read()
+      if themes != state.themes, do: HalC2.Settings.notify_themes()
+      %{state | stamp: stamp, themes: themes}
+    end
   end
 
   defp schedule do
@@ -142,11 +147,12 @@ defmodule HalC2.EnvironmentThemes do
 
   defp contents({:raw, raw}), do: {:ok, raw}
 
-  # A link in the folder is not followed.
+  # A link found in the folder is not followed.
   defp contents({:file, path}), do: bounded_read(path, File.lstat(path))
 
-  # Only a regular file of a theme's size is opened, so a pipe or a device never
-  # blocks the reader, and one that grew since is read no further than the cap.
+  # Only what `stat` shows as a regular file of a theme's size is opened, so a pipe or a
+  # device lying there does not block the reader, and one that grew since is read no
+  # further than the cap. A file swapped for another kind between the two is not caught.
   # The path is in the themes folder, or the file the operator named.
   # sobelow_skip ["Traversal.FileModule"]
   defp bounded_read(path, stat) do
@@ -245,6 +251,10 @@ defmodule HalC2.EnvironmentThemes do
   name without one) and sets it as the default: `{:ok, id}`, or `{:error, why}` with
   the folder as it was. A link at `source` is followed; one in the folder is replaced.
 
+  One command at a time does this for a home, from the first look at the folder to the
+  last write, so none takes the room another counted on or puts back an older file over
+  another's. It waits about two seconds for its turn.
+
   The theme is written before the settings. A command killed between the two
   leaves the theme published and the default unchanged.
   """
@@ -252,13 +262,24 @@ defmodule HalC2.EnvironmentThemes do
   # sobelow_skip ["Traversal.FileModule"]
   def publish(source, id \\ nil) do
     id = id || Path.basename(source, ".json")
-    target = Path.join(dir(), "#{id}.json")
 
     with :ok <- check_source(source),
          :ok <- check_id(id),
          {:ok, raw} <- read_source(source),
-         :ok <- check_theme(source, id, raw),
-         :ok <- check_room(id, raw),
+         :ok <- check_theme(source, id, raw) do
+      lock = Path.join(HalC2.Paths.data_dir(), "themes.lock")
+
+      case HalC2.HomeLock.with_lock(lock, fn -> install(id, raw) end) do
+        {:error, :held} -> {:error, "Another command is publishing a theme. Run this again."}
+        result -> result
+      end
+    end
+  end
+
+  defp install(id, raw) do
+    target = Path.join(dir(), "#{id}.json")
+
+    with :ok <- check_room(id, raw),
          :ok <- check_settings(),
          {:ok, earlier} <- earlier(target),
          :ok <- write(target, raw) do
@@ -362,7 +383,8 @@ defmodule HalC2.EnvironmentThemes do
     end
   end
 
-  # What is at `target` now, to put back if the default cannot be set.
+  # What is at `target` now, to put back if the default cannot be set. A file larger
+  # than a theme is not one the MC published, so it is left for the operator to remove.
   # sobelow_skip ["Traversal.FileModule"]
   defp earlier(target) do
     case File.lstat(target) do
@@ -372,10 +394,17 @@ defmodule HalC2.EnvironmentThemes do
       {:ok, %File.Stat{type: :symlink}} ->
         with {:ok, to} <- File.read_link(target), do: {:ok, {:link, to}}
 
-      {:ok, %File.Stat{type: :regular, mode: mode}} ->
-        case File.read(target) do
-          {:ok, content} -> {:ok, {:file, content, Bitwise.band(mode, 0o777)}}
-          {:error, reason} -> unwritable(target, reason)
+      {:ok, %File.Stat{type: :regular, mode: mode} = stat} ->
+        case bounded_read(target, {:ok, stat}) do
+          {:ok, content} ->
+            {:ok, {:file, content, Bitwise.band(mode, 0o777)}}
+
+          {:error, :too_big} ->
+            {:error,
+             "#{target} is larger than 32 KB, so it is no theme. Remove it, then run this again."}
+
+          {:error, reason} ->
+            unwritable(target, reason)
         end
 
       {:ok, _} ->

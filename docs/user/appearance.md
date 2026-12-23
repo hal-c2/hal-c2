@@ -58,20 +58,20 @@ the built-in ones. The terminal client remembers your choice.
 Run this on the server to set a default and switch a connected terminal client to it:
 
 ```bash
-hal-c2 theme set nightfall
+hal-c2-service theme set nightfall
 ```
 
 A terminal client that is offline applies it when it reconnects. It applies the setting once;
-choosing another theme afterward sticks until the next `hal-c2 theme set`. Run the command again to
-reapply it, even if the name is unchanged. The terminal client follows the server it is connected to,
-not other machines in the cluster, and only for a theme that server publishes: a default naming a
-built-in theme changes nothing there.
+choosing another theme afterward sticks until the next `hal-c2-service theme set`. Run the command
+again to reapply it, even if the name is unchanged. The terminal client follows the server it is
+connected to, not other machines in the cluster, and only for a theme that server publishes: a
+default naming a built-in theme changes nothing there.
 
 To publish a theme file and set it as the default in one step, pass the file instead of an ID:
 
 ```bash
-hal-c2 theme set ./nightfall.json
-hal-c2 theme set ~/Downloads/draft.json --id nightfall
+hal-c2-service theme set ./nightfall.json
+hal-c2-service theme set ~/Downloads/draft.json --id nightfall
 ```
 
 The file's name is the ID unless `--id` names another; publishing an ID again replaces its file. An
@@ -79,15 +79,15 @@ argument is read as a file when it contains a `/`, starts with `~` or ends in `.
 server would not publish is refused, and nothing changes. If the command is interrupted partway, the
 theme can be left published without becoming the default; run it again.
 
-`hal-c2 theme clear` removes the default without changing anyone's current theme. `hal-c2 theme show` lists
-the default and published themes.
+`hal-c2-service theme clear` removes the default without changing anyone's current theme.
+`hal-c2-service theme show` lists the default and published themes.
 
 ### Publish a theme
 
 Save a theme exported from HAL-C2 into the `themes` directory of HAL-C2's
 [config directory](./install.md#where-hal-c2-keeps-its-files) on the server, `~/.config/hal-c2/themes/`
 by default. The filename supplies the theme ID: `nightfall.json`
-can be selected with `hal-c2 theme set nightfall`. Keep the filename stable when updating its colors.
+can be selected with `hal-c2-service theme set nightfall`. Keep the filename stable when updating its colors.
 Do not use `system`, `light`, `dark`, or a built-in theme's ID.
 
 For an integration that generates a palette, this shorter format also works:
