@@ -443,13 +443,13 @@ mod tests {
 
     #[test]
     fn every_built_in_theme_outlines_controls_and_shows_hints_legibly() {
-        let themes: crate::json::Json =
-            serde_json::from_str(include_str!("../../../../../packages/qml/themes.json")).unwrap();
+        // As the app reads them: themes.json writes some colours in oklch.
+        let themes = crate::controllers::theme::built_ins();
         let mut palettes = vec![
-            ("standard light", true, &themes["standard"]["light"]),
-            ("standard dark", false, &themes["standard"]["dark"]),
+            ("standard light", true, &themes.standard["light"]),
+            ("standard dark", false, &themes.standard["dark"]),
         ];
-        for theme in themes["builtIn"].as_array().unwrap() {
+        for theme in &themes.themes {
             let id = theme["id"].as_str().unwrap();
             palettes.push((id, theme["appearance"] != "dark", &theme["colors"]));
             if let Some(dark) = theme["variants"].get("dark") {

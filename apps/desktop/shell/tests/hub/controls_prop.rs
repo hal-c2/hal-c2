@@ -4,12 +4,14 @@
 //! its outline and hint read on the surfaces drawn now, not on those of the
 //! theme before.
 
+use hal_c2_shell::Launch;
 use hal_c2_shell::controllers::settings::Settings;
 use hal_c2_shell::controllers::theme::{Mode, Themes};
 use hal_c2_shell::theme::{ThemeStore, drawn_color};
 use ljos::prelude::Color;
 use proptest::prelude::*;
 use serde_json::json;
+use tempfile::TempDir;
 
 use crate::Hub;
 
@@ -44,16 +46,34 @@ fn op() -> impl Strategy<Value = Op> {
 
 struct World {
     hub: Hub,
+    /// Holds the preferences: without a file to save to, no choice takes.
+    _dir: TempDir,
     size: i32,
     system: f64,
 }
 
 impl World {
+    fn new() -> World {
+        let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let hub = Hub::with(Launch {
+            config_dir: Some(dir.path().to_owned()),
+            ..Launch::default()
+        });
+        World {
+            hub,
+            _dir: dir,
+            size: 16,
+            system: 1.0,
+        }
+    }
+
     fn step(&mut self, op: Op) {
         let engine = &self.hub.engine;
         match op {
             Op::Size(size) => {
-                Settings::of(engine).set(engine, "fontSizeInterface", json!(size));
+                let settings = Settings::of(engine);
+                settings.set(engine, "fontSizeInterface", json!(size));
+                assert_eq!(settings.device_error(), "");
                 self.size = size;
             }
             Op::SystemScale(scale) => {
@@ -73,8 +93,10 @@ impl World {
                     "colors": {"canvas": canvas},
                 });
                 let draft = draft.as_object().cloned().unwrap();
-                self.hub
+                let id = self
+                    .hub
                     .with_controller::<Themes, _>(|t, e| t.save_custom(e, &draft));
+                assert!(!id.is_empty(), "the theme was not saved");
             }
         }
     }
@@ -129,8 +151,7 @@ proptest! {
     fn controls_fit_their_text_and_read_whatever_changed_before(
         ops in proptest::collection::vec(op(), 1..20),
     ) {
-        let hub = Hub::new();
-        let mut world = World { hub, size: 16, system: 1.0 };
+        let mut world = World::new();
         world.check();
         for op in ops {
             world.step(op);
