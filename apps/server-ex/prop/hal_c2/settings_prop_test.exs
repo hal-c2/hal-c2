@@ -18,7 +18,12 @@ defmodule HalC2.SettingsPropTest do
   (`HalC2.Settings.Shared`), and so are the keybinding rules: every change to one is
   stamped, and members' records arrive in any order, from clocks behind or ahead of
   this one, and win only when newer; a keybinding edit queued behind them is made on
-  top of them. While the document cannot be read the shared keys stand in for it,
+  top of them. keybindings.json is edited by hand too, checked at once or only later, with
+  entries that are no rules and keys the MC does not know, emptied, removed or left as
+  something that is no list: whatever comes next (a client's edit, a member's rules, a
+  check, a restart), what the user wrote is still there, a file that is no list takes no
+  change and empties no record, and watchers are told exactly the rules the file came to
+  hold. While the document cannot be read the shared keys stand in for it,
   so a write then resets none it left alone. Providers that change together are told
   to a watcher once. A second property races writers on one version, and clients
   adding provider instances through the MC's add (`HalC2.ProviderInstanceIds.add/2`):
@@ -110,6 +115,27 @@ defmodule HalC2.SettingsPropTest do
     end
   end
 
+  property "a member's rules placed in the user's file lose nothing else the user wrote",
+    numtests: HalC2.Prop.numtests(300) do
+    forall {entries, keys} <- {rule_entries(), list(rule_key())} do
+      rules = Enum.map(keys, &rule/1)
+      placed = HalC2.Keybindings.place(entries, rules)
+
+      commented = fn entries, rule ->
+        Enum.count(entries, &(rule_of(&1) == rule and Map.has_key?(&1, "comment")))
+      end
+
+      HalC2.Keybindings.rules(placed) == rules and
+        Enum.reject(placed, &rule_of/1) == Enum.reject(entries, &rule_of/1) and
+        HalC2.Keybindings.place(entries, rules_in(entries)) == entries and
+        Enum.all?(Enum.uniq(rules), fn rule ->
+          # Each rule still wanted as often as the file has it keeps its own entry.
+          Enum.count(rules, &(&1 == rule)) < Enum.count(rules_in(entries), &(&1 == rule)) or
+            commented.(placed, rule) == commented.(entries, rule)
+        end)
+    end
+  end
+
   # The file check is driven by hand (`check/0`), never by a timer.
   defp setup do
     Application.put_env(:hal_c2, :settings_check_ms, nil)
@@ -123,7 +149,10 @@ defmodule HalC2.SettingsPropTest do
   # one at all. pending: the documents a watcher has been sent and not yet drained,
   # newest first. records: the shared keys' records, a local stamp taken from the
   # clock as :local. held: the document could not be read at start, so members'
-  # records wait. rules: what keybindings.json holds, and bound whether there is one.
+  # records wait. rules_file: what keybindings.json holds, `{:list, entries}`, :garbage, :blank
+  # or :missing, and taken what of it the server last took up; told: the rules watchers were
+  # last told, nil once the file could not be used; blanked: the :blank or :missing the last
+  # check found, which the next one takes up. rules_pending: as pending, for the rules.
   # link and rules_link: settings.json and keybindings.json are links into a dotfiles folder.
   def initial_state,
     do: %{
@@ -136,8 +165,11 @@ defmodule HalC2.SettingsPropTest do
       parallel: false,
       records: %{},
       held: false,
-      rules: [],
-      bound: false,
+      rules_file: :missing,
+      taken: :missing,
+      told: [],
+      blanked: nil,
+      rules_pending: [],
       link: false,
       rules_link: false
     }
@@ -190,7 +222,11 @@ defmodule HalC2.SettingsPropTest do
             {2, {:call, __MODULE__, :bind_racing, [rule_key(), incoming_rules()]}},
             {1, {:call, __MODULE__, :bind_unwritable, [rule_key()]}},
             {2, {:call, __MODULE__, :bind_held, [rule_key(), range(0, 25)]}},
-            {1, {:call, __MODULE__, :rules, []}}
+            {2, {:call, __MODULE__, :unbind, [rule_key()]}},
+            {6, {:call, __MODULE__, :edit_rules, [rules_file(), boolean()]}},
+            {4, {:call, __MODULE__, :look, []}},
+            {3, {:call, __MODULE__, :drain_rules, []}},
+            {3, {:call, __MODULE__, :rules, []}}
           ]
         end
     )
@@ -374,7 +410,52 @@ defmodule HalC2.SettingsPropTest do
 
   # What `HalC2.Keybindings.upsert/1` makes of keys bound one after another.
   defp rules(keys), do: Enum.reduce(keys, [], &bound(&2, &1))
-  defp bound(rules, key), do: Enum.reject(rules, &(&1 == rule(key))) ++ [rule(key)]
+
+  # A key bound in the user's list: last, with the comment of the rule it replaces, and
+  # everything else where it was.
+  defp bound(entries, key) do
+    {old, kept} = Enum.split_with(entries, &(rule_of(&1) == rule(key)))
+    kept ++ [Enum.find(old, rule(key), &Map.has_key?(&1, "comment"))]
+  end
+
+  defp unbound(entries, key), do: Enum.reject(entries, &(rule_of(&1) == rule(key)))
+
+  # What the user leaves in keybindings.json: a list, some of it no rules or with keys the MC
+  # does not know; nothing; no file; or something that is no list (half a save, an object).
+  defp rules_file do
+    frequency([
+      {6, let(entries <- rule_entries(), do: {:list, entries})},
+      {2, :blank},
+      {2, :missing},
+      {3, {:garbage, oneof([~s([{"key": "mod+k", "comm), ~s({"key": "mod+k"}), "7", "null"])}}
+    ])
+  end
+
+  defp rule_entries do
+    resize(
+      5,
+      list(
+        frequency([
+          {3, let(key <- rule_key(), do: rule(key))},
+          {2, let(key <- rule_key(), do: Map.put(rule(key), "comment", "mine"))},
+          {2, oneof(["// a note", 7, nil, %{"key" => "mod+k"}, %{"command" => "c", "key" => 1}])}
+        ])
+      )
+    )
+  end
+
+  # The rule an entry the model writes is, or nil.
+  defp rule_of(%{"key" => "mod" <> _, "command" => "c"} = entry), do: Map.delete(entry, "comment")
+  defp rule_of(_entry), do: nil
+
+  defp rules_in(entries), do: for(entry <- entries, rule = rule_of(entry), do: rule)
+
+  # The entries of the file for a change to be made on, or nil where it takes none.
+  defp entries(%{rules_file: {:list, entries}}), do: entries
+  defp entries(%{rules_file: :garbage}), do: nil
+  defp entries(_blank_or_missing), do: []
+
+  defp rules_of(state), do: rules_in(entries(state) || [])
 
   def precondition(state, {:call, _, :put_over_hand_edit, _}), do: state.file != :garbage
 
@@ -383,7 +464,9 @@ defmodule HalC2.SettingsPropTest do
 
   def precondition(state, {:call, _, :link_intact, _}), do: state.link
 
-  def precondition(state, {:call, _, :link_rules, _}), do: state.bound and not state.rules_link
+  def precondition(state, {:call, _, :link_rules, _}),
+    do: state.rules_file != :missing and not state.rules_link
+
   def precondition(state, {:call, _, :rules_link_intact, _}), do: state.rules_link
 
   def precondition(state, {:call, _, op, _})
@@ -407,11 +490,14 @@ defmodule HalC2.SettingsPropTest do
   # settings.json as a symbolic link (into a dotfiles repository) stays one through every
   # save, restart and crash; only a file put over it from outside (an editor's atomic
   # replace) or the user removing it ends it. keybindings.json likewise, through every
-  # edit and member's rules: nothing here puts a file over it.
+  # edit and member's rules.
   def next_state(state, result, call), do: state |> advance(result, call) |> link_after(call)
 
   defp link_after(state, {:call, _, :link_settings, _}), do: %{state | link: true}
   defp link_after(state, {:call, _, :link_rules, _}), do: %{state | rules_link: true}
+
+  defp link_after(state, {:call, _, :edit_rules, [file, in_place?]}),
+    do: %{state | rules_link: state.rules_link and in_place? and file != :missing}
 
   defp link_after(state, {:call, _, :external_edit, [_doc, in_place?]}),
     do: %{state | link: state.link and in_place?}
@@ -474,19 +560,28 @@ defmodule HalC2.SettingsPropTest do
     do: accepted(state, Map.drop(state.doc, keys))
 
   defp advance(state, _result, {:call, _, :external_edit, [doc, _in_place?]}) do
-    if doc == state.doc and not state.held do
-      %{state | file: doc, exists: true}
-    else
-      state |> accepted(doc) |> Map.put(:file, doc)
-    end
+    state =
+      if doc == state.doc and not state.held,
+        do: %{state | file: doc, exists: true},
+        else: accepted(state, doc)
+
+    followed(state, :check)
   end
 
   defp advance(state, _result, {:call, _, :external_garbage, [text]}) do
     case JSON.decode(text) do
       {:ok, %{}} -> state
-      _ -> %{state | file: :garbage, exists: true}
+      _ -> followed(%{state | file: :garbage, exists: true}, :check)
     end
   end
+
+  # An edit by hand is the server's to find: at its next check, a member's records, or a
+  # client's edit, which is made on what the file holds.
+  defp advance(state, _result, {:call, _, :edit_rules, [file, _in_place?]}),
+    do: %{state | rules_file: with({:garbage, _text} <- file, do: :garbage)}
+
+  defp advance(state, _result, {:call, _, :look, []}), do: followed(state, :check)
+  defp advance(state, _result, {:call, _, :drain_rules, []}), do: %{state | rules_pending: []}
 
   defp advance(%{held: true} = state, _result, {:call, _, :gossip, _}), do: state
   defp advance(state, _result, {:call, _, :gossip, [incoming]}), do: gossiped(state, incoming)
@@ -496,11 +591,13 @@ defmodule HalC2.SettingsPropTest do
   defp advance(%{held: true} = state, _result, {:call, _, :gossip_unwritable, _}), do: state
 
   defp advance(state, _result, {:call, _, :gossip_unwritable, [file, incoming]}) do
+    # What the user changed by hand was taken up before it.
+    state = followed(state, :merge)
     merged = gossiped(state, incoming)
 
     written? =
       case file do
-        "keybindings.json" -> merged.rules != state.rules
+        "keybindings.json" -> merged.rules_file != state.rules_file
         "settings.json" -> merged.doc != state.doc
         "settings-shared.json" -> merged.records != state.records
       end
@@ -509,6 +606,7 @@ defmodule HalC2.SettingsPropTest do
   end
 
   defp advance(state, _result, {:call, _, :bind, [key]}), do: bound_rules(state, key)
+  defp advance(state, _result, {:call, _, :unbind, [key]}), do: changed(state, &unbound(&1, key))
 
   # A program holding keybindings.json (Windows) is waited out for up to 20 tries; held
   # longer, the edit fails and nothing changes.
@@ -553,7 +651,6 @@ defmodule HalC2.SettingsPropTest do
   # keys' records.
   defp advance(state, _result, {:call, _, :restart, []}) do
     records = if state.exists, do: state.records, else: Map.take(state.records, ["keybindings"])
-    records = if state.bound, do: records, else: Map.delete(records, "keybindings")
 
     doc =
       if state.file == :garbage,
@@ -565,6 +662,7 @@ defmodule HalC2.SettingsPropTest do
           ),
         else: state.file
 
+    # The rules file is read afresh, a missing or empty one too.
     %{
       state
       | doc: doc,
@@ -573,6 +671,7 @@ defmodule HalC2.SettingsPropTest do
         held: state.file == :garbage,
         records: records
     }
+    |> taken_up()
   end
 
   # The server alone, or its supervisor with the root heir kept: watchers stay kept across
@@ -588,7 +687,8 @@ defmodule HalC2.SettingsPropTest do
     %{
       restarted
       | watching: watching,
-        pending: if(watching, do: [restarted.doc | state.pending], else: state.pending)
+        pending: if(watching, do: [restarted.doc | state.pending], else: state.pending),
+        rules_pending: []
     }
   end
 
@@ -611,15 +711,60 @@ defmodule HalC2.SettingsPropTest do
 
   defp advance(state, _result, _call), do: state
 
+  # What the server makes of keybindings.json changed by hand since it last looked. One found
+  # empty or gone can be an editor halfway through a save: it is taken up at the second
+  # check in a row that finds it so, and a member's records arriving wait for that.
+  defp followed(%{rules_file: file, taken: file} = state, _by), do: %{state | blanked: nil}
+
+  defp followed(%{rules_file: file} = state, by)
+       when file in [:blank, :missing] and (by == :merge or state.blanked != file),
+       do: if(by == :merge, do: state, else: %{state | blanked: file})
+
+  defp followed(%{told: told} = state, _by) do
+    state = taken_up(state)
+    if state.told in [nil, told], do: state, else: announced(state)
+  end
+
+  # A file that cannot be used says nothing of the rules, and its record stays; one that is
+  # gone is a machine starting over, which forgets its record; any other is stamped where it
+  # says something else.
+  defp taken_up(state) do
+    usable? = state.rules_file != :garbage
+    told = if usable?, do: rules_of(state)
+
+    records =
+      case state.rules_file do
+        :garbage -> state.records
+        :missing -> Map.delete(state.records, "keybindings")
+        _ -> stamp(state.records, rules_value(told), ["keybindings"])
+      end
+
+    %{state | taken: state.rules_file, told: told, blanked: nil, records: records}
+  end
+
+  defp announced(%{watching: false} = state), do: state
+  defp announced(state), do: %{state | rules_pending: [state.told | state.rules_pending]}
+
+  defp rules_value([]), do: %{}
+  defp rules_value(rules), do: %{"keybindings" => rules}
+
   # A member's records taken up: the newer ones win, the document takes their keys,
-  # and the rules file their rules.
+  # and the rules file their rules, unless it holds something the user has to repair or was
+  # just emptied: then the member's rules wait for its next gossip.
   defp gossiped(state, incoming) do
+    state = followed(state, :merge)
+
     # No rules arrive as an unset, as this MC records them.
     incoming =
       Map.new(incoming, fn
         {"keybindings", %{"value" => []} = record} -> {"keybindings", Map.delete(record, "value")}
         other -> other
       end)
+
+    incoming =
+      if state.rules_file == :garbage or state.rules_file != state.taken,
+        do: Map.delete(incoming, "keybindings"),
+        else: incoming
 
     records =
       Map.merge(state.records, incoming, fn _key, ours, theirs ->
@@ -635,18 +780,28 @@ defmodule HalC2.SettingsPropTest do
     rules = (records["keybindings"] || %{})["value"] || []
 
     state =
-      if records["keybindings"] == state.records["keybindings"] or rules == state.rules,
+      if records["keybindings"] == state.records["keybindings"] or rules == rules_of(state),
         do: state,
-        else: %{state | rules: rules, bound: true}
+        else: state |> written(HalC2.Keybindings.place(entries(state), rules)) |> announced()
 
     state = %{state | records: records}
     if doc == state.doc, do: state, else: accepted(state, doc)
   end
 
-  defp bound_rules(state, key) do
-    rules = bound(state.rules, key)
-    values = if rules == [], do: %{}, else: %{"keybindings" => rules}
-    %{state | rules: rules, bound: true, records: stamp(state.records, values, ["keybindings"])}
+  defp bound_rules(state, key), do: changed(state, &bound(&1, key))
+
+  # A client's change to the rules, made on what the file holds now and told whether or not
+  # it changed anything. A file that is no list takes none.
+  defp changed(%{rules_file: :garbage} = state, _fun), do: state
+
+  defp changed(state, fun) do
+    state = state |> written(fun.(entries(state))) |> announced()
+    %{state | records: stamp(state.records, rules_value(state.told), ["keybindings"])}
+  end
+
+  defp written(state, entries) do
+    file = {:list, entries}
+    %{state | rules_file: file, taken: file, told: rules_in(entries), blanked: nil}
   end
 
   # The environment's model preferences after one change: a favourite is in the list
@@ -832,6 +987,29 @@ defmodule HalC2.SettingsPropTest do
   def postcondition(_state, {:call, _, :update_raises, _}, result),
     do: match?({:error, _}, result)
 
+  # A rules file that is no list takes no change, whoever makes it.
+  def postcondition(%{rules_file: :garbage}, {:call, _, op, _}, result)
+      when op in [:bind, :unbind, :bind_held],
+      do: match?({:error, _}, result)
+
+  def postcondition(state, {:call, _, op, [key | _]}, {:ok, %{"rules" => rules}})
+      when op in [:bind, :unbind] do
+    change = if op == :bind, do: &bound/2, else: &unbound/2
+    rules == state |> entries() |> change.(key) |> rules_in()
+  end
+
+  def postcondition(state, {:call, _, :bind_racing, [key, incoming]}, result) do
+    state = if state.held, do: state, else: gossiped(state, incoming)
+
+    case entries(state) do
+      nil ->
+        match?({:error, _}, result)
+
+      entries ->
+        match?({:ok, _}, result) and elem(result, 1)["rules"] == rules_in(bound(entries, key))
+    end
+  end
+
   def postcondition(_state, {:call, _, :bind_held, [_key, holds]}, result),
     do: if(holds <= 20, do: match?({:ok, _}, result), else: match?({:error, _}, result))
 
@@ -860,7 +1038,29 @@ defmodule HalC2.SettingsPropTest do
     end
   end
 
-  def postcondition(state, {:call, _, :rules, _}, result), do: result == state.rules
+  # The rules a client is given, what it is told is wrong with the file, and the file.
+  def postcondition(state, {:call, _, :rules, _}, {config, file}) do
+    issues =
+      case state.rules_file do
+        :garbage ->
+          [{"keybindings.malformed-config", nil}]
+
+        {:list, entries} ->
+          for {e, i} <- Enum.with_index(entries),
+              rule_of(e) == nil,
+              do: {"keybindings.invalid-entry", i}
+
+        _ ->
+          []
+      end
+
+    config.rules == rules_of(state) and
+      Enum.map(config.issues, &{&1["kind"], &1["index"]}) == issues and
+      file == state.rules_file
+  end
+
+  def postcondition(state, {:call, _, :drain_rules, _}, result),
+    do: result == Enum.reverse(state.rules_pending)
 
   def postcondition(state, {:call, _, :drain, _}, result),
     do: result == Enum.reverse(state.pending)
@@ -881,20 +1081,25 @@ defmodule HalC2.SettingsPropTest do
   end
 
   # In the gap readers read the settings last published. The rules a restart sends: once
-  # to a watcher it kept (or added while down), nothing else.
+  # to a watcher it kept (or added while down), nothing else, and none of a file that
+  # cannot be used.
   def postcondition(state, {:call, _, restart, [mode]}, {gap, rules})
       when restart in [:crash, :restart_supervisor] do
+    told? = watching_after_crash(state.watching, mode) and state.rules_file != :garbage
+
     gap == {:ok, {state.doc, state.version}} and
-      rules == if(watching_after_crash(state.watching, mode), do: [state.rules], else: [])
+      rules == if(told?, do: [rules_of(state)], else: [])
   end
 
   # A merge that failed on the rules wrote nothing beside the settings, so a file the
   # user had there stays; one whose rules were unchanged staged the settings over it.
   def postcondition(state, {:call, _, :gossip_unwritable, [file, incoming]}, {result, kept?}) do
+    state = if state.held, do: state, else: followed(state, :merge)
+
     result == :ok and
       (kept? or
          (file == "keybindings.json" and not state.held and
-            gossiped(state, incoming).rules == state.rules))
+            gossiped(state, incoming).rules_file == state.rules_file))
   end
 
   # The link is still there, and the file it leads to holds what the model says.
@@ -902,7 +1107,7 @@ defmodule HalC2.SettingsPropTest do
     do: result == {true, state.file}
 
   def postcondition(state, {:call, _, :rules_link_intact, _}, result),
-    do: result == {true, state.rules}
+    do: result == {true, state.rules_file}
 
   def postcondition(_state, _call, result), do: result in [:ok, true]
 
@@ -1110,8 +1315,47 @@ defmodule HalC2.SettingsPropTest do
 
   def rules_link_intact do
     link? = match?({:ok, %{type: :symlink}}, File.lstat(HalC2.Keybindings.path()))
-    {link?, HalC2.Keybindings.rules()}
+    {link?, rules_on_disk()}
   end
+
+  defp rules_on_disk do
+    case File.read(HalC2.Keybindings.path()) do
+      {:error, :enoent} ->
+        :missing
+
+      {:ok, ""} ->
+        :blank
+
+      {:ok, text} ->
+        with({:ok, [_ | _] = list} <- JSON.decode(text), do: {:list, list}) |> listed()
+    end
+  end
+
+  defp listed({:list, _} = list), do: list
+  defp listed({:ok, []}), do: {:list, []}
+  defp listed(_), do: :garbage
+
+  # The user's editor: over the file in place, or a new file put over it. Nothing looks yet.
+  def edit_rules(:missing, _in_place?) do
+    File.rm(HalC2.Keybindings.path())
+    :ok
+  end
+
+  def edit_rules(file, in_place?) do
+    text =
+      case file do
+        {:list, entries} -> JSON.encode!(entries)
+        {:garbage, text} -> text
+        :blank -> ""
+      end
+
+    write_file(text, in_place?, "keybindings.json")
+  end
+
+  # The MC's own look at its files.
+  def look, do: check()
+
+  def drain_rules, do: rules_sent()
 
   # What `mix hal_c2.theme` does beside a live MC, replacing the file atomically, or
   # an editor that writes over it in place.
@@ -1138,8 +1382,8 @@ defmodule HalC2.SettingsPropTest do
     check()
   end
 
-  defp write_file(text, in_place?) do
-    path = Path.join(HalC2.Paths.config_dir(), "settings.json")
+  defp write_file(text, in_place?, name \\ "settings.json") do
+    path = Path.join(HalC2.Paths.config_dir(), name)
     File.mkdir_p!(Path.dirname(path))
 
     if in_place? do
@@ -1290,11 +1534,8 @@ defmodule HalC2.SettingsPropTest do
 
   def records, do: Settings.shared_records()
 
-  def bind(key) do
-    {:ok, _} = HalC2.Keybindings.upsert(rule(key))
-    :sys.get_state(Settings)
-    :ok
-  end
+  def bind(key), do: HalC2.Keybindings.upsert(rule(key))
+  def unbind(key), do: HalC2.Keybindings.remove(rule(key))
 
   # A member's rules reach the server just ahead of a client's edit.
   def bind_racing(key, incoming) do
@@ -1302,8 +1543,7 @@ defmodule HalC2.SettingsPropTest do
     Settings.merge_shared(incoming)
     edit = Task.async(fn -> HalC2.Keybindings.upsert(rule(key)) end)
     :ok = :sys.resume(Settings)
-    {:ok, _} = Task.await(edit)
-    :ok
+    Task.await(edit)
   end
 
   # A client's edit when the rules cannot be written: `<path>.hal-c2.tmp` is a directory,
@@ -1337,7 +1577,7 @@ defmodule HalC2.SettingsPropTest do
     for key <- [:os_type, :hold_wait_ms, :file_rename], do: Application.delete_env(:hal_c2, key)
   end
 
-  def rules, do: HalC2.Keybindings.rules()
+  def rules, do: {HalC2.Keybindings.config(), rules_on_disk()}
 
   defmodule Parallel do
     @moduledoc false

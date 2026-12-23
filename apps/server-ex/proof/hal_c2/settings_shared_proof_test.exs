@@ -71,6 +71,8 @@ defmodule HalC2.SettingsSharedProofTest do
         "advances on every save, a merged one included; the stale check is settings_prop_test's",
       "HalC2.Settings state :stamp" =>
         "the file's hash, which the check compares; put stands for the check adopting an edit",
+      "HalC2.Settings state :keybindings" =>
+        "keybindings.json's hash and the rules last told, which the check compares; the model's one document and its hold stand for that file too",
       "HalC2.Settings state :document_at" =>
         "the settings file's time when this MC started, at which start_shared stamps an offline edit; the model's edit carries its own time into restart",
       "HalC2.Cluster handle_call :status" => @reads,
@@ -95,7 +97,8 @@ defmodule HalC2.SettingsSharedProofTest do
     environment: %{
       "crash" => "an MC's processes die, and their mailboxes with them; connections stay",
       "disconnect" => "a connection drops, and the casts in flight on it",
-      "edit" => "settings.json is edited or broken while its MC is down",
+      "edit" =>
+        "settings.json or keybindings.json is edited or broken while its MC is down, or keybindings.json is broken while it runs",
       "clock" => "time passes",
       "pick" => "draws records for the laws of merge/2"
     },

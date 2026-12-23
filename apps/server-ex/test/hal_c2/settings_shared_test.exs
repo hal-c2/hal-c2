@@ -497,6 +497,128 @@ defmodule HalC2.SettingsSharedTest do
       assert %{"keybindings" => %{"by" => ^id, "value" => ^ours}} = Settings.shared_records()
     end
 
+    test "a member's newer rules are not written over a rules file that cannot be used", %{
+      path: path
+    } do
+      ours = %{"key" => "mod+k", "command" => "commandPalette.toggle"}
+      {:ok, _} = HalC2.Keybindings.upsert(ours)
+      held = Settings.shared_records()["keybindings"]
+      file = HalC2.Keybindings.path()
+      theirs = [%{"key" => "mod+j", "command" => "terminal.toggle"}]
+      ahead = System.os_time(:millisecond) + 3_600_000
+
+      incoming = %{
+        "keybindings" => record(ahead, "zz", theirs),
+        "defaultRuntimeMode" => record(ahead, "zz", "full-access")
+      }
+
+      broken = ~s([{"key": "mod+k", "command": "commandPalette.toggle"},)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        File.write!(file, broken)
+        Settings.merge_shared(incoming)
+        _ = :sys.get_state(Settings)
+      end)
+
+      # The rest of what the member sent is taken up, and the members are still told the
+      # rules this MC last read.
+      assert File.read!(file) == broken
+      assert JSON.decode!(File.read!(path)) == %{"defaultRuntimeMode" => "full-access"}
+      assert Settings.shared_records()["keybindings"] == held
+
+      # A restart on the broken file forgets nothing either.
+      ExUnit.CaptureLog.capture_log(fn ->
+        :ok = stop_supervised(Settings)
+        start_supervised!(Settings)
+      end)
+
+      assert Settings.shared_records()["keybindings"] == held
+
+      # Repaired without a change, it takes the member's newer rules at its next gossip.
+      File.write!(file, JSON.encode!([ours]))
+      Settings.merge_shared(incoming)
+      _ = :sys.get_state(Settings)
+      assert HalC2.Keybindings.rules() == theirs
+      assert Settings.shared_records() == incoming
+    end
+
+    test "a member's rules are not written over a rules file an editor just emptied" do
+      ours = %{"key" => "mod+k", "command" => "commandPalette.toggle"}
+      {:ok, _} = HalC2.Keybindings.upsert(ours)
+      held = Settings.shared_records()
+      theirs = [%{"key" => "mod+j", "command" => "terminal.toggle"}]
+      ahead = System.os_time(:millisecond) + 3_600_000
+
+      File.write!(HalC2.Keybindings.path(), "")
+      Settings.merge_shared(%{"keybindings" => record(ahead, "zz", theirs)})
+      _ = :sys.get_state(Settings)
+
+      assert File.read!(HalC2.Keybindings.path()) == ""
+      assert Settings.shared_records() == held
+    end
+
+    test "a member's rules leave what else the user wrote in the file" do
+      ours = %{"key" => "mod+k", "command" => "commandPalette.toggle"}
+      theirs = %{"key" => "mod+j", "command" => "terminal.toggle"}
+      commented = Map.put(ours, "comment", "mine")
+      File.write!(HalC2.Keybindings.path(), JSON.encode!(["// mine", commented]))
+      ahead = System.os_time(:millisecond) + 3_600_000
+
+      Settings.merge_shared(%{"keybindings" => record(ahead, "zz", [ours, theirs])})
+      _ = :sys.get_state(Settings)
+
+      assert JSON.decode!(File.read!(HalC2.Keybindings.path())) == ["// mine", commented, theirs]
+    end
+
+    test "a server from before the check read the rules file takes up what changed by hand" do
+      :ok = Settings.watch(self())
+      ours = %{"key" => "mod+k", "command" => "commandPalette.toggle"}
+      {:ok, _} = HalC2.Keybindings.upsert(ours)
+      assert_received {:hal_c2_keybindings, _, [^ours]}
+
+      upgrade = fn ->
+        :sys.replace_state(Settings, &Map.delete(&1, :keybindings))
+        :ok = :sys.suspend(Settings)
+        :ok = :sys.change_code(Settings, Settings, nil, :hot)
+        :ok = :sys.resume(Settings)
+        send(Settings, :check)
+        _ = :sys.get_state(Settings)
+      end
+
+      # The rules its watchers were told are the record's, so nothing is said of them again.
+      upgrade.()
+      refute_received {:hal_c2_keybindings, _, _}
+
+      theirs = %{"key" => "mod+j", "command" => "terminal.toggle"}
+      File.write!(HalC2.Keybindings.path(), JSON.encode!([ours, theirs]))
+      upgrade.()
+      assert_received {:hal_c2_keybindings, _, [^ours, ^theirs]}
+      assert %{"keybindings" => %{"value" => [^ours, ^theirs]}} = Settings.shared_records()
+    end
+
+    test "a hand edit is announced and stamped once, however often members gossip", %{id: id} do
+      :ok = Settings.watch(self())
+      ours = [%{"key" => "mod+k", "command" => "commandPalette.toggle"}]
+      File.write!(HalC2.Keybindings.path(), JSON.encode!(ours))
+      send(Settings, :check)
+      _ = :sys.get_state(Settings)
+
+      assert %{"keybindings" => %{"by" => ^id, "value" => ^ours}} =
+               shared = Settings.shared_records()
+
+      assert_received {:hal_c2_keybindings, _, ^ours}
+
+      # What a member that took the edit up sends back.
+      for _ <- 1..2 do
+        Settings.merge_shared(shared)
+        send(Settings, :check)
+        _ = :sys.get_state(Settings)
+      end
+
+      assert Settings.shared_records() == shared
+      refute_received {:hal_c2_keybindings, _, _}
+    end
+
     test "a member's empty rule list is kept as it arrived, not stamped over by the file" do
       {:ok, _} = HalC2.Keybindings.upsert(%{"key" => "mod+k", "command" => "x"})
       _ = :sys.get_state(Settings)
