@@ -60,6 +60,16 @@ defmodule HalC2.Orchestration.SettlementSubagentsTest do
     row["settledOverride"] == "settled"
   end
 
+  # Until thread `id`, whose stream this process follows, has its one run ended.
+  defp run_over(id) do
+    [run] = HalC2.StreamState.list(HalC2.Streams.state(id), "run")
+
+    if run["completedAt"] == nil do
+      assert_receive {:hal_c2_stream, ^id, _}, 5_000
+      run_over(id)
+    end
+  end
+
   test "a sweep settles the subagents a parent that ended before it left, at any depth" do
     create("parent")
     create("child", "parent")
@@ -101,6 +111,39 @@ defmodule HalC2.Orchestration.SettlementSubagentsTest do
     assert HalC2.Streams.get("parent", "turn-item", "task")["status"] == "interrupted"
     :ok = Settlement.sweep()
     assert settled?("native")
+  end
+
+  # What `thread_send` does for the parent's agent.
+  test "a message takes a settled subagent up again, and it settles once it has done it" do
+    create("parent")
+    create("child", "parent")
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.settle", "threadId" => "parent"})
+    sync("parent")
+    start_supervised!({Settlement, interval: nil})
+    :ok = Settlement.sweep()
+    assert settled?("child")
+    :ok = stop_supervised(Settlement)
+    :ok = HalC2.Streams.subscribe("child", self(), nil)
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "message.dispatch",
+        "threadId" => "child",
+        "messageId" => "follow-up",
+        "text" => "One more thing",
+        "attachments" => [],
+        "createdBy" => "agent",
+        "dispatchMode" => %{"type" => "start_immediately"}
+      })
+
+    assert HalC2.Streams.get("child", "thread", "child")["settledOverride"] == nil
+
+    # No provider is there to run it, so its run fails.
+    run_over("child")
+    sync("child")
+    start_supervised!({Settlement, interval: nil})
+    :ok = Settlement.sweep()
+    assert settled?("child")
   end
 
   test "a subagent whose parent this MC does not have is judged as any other thread" do

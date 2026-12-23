@@ -9,6 +9,7 @@ defmodule HalC2.Steps.Settings.Storage do
 
   import ExUnit.Assertions
 
+  alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
   @fake_gh Path.expand("../../support/fake_gh.py", __DIR__)
@@ -608,7 +609,7 @@ defmodule HalC2.Steps.Settings.Storage do
   # --- deleted threads ---------------------------------------------------------------
 
   step "a thread was deleted and its cleanup steps have not all finished", context do
-    HalC2.Test.Mc.ensure(HalC2.Orchestration.Effects)
+    Mc.ensure(HalC2.Orchestration.Effects)
     context = World.worktree_thread(context, "deleted work")
     id = World.thread_id(context, "deleted work")
     World.put_app_env(:effects_hook, {__MODULE__, :hold_effect, [self(), id, "terminal.cleanup"]})
@@ -640,7 +641,7 @@ defmodule HalC2.Steps.Settings.Storage do
   def hold_effect(_test, _thread, _type, _stage, _record), do: :ok
 
   step "a thread was deleted and one of its cleanup steps failed for good", context do
-    HalC2.Test.Mc.ensure(HalC2.Orchestration.Effects)
+    Mc.ensure(HalC2.Orchestration.Effects)
     context = World.worktree_thread(context, "deleted work")
     id = World.thread_id(context, "deleted work")
     World.put_app_env(:effects_hook, {__MODULE__, :fail_effect, [id, "attachment.cleanup"]})
@@ -2065,6 +2066,49 @@ defmodule HalC2.Steps.Settings.Storage do
     context
   end
 
+  # Both settled over a minute ago, so that only the parent being active holds the worktree.
+  step "{string} settled and the subagent settled with it", %{args: [parent]} = context do
+    settle_by_hand(context, parent, -61_000)
+    settle_subagents(context)
+  end
+
+  step "the user takes {string} up again and the MC sweeps storage",
+       %{args: [parent]} = context do
+    context = context |> World.fake_codex() |> World.socket_message(parent, "One more thing")
+    World.await_run(context, parent, &(&1["status"] == "completed"))
+
+    World.await_row(
+      World.thread_id(context, parent),
+      &(&1["settledOverride"] == nil and &1["status"] == "completed")
+    )
+
+    World.sweep_storage(context)
+  end
+
+  step "the subagent's worktree is kept", context do
+    assert World.row(context, "finished subagent")["settledOverride"] == "settled"
+    assert kept_reason(context) == "Not settled"
+    assert File.dir?(context.worktree.path)
+    context
+  end
+
+  step "it is removed only once {string} has been settled again for the settle script's minute",
+       %{args: [parent]} = context do
+    settle_by_hand(context, parent, 0)
+    context = context |> settle_subagents() |> World.sweep_storage()
+    assert kept_reason(context) == "Settled moments ago"
+    assert File.dir?(context.worktree.path)
+
+    context =
+      context
+      |> World.patch_thread(parent, %{"settledAt" => World.iso_from_now(-61_000)})
+      |> World.sweep_storage()
+
+    assert %{"outcome" => "removed", "reason" => "Settled for 0 days"} = outcome(context)
+    refute File.exists?(context.worktree.path)
+    context
+  end
+
   step "auto-resume for usage-limited threads is turned on", context do
     World.update_settings(context, %{"autoResumeLimitedThreads" => true})
   end
@@ -2315,6 +2359,33 @@ defmodule HalC2.Steps.Settings.Storage do
       "relationshipToParent" => "subagent",
       "rootThreadId" => root
     }
+  end
+
+  # The user settles `title`, `ms` from now.
+  defp settle_by_hand(context, title, ms) do
+    id = World.thread_id(context, title)
+
+    command = %{
+      "type" => "thread.settle",
+      "threadId" => id,
+      "settledAt" => World.iso_from_now(ms)
+    }
+
+    {:ok, _} = HalC2.Orchestration.dispatch(command)
+    World.await_row(id, &(&1["settledOverride"] == "settled"))
+  end
+
+  # What settles the subagents of a settled thread.
+  defp settle_subagents(context) do
+    Mc.ensure({HalC2.Orchestration.Settlement, interval: nil})
+    :ok = HalC2.Orchestration.Settlement.sweep()
+
+    World.await_row(
+      World.thread_id(context, "finished subagent"),
+      &(&1["settledOverride"] == "settled")
+    )
+
+    context
   end
 
   # Settled just over the settle script's minute ago.

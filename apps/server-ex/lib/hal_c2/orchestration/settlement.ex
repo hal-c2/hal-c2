@@ -27,8 +27,11 @@ defmodule HalC2.Orchestration.Settlement do
   or is archived or deleted, and it is idle itself, whatever the settings say and with no
   pull request looked up. What blocks any thread (`blocker/2`) still holds it; the work of
   one the provider runs inside its parent's session, whose own thread never shows a run,
-  ends with that session as the parent settles. One whose parent has no row on this MC is
-  judged as any other thread.
+  ends with that session as the parent settles. One stopped on a usage limit waits for the
+  resume still to come (`HalC2.Orchestration.LimitRecovery.pending?/3`). One whose parent
+  has no row on this MC is judged as any other thread. It stays settled when its parent is
+  active again, until a message to it, so its own settlement alone does not say that
+  nobody needs its work (`HalC2.StorageCleanup` asks the threads above it too).
 
   Threads are swept every minute, when the settlement settings change, and one at a
   time when a run or the background work it waits on ends, or their pull requests
@@ -45,6 +48,7 @@ defmodule HalC2.Orchestration.Settlement do
 
   import HalC2.Projection.JS, only: [epoch_ms: 1, iso: 1]
 
+  alias HalC2.Orchestration.LimitRecovery
   alias HalC2.Projection.PullRequests, as: Links
   alias HalC2.PullRequests.{Branches, Sync, Wakes}
 
@@ -185,7 +189,13 @@ defmodule HalC2.Orchestration.Settlement do
       )
       |> Enum.split_with(&Map.has_key?(by_id, parent_id(&1)))
 
-    children = Enum.filter(children, &(ended_at(by_id[parent_id(&1)]) != nil))
+    # Settling one stopped on a usage limit would cancel the resume still to come.
+    children =
+      Enum.filter(
+        children,
+        &(ended_at(by_id[parent_id(&1)]) != nil and not LimitRecovery.pending?(&1, settings, now))
+      )
+
     children = if only == nil, do: Enum.take_random(children, @children_per_sweep), else: children
 
     for row <- children,
