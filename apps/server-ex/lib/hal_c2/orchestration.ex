@@ -617,19 +617,21 @@ defmodule HalC2.Orchestration do
   # the MC stopping a turn to clean up after itself passes `"holdQueue" => false`.
   # `stopDelegated` marks the user's Stop, which the clients' Stop button sends: it also
   # stops the subagents still working on what the thread delegated, from any turn, even
-  # when nothing on the thread itself is left to stop. Any other interrupt (an agent's
+  # when nothing on the thread itself is left to stop, and ends its pull request watches
+  # until its next run (`watches_stopped/3`). Any other interrupt (an agent's
   # `hal_c2_thread_interrupt`, a scheduled prompt's clean-up, a move) leaves them working.
   def dispatch(%{"type" => "run.interrupt", "threadId" => thread_id} = command) do
     with :ok <- interrupt_policy(thread_id, command["runId"]) do
-      {limited?, before_start, target, target_active?} =
+      {limited?, before_start, target, target_active?, only_watched?} =
         HalC2.Streams.transact(thread_id, :thread, fn state ->
           {resume, limited?} = cancel_scheduled_resume(state, command["runId"])
           {ended, before_start} = interrupt_preparing(state, command)
           target = stop_target(state, command["runId"])
+          {watches, only_watched?} = watches_stopped(state, thread_id, command)
 
-          {stop_request(state, command) ++ resume ++ ended,
+          {stop_request(state, command) ++ resume ++ ended ++ watches,
            {limited?, before_start, target && target["id"],
-            (target || %{})["status"] in @active_statuses}}
+            (target || %{})["status"] in @active_statuses, only_watched?}}
         end)
 
       # A run ended before its start is heard first, by the turn triggers armed as it
@@ -657,15 +659,16 @@ defmodule HalC2.Orchestration do
         |> StreamState.list("run")
         |> Enum.any?(&(&1["status"] in @active_statuses))
 
-      # A limited thread has no turn to stop; stopping it only gives up its resume. A
-      # run still waiting for its workspace ended above, its provider never asked.
+      # A limited thread has no turn to stop; stopping it only gives up its resume, and
+      # one that only waits on its pull requests' checks gives up the wait. A run still
+      # waiting for its workspace ended above, its provider never asked.
       interrupted =
         cond do
           before_start != nil ->
             {run_id, _finished_at} = before_start
             interrupted_before_start(thread_id, run_id)
 
-          limited? and not active? ->
+          (limited? or only_watched?) and not active? ->
             :ok
 
           true ->
@@ -847,7 +850,8 @@ defmodule HalC2.Orchestration do
             do:
               link
               |> Map.merge(%{"snapshot" => command["snapshot"], "stack" => command["stack"]})
-              |> with_refusal(command["accessRefused"]),
+              |> with_refusal(command["accessRefused"])
+              |> with_push(command["readAt"]),
             else: link
         end)
         |> then(&pull_request_fields(thread, &1))
@@ -4972,6 +4976,23 @@ defmodule HalC2.Orchestration do
     Enum.reject(requested ++ held, &is_nil/1)
   end
 
+  # The user's Stop of thread `thread_id` ends its pull request watches
+  # (`HalC2.PullRequests.Wakes.stopped?/2`) when it has a turn, or work it waits on, to
+  # stop: `{changes, only_watched?}`, whether those watches are all it waited on.
+  defp watches_stopped(state, thread_id, %{"stopDelegated" => true}) do
+    row = HalC2.Projection.Shell.thread_shell(state) || %{}
+    waits = row["pendingBackgroundTasks"] || []
+
+    if row["activityRunStatus"] != nil or waits != [] do
+      mark = upsert(state, "thread", thread_id, &Map.put(&1, "watchesStoppedAt", Entities.now()))
+      {List.wrap(mark), waits != [] and HalC2.Projection.BackgroundWork.own(waits) == []}
+    else
+      {[], false}
+    end
+  end
+
+  defp watches_stopped(_state, _thread_id, _command), do: {[], false}
+
   # A stop the agent has not acted on within `:stop_unanswered_ms` (15 s) is marked
   # unanswered (`unresponsiveAt`): the clients say "Agent not responding to Stop" and
   # offer Force stop. The run keeps running meanwhile: its agent may still be at work.
@@ -5888,7 +5909,7 @@ defmodule HalC2.Orchestration do
             |> new_link(command["url"], source, at)
             |> Map.merge(
               if(command["automatic"] == true,
-                do: Map.take(command, ~w(heard snapshot stack notify)),
+                do: Map.take(command, ~w(heard snapshot stack notify pushedAt)),
                 else: %{}
               )
             )
@@ -5958,7 +5979,8 @@ defmodule HalC2.Orchestration do
         links
         |> Enum.map(fn link ->
           if link == existing,
-            do: link |> Map.put("source", "stack-dismissed") |> Map.drop(~w(heard notify)),
+            do:
+              link |> Map.put("source", "stack-dismissed") |> Map.drop(~w(heard notify pushedAt)),
             else: link
         end)
         |> then(&Map.put(pull_request_fields(thread, &1), "updatedAt", at))
@@ -6954,6 +6976,14 @@ defmodule HalC2.Orchestration do
   defp settled_refusal(_thread), do: nil
 
   # A link's `accessRefused` as a `thread.pull-request-link.sync` sets it: absent clears it.
+  # A push the agent made (`HalC2.PullRequests.Opened.pushed/4`) is over once a read that
+  # began after it lands: an earlier one may still show the commit before.
+  defp with_push(link, read_at) do
+    if PullRequests.push_read?(link, JS.epoch_ms(read_at)),
+      do: Map.delete(link, "pushedAt"),
+      else: link
+  end
+
   defp with_refusal(link, nil), do: Map.delete(link, "accessRefused")
   defp with_refusal(link, at), do: Map.put(link, "accessRefused", at)
 

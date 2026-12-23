@@ -1198,6 +1198,8 @@ defmodule HalC2.PullRequests.GitHub do
                state = trimmed(get_in(node || %{}, ["commit", "statusCheckRollup", "state"])),
                do: %{"state" => state}
 
+         head_checks = head_checks(pr)
+
          {{String.downcase(repository), number},
           %{
             "number" => number,
@@ -1222,11 +1224,12 @@ defmodule HalC2.PullRequests.GitHub do
             "mergeQueueRemoval" => merge_queue_removal(pr["mergeQueueRemoval"])
           }
           |> then(fn summary ->
-            case failed_checks(pr) do
+            case failed_checks(head_checks) do
               [] -> summary
               failed -> Map.put(summary, "failedChecks", failed)
             end
           end)
+          |> HalC2.Projection.PullRequests.with_running(Enum.map(head_checks, & &1["status"]))
           |> then(fn summary ->
             kind = Map.get(unread, "s#{index}")
             note_unread(ctx, repository, number, kind)
@@ -1245,7 +1248,16 @@ defmodule HalC2.PullRequests.GitHub do
   # read's rollup contexts (`checks/1`, as the detail reads them): what a wake
   # names so the agent need not ask the host which broke. Only the first
   # hundred contexts are read, and at most ten failures are named.
-  defp failed_checks(pr) do
+  defp failed_checks(checks) do
+    checks
+    |> Enum.filter(&(&1["status"] in ~w(failure cancelled)))
+    |> Enum.take(10)
+    |> Enum.map(&Map.take(&1, ~w(name url)))
+  end
+
+  # The checks this read's rollup lists on the head. A job held for a deployment's
+  # approval (`WAITING`) waits on a person, as one that asks for action does.
+  defp head_checks(pr) do
     contexts =
       for node <- get_in(pr, ["commits", "nodes"]) || [],
           context <-
@@ -1259,10 +1271,12 @@ defmodule HalC2.PullRequests.GitHub do
             )
 
     contexts
+    |> Enum.map(fn context ->
+      if up(context["status"]) == "WAITING",
+        do: Map.merge(context, %{"status" => "COMPLETED", "conclusion" => "ACTION_REQUIRED"}),
+        else: context
+    end)
     |> checks()
-    |> Enum.filter(&(&1["status"] in ~w(failure cancelled)))
-    |> Enum.take(10)
-    |> Enum.map(&Map.take(&1, ~w(name url)))
   end
 
   # The newest published review or comment by the repository's owner, a member or a

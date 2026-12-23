@@ -847,7 +847,7 @@ defmodule HalC2.Orchestration.Delegation do
       linked =
         Orchestration.dispatch(
           link
-          |> Map.take(~w(host repository number url source heard snapshot stack notify))
+          |> Map.take(~w(host repository number url source heard snapshot stack notify pushedAt))
           |> Map.merge(%{
             "type" => "thread.pull-request.link",
             "commandId" => "command:pr-handover:#{HalC2.Environment.uuid4()}",

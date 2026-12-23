@@ -36,6 +36,8 @@ defmodule HalC2.PullRequests.Wakes do
   synced then (`HalC2.PullRequests.summaries/1`); this gate is what stops the
   news synced before it went off.
   Unlinking drops the link and what it heard.
+  The user's Stop ends the watches until the thread's next run (`stopped?/2`): it hears
+  nothing meanwhile, as a settled one does.
   A link's `notify` (`subscribed/1`) names the kinds of news that wake its thread;
   news of another kind is heard without telling, so subscribing again later does
   not bring it back.
@@ -226,6 +228,35 @@ defmodule HalC2.PullRequests.Wakes do
     end
   end
 
+  @doc """
+  Whether the wakes are on: the MC acts on its own and the user has not turned them
+  off. Settings that cannot say (`known_wakes/0`) have not.
+  """
+  def on?,
+    do: Application.get_env(:hal_c2, :auto_actions, true) and known_wakes() != false
+
+  @doc """
+  Whether the user's Stop ended the watches of `thread`, whose latest run is
+  `latest_run`, and no run began since: one that failed before it started began when it
+  was asked for. A sidebar `row` says by itself. The links keep their subscriptions, and
+  what they miss is told after the thread's next run.
+  """
+  def stopped?(row),
+    do:
+      stopped?(row, %{
+        "startedAt" => row["latestRunStartedAt"],
+        "requestedAt" => row["latestRunRequestedAt"]
+      })
+
+  def stopped?(thread, latest_run) do
+    began = JS.get(latest_run, "startedAt") || JS.get(latest_run, "requestedAt")
+
+    case JS.epoch_ms(thread["watchesStoppedAt"]) do
+      nil -> false
+      stopped -> (JS.epoch_ms(began) || 0) <= stopped
+    end
+  end
+
   # What the settings say the wakes are now, or nil while they cannot say.
   defp known_wakes do
     case HalC2.Settings.try_get() do
@@ -275,7 +306,10 @@ defmodule HalC2.PullRequests.Wakes do
   # active child's news completes the handover too.
   defp due?(row, enabled?) do
     away? = row["archivedAt"] != nil or row["settledAt"] != nil
-    waiting? = away? or row["activityRunStatus"] != nil
+
+    waiting? =
+      away? or row["activityRunStatus"] != nil or stopped?(row)
+
     handing_over? = away? and row["activityRunStatus"] == nil and delegated?(row)
     # While the user has wakes off (or the settings cannot say), news is
     # never due (a new link's baseline and a handover still are): it
@@ -397,6 +431,7 @@ defmodule HalC2.PullRequests.Wakes do
     # baselines only, the news itself left unheard for when they come back on.
     away? =
       away?(thread) or not enabled? or
+        stopped?(thread, HalC2.Projection.Shell.latest_run(runs)) or
         (delegated?(thread) and Delegation.quiet?(state))
 
     {quiet, told, news} = hear_links(links, away?, idle?, runs, gates)

@@ -40,7 +40,7 @@ defmodule HalC2.PullRequests.Sync do
   @refusal_limit 8
   @slow_interval 15 * 60_000
   @snapshot_fields ~w(state title headBranch baseBranch isDraft updatedAt closedAt mergedAt)
-  @optional_fields ~w(author headSha additions deletions changedFiles reviewDecision checksState failedChecks mergeability activity ownActivity activities ownActivities commentStamp mergeQueue mergeQueueRemoval checksMissingSince noChecks checksSeenHead)
+  @optional_fields ~w(author headSha additions deletions changedFiles reviewDecision checksState failedChecks mergeability activity ownActivity activities ownActivities commentStamp mergeQueue mergeQueueRemoval checksMissingSince noChecks checksSeenHead checksRunning checksDue)
 
   @doc "Options: `interval`, the sweep period in ms, or nil for no timer and no first sweep."
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -479,10 +479,11 @@ defmodule HalC2.PullRequests.Sync do
           end
       end
 
-    # A read the host answered ends a refusal (`refused/4`), so it is written even when
-    # nothing else changed.
+    # A read the host answered ends a refusal (`refused/4`), and one begun late enough
+    # after a push ends its mark, so either is written even when nothing else changed.
     if link["snapshot"] != nil and same_snapshot?(link["snapshot"], fields) and
-         link["stack"] == next_stack and link["accessRefused"] == nil do
+         link["stack"] == next_stack and link["accessRefused"] == nil and
+         not Links.push_read?(link, now) do
       {ok?, linked}
     else
       result =
@@ -494,7 +495,8 @@ defmodule HalC2.PullRequests.Sync do
           "repository" => link["repository"],
           "number" => link["number"],
           "snapshot" => Map.put(fields, "syncedAt", HalC2.Projection.JS.iso(now)),
-          "stack" => next_stack
+          "stack" => next_stack,
+          "readAt" => HalC2.Projection.JS.iso(now)
         })
 
       {ok? and match?({:ok, _}, result), linked}
@@ -612,10 +614,20 @@ defmodule HalC2.PullRequests.Sync do
           _ -> now
         end
 
-      Map.merge(fields, %{
+      missing = %{
         "checksMissingSince" => HalC2.Projection.JS.iso(since),
         "noChecks" => if(now - since >= @no_checks_after, do: head)
-      })
+      }
+
+      # The commit before had checks, so this one's are on their way: the thread waits
+      # for them (`Links.checks_awaited?/1`) until it is said to have none.
+      due? =
+        missing["noChecks"] == nil and
+          (previous["checksDue"] == true or is_binary(previous["checksSeenHead"]))
+
+      fields
+      |> Map.merge(missing)
+      |> then(&if(due?, do: Map.put(&1, "checksDue", true), else: &1))
     else
       Map.merge(fields, %{"checksMissingSince" => nil, "noChecks" => nil})
     end

@@ -351,6 +351,7 @@ defmodule HalC2.Orchestration.Settlement do
             nil
 
           Map.get(rules, :wakes, false) and
+            not Wakes.stopped?(row) and
               Enum.any?(links, &Wakes.untold_close?(&1, Map.get(rules, :gates, %{}))) ->
             nil
 

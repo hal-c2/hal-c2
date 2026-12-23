@@ -1733,6 +1733,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   // While the latest root run is still running it holds only the calls that run is
   // blocked on when all it does is wait on another thread (thread wait, delegate_task
   // in wait mode); otherwise empty while a run is active or no pending work remains.
+  // Also each pull request the thread watches while its checks run (taskType
+  // "pull_request_watch"), which runningBackgroundTasks leaves out.
   pendingBackgroundTasks: Schema.optional(Schema.Array(OrchestrationV2PendingBackgroundTask)).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),

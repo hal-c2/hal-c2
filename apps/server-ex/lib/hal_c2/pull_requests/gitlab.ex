@@ -169,6 +169,7 @@ defmodule HalC2.PullRequests.GitLab do
         |> then(
           &if(failed == [], do: &1, else: Map.put(&1, "failedChecks", Enum.take(failed, 10)))
         )
+        |> HalC2.Projection.PullRequests.with_running(statuses)
 
       {:error, {reason, said}} ->
         if refused?(reason, said),

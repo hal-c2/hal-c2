@@ -398,7 +398,8 @@ defmodule HalC2.Orchestration.TurnWriter do
               "message",
               message_id,
               &(fun.(&1) |> Map.put("updatedAt", at))
-            )
+            ),
+          item[:kind] == :command && Opened.pushed(stream, state.thread_id, ended["input"], at)
         ]
 
         opened =
@@ -433,7 +434,9 @@ defmodule HalC2.Orchestration.TurnWriter do
 
         changes = [
           ended && Orchestration.upsert(stream, "turn-item", item_id, fn _ -> ended end),
-          Orchestration.upsert(stream, "node", node_id, &Map.merge(&1, done))
+          Orchestration.upsert(stream, "node", node_id, &Map.merge(&1, done)),
+          ended["type"] == "command_execution" &&
+            Opened.pushed(stream, state.thread_id, ended["input"], at)
         ]
 
         # Its turn may have gone: its node names its provider, its thread its project.
