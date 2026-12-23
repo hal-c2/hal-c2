@@ -1,6 +1,8 @@
 defmodule HalC2.ProjectClonesTest do
   use ExUnit.Case, async: false
 
+  alias HalC2.Test.CloneGate
+
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
@@ -63,9 +65,7 @@ defmodule HalC2.ProjectClonesTest do
     File.mkdir_p!(Path.join(hosted, "acme"))
     File.rename!(origin, Path.join(hosted, "acme/shop.git?private_token=s3cret"))
 
-    on_exit(
-      HalC2.Test.CloneGate.git_config(%{"url.#{hosted}/.insteadOf" => "https://example.com/"})
-    )
+    on_exit(CloneGate.git_config(%{"url.#{hosted}/.insteadOf" => "https://example.com/"}))
 
     url = "https://example.com/acme/shop.git?private_token=s3cret"
     shown = "https://example.com/acme/shop.git"
@@ -326,6 +326,196 @@ defmodule HalC2.ProjectClonesTest do
     :gen_tcp.close(gate)
   end
 
+  # hal-c2/hal-c2#3700: git is reported as soon as it exits, whatever it left running.
+  describe "a helper that outlives git" do
+    test "keeps a cancelled clone's files, and its retry, until it ends",
+         %{origin: origin, dir: dir} do
+      dest = Path.join(dir, "shop")
+      gate = gated_clone(origin, "project-15", origin, dest)
+      helper = CloneGate.leave_helper(gate, dest)
+      wrote = File.ls!(dest)
+      assert ".git" in wrote
+
+      assert {:ok, %{"applied" => true}} =
+               HalC2.ProjectClones.cancel(%{"projectId" => "project-15"})
+
+      # git and the gate in its group are gone; the helper is not, nor was it signalled.
+      assert {:error, :closed} = :gen_tcp.recv(gate, 0, 5_000)
+      assert File.ls!(dest) == wrote
+      CloneGate.order(helper, "write #{dest}/.git/late")
+      assert File.exists?(Path.join(dest, ".git/config"))
+
+      assert {:error, error} = HalC2.ProjectClones.retry(%{"projectId" => "project-15"})
+      assert error =~ "may still be writing to this folder (process #{helper.pid})"
+      assert File.exists?(Path.join(dest, ".git/late"))
+
+      CloneGate.end_helper(helper)
+
+      assert {:ok, %{"applied" => true}} =
+               HalC2.ProjectClones.retry(%{"projectId" => "project-15"})
+
+      gate = CloneGate.await("shop")
+      refute File.exists?(Path.join(dest, ".git/late"))
+      CloneGate.release(gate, "ok")
+    end
+
+    test "keeps a deleted project's files", %{origin: origin, dir: dir} do
+      dest = Path.join(dir, "shop")
+      gate = gated_clone(origin, "project-17", origin, dest)
+      helper = CloneGate.leave_helper(gate, dest)
+
+      assert :ok = HalC2.ProjectClones.discard("project-17")
+      assert File.exists?(Path.join(dest, ".git/config"))
+      assert {:ok, []} = HalC2.ProjectClones.subscribe(self())
+      CloneGate.end_helper(helper)
+    end
+
+    test "keeps a failed clone's files, its retry and its project's deletion included",
+         %{origin: origin, dir: dir} do
+      dest = Path.join(dir, "shop")
+      gate = gated_clone(origin, "project-18", origin, dest)
+      helper = CloneGate.leave_helper(gate, dest)
+      fail(gate, "project-18")
+
+      assert {:error, error} = HalC2.ProjectClones.retry(%{"projectId" => "project-18"})
+      assert error =~ "(process #{helper.pid})"
+      assert :ok = HalC2.ProjectClones.discard("project-18")
+      assert File.exists?(Path.join(dest, ".git/config"))
+      CloneGate.end_helper(helper)
+    end
+
+    # As ssh's `ControlPersist` connection and git's credential cache do.
+    test "holds up no cancelled clone when it works elsewhere", %{origin: origin, dir: dir} do
+      dest = Path.join(dir, "shop")
+      helper = CloneGate.leave_helper(gated_clone(origin, "project-20", origin, dest), dir)
+
+      assert {:ok, %{"applied" => true}} =
+               HalC2.ProjectClones.cancel(%{"projectId" => "project-20"})
+
+      assert File.ls!(dest) == []
+
+      assert {:ok, %{"applied" => true}} =
+               HalC2.ProjectClones.retry(%{"projectId" => "project-20"})
+
+      CloneGate.release(CloneGate.await("shop"), "ok")
+      CloneGate.end_helper(helper)
+    end
+
+    test "holds up no failed clone when it works elsewhere", %{origin: origin, dir: dir} do
+      gate = gated_clone(origin, "project-22", origin, Path.join(dir, "shop"))
+      helper = CloneGate.leave_helper(gate, dir)
+      fail(gate, "project-22")
+
+      assert {:ok, %{"applied" => true}} =
+               HalC2.ProjectClones.retry(%{"projectId" => "project-22"})
+
+      CloneGate.release(CloneGate.await("shop"), "ok")
+      CloneGate.end_helper(helper)
+    end
+
+    # As a gpg-agent that git's credential helper started does.
+    test "holds up no cancelled clone when it cannot be read", %{origin: origin, dir: dir} do
+      dest = Path.join(dir, "shop")
+      gated_clone(origin, "project-16", origin, dest)
+      mark = :sys.get_state(HalC2.ProjectClones).runs["project-16"].mark
+      {agent, pid} = unreadable([{"HAL_C2_PROGRAM_ID", mark}])
+
+      assert {:ok, %{"applied" => true}} =
+               HalC2.ProjectClones.cancel(%{"projectId" => "project-16"})
+
+      assert File.ls!(dest) == []
+
+      assert {:ok, %{"applied" => true}} =
+               HalC2.ProjectClones.retry(%{"projectId" => "project-16"})
+
+      refute HalC2.Subprocess.Orphans.gone?(pid)
+      CloneGate.release(CloneGate.await("shop"), "ok")
+      kill(agent)
+    end
+
+    defp fail(gate, id) do
+      {:ok, _} = HalC2.ProjectClones.subscribe(self())
+      CloneGate.release(gate, "denied")
+
+      assert_receive {:hal_c2_project_clones, _, [%{"projectId" => ^id, "phase" => "failed"}]},
+                     10_000
+    end
+  end
+
+  # As on macOS, and for a clone from before an upgrade, which has no mark.
+  test "a cancel that cannot look for a helper removes the files", %{origin: origin, dir: dir} do
+    dest = Path.join(dir, "shop")
+    helper = CloneGate.leave_helper(gated_clone(origin, "project-19", origin, dest), dest)
+
+    :sys.replace_state(HalC2.ProjectClones, fn state ->
+      update_in(state.runs["project-19"], &Map.drop(&1, [:mark, :since]))
+    end)
+
+    assert {:ok, %{"applied" => true}} =
+             HalC2.ProjectClones.cancel(%{"projectId" => "project-19"})
+
+    assert File.ls!(dest) == []
+
+    assert {:ok, %{"applied" => true}} =
+             HalC2.ProjectClones.retry(%{"projectId" => "project-19"})
+
+    CloneGate.release(CloneGate.await("shop"), "ok")
+    CloneGate.end_helper(helper)
+  end
+
+  # No test can hold a killed git in the kernel, so the server is told a process that
+  # works elsewhere and cannot be read is the clone's git, whose report is held back until
+  # the stop times out.
+  test "a git that was killed and never went keeps the files until it goes",
+       %{origin: origin, dir: dir} do
+    dest = Path.join(dir, "shop")
+    gate = gated_clone(origin, "project-21", origin, dest)
+    {stuck, pid} = unreadable([])
+    %{git: {git, _}, worker: worker} = :sys.get_state(HalC2.ProjectClones).runs["project-21"]
+    :ok = :sys.suspend(git.pid)
+    group = HalC2.Subprocess.program_group(pid, nil)
+    :sys.replace_state(HalC2.ProjectClones, &put_in(&1.runs["project-21"].git, {stuck, group}))
+
+    cancel =
+      Task.async(fn -> HalC2.ProjectClones.cancel(%{"projectId" => "project-21"}) end)
+
+    # Stopped: git and its gate are gone.
+    assert {:error, :closed} = :gen_tcp.recv(gate, 0, 5_000)
+    send(HalC2.ProjectClones, {:stop_timeout, "project-21", worker})
+    assert {:ok, %{"applied" => true}} = Task.await(cancel)
+    assert File.exists?(Path.join(dest, ".git/config"))
+
+    assert {:error, error} = HalC2.ProjectClones.retry(%{"projectId" => "project-21"})
+    assert error =~ "(process #{pid})"
+
+    kill(stuck)
+
+    assert {:ok, %{"applied" => true}} =
+             HalC2.ProjectClones.retry(%{"projectId" => "project-21"})
+
+    CloneGate.release(CloneGate.await("shop"), "ok")
+  end
+
+  # A process working in `/` that protects its memory (PR_SET_DUMPABLE 0), as gpg-agent
+  # and ssh-agent do. It ends with its stdin, so with this test too.
+  defp unreadable(env) do
+    script =
+      "import ctypes, sys; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0); " <>
+        "print('hidden', flush=True); sys.stdin.read()"
+
+    {:ok, proc} = Exile.Process.start_link(["python3", "-c", script], cd: "/", env: env)
+    assert {:ok, "hidden\n"} = Exile.Process.read(proc)
+    {:ok, pid} = Exile.Process.os_pid(proc)
+    assert {:error, :eacces} = File.read("/proc/#{pid}/environ")
+    {proc, pid}
+  end
+
+  defp kill(proc) do
+    exit_ref = proc.exit_ref
+    Exile.Process.kill(proc, :sigkill)
+    assert_receive {^exit_ref, _status}, 5_000
+  end
+
   # hal-c2/hal-c2#3399: a stop killed git's group by its id, which could be another
   # program's once git was reaped. The handle here is git's in all but its id, which a
   # stranger's group has: the stranger is left alone, and git still running is killed.
@@ -374,11 +564,11 @@ defmodule HalC2.ProjectClonesTest do
     File.write!(Path.join(origin, ".gitattributes"), "README.md filter=gate\n")
     {_, 0} = System.cmd("git", ~w(add .gitattributes), cd: origin)
     {_, 0} = System.cmd("git", ~w(-c user.name=t -c user.email=t@t commit -q -m gate), cd: origin)
-    port = HalC2.Test.CloneGate.listen()
+    port = CloneGate.listen()
 
     on_exit(
-      HalC2.Test.CloneGate.git_config(%{
-        "filter.gate.smudge" => filter.(HalC2.Test.CloneGate.smudge(port, "@cwd")),
+      CloneGate.git_config(%{
+        "filter.gate.smudge" => filter.(CloneGate.smudge(port, "@cwd")),
         "filter.gate.required" => "true"
       })
     )
@@ -394,7 +584,7 @@ defmodule HalC2.ProjectClonesTest do
                "destinationPath" => dest
              })
 
-    gate = HalC2.Test.CloneGate.await(Path.basename(dest))
+    gate = CloneGate.await(Path.basename(dest))
     assert File.exists?(Path.join(dest, ".git/config"))
     gate
   end

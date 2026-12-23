@@ -32,6 +32,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   import HalC2.Orchestration.TurnWriter
 
   alias HalC2.JsonRpc.Connection
+  alias HalC2.ProviderEnding
   alias HalC2.Subprocess.Durable
   alias HalC2.Orchestration
   alias HalC2.Orchestration.{AppliedModel, Entities, NativeSubagent}
@@ -323,11 +324,18 @@ defmodule HalC2.Acp.ThreadRuntime do
 
     with {:ok, conn} <-
            Connection.start_link(
-             adopt: %{dir: dir, offset: snapshot.offset, channel: snapshot.channel},
-             handler: self(),
-             dialect: :v2,
-             log: snapshot.state.thread_id,
-             stderr_prefix: Antigravity.stderr_prefix(snapshot.state.agent)
+             Keyword.merge(
+               [
+                 adopt: %{dir: dir, offset: snapshot.offset, channel: snapshot.channel},
+                 handler: self(),
+                 dialect: :v2,
+                 log: snapshot.state.thread_id,
+                 program: HalC2.Acp.label(snapshot.state.agent),
+                 stderr_tail: true,
+                 stderr_prefix: Antigravity.stderr_prefix(snapshot.state.agent)
+               ],
+               exits(snapshot.state.agent)
+             )
            ),
          {:ok, restored} <- code_change(nil, snapshot.state, nil) do
       # What the old VM's boot of this agent held in memory: a sign-out finds the thread
@@ -1013,6 +1021,8 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   def handle_info({:EXIT, conn, reason}, %{conn: conn} = state) do
+    log_ending(state, reason)
+
     # The MC ending the agent on the way down leaves the run and its work for the next
     # boot's recovery (`HalC2.Orchestration.Recovery.stopping?/0`).
     state =
@@ -1021,12 +1031,13 @@ defmodule HalC2.Acp.ThreadRuntime do
           state
 
         state.turn ->
-          failure =
-            Connection.oom_failure(reason) ||
-              "#{HalC2.Acp.label(state.agent)} exited unexpectedly"
+          label = HalC2.Acp.label(state.agent)
 
           state
-          |> end_turn("failed", failure)
+          |> end_turn(
+            "failed",
+            ProviderEnding.exited(label, reason) || "#{label} exited unexpectedly"
+          )
           |> end_work("failed")
 
         true ->
@@ -1228,8 +1239,6 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   defp answered(state, result) do
-    result = own_words(state, result)
-
     {status, failure} =
       case result do
         _ when state.interrupted ->
@@ -1245,15 +1254,9 @@ defmodule HalC2.Acp.ThreadRuntime do
         {:error, %{"code" => -32003}} ->
           {"failed", "Grok usage limit reached. Try again later."}
 
-        # A registry agent's exit (`exits/1`), with what it last wrote to its error output.
-        # The log keeps all of it; the failure the end that fits beside the exit, in the
-        # 4,096 characters a thread keeps of one (`HalC2.Orchestration.UserFacingErrors`).
-        {:error, %{"message" => message, "stderr" => stderr} = error} ->
-          Logger.warning(
-            "#{HalC2.Acp.label(state.agent)} failed: #{message}\n#{HalC2.Acp.Stderr.redact(stderr)}"
-          )
-
-          {"failed", HalC2.Acp.Stderr.last_words(message, error)}
+        # The agent ended before it answered, and its connection says how.
+        {:error, %{"ended" => true} = error} ->
+          {"failed", exit_failure(state, error)}
 
         {:error, %{"message" => message} = error} when is_binary(message) ->
           {"failed",
@@ -1265,6 +1268,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
         # The agent's process went away before it answered.
         {:error, :closed} ->
+          log_ending(state, :closed)
           {"failed", "#{HalC2.Acp.label(state.agent)} exited unexpectedly"}
 
         {:error, reason} ->
@@ -1335,19 +1339,36 @@ defmodule HalC2.Acp.ThreadRuntime do
   # marks those errors `"ended"`): it is on its way out, and the next message starts
   # the agent afresh rather than waiting on it. An error the agent answers itself,
   # with or without a code, leaves it running.
-  # Only a registry agent's exit shows what it printed (`exits/1`); a built-in one's is
-  # kept for a start that failed.
-  defp own_words(state, {:error, %{"ended" => true} = ended} = result) do
-    if HalC2.Acp.driver(state.agent) == "acpRegistry",
-      do: result,
-      else: {:error, Map.delete(ended, "stderr")}
-  end
-
-  defp own_words(_state, result), do: result
-
   defp ended?({:error, :closed}), do: true
   defp ended?({:error, %{"ended" => true}}), do: true
   defp ended?(_result), do: false
+
+  # A registry agent's exit keeps the ACP client's words (`exits/1`), with what it last
+  # wrote to its error output. The log keeps all of it; the failure the end that fits
+  # beside the exit, in the 4,096 characters a thread keeps of one
+  # (`HalC2.Orchestration.UserFacingErrors`). A built-in agent's is told as every
+  # provider's is, in the shape the driver's own failures have.
+  defp exit_failure(state, %{"message" => message} = error) do
+    label = HalC2.Acp.label(state.agent)
+
+    if HalC2.Acp.driver(state.agent) == "acpRegistry" and error["stderr"] != nil do
+      Logger.warning("#{label} failed: #{message}\n#{HalC2.Acp.Stderr.redact(error["stderr"])}")
+      HalC2.Acp.Stderr.last_words(message, error)
+    else
+      log_ending(state, error)
+      message = ProviderEnding.exited(label, error) || message
+      cursor_failure(state, %{error | "message" => message}) || message
+    end
+  end
+
+  defp log_ending(state, reason),
+    do:
+      ProviderEnding.log(
+        HalC2.Acp.driver(state.agent),
+        state.thread_id,
+        state.turn != nil,
+        reason
+      )
 
   # Its exit, when it comes, no longer matches `state.conn` and is ignored.
   defp dropped(%{conn: conn} = state) when is_pid(conn) do
@@ -1419,27 +1440,13 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp cursor_failure(_state, _error), do: nil
 
   # How a failed prompt reads in the thread. OpenCode's own words are kept, except
-  # an exit the connection reports (named with its code) and an error with no
-  # message of its own (a model provider's error page names itself in its title
-  # and status, and "<none>" is no message): those get a plain sentence instead
-  # of the raw payload, or of nothing at all.
-  # The connection's own word for an out-of-memory kill (`Connection.oom_failure/1`).
-  defp prompt_failure(_state, %{"oom" => true, "message" => message}), do: message
-
+  # an error with no message of its own (a model provider's error page names itself
+  # in its title and status, and "<none>" is no message): that gets a plain sentence
+  # instead of the raw payload, or of nothing at all.
   defp prompt_failure(state, %{"message" => message} = error) when is_binary(message) do
-    label = HalC2.Acp.label(state.agent)
-
-    case Regex.run(~r/process exited with code (\d+)/, message) do
-      [_, code] ->
-        if HalC2.Acp.driver(state.agent) == "opencode",
-          do: "OpenCode server exited unexpectedly (#{code}).",
-          else: "#{label} exited unexpectedly (#{code})."
-
-      _ ->
-        if blank_message?(message),
-          do: detail_failure(state, error),
-          else: grok_failure(state, error, message)
-    end
+    if blank_message?(message),
+      do: detail_failure(state, error),
+      else: grok_failure(state, error, message)
   end
 
   defp prompt_failure(state, error), do: detail_failure(state, error)

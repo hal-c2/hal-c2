@@ -7,7 +7,8 @@ repositories, create pull requests, and review changes.
 
 Install Git and configure authentication on the machine running your HAL-C2 server. For a remote
 environment, do this on the remote machine. After signing in, open **Settings › Source Control**
-and choose **Rescan**.
+and choose **Rescan**. A rescan also finds tools installed since the server started. A tool that
+is installed but fails or takes too long to answer shows what was run and what it said.
 
 ### GitHub
 
@@ -81,6 +82,9 @@ clone runs in the background: you can write your first prompt, and sending waits
 are in place. A toast tracks progress and lets you cancel; if the clone fails, retry it from the
 toast or from the banner above the composer.
 
+Cancelling removes the files the clone wrote and leaves yours. If something git started is still
+working in the folder, they stay, and you can retry once it has ended.
+
 For a local Git repository without a remote, **Publish Repository** creates a hosted repository,
 adds it as `origin`, and pushes your commits. If there are no commits yet, it creates the remote;
 make your first commit before pushing.
@@ -104,6 +108,12 @@ thread changed, the checkout's uncommitted **Working tree**, or **Branch changes
 For branch changes, type another ref and press Enter to compare against it; clear it to return to
 the default base. A thread with no finished turn opens on the working tree. The diff does not follow
 the checkout: choose **Reload** to read it again.
+
+A turn's diff, and the files listed under its reply, are the files the agent worked on. When the
+agent pulled, merged, rebased or switched branches, files changed only by that are left out, and
+conflicts it resolved stay. A file that both the agent and a pull changed shows both changes. A diff
+over several turns has everything that changed between them; while a thread has only one turn,
+everything the thread changed is that turn's diff. Restoring a turn always restores every file.
 
 Opening one changed file from a reply shows that file alone; **Show all files** returns to the
 whole turn. Comment on a line to add a note to your prompt: the composer carries it with the file
@@ -178,8 +188,8 @@ A thread can hold several pull requests, including reviews from another reposito
 Use **Link pull request** in the command palette or **Linked pull requests** panel, or right-click a
 pull request link in the conversation. Creating a pull request from Git actions links it automatically,
 and so does an agent opening one with `gh pr create` or pushing the thread's worktree as a GitHub
-pull request under another branch name. Agents can also link pull requests with the
-`link_pull_request` tool. When a delegated task finishes, the pull requests its agent linked move to
+pull request under another branch name. Agents can also link and unlink pull requests with HAL-C2's
+tools, one or several at once, for their own thread or another in the project. When a delegated task finishes, the pull requests its agent linked move to
 the thread that delegated it, so later reviews and checks wake that thread instead of the finished
 task.
 

@@ -63,6 +63,25 @@ defmodule HalC2.Projection.PullRequests do
     end
   end
 
+  @doc """
+  The short name of `link`, as its host writes it: `repository!number` for a GitLab
+  merge request, `repository#number` otherwise. A link without a `host` is known by
+  its `url`.
+  """
+  @spec name(map) :: String.t()
+  def name(link), do: "#{get(link, "repository")}#{sigil(link)}#{get(link, "number")}"
+
+  @doc "What `link`'s host writes before its number: `!` on GitLab, `#` elsewhere."
+  @spec sigil(map) :: String.t()
+  def sigil(link), do: if(gitlab?(link), do: "!", else: "#")
+
+  @doc "Whether `link` is a GitLab merge request. A self-managed GitLab is known by its link."
+  @spec gitlab?(map) :: boolean
+  def gitlab?(link) do
+    HalC2.PullRequests.host_kind(get(link, "host")) == "gitlab" or
+      String.match?(get(link, "url") || "", ~r{/-/merge_requests/\d+(?:[/?#]|$)})
+  end
+
   # A link's number as an integer: older payloads stored its decimal digits.
   defp number(number) when is_binary(number) do
     if number =~ ~r/\A[0-9]+\z/, do: String.to_integer(number), else: number

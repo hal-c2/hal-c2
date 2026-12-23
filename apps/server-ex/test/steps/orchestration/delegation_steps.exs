@@ -1181,7 +1181,7 @@ defmodule HalC2.Steps.Orchestration.Delegation do
         "target" => %{"providerInstanceId" => "claudeAgent"}
       })
 
-    World.await_value(context, "subagent", fn _ -> claude_prompt_started?(context) end)
+    World.await_claude(context, "subagent", &World.prompt_started?/1)
     context
   end
 
@@ -1194,9 +1194,15 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context = %{context | mc: HalC2.Test.Mc.restart(context.mc), clients: %{}}
 
     # The continuation's turn started, or its run is over already.
-    World.await_value(context, "subagent", fn state ->
-      run = Enum.find(StreamState.list(state, "run"), &(&1["ordinal"] == 2))
-      run != nil and (run["completedAt"] != nil or claude_prompt_started?(context))
+    continuation = fn state ->
+      Enum.find(StreamState.list(state, "run"), &(&1["ordinal"] == 2))
+    end
+
+    World.await_value(context, "subagent", continuation)
+
+    World.await_claude(context, "subagent", fn runtime ->
+      World.prompt_started?(runtime) or
+        continuation.(World.state(context, "subagent"))["completedAt"] != nil
     end)
 
     context
@@ -6578,13 +6584,6 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     |> World.state(thread)
     |> StreamState.list("message")
     |> Enum.sort_by(& &1["createdAt"])
-  end
-
-  defp claude_prompt_started?(context) do
-    case Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, "subagent")) do
-      [{pid, _}] -> match?(%{turn: %{prompt: %{started: true}}}, :sys.get_state(pid))
-      [] -> false
-    end
   end
 
   defp await_result_message(context, parent) do

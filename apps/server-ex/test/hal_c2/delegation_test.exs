@@ -962,6 +962,33 @@ defmodule HalC2.Orchestration.DelegationTest do
       assert [%{"number" => 7}] = links("p")
     end
 
+    test "names a GitLab merge request as GitLab writes it" do
+      :ok = delegate("completed")
+      :ok = link_child()
+      :ok = end_child("rolled_back")
+
+      [link] = links("c")
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          thread("c", %{
+            "lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => "p"},
+            "pullRequests" => [
+              %{
+                link
+                | "host" => "gitlab.com",
+                  "url" => "https://gitlab.com/acme/app/-/merge_requests/7"
+              }
+            ]
+          })
+        ])
+
+      assert Delegation.reconcile("p") == 1
+
+      assert task()["result"] ==
+               "Pull requests handed to you to watch: acme/app!7 at abc123 (checks pending)."
+    end
+
     test "keeps it when the caller is deleted" do
       :ok = delegate("completed")
       :ok = link_child()

@@ -37,6 +37,7 @@ on:
       - "mise-tasks/qml/test"
       - ".github/workflows/desktop.yml"
       - ".github/scripts/desktop-changes.sh"
+      - ".github/scripts/stall-watch.sh"
   # ci.yml's main check.
   workflow_call:
   workflow_dispatch:
@@ -504,9 +505,10 @@ jobs:
       # mesa-vulkan-drivers: a software Vulkan, for the tests that render.
       # fonts-dejavu-core: the runner's text needs a font to lay out.
       # fonts-liberation: the theme test's fixed-pitch and proportional pair.
+      # elfutils: eu-stack, for the stacks of a stalled run (stall-watch.sh).
       - name: Install test packages
         timeout-minutes: 10
-        run: '"$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh dbus mesa-vulkan-drivers fonts-dejavu-core fonts-liberation'
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh dbus mesa-vulkan-drivers fonts-dejavu-core fonts-liberation elfutils'
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -518,7 +520,11 @@ jobs:
 
       # The features suite is opt-in in Cargo.toml (`test = false`), so this
       # runs everything else. All of it, so one run shows every failure.
-      - run: cargo test --no-fail-fast --features hal_c2_shell/dylib
+      #
+      # stall-watch.sh logs the memory left, and ends a run that goes silent
+      # with the tests still running and their stacks (#3747). Its 300s is six
+      # times the longest silence between tests in passing runs (47s).
+      - run: '"$GITHUB_WORKSPACE"/.github/scripts/stall-watch.sh cargo test --no-fail-fast --features hal_c2_shell/dylib'
 
       - *cef-strip
       - *cef-save

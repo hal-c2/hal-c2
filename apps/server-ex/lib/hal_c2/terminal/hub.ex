@@ -287,33 +287,76 @@ defmodule HalC2.Terminal.Hub do
     end
   end
 
+  @doc """
+  Whether a shell, the process `shell_pid` started as the program `shell`, is known to
+  wait at its prompt with nothing of the user's left running on its terminal, read
+  from the process list now. `false` whenever that is not certain: the list could not
+  be read, or this is not Linux, where alone the list has been checked to say it.
+
+  Idle is the shell asleep in the terminal's foreground, still the program it was
+  started as (not one it was replaced by with `exec`), and beside it on the terminal
+  only copies of itself in its own process group, which prompt themes fork. A command
+  gets a group of its own, in the background too, and one its subshell left behind
+  (`(npm run dev &)`) still has the terminal. A builtin that waits, such as `read`,
+  cannot be told from the prompt.
+  """
+  @spec idle?(pos_integer, String.t()) :: boolean
+  def idle?(shell_pid, shell) do
+    rows = if linux?(), do: processes(), else: []
+    # Linux keeps the first 15 bytes of a program's name.
+    name = shell |> Path.basename() |> binary_slice(0, 15)
+
+    with {[%{state: "S" <> _, group: group, foreground: group, command: ^name}], others} <-
+           Enum.split_with(rows, &(&1.pid == shell_pid)) do
+      Enum.all?(others, fn other ->
+        (other.foreground != group and other.parent != shell_pid) or
+          String.starts_with?(other.state, "Z") or
+          (other.group == group and other.command == name)
+      end)
+    else
+      _ -> false
+    end
+  end
+
+  defp linux?, do: Application.get_env(:hal_c2, :os_type, :os.type()) == {:unix, :linux}
+
   # `{children by parent pid, command by pid, {process group, terminal's foreground group}
-  # by pid}` from `ps`, which lists by pid.
+  # by pid}`.
   defp process_table do
+    for %{pid: pid, parent: parent} = row <- processes(), reduce: {%{}, %{}, %{}} do
+      {children, commands, groups} ->
+        {Map.update(children, parent, [pid], &(&1 ++ [pid])), Map.put(commands, pid, row.command),
+         Map.put(groups, pid, {row.group, row.foreground})}
+    end
+  end
+
+  # Every process as `ps` lists them, by pid; none when it can't be run.
+  defp processes do
     ps =
       Application.get_env(:hal_c2, :terminal_ps) ||
         Enum.find(["/bin/ps", "/usr/bin/ps"], &File.exists?/1) || "ps"
 
-    case System.cmd(ps, ["-eo", "pid=,ppid=,pgid=,tpgid=,comm="], stderr_to_stdout: true) do
+    case System.cmd(ps, ["-eo", "pid=,ppid=,pgid=,tpgid=,stat=,comm="], stderr_to_stdout: true) do
       {out, 0} ->
         for line <- String.split(out, "\n"),
-            [_, pid, ppid, pgid, tpgid, command] <-
-              [Regex.run(~r/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(-?\d+)\s+(.+)$/, line)],
-            reduce: {%{}, %{}, %{}} do
-          {children, commands, groups} ->
-            pid = String.to_integer(pid)
-            ppid = String.to_integer(ppid)
-
-            {Map.update(children, ppid, [pid], &(&1 ++ [pid])),
-             Map.put(commands, pid, String.trim(command)),
-             Map.put(groups, pid, {String.to_integer(pgid), String.to_integer(tpgid)})}
+            [_, pid, parent, group, foreground, state, command] <-
+              [Regex.run(~r/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(-?\d+)\s+(\S+)\s+(.+)$/, line)] do
+          %{
+            pid: String.to_integer(pid),
+            parent: String.to_integer(parent),
+            group: String.to_integer(group),
+            # The terminal's foreground process group; -1 off any terminal.
+            foreground: String.to_integer(foreground),
+            state: state,
+            command: String.trim(command)
+          }
         end
 
       _ ->
-        {%{}, %{}, %{}}
+        []
     end
   rescue
-    _ -> {%{}, %{}, %{}}
+    _ -> []
   end
 
   # The shell's first child that is a command, and its name, e.g. `{true, "vim"}`. A prompt

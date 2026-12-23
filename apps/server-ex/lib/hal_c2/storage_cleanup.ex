@@ -1519,9 +1519,10 @@ defmodule HalC2.StorageCleanup do
     end
   end
 
-  # A checkpoint (`HalC2.Checkpoint`) writes a commit of its own into each populated
-  # submodule; those are no one's work, so their refs are left out. They have no
-  # parent, so leaving them out hides no commit of the user's.
+  # A checkpoint (`HalC2.Checkpoint`) puts a ref of its own into each populated submodule,
+  # to the commit checked out there or, with edits, to a parentless one of its own. That
+  # is no one's work, so those refs are left out; the user's own refs and logs still say
+  # which commits are theirs.
   defp unpublished(path, args) do
     excluded = for prefix <- HalC2.Checkpoint.ref_prefixes(), do: "--exclude=#{prefix}/*"
 

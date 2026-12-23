@@ -66,7 +66,7 @@ Feature: Pairing a client with an environment
     And the code cannot be used again in either case
 
   # Upstream #22089: only the pairing code's own form is folded.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A credential that is not a pairing code must match its case
     Given the desktop app was started with a lowercase credential of its own
     When a device pairs with that credential in uppercase
@@ -74,7 +74,7 @@ Feature: Pairing a client with an environment
 
 
   # Upstream #23789: pairing against an MC on another protocol printed a token it could not use.
-  @backlog @mc
+  @mc
   Scenario: A pairing command refuses an MC that speaks another protocol
     Given the running MC speaks another protocol than the pairing command
     When an operator asks for a pairing link
@@ -94,7 +94,7 @@ Feature: Pairing a client with an environment
 
   # Upstream #29684: `t3 up --base-dir` told the user to run `t3 pair` without it, which found no
   # server or paired with a different one.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: The pairing command an MC suggests at startup reaches that MC
     Given an operator started an MC with its own HAL-C2 home and port
     When the MC says how to pair a client
@@ -102,10 +102,11 @@ Feature: Pairing a client with an environment
     And running that command prints a pairing link for that MC, not another one on the machine
 
   # Upstream #27817: a startup clean-up logged a line to standard output before a token
-  # printed for a script, so `TOKEN=$(...)` captured both.
-  @backlog @mc @priority-low
+  # printed for a script, so `TOKEN=$(...)` captured both. The MC's command cleans nothing
+  # up; when the link expires is what it says besides, and what it logs goes the same way.
+  @mc @priority-low
   Scenario: A pairing link captured by a script is all the command prints to standard output
-    Given the MC's home holds an abandoned upload that is cleaned up when a command starts
+    Given an operator started an MC with its own HAL-C2 home and port
     When an operator captures the standard output of asking for a pairing link
     Then the captured text is only the pairing link
 
@@ -202,7 +203,7 @@ Feature: Pairing a client with an environment
     And no pairing link is listed
 
   # Upstream #10958: a tailnet without HTTPS certificates made Serve pairing time out unexplained.
-  @backlog @mc
+  @mc
   Scenario: A tailnet with HTTPS turned off says so instead of timing out
     Given the tailnet has HTTPS certificates turned off
     When the user pairs through Tailscale
@@ -214,7 +215,7 @@ Feature: Pairing a client with an environment
     When an operator asks the MC for a pairing link
     Then the printed link carries its token after a "#", not in the query
 
-  @backlog @mc
+  @mc
   Scenario: A pairing link printed on the host can be scanned
     When an operator asks the MC for a pairing link
     Then the output holds the link, its token and a QR code of the link
@@ -266,14 +267,14 @@ Feature: Pairing a client with an environment
 
   # Upstream #19902: Tailscale Serve targets the IPv6 loopback when the server listens only on ::1.
   # Its Connect half is dropped with HAL-C2 Connect.
-  @backlog @mc
+  @mc
   Scenario: A Tailscale pairing reaches an MC that listens only on ::1
     Given the MC listens only on "::1"
     When the user makes a pairing link over Tailscale
     Then the tailnet address reaches the MC
 
   # Upstream #28529: a Tailscale Serve command that ignored the stop signal held up cleanup.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A Tailscale Serve command that hangs is stopped
     Given the Tailscale Serve command never finishes and ignores being asked to stop
     When the user makes a pairing link over Tailscale
@@ -466,7 +467,7 @@ Feature: Pairing a client with an environment
 
   # Upstream #34741: Tailscale Serve always forwarded to 127.0.0.1 even when the MC bound to a
   # specific non-loopback --host address.
-  @backlog @mc
+  @mc
   Scenario: Tailscale Serve forwards to the host address the MC is bound to
     Given the MC is bound to a specific non-loopback host address such as "100.64.0.10"
     When the operator pairs over Tailscale Serve
@@ -474,7 +475,7 @@ Feature: Pairing a client with an environment
 
   # Upstream #34743: Tailscale Serve setup hung until timeout when the tailscale command printed a
   # large success summary to stdout without stdout being drained.
-  @backlog @mc
+  @mc
   Scenario: Tailscale Serve setup completes even when tailscale prints a long success summary
     Given the tailscale serve command writes a large summary to standard output before exiting
     When the operator pairs over Tailscale Serve
@@ -482,7 +483,7 @@ Feature: Pairing a client with an environment
 
   # Upstream #34744: pairing advertised a Tailscale HTTPS address even when probing it did not
   # return a valid MC descriptor.
-  @backlog @mc
+  @mc
   Scenario: A Tailscale HTTPS pairing address is advertised only when it answers with a valid MC descriptor
     Given Tailscale Serve is configured for the MC's port
     When probing the Tailscale HTTPS address fails or returns something other than this MC's descriptor
@@ -503,7 +504,7 @@ Feature: Pairing a client with an environment
     But if the user removes the route entirely with "tailscale serve off", the MC respects that and does not re-add it
 
   # Upstream #35690: t3 pair's protocol mismatch hint keeps --base-dir.
-  @backlog @mc
+  @mc
   Scenario: Pairing advice preserves a custom home
     Given the pairing command and MC speak different protocols
     When the operator requests a link for a custom home containing spaces
