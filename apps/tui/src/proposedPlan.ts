@@ -12,6 +12,10 @@ export interface ActionableProposedPlan {
   readonly body: string;
 }
 
+/** The plan as it is drawn and copied: without control characters, where it holds any. */
+export const drawnPlanMarkdown = (plan: ProposedPlan): string =>
+  (plan as { drawnMarkdown?: string }).drawnMarkdown ?? plan.planMarkdown;
+
 /** First markdown heading text, used as the card title. */
 export function proposedPlanTitle(planMarkdown: string): string | null {
   const heading = planMarkdown.match(/^\s{0,3}#{1,6}\s+(.+)$/m)?.[1]?.trim();
@@ -63,10 +67,11 @@ export function latestActionableProposedPlan(
 ): ActionableProposedPlan | null {
   const plan = findLatestProposedPlan(detail.proposedPlans, detail.latestTurn?.turnId ?? null);
   if (!plan || plan.implementedAt !== null) return null;
-  const body = stripDisplayedPlanMarkdown(plan.planMarkdown).trim();
+  const markdown = drawnPlanMarkdown(plan);
+  const body = stripDisplayedPlanMarkdown(markdown).trim();
   return {
     id: plan.id,
-    title: proposedPlanTitle(plan.planMarkdown) ?? "Proposed plan",
-    body: body.length > 0 ? body : plan.planMarkdown.trim(),
+    title: proposedPlanTitle(markdown) ?? "Proposed plan",
+    body: body.length > 0 ? body : markdown.trim(),
   };
 }

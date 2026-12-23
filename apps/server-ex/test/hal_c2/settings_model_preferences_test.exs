@@ -30,7 +30,13 @@ defmodule HalC2.Settings.ModelPreferencesTest do
         hide("haiku", true)
       ])
 
-    assert ModelPreferences.hidden(settings, "claude") == ["haiku"]
+    assert ModelPreferences.of(settings, "claude") ==
+             %{hidden: ["haiku"], favorites: [], order: ~w(b a)}
+
+    settings = apply!(settings, [fav("opus", true)])
+    assert ModelPreferences.of(settings, "claude").favorites == ["opus"]
+    assert ModelPreferences.of(settings, "codex") == %{hidden: [], favorites: [], order: []}
+
     settings = apply!(settings, [hide("haiku", false)])
 
     assert settings["providerModelPreferences"]["claude"] == %{

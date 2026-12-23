@@ -35,6 +35,7 @@ defmodule HalC2.Prop do
     File.rm_rf!(dir)
     File.mkdir_p!(dir)
     put_env(:home, dir)
+    Process.put({__MODULE__, :homes}, [dir | Process.get({__MODULE__, :homes}, [])])
     dir
   end
 
@@ -189,12 +190,25 @@ defmodule HalC2.Prop do
   Stops what `start_services/1` started, waiting for every child to exit, then
   `restore_env/0`: the case is over, and a `scratch_home/1` it set must not outlive it.
   Services that already went (a crash past `max_restarts: 0`) are stopped already.
+
+  The durable programs (`HalC2.Subprocess.Durable`) of the case's scratch homes end too.
+  They outlive a session that was killed, which in a running MC
+  `HalC2.Subprocess.Orphans` answers, and one that stopped while the MC was leaving
+  (`Recovery.leaving/1`), which this takes back.
   """
   def stop_services do
+    HalC2.Orchestration.Recovery.leaving(false)
+
     case Process.delete({__MODULE__, :services}) do
       nil -> :ok
       sup -> stop_supervisor(sup)
     end
+
+    # Only homes `scratch_home/1` made: the configured one may be the developer's.
+    for home <- Process.delete({__MODULE__, :homes}) || [],
+        do: HalC2.Subprocess.Durable.stop_all(Path.join(home, "durable"))
+
+    :ok
   after
     restore_env()
   end
@@ -237,7 +251,8 @@ defmodule HalC2.Prop do
   Runs `body`, a case's checks, and answers the property it answers; a case that
   raises, exits or throws, or that a process linked to it left abnormally, fails
   instead, printing what happened and `context.()`, taken at once, while the case's
-  services still run.
+  services still run. They are then stopped (`stop_services/0`), as the body may not
+  have come to it.
 
   PropEr says why a case failed (an exception, a linked process going) only outside
   quiet mode, which ExUnit runs in, and `when_fail` acts only for a property that
@@ -256,7 +271,9 @@ defmodule HalC2.Prop do
       end
     catch
       kind, reason ->
-        explained({kind, Exception.format(kind, reason, __STACKTRACE__)}, context)
+        failed = explained({kind, Exception.format(kind, reason, __STACKTRACE__)}, context)
+        stop_services()
+        failed
     after
       Process.flag(:trap_exit, trapping)
     end

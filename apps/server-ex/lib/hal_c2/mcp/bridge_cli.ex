@@ -38,7 +38,7 @@ defmodule HalC2.Mcp.BridgeCli do
     case JSON.decode(arguments_json) do
       {:ok, %{} = arguments} ->
         case HalC2.Mcp.Bridge.call_tool(endpoint, authorization, tool, arguments) do
-          {:ok, result} -> {:ok, JSON.encode!(result) <> "\n"}
+          {:ok, result} -> {:ok, JSON.encode!(once(result)) <> "\n"}
           {:error, message} -> {:error, 1, message}
         end
 
@@ -52,6 +52,19 @@ defmodule HalC2.Mcp.BridgeCli do
 
   defp call(_args, _endpoint, _authorization),
     do: {:error, 2, "acp-mcp-call requires <tool> and <arguments-json>."}
+
+  # A structured result comes with its own JSON as a text part for clients that read
+  # only text. A terminal prints both, so the copy is left out and the rest kept.
+  defp once(%{"structuredContent" => structured, "content" => content} = result)
+       when structured != nil and is_list(content),
+       do: %{result | "content" => Enum.reject(content, &copy?(&1, structured))}
+
+  defp once(result), do: result
+
+  defp copy?(%{"type" => "text", "text" => text}, structured) when is_binary(text),
+    do: JSON.decode(text) == {:ok, structured}
+
+  defp copy?(_part, _structured), do: false
 
   @doc """
   Runs the stdio bridge until `input` (an enumerable of lines) ends, writing

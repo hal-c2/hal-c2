@@ -749,8 +749,8 @@ defmodule HalC2.Orchestration.Delegation do
   does not wake itself for it, and periodically for children with no live provider
   process (`HalC2.Orchestration.IdleSessions`). Background work ending is not a
   reason to check on providers that wake themselves: the wake's run is the one to
-  check after. Claude's runtime keeps the work owed until then: a command's item runs
-  on until the wake that answers it has a run, a run Claude's next turn follows at
+  check after. Claude's runtime keeps the work owed until then: a command or subagent
+  runs on until the wake that answers it has a run, a run Claude's next turn follows at
   once stays open for it, and the runtime reports here when no answer is coming
   (`HalC2.Claude.ThreadRuntime`).
   """
@@ -3350,8 +3350,15 @@ defmodule HalC2.Orchestration.Delegation do
   defp target(thread, nil), do: {:ok, thread["modelSelection"]}
 
   defp target(thread, target) do
-    providers = HalC2.Settings.providers_for(thread["projectId"])
     inherited = thread["modelSelection"] || %{}
+
+    providers =
+      HalC2.Environment.providers_for_targets(
+        thread["projectId"],
+        [target],
+        inherited["instanceId"]
+      )
+
     driver = target["driverKind"]
 
     with {:ok, instance} <-

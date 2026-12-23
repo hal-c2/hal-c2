@@ -27,6 +27,24 @@ defmodule HalC2.Mcp.Schema do
   fit its bounds.
   """
 
+  @doc """
+  A tool, or any schema in it, as `tools/list` advertises it: without the
+  enumerations that hold anything but strings. Gemini refuses every tool of a
+  server that lists one, and a plugin's tool may (upstream #37031).
+  """
+  @spec advertised(term) :: term
+  def advertised(schema) when is_map(schema) do
+    for {key, value} <- schema, not other_enum?(key, value), into: %{} do
+      {key, advertised(value)}
+    end
+  end
+
+  def advertised(schemas) when is_list(schemas), do: Enum.map(schemas, &advertised/1)
+  def advertised(value), do: value
+
+  defp other_enum?("enum", values) when is_list(values), do: not Enum.all?(values, &is_binary/1)
+  defp other_enum?(_key, _value), do: false
+
   @doc "`{:error, message}` naming the first offending field, or `:ok`."
   @spec validate(map, term) :: :ok | {:error, String.t()}
   def validate(schema, value), do: check(schema, value, "arguments")
