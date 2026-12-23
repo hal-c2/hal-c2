@@ -23,7 +23,7 @@ ColumnLayout {
 
     MobileBar {
         Layout.fillWidth: true
-        title: view.version.title ?? ""
+        title: view.version.title || qsTr("Version")
         canGoBack: true
         onBackRequested: view.screen.backRequested()
 

@@ -20,6 +20,13 @@ import {
 } from "@hal-c2/client-runtime/state/thread-execution";
 import { derivePendingBackgroundWork } from "@hal-c2/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
+import {
+  AGENT_STATES,
+  startingState,
+  type StartingState,
+  subagentStateKey,
+  subagentStateWord,
+} from "./agentStates.ts";
 import { printable, printableEntity } from "./controlCharacters.ts";
 import { servedModelName } from "./modelNames.ts";
 import { thoughtPreview } from "./thoughtPreview.ts";
@@ -67,6 +74,8 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     readonly movedTo?: OrchestrationV2ThreadMoveTarget | null;
     /** Only awaited background work is left: the thread reads Waiting, not Working. */
     readonly waitingOnBackground?: boolean;
+    /** Why a starting session has not started work yet. */
+    readonly startingAs?: StartingState;
     /** The plugin that started it, such as a code review. */
     readonly plugin?: ThreadPluginMark | null;
     /** The label of the machine it lives on, when the shell spans several. */
@@ -194,6 +203,7 @@ export function waitsOnBackground(
 }
 
 export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiThreadShell {
+  const startingAs = startingState(thread.activityRunStatus ?? thread.status);
   return {
     id: thread.id,
     projectId: thread.projectId,
@@ -243,6 +253,7 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
     hasActionableProposedPlan: thread.hasActionableProposedPlan,
     backgroundLiveness: (thread.pendingBackgroundTasks?.length ?? 0) > 0 ? "working" : null,
     ...(waitsOnBackground(thread) ? { waitingOnBackground: true } : {}),
+    ...(startingAs === null ? {} : { startingAs }),
     ...(thread.moving ? { moving: thread.moving } : {}),
     ...(thread.movedTo ? { movedTo: thread.movedTo } : {}),
     ...(thread.plugin ? { plugin: thread.plugin } : {}),
@@ -289,27 +300,6 @@ function itemStatus(item: OrchestrationV2TurnItem): string {
 /** The MC projects a read as a search for the one file it read (acp/thread_runtime.ex). */
 function isFileRead(item: Extract<OrchestrationV2TurnItem, { type: "file_search" }>): boolean {
   return item.results?.length === 1 && item.results[0]?.fileName === item.pattern;
-}
-
-/** How a subagent stands, as the web's lifecycle row words it (V2LifecycleRow STATUS_VISUALS). */
-function subagentStatusLabel(item: Extract<OrchestrationV2TurnItem, { type: "subagent" }>): string {
-  switch (item.status) {
-    case "idle":
-      return "Idle · resumable";
-    // Held on the user, as the Agents panel words a blocked agent. An MC that does not
-    // say what it waits on is taken to wait on an approval.
-    case "waiting":
-      return item.waitingOn === "question" ? "Needs answer" : "Needs approval";
-    case "completed":
-      return "Completed";
-    case "failed":
-      return "Failed";
-    case "cancelled":
-    case "interrupted":
-      return "Stopped";
-    default:
-      return "Working";
-  }
 }
 
 const isThinking = (item: Extract<OrchestrationV2TurnItem, { type: "reasoning" }>) =>
@@ -543,6 +533,7 @@ function itemPayload(
       const said = settled
         ? words(item.result) || words(item.progress)
         : words(item.progress) || words(item.result);
+      const state = subagentStateKey(item.status, item.waitingOn);
       const detail = [model, said || item.prompt]
         .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
         .join(" · ");
@@ -550,9 +541,11 @@ function itemPayload(
         title: itemSummary(item),
         detail,
         icon: "subagent",
-        // An idle subagent waits to be resumed and a waiting one on the user: nothing is running.
-        status: item.status === "idle" || item.status === "waiting" ? "stopped" : status,
-        statusLabel: subagentStatusLabel(item),
+        // The running mark is for a state that moves (spin or pulse). An idle subagent
+        // waits to be resumed and a waiting one on the user: both are still.
+        status:
+          status === "inProgress" && AGENT_STATES[state].motion === "none" ? "stopped" : status,
+        statusLabel: subagentStateWord(state),
         childThreadId: item.childThreadId,
         ...(model ? { model } : {}),
       };
@@ -749,6 +742,10 @@ export interface TuiThreadExtras {
    * agent (15 s), when Force stop (`run.force-stop` of `runId`) is offered.
    */
   readonly runStop?: TuiRunStop;
+  /** Why a starting session has not started work yet. */
+  readonly startingAs?: StartingState;
+  /** The latest run failed on a usage limit. */
+  readonly usageLimited?: boolean;
   /**
    * The stopped run a Resume continues: the latest run was stopped and none is active
    * (`message.dispatch` with `manualContinuationOfRunId`).
@@ -1098,6 +1095,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       },
     ];
   });
+  const startingAs = startingState(runtime?.status);
   const session: OrchestrationThread["session"] =
     runtime === null
       ? null
@@ -1270,6 +1268,8 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       ? { queueHeld: true as const }
       : {}),
     ...(runStop === null ? {} : { runStop }),
+    ...(startingAs === null ? {} : { startingAs }),
+    ...(runtime?.lastErrorClass === "usage_limit" ? { usageLimited: true } : {}),
     ...(latestRun?.status === "interrupted" && !projection.runs.some(isActiveRun)
       ? { resumableRunId: latestRun.runId as string }
       : {}),

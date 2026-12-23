@@ -30,6 +30,8 @@ ColumnLayout {
         Layout.fillWidth: true
         padding: 16
         visible: text !== ""
+        // Centred where it stands for the list, at the start of the list it is over.
+        horizontalAlignment: Spaces.history.failed || Spaces.history.versions.count === 0 ? Text.AlignHCenter : Text.AlignLeft
         wrapMode: Text.Wrap
         color: Theme.palette.color("textMuted", "#a1a1aa")
         font.pixelSize: Math.round(14 * Theme.fontScale)

@@ -79,6 +79,7 @@ Feature: Approvals, questions and plans from the keyboard
   Scenario: A question from the agent opens inside the composer
     Given the agent asks "Which database?" with the options "Postgres" and "SQLite"
     Then the composer shows the question with its options
+    And the thread's header reads "Needs answer"
     And the primary action is "Submit answer"
 
   @tui
