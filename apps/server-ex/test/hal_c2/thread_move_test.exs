@@ -2,7 +2,8 @@ defmodule HalC2.ThreadMoveTest do
   # Regressions `prop/hal_c2/thread_move_prop_test.exs` found.
   use ExUnit.Case, async: false
 
-  alias HalC2.Orchestration.Entities
+  alias HalC2.Orchestration.{Effects, Entities}
+  alias HalC2.StreamState
   alias HalC2.Test.{Machines, Mc}
   alias HalC2.Test.Mc.World
 
@@ -311,6 +312,47 @@ defmodule HalC2.ThreadMoveTest do
     assert holders(context, id) == ["desktop"]
   end
 
+  # #3738: what is left to record of a rewind is noted on this machine, so a thread that
+  # moved with its later turns still showing would never have them taken back.
+  test "a rewind still to record is recorded before the thread leaves", %{context: context} do
+    context = Machines.cluster(context, "laptop", ["desktop"])
+    Mc.ensure(HalC2.ThreadMove)
+    root = Path.join(context.mc.home, "shop")
+    Machines.shop_checkout(root)
+    context = World.create_project(context, "shop", %{"workspaceRoot" => root})
+    peer_root = Path.join(Machines.home(context, "desktop"), "shop")
+    Machines.on(context, "desktop", Machines, :shop_checkout, [peer_root])
+    Machines.on(context, "desktop", Machines, :create_project, ["shop", "shop", peer_root])
+    context = World.create_thread(context, "Plan", "shop")
+    id = World.thread_id(context, "Plan")
+
+    provider = %{
+      "id" => "provider-thread-1",
+      "threadId" => id,
+      "driver" => "codex",
+      "providerInstanceId" => "codex",
+      "nativeThreadRef" => nil,
+      "status" => "idle"
+    }
+
+    in_provider = %{"providerThreadId" => provider["id"]}
+
+    context =
+      context
+      |> World.put_entity("Plan", "provider-thread", provider["id"], %{"s" => provider})
+      |> World.add_run("Plan", "completed", nil, in_provider)
+      |> World.add_run("Plan", "completed", nil, in_provider)
+
+    [_, later] = runs(Machines.on(context, "laptop", HalC2.Streams, :state, [id]))
+    leave_rewind(id, later, root)
+
+    assert {:ok, %{"status" => "moved"}} =
+             HalC2.ThreadMove.move(id, "desktop", confirmed: true)
+
+    assert [%{"status" => "completed"}, %{"status" => "rolled_back"}] =
+             runs(Machines.on(context, "desktop", HalC2.Streams, :state, [id]))
+  end
+
   # A restart of the destination's plugin host left it with no providers until its
   # first scan finished, so a move arriving in that window was refused as if the
   # machine had no Codex. Found by prop/hal_c2/thread_move_prop_test.exs
@@ -485,6 +527,46 @@ defmodule HalC2.ThreadMoveTest do
     spawn(fn -> send(test, {:moved, HalC2.ThreadMove.move(id, "desktop", confirmed: true)}) end)
     assert_receive {:move_held, mover, ^stage, ^id}, 30_000
     {context, id, mover}
+  end
+
+  defp runs(state), do: state |> StreamState.list("run") |> Enum.sort_by(& &1["ordinal"])
+
+  # A rewind over `run` which its provider made and the store then refused to record.
+  defp leave_rewind(id, run, cwd) do
+    effect = %{
+      "id" => "effect:rewind",
+      "threadId" => id,
+      "type" => "provider-thread.rollback",
+      "lane" => "provider",
+      "status" => "failed",
+      "attempts" => 5,
+      "delays" => [],
+      "error" => "the disk is full",
+      "args" => %{"command" => %{"threadId" => id, "restoreFiles" => false}},
+      "progress" => %{
+        "providerThreadId" => run["providerThreadId"],
+        "target" => run["ordinal"] - 1,
+        "runs" => [Map.take(run, ~w(id rootNodeId))],
+        "stale" => [],
+        "carried" => false,
+        "patch" => %{},
+        "undo" => nil,
+        "cwd" => cwd
+      },
+      "createdAt" => Entities.now(),
+      "order" => 0,
+      "updatedAt" => Entities.now()
+    }
+
+    Application.put_env(:hal_c2, :effect_retry_ms, 0)
+    on_exit(fn -> Application.delete_env(:hal_c2, :effect_retry_ms) end)
+    on_exit(fn -> Machines.refuse_changes(nil) end)
+    HalC2.Store.put_meta("effect:#{id}:effect:rewind", JSON.encode!(effect))
+    Machines.refuse_changes(id)
+    Mc.ensure(Effects)
+    :ok = Effects.drain(id)
+    Machines.refuse_changes(nil)
+    assert [_] = Effects.unfinished(id)
   end
 
   # The machines that hold the thread, not a forwarding record.

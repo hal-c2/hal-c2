@@ -6,6 +6,12 @@ defmodule HalC2.Orchestration.Rollback do
   them from the timeline. A step that fails undoes the ones before it, so files,
   conversation and thread never disagree about where the thread stands.
 
+  The last step cannot undo the provider's, so a rewind that reached the provider is
+  only ever finished (#3738): what is left to record is noted on its effect
+  (`HalC2.Orchestration.Effects.note/2`), and a later try, the thread's next message or
+  rewind (`finish_left/1`), or the next boot records that and nothing else. One cut off
+  before the note is not run again over the user's files: the thread says what is known.
+
   Restoring files resets the whole checkout, so it needs a worktree only this
   thread uses, and a snapshot of the files as they are to go back to: without one
   nothing is restored (#3181).
@@ -13,36 +19,241 @@ defmodule HalC2.Orchestration.Rollback do
 
   alias HalC2.Checkpoint.Restores
   alias HalC2.Orchestration
-  alias HalC2.Orchestration.Entities
+  alias HalC2.Orchestration.{Effects, Entities}
   alias HalC2.StreamState
 
   @shared_workspace "File restore requires an isolated worktree. This workspace may contain changes from another thread. Rewind the conversation without restoring files instead."
   @active ~w(preparing starting running waiting)
   @finished ~w(completed failed interrupted)
 
-  @spec run(map) :: :ok | {:error, String.t()}
-  def run(%{"threadId" => thread_id} = command) do
-    # The files go back first: a restore that fails then leaves the provider's
-    # conversation as it was, still matching what the thread shows. The provider drops
-    # its turns second, and if it cannot, the files return to where they were.
+  @undo_refs "refs/hal-c2/orchestration-v2/rewind-undo"
+
+  @doc """
+  The effect arguments of a rewind asked for by `command`. They name the ref the user's
+  files are saved at, so a later try can tell whether an earlier one got to the files.
+  """
+  @spec args(map) :: map
+  def args(command) do
+    if restores?(command),
+      do: %{"command" => command, "undo" => new_undo_ref()},
+      else: %{"command" => command}
+  end
+
+  @doc "One try of a rewind's recorded effect (`HalC2.Orchestration.Effects`)."
+  @spec run(map) :: :ok | {:error, String.t()} | {:retry, String.t()}
+  def run(%{"threadId" => thread_id, "args" => args} = effect) do
+    finish_left(thread_id)
+
+    case effect["progress"] || begun(effect) do
+      nil -> start(effect, args["undo"] || new_undo_ref())
+      %{"notice" => notice} -> tell(effect, notice)
+      progress -> finish(effect, progress)
+    end
+  rescue
+    # The rewind before this one, which this one waits for, is the one refused.
+    error in HalC2.Streams.Unrecorded ->
+      case Effects.unfinished(thread_id) do
+        [%{"progress" => %{"runs" => _} = left} | _] -> {:retry, unrecorded(left, error)}
+        _ -> reraise error, __STACKTRACE__
+      end
+  end
+
+  @doc """
+  Finishes the thread's rewinds that could not be recorded when they ran. Called before
+  the thread goes on, as its provider already has. Raises when the store still refuses.
+  """
+  @spec finish_left(String.t()) :: :ok
+  def finish_left(thread_id) do
+    for %{"id" => id, "progress" => progress} = effect <- Effects.unfinished(thread_id) do
+      record(effect, progress)
+      Effects.finished(id)
+    end
+
+    :ok
+  end
+
+  # The files go back first: a restore that fails then leaves the provider's
+  # conversation as it was, still matching what the thread shows. The provider drops
+  # its turns second, and if it cannot, the files return to where they were.
+  defp start(%{"threadId" => thread_id, "args" => %{"command" => command}} = effect, ref) do
+    again = effect["attempts"] > 1
+
     with {:ok, plan} <- HalC2.Streams.transact(thread_id, :thread, &{[], plan(&1, command)}),
-         {:ok, undo, patch} <- restore_and_rewind(plan),
-         :ok <- HalC2.Streams.transact(thread_id, :thread, &{settle(&1, plan, patch), :ok}) do
-      for checkpoint <- plan.stale, do: HalC2.Checkpoint.delete_ref(plan.cwd, checkpoint["ref"])
-      if undo, do: HalC2.Checkpoint.delete_ref(plan.cwd, undo)
-      HalC2.Vcs.Watch.refresh(plan.cwd)
-      HalC2.Workspace.invalidate(plan.cwd)
-      # The turn rolled back may have been all a subagent's task waited on (work it
-      # left in the background, say); nothing else ends a run to check (hal-c2#524).
-      HalC2.Streams.Tasks.start(fn ->
-        HalC2.Orchestration.Delegation.report(thread_id, nil, "rolled_back")
-      end)
-
-      HalC2.Streams.Tasks.start(fn -> HalC2.ScheduledTasks.run_ended(thread_id, nil) end)
-
-      :ok
+         # One that restores files only gets here when no try before it did (`begun/1`).
+         plan = Map.merge(plan, %{undo: ref, repeat: again and not plan.restore}),
+         {:ok, undo, patch} <- restore_and_rewind(plan) do
+      progress = progress(plan, undo, patch)
+      Effects.note(effect["id"], progress)
+      finish(effect, progress)
+    else
+      # Nobody waits for the answer after a restart, and a refusal then does not tell
+      # what the try before it had the provider do.
+      {:error, reason} ->
+        if effect["interrupted"],
+          do: tell(effect, if(again, do: unsure(nil, nil), else: reason)),
+          else: {:error, reason}
     end
   end
+
+  # The notice that ends a rewind which restores files and whose earlier try left no note;
+  # nil when the rewind may run (again). The files may have been worked on since a
+  # restart, so a rewind it caught is not started late.
+  defp begun(%{"args" => %{"command" => command} = args} = effect) do
+    cwd =
+      if restores?(command) and (effect["interrupted"] || effect["attempts"] > 1),
+        do: scope_cwd(effect["threadId"], command["scopeId"])
+
+    cond do
+      cwd == nil -> nil
+      not untouched?(cwd, args["undo"]) -> %{"notice" => unsure(cwd, args["undo"])}
+      effect["interrupted"] -> %{"notice" => untouched()}
+      true -> nil
+    end
+  end
+
+  defp scope_cwd(thread_id, scope_id) do
+    state = HalC2.Streams.state(thread_id)
+    get_in(StreamState.get(state, "checkpoint-scope"), [scope_id, "cwd"])
+  end
+
+  # Whether git says there is no snapshot, so no file was restored. Without an answer, or
+  # a name to ask for (a rewind recorded before rewinds named theirs), it may be there.
+  defp untouched?(_cwd, nil), do: false
+
+  defp untouched?(cwd, ref),
+    do: match?({:ok, %{status: 1}}, HalC2.Git.run(cwd, ~w(show-ref --verify --quiet) ++ [ref]))
+
+  # What is left once the provider has rewound, all a later try or boot needs.
+  defp progress(plan, undo, patch) do
+    %{
+      "providerThreadId" => plan.provider_thread["id"],
+      "target" => plan.target,
+      "runs" => Enum.map(plan.runs, &Map.take(&1, ~w(id rootNodeId))),
+      "stale" => Enum.map(plan.stale, &Map.take(&1, ~w(id ref))),
+      "carried" => plan.fork != nil,
+      "patch" => patch,
+      "undo" => undo,
+      "cwd" => plan.cwd
+    }
+  end
+
+  defp finish(effect, progress) do
+    record(effect, progress)
+  rescue
+    error in HalC2.Streams.Unrecorded -> {:retry, unrecorded(progress, error)}
+  end
+
+  # Ends the rewind with `notice` in its thread and as its answer.
+  defp tell(effect, notice) do
+    Effects.note(effect["id"], %{"notice" => notice})
+    record(effect, %{"notice" => notice})
+    {:error, notice}
+  rescue
+    HalC2.Streams.Unrecorded -> {:retry, notice}
+  end
+
+  defp record(%{"threadId" => thread_id, "id" => id}, %{"notice" => notice}),
+    do: HalC2.Streams.transact(thread_id, :thread, &{notice(&1, id, notice), :ok})
+
+  defp record(%{"threadId" => thread_id}, progress) do
+    :ok = HalC2.Streams.transact(thread_id, :thread, &{settle(&1, progress), :ok})
+    %{"cwd" => cwd, "undo" => undo} = progress
+
+    for checkpoint <- progress["stale"], do: HalC2.Checkpoint.delete_ref(cwd, checkpoint["ref"])
+    if undo, do: HalC2.Checkpoint.delete_ref(cwd, undo)
+    HalC2.Vcs.Watch.refresh(cwd)
+    HalC2.Workspace.invalidate(cwd)
+    # The turn rolled back may have been all a subagent's task waited on (work it
+    # left in the background, say); nothing else ends a run to check (hal-c2#524).
+    HalC2.Streams.Tasks.start(fn ->
+      HalC2.Orchestration.Delegation.report(thread_id, nil, "rolled_back")
+    end)
+
+    HalC2.Streams.Tasks.start(fn -> HalC2.ScheduledTasks.run_ended(thread_id, nil) end)
+
+    :ok
+  end
+
+  # On the thread's latest run, once.
+  defp notice(state, effect_id, message) do
+    id = "turn-item:rewind:#{effect_id}"
+
+    run =
+      state
+      |> StreamState.list("run")
+      |> Enum.reject(&(&1["status"] == "rolled_back"))
+      |> Enum.max_by(& &1["ordinal"], fn -> nil end)
+
+    if run == nil or StreamState.fetch(state, "turn-item", id) != nil do
+      []
+    else
+      ids = %{
+        thread: run["threadId"],
+        run: run["id"],
+        root_node: run["rootNodeId"],
+        provider_thread: run["providerThreadId"]
+      }
+
+      ordinal = Orchestration.next_ordinal(state)
+
+      item =
+        Entities.turn_item(ids, id, "system_notice", ordinal, "completed", Entities.now(), %{
+          "title" => "Rewind not finished",
+          "message" => message,
+          "level" => "error"
+        })
+
+      [Orchestration.create("turn-item", id, item)]
+    end
+  end
+
+  defp unrecorded(%{"undo" => undo, "cwd" => cwd}, error) do
+    what =
+      if undo,
+        do: "Your files and the agent's conversation were rewound",
+        else: "The agent's conversation was rewound"
+
+    "#{what}, but the rewind could not be recorded: #{Exception.message(error)}. The thread " <>
+      "still shows the later turns. HAL-C2 records the rewind with your next message here, " <>
+      "or when HAL-C2 restarts." <>
+      if(undo,
+        do:
+          "\n\nUntil then, your files as they were before the rewind are saved in git: run " <>
+            "#{restore_command(undo, cwd)} to get them back.",
+        else: ""
+      )
+  end
+
+  defp untouched,
+    do:
+      "HAL-C2 stopped before this rewind began. Nothing was changed. Rewind again if you " <>
+        "still want to."
+
+  # `cwd` is nil for a rewind of the conversation alone.
+  defp unsure(cwd, undo) do
+    files =
+      cond do
+        cwd == nil ->
+          ""
+
+        undo == nil ->
+          "\n\nYour files may have been restored too. As they were before the rewind, they are " <>
+            "saved in git: `git for-each-ref #{@undo_refs}` in #{cwd} lists where."
+
+        true ->
+          "\n\nYour files may have been restored too. As they were before the rewind, they are " <>
+            "saved in git: run #{restore_command(undo, cwd)} to get them back."
+      end
+
+    "This rewind was cut short, and HAL-C2 cannot tell whether the agent's conversation was " <>
+      "rewound. The thread still shows the later turns. Ask the agent what it did last to " <>
+      "find out." <> files
+  end
+
+  defp restore_command(ref, cwd), do: "`git restore --source=#{ref} -- .` in #{cwd}"
+
+  defp restores?(command), do: command["restoreFiles"] != false
+  defp new_undo_ref, do: "#{@undo_refs}/#{HalC2.Environment.uuid4()}"
 
   # A turn starting in this checkout, or one overlapping it, waits until the files are
   # back and the provider has rewound (or the files returned).
@@ -96,7 +307,7 @@ defmodule HalC2.Orchestration.Rollback do
         )
 
         "\n\nYour files may not all be back as they were. They are saved in git: run " <>
-          "`git restore --source=#{ref} -- .` in #{plan.cwd} to get them back."
+          "#{restore_command(ref, plan.cwd)} to get them back."
     end
   end
 
@@ -108,8 +319,6 @@ defmodule HalC2.Orchestration.Rollback do
 
     provider_thread =
       thread && StreamState.get(state, "provider-thread")[thread["activeProviderThreadId"]]
-
-    restore = command["restoreFiles"] != false
 
     cond do
       thread == nil ->
@@ -186,7 +395,7 @@ defmodule HalC2.Orchestration.Rollback do
            # not the provider thread's current one (`in_head_thread/4`); nil otherwise.
            head_since: native.since,
            checkpoint: checkpoint,
-           restore: restore,
+           restore: restores?(command),
            stale:
              state
              |> StreamState.list("checkpoint")
@@ -307,9 +516,7 @@ defmodule HalC2.Orchestration.Rollback do
   # restored says so before the snapshot is taken.
   defp restore(%{restore: false}), do: {:ok, nil}
 
-  defp restore(plan) do
-    ref = "refs/hal-c2/orchestration-v2/rewind-undo/#{HalC2.Environment.uuid4()}"
-
+  defp restore(%{undo: ref} = plan) do
     with :ok <- HalC2.Checkpoint.restorable(plan.cwd, plan.checkpoint["ref"]) |> restored(),
          :ok <- snapshot(plan, ref),
          :ok <-
@@ -352,26 +559,47 @@ defmodule HalC2.Orchestration.Rollback do
       else: detail
   end
 
-  defp settle(state, plan, patch) do
+  # What records the rewind. Nothing once it is recorded: the thread may have gone on
+  # since, and a try that finds it so must not move it back.
+  defp settle(state, progress) do
+    marks =
+      for(%{"id" => id} <- progress["runs"], do: {"run", id, "rolled_back"}) ++
+        for(%{"id" => id} <- progress["stale"], do: {"checkpoint", id, "stale"})
+
+    recorded? =
+      marks != [] and
+        Enum.all?(marks, fn {kind, id, status} ->
+          StreamState.fetch(state, kind, id)["status"] == status
+        end)
+
+    if recorded?, do: [], else: settled(state, progress)
+  end
+
+  defp settled(state, %{"patch" => patch, "providerThreadId" => provider_thread_id} = progress) do
     at = Entities.now()
     # A provider that rewinds into a copy of its conversation renames the kept turns:
     # old native turn id -> new.
     {renamed, patch} = Map.pop(patch, "nativeTurnRefs", %{})
 
     provider_thread =
-      Orchestration.upsert(state, "provider-thread", plan.provider_thread["id"], fn entity ->
+      Orchestration.upsert(state, "provider-thread", provider_thread_id, fn entity ->
         entity
         |> Map.merge(patch)
-        |> then(&if(plan.fork && patch != %{}, do: Map.delete(&1, "carriedSession"), else: &1))
+        |> then(
+          &if(progress["carried"] && patch != %{},
+            do: Map.delete(&1, "carriedSession"),
+            else: &1
+          )
+        )
         |> Map.merge(%{
-          "lastRunOrdinal" => settled_last_run_ordinal(state, plan),
+          "lastRunOrdinal" => settled_last_run_ordinal(state, progress),
           "status" => "idle",
           "updatedAt" => at
         })
       end)
 
     stale =
-      for checkpoint <- plan.stale,
+      for checkpoint <- progress["stale"],
           do:
             Orchestration.upsert(
               state,
@@ -382,7 +610,7 @@ defmodule HalC2.Orchestration.Rollback do
 
     turns =
       for turn <- StreamState.list(state, "provider-turn"),
-          turn["providerThreadId"] == plan.provider_thread["id"],
+          turn["providerThreadId"] == provider_thread_id,
           copy = renamed[get_in(turn, ["nativeTurnRef", "nativeId"])],
           do:
             Orchestration.upsert(
@@ -395,7 +623,7 @@ defmodule HalC2.Orchestration.Rollback do
     rolled_back = &Map.merge(&1, %{"status" => "rolled_back", "completedAt" => at})
 
     runs =
-      Enum.flat_map(plan.runs, fn run ->
+      Enum.flat_map(progress["runs"], fn run ->
         [
           Orchestration.upsert(state, "run", run["id"], rolled_back),
           run["rootNodeId"] && Orchestration.upsert(state, "node", run["rootNodeId"], rolled_back)
@@ -403,7 +631,7 @@ defmodule HalC2.Orchestration.Rollback do
       end)
 
     forks =
-      for id <- reopened_forks(state, MapSet.new(plan.runs, & &1["id"]), patch),
+      for id <- reopened_forks(state, MapSet.new(progress["runs"], & &1["id"]), patch),
           do: Orchestration.upsert(state, "context-transfer", id, &reopen(&1, at))
 
     # An upsert that changes nothing is nil.
@@ -417,17 +645,17 @@ defmodule HalC2.Orchestration.Rollback do
   # counts: one still queued, or cancelled from the queue, is above the
   # target too, but the provider never saw it, so the marker must not claim
   # it did.
-  defp settled_last_run_ordinal(state, plan) do
-    rolled = MapSet.new(plan.runs, & &1["id"])
+  defp settled_last_run_ordinal(state, %{"target" => target, "runs" => runs}) do
+    rolled = MapSet.new(runs, & &1["id"])
 
     decided =
       for run <- StreamState.list(state, "run"),
-          run["ordinal"] > plan.target,
+          run["ordinal"] > target,
           not MapSet.member?(rolled, run["id"]),
           run["status"] in @active,
           do: run["ordinal"]
 
-    case Enum.max([plan.target | decided]) do
+    case Enum.max([target | decided]) do
       0 -> nil
       latest -> latest
     end

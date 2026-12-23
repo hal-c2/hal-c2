@@ -404,6 +404,10 @@ defmodule HalC2.Orchestration do
   end
 
   def dispatch(%{"type" => "message.dispatch", "threadId" => thread_id} = command) do
+    # Before the message is decided, so what another provider is handed leaves out the
+    # turns a rewind dropped.
+    HalC2.Orchestration.Rollback.finish_left(thread_id)
+
     # The message's id from here on, so what follows its send finds the message.
     command =
       if command["messageId"],
@@ -579,7 +583,7 @@ defmodule HalC2.Orchestration do
            HalC2.Orchestration.Effects.run_now(
              thread_id,
              "provider-thread.rollback",
-             %{"command" => command},
+             HalC2.Orchestration.Rollback.args(command),
              nil
            ),
          do: {:ok, %{"sequence" => sequence(thread_id)}}
@@ -2406,6 +2410,8 @@ defmodule HalC2.Orchestration do
   # change under the provider's work, so the turn first waits for it, and what it
   # checks next holds for after the wait (a provider turned off meanwhile).
   defp begin_turn_now(thread_id, turn) do
+    # The provider's conversation may already be at a rewind the thread does not show yet.
+    HalC2.Orchestration.Rollback.finish_left(thread_id)
     HalC2.Checkpoint.Restores.await(Map.get(turn, :cwd))
 
     cond do
@@ -4636,7 +4642,7 @@ defmodule HalC2.Orchestration do
         :ok
 
       "provider-thread.rollback" ->
-        HalC2.Orchestration.Rollback.run(args["command"])
+        HalC2.Orchestration.Rollback.run(effect)
 
       # A page's agent keeps working for the continuation a restart promised it
       # (`HalC2.Space.PageAgent.reconcile/1`), so it hears when that cannot happen: on a
