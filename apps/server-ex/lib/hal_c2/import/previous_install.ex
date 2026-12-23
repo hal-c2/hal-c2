@@ -485,7 +485,8 @@ defmodule HalC2.Import.PreviousInstall do
              %{
                id: id,
                project: project,
-               title: title,
+               # A thread never named has none.
+               title: title || id,
                updated_at: updated_at,
                parent: parent,
                # As the source's sidebar had it: the user's choice wins over the rule's.

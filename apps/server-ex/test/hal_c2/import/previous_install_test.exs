@@ -151,7 +151,7 @@ defmodule HalC2.Import.PreviousInstallTest do
 
     change(log, """
     INSERT INTO orchestration_v2_projection_threads VALUES
-      ('#{sub}', 'v2-project', 'Look', '2026-09-01T11:00:00.000Z',
+      ('#{sub}', 'v2-project', NULL, '2026-09-01T11:00:00.000Z',
        '{"lineage":{"parentThreadId":"#{@id}"}}');
     INSERT INTO orchestration_events (sequence, aggregate_kind, stream_id, event_type,
       payload_json, occurred_at, application_event_version) VALUES
@@ -188,8 +188,8 @@ defmodule HalC2.Import.PreviousInstallTest do
 
     assert for(r <- records, do: {r["threadId"], r["title"], r["sequence"], r["kept"]}) == [
              {@id, "Alpha", 9001, false},
-             {sub, "Look", 9003, false},
-             {sub, "Look", 9002, true}
+             {sub, sub, 9003, false},
+             {sub, sub, 9002, true}
            ]
 
     refute inspect(answer) =~ @private
