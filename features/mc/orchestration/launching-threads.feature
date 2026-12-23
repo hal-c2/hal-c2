@@ -355,6 +355,13 @@ Feature: Launching a thread with its first message
     When an agent requests a new worktree from that stale remote reference
     Then the MC refuses the base before creating a thread
 
+  # hal-c2#3146: a fetch-first launch from a branch the remote has since deleted.
+  @mc
+  Scenario: A branch the remote deleted cannot start a worktree thread
+    Given the remote deleted the branch "feature/old" but the project still has its copy
+    When a client and an agent each request a new worktree fetched first from "feature/old"
+    Then the MC refuses both before creating a thread, naming "feature/old" as deleted on the remote
+
   # Upstream #31747: re-base worktree launches whose recorded base ref does not resolve.
   @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A missing worktree base falls back to the remote default

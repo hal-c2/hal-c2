@@ -681,35 +681,35 @@ Feature: Importing history from agents already used on this machine
     Then it skips marking the continued transcript as imported rather than recording the new revision without its messages
 
   # Upstream #36604: partial import retries no longer certify missing messages.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: An import retry cannot certify incomplete history
     Given a native session import saved its messages but failed before recording completion
     When the session gains messages and the user retries the import
     Then the changed session is skipped and remains unconfirmed
 
   # Upstream #36604: partial import retries no longer certify missing messages.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: An unchanged partial import can finish without duplicate history
     Given an import saved its messages but failed before recording completion
     When the user retries with identical message counts, roles and text
     Then the session is marked imported and each message appears once
 
   # Upstream #36608: repeated imports reach older worktree history.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Repeated imports reach older worktree sessions
     Given the newest native sessions were imported from worktrees of the project
     When the user imports another batch for the project
     Then older sessions are reached and the earlier imports keep their worktree directories
 
   # Upstream #36242: import keeps sessions from linked worktrees in their own checkout.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Import keeps sessions from linked worktrees in their own checkout
     Given the welcome count includes a session from a linked worktree
     When the user imports the repository's sessions and continues that thread
     Then the agent resumes in the linked worktree where the session ran
 
   # Upstream #37025: count only newly imported agent threads.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: An import counts only newly created threads
     Given one session was imported before and another has an existing thread needing repair
     When the user imports both alongside one new session
@@ -723,7 +723,7 @@ Feature: Importing history from agents already used on this machine
     Then it associates the checkout with origin
 
   # Upstream #32122: session import no longer counts unused sessions as failures.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Unused sessions take no import slots
     Given a hundred recent transcripts contain only metadata and an older one contains a conversation
     When the user imports the project's sessions

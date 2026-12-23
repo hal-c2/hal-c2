@@ -175,10 +175,11 @@ defmodule HalC2.Steps.Providers.CodexChatGpt do
     assert ChatGpt.record(@instance) == nil
     refute File.exists?(Path.join(ChatGpt.home(@instance), "auth.json"))
 
-    # Nor does the provider list still show the account the sign-in wrote.
+    # Nor does the provider list show the account the sign-in wrote, or HAL-C2 keep it.
     if context[:probed_mid_sign_in] do
       refute listed(context)["auth"]["email"] == "other@example.com"
       refute listed(context)["auth"]["status"] == "authenticated"
+      assert Path.wildcard(ChatGpt.home(@instance) <> ".*") == []
     end
 
     context
@@ -189,8 +190,9 @@ defmodule HalC2.Steps.Providers.CodexChatGpt do
   # Codex wrote the login, of another account than any the user had, and reads the
   # account, which it never answers: the sign-in stays verifying. Codex reads the hang
   # and the account when it starts, so later probes answer, and one does meanwhile, as
-  # the periodic probe may: it shows the account the sign-in wrote. The login the
-  # instance had, if any, is kept to compare.
+  # the periodic probe may: the login is in the sign-in's own home, so the probe still
+  # shows the account the instance had, or none. The login it had, if any, is kept to
+  # compare.
   step "Codex is checking a ChatGPT account the user approved with OpenAI", context do
     context = chatgpt(context)
     login = Path.join(ChatGpt.home(@instance), "auth.json")
@@ -202,9 +204,10 @@ defmodule HalC2.Steps.Providers.CodexChatGpt do
     System.delete_env("FAKE_CODEX_EMAIL")
     assert browser(context, %{"code" => "other-code"}) =~ "Signed in"
     context = await_auth(context, "verifying")
-    assert {:ok, written} = File.read(login)
-    assert written != had
-    assert %{"auth" => %{"email" => "other@example.com"}} = probed(context)
+    assert [written] = Path.wildcard(ChatGpt.home(@instance) <> ".*/auth.json")
+    assert File.read!(written) =~ "other@example.com"
+    assert with({:ok, login} <- File.read(login), do: login, else: (_ -> nil)) == had
+    assert probed(context)["auth"]["email"] == if(had, do: @email)
     Map.merge(context, %{had_login: had, probed_mid_sign_in: true})
   end
 

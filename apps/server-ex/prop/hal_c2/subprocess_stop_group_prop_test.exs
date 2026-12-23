@@ -4,13 +4,13 @@ defmodule HalC2.SubprocessStopGroupPropTest do
   the helpers the programs started ignore SIGTERM, stopping one program leaves nothing of
   its process group running, and every other program and its helper still run. Each
   program leaves its helper in its own group, as a provider's app-server does, a helper
-  may scrub the program's mark from its environment, one may keep the port's fds 3
-  and 4, as a helper started without close-on-exec does (hal-c2/hal-c2#3301), and one
-  may keep the program's stdout. A helper may also leave for a session of its own, as a
-  shell with job control moves a background job: with no user manager, so no scope to
-  hold it, the stop of the agent that started it, and its exit, end it by its mark
-  (upstream #34505), so a scrubbed one, and one of a program stopped in the MC's other
-  ways, is left.
+  may scrub the program's mark from its environment, and one may keep the program's
+  stdout. Each keeps every fd its program had beyond stdio, so a stop fails here if the
+  program was given one of the port's (hal-c2/hal-c2#3301). A helper may also leave for
+  a session of its own, as a shell with job control moves a background job: with no user
+  manager, so no scope to hold it, the stop of the agent that started it, and its exit,
+  end it by its mark (upstream #34505), so a scrubbed one, and one of a program stopped
+  in the MC's other ways, is left.
 
   The stopped program's handle on its group, given the id of a program started after it
   (as a group that took the id once the program was reaped would have, hal-c2/hal-c2#3305),
@@ -45,16 +45,13 @@ defmodule HalC2.SubprocessStopGroupPropTest do
 
   # The program starts a helper that says its pid and sleeps, ignoring SIGTERM when told
   # to ($1 = 1), then reads stdin until it closes. The helper lets go of the program's
-  # pipes, so only the group ties it to the program. A scrubbed helper ($2 = 1) runs
-  # without the program's mark; one that keeps the fds ($3 = 1) holds the port's fds 3
-  # and 4, which Exile waits on for the exit of a program that kept them; one that keeps
-  # stdout ($4 = 1) holds the pipe the program's reader reads; one that moves ($5 = 1)
-  # leads a session and group of its own.
+  # stdio, so only the group ties it to the program. A scrubbed helper ($2 = 1) runs
+  # without the program's mark; one that keeps stdout ($3 = 1) holds the pipe the
+  # program's reader reads; one that moves ($4 = 1) leads a session and group of its own.
   @program """
   helper='[ "$0" = 1 ] && trap "" TERM; echo $$; exec sleep 1000 </dev/null 2>/dev/null'
-  [ "$4" = 1 ] || helper="$helper >/dev/null"
-  [ "$3" = 1 ] || helper="$helper 3>&- 4>&-"
-  move=; [ "$5" = 1 ] && move=setsid
+  [ "$3" = 1 ] || helper="$helper >/dev/null"
+  move=; [ "$4" = 1 ] && move=setsid
   if [ "$2" = 1 ]; then env -u HAL_C2_PROGRAM_ID $move sh -c "$helper" "$1" &
   else $move sh -c "$helper" "$1" &
   fi
@@ -71,7 +68,7 @@ defmodule HalC2.SubprocessStopGroupPropTest do
       programs = Enum.map(helpers, &start/1)
       stopped = rem(pick, length(programs))
       {sub, pid, helper} = Enum.at(programs, stopped)
-      {_, scrubbed, _, _, moved} = Enum.at(helpers, stopped)
+      {_, scrubbed, _, moved} = Enum.at(helpers, stopped)
       handle = sub.group
 
       # Only a start before the stop last saw the program proves a scrubbed helper is its,
@@ -124,8 +121,7 @@ defmodule HalC2.SubprocessStopGroupPropTest do
       (left == kept and signalled == [] and killed == [])
       |> when_fail(
         IO.puts(
-          "helpers {ignores TERM, scrubbed, keeps fds, keeps stdout, moves}: " <>
-            "#{inspect(helpers)}, " <>
+          "helpers {ignores TERM, scrubbed, keeps stdout, moves}: #{inspect(helpers)}, " <>
             "stopped #{stopped} " <>
             "by #{how}; left running: #{inspect(left)} (kept #{inspect(kept)}), " <>
             "reused groups signalled: #{inspect(signalled)}, others killed: #{inspect(killed)}"
@@ -134,7 +130,7 @@ defmodule HalC2.SubprocessStopGroupPropTest do
     end
   end
 
-  defp helper, do: {boolean(), boolean(), boolean(), boolean(), boolean()}
+  defp helper, do: {boolean(), boolean(), boolean(), boolean()}
 
   # Stops `sub` as `how` stops its program, and returns once its group is gone, but for
   # the helpers `kept`.
@@ -227,10 +223,10 @@ defmodule HalC2.SubprocessStopGroupPropTest do
 
   # Starts a program, ticks after the last one, as a program that has a pid next starts
   # after the one before had it; returns it with its pid and its helper's.
-  defp start({ignores, scrubbed, keeps_fds, keeps_stdout, moves}) do
+  defp start({ignores, scrubbed, keeps_stdout, moves}) do
     past(Process.get(:last_seen))
 
-    flags = Enum.map([ignores, scrubbed, keeps_fds, keeps_stdout, moves], &flag/1)
+    flags = Enum.map([ignores, scrubbed, keeps_stdout, moves], &flag/1)
     {:ok, sub} = Subprocess.start(["sh", "-c", @program, "program" | flags])
 
     Process.put(:last_seen, sub.group.seen)
