@@ -253,6 +253,10 @@ defmodule HalC2.PullRequests.Hosts do
 
   defp gitlab_decision(%{} = approval, item) do
     cond do
+      # Outranks an approval, as on GitHub.
+      approval.changes_requested ->
+        "changes-requested"
+
       is_integer(approval.left) and approval.left > 0 ->
         "review-required"
 
@@ -279,7 +283,8 @@ defmodule HalC2.PullRequests.Hosts do
     query =
       "query { project(fullPath: #{JSON.encode!(project.repository)}) " <>
         "{ mergeRequests(iids: [#{iids}], first: 100) { nodes { iid approved " <>
-        "approvalsRequired approvalsLeft approvedBy { nodes { username } } } } } }"
+        "approvalsRequired approvalsLeft approvedBy { nodes { username } } " <>
+        "reviewers { nodes { mergeRequestInteraction { reviewState } } } } } } }"
 
     case Cli.run("glab", ["api", "graphql", "-f", "query=" <> query],
            cd: project.root,
@@ -305,7 +310,13 @@ defmodule HalC2.PullRequests.Hosts do
                  approved: node["approved"] == true,
                  required: node["approvalsRequired"],
                  left: node["approvalsLeft"],
-                 by: by
+                 by: by,
+                 changes_requested:
+                   Enum.any?(
+                     get_in(node, ["reviewers", "nodes"]) || [],
+                     &(get_in(&1, ["mergeRequestInteraction", "reviewState"]) ==
+                         "REQUESTED_CHANGES")
+                   )
                }
 
                case Integer.parse(to_string(node["iid"])) do

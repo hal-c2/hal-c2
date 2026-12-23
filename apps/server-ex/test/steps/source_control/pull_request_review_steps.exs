@@ -365,11 +365,11 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
   end
 
   step "the thread is resolved", context do
-    assert_resolution(context, "resolveReviewThread")
+    assert_resolution(context, "resolveReviewThread", true)
   end
 
   step "the thread is open again", context do
-    assert_resolution(context, "unresolveReviewThread")
+    assert_resolution(context, "unresolveReviewThread", false)
   end
 
   step "the user reacted with a heart to the description of pull request {int}",
@@ -2585,7 +2585,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
 
   step "the user submits the review with the verdict {string}", %{args: [verdict]} = context do
     call(context, "pullRequests.submitReview", %{
-      "verdict" => verdict,
+      "verdict" => String.replace(verdict, " ", "-"),
       "body" => context.summary,
       "comments" => context.line_comments
     })
@@ -3438,7 +3438,16 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
     JSON.decode!(call["stdin"])["variables"]
   end
 
-  defp assert_resolution(context, name) do
+  # GitLab (`HalC2.Steps.SourceControl.PullRequestReviewGitLab`) is sent the new state, last.
+  defp assert_resolution(%{gitlab_tools: _} = context, _name, resolved) do
+    assert {:ok, _} = context.reply
+    call = context |> World.cli_calls("/discussions/#{context.thread_id} ") |> List.last()
+    assert Enum.join(call["args"], " ") =~ "--method PUT"
+    assert JSON.decode!(call["stdin"]) == %{"resolved" => resolved}
+    context
+  end
+
+  defp assert_resolution(context, name, _resolved) do
     assert {:ok, _} = context.reply
     assert mutation(context, name) == %{"threadId" => context.thread_id}
     context
