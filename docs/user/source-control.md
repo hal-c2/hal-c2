@@ -105,6 +105,11 @@ For branch changes, type another ref and press Enter to compare against it; clea
 the default base. A thread with no finished turn opens on the working tree. The diff does not follow
 the checkout: choose **Reload** to read it again.
 
+A turn's diff, and the files listed under its reply, are what the agent did. When the agent pulled,
+merged, rebased or switched branches, the changes that came with it are left out, and conflicts it
+resolved stay. A diff over several turns has everything that changed between them. Restoring a turn
+always restores every file.
+
 Opening one changed file from a reply shows that file alone; **Show all files** returns to the
 whole turn. Comment on a line to add a note to your prompt: the composer carries it with the file
 and the lines, and removing its chip takes it back out. A changed file opens in your preferred
