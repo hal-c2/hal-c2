@@ -923,5 +923,9 @@ defmodule HalC2.CheckpointPropTest do
     out
   end
 
-  defp git(dir, args), do: System.cmd("git", args, cd: dir, stderr_to_stdout: true)
+  # Without the developer's own settings: some change what a pull or a rebase does.
+  defp git(dir, args) do
+    env = [{"GIT_CONFIG_GLOBAL", "/dev/null"}]
+    System.cmd("git", args, cd: dir, stderr_to_stdout: true, env: env)
+  end
 end

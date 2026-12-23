@@ -108,6 +108,7 @@ defmodule HalC2.Checkpoint.TurnStartTest do
       identify(lib)
       commit!(lib, %{"lib.ts" => "lib\n"})
       git!(theirs, ~w(-c protocol.file.allow=always submodule add -q) ++ [lib, "vendor/lib"])
+      git!(theirs, ~w(commit -q -m lib))
       upstream!(theirs, %{"up.ts" => "up\n"})
       # Not checked out here: the folder is empty, as a pull leaves it.
       assert turn!(dir, fn -> git!(dir, ~w(pull -q)) end) == []
@@ -345,7 +346,8 @@ defmodule HalC2.Checkpoint.TurnStartTest do
     upstream!(theirs, %{"up.ts" => "up\n"})
 
     assert turn!(dir, fn ->
-             git!(dir, ~w(pull -q --depth=1 --rebase))
+             git!(dir, ~w(fetch -q --depth=1))
+             git!(dir, ~w(rebase -q origin/main))
              commit!(dir, %{"cart.ts" => "mine\n"})
            end) == ["cart.ts"]
   end
@@ -647,5 +649,9 @@ defmodule HalC2.Checkpoint.TurnStartTest do
     out
   end
 
-  defp git(dir, args), do: System.cmd("git", args, cd: dir, stderr_to_stdout: true)
+  # Without the developer's own settings: some change what a pull or a rebase does.
+  defp git(dir, args) do
+    env = [{"GIT_CONFIG_GLOBAL", "/dev/null"}]
+    System.cmd("git", args, cd: dir, stderr_to_stdout: true, env: env)
+  end
 end
