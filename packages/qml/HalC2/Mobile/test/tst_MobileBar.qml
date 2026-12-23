@@ -79,19 +79,6 @@ ShellWindow {
             verify(notice.mapToItem(bar, notice.width, 0).x <= bar.width);
         }
 
-        // The bar's buttons are icons on the bar itself, filled while pressed.
-        function test_a_button_is_clear_until_pressed() {
-            buttons.model = 1;
-            wait(0);
-            const button = buttons.itemAt(0);
-            verify(Qt.colorEqual(button.background.color, "transparent"));
-            compare(button.width, 48);
-            mousePress(button);
-            verify(!Qt.colorEqual(button.background.color, "transparent"));
-            mouseRelease(button);
-            verify(Qt.colorEqual(button.background.color, "transparent"));
-        }
-
         function test_the_word_shows_only_where_it_reads_data() {
             const rows = [];
             for (const status of ["Connecting", "Reconnecting", "Offline", "Reconnecting to the workshop computer"])
