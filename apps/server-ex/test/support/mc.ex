@@ -980,7 +980,7 @@ defmodule HalC2.Test.Mc.World do
   import ExUnit.Assertions
   import HalC2.Test.Shell, only: [sh: 1]
 
-  alias HalC2.Test.Mc
+  alias HalC2.Test.{Mc, StateWait}
 
   @doc "Creates a project rooted at a fresh git repository; `title` is also its id."
   def create_project(context, title, fields \\ %{}) do
@@ -4204,6 +4204,26 @@ defmodule HalC2.Test.Mc.World do
       0 -> :ok
     end
   end
+
+  @doc """
+  Waits until `fun` returns a truthy value for the state of the thread's Claude runtime,
+  and returns it. For what only the runtime knows: `await_value/4` re-checks when the
+  thread's stream changes, which it need not do after that.
+  """
+  def await_claude(context, title, fun, timeout \\ 5_000) do
+    id = thread_id(context, title)
+
+    runtime = fn _ ->
+      with [{pid, _}] <- Registry.lookup(HalC2.Claude.Registry, id), do: pid, else: (_ -> nil)
+    end
+
+    context
+    |> await_value(title, runtime, timeout)
+    |> StateWait.until(fun, timeout)
+  end
+
+  @doc "Whether Claude said it started the prompt of the turn a runtime `state` is at."
+  def prompt_started?(state), do: match?(%{turn: %{prompt: %{started: true}}}, state)
 
   @doc "Waits for the thread's pending provider request (approval or question)."
   def await_request(context, title) do
