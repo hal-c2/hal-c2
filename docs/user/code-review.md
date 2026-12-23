@@ -137,8 +137,9 @@ count over. Three failed runs in a row pause the reviews for a few minutes,
 whatever failed them.
 
 Restarting the MC, or updating the plugin, does not lose a running review: it goes
-on if its agent still works, and otherwise runs again on its own, counted with the
-same three times.
+on if its agent still works, and runs again on its own if the restart cut its agent
+off, counted with the same three times. If its agent stopped by itself meanwhile, the
+review ends the way it would have without the restart.
 
 A review that fails because the host does not serve the pull request's head
 commit is tried again on its own, at most once every time HAL-C2 is set to look

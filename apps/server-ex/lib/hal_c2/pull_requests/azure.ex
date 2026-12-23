@@ -248,6 +248,7 @@ defmodule HalC2.PullRequests.Azure do
         |> then(
           &if(failed == [], do: &1, else: Map.put(&1, "failedChecks", Enum.take(failed, 10)))
         )
+        |> HalC2.Projection.PullRequests.with_running(statuses)
 
       {:error, {:forbidden, _detail}} = refused ->
         refused

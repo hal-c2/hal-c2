@@ -22,8 +22,9 @@ defmodule HalC2.Projection.Shell do
   # Absent from older payloads; the schema omits them rather than sending null.
   # `moving` and `movedTo` mark a thread leaving for, or gone to, another machine
   # (`HalC2.ThreadMove`). `plugin` marks a thread a plugin started (`HalC2.Plugins.Host`).
+  # `watchesStoppedAt` is when the user's Stop ended its watches (`HalC2.PullRequests.Wakes`).
   @optional_fields ~w(linkedPullRequest branchPullRequest activeOrderKey autoSettleDisabledAt historyOrigin
-                     moving movedTo plugin)
+                     moving movedTo plugin watchesStoppedAt)
 
   @spec thread_shell(StreamState.t(), StreamState.t() | Timeline.resolve() | nil) :: map
   def thread_shell(%StreamState{} = state, source \\ nil) do
@@ -99,6 +100,9 @@ defmodule HalC2.Projection.Shell do
     |> Map.merge(
       if automatic_run?(state, latest_run), do: %{"latestRunAutomatic" => true}, else: %{}
     )
+    |> Map.merge(
+      if HalC2.Orchestration.Delegation.owes?(state), do: %{"owedResults" => true}, else: %{}
+    )
     # Finished links beyond the row's share stay on the thread; readers that must see
     # every link (`HalC2.PullRequests.linked_threads/1`) read the thread when this is set.
     |> Map.merge(if omitted > 0, do: %{"pullRequestsOmitted" => omitted}, else: %{})
@@ -145,7 +149,9 @@ defmodule HalC2.Projection.Shell do
         |> Enum.any?(&(get(&1, "kind") == "proposed_plan" and get(&1, "status") == "active")),
       # What holds the thread Working, its turn ended or blocked on another thread (the
       # Waiting pill); `runningBackgroundTasks` is all of it still running.
-      "pendingBackgroundTasks" => BackgroundWork.holding(background),
+      "pendingBackgroundTasks" =>
+        BackgroundWork.holding(background) ++
+          BackgroundWork.check_waits(thread, latest_run, active_run),
       "runningBackgroundTasks" => background,
       "providerInstanceHistory" => provider_instance_history(get(thread, "id"), provider_threads),
       "itemCount" => local_count,

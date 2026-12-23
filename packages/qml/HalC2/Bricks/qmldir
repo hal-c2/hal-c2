@@ -64,6 +64,7 @@ ShellPopover 1.0 ShellPopover.qml
 ShellPopoverSurface 1.0 ShellPopoverSurface.qml
 ShellScrim 1.0 ShellScrim.qml
 ShellScrollEdge 1.0 ShellScrollEdge.qml
+ShellTabEdges 1.0 ShellTabEdges.qml
 ShellToolTip 1.0 ShellToolTip.qml
 ShellEmptyState 1.0 ShellEmptyState.qml
 Sidebar 1.0 Sidebar.qml
@@ -88,6 +89,9 @@ ProjectActionsSettings 1.0 ProjectActionsSettings.qml
 SettingsBreadcrumb 1.0 SettingsBreadcrumb.qml
 GeneralSettings 1.0 GeneralSettings.qml
 AppearanceSettings 1.0 AppearanceSettings.qml
+LayoutPicker 1.0 LayoutPicker.qml
+LayoutPicture 1.0 LayoutPicture.qml
+ThemePicture 1.0 ThemePicture.qml
 TurnRequests 1.0 TurnRequests.qml
 ProjectRemovalDialog 1.0 ProjectRemovalDialog.qml
 ProjectRenameDialog 1.0 ProjectRenameDialog.qml
@@ -211,3 +215,4 @@ BrowserDeviceToolbar 1.0 BrowserDeviceToolbar.qml
 BrowserResizeHandles 1.0 BrowserResizeHandles.qml
 DevicesPicker 1.0 DevicesPicker.qml
 AgentCue 1.0 AgentCue.qml
+AgentTally 1.0 AgentTally.qml

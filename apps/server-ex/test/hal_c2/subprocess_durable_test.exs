@@ -515,6 +515,60 @@ defmodule HalC2.SubprocessDurableTest do
     assert saved(dir).mcp == []
   end
 
+  # An idle program saves nothing, so its last save has the credential from before it
+  # lapsed: an MC that crashed must not give it another idle day (hal-c2/hal-c2#3152).
+  test "a credential that lapsed since the last save is restored lapsed", %{home: home} do
+    dir = program_dir("t1")
+    snapshot = Path.join(dir, "snapshot")
+    start_supervised!({HalC2.Store, path: Path.join(home, "hal-c2.sqlite")})
+    start_supervised!(HalC2.Streams)
+    start_supervised!(Durable)
+    start_supervised!(HalC2.Mcp)
+    caller = %{thread_id: "t1", instance: "codex", capabilities: MapSet.new(), plugin: nil}
+    now = System.monotonic_time(:millisecond)
+    :ets.insert(HalC2.Mcp.Credentials, {"token", caller, now})
+    state = %{thread_id: "t1", buffer: %{}}
+    point = %{dir: dir, offset: 1, channel: %{}, wrote: true}
+    Durable.checkpoint(point, __MODULE__, state, & &1)
+
+    ping = JSON.encode!(%{"jsonrpc" => "2.0", "id" => 1, "method" => "ping"})
+    day_ago = now - (24 * 60 + 1) * 60 * 1_000
+    :ets.update_element(HalC2.Mcp.Credentials, "token", {3, day_ago})
+    assert {401, _} = HalC2.Mcp.handle("Bearer token", ping)
+
+    crash = fn ->
+      stop_supervised!(HalC2.Mcp)
+      start_supervised!(HalC2.Mcp)
+      Durable.restored(state, :conn, nil, :erlang.binary_to_term(File.read!(snapshot)))
+    end
+
+    crash.()
+    assert [{"token", _, :lapsed}] = HalC2.Mcp.credentials("t1")
+    assert {401, _} = HalC2.Mcp.handle("Bearer token", ping)
+
+    # The thread's next run has it answer again, and that outlives a crash too.
+    run = %{"id" => "run-1", "status" => "running"}
+    {:ok, _} = HalC2.Streams.commit("t1", :thread, [{"run", "run-1", %{"s" => run}}])
+    assert {200, _} = HalC2.Mcp.handle("Bearer token", ping)
+    crash.()
+    assert [{"token", _, used}] = HalC2.Mcp.credentials("t1")
+    assert is_integer(used)
+  end
+
+  test "a lapse that cannot be saved or cleared is logged" do
+    dir = program_dir("t1")
+    start_supervised!(Durable)
+    path = Path.join(dir, "lapsed")
+    File.write!(path, "token\n")
+    File.chmod!(path, 0o444)
+
+    for {name, words} <- [lapsed: "lapse not saved", unlapsed: "lapse not cleared"] do
+      log = ExUnit.CaptureLog.capture_log(fn -> apply(Durable, name, ["t1", "token"]) end)
+      assert log =~ "#{words} (:eacces)"
+      refute log =~ "token"
+    end
+  end
+
   # A revocation that cannot reach the disk (full, failing) leaves the token in the save
   # already there, and the next save can keep it too: the program then gets no
   # credential back rather than the revoked one.

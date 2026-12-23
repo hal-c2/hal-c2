@@ -161,10 +161,10 @@ defmodule HalC2.Orchestration.TurnWriter do
               "plan",
               plan_id,
               plan(ids, plan_id, node_id, "proposed_plan", "draft", %{"markdown" => ""})
-            ),
+            )
           # A provider that says when it starts the turn confirms the run then; an item
           # can be something left over from before it, such as background work's.
-          confirms? && confirmed(stream, ids)
+          | if(confirms?, do: confirmed(stream, ids), else: [])
         ]
       end)
 
@@ -398,7 +398,8 @@ defmodule HalC2.Orchestration.TurnWriter do
               "message",
               message_id,
               &(fun.(&1) |> Map.put("updatedAt", at))
-            )
+            ),
+          item[:kind] == :command && Opened.pushed(stream, state.thread_id, ended["input"], at)
         ]
 
         opened =
@@ -433,7 +434,9 @@ defmodule HalC2.Orchestration.TurnWriter do
 
         changes = [
           ended && Orchestration.upsert(stream, "turn-item", item_id, fn _ -> ended end),
-          Orchestration.upsert(stream, "node", node_id, &Map.merge(&1, done))
+          Orchestration.upsert(stream, "node", node_id, &Map.merge(&1, done)),
+          ended["type"] == "command_execution" &&
+            Opened.pushed(stream, state.thread_id, ended["input"], at)
         ]
 
         # Its turn may have gone: its node names its provider, its thread its project.
@@ -1268,6 +1271,7 @@ defmodule HalC2.Orchestration.TurnWriter do
               if status == "completed", do: unmark(thread, ids), else: thread
             end))
         ),
+      status == "completed" && note_heard(stream, ids),
       status == "interrupted" && interrupt_result(stream, ids, at, opts[:stop_reason]),
       failure && status == "failed" &&
         settle.(
@@ -1341,18 +1345,38 @@ defmodule HalC2.Orchestration.TurnWriter do
   defp kept_reset(failure, _stream, _ids), do: failure
 
   @doc """
-  The change that confirms run `ids.run` reached its provider, or nil: the prompt, and
-  with it the history the run handed over (`unconfirmedRunId`, which
-  `HalC2.Orchestration.Handoff.plan/6` reads). The provider saying it started the turn
-  confirms it (a Codex `turn/start` answer, Claude starting the prompt's command, Muse's
-  `turn/started`); so does anything it says in the turn, or the turn completing, for a
-  provider that does not say so. Only the run's own mark comes off: a confirmation that
-  arrives after a newer run marked its handoff leaves that mark.
+  The changes that confirm run `ids.run` reached its provider: the prompt, and with it
+  the history the run handed over (`unconfirmedRunId`, which
+  `HalC2.Orchestration.Handoff.plan/6` reads) and the note about ended background work
+  it carried (the thread's `restartNote`, which the thread then drops). The provider
+  saying it started the turn confirms it (a Codex `turn/start` answer, Claude starting
+  the prompt's command, Muse's `turn/started`); so does anything it says in the turn, or
+  the turn completing, for a provider that does not say so. Only the run's own mark and
+  note come off: a confirmation that arrives after a newer run marked its handoff leaves
+  that mark.
   """
   def confirmed(stream, ids) do
-    case StreamState.get(stream, "provider-thread")[ids.provider_thread] do
-      %{"unconfirmedRunId" => run} when run == ids.run ->
-        Orchestration.upsert(stream, "provider-thread", ids.provider_thread, &unmark(&1, ids))
+    mark =
+      case StreamState.get(stream, "provider-thread")[ids.provider_thread] do
+        %{"unconfirmedRunId" => run} when run == ids.run ->
+          Orchestration.upsert(stream, "provider-thread", ids.provider_thread, &unmark(&1, ids))
+
+        _ ->
+          nil
+      end
+
+    Enum.reject([mark, note_heard(stream, ids)], &is_nil/1)
+  end
+
+  defp note_heard(stream, ids) do
+    case StreamState.get(stream, "thread")[ids.thread] do
+      %{"restartNoteRunId" => run} when run == ids.run ->
+        Orchestration.upsert(
+          stream,
+          "thread",
+          ids.thread,
+          &Map.drop(&1, ["restartNote", "restartNoteRunId"])
+        )
 
       _ ->
         nil
@@ -1451,6 +1475,10 @@ defmodule HalC2.Orchestration.TurnWriter do
       {thread_id, run_id} = {state.thread_id, ids.run}
       HalC2.Vcs.Watch.turn_ended(cwd, &own_branch?(thread_id, run_id, &1))
       HalC2.Workspace.invalidate(cwd)
+
+      # It may have given the project its first remote.
+      if project_id = state.turn[:project_id],
+        do: HalC2.Streams.Tasks.start(fn -> HalC2.Projects.identify_repository(project_id) end)
     end
 
     # The thread is idle now: its next queued message can start. Off this process,
@@ -1487,6 +1515,11 @@ defmodule HalC2.Orchestration.TurnWriter do
     end)
 
     HalC2.Space.Presence.agent_done(thread_id)
+
+    # An agent that asked to settle its thread has it settled by now.
+    if at = opts[:finished_at],
+      do:
+        HalC2.Streams.Tasks.start(fn -> Orchestration.close_settled_terminals(thread_id, at) end)
 
     # A delegated task reports back to the thread that asked for it, apart from the
     # rest so their failures cannot lose the report.
@@ -1644,6 +1677,7 @@ defmodule HalC2.Orchestration.TurnWriter do
                 open ++
                 ending_item(stream, state.turn.ids, opts[:item], at) ++
                 leftover_ended(stream, opts[:leftover], at) ++
+                HalC2.Orchestration.Delegation.returned(stream, run, failure) ++
                 ended(
                   stream,
                   state.turn.ids,

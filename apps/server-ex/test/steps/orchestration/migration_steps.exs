@@ -289,25 +289,23 @@ defmodule HalC2.Steps.Orchestration.Migration do
     })
   end
 
-  # Its time cannot be read: a payload that is not JSON is left out instead (below).
+  # As in a damaged file: an event that can be read but not understood does not stop the
+  # import (below).
   step "the snapshot's thread {string} cannot be read", %{args: [id]} = context do
     context
     |> event("thread", id, "thread.created", thread(id))
-    |> damage("UPDATE orchestration_events SET occurred_at = 'not a time' WHERE stream_id = ?1", [
-      id
-    ])
     |> Map.put(:unreadable_stream, id)
   end
 
   step "the operator's import of the snapshot fails partway", context do
     source = snapshot(context)
     id = context.unreadable_stream
+    World.break_log(source, id)
 
     mc =
       Mc.restart(context.mc, fn ->
         error = assert_raise RuntimeError, fn -> import!(source) end
-        assert error.message =~ ~r/^#{id}, event \d+ \(thread.created\) could not be imported: /
-        assert error.message =~ ~s(its time "not a time" cannot be read)
+        assert error.message == "#{id} could not be read from its start: malformed JSON"
       end)
 
     %{context | mc: mc, clients: %{}}
@@ -348,6 +346,34 @@ defmodule HalC2.Steps.Orchestration.Migration do
     assert context.output =~
              "Left out t1, event #{context.garbled} (message.updated): its payload is not JSON ("
 
+    context
+  end
+
+  step "the time of a message of thread {string} cannot be read", %{args: [id]} = context do
+    sequence = length(context.snapshot) + 1
+
+    context
+    |> event("thread", id, "message.updated", %{
+      "id" => "m1",
+      "threadId" => id,
+      "role" => "user",
+      "text" => "Undated"
+    })
+    |> damage("UPDATE orchestration_events SET occurred_at = 'my-secret' WHERE sequence = ?1", [
+      sequence
+    ])
+    |> Map.put(:undated, sequence)
+  end
+
+  step "that message is in thread {string}, and the operator is told which record it was",
+       %{args: [id]} = context do
+    assert %{"text" => "Undated"} = entity(id, "message", "m1")
+
+    assert context.output =~
+             "Kept with another time #{id}, event #{context.undated} (message.updated): its time cannot be read"
+
+    refute context.output =~ "Left out"
+    refute context.output =~ "my-secret"
     context
   end
 

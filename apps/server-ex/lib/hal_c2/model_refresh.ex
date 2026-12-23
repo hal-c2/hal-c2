@@ -13,11 +13,24 @@ defmodule HalC2.ModelRefresh do
   interval; an agent waiting on a sign-in is not, as that waits on the user.
   `config :hal_c2, model_refresh_ms: false` turns it off.
 
+  One failed check does not make a ready provider unavailable: the failure is held
+  back, the provider stays ready, and it alone is checked again 30 seconds later
+  (`:recheck`). That check's failure is shown, unless a refresh by hand found the
+  provider ready in between: then it is a first one again. A signed-out answer is never held back,
+  and neither is anything a refresh by hand or the boot check finds.
+
+  Applying settings, whichever they are, checks each enabled provider that is shown
+  signed out again, as a refresh of it by hand does: nothing watches a CLI's own login,
+  so the user may have signed in outside HAL-C2. One such check runs at a time, and
+  settings applied meanwhile are followed by one more. Its receipt is the telemetry event
+  `[:hal_c2, :model_refresh, :sign_ins]` with `%{again: boolean}`, whether one follows.
+
   The reads run in an unlinked task, so this process stays free for an upgrade to
   suspend, and a read that crashes is retried rather than taking it down. Each
   tick's receipt is the telemetry event `[:hal_c2, :model_refresh, :read]`, with
-  `%{action: :full | :retry, acp: ACP ids asked to read again, failing: boolean}`
-  (`HalC2.Acp.load/1` skips disabled ones).
+  `%{action: :full | :retry | :recheck, acp: ACP ids asked to read again,
+  failing: boolean, held: instances whose failure was held back}` (disabled ones are
+  skipped) and the measurement `next_ms`, when the next tick comes.
   """
 
   use GenServer
@@ -25,12 +38,13 @@ defmodule HalC2.ModelRefresh do
 
   @interval_ms :timer.minutes(15)
   @retry_ms :timer.minutes(1)
+  @recheck_ms :timer.seconds(30)
 
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
   # Options (for tests): `:interval` and `:retry` in place of the app env's
-  # `:model_refresh_ms` and `:model_refresh_retry_ms`, and `:read`, the function
-  # each tick's reads run (`run/1`).
+  # `:model_refresh_ms` and `:model_refresh_retry_ms`, `:read`, the function each
+  # tick's reads run (`run/2`), and `:sign_ins`, the one applied settings run.
   @impl true
   def init(opts) do
     case Keyword.get_lazy(opts, :interval, fn ->
@@ -50,8 +64,12 @@ defmodule HalC2.ModelRefresh do
         Process.send_after(self(), :tick, retry)
         # Linked, so its reads end with this process.
         {:ok, tasks} = Task.Supervisor.start_link()
-        read = Keyword.get(opts, :read, &run/1)
-        {:ok, Map.merge(state, %{task: nil, tasks: tasks, read: read})}
+        read = Keyword.get(opts, :read, &run/2)
+        :ok = HalC2.Settings.watch(self())
+        sign_ins = %{check: Keyword.get(opts, :sign_ins, &check_signed_out/0), task: nil}
+
+        {:ok,
+         Map.merge(state, %{task: nil, tasks: tasks, read: read, held: [], sign_ins: sign_ins})}
 
       _off ->
         :ignore
@@ -61,8 +79,16 @@ defmodule HalC2.ModelRefresh do
   @impl true
   def handle_info(:tick, %{task: nil} = state) do
     now = System.monotonic_time(:millisecond)
-    action = if now >= state.full_at, do: :full, else: :retry
-    task = Task.Supervisor.async_nolink(state.tasks, fn -> state.read.(action) end)
+
+    action =
+      cond do
+        now >= state.full_at -> :full
+        state.held != [] -> :recheck
+        true -> :retry
+      end
+
+    %{read: read, held: held} = state
+    task = Task.Supervisor.async_nolink(state.tasks, fn -> read.(action, held) end)
     {:noreply, %{state | task: {task.ref, action}}}
   end
 
@@ -74,74 +100,141 @@ defmodule HalC2.ModelRefresh do
   # A read that crashed counts as failing: it is retried on the short clock.
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{task: {ref, action}} = state) do
     Logger.warning("refreshing provider models failed: #{inspect(reason)}")
-    done(state, action, %{acp: [], failing: true})
+    done(state, action, %{acp: [], failing: true, held: []})
+  end
+
+  # `sign_ins.task` is the check that runs, and whether settings were applied since.
+  def handle_info({:hal_c2_settings, _mc, _settings}, %{sign_ins: sign_ins} = state) do
+    case sign_ins.task do
+      nil -> {:noreply, check_sign_ins(state)}
+      {ref, _again} -> {:noreply, put_in(state.sign_ins.task, {ref, true})}
+    end
+  end
+
+  def handle_info({ref, _done}, %{sign_ins: %{task: {ref, again}}} = state) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, sign_ins_checked(state, again)}
+  end
+
+  def handle_info({:DOWN, ref, :process, _, reason}, %{sign_ins: %{task: {ref, again}}} = state) do
+    Logger.warning("checking signed-out providers failed: #{inspect(reason)}")
+    {:noreply, sign_ins_checked(state, again)}
+  end
+
+  # Settings may be suspended for the same upgrade, so it is asked only now.
+  def handle_info(:watch_settings, state) do
+    :ok = HalC2.Settings.watch(self())
+    {:noreply, state}
   end
 
   def handle_info(_other, state), do: {:noreply, state}
 
+  # A process from before failures were held back and settings watched. A read it has
+  # running answers in the old shape, so it is let go and the next tick reads again.
+  @impl true
+  def code_change(_old, state, _extra) when is_map_key(state, :sign_ins), do: {:ok, state}
+
+  def code_change(_old, state, _extra) do
+    send(self(), :watch_settings)
+    if state.task, do: Process.send_after(self(), :tick, state.retry)
+    sign_ins = %{check: &check_signed_out/0, task: nil}
+    {:ok, Map.merge(state, %{task: nil, read: &run/2, held: [], sign_ins: sign_ins})}
+  end
+
+  defp check_sign_ins(%{sign_ins: %{check: check}} = state) do
+    task = Task.Supervisor.async_nolink(state.tasks, check)
+    put_in(state.sign_ins.task, {task.ref, false})
+  end
+
+  defp sign_ins_checked(state, again) do
+    :telemetry.execute([:hal_c2, :model_refresh, :sign_ins], %{}, %{again: again})
+    if again, do: check_sign_ins(state), else: put_in(state.sign_ins.task, nil)
+  end
+
+  defp check_signed_out do
+    for %{"enabled" => true, "auth" => %{"status" => "unauthenticated"}, "instanceId" => id} <-
+          HalC2.Environment.providers(),
+        do: HalC2.Environment.refresh_providers(%{"instanceId" => id})
+  end
+
   defp done(state, action, read) do
-    :telemetry.execute([:hal_c2, :model_refresh, :read], %{}, Map.put(read, :action, action))
-    {delay, next} = schedule(state, System.monotonic_time(:millisecond), action, read.failing)
+    outcome = if read.held != [], do: :held, else: read.failing
+    {delay, next} = schedule(state, System.monotonic_time(:millisecond), action, outcome)
     Process.send_after(self(), :tick, delay)
-    {:noreply, %{next | task: nil}}
+
+    :telemetry.execute(
+      [:hal_c2, :model_refresh, :read],
+      %{next_ms: delay},
+      Map.put(read, :action, action)
+    )
+
+    {:noreply, %{next | task: nil, held: read.held}}
   end
 
   @doc """
-  When the next tick comes after a `:full` or `:retry` tick at `now`, and the state
-  it finds: a full read every `interval`, and while a check is `failing?` a retry
-  after `backoff`, which doubles up to the interval and starts over once nothing
-  fails. Never later than the next full read, never sooner than `retry`.
+  When the next tick comes after a tick at `now`, and the state it finds: a full read
+  every `interval`, and while a check is `failing` a retry after `backoff`, which
+  doubles up to the interval and starts over once nothing fails. A failure that was
+  `:held` back is checked again after 30 seconds, whatever the backoff, which it leaves
+  as it was. Never later than the next full read.
   """
-  @spec schedule(map, integer, :full | :retry, boolean) :: {pos_integer, map}
-  def schedule(state, now, action, failing?) do
+  @spec schedule(map, integer, :full | :retry | :recheck, boolean | :held) ::
+          {pos_integer, map}
+  def schedule(state, now, action, failing) do
     full_at = if action == :full, do: now + state.interval, else: state.full_at
     until_full = max(full_at - now, 1)
 
-    if failing? do
-      {min(state.backoff, until_full),
-       %{state | full_at: full_at, backoff: min(state.backoff * 2, state.interval)}}
-    else
-      {until_full, %{state | full_at: full_at, backoff: state.retry}}
+    case failing do
+      :held ->
+        {min(@recheck_ms, until_full), %{state | full_at: full_at}}
+
+      true ->
+        {min(state.backoff, until_full),
+         %{state | full_at: full_at, backoff: min(state.backoff * 2, state.interval)}}
+
+      false ->
+        {until_full, %{state | full_at: full_at, backoff: state.retry}}
     end
   end
 
-  # The ACP agents this tick read again, and whether a check still fails once
-  # its reads are done.
-  defp run(:full) do
-    codex_load()
-    HalC2.Claude.Provider.load()
-    ids = HalC2.Acp.instances()
-    HalC2.Acp.load(ids)
-    %{acp: ids, failing: failing?()}
+  # What this tick read again and found: the ACP agents asked, the instances whose
+  # failure it held back, and whether a check still fails. `held` are those the last
+  # tick held back, the ones a `:recheck` reads. Claude's version check runs once per
+  # executable, so only its model list is read here, which a failed read keeps.
+  defp run(action, held) do
+    codex_ids = ["codex" | HalC2.Settings.instances_of("codex")]
+    codex = codex_check(due(action, held, codex_ids, &codex_failing?/1))
+    if action == :full, do: HalC2.Claude.Provider.load()
+    agents = due(action, held, HalC2.Acp.instances(), &acp_failing?/1)
+    acp = HalC2.Acp.periodic_check(agents)
+
+    failing? =
+      Enum.any?(codex_ids, &codex_failing?/1) or
+        Enum.any?(HalC2.Acp.instances(), &acp_failing?/1)
+
+    %{acp: agents, held: codex ++ acp, failing: failing?}
   end
 
-  defp run(:retry) do
-    if codex_failing?(), do: codex_load()
-    ids = acp_failing()
-    if ids != [], do: HalC2.Acp.load(ids)
-    %{acp: ids, failing: failing?()}
-  end
+  defp due(:full, _held, ids, _failing?), do: ids
+  defp due(:recheck, held, ids, _failing?), do: Enum.filter(ids, &(&1 in held))
+  defp due(:retry, _held, ids, failing?), do: Enum.filter(ids, failing?)
 
   # Codex's check tells no one itself (a refresh tells clients once all are read).
-  defp codex_load do
+  defp codex_check(ids) do
     before = HalC2.Codex.Provider.checked()
-    HalC2.Codex.Provider.load()
+    held = HalC2.Codex.Provider.periodic_check(ids)
     if HalC2.Codex.Provider.checked() != before, do: HalC2.Settings.notify_providers()
+    held
   end
-
-  defp failing?, do: codex_failing?() or acp_failing() != []
 
   # An installed, enabled Codex whose check failed or never got its model list.
-  defp codex_failing? do
-    Enum.any?(HalC2.Codex.Provider.entries(), fn entry ->
-      id = entry["instanceId"]
+  defp codex_failing?(id) do
+    entry = HalC2.Codex.Provider.entry(id)
 
-      entry["enabled"] == true and entry["installed"] == true and
-        (HalC2.Codex.Provider.check_state(id) != :ok or
-           HalC2.Codex.Provider.listed_models(id) == nil)
-    end)
+    entry["enabled"] == true and entry["installed"] == true and
+      (HalC2.Codex.Provider.check_state(id) != :ok or
+         HalC2.Codex.Provider.listed_models(id) == nil)
   end
 
-  defp acp_failing,
-    do: Enum.filter(HalC2.Acp.instances(), &(HalC2.Acp.enabled?(&1) and HalC2.Acp.failed?(&1)))
+  defp acp_failing?(id), do: HalC2.Acp.enabled?(id) and HalC2.Acp.failed?(id)
 end

@@ -38,7 +38,10 @@ defmodule HalC2.OrchestrationPropTest do
   message queued at the stop ever starts, on it or on a task delegated from it, and the
   thread goes on as any other once the stop has passed it, also while a task below it
   is held up; and restart the MC mid-turn (boot recovery), also after a turn that had
-  ended and was still capturing its checkpoint, which completes. A message can also
+  ended and was still capturing its checkpoint, which completes, or killed outright
+  between a thread's commits and the sidebar row made from them, after which the boot
+  settles what the log says was running and every row is its thread's before a client is
+  served (#3888). A message can also
   stop its turn on a usage limit, which holds the queue behind it; the user can then
   choose to resume at the reset, and the limit recovery sweep at the reset resumes the
   held queue, or sends "Continue where you left off." when nothing was held.
@@ -134,7 +137,7 @@ defmodule HalC2.OrchestrationPropTest do
   @fake_codex Path.expand("../../test/support/fake_codex.py", __DIR__)
   @active ~w(preparing starting running waiting)
   @wait_ms 10_000
-  @restarts [:restart, :restart_stuck, :restart_capturing, :end_stream_leaving]
+  @restarts [:restart, :restart_killed, :restart_stuck, :restart_capturing, :end_stream_leaving]
 
   setup_all do
     HalC2.Prop.trap_real_clis(codex_command: ["python3", "-u", @fake_codex])
@@ -252,6 +255,7 @@ defmodule HalC2.OrchestrationPropTest do
   #   messages: msg -> %{text, run: the message whose run it joined, shown: in transcript,
   #     notice: the MC's own message to the agent}
   #   held_up: the thread whose last stop left a task held up, whose next commands favour it
+  #   row_held: the thread whose sidebar row was held last (`hold_row/1`), favoured likewise
   #   plans: plan -> %{status, by: the message that implemented it}
   #   off: the project turned codex-work off (every thread is project-1's)
   # lost: {thread, msg} -> {plan's thread, plan}, sends that stopped after claiming the plan
@@ -259,7 +263,15 @@ defmodule HalC2.OrchestrationPropTest do
   # gone: the bundled Codex plugin, the only provider plugin there is, is turned off, so no
   #   runtime serves any instance (`:none`; every thread's `gone` copies it)
   def initial_state,
-    do: %{threads: %{}, next: 1, held_up: nil, lost: %{}, off: false, gone: false}
+    do: %{
+      threads: %{},
+      next: 1,
+      held_up: nil,
+      row_held: nil,
+      lost: %{},
+      off: false,
+      gone: false
+    }
 
   # With the plugin gone, only what comes up from the queue and the way back are drawn:
   # a new message, a switch or a steer is refused up front (`instance_refusal/2`), which
@@ -317,6 +329,7 @@ defmodule HalC2.OrchestrationPropTest do
       {1, {:call, __MODULE__, :resume, [tid]}},
       {1, {:call, __MODULE__, :send_unreadable, [tid, msg, oneof(@instances)]}},
       {1, {:call, __MODULE__, :release, [tid]}},
+      {4, {:call, __MODULE__, :hold_row, [tid]}},
       {2, {:call, __MODULE__, :turn, [oneof([:off, :on])]}}
     ]
 
@@ -330,6 +343,22 @@ defmodule HalC2.OrchestrationPropTest do
           {10, {:call, __MODULE__, :interrupt, [held_up]}}
         ],
         else: []
+
+    # A turn started on a thread whose row still shows it idle, and the kill that leaves the
+    # row so (#3888): too rare a run of commands to draw otherwise.
+    row_held = threads[model.row_held]
+
+    after_row_held =
+      cond do
+        row_held == nil or row_held.status != :live ->
+          []
+
+        running(row_held) ->
+          [{40, {:call, __MODULE__, :restart_killed, []}}]
+
+        true ->
+          [{40, {:call, __MODULE__, :send, [model.row_held, msg, :auto, oneof(@instances)]}}]
+      end
 
     # The test's own messages; the continuation's real id is not "resume:<msg>".
     sent =
@@ -496,6 +525,7 @@ defmodule HalC2.OrchestrationPropTest do
            {:call, __MODULE__, :interrupt_past_try,
             [oneof(running), oneof([:undelivered, :retried])]}},
           {2, {:call, __MODULE__, :restart, []}},
+          {4, {:call, __MODULE__, :restart_killed, []}},
           {1, {:call, __MODULE__, :restart_stuck, [oneof(running)]}},
           {1, {:call, __MODULE__, :restart_capturing, [oneof(running)]}},
           {14,
@@ -615,6 +645,7 @@ defmodule HalC2.OrchestrationPropTest do
         on_gone ++
         on_off ++
         after_held_up ++
+        after_row_held ++
         on_messages ++
         on_queued ++ on_running ++ on_requests ++ on_limits ++ on_notices ++ on_plans
     )
@@ -643,8 +674,12 @@ defmodule HalC2.OrchestrationPropTest do
   def precondition(%{threads: threads}, {:call, _, :recover, [tid]}),
     do: match?(%{status: :live}, threads[tid])
 
-  def precondition(%{threads: threads}, {:call, _, :restart, []}),
-    do: Enum.any?(threads, fn {_, t} -> running(t) != nil end)
+  def precondition(%{threads: threads}, {:call, _, :hold_row, [tid]}),
+    do: threads[tid] != nil
+
+  def precondition(%{threads: threads}, {:call, _, fun, []})
+      when fun in [:restart, :restart_killed],
+      do: Enum.any?(threads, fn {_, t} -> running(t) != nil end)
 
   def precondition(%{threads: threads}, {:call, _, fun, [tid]})
       when fun in [:interrupt_behind_write, :interrupt_behind_thread_write],
@@ -765,7 +800,7 @@ defmodule HalC2.OrchestrationPropTest do
   # waited on. One answered by message outlives both.
   def next_state(state, result, {:call, _, fun, _} = call) do
     state
-    |> then(&if(fun in @restarts, do: expire_requests(&1), else: &1))
+    |> then(&if(fun in @restarts, do: expire_requests(%{&1 | row_held: nil}), else: &1))
     |> step(result, call)
     |> close_requests()
   end
@@ -1159,6 +1194,13 @@ defmodule HalC2.OrchestrationPropTest do
 
     %{state | threads: threads}
   end
+
+  # What a boot settles goes by the log, whatever the sidebar rows a kill left say.
+  defp step(state, result, {:call, module, :restart_killed, []}),
+    do: step(state, result, {:call, module, :restart, []})
+
+  # A sidebar row behind its thread changes nothing about the thread.
+  defp step(state, _result, {:call, _, :hold_row, [tid]}), do: %{state | row_held: tid}
 
   # A runtime killed by the stop reads the same as one that stopped.
   defp step(state, result, {:call, module, :restart_stuck, [_tid]}),
@@ -3856,6 +3898,59 @@ defmodule HalC2.OrchestrationPropTest do
   # ending their turns, the streams come back from the store, and boot recovery
   # settles what was running.
   def restart do
+    stop_providers()
+    HalC2.Prop.restart_service(HalC2.Streams)
+    # The streams wrote their sidebar rows as they stopped.
+    _ = :sys.get_state(HalC2.Shell)
+    subscribe()
+    HalC2.Orchestration.Recovery.run()
+    HalC2.Orchestration.Recovery.continue()
+    reply({:ok, %{}}, [])
+  end
+
+  # The MC is killed with turns running (SIGKILL, a power cut): what the streams committed
+  # is in the log, and the sidebar rows they had still to write are not (`hold_row/1`).
+  # Before a client is served, every row is its thread's again.
+  def restart_killed do
+    stop_providers()
+
+    HalC2.Prop.stop_service(HalC2.Shell)
+    kill_streams()
+    HalC2.Prop.restart_service(HalC2.Streams)
+    HalC2.Prop.start_service(HalC2.Shell)
+    subscribe()
+    HalC2.Orchestration.Recovery.run()
+    behind = Enum.reject(@threads, &row_current?/1)
+    HalC2.Orchestration.Recovery.continue()
+    reply(if(behind == [], do: {:ok, %{}}, else: {:rows_behind, behind}), [])
+  end
+
+  # The thread's sidebar row is written now and then not again before the MC stops: its next
+  # write stays due, so a kill falls between the commits that follow and their row.
+  def hold_row(tid) do
+    :ok = HalC2.Streams.flush_shell(tid)
+    :sys.replace_state(HalC2.Streams.ensure(tid), &%{&1 | shell_scheduled: make_ref()})
+    reply({:ok, %{}}, [])
+  end
+
+  defp kill_streams do
+    for {_, pid, _, _} <- DynamicSupervisor.which_children(HalC2.Streams.Supervisor) do
+      gone = Process.monitor(pid)
+      Process.exit(pid, :kill)
+      assert_receive {:DOWN, ^gone, :process, _, _}, @wait_ms
+    end
+  end
+
+  # A thread not created yet has neither a state nor a row.
+  defp row_current?(tid) do
+    :ok = HalC2.Shell.sync()
+    state = current(tid)
+
+    StreamState.get(state, "thread")[tid] == nil or
+      HalC2.Shell.row(node(), tid) == HalC2.Projection.row(HalC2.Store.path(), tid, state)
+  end
+
+  defp stop_providers do
     # The MC stops (`Recovery.stopping?/0`; its boot's recovery says it no longer is):
     # a plugin's run stopping with it leaves its turns to that recovery, as `:init`
     # stopping does, instead of failing them as a run stopping alone does.
@@ -3865,13 +3960,6 @@ defmodule HalC2.OrchestrationPropTest do
     HalC2.Prop.restart_service(HalC2.Plugins)
     _ = :sys.get_state(HalC2.Plugins, 60_000)
     HalC2.Prop.restart_service(HalC2.Orchestration.TurnWatch)
-    HalC2.Prop.restart_service(HalC2.Streams)
-    # The streams wrote their sidebar rows as they stopped.
-    _ = :sys.get_state(HalC2.Shell)
-    subscribe()
-    HalC2.Orchestration.Recovery.run()
-    HalC2.Orchestration.Recovery.continue()
-    reply({:ok, %{}}, [])
   end
 
   # The MC stops with one runtime stuck past its shutdown limit, which kills it.

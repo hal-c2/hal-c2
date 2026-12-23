@@ -755,6 +755,13 @@ pub fn register(steps: &mut Steps) {
         "(?:the native chrome has keyboard focus|the user is in the desktop app|anything|the terminal is closed)",
         |world, _, _| set_focus(world, Focus::default(), false),
     );
+    steps.step("the user is trying another layout", |world, _, _| {
+        set_focus(world, Focus::default(), false)?;
+        world.dispatch("shellLayout.try", json!({"id": "minimal"}))?;
+        world.wait_for("the layout to be tried", |w| {
+            w.state("shellLayouts")["trying"] == "minimal"
+        })
+    });
     steps.step("the composer has (?:keyboard )?focus", |world, _, _| {
         // As an outcome: the shell handed the composer the keyboard.
         if world.checking {

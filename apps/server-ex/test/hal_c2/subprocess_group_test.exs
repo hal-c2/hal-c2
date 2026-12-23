@@ -14,7 +14,7 @@ defmodule HalC2.SubprocessGroupTest do
   # A helper that says its pid and ignores SIGTERM, without the program's mark, as a
   # helper that scrubs its environment runs; then the program holds its group.
   @scrubbed_helper """
-  env -u HAL_C2_PROGRAM_ID sh -c 'trap "" TERM; echo $$; exec sleep 600 </dev/null >/dev/null 2>&1 3>&- 4>&-' &
+  env -u HAL_C2_PROGRAM_ID sh -c 'trap "" TERM; echo $$; exec sleep 600 </dev/null >/dev/null 2>&1' &
   while read l; do :; done
   """
 
@@ -77,22 +77,22 @@ defmodule HalC2.SubprocessGroupTest do
     assert Orphans.gone?(helper)
   end
 
-  # hal-c2/hal-c2#3301: a helper started without close-on-exec keeps the port's fds 3
-  # and 4. While it held them, Exile never saw an unscoped program exit, its stop ended
-  # in `:kill_timeout`, and that exit killed an owner that does not trap exits before
-  # the group kill could end the helper.
-  @fd_helper """
+  # hal-c2/hal-c2#3301: a helper keeps every fd its program had beyond the three it
+  # redirects. When one of those was the port's, Exile never saw an unscoped program
+  # exit, its stop ended in `:kill_timeout`, and that exit killed an owner that does not
+  # trap exits before the group kill could end the helper.
+  @keeping_helper """
   sh -c 'echo $$; exec sleep 600 </dev/null >/dev/null 2>&1' &
   while read l; do :; done
   """
 
   for scope <- [true, false] do
-    test "an owner that does not trap exits stops a program whose helper keeps the port's fds (scope: #{scope})" do
+    test "an owner that does not trap exits stops a program whose helper keeps the fds it was given (scope: #{scope})" do
       test = self()
 
       {owner, ref} =
         spawn_monitor(fn ->
-          {:ok, sub} = Subprocess.start(["sh", "-c", @fd_helper], scope: unquote(scope))
+          {:ok, sub} = Subprocess.start(["sh", "-c", @keeping_helper], scope: unquote(scope))
           reader = sub.reader
           assert_receive {:subprocess_lines, ^reader, [line]}, 5_000
           send(test, {:helper, String.to_integer(String.trim(line))})

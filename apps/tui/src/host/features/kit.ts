@@ -48,7 +48,7 @@ export interface FeatureKit {
   /** The open terminal's screen as text, or null with none open. */
   readonly terminalText: () => string | null;
   /** Attach a context record (terminal output, a diff note) to the open thread's prompt. */
-  readonly addContext: (record: KnownComposerContextRecord) => boolean;
+  readonly addContext: (record: KnownComposerContextRecord) => "answer" | "prompt" | false;
   /** Quote a part of a reply in the open thread's prompt; false without a thread. */
   readonly addCitation: (citation: AssistantCitation) => boolean;
   /** What the open thread's prompt quotes. */

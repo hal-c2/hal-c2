@@ -104,10 +104,11 @@ defmodule HalC2.Import.Picker do
   defp import_threads(source, picked) do
     total = length(picked)
 
-    failed =
+    # What each thread has to say: `{failed?, lines}`.
+    told =
       picked
       |> Enum.with_index(1)
-      |> Enum.flat_map(fn {thread, n} ->
+      |> Enum.map(fn {thread, n} ->
         IO.write([
           "\e[H\e[2J\e[1m",
           clip("Importing #{n} of #{total}: #{thread["title"]}"),
@@ -120,13 +121,54 @@ defmodule HalC2.Import.Picker do
         path = "/api/previous-installs/import"
 
         case Command.stream(path, input, :timer.minutes(30), &progress/1) do
-          {:ok, %{"failed" => [%{"message" => message}]}} -> ["#{thread["title"]}: #{message}"]
-          {:ok, _} -> []
-          {:error, message} -> ["#{thread["title"]}: #{message}"]
+          {:ok, %{"failed" => [%{"message" => message}]}} ->
+            {true, ["#{thread["title"]}: #{message}"]}
+
+          {:ok, answer} ->
+            {false, unreadable(thread, answer)}
+
+          {:error, message} ->
+            {true, ["#{thread["title"]}: #{message}"]}
         end
       end)
 
-    {:done, ["Imported #{total - length(failed)} of #{total} threads." | failed]}
+    imported = Enum.count(told, fn {failed?, _} -> not failed? end)
+    {:done, ["Imported #{imported} of #{total} threads." | Enum.flat_map(told, &elem(&1, 1))]}
+  end
+
+  @doc """
+  The lines telling the user which records of the picked `thread` could not be read, from
+  the MC's answer to its import: none when it names none, as an older MC's does not.
+  """
+  def unreadable(%{"id" => id, "title" => title}, answer) do
+    case Enum.find(answer["unreadable"] || [], &(&1["id"] == id)) do
+      nil ->
+        []
+
+      %{"leftOut" => left_out, "kept" => kept, "records" => records} ->
+        more = left_out + kept - length(records)
+
+        counts =
+          Enum.filter(
+            [
+              left_out > 0 && "left out #{records(left_out)} that could not be read",
+              kept > 0 && "kept #{records(kept)} whose time could not be read"
+            ],
+            & &1
+          )
+
+        ["#{title}: #{Enum.join(counts, ", ")}."] ++
+          Enum.map(records, &record(&1, id)) ++
+          if(more > 0, do: ["  and #{more} more"], else: [])
+    end
+  end
+
+  defp records(1), do: "1 record"
+  defp records(n), do: "#{n} records"
+
+  defp record(record, id) do
+    thread = if record["threadId"] != id, do: "#{record["title"]}, "
+    "  #{thread}event #{record["sequence"]} (#{record["type"]}): #{record["reason"]}"
   end
 
   # Where the thread being imported is, on the line under the heading.

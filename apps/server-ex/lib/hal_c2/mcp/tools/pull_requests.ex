@@ -28,6 +28,7 @@ defmodule HalC2.Mcp.Tools.PullRequests do
   alias HalC2.Orchestration
   alias HalC2.Projection.PullRequests
   alias HalC2.PullRequests.Wakes
+  alias HalC2.SourceControl.Cli
 
   @tools ~w(link_pull_request link_pull_requests unlink_pull_request unlink_pull_requests
             list_thread_pull_requests subscribe_pull_request unsubscribe_pull_request
@@ -56,10 +57,13 @@ defmodule HalC2.Mcp.Tools.PullRequests do
   # wakes this thread: `events`, or every kind when it is omitted. They are set on the
   # link after it is made, so they hold even when another call linked it first. A link
   # already there is read again now, which resumes a watch the host had refused
-  # (`HalC2.PullRequests.Sync`).
+  # (`HalC2.PullRequests.Sync`). Where the command that reads its host is not installed
+  # nothing would ever wake the thread, so the agent is told and nothing is saved
+  # (upstream #33389).
   def run("subscribe_pull_request", args, %{row: me}) do
     with {:ok, target} <- target(args, me),
          {:ok, notify} <- events(args["events"]),
+         :ok <- readable(target),
          {:ok, already?} <- link(target, me, %{"notify" => notify}),
          {:ok, %{"events" => events}} <- set_notify(target, me, %{"notify" => notify}) do
       if already?, do: HalC2.PullRequests.Sync.request(target)
@@ -272,6 +276,38 @@ defmodule HalC2.Mcp.Tools.PullRequests do
     case Wakes.notify(events) do
       {:ok, notify} -> {:ok, notify}
       {:error, message} -> {:error, "invalid_request", message}
+    end
+  end
+
+  # Bitbucket and Forgejo are read over their API, with no command.
+  @commands %{"github" => "gh", "gitlab" => "glab", "azure-devops" => "az"}
+
+  defp readable(target) do
+    command = @commands[kind(target)]
+
+    if command == nil or Cli.executable(command) != nil do
+      :ok
+    else
+      {:error, "invalid_request",
+       "#{command} is not installed on the machine running HAL-C2, so " <>
+         "#{target["repository"]} ##{target["number"]} cannot be read and nothing would wake " <>
+         "this thread. No subscription was saved: ask the user to install #{command} and sign " <>
+         "in to #{target["host"]} with it, then subscribe again."}
+    end
+  end
+
+  # A self-managed server's name need not say what it runs; its URL's path does.
+  defp kind(%{"host" => host, "url" => url}) do
+    case HalC2.PullRequests.host_kind(host) do
+      "unknown" ->
+        cond do
+          url =~ "/-/merge_requests/" -> "gitlab"
+          url =~ ~r{/_git/[^/]+/pullrequest/} -> "azure-devops"
+          true -> "unknown"
+        end
+
+      kind ->
+        kind
     end
   end
 

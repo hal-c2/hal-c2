@@ -73,6 +73,48 @@ defmodule HalC2.CodexDelegatedSubagentTest do
     assert_settled(pid)
   end
 
+  # Upstream #36525: Codex counted a delegated child among the threads the user started.
+  test "a delegated child's Codex thread starts as a subagent's, a user's does not",
+       %{work: work, tmp_dir: dir} do
+    log = Path.join(dir, "codex-requests.log")
+    System.put_env("FAKE_CODEX_LOG", log)
+    on_exit(fn -> System.delete_env("FAKE_CODEX_LOG") end)
+    delegated(work)
+    running_turn()
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.create",
+        "threadId" => "thread-user",
+        "projectId" => "project-1",
+        "title" => "Mine",
+        "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+        "runtimeMode" => "full-access",
+        "interactionMode" => "default",
+        "worktreePath" => work
+      })
+
+    :ok = HalC2.Streams.subscribe("thread-user", self(), nil)
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "message.dispatch",
+        "threadId" => "thread-user",
+        "messageId" => "message-user",
+        "text" => "wait for it",
+        "attachments" => []
+      })
+
+    await(fn -> match?([%{"status" => "running"}], list("thread-user", "run")) end, "thread-user")
+
+    assert ["subagent", nil] =
+             for(
+               line <- File.stream!(log),
+               %{"method" => "thread/start", "params" => params} <- [JSON.decode!(line)],
+               do: params["threadSource"]
+             )
+  end
+
   # The child's turn completed, a subagent it spawned still running: the task waits on it.
   defp waiting_on_subagent(work) do
     delegated(work)

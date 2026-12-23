@@ -261,3 +261,9 @@ Feature: Bringing history over from the Node server
     Given one thread payload contains invalid JSON
     When the MC upgrades thread records
     Then the unreadable payload stays untouched and valid records are upgraded
+
+  @mc
+  Scenario: An imported record whose time cannot be read is kept and named
+    Given the time of a message of thread "t1" cannot be read
+    When the operator imports the snapshot into an MC
+    Then that message is in thread "t1", and the operator is told which record it was
