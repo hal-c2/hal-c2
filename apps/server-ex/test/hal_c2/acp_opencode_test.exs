@@ -175,6 +175,13 @@ defmodule HalC2.Acp.OpenCodeTest do
       refute OpenCode.refused?(died())
     end
 
+    test "without one, a session cannot be deleted through it" do
+      command = command()
+      OpenCode.learn(command, "2.4.5")
+      {_, _, server} = OpenCode.serve(command, [])
+      assert {:error, "OpenCode could not delete the session" <> _} = OpenCode.delete(server, "s")
+    end
+
     test "is kept for each program apart" do
       {one, two} = {command(), command()}
       OpenCode.learn(one, "2.4.5")

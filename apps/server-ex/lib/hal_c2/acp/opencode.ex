@@ -181,8 +181,14 @@ defmodule HalC2.Acp.OpenCode do
     end
   end
 
-  @doc "Deletes `session`: over ACP only OpenCode 2 can."
-  @spec delete(server, String.t()) :: :ok | {:error, String.t()}
+  @doc """
+  Deletes `session`: over ACP only OpenCode 2 can. It fails for an agent without a
+  server (`serve/2`).
+  """
+  @spec delete(server | nil, String.t()) :: :ok | {:error, String.t()}
+  def delete(nil, _session),
+    do: {:error, "OpenCode could not delete the session: it has no server."}
+
   def delete(server, session) do
     case request(server, :delete, "/session/#{session}", nil) do
       {:ok, 200, _} -> :ok

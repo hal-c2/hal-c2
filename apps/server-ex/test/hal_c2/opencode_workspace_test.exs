@@ -78,6 +78,31 @@ defmodule HalC2.Acp.OpenCodeWorkspaceTest do
     assert OpenCodeWorkspace.all(@id) == kept
   end
 
+  # It refuses the server it is asked for and is started again without one.
+  for {deletes, name} <- [{true, "deletes a session"}, {false, "cannot delete a session"}] do
+    test "a folder is read on an OpenCode 2 that #{name}", %{fake: fake, app: app} do
+      command = ["env", "FAKE_DIR=#{fake}", "python3", "-u", @script, "acp"]
+      Application.put_env(:hal_c2, :acp_commands, %{@id => command})
+      on_exit(fn -> :persistent_term.erase({HalC2.Acp.OpenCode, command}) end)
+
+      capabilities =
+        if unquote(deletes), do: %{"sessionCapabilities" => %{"delete" => %{}}}, else: %{}
+
+      configure(fake, %{
+        "version" => "2.4.5",
+        "availableCommands" => [@deploy],
+        "capabilities" => capabilities
+      })
+
+      # The second read knows the version, so it does not ask.
+      for starts <- [[true, false], [true, false, false]] do
+        assert OpenCodeWorkspace.refresh(@id, app) == :ok
+        assert [%{"cwd" => ^app, "slashCommands" => [@deploy]}] = OpenCodeWorkspace.all(@id)
+        assert for(%{"start" => %{"argv" => argv}} <- log(fake), do: "--port" in argv) == starts
+      end
+    end
+  end
+
   test "an untrusted project's own configuration is left out", %{fake: fake, app: app} do
     :ok = HalC2.Shell.subscribe(self())
 
