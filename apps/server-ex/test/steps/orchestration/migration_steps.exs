@@ -480,6 +480,62 @@ defmodule HalC2.Steps.Orchestration.Migration do
     context
   end
 
+  # The MC restarts after it, so the switch is planned from the thread's log.
+  step "a run on {string} has completed since the migration", %{args: ["codex"]} = context do
+    context = World.log_claude_prompts(context)
+    {{:ok, _}, context} = World.send_message(context, "Legacy work", "repeat rounding is next")
+    World.await_runs(context, "Legacy work", ["completed"])
+    assert World.latest_run(context, "Legacy work")["providerInstanceId"] == "codex"
+    assert [history] = imported_histories(context)
+    assert history =~ "User:\nFix the cart"
+    mc = Mc.restart(context.mc)
+    %{context | mc: mc, clients: %{}} |> Map.put(:migrated, true)
+  end
+
+  step "the user switches the migrated thread to {string} and sends a message",
+       %{args: ["claudeAgent"]} = context do
+    context = switch_legacy(context, "claudeAgent", "claude-haiku")
+    {{:ok, _}, context} = World.send_message(context, "Legacy work", "repeat rounding is done")
+    World.await_runs(context, "Legacy work", ["completed", "completed"])
+    assert World.latest_run(context, "Legacy work")["providerInstanceId"] == "claudeAgent"
+    context
+  end
+
+  step "{string} receives the imported conversation once, ahead of what was said since",
+       %{args: ["claudeAgent"]} = context do
+    assert [prompt] = World.claude_prompts(context)
+
+    said = [
+      "User:\nFix the cart",
+      "Assistant:\nFixed the cart total",
+      "User:\nNow the discount",
+      "Assistant:\nThe discount applies after tax",
+      "User: repeat rounding is next",
+      "repeat rounding is done"
+    ]
+
+    assert for(text <- said, do: length(String.split(prompt, text)) - 1) == [1, 1, 1, 1, 1, 1]
+    places = for text <- said, do: prompt |> :binary.match(text) |> elem(0)
+    assert places == Enum.sort(places)
+    context
+  end
+
+  step "switching back to {string} hands over only what {string} missed",
+       %{args: ["codex", "codex"]} = context do
+    context = switch_legacy(context, "codex", "gpt-5.4")
+    {{:ok, _}, context} = World.send_message(context, "Legacy work", "repeat all done")
+    World.await_runs(context, "Legacy work", ["completed", "completed", "completed"])
+
+    assert [_, %{"input" => [%{"text" => prompt} | _]}] =
+             World.codex_requests(context, "turn/start")
+
+    assert prompt =~ "User: repeat rounding is done"
+    refute prompt =~ "rounding is next"
+    refute prompt =~ "Fix the cart"
+    refute prompt =~ "<imported_history>"
+    context
+  end
+
   step "the newest message that no longer fits whole keeps its end, cut at a word, and is marked as cut",
        context do
     summary = imported_history(context)
@@ -895,6 +951,18 @@ defmodule HalC2.Steps.Orchestration.Migration do
              )
 
     summary
+  end
+
+  defp switch_legacy(context, instance, model) do
+    context =
+      World.command(context, %{
+        "type" => "provider.switch",
+        "threadId" => World.thread_id(context, "Legacy work"),
+        "modelSelection" => %{"instanceId" => instance, "model" => model}
+      })
+
+    assert {:ok, _} = context.reply
+    context
   end
 
   # The imported history each turn the provider was asked to start carried, oldest

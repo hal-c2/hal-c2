@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 1aa8e3c4f8030df3ecf4a8fd1d2494b75f16a64bf6a85fd63b79fd8de9371c2e # shrinks to ops = [Draw, Click, Click]
+cc a85d4598eb30e2b5b36556a0be82ec61c5541863539742997e7de47482fa4957 # shrinks to ops = [OtherClient(true), Switch("codex")]
+cc a0925ce11f6594f2eb0ba925fe6fc22ccde3bde9f4a6f834e6ca20781f2df79c # shrinks to ops = [Draw, ClickSnooze]

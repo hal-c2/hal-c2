@@ -9,7 +9,7 @@ import HalC2.Bricks
 // models and the repositories of the MC's projects come from the plugin's
 // `settings` call; everything is saved together, and what the plugin refuses
 // stays unsaved with its reason.
-ColumnLayout {
+Column {
     id: settings
 
     property var plugin
@@ -213,17 +213,30 @@ ColumnLayout {
         onEditingFinished: show()
     }
 
-    Label {
-        Layout.fillWidth: true
+    RowLayout {
+        width: parent.width
         visible: !settings.loaded || settings.problem.length > 0
-        text: settings.problem.length > 0 ? qsTr("The settings could not be read: %1").arg(settings.problem) : qsTr("Loading…")
-        color: settings.problem.length > 0 ? settings.errorColor : settings.muted
-        wrapMode: Text.Wrap
-        font.pixelSize: Theme.type.body.size
+        spacing: Theme.space.xs
+
+        StatusIcon {
+            visible: settings.problem.length === 0
+            name: "circle-dashed"
+            motion: "spin"
+            size: Theme.icon.sm
+            color: settings.muted
+        }
+
+        Label {
+            Layout.fillWidth: true
+            text: settings.problem.length > 0 ? qsTr("The settings could not be read: %1").arg(settings.problem) : qsTr("Loading…")
+            color: settings.problem.length > 0 ? settings.errorColor : settings.muted
+            wrapMode: Text.Wrap
+            font.pixelSize: Theme.type.body.size
+        }
     }
 
     ColumnLayout {
-        Layout.fillWidth: true
+        width: parent.width
         visible: settings.loaded
         spacing: Theme.space.xl
 
@@ -470,25 +483,41 @@ ColumnLayout {
             Layout.fillWidth: true
             spacing: Theme.space.xl
 
-            SettingsField {
-                title: qsTr("Reviews per author a day")
-                description: qsTr("Across your machines. 0 for no limit.")
+            Item {
+                implicitWidth: perAuthor.implicitWidth
+                implicitHeight: perAuthor.implicitHeight
 
-                Count {
-                    key: "reviewsPerAuthorPerDay"
-                    Accessible.name: qsTr("Reviews per author a day")
-                    Accessible.description: qsTr("Across your machines. 0 for no limit.")
+                SettingsField {
+                    id: perAuthor
+
+                    width: parent.width
+                    title: qsTr("Reviews per author a day")
+                    description: qsTr("Across your machines. 0 for no limit.")
+
+                    Count {
+                        key: "reviewsPerAuthorPerDay"
+                        Accessible.name: qsTr("Reviews per author a day")
+                        Accessible.description: qsTr("Across your machines. 0 for no limit.")
+                    }
                 }
             }
 
-            SettingsField {
-                title: qsTr("Reviews per repository a day")
-                description: qsTr("Reviews you start yourself are never held back.")
+            Item {
+                implicitWidth: perRepository.implicitWidth
+                implicitHeight: perRepository.implicitHeight
 
-                Count {
-                    key: "reviewsPerRepositoryPerDay"
-                    Accessible.name: qsTr("Reviews per repository a day")
-                    Accessible.description: qsTr("Reviews you start yourself are never held back.")
+                SettingsField {
+                    id: perRepository
+
+                    width: parent.width
+                    title: qsTr("Reviews per repository a day")
+                    description: qsTr("Reviews you start yourself are never held back.")
+
+                    Count {
+                        key: "reviewsPerRepositoryPerDay"
+                        Accessible.name: qsTr("Reviews per repository a day")
+                        Accessible.description: qsTr("Reviews you start yourself are never held back.")
+                    }
                 }
             }
         }
@@ -655,23 +684,39 @@ ColumnLayout {
             Layout.fillWidth: true
             spacing: Theme.space.xl
 
-            SettingsField {
-                title: qsTr("Sandboxed review time limit (minutes)")
+            Item {
+                implicitWidth: sandboxLimit.implicitWidth
+                implicitHeight: sandboxLimit.implicitHeight
 
-                Count {
-                    key: "sandboxMinutes"
-                    Accessible.name: qsTr("Sandboxed review time limit (minutes)")
+                SettingsField {
+                    id: sandboxLimit
+
+                    width: parent.width
+                    title: qsTr("Sandboxed review time limit (minutes)")
+
+                    Count {
+                        key: "sandboxMinutes"
+                        Accessible.name: qsTr("Sandboxed review time limit (minutes)")
+                    }
                 }
             }
 
-            SettingsField {
-                title: qsTr("Sandboxed review token budget")
-                description: qsTr("0 for no limit.")
+            Item {
+                implicitWidth: sandboxBudget.implicitWidth
+                implicitHeight: sandboxBudget.implicitHeight
 
-                Count {
-                    key: "sandboxTokens"
-                    Accessible.name: qsTr("Sandboxed review token budget")
-                    Accessible.description: qsTr("0 for no limit.")
+                SettingsField {
+                    id: sandboxBudget
+
+                    width: parent.width
+                    title: qsTr("Sandboxed review token budget")
+                    description: qsTr("0 for no limit.")
+
+                    Count {
+                        key: "sandboxTokens"
+                        Accessible.name: qsTr("Sandboxed review token budget")
+                        Accessible.description: qsTr("0 for no limit.")
+                    }
                 }
             }
         }
@@ -681,21 +726,37 @@ ColumnLayout {
             Layout.fillWidth: true
             spacing: Theme.space.xl
 
-            SettingsField {
-                title: qsTr("Reviews at once")
+            Item {
+                implicitWidth: atOnce.implicitWidth
+                implicitHeight: atOnce.implicitHeight
 
-                Count {
-                    key: "concurrency"
-                    Accessible.name: qsTr("Reviews at once")
+                SettingsField {
+                    id: atOnce
+
+                    width: parent.width
+                    title: qsTr("Reviews at once")
+
+                    Count {
+                        key: "concurrency"
+                        Accessible.name: qsTr("Reviews at once")
+                    }
                 }
             }
 
-            SettingsField {
-                title: qsTr("Look for pull requests every (minutes)")
+            Item {
+                implicitWidth: lookEvery.implicitWidth
+                implicitHeight: lookEvery.implicitHeight
 
-                Count {
-                    key: "pollMinutes"
-                    Accessible.name: qsTr("Look for pull requests every (minutes)")
+                SettingsField {
+                    id: lookEvery
+
+                    width: parent.width
+                    title: qsTr("Look for pull requests every (minutes)")
+
+                    Count {
+                        key: "pollMinutes"
+                        Accessible.name: qsTr("Look for pull requests every (minutes)")
+                    }
                 }
             }
         }
@@ -847,6 +908,14 @@ ColumnLayout {
                 text: qsTr("Discard changes")
                 enabled: settings.dirty && !settings.saving
                 onClicked: settings.reset()
+            }
+
+            StatusIcon {
+                visible: settings.saving
+                name: "circle-dashed"
+                motion: "spin"
+                size: Theme.icon.sm
+                color: settings.muted
             }
 
             ShellButton {

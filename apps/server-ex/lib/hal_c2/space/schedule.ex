@@ -67,6 +67,8 @@ defmodule HalC2.Space.Schedule do
   """
   def remove(space_id, page_id) do
     with {:ok, _} <- live(space_id, page_id),
+         # Before anything is released: the task must be able to go with it.
+         :ok <- scheduled(ScheduledTasks.changeable()),
          :ok <- has_task(page_id),
          {:ok, page} <- release_page(space_id, page_id),
          {:ok, _} <- scheduled(ScheduledTasks.delete(%{"id" => task_id(page_id)})) do
@@ -231,6 +233,28 @@ defmodule HalC2.Space.Schedule do
     :exit, _ -> :error
   end
 
+  @doc """
+  Shows, on each live page of a Space that has an update, that its task could not be
+  read (`message` says why) and so does not run. Answers what each page now shows, by
+  its task's id: `{page, view}`.
+  """
+  def show_unread(space_id, message) do
+    stopped = %{"nextRunAt" => nil, "lastRunStatus" => "failed", "lastRunError" => message}
+
+    with {:ok, state} <- Space.state(space_id) do
+      for %{"id" => page_id, "schedule" => %{} = view} <- Pages.live(state),
+          page = %{"spaceId" => space_id, "pageId" => page_id},
+          view = Map.merge(view, stopped),
+          show(page, view) == :ok,
+          into: %{},
+          do: {task_id(page_id), {page, view}}
+    else
+      _ -> %{}
+    end
+  catch
+    :exit, _ -> %{}
+  end
+
   @doc "Whether a page's task should run: `:live`, `:held` in the trash, or `:gone`."
   def fate(%{"page" => %{"spaceId" => space_id, "pageId" => page_id}}) do
     with {:ok, state} <- Space.state(space_id),
@@ -268,6 +292,7 @@ defmodule HalC2.Space.Schedule do
 
   defp instruction(_), do: {:error, :invalid, "A page's update needs an instruction."}
 
+  defp scheduled(:ok), do: :ok
   defp scheduled({:ok, _} = ok), do: ok
 
   defp scheduled({:error, %{"message" => "Schedule task not found."}}),

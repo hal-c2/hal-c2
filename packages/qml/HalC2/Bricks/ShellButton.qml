@@ -12,6 +12,8 @@ import HalC2.Shell
 // something else, or names a button that has text.
 // `disabledReason` says why it cannot be pressed: while it is disabled, the tip
 // on hover and what a screen reader adds to its name.
+// `leading` starts the contents at the button's leading edge, for one as wide as
+// a list whose rows it lines up with.
 Button {
     id: control
 
@@ -19,6 +21,7 @@ Button {
     property bool destructive: false
     property bool subtle: false
     property bool chevron: false
+    property bool leading: false
     property string iconName: ""
     property string toolTip: ""
     property string disabledReason: ""
@@ -90,6 +93,7 @@ Button {
             objectName: "contents"
 
             anchors.centerIn: parent
+            anchors.horizontalCenterOffset: control.leading ? -Math.floor((parent.width - width) / 2) : 0
             width: Math.min(parent.width, implicitWidth)
             spacing: 0
 

@@ -320,13 +320,45 @@ fn settings_row(world: &mut World, to: &str, what: &str) -> Outcome<ObjectId> {
     find(world).ok_or_else(|| Failure(format!("no settings row to {to}")))
 }
 
-/// The user opens Settings from home's bar: its list of sections.
+/// The row `id` of home's More sheet, once it can be opened (the route is
+/// the MC's first snapshot away).
+pub fn home_more(world: &mut World, id: &str) -> Outcome {
+    let shown = |world: &World, name: &str| {
+        world
+            .find(name)
+            .is_some_and(|item| world.flag(item, "visible") && world.flag(item, "enabled"))
+    };
+    world.wait_until(
+        |world| shown(world, "homeMore"),
+        |world| {
+            format!(
+                "home's More; the route is {}, the screen says: {}",
+                world.state("route"),
+                screen_texts(world)
+            )
+        },
+    )?;
+    world.touch("homeMore")?;
+    let row = format!("spaceSheetItem:{id}");
+    world.wait_until(
+        |world| shown(world, &row),
+        |world| {
+            format!(
+                "home's More to offer {id}; the screen says: {}",
+                screen_texts(world)
+            )
+        },
+    )?;
+    world.touch(&row)
+}
+
+/// The user opens Settings from home's More: its list of sections.
 fn open_settings_list(world: &mut World) -> Outcome {
     if !world.is_open() {
         world.open()?;
     }
     back_home(world)?;
-    world.touch("settings")?;
+    home_more(world, "settings")?;
     world.wait_until(
         |world| world.find("settingsSections").is_some(),
         |world| format!("the settings; the screen says: {}", screen_texts(world)),
@@ -348,7 +380,7 @@ fn settings_rows(world: &World) -> Vec<(String, ObjectId)> {
     rows.into_inner()
 }
 
-/// The user opens archived threads: home's bar, then Settings' sections.
+/// The user opens archived threads: home's More, then Settings' sections.
 fn open_archive(world: &mut World) -> Outcome {
     if world.state("connection")["phase"] != "connected" {
         pair_with_environment(world, true)?;

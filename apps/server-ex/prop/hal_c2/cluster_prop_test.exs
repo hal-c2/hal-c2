@@ -30,7 +30,9 @@ defmodule HalC2.ClusterPropTest do
 
   The join property runs Auth and Cluster together: a bad proof or certificate does not
   consume the invite, a valid live one admits once, an expired or replayed one admits
-  nobody, and no cluster invite can be exchanged for a client session.
+  nobody, and no cluster invite can be exchanged for a client session. It takes the
+  invite from its link, and `HalC2.Cluster.read_invite/1` is checked on its own: whichever
+  half of a link each part is in, it reads the same, and two values for one are refused.
   """
 
   use ExUnit.Case, async: false
@@ -845,6 +847,54 @@ defmodule HalC2.ClusterPropTest do
     ])
   end
 
+  # --- an invite's link ----------------------------------------------------------
+
+  # Each part goes in the query, the fragment or both, in any order, now and then with a
+  # second value beside it.
+  property "an invite reads the same from either half of its link, and never as one of two",
+    numtests: HalC2.Prop.numtests(200) do
+    forall {token, invite, pin, places, second, seed} <-
+             {secret(), secret(), invite_pin(), vector(3, oneof([:query, :fragment, :both])),
+              oneof([nil, {oneof(~w(token invite fingerprint)), oneof([:query, :fragment])}]),
+              integer(0, 1_000)} do
+      written =
+        for {{name, value}, place} <-
+              Enum.zip([{"token", token}, {"invite", invite}, {"fingerprint", pin}], places),
+            half <- if(place == :both, do: [:query, :fragment], else: [place]),
+            do: {half, {name, value}}
+
+      extra =
+        case second do
+          nil -> []
+          {name, half} -> [{half, {name, "another"}}]
+        end
+
+      halves =
+        (written ++ extra)
+        |> Enum.sort_by(&:erlang.phash2({seed, &1}))
+        |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+
+      link =
+        "https://box.test:3780/" <>
+          half("?", halves[:query]) <> half("#", halves[:fragment])
+
+      expected =
+        if second,
+          do: {:error, :conflicting_link},
+          else: {:ok, "https://box.test:3780", invite, token, pin}
+
+      result = Cluster.read_invite(link)
+      when_fail(result == expected, IO.inspect(%{link: link, result: result}))
+    end
+  end
+
+  defp half(_mark, nil), do: ""
+  defp half(mark, pairs), do: mark <> URI.encode_query(pairs)
+
+  # Never "another", the second value above: it holds a digit.
+  defp secret, do: let(bytes <- binary(8), do: "0" <> Base.url_encode64(bytes, padding: false))
+  defp invite_pin, do: let(bytes <- binary(32), do: Base.encode16(bytes, case: :lower))
+
   # --- joining with a one-time invite ------------------------------------------
 
   property "a cluster invite admits only its certificate's entry, once and before expiry",
@@ -872,10 +922,10 @@ defmodule HalC2.ClusterPropTest do
           "version" => HalC2.Upgrade.version()
         }
 
-        {:ok, %{"id" => invite, "credential" => token}} = HalC2.Auth.create_cluster_invite()
+        {:ok, %{"link" => link}} = Cluster.invite(%{"baseUrl" => "http://inviter.test:3780"})
+        {:ok, _base, invite, token, own_pin} = Cluster.read_invite(link)
         {:ok, request, private} = HalC2.Cluster.Join.challenge(invite)
         {:ok, answer} = Cluster.join_challenge(request)
-        own_pin = :sys.get_state(Cluster).fingerprint
 
         {:ok, admission} =
           HalC2.Cluster.Join.seal(request, answer, token, own_pin, entry, cert, key, private)

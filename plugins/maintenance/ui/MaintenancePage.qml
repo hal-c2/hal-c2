@@ -148,6 +148,14 @@ Item {
                 Layout.fillWidth: true
                 spacing: 8
 
+                StatusIcon {
+                    visible: page.maintenance === null && page.environment.length > 0
+                    name: "circle-dashed"
+                    motion: "pulse"
+                    size: Theme.icon.sm
+                    color: page.muted
+                }
+
                 Text {
                     objectName: "maintenanceFollowing"
                     Layout.fillWidth: true
@@ -255,7 +263,7 @@ Item {
                 objectName: "maintenanceRuns"
                 model: page.runs
 
-                delegate: ColumnLayout {
+                delegate: Column {
                     id: run
 
                     required property var modelData
@@ -267,8 +275,14 @@ Item {
                     spacing: 4
 
                     RowLayout {
-                        Layout.fillWidth: true
+                        width: parent.width
                         spacing: 8
+
+                        StatusIcon {
+                            visible: run.status === "running" || run.status === "publishing"
+                            agentState: "working"
+                            size: Theme.icon.sm
+                        }
 
                         Text {
                             Layout.fillWidth: true
@@ -340,7 +354,7 @@ Item {
 
                     Text {
                         objectName: "maintenanceStatus:" + run.modelData.id
-                        Layout.fillWidth: true
+                        width: parent.width
                         text: {
                             const parts = [page.runStatus(run.modelData), run.modelData.mode === "report" ? qsTr("report only") : run.modelData.branch ?? ""];
                             if (run.modelData.trigger === "scheduled")
@@ -354,7 +368,7 @@ Item {
 
                     Text {
                         objectName: "maintenanceSummary:" + run.modelData.id
-                        Layout.fillWidth: true
+                        width: parent.width
                         visible: text.length > 0
                         text: run.modelData.report?.summary ?? ""
                         color: page.foreground
@@ -364,7 +378,7 @@ Item {
 
                     Text {
                         objectName: "maintenanceCategories:" + run.modelData.id
-                        Layout.fillWidth: true
+                        width: parent.width
                         visible: text.length > 0
                         text: page.categoryLines(run.modelData).join("\n")
                         color: page.muted
@@ -374,7 +388,7 @@ Item {
 
                     Text {
                         objectName: "maintenanceRunProblem:" + run.modelData.id
-                        Layout.fillWidth: true
+                        width: parent.width
                         visible: text.length > 0
                         text: run.problem
                         color: run.status === "skipped" ? page.muted : page.errorColor
