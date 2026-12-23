@@ -287,6 +287,53 @@ defmodule HalC2.Environment do
     end
   end
 
+  @doc """
+  The providers of project `project_id` (`HalC2.Settings.providers_for/1`) for work given
+  to `targets`, each the `target` of an agent's tool: a `providerInstanceId`, else a
+  `driverKind`, else the caller's own instance `inherited`. A failed provider they name is
+  probed once more first, since the user may have mended it after the probe it is known
+  by. A target a working provider takes probes nothing.
+  """
+  def providers_for_targets(project_id, targets, inherited) do
+    providers = HalC2.Settings.providers_for(project_id)
+
+    case Enum.uniq(Enum.flat_map(targets, &failed(providers, &1 || %{}, inherited))) do
+      [] ->
+        providers
+
+      ids ->
+        codex = Enum.filter(ids, &HalC2.Settings.known_instance?(&1, "codex"))
+        # Before Codex's check too: its CLI may be one that was passed over.
+        HalC2.ProviderCli.forget()
+        if codex != [], do: HalC2.Codex.Provider.load(codex)
+        probe(ids -- codex, false)
+        HalC2.Settings.providers_for(project_id)
+    end
+  end
+
+  defp failed(providers, target, inherited) do
+    named =
+      case target do
+        %{"providerInstanceId" => id} when is_binary(id) ->
+          Enum.filter(providers, &(&1["instanceId"] == id))
+
+        %{"driverKind" => driver} when is_binary(driver) ->
+          Enum.filter(providers, &(&1["driver"] == driver and &1["enabled"] != false))
+
+        _ ->
+          Enum.filter(providers, &(&1["instanceId"] == inherited))
+      end
+
+    if Enum.all?(named, &failed?/1), do: Enum.map(named, & &1["instanceId"]), else: []
+  end
+
+  # Not one that is switched off or signed out: a probe mends neither.
+  defp failed?(provider) do
+    provider["enabled"] != false and
+      get_in(provider, ["auth", "status"]) != "unauthenticated" and
+      (provider["installed"] == false or provider["status"] == "error")
+  end
+
   # Agents are probed apart, so one slow agent does not hold up the others.
   defp probe(ids, models?) do
     # A CLI that was passed over may have been mended since.

@@ -9,6 +9,7 @@ defmodule HalC2.Mcp.Tools.Threads do
   # Threads one create_threads call may hold.
   @max_batch_threads 20
   @capability_models 25
+  @short_list 8
   @runtime_modes ~w(approval-required auto-accept-edits auto full-access)
 
   import HalC2.Mcp.Tools,
@@ -125,7 +126,14 @@ defmodule HalC2.Mcp.Tools.Threads do
     with :ok <- live(caller),
          :ok <- batch_size(args["threads"]) do
       parent = thread(me["id"])
-      providers = HalC2.Settings.providers_for((parent || me)["projectId"])
+
+      providers =
+        HalC2.Environment.providers_for_targets(
+          (parent || me)["projectId"],
+          Enum.map(args["threads"], & &1["target"]),
+          get_in(parent || me, ["modelSelection", "instanceId"])
+        )
+
       key = args["clientRequestId"] || HalC2.Environment.uuid4()
 
       args["threads"]
@@ -419,8 +427,10 @@ defmodule HalC2.Mcp.Tools.Threads do
                 args,
                 options?,
                 only != nil,
-                get_in(parent, ["modelSelection", "model"]),
-                ModelPreferences.hidden(settings, provider["instanceId"])
+                if(provider["instanceId"] == get_in(parent, ["modelSelection", "instanceId"]),
+                  do: get_in(parent, ["modelSelection", "model"])
+                ),
+                ModelPreferences.of(settings, provider["instanceId"])
               ),
             not (narrowed? and entry["modelCount"] == 0),
             do: entry
@@ -787,30 +797,40 @@ defmodule HalC2.Mcp.Tools.Threads do
          do: nil
   end
 
-  # One provider's entry in orchestrator_capabilities, narrowed by the call's arguments.
-  # Legacy models stay out of the default list, counted apart; a search, a model id or
-  # the provider's full list still finds them. Models the user hid from the pickers
-  # (`hidden`) are left out altogether, but for one they added or the caller runs on.
-  defp capabilities_provider(provider, args, options?, all?, own, hidden) do
+  # One provider's entry in orchestrator_capabilities, narrowed by the call's arguments,
+  # its models in the user's order (`preferences`, `ModelPreferences.of/2`). A catalog of
+  # more than @capability_models shows its first @short_list current models and those the
+  # user or the caller chose; a shorter one shows every current model. Legacy models stay
+  # out of the default list, counted apart; a search, a model id or the provider's full
+  # list still finds them. Models the user hid from the pickers are left out altogether,
+  # but for a chosen one.
+  defp capabilities_provider(provider, args, options?, all?, own, preferences) do
     constraints = constraints(provider)
     models = provider["models"] || []
     wanted = if is_binary(args["model"]), do: args["model"]
 
-    candidates =
-      Enum.filter(
-        models,
-        &((wanted == nil or &1["slug"] == wanted) and
-            (&1["slug"] not in hidden or &1["isCustom"] == true or &1["slug"] == own))
-      )
+    chosen? =
+      &(&1["isCustom"] == true or &1["slug"] == own or &1["slug"] in preferences.favorites)
 
-    current? = &(all? or wanted != nil or not legacy?(&1, own))
+    legacy? = &(&1["isLegacy"] == true and not chosen?.(&1))
+    place = preferences.order |> Enum.with_index() |> Map.new()
+
+    candidates =
+      models
+      |> Enum.filter(
+        &((wanted == nil or &1["slug"] == wanted) and
+            (&1["slug"] not in preferences.hidden or chosen?.(&1)))
+      )
+      |> Enum.sort_by(&Map.get(place, &1["slug"], map_size(place)))
+
+    current? = &(all? or wanted != nil or not legacy?.(&1))
     matching = search(candidates, provider, args["query"], current?)
 
     # What the listing left out: legacy models the query matched that `matching` dropped.
     legacy =
       Enum.filter(
         search(candidates, provider, args["query"], fn _ -> true end) -- matching,
-        &legacy?(&1, own)
+        legacy?
       )
 
     listed =
@@ -818,8 +838,12 @@ defmodule HalC2.Mcp.Tools.Threads do
         all? or wanted ->
           matching
 
+        is_binary(args["query"]) or length(matching) <= @capability_models ->
+          Enum.take(matching, @capability_models)
+
         true ->
-          matching |> Enum.sort_by(&(&1["isDefault"] != true)) |> Enum.take(@capability_models)
+          first = matching |> Enum.reject(&(&1["isLegacy"] == true)) |> Enum.take(@short_list)
+          matching |> Enum.filter(&(chosen?.(&1) or &1 in first)) |> Enum.take(@capability_models)
       end
 
     %{
@@ -849,10 +873,6 @@ defmodule HalC2.Mcp.Tools.Threads do
       "constraints" => constraints
     }
   end
-
-  # A legacy model the user added or the caller runs on is one they chose.
-  defp legacy?(model, own),
-    do: model["isLegacy"] == true and model["isCustom"] != true and model["slug"] != own
 
   @doc """
   The models of `provider` a capabilities `query` finds, in order. Each word must be in

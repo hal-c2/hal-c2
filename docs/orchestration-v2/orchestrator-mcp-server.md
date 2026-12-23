@@ -35,8 +35,9 @@ transport, answered with plain JSON):
 http://127.0.0.1:<server-port>/mcp
 ```
 
-The provider-visible server key is `hal-c2`. Follow-up requests must send
-`mcp-protocol-version: 2025-06-18`.
+The provider-visible server key is `hal-c2`. A client that sent `initialize` sends
+`mcp-protocol-version: 2025-06-18` on its follow-up requests. A client on MCP 2026-07-28 sends no
+`initialize`: each request names its version in `_meta` and in the headers.
 
 When a provider session opens, `HalC2.Mcp.for_agent/2` hands the runtime a bearer credential for
 the HAL-C2 thread and the concrete provider instance, so every tool call acts as the thread that
@@ -102,6 +103,10 @@ Returns:
 - registered provider instances and advertised models;
 - whether each provider can run a child task; and
 - feature flags for polling, cancellation, and batch thread creation.
+
+A provider with more than 25 models lists its first 8 current ones in the user's order, plus
+favourites, custom models and the caller's own; the counts say how many were left out, and any
+model of the catalog can still be delegated to.
 
 Unavailable providers include model-visible constraints such as disabled state, missing executable, or missing authentication.
 

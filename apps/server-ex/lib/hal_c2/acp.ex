@@ -1576,6 +1576,21 @@ defmodule HalC2.Acp do
     :exit, _ -> {:error, :antigravity_health_failed}
   end
 
+  # Whether an OpenCode `model` is deprecated or `siblings`, the models of its provider,
+  # have a newer release of its family that is not: a server lists every release.
+  defp superseded?(%{"status" => "deprecated"}, _siblings), do: true
+
+  defp superseded?(%{"family" => family, "release_date" => released}, siblings)
+       when is_binary(family) and family != "" and is_binary(released) and released != "" do
+    Enum.any?(
+      siblings,
+      &(&1["family"] == family and &1["status"] != "deprecated" and
+          is_binary(&1["release_date"]) and &1["release_date"] > released)
+    )
+  end
+
+  defp superseded?(_model, _siblings), do: false
+
   # An OpenCode server run elsewhere (`serverUrl`, with `serverPassword` as the
   # `opencode` user's basic auth): its connected providers' models and its
   # failures explained.
@@ -1596,6 +1611,7 @@ defmodule HalC2.Acp do
               "slug" => "#{provider}/#{model["id"] || model_id}",
               "name" => String.trim(model["name"]),
               "isCustom" => false,
+              "isLegacy" => superseded?(model, Map.values(entry["models"])),
               "capabilities" => nil,
               # A provider the list cannot name (or names with nothing) bills
               # under its own id, until it is named.
