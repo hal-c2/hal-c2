@@ -4527,10 +4527,15 @@ Red"} <- StreamState.get(state, "message")[message],
   end
 
   step "the connection to Codex is closed", context do
-    World.await_value(context, @thread, fn _state ->
-      {_pid, runtime} = World.codex_runtime(context, @thread)
-      runtime.conn == nil
-    end)
+    World.await_runtime(
+      context,
+      @thread,
+      fn -> World.codex_runtime_pid(context, @thread) end,
+      fn _state ->
+        {_pid, runtime} = World.codex_runtime(context, @thread)
+        runtime.conn == nil
+      end
+    )
 
     context
   end
@@ -5094,10 +5099,15 @@ Red"} <- StreamState.get(state, "message")[message],
   end
 
   step "the MC stops waiting on it without answering Codex", context do
-    World.await_value(context, @thread, fn _state ->
-      {_pid, runtime} = World.codex_runtime(context, @thread)
-      runtime.requests == %{}
-    end)
+    World.await_runtime(
+      context,
+      @thread,
+      fn -> World.codex_runtime_pid(context, @thread) end,
+      fn _state ->
+        {_pid, runtime} = World.codex_runtime(context, @thread)
+        runtime.requests == %{}
+      end
+    )
 
     request =
       StreamState.get(World.stream(context, @thread), "runtime-request")[context.request["id"]]

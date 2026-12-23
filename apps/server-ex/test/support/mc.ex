@@ -3782,8 +3782,15 @@ defmodule HalC2.Test.Mc.World do
   state holds the app-server connection (`conn`) and the active `turn`.
   """
   def codex_runtime(context, title) do
+    pid = codex_runtime_pid(context, title)
+    # It may be ending its app-server, a real process.
+    {pid, :sys.get_state(pid, HalC2.Test.Wait.ms())}
+  end
+
+  @doc "The pid of the thread's Codex runtime, for `await_runtime/4`."
+  def codex_runtime_pid(context, title) do
     [{pid, _}] = Registry.lookup(HalC2.Codex.Registry, thread_id(context, title))
-    {pid, :sys.get_state(pid)}
+    pid
   end
 
   @doc """
@@ -4178,14 +4185,65 @@ defmodule HalC2.Test.Mc.World do
   on each change of the stream (the test process subscribes); returns that value.
   Fails after `timeout` ms naming `fun` and the last value it returned.
   """
-  def await_value(context, title, fun, timeout \\ 5_000) do
+  def await_value(context, title, fun, timeout \\ 5_000),
+    do: await_value(context, title, fn -> nil end, fun, timeout)
+
+  @doc """
+  `await_value/4` for a `fun` that reads what a process holds and may write to no stream
+  (that Claude started the prompt, say): `fun` is also asked again after each message
+  handled by the process `find` returns the pid of (nil while there is none). Waiting for
+  the stream alone misses a change that comes after the stream's last one.
+  """
+  def await_runtime(context, title, find, fun),
+    do: await_value(context, title, find, fun, HalC2.Test.Wait.ms())
+
+  defp await_value(context, title, find, fun, timeout) do
     id = thread_id(context, title)
     subscribe!(id)
     deadline = System.monotonic_time(:millisecond) + timeout
-    await_value_loop(%{id: id, title: title, fun: fun, timeout: timeout}, deadline)
+    wait = %{id: id, title: title, find: find, fun: fun, timeout: timeout}
+    result = await_value_loop(wait, deadline)
+    unwatch_handled(find.(), id)
+    result
+  end
+
+  # Tells this process of each message `pid` has handled, once however often it is asked.
+  defp watch_handled(nil, _id), do: :ok
+
+  defp watch_handled(pid, id) do
+    test = self()
+
+    # `:in` comes before the message is handled, when asking would only wait for that.
+    tell = fn told, event, _ ->
+      if not match?({:in, _}, event), do: send(test, {:runtime_handled, id})
+      told
+    end
+
+    :sys.install(pid, {{__MODULE__, test, id}, tell, nil}, HalC2.Test.Wait.ms())
+  catch
+    # It ended; the next one is found at the next look.
+    :exit, {reason, _} when reason != :timeout -> :ok
+  end
+
+  defp unwatch_handled(nil, _id), do: :ok
+
+  defp unwatch_handled(pid, id) do
+    :sys.remove(pid, {__MODULE__, self(), id}, HalC2.Test.Wait.ms())
+    drain_handled(id)
+  catch
+    :exit, {reason, _} when reason != :timeout -> :ok
+  end
+
+  defp drain_handled(id) do
+    receive do
+      {:runtime_handled, ^id} -> drain_handled(id)
+    after
+      0 -> :ok
+    end
   end
 
   defp await_value_loop(wait, deadline) do
+    watch_handled(wait.find.(), wait.id)
     state = HalC2.Streams.Server.state(HalC2.Streams.ensure(wait.id))
 
     case wait.fun.(state) do
@@ -4199,6 +4257,10 @@ defmodule HalC2.Test.Mc.World do
           {:hal_c2_stream, ^id, _} ->
             # Every change already queued is in the state read next.
             drain_stream_notices(id)
+            await_value_loop(wait, deadline)
+
+          {:runtime_handled, ^id} ->
+            drain_handled(id)
             await_value_loop(wait, deadline)
         after
           max(deadline - System.monotonic_time(:millisecond), 0) ->

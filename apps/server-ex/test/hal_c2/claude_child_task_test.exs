@@ -35,14 +35,14 @@ defmodule HalC2.ClaudeChildTaskTest do
   # continuation's prompt.
   test "a restart's continuation runs to its own answer", %{context: context} do
     context = delegate(context, "start and wait")
-    World.await_value(context, "child", fn _ -> prompt_started?(context) end)
+    await_prompt(context)
 
     World.put_os_env("FAKE_CLAUDE_ORPHANED", "task-old-1")
     World.put_os_env("FAKE_CLAUDE_ORPHANED_SILENT", "1")
     context = %{context | mc: Mc.restart(context.mc), clients: %{}}
 
     # The continuation's turn started, or its run is over already.
-    World.await_value(context, "child", fn state ->
+    World.await_runtime(context, "child", fn -> find_runtime(context) end, fn state ->
       run = Enum.find(StreamState.list(state, "run"), &(&1["ordinal"] == 2))
       run != nil and (run["completedAt"] != nil or prompt_started?(context))
     end)
@@ -60,7 +60,7 @@ defmodule HalC2.ClaudeChildTaskTest do
   describe "background commands that end together" do
     setup %{context: context} do
       context = delegate(context, "start and wait")
-      World.await_value(context, "child", fn _ -> prompt_started?(context) end)
+      await_prompt(context)
       says(context, launch("build") ++ launch("tests"))
       says(context, [text("They are running"), own_result(context, "They are running")])
       World.await_runs(context, "child", ["completed"])
@@ -77,7 +77,10 @@ defmodule HalC2.ClaudeChildTaskTest do
         says(context, [notice("build"), notice("tests"), init(), empty_turn()])
 
         # A run for the empty turn, had it one, is over.
-        World.await_value(context, "child", fn _ -> runtime(context).wake == nil end)
+        World.await_runtime(context, "child", fn -> find_runtime(context) end, fn _ ->
+          runtime(context).wake == nil
+        end)
+
         World.await_runs(context, "child", ["completed"])
         assert task(context)["status"] == "running"
 
@@ -155,7 +158,7 @@ defmodule HalC2.ClaudeChildTaskTest do
   describe "a background command that ends as the turn does" do
     setup %{context: context} do
       context = delegate(context, "start and wait")
-      World.await_value(context, "child", fn _ -> prompt_started?(context) end)
+      await_prompt(context)
 
       says(context, [activity("running"), requesting()] ++ launch("build"))
       says(context, [requesting(), notice("build"), text("The build is running")])
@@ -190,7 +193,7 @@ defmodule HalC2.ClaudeChildTaskTest do
   describe "a turn that ends with its command's notice due" do
     setup %{context: context} do
       context = delegate(context, "start and wait")
-      World.await_value(context, "child", fn _ -> prompt_started?(context) end)
+      await_prompt(context)
       says(context, [activity("running"), requesting()] ++ launch("build"))
       says(context, [requesting(), notice("build")])
       {:ok, context: context}
@@ -327,8 +330,15 @@ defmodule HalC2.ClaudeChildTaskTest do
   defp runtime(context), do: :sys.get_state(runtime_pid(context))
 
   defp runtime_pid(context) do
-    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, "child"))
+    assert pid = find_runtime(context)
     pid
+  end
+
+  defp find_runtime(context) do
+    case Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, "child")) do
+      [{pid, _}] -> pid
+      [] -> nil
+    end
   end
 
   # The child's CLI sends `messages`, which its runtime has handled on return.
@@ -412,10 +422,14 @@ defmodule HalC2.ClaudeChildTaskTest do
     }
   end
 
+  defp await_prompt(context) do
+    World.await_runtime(context, "child", fn -> find_runtime(context) end, fn _ ->
+      prompt_started?(context)
+    end)
+  end
+
   defp prompt_started?(context) do
-    case Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, "child")) do
-      [{pid, _}] -> match?(%{turn: %{prompt: %{started: true}}}, :sys.get_state(pid))
-      [] -> false
-    end
+    pid = find_runtime(context)
+    pid != nil and match?(%{turn: %{prompt: %{started: true}}}, :sys.get_state(pid))
   end
 end
