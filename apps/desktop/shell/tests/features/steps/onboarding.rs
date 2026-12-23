@@ -1384,6 +1384,15 @@ pub fn register(steps: &mut Steps) {
                 left >= 0.0 && top >= 0.0 && right <= width && bottom <= height,
                 "the card is ({left}, {top}) to ({right}, {bottom}) in {width} by {height}"
             );
+            // The window's own buttons stand over the wizard, clear of the card.
+            if let Some(buttons) = brick.find_visible(world, "windowButtons")? {
+                let from = brick.at(world, buttons, 0.0, 0.0)?;
+                let to = brick.at(world, buttons, 1.0, 1.0)?;
+                expect!(
+                    to.1 <= top || from.0 >= right,
+                    "the window buttons are {from:?} to {to:?} over a card ({left}, {top}) to ({right}, {bottom})"
+                );
+            }
             for name in ["onboardingStepTitle", "onboardingSkip", "onboardingImport"] {
                 let Some(item) = brick.find_visible(world, name)? else {
                     fail!("{name} does not show");
