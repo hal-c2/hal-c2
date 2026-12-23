@@ -1539,9 +1539,9 @@ defmodule HalC2.Codex.ThreadRuntime do
           "thread",
           ids.thread,
           &Map.put(&1, "activeProviderThreadId", ids.provider_thread)
-        ),
+        )
         # Codex answering `turn/start` took the prompt.
-        confirmed(stream, ids)
+        | confirmed(stream, ids)
       ] ++ Orchestration.run_taken(stream, ids.run)
     end)
     |> case do

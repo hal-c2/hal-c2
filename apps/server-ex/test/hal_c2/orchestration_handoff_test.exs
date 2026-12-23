@@ -865,10 +865,10 @@ defmodule HalC2.Orchestration.HandoffTest do
     ])
   end
 
-  defp plan(state, message) do
+  defp plan(state, message, run \\ "run-2") do
     ids = %{
       driver: "claudeAgent",
-      run: "run-2",
+      run: run,
       message: message,
       thread: "t",
       provider_thread: "pt"
@@ -884,20 +884,52 @@ defmodule HalC2.Orchestration.HandoffTest do
     )
   end
 
-  defp consumes_note?(changes),
-    do: Enum.any?(changes, &match?({"thread", "t", %{"u" => ["restartNote"]}}, &1))
+  # The run takes the note: the thread drops it once the provider confirms the run.
+  defp takes_note?(state, changes) do
+    state = applied(state, changes)
+    ids = %{run: "run-2", thread: "t", provider_thread: "pt"}
+    state = applied(state, HalC2.Orchestration.TurnWriter.confirmed(state, ids))
+    HalC2.StreamState.get(state, "thread")["t"] == %{"id" => "t"}
+  end
+
+  defp applied(state, changes) do
+    for {kind, id, patch} <- changes, reduce: state do
+      state ->
+        event = %{seq: state.seq + 1, kind: kind, entity: id, patch: patch}
+        HalC2.StreamState.apply_event(state, event)
+    end
+  end
+
+  # A provider may never take the run's prompt: it could not be started, or never
+  # started a turn for it.
+  test "a restart's note is said again until the provider confirms a run that carried it" do
+    first = plan(noted(), "message:user-2", "run-2")
+    state = applied(noted(), first.changes)
+
+    again = plan(state, "message:user-3", "run-3")
+    assert again.context =~ "<server_restart>\nThe server stopped and ended `npm run dev`."
+    state = applied(state, again.changes)
+
+    # The run before confirming late is not this one's.
+    ids = %{run: "run-2", thread: "t", provider_thread: "pt"}
+    assert HalC2.Orchestration.TurnWriter.confirmed(state, ids) == []
+
+    confirmed = HalC2.Orchestration.TurnWriter.confirmed(state, %{ids | run: "run-3"})
+    after_it = plan(applied(state, confirmed), "message:user-4", "run-4")
+    refute (after_it.context || "") =~ "<server_restart>"
+  end
 
   test "the user's next turn after a restart hears its note, and takes it" do
     plan = plan(noted(), "message:user-2")
     assert plan.context =~ "<server_restart>\nThe server stopped and ended `npm run dev`."
-    assert consumes_note?(plan.changes)
+    assert takes_note?(noted(), plan.changes)
   end
 
   # The continuation says what the restart ended itself; one never sent leaves the note.
   test "the restart's own continuation takes its note without repeating it" do
     plan = plan(noted(), "message:restart-continuation:run-1")
     refute (plan.context || "") =~ "<server_restart>"
-    assert consumes_note?(plan.changes)
+    assert takes_note?(noted(), plan.changes)
   end
 
   defp fresh_session(state) do
@@ -947,7 +979,7 @@ defmodule HalC2.Orchestration.HandoffTest do
   # A fresh session would otherwise leave them pending, and its task's later runs are
   # all fresh sessions too.
   test "a fresh session after a restart or a move takes its note as any run does" do
-    assert consumes_note?(fresh_session(noted()).changes)
+    assert takes_note?(noted(), fresh_session(noted()).changes)
 
     moved =
       state([

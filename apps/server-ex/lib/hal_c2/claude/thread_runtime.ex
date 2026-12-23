@@ -3280,7 +3280,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
       # Claude took the prompt.
       "started" ->
-        commit(state, &[confirmed(&1, state.turn.ids)])
+        commit(state, &confirmed(&1, state.turn.ids))
         put_in(state.turn.prompt, %{prompt | started: true})
 
       # Claude ended the prompt without running it; a cancelled one is a stop, which

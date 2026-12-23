@@ -934,7 +934,7 @@ defmodule HalC2.Muse.ThreadRuntime do
 
   # Muse took the prompt: `turn/start` answers a queued one too.
   defp notification("turn/started", %{"turnId" => id}, state) when id == state.native do
-    commit(state, &[confirmed(&1, state.turn.ids)])
+    commit(state, &confirmed(&1, state.turn.ids))
     state
   end
 
