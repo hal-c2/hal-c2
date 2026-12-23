@@ -359,8 +359,6 @@ Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/storage_clea
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/subprocess/orphans.ex | path
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/subprocess/orphans.ex | path
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/subprocess/orphans.ex | path
-Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/subprocess/orphans.ex | path
-Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/subprocess/orphans.ex | path
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/subprocess/orphans.ex | tmp
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/subprocess/orphans.ex | tmp
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/terminal.ex | path

@@ -64,7 +64,7 @@ defmodule HalC2.Subprocess.Orphans do
   the program but leave its background commands with no leader to check the group
   against, and macOS has none. A thread's provider program is outside the records: it
   outlives the MC on purpose (`HalC2.Subprocess.Durable`), and they only track the
-  helper connecting the MC to it. It has a mark of its own, for `sweep_group/3`.
+  helper connecting the MC to it. It has a mark of its own, for `sweep_group/4`.
 
   macOS reads processes with `ps` and kills with BSD `kill`; no test runs there but
   the one of how `ps` output is read. Windows has neither `/proc` nor `ps`, so an MC
@@ -1147,6 +1147,7 @@ defmodule HalC2.Subprocess.Orphans do
   next boot. `since`, the program's start time (`started/1`), spares a sweep of `:any`
   reading what is older. Nothing is signalled on macOS.
   """
+  @sweep_ms 60_000
   # In a process of its own: the kill helper's port would leave its exit in the mailbox
   # of a caller that traps exits.
   def sweep_group(path, group, mark, since \\ nil) do
@@ -1155,6 +1156,12 @@ defmodule HalC2.Subprocess.Orphans do
     receive do
       {:DOWN, ^ref, :process, ^runner, {:swept, outcome}} -> outcome
       {:DOWN, ^ref, :process, ^runner, _crash} -> :kept
+    after
+      # Its rounds end well before this, even on a machine too busy to read `/proc` fast.
+      @sweep_ms ->
+        Process.demonitor(ref, [:flush])
+        Process.exit(runner, :kill)
+        :kept
     end
   end
 

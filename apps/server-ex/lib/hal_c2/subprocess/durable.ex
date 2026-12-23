@@ -1094,8 +1094,8 @@ defmodule HalC2.Subprocess.Durable do
 
   # What the program left outlives it, a dev server say, and with the dir gone nothing
   # could name it: what is in its group, and for one without a scope, which would have
-  # held it, also what moved to a group of its own (upstream #34505). A dir whose commands could not all be killed stays, so
-  # the next boot's `survivors/0` comes here again.
+  # held it, also what moved to a group of its own (upstream #34505). A dir whose commands
+  # could not all be killed stays, so the next boot's `survivors/0` comes here again.
   defp remove(dir) do
     forget(dir)
 
