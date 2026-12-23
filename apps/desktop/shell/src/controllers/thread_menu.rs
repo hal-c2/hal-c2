@@ -1,6 +1,8 @@
 //! desktop-qt's ThreadMenuController: a thread's action menu, from its
 //! sidebar row (`thread.menu {key, x, y}`) and from the header's title
-//! (`workspace.titleMenu {x, y}`, the route's thread, or its draft's menu).
+//! (`workspace.titleMenu {x, y, panels?}`, the route's thread, or its draft's
+//! menu; `panels` are the kinds of `rightPanel.add` the phone's bar has no
+//! room for, which the menu then opens).
 //! Items are the thread's actions, plus Fork and Move to another machine
 //! (and Force stop on the open thread while the agent ignores its Stop);
 //! the environment's capabilities leave items out and an offline
@@ -57,6 +59,18 @@ pub const PROJECT_SETTINGS_COMMAND: &str = "projectSettings.open";
 pub const MOVE: &str = "thread.move";
 /// The palette's menu of the projects a move may go into; never listed.
 const MOVE_PROJECT: &str = "thread.move.project";
+/// The panels the menu can open, as (item, `rightPanel.add` kind, label, icon):
+/// the phone's bar names them the same.
+const PANELS: [(&str, &str, &str, &str); 3] = [
+    ("panel-files", "files", "Files", "files"),
+    ("panel-diff", "diff", "Diff", "file-diff"),
+    (
+        "panel-pull-requests",
+        "pull-requests",
+        "Pull requests",
+        "git-pull-request",
+    ),
+];
 /// The settings page for projects.
 const PROJECT_SETTINGS: &str = "/settings/projects";
 
@@ -439,7 +453,7 @@ impl Controller for ThreadMenu {
             .unwrap_or_default()
             .to_owned();
         match action {
-            "thread.menu" => open(engine, &key, x, y, false),
+            "thread.menu" => open(engine, &key, x, y, false, &[]),
             "thread.unpin" => {
                 unpin(engine, &key);
                 true
@@ -449,7 +463,12 @@ impl Controller for ThreadMenu {
                     return true;
                 };
                 if place.draft_id.is_empty() {
-                    open(engine, &place.thread_key(), x, y, true);
+                    let panels: Vec<&str> = payload
+                        .get("panels")
+                        .and_then(Json::as_array)
+                        .map(|kinds| kinds.iter().filter_map(Json::as_str).collect())
+                        .unwrap_or_default();
+                    open(engine, &place.thread_key(), x, y, true, &panels);
                 } else {
                     Bridge::of(engine).dispatch(
                         engine,
@@ -670,8 +689,9 @@ fn route_thread(engine: &Engine) -> String {
 }
 
 /// Opens the menu of the thread `key` at window coordinates; false when the
-/// shell does not know the thread. `header` leaves out the project filter.
-pub fn open(engine: &Engine, key: &str, x: f64, y: f64, header: bool) -> bool {
+/// shell does not know the thread. `header` leaves out the project filter;
+/// `panels` are the open thread's panels the menu opens, ahead of its actions.
+pub fn open(engine: &Engine, key: &str, x: f64, y: f64, header: bool, panels: &[&str]) -> bool {
     let Some(thread) = thread(engine, key) else {
         return false;
     };
@@ -699,6 +719,11 @@ pub fn open(engine: &Engine, key: &str, x: f64, y: f64, header: bool) -> bool {
         }
         items.push(item);
     };
+    for (id, kind, label, icon) in PANELS {
+        if panels.contains(&kind) {
+            add(item(id, label, icon), false);
+        }
+    }
     if let Some(branch) = &thread.branch {
         add(
             item(
@@ -1095,6 +1120,13 @@ fn choose(engine: &Engine, key: &str, presets: &[SnoozePreset], id: &str, x: f64
     let Some(thread) = thread(engine, key) else {
         return;
     };
+    if let Some((_, kind, ..)) = PANELS.iter().find(|panel| panel.0 == id) {
+        // The panel is the open thread's, whichever that is by now.
+        if route_thread(engine) == key {
+            Bridge::of(engine).dispatch(engine, "rightPanel.add", json!({"kind": kind}));
+        }
+        return;
+    }
     match id {
         sidebar::CUSTOM_SNOOZE => {
             let keys = vec![key.to_owned()];

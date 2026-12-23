@@ -88,6 +88,7 @@ connections/connection-health.feature:An expiring credential does not close*
 connections/connection-health.feature:A failed renewal affects only its request*
 connections/connection-health.feature:A host slow to describe the user's session*
 connections/connection-health.feature:A search does not wait on an environment that is retrying*
+mobile/accessibility.feature:A thread's title and its panels stay in reach*
 mobile/home-and-thread-list.feature
 mobile/review-and-diffs.feature
 mobile/composer.feature

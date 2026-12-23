@@ -2,15 +2,15 @@
 //! touch on it opens (mobile-qt's ThreadSteps and ComposerSteps' "the
 //! user is in the thread"), on the MC the scenario paired with.
 
-use ljos::prelude::ObjectId;
+use ljos::prelude::{ObjectId, Value};
 use serde_json::{Value as Json, json};
 
-use crate::expect;
 use crate::harness::{Outcome, Q, Steps, show};
-use crate::phone::PhoneWorld;
 use crate::phone::pairing::{pair_with_environment, thread_list};
+use crate::phone::{PHONE, PhoneWorld, set_size};
 use crate::steps::stream::FakeStreams;
 use crate::world::World;
+use crate::{expect, fail};
 
 fn screen_texts(world: &World) -> String {
     world.texts().join(" | ")
@@ -123,6 +123,53 @@ pub fn editor(world: &mut World) -> Outcome<ObjectId> {
     world.item("input")
 }
 
+/// The user opens the thread's `panel` ("diff", "files" or
+/// "pull-requests"): by its button on the bar, or from the thread's menu when
+/// the bar has no room for it.
+pub fn open_panel(world: &mut World, panel: &str) -> Outcome {
+    let button = match panel {
+        "diff" => "openDiff",
+        "files" => "openFiles",
+        _ => "openPullRequests",
+    };
+    let on_bar = world
+        .find(button)
+        .is_some_and(|button| world.flag(button, "visible"));
+    if on_bar {
+        return world.touch(button);
+    }
+    open_from_menu(world, panel)
+}
+
+fn open_from_menu(world: &mut World, panel: &str) -> Outcome {
+    let item = format!("mobileMenuItem:panel-{panel}");
+    world.touch("threadMenu")?;
+    world.wait_until(
+        |world| world.find(&item).is_some(),
+        |world| {
+            format!(
+                "{panel} in the thread's menu; it is {}",
+                show(&world.state("menu"))
+            )
+        },
+    )?;
+    world.touch(&item)
+}
+
+/// Where `item` starts and ends across the window.
+fn across(world: &World, item: ObjectId) -> Outcome<(f64, f64)> {
+    let engine = world.engine();
+    let width = engine.read_by_name(item, "width").to_number();
+    match engine.invoke_by_name(
+        item,
+        "mapToItem",
+        &[Value::Null, Value::from(0.0), Value::from(0.0)],
+    ) {
+        Ok(Value::Point(point)) => Ok((point.x, point.x + width)),
+        other => fail!("no place for the item: {other:?}"),
+    }
+}
+
 /// Paired, then in the thread titled `title`: the thread the scenario is
 /// about.
 pub fn be_in_thread(world: &mut World, title: &str) -> Outcome {
@@ -137,6 +184,18 @@ pub fn be_in_thread(world: &mut World, title: &str) -> Outcome {
     fake.thread = id;
     fake.environment = environment;
     open_thread(world, title)
+}
+
+/// The bar title's width, and the height of a line of it.
+fn title_room(world: &World) -> Option<(f64, f64)> {
+    let engine = world.engine();
+    let title = world.find_under(world.find("threadScreen")?, |engine, item| {
+        engine.to_js_string(&engine.read_by_name(item, "objectName")) == "title"
+    })?;
+    Some((
+        engine.read_by_name(title, "width").to_number(),
+        engine.read_by_name(title, "implicitHeight").to_number(),
+    ))
 }
 
 pub fn register(steps: &mut Steps) {
@@ -201,6 +260,67 @@ pub fn register(steps: &mut Steps) {
         expect!(route["kind"] == "home", "the route is {}", show(&route));
         Ok(())
     });
+    // The narrowest phone Android calls normal.
+    steps.step("the phone's screen is 360 points wide", |world, _, _| {
+        set_size(world, 360.0, 640.0)
+    });
+
+    steps.step(
+        "the thread's title can still be read on the bar",
+        |world, _, _| {
+            // Room for a few letters, whatever their size.
+            world.wait_until(
+                |world| title_room(world).is_some_and(|(width, line)| width >= 1.5 * line),
+                |world| format!("room for the title; it has {:?}", title_room(world)),
+            )
+        },
+    );
+
+    steps.step(
+        "every button on the thread's bar is within the screen",
+        |world, _, _| {
+            let width = world.phone().size.map_or(PHONE.0, |size| size.0);
+            for name in [
+                "back",
+                "muteAlerts",
+                "unmuteAlerts",
+                "openFiles",
+                "threadTerminal",
+                "openDiff",
+                "gitActions",
+                "openPullRequests",
+                "threadMenu",
+            ] {
+                let Some(button) = world.find(name) else {
+                    continue;
+                };
+                if !world.flag(button, "visible") {
+                    continue;
+                }
+                let (start, end) = across(world, button)?;
+                expect!(
+                    start >= 0.0 && end <= width,
+                    "{name} runs from {start} to {end} on a screen {width} wide"
+                );
+            }
+            world.item("threadMenu").map(|_| ())
+        },
+    );
+
+    steps.step(
+        "the user opens the pull requests from the thread's menu",
+        |world, _, _| open_from_menu(world, "pull-requests"),
+    );
+
+    steps.step("the thread's pull requests are shown", |world, _, _| {
+        world.wait_until(crate::phone::pull_requests::panel_open, |world| {
+            format!(
+                "the Pull requests screen; the screen says: {}",
+                screen_texts(world)
+            )
+        })
+    });
+
     // The MC settled it: the phone's list moves it under Settled, and the
     // phone did not settle it itself.
     steps.step(
