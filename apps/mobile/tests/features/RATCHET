@@ -469,6 +469,7 @@ mobile/review-and-diffs.feature: The user marks a file as viewed and unmarks it
 mobile/review-and-diffs.feature: Touching and holding a line then tapping another comments on the range
 mobile/review-and-diffs.feature: Turns are offered newest first and the newest is the latest turn
 mobile/review-and-diffs.feature: Viewed files are remembered per diff source
+mobile/settings.feature: The list of settings is made for a finger
 mobile/spaces.feature: A page that opened in the wide layout is not awaited on the phone
 mobile/spaces.feature: A phone unfolded and folded again is back on the page it showed
 mobile/spaces.feature: Browsing Spaces while a page is written opens the written page

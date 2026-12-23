@@ -1110,6 +1110,7 @@ navigation/appearance.feature: Clearing one appearance's theme returns it to the
 navigation/appearance.feature: Clearing the theme choice returns to the standard theme
 navigation/appearance.feature: Composer context retreats by default
 navigation/appearance.feature: Composer context stays visible after the first message
+navigation/appearance.feature: Controls grow with larger text [the system asks for text twice as large]
 navigation/appearance.feature: Controls grow with larger text [the user sets the interface font size to 20]
 navigation/appearance.feature: Diff colors can be changed [Blue & orange, blue and orange]
 navigation/appearance.feature: Diff colors can be changed [Red & green, green and red]
@@ -1640,6 +1641,7 @@ navigation/windows.feature: Holding the quit shortcut quits
 navigation/windows.feature: Maximize restores a maximized window
 navigation/windows.feature: Pressing the quit shortcut twice quits
 navigation/windows.feature: Quit from the command palette is immediate
+navigation/windows.feature: Tab passes the window controls by
 navigation/windows.feature: The settings shortcut opens settings
 navigation/windows.feature: The window controls act on the window [Close, closes]
 navigation/windows.feature: The window controls act on the window [Maximize, is maximized]
