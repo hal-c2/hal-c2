@@ -55,6 +55,10 @@ defmodule HalC2.Acp.ThreadRuntime do
   # OpenCode 2's report of a child session (`opencode_child/2`).
   @opencode_child ["opencode/session/child_update", "_opencode/session/child_update"]
 
+  # Copilot's own session events, sent to a client that names the ones it wants.
+  @copilot_event "github.com/copilot/sessionEvent"
+  @copilot_events ["assistant.turn_start", "assistant.idle"]
+
   # Grok's notices that a prompt finished, in either spelling: the direct
   # prompt-complete notice, and a session notice carrying a `turn_completed`
   # update. A prompt Grok never answers still ends by these.
@@ -748,6 +752,9 @@ defmodule HalC2.Acp.ThreadRuntime do
     {:noreply, if(is_binary(task), do: end_task(state, task, status), else: state)}
   end
 
+  def handle_info({:json_rpc, _conn, {:notification, @copilot_event, params}}, state),
+    do: copilot_event(state, params || %{})
+
   # Grok says the turn is complete although its prompt request may never be
   # answered: the notice ends the turn the prompt's answer would have.
   def handle_info({:json_rpc, _conn, {:notification, method, params}}, state)
@@ -1237,6 +1244,35 @@ defmodule HalC2.Acp.ThreadRuntime do
       {:noreply, state}
     end
   end
+
+  # Copilot answers a prompt only once its background shells exit, and says it is idle
+  # when its reply is done (upstream #36122): that ends the turn, and the prompt request
+  # is abandoned as Grok's is. Only an idle that follows Copilot starting on this prompt
+  # counts, as one for the turn before may arrive late, and neither a subagent's
+  # (`agentId`) nor a stopped turn's does.
+  defp copilot_event(%{prompt: prompt} = state, %{"type" => type} = params)
+       when prompt not in [nil, false] do
+    data = if is_map(params["data"]), do: params["data"], else: %{}
+    own? = params["sessionId"] == state.session_id and params["agentId"] in [nil, ""]
+
+    cond do
+      not own? or not HalC2.Acp.copilot?(state.agent) ->
+        {:noreply, state}
+
+      type == "assistant.turn_start" ->
+        {:noreply, Map.put(state, :copilot_started, true)}
+
+      type == "assistant.idle" and data["aborted"] != true and
+          Map.get(state, :copilot_started, false) ->
+        state = %{state | prompts: :gen_server.reqids_new()}
+        answer(state, :prompt, {:ok, %{"stopReason" => "end_turn"}})
+
+      true ->
+        {:noreply, state}
+    end
+  end
+
+  defp copilot_event(state, _params), do: {:noreply, state}
 
   defp grok_stop_reason(reason)
        when reason in ["cancelled", "end_turn", "max_tokens", "max_turn_requests", "refusal"],
@@ -1862,7 +1898,7 @@ defmodule HalC2.Acp.ThreadRuntime do
                   # A sign-in page the agent asks for shows on the provider (`HalC2.Acp.UrlAuth`).
                   "elicitation" => %{"url" => %{}}
                 }
-                |> Map.merge(opencode_capabilities(instance)),
+                |> Map.merge(own_capabilities(instance)),
               "clientInfo" => %{"name" => "hal-c2", "version" => "0.1.0"}
             }), cli} do
       HalC2.ProviderCli.worked(cli)
@@ -2286,7 +2322,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     # A session without older modes drops those of the session before it.
     state =
       remember_model(
-        if(named?, do: state, else: %{state | model: nil}),
+        on_model(state, if(named?, do: state.model)),
         Map.put_new(result, "modes", nil)
       )
 
@@ -2680,12 +2716,12 @@ defmodule HalC2.Acp.ThreadRuntime do
            "value" => model
          }) do
       {:ok, result} ->
-        {:ok, landed(remember_config(%{state | model: model}, result || %{}))}
+        {:ok, landed(remember_config(on_model(state, model), result || %{}))}
 
       {:error, reason} ->
         {:error,
          "the model #{model} is no longer offered (#{format(reason)}). Pick another model and try again.",
-         state}
+         unsure_model(state)}
     end
   end
 
@@ -2696,7 +2732,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # on the thread's model.
   defp select_model(state, model) do
     cond do
-      opencode?(state) and is_binary(model) and model not in ["", state.model] ->
+      opencode?(state) and is_binary(model) and model != "" and not on_model?(state, model) ->
         opencode_model(state, model)
 
       grok?(state) ->
@@ -2710,11 +2746,8 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp select_model_of(state, model) do
     if Antigravity.antigravity?(state.agent) and Antigravity.default_alias?(model) do
       case Antigravity.default_model(state.options, state.model) do
-        resolved when is_binary(resolved) and resolved != state.model ->
-          {:ok, set_model(state, resolved)}
-
-        _ ->
-          {:ok, state}
+        resolved when is_binary(resolved) -> {:ok, set_model(state, resolved)}
+        _ -> {:ok, state}
       end
     else
       {:ok, set_model(state, model)}
@@ -2768,7 +2801,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         do: provided,
         else: Map.get(state, :opened_reasoning, %{})[target]
 
-    model_changed = requested != nil and requested != state.model
+    model_changed = target != nil and not on_model?(state, target)
     effort_changed = effort != nil and effort != Map.get(state, :reasoning)
 
     cond do
@@ -2788,13 +2821,12 @@ defmodule HalC2.Acp.ThreadRuntime do
 
         case Connection.call(state.conn, "session/set_model", params) do
           {:ok, _} ->
-            state
-            |> Map.merge(%{model: target, model_method: "session/set_model"})
+            %{on_model(state, target) | model_method: "session/set_model"}
             |> Map.put(:reasoning, effort)
 
           {:error, reason} ->
             Logger.warning("could not select #{target}: #{redacted(reason)}")
-            unapplied(state, "the model #{target}", reason)
+            unapplied(unsure_model(state), "the model #{target}", reason)
         end
     end
   end
@@ -2827,30 +2859,47 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp set_model(state, model), do: set_model_now(state, model)
 
-  defp set_model_now(state, model)
-       when is_binary(model) and model != "" and model != state.model do
+  defp set_model_now(state, model) when is_binary(model) and model != "" do
+    if on_model?(state, model), do: state, else: switch_model(state, model)
+  end
+
+  # No model picked keeps the session's.
+  defp set_model_now(%{model: kept} = state, _none) when is_binary(kept) and kept != "",
+    do: set_model_now(state, kept)
+
+  defp set_model_now(state, _none), do: state
+
+  defp switch_model(state, model) do
     case select_model(state, state.model_method, model) do
       {:ok, result} ->
-        remember_config(%{state | model: model}, result || %{})
+        remember_config(on_model(state, model), result || %{})
 
       # A resumed session may not say which method its agent switches models with.
       {:error, first} when state.model_method == "session/set_config_option" ->
         case select_model(state, "session/set_model", model) do
           {:ok, _} ->
-            %{state | model: model, model_method: "session/set_model"}
+            %{on_model(state, model) | model_method: "session/set_model"}
 
           {:error, reason} ->
             Logger.warning("could not select #{model}: #{redacted(reason)}")
-            unapplied(state, "the model #{model}", first)
+            unapplied(unsure_model(state), "the model #{model}", first)
         end
 
       {:error, reason} ->
         Logger.warning("could not select #{model}: #{redacted(reason)}")
-        unapplied(state, "the model #{model}", reason)
+        unapplied(unsure_model(state), "the model #{model}", reason)
     end
   end
 
-  defp set_model_now(state, _model), do: state
+  # An agent may take a model and still answer the switch with an error (a timeout,
+  # say), so after a failed one the session's model is a guess (`unsure_model`) until a
+  # switch succeeds or the session opens again, and every pick is sent to it.
+  defp on_model?(state, model),
+    do: model == state.model and not Map.get(state, :unsure_model, false)
+
+  defp on_model(state, model), do: Map.put(%{state | model: model}, :unsure_model, false)
+
+  defp unsure_model(state), do: Map.put(state, :unsure_model, true)
 
   # A model or option the turn picked that the agent would not switch to: the turn is
   # refused (`applied/1`) rather than run on what the session had before.
@@ -4399,11 +4448,19 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp reported_session(_raw), do: nil
 
-  # OpenCode asks for its child sessions' own reports (`opencode_child/2`).
-  defp opencode_capabilities(instance) do
-    if HalC2.Acp.driver(instance) == "opencode",
-      do: %{"_meta" => %{"opencode/child-session-updates" => true}},
-      else: %{}
+  # OpenCode asks for its child sessions' own reports (`opencode_child/2`), and Copilot
+  # sends the session events it is asked for (`copilot_event/2`).
+  defp own_capabilities(instance) do
+    cond do
+      HalC2.Acp.driver(instance) == "opencode" ->
+        %{"_meta" => %{"opencode/child-session-updates" => true}}
+
+      HalC2.Acp.copilot?(instance) ->
+        %{"_meta" => %{"github.com/copilot" => %{"events" => @copilot_events}}}
+
+      true ->
+        %{}
+    end
   end
 
   defp child_session(nil), do: nil
@@ -5044,9 +5101,9 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   defp permission_ask(conn, id, params, state, options, call) do
-    kind = request_kind(HalC2.Acp.driver(state.agent), call)
-
-    prompt = permission_prompt(call)
+    {kind, prompt} =
+      announced_ask(state, call) ||
+        {request_kind(HalC2.Acp.driver(state.agent), call), permission_prompt(call)}
 
     if allowed?(state, kind, call, prompt) do
       outcome =
@@ -5065,6 +5122,29 @@ defmodule HalC2.Acp.ThreadRuntime do
       {state, request_id} = open_request(flush(state), "#{id}", kind, prompt, choices)
       request = {:permission, id, options, {kind, prompt}}
       %{state | requests: Map.put(state.requests, request_id, request)}
+    end
+  end
+
+  # Devin asks by tool call id alone (upstream #26647): what is asked is then what the
+  # agent announced under that id, as the thread's item for it says.
+  defp announced_ask(state, call) do
+    with true <- Enum.all?(~w(kind title rawInput), &(call[&1] == nil)),
+         %{id: item_id} <- state.items[call["toolCallId"]] do
+      item =
+        HalC2.Streams.read(
+          state.thread_id,
+          &HalC2.StreamState.get(&1, "turn-item")[item_id]
+        )
+
+      case item do
+        %{"type" => "command_execution", "input" => input} -> {"command", input}
+        %{"type" => "file_change", "fileName" => file} -> {"file-change", file}
+        %{"type" => "file_search", "pattern" => pattern} -> {"file-read", pattern}
+        %{"type" => "dynamic_tool", "toolName" => name} -> {"permission", name}
+        _ -> nil
+      end
+    else
+      _ -> nil
     end
   end
 
@@ -5453,6 +5533,7 @@ defmodule HalC2.Acp.ThreadRuntime do
           end
 
         prompts = Connection.request(state.conn, "session/prompt", params, :prompt, state.prompts)
+        state = Map.put(state, :copilot_started, false)
 
         %{
           handed_fresh(state, turn)

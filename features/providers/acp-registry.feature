@@ -1751,7 +1751,7 @@ Feature: ACP registry agents
     And once the user approves, "acme" can run it in a terminal
 
   # Upstream #26647: a tracked tool of another kind is not turned into a command grant.
-  @backlog @mc
+  @mc
   Scenario: An approval asked by tool call alone for a tool that is not a command grants no terminal
     Given "acme" announced a tool that does not run a command
     And "acme" asked permission naming only that tool call, and the user approved it
@@ -2789,7 +2789,7 @@ Feature: ACP registry agents
     And the parent's reply holds none of the subagents' text
     And a background subagent finishes when Copilot says it completed
 
-  @backlog @mc @plugin-acp-registry
+  @mc @plugin-acp-registry
   Scenario: Switching back to a model after a failed switch away from it applies the model again
     Given an ACP thread runs on model "A"
     And switching it to model "B" failed after the agent had taken the new model
@@ -3085,7 +3085,7 @@ Feature: ACP registry agents
     Then it selects accept-edits
 
   # Upstream #33836: a uv-installed agent launches its managed command, not a same-named one on PATH.
-  @backlog @mc
+  @mc
   Scenario: A registry agent uses its own uv command before a namesake on PATH
     Given the registry installed "fast-agent-acp" with uv and PATH offers an unrelated "fast-agent"
     When the user starts the registry agent "fast-agent"
@@ -3093,7 +3093,7 @@ Feature: ACP registry agents
 
   # Upstream #36122: GitHub Copilot ACP sessions kept a turn open until async background shells
   # exited instead of settling when Copilot finished its reply.
-  @backlog @mc
+  @mc
   Scenario: Copilot ACP runs end when the assistant reply finishes even if async shells keep running
     Given Copilot CLI runs over ACP and launches an asynchronous background shell during a turn
     When Copilot finishes its assistant reply and signals idle while the background shell is still alive
@@ -3115,7 +3115,7 @@ Feature: ACP registry agents
     Then the request contains a single question with the advertised choices and a custom-answer option
 
   # Upstream #28822: typing /compact on an ACP agent that advertised /compact failed as unsupported instead of forwarding to the agent.
-  @backlog @mc @plugin-acp-registry
+  @mc @plugin-acp-registry
   Scenario: An ACP agent that advertises /compact handles context compaction
     Given a thread uses an ACP agent whose advertised commands include "/compact"
     When the user runs "/compact" in the thread
@@ -3172,7 +3172,7 @@ Feature: ACP registry agents
 
   # Upstream #36719: ACP process-tree teardown on Linux called lstat on /proc entries and threw
   # ENOENT when short-lived processes exited mid-scan, poisoning the ACP session.
-  @backlog @mc @plugin-acp-registry
+  @mc @plugin-acp-registry
   Scenario: ACP teardown on Linux survives short-lived processes exiting during the /proc scan
     Given an ACP thread is stopped on Linux while unrelated short-lived processes exit concurrently
     When the MC scans /proc to tear down the ACP process tree

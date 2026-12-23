@@ -461,6 +461,118 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
     end
   end
 
+  # Upstream #36122: Copilot answers a prompt only once its background shells exit, and
+  # says it is idle when its reply is done.
+  test "Copilot's own idle ends the turn it started on, and no other idle does",
+       %{work: work, dir: dir} do
+    thread_id = registry_thread(work, dir, "github-copilot-cli", "full-access")
+    {:ok, _} = send_message(thread_id, "m1", "wait for me")
+    await_statuses(thread_id, ["running"])
+    [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, thread_id)
+
+    # Late, from the turn before: Copilot has not started on this prompt.
+    assert copilot(runtime, "assistant.idle") == :running
+    assert copilot(runtime, "assistant.turn_start", %{"agentId" => "sub-1"}) == :running
+    assert copilot(runtime, "assistant.idle") == :running
+    assert copilot(runtime, "assistant.turn_start") == :running
+    assert copilot(runtime, "assistant.idle", %{"agentId" => "sub-1"}) == :running
+    assert copilot(runtime, "assistant.idle", %{"sessionId" => "another"}) == :running
+    assert copilot(runtime, "assistant.idle", %{"data" => %{"aborted" => true}}) == :running
+    assert copilot(runtime, "assistant.idle") == :ended
+    await_statuses(thread_id, ["completed"])
+
+    # The next turn waits for a start of its own.
+    {:ok, _} = send_message(thread_id, "m2", "wait for me")
+    await_statuses(thread_id, ["completed", "running"])
+    assert copilot(runtime, "assistant.idle") == :running
+    assert copilot(runtime, "assistant.turn_start") == :running
+    assert copilot(runtime, "assistant.idle") == :ended
+    await_statuses(thread_id, ["completed", "completed"])
+  end
+
+  test "another registry agent's idle event ends no turn", %{work: work, dir: dir} do
+    thread_id = registry_thread(work, dir, "acme", "full-access")
+    {:ok, _} = send_message(thread_id, "m1", "wait for me")
+    await_statuses(thread_id, ["running"])
+    [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, thread_id)
+
+    assert copilot(runtime, "assistant.turn_start") == :running
+    assert copilot(runtime, "assistant.idle") == :running
+  end
+
+  # Upstream #26647: Devin asks by tool call id alone.
+  test "a permission asked by tool call alone names what the agent announced under it",
+       %{work: work, dir: dir} do
+    for {announced, kind, prompt} <- [
+          {%{
+             "title" => "Run build",
+             "kind" => "execute",
+             "rawInput" => %{"command" => "python3 build.py"}
+           }, "command", "python3 build.py"},
+          {%{
+             "title" => "Edit notes.md",
+             "kind" => "edit",
+             "locations" => [%{"path" => "notes.md"}]
+           }, "file-change", "notes.md"}
+        ] do
+      thread_id = registry_thread(work, dir, "acme", "approval-required")
+
+      ask = %{
+        "toolCall" => announced,
+        "bare" => true,
+        "options" => [%{"optionId" => "allow", "name" => "Allow", "kind" => "allow_once"}]
+      }
+
+      {:ok, _} = send_message(thread_id, "m1", "permit " <> JSON.encode!(ask))
+      request = await_request(thread_id)
+      items = thread_id |> current() |> StreamState.list("turn-item")
+      asked = Enum.find(items, &(&1["requestId"] == request["id"]))
+      assert {request["kind"], asked["prompt"]} == {kind, prompt}
+    end
+  end
+
+  # A thread on a registry instance of `agent`, run by the fake Acme agent.
+  defp registry_thread(work, dir, agent, mode) do
+    fake = Path.expand("../support/fake_acme_agent.py", __DIR__)
+    commands = Application.get_env(:hal_c2, :acp_commands)
+    run = ["python3", "-u", fake, "--control", dir, "--name", "registry"]
+    Env.put_app(:acp_commands, Map.put(commands, "registry", run))
+    on_exit(fn -> HalC2.Acp.forget("registry") end)
+
+    update_settings(%{
+      "providerInstances" => %{
+        "registry" => %{
+          "driver" => "acpRegistry",
+          "enabled" => true,
+          "config" => %{"agentId" => agent}
+        }
+      }
+    })
+
+    create_thread(work, "registry", "acme/fast", mode)
+  end
+
+  # Plays one of Copilot's session events as the connection delivers it; whether the
+  # turn still runs after it.
+  defp copilot(runtime, type, fields \\ %{}) do
+    %{conn: conn, session_id: session} = :sys.get_state(runtime)
+    params = Map.merge(%{"sessionId" => session, "type" => type}, fields)
+    note = {:notification, "github.com/copilot/sessionEvent", params}
+    send(runtime, {:json_rpc, conn, note})
+    if :sys.get_state(runtime).turn, do: :running, else: :ended
+  end
+
+  defp await_request(thread_id) do
+    requests = thread_id |> current() |> StreamState.list("runtime-request")
+
+    Enum.find(requests, &(&1["status"] == "pending")) ||
+      receive do
+        {:hal_c2_stream, ^thread_id, _} -> await_request(thread_id)
+      after
+        10_000 -> flunk("nothing was asked")
+      end
+  end
+
   defp await_interrupt_request(thread_id) do
     requested =
       thread_id
