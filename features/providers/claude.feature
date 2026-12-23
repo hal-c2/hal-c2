@@ -3140,7 +3140,7 @@ Feature: Claude
     When the task's result starts a turn on the thread
     Then the thread is not compacted
   # Upstream #34343: Claude in Plan mode paused for approval on every hal_c2_background_wait call.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: Claude in Plan mode runs hal_c2_background_wait without asking for approval
     Given a Claude thread is running in Plan mode
     When Claude calls "hal_c2_background_wait"
@@ -3162,7 +3162,7 @@ Feature: Claude
     Then both wakes ran, each in a run of its own
 
   # Upstream #30166: slow Claude CLI boot on a busy host consumed the 90-second MCP registration deadline.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: Claude turns on busy hosts start the MCP registration deadline after CLI boot
     Given the host is heavily loaded so the Claude CLI takes tens of seconds to boot
     When a Claude turn starts and registers its MCP tools

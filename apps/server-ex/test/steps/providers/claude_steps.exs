@@ -12280,4 +12280,143 @@ defmodule HalC2.Steps.Providers.Claude do
 
     context
   end
+
+  # --- a HAL-C2 tool called in plan mode (upstream #34343) --------------------------------------
+
+  step "a Claude thread is running in Plan mode", context do
+    Mc.ensure(HalC2.Mcp)
+
+    context =
+      context
+      |> World.fake_providers()
+      |> World.launch_on(@thread, "claudeAgent", "wait for me", %{"interactionMode" => "plan"})
+
+    World.await_running(context, @thread)
+    World.await_provider_log(context, "claude", &(get_in(&1, ["in", "type"]) == "user"))
+    assert flag_value(last_argv(context), "--permission-mode") == "plan"
+    context
+  end
+
+  # Claude waits on a command it left running in the background.
+  step ~r/^Claude calls "(?<tool>hal_c2_background_wait)"$/, %{args: [tool]} = context do
+    claude_says(context, %{
+      "type" => "assistant",
+      "message" => %{
+        "id" => "m-plan-build",
+        "content" => [
+          %{
+            "type" => "tool_use",
+            "id" => "plan-build",
+            "name" => "Bash",
+            "input" => %{"command" => "make check", "run_in_background" => true}
+          }
+        ]
+      }
+    })
+
+    claude_says(context, %{
+      "type" => "system",
+      "subtype" => "task_started",
+      "task_id" => "task-plan-build",
+      "tool_use_id" => "plan-build",
+      "description" => "make check",
+      "task_type" => "local_bash"
+    })
+
+    called =
+      call_in_plan_mode(context, "perm-plan-wait", tool, %{"taskIds" => ["task-plan-build"]})
+
+    Map.put(context, :called, called)
+  end
+
+  step "the call runs without showing an approval prompt", context do
+    assert {:ran, %{"matched" => ["task-plan-build"], "unmatched" => []}} = context.called
+
+    # The thread waits on the command from here on.
+    assert [%{"awaited" => true}] = command_items(World.stream(context, @thread))
+    assert StreamState.list(World.stream(context, @thread), "runtime-request") == []
+
+    # A HAL-C2 tool that writes still asks the user, and has not run.
+    assert :asked =
+             call_in_plan_mode(context, "perm-plan-send", "hal_c2_thread_send", %{
+               "threadId" => World.thread_id(context, @thread),
+               "message" => "carry on"
+             })
+
+    assert %{"status" => "pending"} = World.await_request(context, @thread)
+    assert [%{"status" => "running"}] = World.runs(context, @thread)
+    context
+  end
+
+  # A HAL-C2 tool called as Claude Code in plan mode calls one: at once when the server it
+  # was handed lists the tool as `readOnlyHint`, else only once the user allows it.
+  defp call_in_plan_mode(context, id, name, arguments) do
+    %{"result" => %{"tools" => tools}} = hal_c2_request(context, "tools/list", %{})
+    tool = Enum.find(tools, &(&1["name"] == name)) || flunk("#{name} is not listed")
+
+    if get_in(tool, ["annotations", "readOnlyHint"]) == true do
+      call = %{"name" => name, "arguments" => arguments}
+      {:ran, hal_c2_request(context, "tools/call", call)["result"]["structuredContent"]}
+    else
+      claude_asks(context, id, "mcp__hal-c2__" <> name, arguments)
+      :asked
+    end
+  end
+
+  defp hal_c2_request(context, method, params) do
+    auth = hal_c2_server(context)["headers"]["Authorization"]
+    body = %{"jsonrpc" => "2.0", "id" => 1, "method" => method, "params" => params}
+    assert {200, reply} = HalC2.Mcp.handle(auth, JSON.encode!(body))
+    reply
+  end
+
+  # --- a CLI slow to boot (upstream #30166) ------------------------------------------------------
+
+  # Claude has no time at all to answer about its servers, so any of its boot that counted
+  # against that would end the turn.
+  step "the host is heavily loaded so the Claude CLI takes tens of seconds to boot", context do
+    Mc.ensure(HalC2.Mcp)
+    context = World.fake_providers(context)
+    booted = Path.join(Mc.tmp_dir(context.mc, "claude-boot"), "booted")
+    World.put_os_env("FAKE_CLAUDE_BOOT_HOLD", booted)
+    World.put_os_env("FAKE_CLAUDE_MCP_HOLD", "1")
+    World.put_app_env(:claude_mcp_deadline_ms, 0)
+    Map.put(context, :booted, booted)
+  end
+
+  step "a Claude turn starts and registers its MCP tools", context do
+    context = World.launch_on(context, @thread, "claudeAgent", "hello")
+    World.await_running(context, @thread)
+    World.await_provider_log(context, "claude", &Map.has_key?(&1, "argv"))
+    context
+  end
+
+  step "MCP tool registration gets its own deadline after CLI initialization rather than timing out during boot",
+       context do
+    # Still booting, and the turn waits on it.
+    assert %{booting: true, mcp_wait: true, held: [_]} = claude_channel(context)
+    assert [%{"status" => "running"}] = World.runs(context, @thread)
+
+    # Booted, Claude owes an answer about its servers: none in its time ends the turn.
+    File.write!(context.booted, "")
+    World.await_runs(context, @thread, ["failed"])
+    assert last_error(context) =~ "never confirmed the MCP servers"
+
+    # A turn whose Claude answers in time runs, however long it took to boot.
+    File.rm!(context.booted)
+    System.delete_env("FAKE_CLAUDE_MCP_HOLD")
+    World.put_app_env(:claude_mcp_deadline_ms, 90_000)
+    context = World.post_message(context, @thread, "which tools")
+    World.await_running(context, @thread)
+    assert %{booting: true} = claude_channel(context)
+
+    File.write!(context.booted, "")
+    World.await_runs(context, @thread, ["failed", "completed"])
+    said = List.last(assistant_messages(World.stream(context, @thread)))
+    assert said["text"] == "tools: hal-c2"
+    context
+  end
+
+  # What the MC holds about the Claude process it is talking to.
+  defp claude_channel(context), do: :sys.get_state(:sys.get_state(runtime(context)).session)
 end

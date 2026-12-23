@@ -374,6 +374,11 @@ for line in sys.stdin:
         if sub == "set_permission_mode" and NO_AUTO and msg["request"]["mode"] == "auto":
             send({"type": "control_response", "response": {"subtype": "error", "request_id": msg["request_id"], "error": "Cannot set permission mode to auto: auto mode unavailable for this model"}})
             continue
+        # FAKE_CLAUDE_BOOT_HOLD names a file: a CLI slow to boot, which reads nothing more
+        # and answers "initialize" once that file exists.
+        boot = os.environ.get("FAKE_CLAUDE_BOOT_HOLD")
+        while sub == "initialize" and boot and not os.path.exists(boot):
+            time.sleep(0.02)
         # The MCP servers the host hands over stdin. Claude expands ${VAR} in their
         # headers from its environment, which CLAUDE_CODE_SUBPROCESS_ENV_SCRUB empties.
         # FAKE_CLAUDE_MCP_LOG gets each set's servers, expanded, as one JSON line;

@@ -459,7 +459,8 @@ defmodule HalC2.ClaudeSessionPropTest do
   #   handed}), or nil; policy: what Claude's settings turn off (`policy/1`); access:
   #   whether the thread's project lets agents reach HAL-C2's server
   #   (`HalC2.Mcp.agent_access/1`); missed: the texts of turns refused, or that could
-  #   not start, since a message last reached Claude, oldest first; lost: whether the
+  #   not start, since a message last reached Claude, oldest first; cut: whether
+  #   a death cut off work the next turn is told of; lost: whether the
   #   session's transcript lost what it held; marked: whether the last prompt handed the
   #   thread over and Claude never started it; trusted: whether the project is trusted;
   #   launched_trusted: whether the thread's process launched trusted; unreadable:
@@ -482,6 +483,7 @@ defmodule HalC2.ClaudeSessionPropTest do
       policy: :allowed,
       access: true,
       missed: [],
+      cut: false,
       lost: false,
       marked: false,
       n: 1
@@ -657,8 +659,9 @@ defmodule HalC2.ClaudeSessionPropTest do
   def next_state(state, _result, {:call, _, :exit_between_turns, []}),
     do: %{state | session: false, background: false}
 
+  # The next turn that starts is told of the work the death cut off.
   def next_state(state, _result, {:call, _, :die_and_settle, [_imported]}),
-    do: %{state | session: false, background: false}
+    do: %{state | session: false, background: false, cut: state.background or state.cut}
 
   def next_state(state, _result, {:call, _, :force_stop, [_n, _model, _fast]}),
     do: %{state | n: state.n + 1, session: false, background: false}
@@ -716,6 +719,7 @@ defmodule HalC2.ClaudeSessionPropTest do
             ((state.background and not retrusted?(state)) or text == :background),
         tools: if(reused?(state, model, fast), do: state.tools, else: takes_tools?(state)),
         missed: missed(state, text),
+        cut: state.cut and marks?(state, text),
         lost: false,
         marked: marks?(state, text)
     }
@@ -902,6 +906,12 @@ defmodule HalC2.ClaudeSessionPropTest do
 
   # What reached Claude for a turn that ran: its text, after those of the turns refused
   # before it, oldest first, and the thread's history when handed it; a `/compact` alone.
+  # A turn after a death that cut work off may be told so first; no other is.
+  defp sent?(%{cut: true} = state, text, [sent]) do
+    note = ~r{<server_restart>\nThe process you ran in stopped .*?\n</server_restart>\n\n}s
+    sent?(%{state | cut: false}, text, [String.replace(sent, note, "", global: false)])
+  end
+
   defp sent?(state, text, [sent]) do
     own = @texts[text]
 

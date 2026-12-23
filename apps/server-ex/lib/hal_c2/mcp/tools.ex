@@ -92,13 +92,17 @@ defmodule HalC2.Mcp.Tools do
       "Needs a calling thread: #{name} acts as the thread whose agent calls it, and " <>
         "an agent outside any thread has none."
 
-  @doc "The advertised tools (MCP `tools/list`)."
+  @doc """
+  The advertised tools (MCP `tools/list`). Claude in plan mode asks the user about every
+  call to a tool that does not declare itself read-only (`annotations`, upstream #34343),
+  so a tool that writes must never declare it.
+  """
   def list do
     names =
       @implemented ++ @delegation ++ @preview ++ @devices ++ Enum.flat_map(@areas, & &1.tools())
 
     for tool <- definitions(), tool["name"] in names do
-      Map.take(tool, ["name", "description", "inputSchema", "_meta"])
+      Map.take(tool, ["name", "description", "inputSchema", "annotations", "_meta"])
     end
   end
 
