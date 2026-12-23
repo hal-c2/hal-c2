@@ -16,6 +16,7 @@
 #   CLIProxyAPI v8.1.35, router-for-me/CLIProxyAPI: internal/api/server_management_v8.go, config.example.yaml,
 #     docs/management-api-v8.md, and its release notes from v8.1.30 to v8.1.35
 #   docs/user/plugins.md (CLIProxyAPI)
+#   https://github.com/hal-c2/hal-c2/issues/3916 (the page in a narrow window and at a larger text size)
 #
 # The MC scenarios run from apps/server-ex with
 #   mise exec -- mix features plugins/cliproxyapi.feature
@@ -966,3 +967,13 @@ Feature: CLIProxyAPI
       Then the page says the proxy refused the management key "invalid management key"
       When the user retries on the page
       Then the page asked the MC to retry
+
+    # The page's QML tests cover this (tst_CliProxyApiNarrow); the feature runners have no
+    # step that narrows a plugin's page or sets its text size.
+    @desktop @mobile @backlog-desktop @backlog-mobile
+    Scenario: In a narrow window at double text size the page still shows its buttons whole
+      Given a narrow window
+      And the app's text size is doubled
+      And the CLIProxyAPI page with two machines paired
+      Then the page's text is twice its normal size
+      And the machine picker and "Refresh" are shown whole
