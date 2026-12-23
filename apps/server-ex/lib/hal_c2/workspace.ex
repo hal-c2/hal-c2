@@ -1,8 +1,8 @@
 defmodule HalC2.Workspace do
   @moduledoc """
   A project's files for clients (`projects.searchEntries`, `listEntries`,
-  `listIgnoredFiles`, `readFile`, `searchContents`, `writeFile`): the composer's @-mentions, the file tree and
-  viewer, and search.
+  `listIgnoredFiles`, `readFile`, `searchContents`, `writeFile`): the composer's
+  @-mentions, the file tree and viewer, and search.
 
   Entries come from git where the root is a repository (tracked and untracked files
   that are not ignored), else from a bounded walk; at most 25,000, kept a few seconds

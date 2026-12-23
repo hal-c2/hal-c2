@@ -458,7 +458,7 @@ defmodule HalC2.ProjectsTest do
     end
   end
 
-  test "a checkout that got its first remote is identified, a project that moved or is gone is not",
+  test "a checkout that got its first remote is identified, and keeps that when the remote goes",
        %{tmp_dir: dir} do
     root = Path.join(dir, "shop")
     git!(dir, ["init", "-q", root])
@@ -485,7 +485,7 @@ defmodule HalC2.ProjectsTest do
 
     File.write!(az, """
     #!/bin/sh
-    echo '{"name":"shop","remoteUrl":"https://dev.azure.com/acme/web/_git/shop"}'
+    echo '{"name":"shop","remoteUrl":"https://dev.azure.com/acme/web/_git/shop","sshUrl":"git@ssh.dev.azure.com:v3/acme/web/shop"}'
     """)
 
     File.chmod!(az, 0o755)
