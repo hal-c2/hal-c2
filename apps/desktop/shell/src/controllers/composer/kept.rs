@@ -156,8 +156,12 @@ impl Draft {
     }
 
     /// The MC said the thread runs the pick at `revision`, which its row may
-    /// not show yet (`Composer::next_pick`): the pick stands from there.
+    /// not show yet (`Composer::next_pick`): the pick stands from there. One
+    /// made on a later revision keeps its own.
     pub fn stand_at(&mut self, revision: i64) {
+        if self.pick_base.is_some_and(|base| base > revision) {
+            return;
+        }
         self.pick_base = Some(revision);
         self.pick_own
             .retain(|change| change.borrow().ahead(revision));

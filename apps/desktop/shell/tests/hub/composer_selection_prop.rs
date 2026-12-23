@@ -931,6 +931,24 @@ fn a_refused_save_shows_the_pick_until_the_row_catches_up() {
     assert!(sut.violations.is_empty(), "{}", sut.violations.join("\n"));
 }
 
+/// Found by the property: the refused save's model picked again while it was
+/// on its way. The refusal was left to the newer pick's own save, but its
+/// answer no longer accounted for the changes made elsewhere meanwhile, so
+/// the newer pick was dropped although the thread runs it.
+#[test]
+fn a_refused_save_keeps_the_same_model_picked_again() {
+    let ops = vec![
+        Op::Lag,
+        Op::Elsewhere(0, 0),
+        Op::Elsewhere(0, 0),
+        Op::Hold,
+        Op::PickModel(0),
+        Op::PickModel(0),
+        Op::PickInteraction(1, false),
+    ];
+    run_strict(ops).unwrap();
+}
+
 /// Found by the property: a send refused for a change made elsewhere
 /// dropped a pick the user made after it went, past that change.
 #[test]
