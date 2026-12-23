@@ -4,7 +4,9 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   delegated task's subagent on Claude, on the fake CLI in `test/support/fake_claude.py`:
   the subagent stops on a usage limit that resets in an hour; the user turns
   auto-resume and snoozing for limited threads on and off; the thread that delegated
-  it is archived, settled or deleted, and unarchived or unsettled again; the recovery
+  it is archived, settled or deleted, and unarchived or unsettled again, and the service
+  that settles the subagents of such a thread (`HalC2.Orchestration.Settlement`) sweeps
+  while the subagent waits for its resume; the recovery
   sweep runs now or just after the reset; the MC stops after a sweep sent the resume
   and before the agent started it (its start held at the provider turn's start
   effect, as the MC records the run in that moment); the user cancels the resume at
@@ -18,7 +20,8 @@ defmodule HalC2.LimitedThreadsResumePropTest do
 
   The promise: the settings never arm the subagent while its caller is archived,
   settled or deleted (upstream #30363, #27951), and otherwise arm it as they say; a
-  resume armed before the caller was put away still goes out. Each automatic resume
+  resume armed before the caller was put away still goes out, and a caller brought back
+  has it armed, as the subagent does not settle while either is to come. Each automatic resume
   reaches the agent exactly once, across restarts too: one cut off by a restart is
   sent again once on start-up, and one the agent had started is not (upstream #31292).
   A resume cancelled before it was dispatched is refused and never reaches the agent
@@ -42,7 +45,7 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   use PropCheck.StateM
 
   alias HalC2.{Orchestration, StreamState}
-  alias HalC2.Orchestration.{Delegation, LimitRecovery, Recovery}
+  alias HalC2.Orchestration.{Delegation, LimitRecovery, Recovery, Settlement}
 
   @moduletag timeout: :infinity
 
@@ -194,6 +197,8 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   # A stop snoozed by hand before the settings arm it is where they must yield, so an
   # unarmed one is snoozed often and seldom woken, and acted on as the sweep arms it.
   # The task is delegated once, mostly where its stop is armed.
+  # The caller is put away mostly while a resume or a wake is to come, and the service
+  # that settles its subagents then mostly sweeps, as only then must it leave this one.
   def command(state) do
     frequency(
       [
@@ -234,13 +239,17 @@ defmodule HalC2.LimitedThreadsResumePropTest do
           else: []
         ) ++
         if(state.caller == :live,
-          do: [{1, {:call, __MODULE__, :put_away, [oneof(put_away_ways(state))]}}],
+          do: [
+            {if(followed?(%{state | caller: :settled}), do: 8, else: 1),
+             {:call, __MODULE__, :put_away, [oneof(put_away_ways(state))]}}
+          ],
           else: []
         ) ++
         if(state.caller in [:archived, :settled],
           do: [{3, {:call, __MODULE__, :bring_back, []}}],
           else: []
         ) ++
+        if(followed?(state), do: [{12, {:call, __MODULE__, :follow, []}}], else: []) ++
         if(expect(state, :reset) == :resume,
           do: [
             {8, {:call, __MODULE__, :cancel_between, []}},
@@ -258,6 +267,16 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   # A limited, unarmed subagent that the settings would arm on a sweep now.
   defp armable?(state),
     do: match?({:arm, _, _}, expect(state, :now))
+
+  # The caller was put away, and the stop still waits for its reset: armed to resume or
+  # snoozed until then, or left for the settings to arm.
+  defp followed?(%{limited: true, caller: caller} = state) when caller != :live do
+    if state.armed,
+      do: (state.armed.auto and not switched?(state)) or state.wake != nil,
+      else: state.auto or state.snooze
+  end
+
+  defp followed?(_state), do: false
 
   # At least one of the two options, each on or off.
   defp choice do
@@ -288,6 +307,7 @@ defmodule HalC2.LimitedThreadsResumePropTest do
     do: state.caller == :live and how in put_away_ways(state)
 
   def precondition(state, {:call, _, :bring_back, []}), do: state.caller in [:archived, :settled]
+  def precondition(state, {:call, _, :follow, []}), do: followed?(state)
   def precondition(state, {:call, _, :cut_off, []}), do: expect(state, :reset) == :resume
 
   def precondition(state, {:call, _, :cancel_between, []}),
@@ -362,6 +382,7 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   end
 
   def next_state(state, _result, {:call, _, :restart, []}), do: state
+  def next_state(state, _result, {:call, _, :follow, []}), do: state
 
   # A choice sets the wake time to the reset or clears the one a choice set, and leaves
   # the user's own be.
@@ -431,6 +452,9 @@ defmodule HalC2.LimitedThreadsResumePropTest do
     seen.decided == expect(state, :now) and seen.answer == :ok and
       seen?(next_state(state, nil, call), seen)
   end
+
+  def postcondition(state, {:call, _, :follow, []}, seen),
+    do: not seen.settled and seen?(state, seen)
 
   def postcondition(state, call, seen), do: seen?(next_state(state, nil, call), seen)
 
@@ -562,6 +586,17 @@ defmodule HalC2.LimitedThreadsResumePropTest do
     caller = StreamState.get(current(@caller), "thread")[@caller]
     type = if caller["archivedAt"], do: "thread.unarchive", else: "thread.unsettle"
     {:ok, _} = Orchestration.dispatch(%{"type" => type, "threadId" => @caller})
+    observed()
+  end
+
+  # One sweep of the service that settles a put away caller's subagents. It runs for this
+  # alone, as it would settle one with nothing to come.
+  def follow do
+    flush_rows()
+    :ok = GenServer.call(HalC2.Shell, :sync)
+    {:ok, service} = Settlement.start_link(interval: nil)
+    :ok = Settlement.sweep()
+    :ok = GenServer.stop(service)
     observed()
   end
 
@@ -716,6 +751,7 @@ defmodule HalC2.LimitedThreadsResumePropTest do
       prompts: prompts,
       choice: choice,
       wake: moment(shell["snoozedUntil"]),
+      settled: shell["settledOverride"] == "settled",
       task: task(),
       told: told()
     }

@@ -288,6 +288,37 @@ defmodule HalC2.Orchestration.LimitRecovery do
   end
 
   @doc """
+  Whether the thread of sidebar row `thread`, stopped on a usage limit, still has a
+  continuation to come at `now_ms`: an auto-resume or a snooze armed for this failure (a
+  snooze of the user's own in its place counts until the reset all the same), or one the
+  recovery `settings` will arm, as `command/5` does: an auto-resume for a reset at most a
+  day past, a snooze for a reset still ahead. Its worktree is kept for it
+  (`HalC2.StorageCleanup`), and a subagent's thread does not settle with its parent before
+  it (`HalC2.Orchestration.Settlement`).
+  """
+  def pending?(thread, settings, now_ms) do
+    reset = epoch_ms(thread["usageLimitResetAt"])
+    stopped = epoch_ms(thread["latestRunCompletedAt"] || thread["updatedAt"])
+    recovery = thread["limitRecovery"] || %{}
+
+    armed? =
+      recovery["runId"] == thread["latestRunId"] and
+        recovery["resetAt"] == thread["usageLimitResetAt"]
+
+    thread["status"] == "failed" and thread["lastErrorClass"] == "usage_limit" and
+      thread["latestRunId"] != nil and reset != nil and thread["archivedAt"] == nil and
+      thread["settledOverride"] != "settled" and
+      if armed? do
+        resumes?(thread, thread["latestRunId"]) or
+          ((recovery["snooze"] == true or thread["snoozedUntil"] != nil) and reset > now_ms)
+      else
+        (stopped == nil or reset > stopped) and
+          ((settings["autoResumeLimitedThreads"] == true and reset > now_ms - @stale_ms) or
+             (settings["snoozeLimitedThreads"] == true and reset > now_ms))
+      end
+  end
+
+  @doc """
   Whether `recovery` was made for an agent other than the one `thread` is on now. Such a
   choice is not carried out by the agent the user switched to, nor kept by an update that
   leaves it out. A recovery naming no agent (older data) counts as made for this one.

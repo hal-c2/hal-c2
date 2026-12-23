@@ -6,6 +6,7 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
+  import HalC2.Test.Shell, only: [sh: 1]
 
   alias HalC2.Test.CloneGate
   alias HalC2.Test.FakeHttp
@@ -402,6 +403,22 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
     |> fj_installed([whoami_rule(login)])
   end
 
+  # fj reads the repository it is started in, and fails in one with no commits.
+  step ~r/^the Forgejo CLI is signed in to "(?<server>[^"\/]+)"$/, %{args: [server]} = context do
+    empty = "if git rev-parse --git-dir >/dev/null 2>&1; then git rev-parse -q --verify HEAD; fi"
+
+    context
+    |> with_forgejo_api(%{"/api/v1/user" => {200, %{"login" => "ada"}}})
+    |> fj_storage_file(JSON.encode!(keys_map(%{server => fj_host("ada-token")})))
+    |> fj_installed([whoami_rule("ada", empty)])
+  end
+
+  step "Forgejo is not reported as signed out", context do
+    assert {:ok, %{"status" => "remote_added"}} = context.reply
+    assert [_ | _] = World.cli_calls(context, "whoami")
+    context
+  end
+
   step ~r/^the repository read is "(?<read>[^"]+)"$/, %{args: [read]} = context do
     if String.starts_with?(read, "nothing") do
       assert {:error, _, _} = context.reply
@@ -720,22 +737,73 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
     Map.put(context, :cwd, root)
   end
 
-  step ~r/^the user publishes "(?<title>[^"]+)" to (?<host>GitHub|GitLab)(?: as a (?<visibility>private|public) repository)?$/,
-       %{args: [title, host | rest]} = context do
-    publish(context, title, host, List.first(rest) || "private", "https")
+  step "the project {string} is a git repository with commits", %{args: [title]} = context do
+    context = World.create_project(context, title)
+    Map.put(context, :cwd, World.project(context, title).root)
   end
 
-  # Both addresses of the new repository are local bare repositories, so each protocol
-  # can be checked against the address it was given.
+  step "it has no remote", context do
+    assert World.git!(context.cwd, ~w(remote)) == ""
+    context
+  end
+
+  step ~r/^it already has (?:a|the) remote "(?<name>[^"]+)" that points at (?<where>another|the new) repository$/,
+       %{args: [name, where]} = context do
+    # Over SSH, where the publish chooses HTTPS: either address is the same repository.
+    url =
+      if where == "another",
+        do: "https://github.com/acme/elsewhere.git",
+        else: ssh_address("github", "acme/notes")
+
+    World.git!(context.cwd, ["remote", "add", name, url])
+    Map.put(context, :existing_remote, {name, url})
+  end
+
+  step ~r/^the user publishes "(?<title>[^"]+)" to (?<host>GitHub|GitLab)(?: as a (?<visibility>private|public) repository)?$/,
+       %{args: [title, host | rest]} = context do
+    publish(context, title, host, visibility: List.first(rest) || "private", protocol: "https")
+  end
+
+  # Each address of the new repository is served from a bare repository of its own, so
+  # each protocol can be checked against the address it was given.
   step ~r/^the user publishes "(?<title>[^"]+)" to GitHub choosing (?<protocol>https|ssh)$/,
        %{args: [title, protocol]} = context do
-    publish(context, title, "GitHub", "private", protocol)
+    publish(context, title, "GitHub", protocol: protocol)
+  end
+
+  step "the user publishes {string} to GitHub with the remote name {string}",
+       %{args: [title, remote]} = context do
+    publish(context, title, "GitHub", protocol: "https", remote: remote)
+  end
+
+  step ~r/^the user publishes "(?<title>[^"]+)" to (?<host>GitLab|Azure DevOps) as "(?<repository>[^"]+)"$/,
+       %{args: [title, host, repository]} = context do
+    publish(context, title, host, repository: repository)
+  end
+
+  step ~r/^the user publishes "(?<title>[^"]+)" to (?<host>Forgejo|Bitbucket) as a (?<visibility>private|public) repository named "(?<repository>[^"]+)"$/,
+       %{args: [title, host, visibility, repository]} = context do
+    publish(context, title, host, repository: repository, visibility: visibility)
+  end
+
+  step "the user publishes {string} to Forgejo on {string}",
+       %{args: [title, server]} = context do
+    publish(context, title, "Forgejo",
+      repository: "ada/notes",
+      asked: "https://#{server}/ada/notes"
+    )
+  end
+
+  # Named without a project, as `az` then creates it in the one it defaults to.
+  step "the user publishes {string} to Azure DevOps as a public repository",
+       %{args: [title]} = context do
+    publish(context, title, "Azure DevOps", repository: "notes", visibility: "public")
   end
 
   step ~r/^the remote added to "(?<title>[^"]+)" uses the (?<protocol>https|ssh) address of the new repository$/,
        %{args: [_title, protocol]} = context do
-    expected = if protocol == "ssh", do: context.published.ssh_bare, else: context.published.bare
-    assert World.git!(context.cwd, ~w(remote get-url origin)) == expected
+    address = if protocol == "ssh", do: context.published.ssh, else: context.published.https
+    assert remote_url(context, "origin") == address
     context
   end
 
@@ -744,72 +812,322 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
     assert_created(context, visibility)
   end
 
-  # Named without a project, as `az` then creates it in the one it defaults to.
-  step "the user publishes {string} to Azure DevOps as a public repository",
-       %{args: [title]} = context do
-    name = World.slug(title)
-    bare = Path.join(Mc.tmp_dir(context.mc, "published"), "#{name}.git")
-
-    context =
-      context
-      |> World.fake_cli(["az"])
-      |> World.cli_rules([
-        %{
-          "cmd" => "az",
-          "args" => ["repos create", "--name #{name} "],
-          "run" => "git init -q --bare #{bare}",
-          "stdout" => %{"name" => name, "remoteUrl" => bare, "sshUrl" => bare}
-        },
-        %{
-          "cmd" => "az",
-          "args" => ["repos show", "--repository #{name} "],
-          "stdout" => %{
-            "name" => name,
-            "project" => %{"name" => "shop"},
-            "remoteUrl" => bare,
-            "sshUrl" => bare
-          }
-        }
-      ])
-
-    {reply, context} =
-      World.call(context, "sourceControl.publishRepository", %{
-        "cwd" => World.project(context, title).root,
-        "provider" => "azure-devops",
-        "repository" => name,
-        "visibility" => "public"
-      })
-
-    Map.merge(context, %{reply: reply, published: %{repository: name, bare: bare}})
-  end
-
   step "the repository is created and no visibility is asked of Azure DevOps", context do
-    assert {:ok, %{"status" => "pushed", "remoteUrl" => bare}} = context.reply
-    assert bare == context.published.bare
+    assert {:ok, %{"status" => "pushed", "remoteUrl" => url}} = context.reply
+    assert url == context.published.https
     assert [%{"args" => args}] = World.cli_calls(context, "repos create")
     assert Enum.take(args, 6) == ~w(repos create --detect true --name notes)
     refute Enum.any?(args, &(&1 =~ ~r/private|public|internal|visibility/))
     context
   end
 
-  # Only the repository was created and read: nothing set a visibility of its own.
+  # The repository was created and nothing else: no visibility of its own was set.
   step "it is as visible as its Azure DevOps project is", context do
     assert for(%{"args" => args} <- World.cli_calls(context, "repos "), do: Enum.take(args, 2)) ==
-             [~w(repos create), ~w(repos show)]
+             [~w(repos create)]
 
     context
   end
 
   step "the repository is created and added as the remote", context do
     context = assert_created(context, "private")
-    assert World.git!(context.cwd, ~w(remote get-url origin)) == context.published.bare
+    assert remote_url(context, "origin") == context.published.https
+    context
+  end
+
+  # --- where a repository is created -----------------------------------------------------
+
+  step "the repository is created in the group {string}", %{args: [group]} = context do
+    context = assert_created(context, "private")
+    assert {:ok, %{"repository" => %{"nameWithOwner" => name}}} = context.reply
+    assert name == group <> "/notes"
+    # The group's id, as the fake GitLab gave it for that path.
+    assert "namespace_id=42" in created_fields(context)
+    context
+  end
+
+  step "the repository is created under the signed-in user's own namespace", context do
+    context = assert_created(context, "private")
+    refute Enum.any?(created_fields(context), &(&1 =~ "namespace"))
+    assert World.cli_calls(context, "namespaces") == []
+    context
+  end
+
+  step ~r/^the repository is created in the Azure DevOps project "(?<project>[^"]+)"$/,
+       %{args: [project]} = context do
+    assert {:ok, %{"status" => "pushed"}} = context.reply
+    assert [%{"args" => args}] = World.cli_calls(context, "repos create")
+    assert Enum.slice(args, 4, 4) == ["--name", "notes", "--project", project]
+    context
+  end
+
+  # `az` reads its defaults, and the checkout it runs in.
+  step "the repository is created in the project the checkout's tool defaults to", context do
+    assert {:ok, %{"status" => "pushed"}} = context.reply
+    assert [%{"args" => args, "cwd" => cwd}] = World.cli_calls(context, "repos create")
+    assert Enum.take(args, 6) == ~w(repos create --detect true --name notes)
+    refute "--project" in args
+    # The folder itself, however a link in its path is written.
+    assert File.stat!(cwd).inode == File.stat!(context.cwd).inode
+    context
+  end
+
+  step ~r/^the repository is created (?<where>under the signed-in account|in the organization "acme")$/,
+       %{args: [where]} = context do
+    path =
+      if where == "under the signed-in account", do: "user/repos", else: "orgs/acme/repos"
+
+    assert [%{"path" => "/api/v1/" <> ^path}] = posts(context)
+    assert {:ok, %{"status" => "pushed", "repository" => %{"url" => url}}} = context.reply
+    assert url == context.published.https
+    context
+  end
+
+  step ~r/^it is created empty and (?<visibility>private|public)$/,
+       %{args: [visibility]} = context do
+    assert [%{"body" => body}] = posts(context)
+
+    assert JSON.decode!(body) == %{
+             "name" => "notes",
+             "private" => visibility == "private",
+             "auto_init" => false
+           }
+
+    context
+  end
+
+  step ~r/^the repository is created in the workspace "(?<workspace>[^"]+)" as (?<visibility>private|public)$/,
+       %{args: [workspace, visibility]} = context do
+    assert [%{"path" => path, "body" => body}] = posts(context)
+    assert path == "/2.0/repositories/#{workspace}/notes"
+
+    assert JSON.decode!(body) == %{"scm" => "git", "is_private" => visibility == "private"}
+
+    assert {:ok, %{"status" => "pushed", "repository" => repository}} = context.reply
+    assert repository["nameWithOwner"] == "#{workspace}/notes"
+    assert remote_url(context, "origin") == context.published.https
+    assert_pushed(context, context.published.bare)
+  end
+
+  step ~r/^the user is told "(?<said>Bitbucket repositories must [^"]+)" and nothing is created$/,
+       %{args: [said]} = context do
+    assert {:error, _, _} = context.reply
+    assert World.failure(context) =~ said
+    assert FakeHttp.requests(context.created) == []
+    assert World.git!(context.cwd, ~w(remote)) == ""
+    context
+  end
+
+  # --- a publish the host refuses, or that fails part way -----------------------------------
+
+  step "GitHub refuses the repository name", context do
+    refuse(context, "gh", ["repo create"], "GraphQL: Name already exists on this account")
+  end
+
+  step "GitLab has no group {string}", %{args: [group]} = context do
+    path = "namespaces/" <> URI.encode_www_form(group)
+    refuse(context, "glab", ["api", path], "glab: 404 Namespace Not Found (HTTP 404)")
+  end
+
+  step ~r/^the user is told why (?:GitHub|GitLab) refused it$/, context do
+    assert {:error, _, _} = context.reply
+    assert World.failure(context) =~ context.refusal
+
+    # A group that is not there is named, and no project is asked for without it.
+    if context.published.provider == "gitlab" do
+      assert World.failure(context) =~ ~s("acme/tools")
+      assert World.cli_calls(context, "POST projects") == []
+    end
+
+    context
+  end
+
+  step "{string} still has no remote", %{args: [_title]} = context do
+    assert World.git!(context.cwd, ~w(remote)) == ""
+    assert File.read!(Path.join(context.cwd, ".git/config")) == context.published.config
+    context
+  end
+
+  step "GitHub has not yet made the new repository visible to lookups", context do
+    refuse(context, "gh", ["repo view"], "GraphQL: Could not resolve to a Repository")
+  end
+
+  step "the remote is the address GitHub printed when it created the repository", context do
+    assert remote_url(context, "origin") == "https://github.com/acme/notes"
+    assert World.cli_calls(context, "repo view") == []
+    context
+  end
+
+  step "the branch is pushed to it", context do
+    assert {:ok, %{"status" => "pushed"}} = context.reply
+    assert_pushed(context, context.published.bare)
+  end
+
+  # The publish itself runs in the When, once GitHub's answer to the push is set up.
+  step ~r/^the user publishes "(?<title>[^"]+)" to GitHub (?<choice>over SSH|choosing SSH|without choosing a protocol)$/,
+       %{args: [title, choice]} = context do
+    # The registry of checkouts whose status clients follow.
+    Mc.ensure({Registry, keys: :unique, name: HalC2.Vcs.Registry})
+    Mc.ensure({DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one})
+    context = World.create_project(context, title)
+    protocol = if choice == "without choosing a protocol", do: "auto", else: "ssh"
+    Map.merge(context, %{cwd: World.project(context, title).root, publishing: {title, protocol}})
+  end
+
+  step "GitHub refuses the user's SSH key", context do
+    refuse_ssh_key(context)
+  end
+
+  step ~r/^the repository is created (?:but the first push fails|and the first push is refused)$/,
+       context do
+    publish_over_ssh(context)
+  end
+
+  step "the repository is created and added as {string} but the first push fails",
+       %{args: [remote]} = context do
+    context = refuse_ssh_key(context)
+
+    # As the project's Git actions follow it: nothing asks for the status again.
+    assert %{"local" => %{"hasPrimaryRemote" => false}} =
+             HalC2.Vcs.Watch.subscribe(context.cwd, self())
+
+    context = publish_over_ssh(context)
+    assert {:error, _, _} = context.reply
+    assert remote_url(context, remote) == context.published.ssh
+    context
+  end
+
+  step "the user is told the repository was created and the push was refused", context do
+    assert {:error, _, _} = context.reply
+    said = World.failure(context)
+    assert said =~ "acme/notes was created on GitHub at https://github.com/acme/notes"
+    assert said =~ "Permission denied (publickey)"
+    assert World.git!(context.published.bare, ~w(for-each-ref)) == ""
+    assert_created(context, "private")
+  end
+
+  step "they are told to push again rather than publish again", context do
+    assert World.failure(context) =~ "Push again rather than publish again."
+    context
+  end
+
+  # The command is run as it is given, and the push then goes over HTTPS.
+  step "they are given the command that switches the remote to HTTPS", context do
+    assert [_, command] = Regex.run(~r/run: (git remote set-url .+)$/, World.failure(context))
+    {_, 0} = System.cmd("sh", ["-c", command], cd: context.cwd, stderr_to_stdout: true)
+    assert remote_url(context, "origin") == "https://github.com/acme/notes"
+    World.git!(context.cwd, ~w(push -q -u origin main))
+    assert_pushed(context, context.published.bare)
+  end
+
+  step "the remote is switched to the HTTPS address and the push is tried again", context do
+    assert {:ok, %{"status" => "pushed", "remoteUrl" => url}} = context.reply
+    assert url == context.published.https
+    assert remote_url(context, "origin") == url
+    assert ssh_attempts(context) == 1
+    assert_pushed(context, context.published.bare) |> assert_created("private")
+  end
+
+  step "the publish says the push was refused, as before", context do
+    assert {:error, _, _} = context.reply
+    assert World.failure(context) =~ "the first push failed"
+    assert World.failure(context) =~ "Permission denied (publickey)"
+    assert remote_url(context, "origin") == context.published.ssh
+    assert ssh_attempts(context) == 1
+    assert World.git!(context.published.bare, ~w(for-each-ref)) == ""
+    assert_created(context, "private")
+  end
+
+  step "the project's Git actions offer to push to {string} rather than to publish",
+       %{args: [remote]} = context do
+    cwd = context.cwd
+    assert_receive {:hal_c2_vcs, ^cwd, %{"local" => %{"hasPrimaryRemote" => true}}}, 5_000
+    assert HalC2.Git.primary_remote(cwd) == remote
+    context
+  end
+
+  step "{string} is grouped with other checkouts of its new repository",
+       %{args: [title]} = context do
+    other = World.git_repo(context, "other")
+    World.git!(other, ["remote", "add", "origin", context.published.https])
+    context = World.create_project(context, "other", %{"workspaceRoot" => other})
+
+    [published, other] =
+      for project <- [title, "other"] do
+        World.await_row(World.project(context, project).id, & &1["repositoryIdentity"])
+      end
+
+    assert published["repositoryIdentity"]["canonicalKey"] ==
+             other["repositoryIdentity"]["canonicalKey"]
+
+    context
+  end
+
+  step ~r/^the remote is added as "(?<name>[^"]+)"(?<rest> and "backup" is not changed)?$/,
+       %{args: [name | _]} = context do
+    assert {:ok, %{"status" => "pushed", "remoteName" => ^name} = result} = context.reply
+    assert result["upstreamBranch"] == "#{name}/main"
+    assert remote_url(context, name) == context.published.https
+
+    with {existing, url} <- context[:existing_remote] do
+      assert existing != name
+      assert remote_url(context, existing) == url
+    end
+
+    assert_pushed(context, context.published.bare)
+  end
+
+  step ~r/^"(?<name>[^"]+)" is used and no remote is added$/, %{args: [name]} = context do
+    {^name, url} = context.existing_remote
+    assert {:ok, %{"status" => "pushed", "remoteName" => ^name}} = context.reply
+    assert World.git!(context.cwd, ~w(remote)) == name
+    assert remote_url(context, name) == url
+    assert_pushed(context, context.published.ssh_bare)
+  end
+
+  # --- naming a Bitbucket repository ---------------------------------------------------------
+
+  step "the user names the Bitbucket repository {string}", %{args: [name]} = context do
+    context = bitbucket_api(context, %{})
+
+    {reply, context} =
+      World.call(context, "sourceControl.lookupRepository", %{
+        "provider" => "bitbucket",
+        "repository" => name
+      })
+
+    Map.put(context, :reply, reply)
+  end
+
+  step "the MC says to use {string}", %{args: [form]} = context do
+    assert {:error, _, _} = context.reply
+    assert World.failure(context) =~ "must be specified as #{form}."
+    context
+  end
+
+  step "it does not fall back to the repository of the MC's working directory", context do
+    assert FakeHttp.requests(context.created) == []
+    context
+  end
+
+  # A pull request given by its number alone is read from the checkout's repository.
+  step "leaving the repository out still uses the current checkout", context do
+    root = World.git_repo(context, "shop")
+    World.git!(root, ~w(remote add origin git@bitbucket.org:acme/shop.git))
+
+    {_, context} =
+      World.call(context, "git.resolvePullRequest", %{"cwd" => root, "reference" => "7"})
+
+    assert [%{"path" => "/2.0/repositories/acme/shop/pullrequests/7"} | _] =
+             FakeHttp.requests(context.created)
+
     context
   end
 
   step "it is added as the remote and the current branch is pushed and tracked", context do
     %{bare: bare} = context.published
     assert {:ok, %{"status" => "pushed", "upstreamBranch" => "origin/main"}} = context.reply
-    assert World.git!(context.cwd, ~w(remote get-url origin)) == bare
+    assert remote_url(context, "origin") == context.published.https
     assert World.git!(context.cwd, ~w(rev-parse --abbrev-ref main@{upstream})) == "origin/main"
     assert World.git!(bare, ~w(rev-parse main)) == World.git!(context.cwd, ~w(rev-parse HEAD))
     context
@@ -846,44 +1164,211 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
       "stdout" => Map.put(urls, "nameWithOwner", repository)
     }
 
-  defp host_name("github"), do: "github.com"
-  defp host_name("gitlab"), do: "gitlab.com"
+  defp https_address("github", repository), do: "https://github.com/#{repository}"
+  defp https_address("gitlab", repository), do: "https://gitlab.com/#{repository}"
+  defp https_address("azure-devops", name), do: "https://dev.azure.com/acme/shop/_git/#{name}"
+  defp https_address("bitbucket", repository), do: "https://bitbucket.org/#{repository}.git"
+  defp https_address("forgejo", repository), do: "https://codeberg.org/#{repository}.git"
 
-  defp publish(context, title, host, visibility, protocol) do
+  defp ssh_address("github", repository), do: "git@github.com:#{repository}.git"
+  defp ssh_address("gitlab", repository), do: "git@gitlab.com:#{repository}.git"
+  defp ssh_address("azure-devops", name), do: "git@ssh.dev.azure.com:v3/acme/shop/#{name}"
+  defp ssh_address("bitbucket", repository), do: "git@bitbucket.org:#{repository}.git"
+  defp ssh_address("forgejo", repository), do: "git@codeberg.org:#{repository}.git"
+
+  # Publishes `title` to a fake `host` that creates `:repository` (`:asked` when the user
+  # names it another way). git serves the new repository's addresses from two bare
+  # repositories on disk; its SSH one from the fake `ssh` when a step refused the key.
+  defp publish(context, title, host, opts) do
     provider = Shared.provider(host)
-    repository = "acme/" <> World.slug(title)
+    repository = opts[:repository] || "acme/" <> World.slug(title)
+    name = repository |> String.split("/") |> List.last()
     dir = Mc.tmp_dir(context.mc, "published")
-    bare = Path.join(dir, "#{World.slug(title)}.git")
-    ssh_bare = Path.join(dir, "#{World.slug(title)}-ssh.git")
-    exe = if provider == "github", do: "gh", else: "glab"
+    cwd = World.project(context, title).root
 
-    context =
-      context
-      |> World.fake_cli(["gh", "glab"])
-      |> World.cli_rules([
-        # The host's new, empty repository.
-        %{
-          "cmd" => exe,
-          "args" => ["repo create #{repository}"],
-          "run" => "git init -q --bare #{bare} && git init -q --bare #{ssh_bare}",
-          "stdout" => "https://#{host_name(provider)}/#{repository}\n"
-        }
-      ])
-      |> Shared.answer_lookup(provider, repository, %{"url" => bare, "sshUrl" => ssh_bare})
+    published = %{
+      provider: provider,
+      repository: repository,
+      https: https_address(provider, if(provider == "azure-devops", do: name, else: repository)),
+      ssh: ssh_address(provider, if(provider == "azure-devops", do: name, else: repository)),
+      bare: Path.join(dir, "#{name}.git"),
+      ssh_bare: Path.join(dir, "#{name}-ssh.git")
+    }
 
-    {reply, context} =
-      World.call(context, "sourceControl.publishRepository", %{
-        "cwd" => World.project(context, title).root,
+    World.git!(cwd, ["config", "url.#{published.bare}.insteadOf", published.https])
+
+    unless context[:ssh_log],
+      do: World.git!(cwd, ["config", "url.#{published.ssh_bare}.insteadOf", published.ssh])
+
+    published = Map.put(published, :config, File.read!(Path.join(cwd, ".git/config")))
+    context = context |> Map.put(:published, published) |> new_repository(provider, published)
+
+    input =
+      %{
+        "cwd" => cwd,
         "provider" => provider,
-        "repository" => repository,
-        "visibility" => visibility,
-        "protocol" => protocol
-      })
+        "repository" => opts[:asked] || repository,
+        "visibility" => opts[:visibility] || "private",
+        "protocol" => opts[:protocol] || "https"
+      }
 
-    Map.merge(context, %{
-      reply: reply,
-      published: %{exe: exe, repository: repository, bare: bare, ssh_bare: ssh_bare}
-    })
+    input = if opts[:remote], do: Map.put(input, "remoteName", opts[:remote]), else: input
+    {reply, context} = World.call(context, "sourceControl.publishRepository", input)
+    Map.put(context, :reply, reply)
+  end
+
+  # What the host does when it is asked to create the repository. Rules go after the
+  # scenario's own, so a refusal it set up answers first.
+  defp new_repository(context, provider, published) when provider in ["forgejo", "bitbucket"] do
+    for bare <- [published.bare, published.ssh_bare],
+        do: World.git!(Path.dirname(bare), ["init", "-q", "--bare", bare])
+
+    if provider == "bitbucket" do
+      links = [
+        %{"name" => "https", "href" => published.https},
+        %{"name" => "ssh", "href" => published.ssh}
+      ]
+
+      bitbucket_api(context, %{
+        "/2.0/repositories/#{published.repository}" =>
+          posted(%{"full_name" => published.repository, "links" => %{"clone" => links}})
+      })
+    else
+      created = posted(repo_json(published.repository, "codeberg.org"))
+
+      with_forgejo_api(context, %{
+        "/api/v1/user" => {200, %{"login" => "ada"}},
+        "/api/v1/user/repos" => created,
+        "/api/v1/orgs/acme/repos" => created
+      })
+      |> then(&Map.put(&1, :created, &1.forgejo))
+    end
+  end
+
+  defp new_repository(context, provider, published) do
+    context = World.fake_cli(context, ["gh", "glab", "az"])
+
+    run =
+      "git init -q --bare #{sh(published.bare)} && git init -q --bare #{sh(published.ssh_bare)}"
+
+    rules =
+      case provider do
+        "github" ->
+          [
+            %{
+              "cmd" => "gh",
+              "args" => ["repo create #{published.repository} "],
+              "run" => run,
+              "stdout" => published.https <> "\n"
+            }
+          ]
+
+        "gitlab" ->
+          # A name with no group is created under the signed-in user.
+          full =
+            if published.repository =~ "/",
+              do: published.repository,
+              else: "octocat/" <> published.repository
+
+          group = full |> String.split("/") |> Enum.drop(-1) |> Enum.join("/")
+
+          [
+            %{
+              "cmd" => "glab",
+              "args" => ["api namespaces/#{URI.encode_www_form(group)}"],
+              "stdout" => %{"id" => 42, "full_path" => group}
+            },
+            %{
+              "cmd" => "glab",
+              "args" => ["api --method POST projects "],
+              "run" => run,
+              "stdout" => %{
+                "path_with_namespace" => full,
+                "web_url" => published.https,
+                "http_url_to_repo" => published.https <> ".git",
+                "ssh_url_to_repo" => published.ssh
+              }
+            }
+          ]
+
+        "azure-devops" ->
+          [
+            %{
+              "cmd" => "az",
+              "args" => ["repos create", "--name notes "],
+              "run" => run,
+              "stdout" => %{
+                "name" => "notes",
+                "project" => %{"name" => "shop"},
+                "remoteUrl" => published.https,
+                "sshUrl" => published.ssh
+              }
+            }
+          ]
+      end
+
+    existing = context.cli.rules |> File.read!() |> JSON.decode!()
+    File.write!(context.cli.rules, JSON.encode!(existing ++ rules))
+    context
+  end
+
+  # The answer to a POST; a repository is not there to be read just after.
+  defp posted(answer) do
+    fn
+      %{method: "POST"} -> {201, answer}
+      _ -> {404, %{}}
+    end
+  end
+
+  # Bitbucket's API serving `routes`, with a token; `:created` is the log of its requests.
+  defp bitbucket_api(context, routes) do
+    {base, log} = FakeHttp.start(routes)
+    Shared.put_env("HAL_C2_BITBUCKET_API_BASE_URL", base <> "/2.0")
+    Shared.put_env("HAL_C2_BITBUCKET_ACCESS_TOKEN", FakeBitbucket.token())
+    Map.put(context, :created, log)
+  end
+
+  defp posts(context),
+    do: Enum.filter(FakeHttp.requests(context.created), &(&1["method"] == "POST"))
+
+  defp refuse(context, cmd, args, said) do
+    context
+    |> World.fake_cli(["gh", "glab"])
+    |> World.cli_rules([%{"cmd" => cmd, "args" => args, "stderr" => said <> "\n", "exit" => 1}])
+    |> Map.put(:refusal, said)
+  end
+
+  # `ssh` answers as GitHub does for a key it does not know, noting each time it is run.
+  defp refuse_ssh_key(context) do
+    dir = Mc.tmp_dir(context.mc, "ssh")
+    ssh = Path.join(dir, "ssh")
+    log = Path.join(dir, "ssh.log")
+
+    File.write!(ssh, """
+    #!/bin/sh
+    echo asked >> #{sh(log)}
+    echo 'git@github.com: Permission denied (publickey).' >&2
+    exit 255
+    """)
+
+    File.chmod!(ssh, 0o755)
+    Shared.put_env("GIT_SSH_COMMAND", sh(ssh))
+    # What the machine's own `gh` prefers when the user chose nothing.
+    rule = %{"cmd" => "gh", "args" => ["config get git_protocol"], "stdout" => "ssh\n"}
+    context |> World.cli_rules([rule]) |> Map.put(:ssh_log, log)
+  end
+
+  defp publish_over_ssh(%{publishing: {title, protocol}} = context),
+    do: publish(context, title, "GitHub", protocol: protocol)
+
+  defp ssh_attempts(context), do: context.ssh_log |> File.stream!() |> Enum.count()
+
+  # The address as configured, before git serves it from disk.
+  defp remote_url(context, name), do: World.git!(context.cwd, ["config", "remote.#{name}.url"])
+
+  defp assert_pushed(context, bare) do
+    assert World.git!(bare, ~w(rev-parse main)) == World.git!(context.cwd, ~w(rev-parse HEAD))
+    context
   end
 
   # Bitbucket: the environment is cleared, and restored when the scenario ends.
@@ -1059,14 +1544,37 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
     })
   end
 
-  defp assert_created(context, visibility) do
-    %{exe: exe, repository: repository} = context.published
+  # Created as `visibility`, and asked for once.
+  defp assert_created(%{published: %{provider: provider}} = context, visibility)
+       when provider in ["forgejo", "bitbucket"] do
+    assert [%{"body" => body}] = posts(context)
+    field = if provider == "forgejo", do: "private", else: "is_private"
+    assert JSON.decode!(body)[field] == (visibility == "private")
+    context
+  end
 
-    assert [%{"cmd" => ^exe}] =
-             World.cli_calls(context, "repo create #{repository} --#{visibility}"),
-           "#{exe} did not create #{repository} as #{visibility}: #{inspect(World.cli_calls(context, "repo create"))}"
+  defp assert_created(%{published: %{provider: "gitlab"}} = context, visibility) do
+    assert ["path=notes", "name=notes", "visibility=" <> ^visibility | _] =
+             created_fields(context)
 
     context
+  end
+
+  defp assert_created(context, visibility) do
+    asked = "repo create #{context.published.repository} --#{visibility}"
+    calls = World.cli_calls(context, "repo create")
+    assert [%{"cmd" => "gh", "args" => args}] = calls
+    assert Enum.join(args, " ") == asked
+    context
+  end
+
+  # The fields of the one project GitLab was asked to create.
+  defp created_fields(context) do
+    assert [%{"cmd" => "glab", "args" => args}] = World.cli_calls(context, "POST projects")
+
+    for [option, field] <- args |> Enum.drop(4) |> Enum.chunk_every(2),
+        option == "--raw-field",
+        do: field
   end
 
   # Starts a project clone of `source` into a new folder, following its snapshots.

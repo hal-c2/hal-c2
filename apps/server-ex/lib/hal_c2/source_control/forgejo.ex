@@ -490,7 +490,7 @@ defmodule HalC2.SourceControl.Forgejo do
           end
 
         login ->
-          case authenticate(cwd, login) do
+          case authenticate(login) do
             {:ok, _token} -> {:ok, :fj, login}
             {:error, {:missing, _}} -> nil
             error -> error
@@ -832,7 +832,7 @@ defmodule HalC2.SourceControl.Forgejo do
          %{} = login <-
            Enum.find(logins, &(String.trim_trailing(&1["url"], "/") == base_url)) ||
              {:error, {:unauthenticated, "fj has no credentials for this server."}},
-         {:ok, token} <- authenticate(cwd, login),
+         {:ok, token} <- authenticate(login),
          {:ok, text, _} <- request(cwd, api_base_url(base_url), token, "user", "GET", nil) do
       case JSON.decode(text) do
         {:ok, %{"login" => account}} when is_binary(account) and account != "" ->
@@ -846,7 +846,7 @@ defmodule HalC2.SourceControl.Forgejo do
 
   # fj renews an expired OAuth token during `whoami`; the token is read again after,
   # and believed for thirty seconds.
-  defp authenticate(cwd, login) do
+  defp authenticate(login) do
     now = System.monotonic_time(:millisecond)
     held = :persistent_term.get(@authenticated, %{})
     stored = with({:ok, keys} <- keys(), do: get_in(keys, ["hosts", login["name"], "token"]))
@@ -856,7 +856,7 @@ defmodule HalC2.SourceControl.Forgejo do
         {:ok, stored}
 
       _ ->
-        with {:ok, _, _} <- whoami(cwd, login["url"]),
+        with {:ok, _, _} <- whoami(login["url"]),
              {:ok, keys} <- keys(),
              token when is_binary(token) <-
                get_in(keys, ["hosts", login["name"], "token"]) ||
@@ -869,8 +869,10 @@ defmodule HalC2.SourceControl.Forgejo do
     end
   end
 
-  defp whoami(cwd, url) do
-    case Cli.run("fj", ["--host", url, "whoami"], cd: cwd) do
+  # Not run in the checkout, whose server `--host` already names: fj reads the repository
+  # it is started in, and fails in one with no commits (upstream #26770).
+  defp whoami(url) do
+    case Cli.run("fj", ["--host", url, "whoami"], cd: System.tmp_dir!()) do
       {:ok, _, _} = ok ->
         ok
 

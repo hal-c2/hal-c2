@@ -196,8 +196,15 @@ defmodule HalC2.Triage do
   # The agent gets this process's terminal (`:nouse_stdio` leaves fds 0-2 to it) and
   # runs until the operator leaves it.
   defp run(exe, args, dir) do
+    env =
+      for {name, value} <- HalC2.Subprocess.Env.overlay(),
+          do: {to_charlist(name), to_charlist(value)}
+
     port =
-      Port.open({:spawn_executable, exe}, [:nouse_stdio, :exit_status, args: args, cd: dir])
+      Port.open(
+        {:spawn_executable, exe},
+        [:nouse_stdio, :exit_status, args: args, cd: dir, env: env]
+      )
 
     __MODULE__.await_exit(port)
   rescue
