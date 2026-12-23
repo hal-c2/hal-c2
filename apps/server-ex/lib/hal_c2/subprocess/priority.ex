@@ -69,20 +69,24 @@ defmodule HalC2.Subprocess.Priority do
   @doc "`cmd` started at nice #{@agent_nice}, through the same pid. Unchanged on Windows."
   @spec wrap([String.t()]) :: [String.t()]
   def wrap(cmd) do
-    case Application.get_env(:hal_c2, :os_type, :os.type()) do
-      {:win32, _} -> cmd
-      _ -> ["sh", "-c", script(), "agent-nice" | cmd]
-    end
+    if windows?(), do: cmd, else: ["sh", "-c", script(), "agent-nice" | cmd]
   end
 
   @doc """
   `argv` behind the start check alone, with no change of nice: how a sandbox driver
   (`HalC2.AgentSandbox`) runs the agent inside its sandbox, where `wrap/1`'s check sees
   only the driver. A program that cannot start there ends the same way, with the
-  spawner's line and exit 125, which every driver passes on.
+  spawner's line and exit 125, which every driver passes on. Unchanged on Windows.
   """
   @spec checked([String.t()]) :: [String.t()]
-  def checked(argv), do: ["/bin/sh", "-c", start_check() <> ~s(exec "$@"\n), "agent-start" | argv]
+  def checked(argv) do
+    if windows?(),
+      do: argv,
+      else: ["/bin/sh", "-c", start_check() <> ~s(exec "$@"\n), "agent-start" | argv]
+  end
+
+  # Windows has no `sh`.
+  defp windows?, do: match?({:win32, _}, Application.get_env(:hal_c2, :os_type, :os.type()))
 
   # The spawner's report that the program `$1` could not be started.
   @not_started ~S"""

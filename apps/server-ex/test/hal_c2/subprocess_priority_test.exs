@@ -132,6 +132,14 @@ defmodule HalC2.Subprocess.PriorityTest do
     assert out =~ script
   end
 
+  # Windows has no `sh` to run either prelude.
+  test "a program on Windows is started as it is" do
+    HalC2.Test.Env.put_app(:os_type, {:win32, :nt})
+    argv = ["claude.exe", "--print"]
+    assert Priority.checked(argv) == argv
+    assert Priority.wrap(argv) == argv
+  end
+
   # Adapters take an inherited variable away with `env -u`; the program `env` runs
   # is the one that has to start (hal-c2/hal-c2#2794).
   @tag :tmp_dir
