@@ -160,8 +160,10 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   @doc """
   ACP has no conversation truncation: a rollback starts the next turn in a new
-  session, without any of the old conversation. OpenCode forks its session before
-  the first dropped turn's message, and the thread continues in the fork.
+  session, without any of the old conversation, which gets what the thread keeps as its
+  history. OpenCode 1 forks its session before the first dropped turn's message, and the
+  thread continues in the fork; OpenCode 2 has no way to cut a session, and starts anew
+  as the others do.
   """
   @spec rollback(String.t(), map) :: {:ok, map} | {:error, String.t()}
   def rollback(thread_id, %{native_thread_id: native, first_dropped: before} = plan)
@@ -564,10 +566,10 @@ defmodule HalC2.Acp.ThreadRuntime do
   # The fork keeps the thread's earlier turns under new message ids, so their refs
   # move to the copies (`nativeTurnRefs`, which the rewind settles with the rest).
   # The next turn opens the fork.
-  def handle_call({:rollback, plan}, _from, state) do
-    with {:ok, state} <- serve(state, plan),
+  def handle_call({:rollback, plan}, from, state) do
+    with {:ok, %{server: server} = state} when server != nil <- serve(state, plan),
          {:ok, fork, copies} <-
-           OpenCode.fork(state.server, plan.native_thread_id, plan.first_dropped) do
+           OpenCode.fork(server, plan.native_thread_id, plan.first_dropped) do
       {:reply,
        {:ok,
         %{
@@ -575,8 +577,16 @@ defmodule HalC2.Acp.ThreadRuntime do
           "nativeTurnRefs" => copies
         }}, %{state | session_id: nil}}
     else
-      {:error, reason, state} -> {:reply, {:error, format(reason)}, state}
-      {:error, reason} -> {:reply, {:error, format(reason)}, state}
+      # An OpenCode with no server, so no way to cut the session.
+      {:ok, state} ->
+        with {:reply, :ok, state} <- handle_call(:rollback, from, state),
+             do: {:reply, {:ok, %{"nativeThreadRef" => nil}}, state}
+
+      {:error, reason, state} ->
+        {:reply, {:error, format(reason)}, state}
+
+      {:error, reason} ->
+        {:reply, {:error, format(reason)}, state}
     end
   end
 
@@ -1818,9 +1828,9 @@ defmodule HalC2.Acp.ThreadRuntime do
                 }
                 |> Map.merge(opencode_capabilities(instance)),
               "clientInfo" => %{"name" => "hal-c2", "version" => "0.1.0"}
-            }), cli} do
-      HalC2.ProviderCli.worked(cli)
-
+            }), cli},
+         :ok = HalC2.ProviderCli.worked(cli),
+         {:ok, server} <- served(instance, agent, server, init, conn, context) do
       # The thread now runs on the instance's sign-in, which a sign-out closes
       # (`HalC2.Acp.Antigravity.stop_sessions/2`).
       Registry.update_value(@registry, state.thread_id, fn _ -> instance end)
@@ -1844,6 +1854,12 @@ defmodule HalC2.Acp.ThreadRuntime do
        }
        |> Map.put(:plan_prefixes, HalC2.Acp.GrokPlan.prefixes(env))}
     else
+      # An OpenCode 1 taken for a 2 (its program was put back since) starts again, with
+      # its server.
+      {:unserved, conn} ->
+        Connection.stop(conn)
+        launch(state, instance, mode, Map.put(context, :server_asked, true))
+
       # Another installed copy takes the place of one that died as it started.
       {:started, {:error, reason}, cli} ->
         if HalC2.Acp.failover(instance, cli, reason) == :next,
@@ -1949,9 +1965,24 @@ defmodule HalC2.Acp.ThreadRuntime do
       else: {command, env, nil}
   end
 
-  # OpenCode's server for a rewind: the thread's own, else one started for it.
-  defp serve(%{conn: conn, server: server, agent: agent} = state, plan)
-       when conn != nil and server != nil and agent == plan.instance,
+  # The server of the agent that opened. OpenCode tells by its version: 2 has none, though
+  # a wrapper may drop the flags it would refuse.
+  defp served(instance, command, server, init, conn, context) do
+    if HalC2.Acp.driver(instance) == "opencode" do
+      case OpenCode.learn(command, get_in(init, ["agentInfo", "version"])) do
+        true when server == nil and not is_map_key(context, :server_asked) -> {:unserved, conn}
+        false -> {:ok, nil}
+        _ -> {:ok, server}
+      end
+    else
+      {:ok, server}
+    end
+  end
+
+  # OpenCode for a rewind, with its server if it has one: the thread's own process, else
+  # one started for it.
+  defp serve(%{conn: conn, agent: agent} = state, plan)
+       when conn != nil and agent == plan.instance,
        do: {:ok, state}
 
   # Outside a turn, so the server asks for the project's sandbox itself.
@@ -2001,11 +2032,33 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # A forked OpenCode thread's first turn opens a fork of the source's session, cut
   # before the source's turn after the fork point.
-  defp fork_first(%{server: server} = state, %{fork: %{thread: source} = fork} = turn)
+  defp fork_first(%{server: server} = state, %{fork: %{thread: source, before: before}} = turn)
        when server != nil and is_binary(source) do
-    case OpenCode.fork(server, source, fork[:before]) do
+    case OpenCode.fork(server, source, before) do
       {:ok, id, _copies} -> {:ok, %{turn | native_thread_id: id}}
       {:error, reason} -> {:error, reason, state}
+    end
+  end
+
+  # OpenCode 2 copies a session whole, where it is: that is the fork at the source's
+  # latest run (a run it began meanwhile is in the copy too), in the source's folder. Any
+  # other fork starts a new session, handed the thread.
+  defp fork_first(state, %{fork: %{thread: source, whole: whole}} = turn) do
+    latest? = fn -> HalC2.Orchestration.Handoff.latest_run?(whole.thread, whole.run) end
+
+    with true <- is_map(get_in(state.capabilities, ["sessionCapabilities", "fork"])),
+         true <- whole.cwd == turn.cwd and latest?.(),
+         params = %{
+           "sessionId" => source,
+           "cwd" => turn.cwd,
+           "mcpServers" => mcp_servers(state, turn)
+         },
+         {:ok, %{"sessionId" => id}} when is_binary(id) <-
+           Connection.call(state.conn, "session/fork", params, 60_000),
+         true <- latest?.() do
+      {:ok, %{turn | native_thread_id: id}}
+    else
+      _ -> {:ok, %{turn | fork: :transcript}}
     end
   end
 
@@ -2014,6 +2067,8 @@ defmodule HalC2.Acp.ThreadRuntime do
   # Continue the recorded session when the agent can; otherwise start a new one, handed
   # the thread (`fresh_session/2`), as an agent that cannot reopen sessions at all is
   # after every relaunch: a move, a restart, a new mode or trust (hal-c2#3345).
+  defp open_session(state, %{fork: :transcript} = turn), do: fresh_session(state, turn)
+
   defp open_session(state, %{native_thread_id: native} = turn) when is_binary(native) do
     servers = mcp_servers(state, turn)
 
@@ -2023,6 +2078,11 @@ defmodule HalC2.Acp.ThreadRuntime do
     caps = state.capabilities
 
     cond do
+      # OpenCode 2 goes on in the folder a session was started in, whichever it is told.
+      opencode?(state) and state.server == nil and Map.get(turn, :session_cwd) != nil and
+          turn.session_cwd != turn.cwd ->
+        fresh_session(state, turn)
+
       is_map(get_in(caps, ["sessionCapabilities", "resume"])) ->
         case Connection.call(state.conn, "session/resume", params, 60_000) do
           {:ok, result} -> {:ok, native, opened(state, result, turn, false, servers)}
