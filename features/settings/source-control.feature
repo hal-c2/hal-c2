@@ -442,7 +442,7 @@ Feature: Source Control settings
     Then that host's settings are still in the file
 
   # Upstream #23410: a slow or failing hosting CLI probe told the user to install a tool that was already on PATH.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A slow or broken hosting CLI explains the probe failure instead of asking to install it
     Given <cli> is on the MC's PATH but its version probe <failure>
     When the user rescans Git and hosting integrations
