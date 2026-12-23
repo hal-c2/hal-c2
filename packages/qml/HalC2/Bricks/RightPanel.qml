@@ -292,6 +292,8 @@ Rectangle {
                             width: 3.5 * Theme.space.xxl
                             anchors.verticalCenter: parent.verticalCenter
                             property bool cancelled: false
+                            // The focus leaving the field is what sends the name, below.
+                            onAccepted: tab.forceActiveFocus(Qt.ShortcutFocusReason)
                             // Return too, not only when the focus leaves.
                             onEditingFinished: {
                                 if (panel.editingId === tab.modelData.id && !cancelled) {

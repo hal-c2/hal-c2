@@ -127,6 +127,7 @@ Item {
             compare(renames[0].payload.id, "diff");
             compare(renames[0].payload.title, "My changes");
             verify(!field.visible);
+            verify(tab.activeFocus, "the keyboard left the tab");
         }
 
         function test_escape_gives_the_keyboard_back_to_the_tab() {
