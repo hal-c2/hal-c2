@@ -573,11 +573,17 @@ defmodule HalC2.Steps.SourceControl.CheckpointDiffs do
     |> Map.put(:moved, {from, to})
   end
 
+  # Of a turn's diff, or of the review (`the submodule {string} now points at another commit`).
   step "{string} has an entry showing its old and new commit", %{args: [path]} = context do
-    {from, to} = context.moved
-    assert shown(context) == [path]
-    assert patch(context) =~ "-Subproject commit #{from}\n+Subproject commit #{to}\n"
-    context
+    case context do
+      %{moved: {from, to}} ->
+        assert shown(context) == [path]
+        assert patch(context) =~ "-Subproject commit #{from}\n+Subproject commit #{to}\n"
+        context
+
+      %{submodule: _} ->
+        HalC2.Steps.SourceControl.ReviewDiffs.shows_moved_submodule(context, path)
+    end
   end
 
   step "the user opens the change to {string} at the repository root from a turn",

@@ -654,7 +654,8 @@ defmodule HalC2.Steps.SourceControl.ReviewDiffs do
     Map.put(context, :submodule, {old, new})
   end
 
-  step "{string} has an entry showing its old and new commit", %{args: [path]} = context do
+  # Checked by the step `HalC2.Steps.SourceControl.CheckpointDiffs` shares with a turn's diff.
+  def shows_moved_submodule(context, path) do
     {old, new} = context.submodule
     assert %{"additions" => 1, "deletions" => 1} = stats(context, "working-tree")[path]
 
