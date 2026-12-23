@@ -1,6 +1,7 @@
 // A stand-in for expo-device-hub's CLI (`--port N --host H ...`): the device list,
 // boot and shutdown, and a screenshot, with Android emulators kept in memory.
-// Booting "Broken" fails for lack of disk space and booting "Hang" never answers; a
+// Booting "Broken" fails for lack of disk space, booting "Hang" never answers, and "Crash"
+// is an emulator that exits with 3,000 characters of its own output; a
 // simulator's `bootError` is what its boot fails with ("hang" never answers). Every answer echoes the request
 // URL in `x-fake-hub-url`, so tests can see what reached the hub, and the stream
 // socket echoes what it gets.
@@ -9,7 +10,8 @@
 // simulator whose `startError` is "hang" never answers serve-sim's grid start. With
 // FAKE_HUB_EXIT_AT_START set to "listen" the hub exits before it listens, as a broken
 // install would; set to "ready" it exits once it has answered /readyz. FAKE_HUB_NEVER_READY
-// leaves /readyz unanswered.
+// leaves /readyz unanswered. FAKE_HUB_IGNORES_TERM makes the hub slow to stop: it runs
+// until it is killed. FAKE_HUB_SCREEN_WIDTH is how wide its screenshots are (390).
 // A simulator's MJPEG stream sends frames until the client goes away, and
 // `/fake/streams-closed` answers once no stream is open. `?fake=drop` drops the
 // connection and `?fake=hang` never answers.
@@ -18,7 +20,8 @@
 //   GET  /fake/requests        every request and socket upgrade the hub received
 //   POST /fake/config          shapes later answers: `rejectShutdown` ("off", "booted"
 //                              or "missing": what the list says after serve-sim
-//                              refuses a shutdown) and `listFailsAfterShutdown`
+//                              refuses a shutdown), `listFailsAfterShutdown` and
+//                              `rejectScreenshot` (the HTTP status it answers one with)
 //   GET  /fake/captures        serve-sim's capture per simulator: a number that grows
 //                              with each new capture; a shutdown releases it and ends
 //                              its streams
@@ -31,6 +34,7 @@ import * as Crypto from "node:crypto";
 import * as Http from "node:http";
 
 if (process.env.FAKE_HUB_EXIT_AT_START === "listen") process.exit(1);
+if (process.env.FAKE_HUB_IGNORES_TERM) process.on("SIGTERM", () => {});
 
 const args = process.argv.slice(2);
 const port = Number(args[args.indexOf("--port") + 1]);
@@ -51,11 +55,11 @@ let listFails = false;
 let streamMode = { mode: "mjpeg" };
 let streamSettings = { fps: 30, quality: 80 };
 
-// A PNG header is all a screenshot reader looks at: 390x844.
+// A PNG header is all a screenshot reader looks at: 390x844 unless told otherwise.
 const png = Buffer.alloc(33);
 Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]).copy(png, 0);
 png.write("IHDR", 12, "latin1");
-png.writeUInt32BE(390, 16);
+png.writeUInt32BE(Number(process.env.FAKE_HUB_SCREEN_WIDTH || 390), 16);
 png.writeUInt32BE(844, 20);
 
 const readBody = (request) =>
@@ -173,6 +177,17 @@ const server = Http.createServer(async (request, response) => {
       return json({ ok: true, id: simulator.id });
     }
     if (body.name === "Broken") return json({ ok: false, error: "Not enough disk space" });
+    if (body.name === "Crash")
+      return json({
+        ok: false,
+        error: "The emulator exited while booting.",
+        errors: [
+          {
+            message: "emulator -avd Crash (authorization: Bearer s3cret)",
+            error: "PANIC: ".padEnd(3000, "x"),
+          },
+        ],
+      });
     const serial = `emulator-${5554 + emulators.length * 2}`;
     emulators.push({
       id: serial,
@@ -205,7 +220,8 @@ const server = Http.createServer(async (request, response) => {
     return json({ ok: true });
   }
 
-  if (url.pathname === "/vendor/serve-emu/api/screenshot") {
+  if (/^\/vendor\/serve-(sim|emu)\/api\/screenshot$/.test(url.pathname)) {
+    if (fake.rejectScreenshot) return json({ error: "No such device" }, fake.rejectScreenshot);
     response.setHeader("content-type", "image/png");
     return response.end(png);
   }
