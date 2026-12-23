@@ -161,4 +161,208 @@ defmodule HalC2.EditorsTest do
 
     refute "zed" in HalC2.Editors.available()
   end
+
+  describe "on a Linux desktop, with only this test's programs on the PATH" do
+    setup %{tmp_dir: dir} do
+      before =
+        Map.new(~w(PATH HOME DISPLAY WAYLAND_DISPLAY XAUTHORITY), &{&1, System.get_env(&1)})
+
+      apps = [:editor_system_dirs, :editor_systemctl, :editor_lookup_ms]
+      kept = Enum.map(apps, &{&1, Application.fetch_env(:hal_c2, &1)})
+      tools = Path.join(dir, "tools")
+      File.mkdir_p!(tools)
+
+      for tool <- ~w(env bash setsid perl id sleep), path = System.find_executable(tool) do
+        File.ln_s!(path, Path.join(tools, tool))
+      end
+
+      System.put_env("PATH", Path.join(dir, "bin") <> ":" <> tools)
+      System.put_env("HOME", Path.join(dir, "home"))
+      System.put_env("DISPLAY", ":0")
+      System.delete_env("WAYLAND_DISPLAY")
+      System.delete_env("XAUTHORITY")
+      Application.put_env(:hal_c2, :os_type, {:unix, :linux})
+      Application.put_env(:hal_c2, :editor_system_dirs, [])
+
+      on_exit(fn ->
+        for {name, value} <- before do
+          if value, do: System.put_env(name, value), else: System.delete_env(name)
+        end
+
+        for {key, value} <- kept do
+          case value do
+            {:ok, value} -> Application.put_env(:hal_c2, key, value)
+            :error -> Application.delete_env(:hal_c2, key)
+          end
+        end
+      end)
+
+      :ok
+    end
+
+    test "only a whole folder asks a VS Code build for a new window",
+         %{tmp_dir: dir, launches: socket} do
+      file = Path.join(dir, "app.ts")
+      File.write!(file, "")
+
+      for {editor, command} <- [
+            {"vscode", "code"},
+            {"vscode-insiders", "code-insiders"},
+            {"vscodium", "codium"}
+          ] do
+        fake(dir, "bin/#{command}", socket)
+        assert launch(editor, dir, socket) == [command, "--new-window", dir]
+        assert launch(editor, file, socket) == [command, file]
+        assert launch(editor, file <> ":3", socket) == [command, "--goto", file <> ":3"]
+      end
+
+      fake(dir, "bin/cursor", socket)
+      assert launch("cursor", dir, socket) == ["cursor", "--classic", dir]
+    end
+
+    test "a colon and digits are a line unless a folder has that very name",
+         %{tmp_dir: dir, launches: socket} do
+      fake(dir, "bin/code", socket)
+      fake(dir, "bin/idea", socket)
+      file = Path.join(dir, "app.ts")
+      File.write!(file, "")
+      File.write!(file <> ":12", "")
+
+      # Both `app.ts` and a file `app.ts:12` exist: clients send `path:line`, so line 12.
+      assert launch("vscode", file <> ":12", socket) == ["code", "--goto", file <> ":12"]
+
+      folder = Path.join(dir, "build:2026")
+      File.mkdir_p!(folder)
+      assert launch("vscode", folder, socket) == ["code", "--new-window", folder]
+      assert launch("idea", folder, socket) == ["idea", folder]
+    end
+
+    test "the default editor gets an existing folder under its whole name",
+         %{tmp_dir: dir, launches: socket} do
+      Application.put_env(:hal_c2, :os_type, {:unix, :darwin})
+      fake(dir, "bin/open", socket)
+      folder = Path.join(dir, "build:2026")
+      File.mkdir_p!(folder)
+
+      assert launch("default", folder, socket) == ["open", "-t", folder]
+
+      file = Path.join(dir, "app.ts")
+      assert launch("default", file <> ":12", socket) == ["open", "-t", file]
+    end
+
+    test "zeditor comes before zed wherever each is installed",
+         %{tmp_dir: dir, launches: socket} do
+      fake(dir, "bin/zed", socket)
+      fake(dir, "home/.local/bin/zeditor", socket)
+
+      assert launch("zed", dir, socket) == ["zeditor", dir]
+    end
+
+    test "the OpenZFS zed is skipped for a later one, and a link to the editor is not it",
+         %{tmp_dir: dir, launches: socket} do
+      fake(dir, "usr/bin/zed", socket, "daemon")
+      File.write!(Path.join(dir, "usr/bin/zpool"), "")
+      fake(dir, "usr/sbin/zed", socket, "daemon")
+
+      System.put_env(
+        "PATH",
+        Enum.join(
+          [Path.join(dir, "usr/sbin"), Path.join(dir, "usr/bin"), System.get_env("PATH")],
+          ":"
+        )
+      )
+
+      assert {:error, %{"_tag" => "ExternalLauncherCommandNotFoundError"}} =
+               HalC2.Editors.open(%{"cwd" => dir, "editor" => "zed"})
+
+      # The editor's own CLI, linked into `~/.local/bin` as its installer does.
+      fake(dir, "home/.local/zed.app/bin/zed", socket, "editor")
+      local = Path.join(dir, "home/.local/bin")
+      File.mkdir_p!(local)
+      File.ln_s!("../zed.app/bin/zed", Path.join(local, "zed"))
+
+      assert launch("zed", dir, socket) == ["editor", dir]
+
+      # A link from elsewhere to the daemon is still the daemon.
+      File.rm!(Path.join(local, "zed"))
+      File.ln_s!(Path.join(dir, "usr/bin/zed"), Path.join(local, "zed"))
+      refute "zed" in HalC2.Editors.available()
+    end
+
+    test "a launch takes the display variables the MC lacks from systemd, and no others",
+         %{tmp_dir: dir, launches: socket} do
+      fake(dir, "bin/code", socket, "code", ~s|"$DISPLAY" "$XAUTHORITY" "$HAL_C2_TEST_OTHER"|)
+
+      systemd(
+        dir,
+        ~s|printf '%s\\n' DISPLAY=:7 XAUTHORITY=/run/session HAL_C2_TEST_OTHER=leaked|
+      )
+
+      # The MC's own display: systemd is not asked.
+      assert launch("vscode", dir, socket) == ["code", ":0", "", "", "--new-window", dir]
+
+      System.delete_env("DISPLAY")
+      System.put_env("XAUTHORITY", "/mc/own")
+      assert launch("vscode", dir, socket) == ["code", ":7", "/mc/own", "", "--new-window", dir]
+    end
+
+    test "with nobody logged in to a desktop the editor is refused, not started",
+         %{tmp_dir: dir, launches: socket} do
+      fake(dir, "bin/code", socket)
+      System.delete_env("DISPLAY")
+      systemd(dir, "echo HOME=/home/sam")
+
+      assert {:error,
+              %{
+                "_tag" => "ExternalLauncherEditorSpawnError",
+                "editor" => "vscode",
+                "target" => ^dir,
+                "message" => message
+              }} = HalC2.Editors.open(%{"cwd" => dir, "editor" => "vscode"})
+
+      assert message =~ "nobody is logged in"
+    end
+
+    test "a systemd that does not answer in time leaves the launch as it was",
+         %{tmp_dir: dir, launches: socket} do
+      fake(dir, "bin/code", socket)
+      System.delete_env("DISPLAY")
+      systemd(dir, "exec sleep 30")
+      Application.put_env(:hal_c2, :editor_lookup_ms, 100)
+
+      assert launch("vscode", dir, socket) == ["code", "--new-window", dir]
+    end
+  end
+
+  # A program at `path` under the test's folder that reports `name`, `extra` and its
+  # arguments.
+  defp fake(dir, path, socket, name \\ nil, extra \\ "") do
+    {:ok, port} = :inet.port(socket)
+    script = Path.join(dir, path)
+    File.mkdir_p!(Path.dirname(script))
+
+    File.write!(script, """
+    #!/usr/bin/env bash
+    exec 3<>/dev/tcp/127.0.0.1/#{port}
+    printf '%s\\x1f' #{name || Path.basename(path)} #{extra} "$@" >&3
+    printf '\\n' >&3
+    """)
+
+    File.chmod!(script, 0o755)
+  end
+
+  defp systemd(dir, body) do
+    script = Path.join(dir, "bin/fake-systemctl")
+    File.write!(script, "#!/usr/bin/env bash\n" <> body <> "\n")
+    File.chmod!(script, 0o755)
+    Application.put_env(:hal_c2, :editor_systemctl, "fake-systemctl")
+  end
+
+  defp launch(editor, target, socket) do
+    assert {:ok, nil} = HalC2.Editors.open(%{"cwd" => target, "editor" => editor})
+    {:ok, conn} = :gen_tcp.accept(socket, 5_000)
+    {:ok, line} = :gen_tcp.recv(conn, 0, 5_000)
+    :gen_tcp.close(conn)
+    line |> String.trim_trailing("\n") |> String.trim_trailing("\x1f") |> String.split("\x1f")
+  end
 end

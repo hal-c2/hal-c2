@@ -15,6 +15,10 @@ config :hal_c2, scope_runner: :disabled
 config :hal_c2, machine_files: false
 config :logger, level: :warning
 
+# Editor launches never ask this machine's systemd for a desktop session; tests of that
+# name a fake.
+config :hal_c2, editor_systemctl: false
+
 # Text generation never reaches a real model; tests that need it set a fake.
 config :hal_c2,
   text_claude_command: "hal-c2-test-no-claude",
