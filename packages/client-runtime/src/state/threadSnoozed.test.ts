@@ -1,13 +1,15 @@
 // @effect-diagnostics globalDate:off -- Tests exercise local calendar snooze boundaries.
 import { ThreadId } from "@hal-c2/contracts";
-import { TurnId } from "@hal-c2/contracts";
+import { DEFAULT_SNOOZE_OPTIONS, TurnId } from "@hal-c2/contracts";
 import { describe, expect, it } from "bun:test";
 
 import {
   canSnooze,
   effectiveSnoozed,
   hasQueuedTurnStart,
+  parseSnoozeOption,
   resolveSnoozePresets,
+  snoozeOptionLabel,
   snoozeWakeLabel,
   threadRaisedHandWhileSnoozed,
   threadWokeAt,
@@ -321,53 +323,137 @@ describe("snoozeWakeLabel", () => {
 });
 
 describe("resolveSnoozePresets", () => {
-  it("offers the shared desktop and mobile choices", () => {
+  // 2026-04-08 is a Wednesday, 2026-08-30 a Sunday.
+  const labels = (presets: ReadonlyArray<{ readonly label: string }>) =>
+    presets.map((preset) => preset.label);
+
+  it("offers the five default choices, soonest first", () => {
     const presets = resolveSnoozePresets(localDate(2026, 4, 8, 10));
-    expect(presets.map((preset) => preset.id)).toEqual([
-      "hour",
-      "three-hours",
-      "evening",
-      "tomorrow",
-      "next-week",
+    expect(labels(presets)).toEqual([
+      "In 1 hour",
+      "In 3 hours",
+      "This evening",
+      "Tomorrow",
+      "Next week",
     ]);
-    expect(presets.find((preset) => preset.id === "three-hours")?.snoozedUntil).toBe(
-      localDate(2026, 4, 8, 13).toISOString(),
-    );
-    expect(presets.find((preset) => preset.id === "three-hours")?.label).toBe("In 3 hours");
-    expect(presets.find((preset) => preset.id === "evening")?.label).toBe("This evening");
+    expect(presets[1]!.snoozedUntil).toBe(localDate(2026, 4, 8, 13).toISOString());
+    expect(presets[2]!.snoozedUntil).toBe(localDate(2026, 4, 8, 18).toISOString());
+    expect(presets[3]!.snoozedUntil).toBe(localDate(2026, 4, 9, 9).toISOString());
+    expect(presets[4]!.snoozedUntil).toBe(localDate(2026, 4, 13, 9).toISOString());
+  });
+
+  it("drops a time today once it is near or past", () => {
+    expect(labels(resolveSnoozePresets(localDate(2026, 4, 8, 17, 30)))).toEqual([
+      "In 1 hour",
+      "In 3 hours",
+      "Tomorrow",
+      "Next week",
+    ]);
+    const evening = [{ kind: "at", day: "today", time: "18:00" }] as const;
+    expect(resolveSnoozePresets(localDate(2026, 4, 8, 19), evening)).toEqual([]);
+  });
+
+  it("offers the user's own options, soonest first", () => {
+    const presets = resolveSnoozePresets(localDate(2026, 4, 8, 10), [
+      { kind: "at", day: "monday", time: "18:00" },
+      { kind: "after", minutes: 120 },
+      { kind: "at", day: "tomorrow", time: "21:00" },
+    ]);
+    expect(presets.map((preset) => preset.snoozedUntil)).toEqual([
+      localDate(2026, 4, 8, 12).toISOString(),
+      localDate(2026, 4, 9, 21).toISOString(),
+      localDate(2026, 4, 13, 18).toISOString(),
+    ]);
+    expect(labels(presets)).toEqual(["In 2 hours", "Tomorrow", "Next week"]);
+  });
+
+  it("names a choice for the day it wakes on", () => {
+    const sunday = localDate(2026, 8, 30, 10);
     expect(
-      new Date(presets.find((preset) => preset.id === "tomorrow")!.snoozedUntil).getHours(),
-    ).toBe(9);
+      labels(resolveSnoozePresets(sunday, [{ kind: "at", day: "monday", time: "18:00" }])),
+    ).toEqual(["Tomorrow"]);
+    expect(
+      labels(
+        resolveSnoozePresets(localDate(2026, 4, 8, 7), [
+          { kind: "at", day: "today", time: "11:00" },
+          { kind: "at", day: "today", time: "14:00" },
+          { kind: "at", day: "friday", time: "09:00" },
+          { kind: "at", day: "wednesday", time: "09:00" },
+        ]),
+      ),
+    ).toEqual(["This morning", "This afternoon", "Friday", "Next Wednesday"]);
   });
 
-  it("drops the evening choice once evening is near or past", () => {
-    expect(resolveSnoozePresets(localDate(2026, 4, 8, 17, 30)).map((preset) => preset.id)).toEqual([
-      "hour",
-      "three-hours",
-      "tomorrow",
-      "next-week",
+  it("offers one choice where two wake at the same minute", () => {
+    const sunday = resolveSnoozePresets(localDate(2026, 8, 30, 7, 1));
+    expect(labels(sunday)).toEqual(["In 1 hour", "In 3 hours", "This evening", "Tomorrow"]);
+    expect(new Date(sunday[3]!.snoozedUntil).getDay()).toBe(1);
+
+    const eight = resolveSnoozePresets(localDate(2026, 4, 8, 10), [
+      ...DEFAULT_SNOOZE_OPTIONS,
+      { kind: "after", minutes: 8 * 60 },
     ]);
-  });
-
-  it("puts next week on the following Monday", () => {
-    const nextWeek = new Date(
-      resolveSnoozePresets(localDate(2026, 4, 6, 10)).find((preset) => preset.id === "next-week")!
-        .snoozedUntil,
+    expect(eight.filter((preset) => new Date(preset.snoozedUntil).getHours() === 18)).toHaveLength(
+      1,
     );
-    expect(nextWeek.getDay()).toBe(1);
-    expect(nextWeek.getDate()).toBe(13);
   });
 
-  it("drops next week on Sundays, when it lands on the same Monday as tomorrow", () => {
-    // Sunday 2026-08-30 07:01: "Tomorrow" and "Next week" are both Monday 9:00.
-    const presets = resolveSnoozePresets(localDate(2026, 8, 30, 7, 1));
-    expect(presets.map((preset) => preset.id)).toEqual([
-      "hour",
-      "three-hours",
-      "evening",
-      "tomorrow",
+  it("keeps the first in the user's list where two wake at the same minute", () => {
+    // At 10:00:30 "In 2 hours" wakes at 12:00:30, after "Today at 12:00" by the clock but in
+    // the same minute; it comes first in the list, so it is the one offered.
+    const now = new Date(2026, 3, 8, 10, 0, 30);
+    const presets = resolveSnoozePresets(now, [
+      { kind: "after", minutes: 120 },
+      { kind: "at", day: "today", time: "12:00" },
     ]);
-    const tomorrow = new Date(presets.find((preset) => preset.id === "tomorrow")!.snoozedUntil);
-    expect(tomorrow.getDay()).toBe(1);
+    expect(presets.map((preset) => preset.id)).toEqual(["after:120"]);
+  });
+
+  it("moves a time a daylight saving change skips on by the change, as every client does", () => {
+    // Lord Howe Island jumps half an hour, 02:00 to 02:30, on 4 October 2026: 02:15 is
+    // 02:45, not the next whole hour (sidebar_model.rs pins the same on desktop and phone).
+    const zone = process.env.TZ;
+    process.env.TZ = "Australia/Lord_Howe";
+    try {
+      const [tomorrow] = resolveSnoozePresets(new Date(2026, 9, 3, 12), [
+        { kind: "at", day: "tomorrow", time: "02:15" },
+      ]);
+      expect(tomorrow!.snoozedUntil).toBe("2026-10-03T15:45:00.000Z");
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
+  });
+
+  it("shows the weekday beside a time on another day the label does not name", () => {
+    const presets = resolveSnoozePresets(localDate(2026, 4, 8, 22), [
+      { kind: "after", minutes: 180 },
+      { kind: "at", day: "tomorrow", time: "09:00" },
+    ]);
+    expect(presets[0]!.whenLabel.startsWith("Thu")).toBe(true);
+    expect(presets[1]!.whenLabel.startsWith("Thu")).toBe(false);
+  });
+});
+
+describe("snooze option text", () => {
+  it("reads back what it writes", () => {
+    for (const option of [
+      ...DEFAULT_SNOOZE_OPTIONS,
+      { kind: "after", minutes: 90 },
+      { kind: "after", minutes: 2 * 24 * 60 },
+    ] as const) {
+      expect(parseSnoozeOption(snoozeOptionLabel(option))).toEqual(option);
+    }
+    expect(snoozeOptionLabel({ kind: "at", day: "monday", time: "18:00" })).toBe("Monday at 18:00");
+  });
+
+  it("takes short forms and refuses what is not an option", () => {
+    expect(parseSnoozeOption("45m")).toEqual({ kind: "after", minutes: 45 });
+    expect(parseSnoozeOption("friday 8:30")).toEqual({ kind: "at", day: "friday", time: "08:30" });
+    expect(parseSnoozeOption("In 31 days")).toBeNull();
+    expect(parseSnoozeOption("0 minutes")).toBeNull();
+    expect(parseSnoozeOption("Someday at 10:00")).toBeNull();
+    expect(parseSnoozeOption("Today at 24:00")).toBeNull();
+    expect(parseSnoozeOption("soon")).toBeNull();
   });
 });

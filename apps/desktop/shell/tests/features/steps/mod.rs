@@ -144,6 +144,7 @@ pub mod snap_shot_helper;
 pub mod snap_shot_mac;
 pub mod snap_shot_setup;
 pub mod snap_shot_windows;
+pub mod snooze_options;
 pub mod source_control_settings;
 pub mod space;
 pub mod space_fake;
@@ -380,6 +381,7 @@ pub fn register(steps: &mut Steps) {
     thread_settle::register(steps);
     thread_settle_settings::register(steps);
     thread_snooze::register(steps);
+    snooze_options::register(steps);
     legacy_tree::register(steps);
     thread_working::register(steps);
     thread_worktree_setup::register(steps);

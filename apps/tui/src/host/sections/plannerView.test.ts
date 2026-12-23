@@ -112,6 +112,9 @@ describe("fieldText", () => {
     expect(fieldText(plan, task, "project")).toBe("API server");
     expect(fieldText(plan, task, "progress")).toBe("40%");
     expect(fieldText(plan, task, "links")).toBe("#7 · PR #9 · 2 threads");
+    const url = "https://git.acme.dev/acme/app/-/merge_requests/9";
+    const merge = item("b", { pullRequests: [{ number: 9, url }] });
+    expect(fieldText(plan, merge, "links")).toBe("PR !9");
   });
 });
 

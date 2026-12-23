@@ -1,8 +1,12 @@
+import * as NodeUtil from "node:util";
+
 import type { GitStackedAction } from "@hal-c2/contracts";
 import type { PropertyMap } from "opentui-qml";
 
+import { clipMiddle } from "../format.ts";
+import { fitHint } from "../keymap.ts";
 import type { Store, StoreState } from "../store.ts";
-import type { PickRequest } from "./composerState.ts";
+import type { PickRequest, PickUpdate } from "./composerState.ts";
 import { featureBranchUnavailableReason } from "../gitActions.logic.ts";
 import { buildTuiGitState, clampIndex, planGitRun, type TuiGitState } from "./gitState.ts";
 import type { TuiMode } from "./layoutState.ts";
@@ -15,6 +19,14 @@ const payloadField = (payload: unknown, field: string): unknown =>
     ? (payload as Record<string, unknown>)[field]
     : undefined;
 
+/** Said instead of running a commit that every changed file was left out of. */
+const NOTHING_CHOSEN = "Every file is left out.";
+
+/** A file name is the repository's, and untrusted: only its printable text reaches the terminal. */
+const printable = (path: string) =>
+  // eslint-disable-next-line no-control-regex
+  NodeUtil.stripVTControlCharacters(path).replace(/[\u0000-\u001f\u007f-\u009f]/g, "");
+
 /**
  * The source-control panel's git state and actions (`git.*`). The host owns
  * the panel slot (`layout.rightPanel`), forwards store changes (`publish`),
@@ -24,6 +36,7 @@ export function createSourceControl(deps: {
   readonly store: Store;
   readonly state: PropertyMap;
   readonly setMode: (mode: TuiMode) => void;
+  readonly mode: () => TuiMode;
   /** Whether the source-control panel is open and has the keys. */
   readonly panel: () => { readonly open: boolean; readonly focused: boolean };
   /** The panel's width in cells. */
@@ -31,24 +44,88 @@ export function createSourceControl(deps: {
   /** Open the source-control panel with the keys on it. */
   readonly focusPanel: () => void;
   /** Ask the user to choose (the picker). */
-  readonly menu: (spec: PickRequest) => void;
+  readonly menu: (spec: PickRequest) => PickUpdate;
+  /** Close the picker when it is the one with this title. */
+  readonly closeMenu: (title: string) => void;
+  /** The cells a line in the composer's box has. */
+  readonly composerWidth: () => number;
+  /** How the commit prompt's chord for `action` reads; null when the user unbound it. */
+  readonly commitKey: (action: string) => string | null;
   /** Put text on the system clipboard; false when the terminal cannot (OSC 52). */
   readonly copyToClipboard?: ((text: string) => boolean) | undefined;
 }) {
   const { store, state } = deps;
   let gitIndex = 0;
-  let commitPrompt: TuiGitState["commitPrompt"] = null;
+  let commitPrompt: Pick<NonNullable<TuiGitState["commitPrompt"]>, "action" | "label"> | null =
+    null;
+  /** Counts the prompts, so each one starts with an empty message. */
+  let promptSeq = 0;
+  /**
+   * Paths the user left out of the commit being asked about. What is left out stays out
+   * while the list of changes moves; a new file is in.
+   */
+  let excluded = new Set<string>();
+  /** The file picker's title while it may be open, and how to refresh it. */
+  let filesMenu: { title: string; update: PickUpdate } | null = null;
   /** The user chose a new branch for the action the commit prompt is asking about. */
   let featureBranch = false;
 
   const current = () => store.getState();
+
+  const changedFiles = () => current().vcsStatus?.workingTree.files ?? [];
+  /**
+   * What was left out that keeps `file` out: the file under its name or the one it was
+   * renamed from, or, as the MC lists a folder of very many new files as one row
+   * (`new/`), the folder it is in or a file in it.
+   */
+  const keptOutBy = (file: ReturnType<typeof changedFiles>[number]) =>
+    [...excluded].filter((out) =>
+      [file.path, file.previousPath].some(
+        (name) =>
+          name !== undefined &&
+          (name === out ||
+            (out.endsWith("/") && name.startsWith(out)) ||
+            (name.endsWith("/") && out.startsWith(name))),
+      ),
+    );
+  const isLeftOut = (file: Parameters<typeof keptOutBy>[0]) => keptOutBy(file).length > 0;
+  const chosenFiles = () => changedFiles().filter((file) => !isLeftOut(file));
+  /** Take a listed file out, or put it back and leave the others as they are. */
+  const toggleFile = (path: string) => {
+    const file = changedFiles().find((candidate) => candidate.path === path);
+    if (!file) return;
+    const keeping = keptOutBy(file);
+    if (keeping.length === 0) {
+      excluded.add(path);
+      return;
+    }
+    const others = changedFiles().filter((other) => other !== file && isLeftOut(other));
+    for (const out of keeping) excluded.delete(out);
+    for (const other of others) excluded.add(other.path);
+  };
+
+  const commitPromptState = (): TuiGitState["commitPrompt"] => {
+    if (!commitPrompt) return null;
+    const total = changedFiles().length;
+    const chord = deps.commitKey("git.commit.files");
+    const files = `files: ${chosenFiles().length} of ${total}`;
+    const hint = fitHint(
+      [
+        { text: "Enter commit", rank: 2 },
+        ...(total > 0 ? [{ text: chord ? `${chord} ${files}` : files, rank: 1 }] : []),
+        { text: "Esc cancel", rank: 0 },
+      ],
+      deps.composerWidth(),
+    );
+    return { ...commitPrompt, seq: promptSeq, hint };
+  };
 
   const gitState = () =>
     buildTuiGitState({
       status: current().vcsStatus,
       busy: current().gitBusy,
       selectedIndex: gitIndex,
-      commitPrompt,
+      commitPrompt: commitPromptState(),
       width: deps.width(),
       log: current().gitLog,
       progress: current().gitProgress,
@@ -73,7 +150,9 @@ export function createSourceControl(deps: {
         return;
       }
       // The message is asked for in the panel, which opens for it if needed.
+      dropPrompt();
       featureBranch = onNewBranch;
+      promptSeq += 1;
       commitPrompt = { action: plan.action, label };
       publishGit();
       deps.focusPanel();
@@ -155,9 +234,56 @@ export function createSourceControl(deps: {
     if (action.kind === "git" && action.action) runGit(action.action, action.label);
   };
 
-  const endCommitPrompt = () => {
+  /** The file picker's rows; each is chosen to take its file out or put it back. */
+  const fileMenu = () => {
+    const files = changedFiles();
+    // SelectOverlay gives a label all but 6 cells of the row, and the box takes 4 of them.
+    const room = deps.composerWidth() - 10;
+    return {
+      title: `Commit ${chosenFiles().length} of ${files.length} files`,
+      status: files.length > 0 ? ("ready" as const) : ("empty" as const),
+      options: files.map((file) => ({
+        label: `${isLeftOut(file) ? "[ ]" : "[x]"} ${clipMiddle(printable(file.path), room)}`,
+        value: file.path,
+      })),
+    };
+  };
+
+  const openFiles = (index = 0) => {
+    const menu = fileMenu();
+    const update = deps.menu({
+      ...menu,
+      index,
+      returnMode: "commit",
+      verbs: { enter: "toggle", escape: "done" },
+      onChoose: (path) => {
+        toggleFile(path);
+        publishGit();
+        // The picker closed on the choice; it opens again on the same row.
+        openFiles(changedFiles().findIndex((file) => file.path === path));
+      },
+    });
+    filesMenu = { title: menu.title, update };
+  };
+
+  const refreshFiles = () => {
+    if (!filesMenu) return;
+    const menu = fileMenu();
+    filesMenu.update(menu);
+    filesMenu = { ...filesMenu, title: menu.title };
+  };
+
+  /** Forget the prompt and what was left out of it: a choice holds for one commit. */
+  const dropPrompt = () => {
+    if (filesMenu) deps.closeMenu(filesMenu.title);
+    filesMenu = null;
+    excluded = new Set();
     commitPrompt = null;
     featureBranch = false;
+  };
+
+  const endCommitPrompt = () => {
+    dropPrompt();
     publishGit();
     deps.setMode(deps.panel().focused ? "panel" : "compose");
   };
@@ -202,23 +328,35 @@ export function createSourceControl(deps: {
         if (url) copyPrUrl(url);
         return true;
       }
-      case "git.commit": {
+      case "git.commit":
+      // Tab in the commit prompt: the server's writer model writes the message.
+      case "git.commit.generate": {
+        const generate = action === "git.commit.generate";
+        if (!commitPrompt) return !generate;
+        const chosen = chosenFiles();
+        if (chosen.length === 0 && changedFiles().length > 0) {
+          store.setStatus(NOTHING_CHOSEN, "warning");
+          return true;
+        }
         const message = payloadField(payload, "message");
-        if (!commitPrompt) return true;
         const text = typeof message === "string" ? message.trim() : "";
+        // With nothing left out, the call names no file: the MC commits the tree as it is
+        // then. What was left out may be off the list now and change again before that.
+        const filePaths =
+          excluded.size > 0 && chosen.length > 0 ? chosen.map((file) => file.path) : undefined;
         // An empty message keeps the prompt open; the store says why.
-        store.runGitAction(commitPrompt.action, text, { featureBranch });
-        if (text.length > 0) endCommitPrompt();
+        store.runGitAction(commitPrompt.action, generate ? undefined : text, {
+          ...(generate ? { generateMessage: true } : {}),
+          featureBranch,
+          ...(filePaths ? { filePaths } : {}),
+        });
+        if (generate || text.length > 0) endCommitPrompt();
         return true;
       }
-      // Tab in the commit prompt: the server's writer model writes the message.
-      case "git.commit.generate":
+      case "git.commit.files":
         if (!commitPrompt) return false;
-        store.runGitAction(commitPrompt.action, undefined, {
-          generateMessage: true,
-          featureBranch,
-        });
-        endCommitPrompt();
+        if (changedFiles().length === 0) store.setStatus("No changed files to choose from.");
+        else openFiles();
         return true;
       case "git.commit.cancel":
         endCommitPrompt();
@@ -234,6 +372,17 @@ export function createSourceControl(deps: {
   };
 
   const publish = (prev: StoreState | null, next: StoreState) => {
+    // Another thread or project has other changes: the prompt and its choice go.
+    if (
+      commitPrompt &&
+      prev &&
+      (prev.selection?.kind !== next.selection?.kind || prev.selection?.id !== next.selection?.id)
+    ) {
+      dropPrompt();
+      publishGit();
+      // Only the prompt's keys are handed back: whatever switched may hold them by now.
+      if (deps.mode() === "commit") deps.setMode(deps.panel().focused ? "panel" : "compose");
+    }
     // The remedy row sits first: a failure that offers one highlights it, and
     // when it goes the highlight stays on the action it was on.
     const hadRemedy = Boolean(prev?.gitRemedy);
@@ -248,23 +397,25 @@ export function createSourceControl(deps: {
       prev.gitRemedy !== next.gitRemedy
     ) {
       publishGit();
+      if (prev && prev.vcsStatus !== next.vcsStatus) refreshFiles();
     }
   };
 
-  let publishedWidth = -1;
+  let publishedWidth = "";
   return {
     dispatch,
     publish,
     /** The panel was resized: its rows clip to the new width. */
     resize: () => {
-      if (deps.width() === publishedWidth) return;
-      publishedWidth = deps.width();
+      const widths = `${deps.width()} ${deps.composerWidth()}`;
+      if (widths === publishedWidth) return;
+      publishedWidth = widths;
       publishGit();
     },
     /** The panel opened (highlight the first action) or closed (drop a pending commit message). */
     panelChanged: (open: boolean) => {
       if (open) gitIndex = 0;
-      else commitPrompt = null;
+      else dropPrompt();
       publishGit();
     },
     /** The mode a focused panel takes: the commit message while one is asked for. */
