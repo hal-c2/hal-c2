@@ -2,6 +2,7 @@
 //! status for its actions without moving its lines.
 
 use hal_c2_shell::qml::Roots;
+use hal_c2_shell::theme::ThemeStore;
 use ljos::prelude::{ObjectId, Value};
 
 use crate::{Hub, Window};
@@ -127,6 +128,67 @@ fn a_card_row_keeps_its_lines_when_hover_shows_its_actions() {
     );
     assert_eq!(hovered, resting, "hover moves the card's lines");
     assert_eq!(lines(), resting);
+}
+
+/// A card's lines are as tall as the text drawn in them when the system
+/// asks for larger text, and as they were once it no longer does.
+#[test]
+fn a_card_rows_lines_grow_with_the_systems_text() {
+    let hub = Hub::new();
+    let (root, _window) = probe(&hub);
+    let row = row_of(&hub, root);
+    let title = named(&hub, row, "cardTitle").expect("the card's title");
+    let theme = hub.engine.singleton::<ThemeStore>().expect("Theme");
+    let mut lines = Vec::new();
+    for scale in [1.0, 2.0, 1.0] {
+        ljos::testing::update_system_prefs(&hub.engine, |p| p.font_scale = scale);
+        hub.advance(0);
+        let ramp = hub.engine.read_by_name(theme, "type");
+        let body = hub
+            .engine
+            .read_by_name(ramp.as_object().expect("type"), "body");
+        let body = body.as_object().expect("body");
+        let size = hub.engine.read_by_name(body, "size").to_number();
+        let line = hub.engine.read_by_name(title, "implicitHeight").to_number();
+        assert_eq!(size, 13.0, "Ljós scales the size itself");
+        assert!(line >= size * scale * 1.2, "{line}px at {scale}x");
+        lines.push(line);
+    }
+    assert_eq!(lines, [18.0, 36.0, 18.0]);
+}
+
+const MARK: &str = r##"
+import QtQuick
+import HalC2.Bricks
+
+Item {
+    width: 100
+    height: 100
+
+    ProjectIcon {
+        size: 16
+        name: "garden-notes"
+        icon: ({ kind: "monogram", text: "GN", tint: "#d11b4a" })
+    }
+}
+"##;
+
+/// A project's mark keeps its size in larger text, and its letters stay in it.
+#[test]
+fn a_project_mark_holds_its_letters_in_larger_text() {
+    let hub = Hub::new();
+    let source = compile_with_bricks("MarkProbe", MARK);
+    let (root, _window) = hub.show(source, "MarkProbe");
+    let letters = named(&hub, root, "projectIconMonogramText").expect("the letters");
+    for scale in [1.0, 2.0] {
+        ljos::testing::update_system_prefs(&hub.engine, |p| p.font_scale = scale);
+        hub.advance(0);
+        let width = hub.engine.read_by_name(letters, "contentWidth").to_number();
+        assert!(
+            width > 0.0 && width <= 16.0,
+            "{width}px of letters in a 16px mark at {scale}x"
+        );
+    }
 }
 
 /// A slim row's title stays put as its actions come and go.
