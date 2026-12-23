@@ -676,7 +676,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
                 const installed =
                   item.status === "available"
                     ? `installed${version ? ` ${version}` : ""}`
-                    : `not installed: ${item.installHint}`;
+                    : `unavailable: ${item.installHint}`;
                 const auth =
                   "auth" in item
                     ? item.auth.status === "authenticated"

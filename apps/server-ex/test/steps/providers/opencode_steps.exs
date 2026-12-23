@@ -2327,6 +2327,116 @@ defmodule HalC2.Steps.Providers.Opencode do
     context
   end
 
+  # --- OpenCode 2, which has no server ---
+
+  step "a thread on OpenCode 2 with three turns", context do
+    opencode_version("2.4.5")
+
+    context =
+      context
+      |> World.fake_providers()
+      |> World.run_turns(@thread, "opencode", ~w(first second third))
+
+    assert Enum.map(World.runs(context, @thread), & &1["status"]) ==
+             ~w(completed completed completed)
+
+    {source, turns} = native(context, @thread)
+    assert {_, ~w(first second third)} = session(context, source)
+    Map.put(context, :opencode, {source, turns})
+  end
+
+  step "OpenCode is updated to version 2", context do
+    opencode_version("2.4.5")
+    context
+  end
+
+  # What the installed OpenCode (`fake_acp.py`) says it is, from its next start on.
+  defp opencode_version(version) do
+    System.put_env("FAKE_ACP_VERSION", version)
+    ExUnit.Callbacks.on_exit(fn -> System.delete_env("FAKE_ACP_VERSION") end)
+  end
+
+  step "the thread's next message goes on in the same OpenCode session", context do
+    {source, _} = context.opencode
+    context = send_turn(context, @thread, "where are we")
+
+    assert %{"status" => "completed"} = List.last(World.runs(context, @thread))
+    assert {^source, _} = native(context, @thread)
+
+    assert %{"sessionId" => ^source, "prompt" => [%{"text" => "where are we"}]} =
+             last_prompt(context)
+
+    assert {_, ["first", "second", "third", "where are we"]} = session(context, source)
+    context
+  end
+
+  step "the thread's next message starts a new OpenCode session that is told only the first turn",
+       context do
+    assert {:ok, _} = context.reply
+    context = send_turn(context, @thread, "where are we")
+    told_in_new_session(context, @thread, ~w(first))
+  end
+
+  step "the user forks from the latest turn", context do
+    World.fork(context, @thread, 3, "fork")
+  end
+
+  step "the new thread continues in a copy of the whole OpenCode session", context do
+    assert {:ok, _} = context.reply
+    {source, _} = context.opencode
+    context = send_turn(context, "fork", "where are we")
+
+    {fork, _} = native(context, "fork")
+    assert fork != source
+
+    assert %{"sessionId" => ^fork, "prompt" => [%{"text" => "where are we"}]} =
+             last_prompt(context)
+
+    assert {_, ["first", "second", "third", "where are we"]} = session(context, fork)
+    assert {_, ~w(first second third)} = session(context, source)
+    context
+  end
+
+  step "the new thread starts a new OpenCode session that is told only the first two turns",
+       context do
+    assert {:ok, _} = context.reply
+    context = send_turn(context, "fork", "where are we")
+    told_in_new_session(context, "fork", ~w(first second))
+  end
+
+  # The history's card in the timeline is the handoff the fork settled as.
+  step "the new thread's timeline shows that it was handed the history", context do
+    state = World.stream(context, "fork")
+
+    assert [%{"status" => "consumed", "resolution" => %{"contextHandoffId" => id}}] =
+             for(t <- StreamState.list(state, "context-transfer"), t["type"] == "fork", do: t)
+
+    assert %{"strategy" => "full_thread_summary", "summaryText" => text} =
+             StreamState.get(state, "context-handoff")[id]
+
+    assert text =~ "second" and not (text =~ "third")
+    context
+  end
+
+  # The thread's last turn ran in an OpenCode session of its own, whose first prompt is
+  # the history with the turns `kept` and no other.
+  defp told_in_new_session(context, title, kept) do
+    {source, _} = context.opencode
+    assert %{"status" => "completed"} = List.last(World.runs(context, title))
+
+    {new, _} = native(context, title)
+    assert new != source
+    assert %{"sessionId" => ^new, "prompt" => [%{"text" => prompt}]} = last_prompt(context)
+
+    assert [_, history, said] =
+             Regex.run(~r|<conversation_history>(.*)</conversation_history>(.*)|s, prompt)
+
+    assert said =~ "where are we"
+    assert Enum.filter(~w(first second third), &(history =~ "User: #{&1}")) == kept
+    assert {_, ~w(first second third)} = session(context, source)
+    context
+  end
+
   # --- session titles ---
 
   step ~r/^the thread "(?<title>[^"]+)" (?:starts|runs) on OpenCode$/,

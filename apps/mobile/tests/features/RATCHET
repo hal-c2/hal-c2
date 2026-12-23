@@ -1224,6 +1224,7 @@ timeline/plans-and-subagents.feature: A subagent's title is shown without its pr
 timeline/plans-and-subagents.feature: A thread's subagents are listed for the latest turn only
 timeline/plans-and-subagents.feature: A wake-up a thread stored as a user message is not from another agent either
 timeline/plans-and-subagents.feature: A working subagent shows its latest progress
+timeline/plans-and-subagents.feature: An earlier turn's working subagent is counted without a tab to open
 timeline/plans-and-subagents.feature: Answering one of several subagents' approvals leaves the others waiting
 timeline/plans-and-subagents.feature: Background work does not bring back other calls that never ended
 timeline/plans-and-subagents.feature: Changes to the thread's context are marked in the timeline [the agent creates a thread, Created thread]
@@ -1235,6 +1236,7 @@ timeline/plans-and-subagents.feature: Starting the implementation thread fails
 timeline/plans-and-subagents.feature: Subagents started together are one group that opens to its rows
 timeline/plans-and-subagents.feature: The agent's own background wake-up is not a message from another agent
 timeline/plans-and-subagents.feature: The subagents of the turn are listed with their state and time
+timeline/plans-and-subagents.feature: The thread counts the turn's working subagents once
 timeline/plans-and-subagents.feature: The thread's status counts the subagents of the turn [all three have finished, 3 agents done]
 timeline/plans-and-subagents.feature: The thread's status counts the subagents of the turn [two of them are still working, 2 of 3 agents working]
 timeline/plans-and-subagents.feature: The thread's status says nothing about subagents once the turn has settled

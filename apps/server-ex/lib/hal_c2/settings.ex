@@ -1142,10 +1142,11 @@ defmodule HalC2.Settings do
 
   # The part of the `plugins` key a client could mean to change: whether each plugin is
   # on, what it was granted and its settings. The host's records of the instances it
-  # added and released (`HalC2.Plugins.Host.seal_records/3`) are left out: a client's
-  # write is sealed to the MC's records anyway, and its copy goes stale on its own
-  # writes, as one deleting a plugin's instance ends the plugin's hold on it.
-  @records ~w(providerInstances releasedInstances)
+  # added and released (`HalC2.Plugins.Host.seal_records/3`) and of the secret references
+  # it keeps are left out: a client's write is sealed to the MC's records anyway, and its
+  # copy goes stale on its own writes, as one deleting a plugin's instance ends the
+  # plugin's hold on it.
+  @records ~w(providerInstances releasedInstances secretReferences)
 
   defp users_part(%{} = plugins) do
     for {id, config} <- plugins,

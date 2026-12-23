@@ -2,7 +2,12 @@
 //!
 //!   hal-c2-mobile --home-dir DIR [--url LINK] [--size WxH]
 //!                      [--action NAME[=JSON]]... [--key CHORD]...
-//!                      [--render PNG [--settle MS] | --screenshot PNG]
+//!                      [--config-dir DIR]
+//!                      [--render PNG [--settle MS] [--load] |
+//!                       --screenshot PNG [--load]]
+//!   hal-c2-mobile --home-dir DIR --audit [--matrix M] [--rules A,B]
+//!                      [--act BOOL] [--json] [--allow FILE]
+//!                      [--render options]...
 //!   hal-c2-mobile --check
 //!
 //! As mobile-qt's main.cpp: a phone runs neither Node nor an MC, so
@@ -24,6 +29,11 @@
 //! checks the QML, and fails when a file does not compile: the pack
 //! build.rs made, or with the `dev-qml` feature the directories.
 //!
+//! `--audit` runs Ljós's design audit by a phone's rules on what
+//! `--render` would draw, and `--load` has a picture or an audit show
+//! the phone paired with a busy MC of its own; they and the options they
+//! take are the desktop's (desktop's src/design_audit.rs).
+//!
 //! The phone runs the QML build.rs compiled into it (its pack), with
 //! the user's `<config>/qml` and `<config>/shell.qml` laid over it, as
 //! the desktop does: Main.ljos is a ShellLoader of `shell.qml`, the
@@ -35,20 +45,24 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use hal_c2_mobile::start::{self, Start};
 use hal_c2_shell::bridge::Bridge;
-use hal_c2_shell::mc::Connection;
+use hal_c2_shell::design_audit::loaded::{self, Load, Loaded};
+use hal_c2_shell::design_audit::{self, Audit};
+use hal_c2_shell::mc::{Connection, Mc};
 #[cfg(feature = "dev-qml")]
 use hal_c2_shell::qml::{self, Roots};
 use hal_c2_shell::scripted_run::{self, Step};
+use hal_c2_shell::session::Session;
 use hal_c2_shell::store;
 use hal_c2_shell::streams::Pump;
 use ljos::prelude::{Engine, Platform};
 use ljos::render::{Fonts, Picture};
-use ljos::{App, ColorSpace, ShellConfig};
+use ljos::{App, ColorSpace, ObjectId, ShellConfig};
 
 /// The entry: Main.ljos, the ShellLoader (desktop's src/runtime.rs).
 const ROOT: &str = hal_c2_shell::runtime::MAIN;
@@ -66,16 +80,26 @@ struct Options {
     check: bool,
     render: Option<PathBuf>,
     screenshot: Option<PathBuf>,
+    audit: Audit,
+    /// `--load`: paired with an MC of the picture's own, busy as on a
+    /// working day.
+    load: bool,
     size: (u32, u32),
     settle_ms: u64,
     home_dir: Option<PathBuf>,
+    /// `--config-dir`: where the user's QML is, when not in the home.
+    config_dir: Option<PathBuf>,
 }
 
 fn usage() -> ExitCode {
     eprintln!(
         "usage: hal-c2-mobile --home-dir DIR [--url LINK] [--size WxH]\n\
          \x20                          [--action NAME[=JSON]]... [--key CHORD]...\n\
-         \x20                          [--render PNG [--settle MS] | --screenshot PNG]\n\
+         \x20                          [--config-dir DIR]\n\
+         \x20                          [--render PNG [--settle MS] [--load] |\n\
+         \x20                           --screenshot PNG [--load]]\n\
+         \x20      hal-c2-mobile --home-dir DIR --audit [--matrix M] [--rules A,B]\n\
+         \x20                          [--act BOOL] [--json] [--allow FILE] [--render options]...\n\
          \x20      hal-c2-mobile --check"
     );
     ExitCode::from(2)
@@ -96,12 +120,15 @@ fn parse() -> Result<Options, String> {
         check: false,
         render: None,
         screenshot: None,
+        audit: Audit::touch(),
+        load: false,
         size: std::env::var("HAL_C2_MOBILE_SIZE")
             .ok()
             .and_then(|size| parse_size(&size))
             .unwrap_or((412, 915)),
         settle_ms: 1500,
         home_dir: None,
+        config_dir: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -122,7 +149,12 @@ fn parse() -> Result<Options, String> {
                 .or_else(|| args.next())
                 .ok_or_else(|| format!("{name} needs a value"))
         };
+        if o.audit.option(&name, &mut value)? {
+            continue;
+        }
         match name.as_str() {
+            "--load" => o.load = true,
+            "--config-dir" => o.config_dir = Some(value()?.into()),
             "--home-dir" => o.home_dir = Some(value()?.into()),
             "--url" => o.start.url = Some(value()?),
             "--check" => o.check = true,
@@ -155,7 +187,19 @@ fn parse() -> Result<Options, String> {
     if o.render.is_some() && o.screenshot.is_some() {
         return Err("--render and --screenshot are two ways to take a picture; use one".into());
     }
-    if o.render.is_some() && o.steps.iter().any(|s| matches!(s, Step::Key(_))) {
+    let picture = o.render.is_some() || o.screenshot.is_some();
+    if o.audit.on && picture {
+        return Err(
+            "--audit takes no picture: run --render after it, with the same options".into(),
+        );
+    }
+    if o.load && !(picture || o.audit.on) {
+        return Err("--load is for a picture: give it --render, --screenshot or --audit".into());
+    }
+    if o.load && o.start.url.is_some() {
+        return Err("--load brings an MC of its own: give it no --url".into());
+    }
+    if (o.render.is_some() || o.audit.on) && o.steps.iter().any(|s| matches!(s, Step::Key(_))) {
         return Err("--key needs the shell running: use --screenshot, not --render".into());
     }
     Ok(o)
@@ -208,9 +252,11 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if let Some(out) = options.screenshot.clone().or(options.render.clone()) {
-        return match render_to(app, &options, &out) {
-            Ok(()) => ExitCode::SUCCESS,
+    if options.audit.on || options.render.is_some() || options.screenshot.is_some() {
+        return match picture(app, options) {
+            Ok(false) => ExitCode::SUCCESS,
+            // An error `--allow` does not name.
+            Ok(true) => ExitCode::FAILURE,
             Err(e) => {
                 eprintln!("hal-c2-mobile: {e}");
                 ExitCode::from(2)
@@ -229,23 +275,7 @@ fn main() -> ExitCode {
 /// The QML the phone runs: the pack build.rs compiled, which the run
 /// lays the user's files over (run).
 #[cfg(not(feature = "dev-qml"))]
-fn with_qml(app: App, options: &Options) -> Result<App, String> {
-    // A picture is of the shell as built: only a run follows the user's
-    // files, and a picture taken here would pass as the user's shell.
-    let picture = options.screenshot.is_some() || options.render.is_some();
-    if let Some(shell) = options
-        .start
-        .launch
-        .config_dir
-        .as_deref()
-        .filter(|_| picture)
-        .and_then(hal_c2_shell::runtime::user_shell)
-    {
-        eprintln!(
-            "hal-c2-mobile: the picture is of the built-in shell, not {}",
-            shell.display()
-        );
-    }
+fn with_qml(app: App, _: &Options) -> Result<App, String> {
     Ok(app.source(hal_c2_mobile::pack()).root(ROOT))
 }
 
@@ -311,7 +341,10 @@ fn check(options: &Options) -> ExitCode {
 /// Where the phone keeps what it was sent: one root, `--home-dir`
 /// ([`start::set_home`]).
 fn connect_to(options: &mut Options, home: PathBuf) -> Result<(), Vec<String>> {
-    let config_dir = start::set_home(&mut options.start.launch, home)?;
+    let home_config = start::set_home(&mut options.start.launch, home)?;
+    let config_dir = options.config_dir.clone().unwrap_or(home_config);
+    options.audit.config_dir = Some(config_dir.clone());
+    options.start.launch.config_dir = Some(config_dir.clone());
     // A `dev-qml` build compiles its `qml` and `shell.qml` with the rest;
     // otherwise the run lays them over the pack (run).
     #[cfg(feature = "dev-qml")]
@@ -328,47 +361,93 @@ fn report_warnings(engine: &Engine) {
     start::report_warnings(engine, |line| eprintln!("{line}"));
 }
 
+/// The picture or the audit, by Ljós's headless shell: with the user's files,
+/// as the window shows them. True when the audit found an error `--allow`
+/// does not name.
+fn picture(app: App, options: Options) -> Result<bool, String> {
+    let config = ShellConfig::new("HAL-C2")
+        .with_size(options.size.0 as f32, options.size.1 as f32)
+        .with_color_space(ColorSpace::Untagged);
+    let app = with_user_files(app, &options);
+    design_audit::run_headless(app, config, move |engine| {
+        settle_and_output(engine, &options)
+    })
+}
+
+/// The pairing a phone under `--load` starts with, as an earlier run kept it.
+/// Refused in a home paired with an MC of the user's.
+fn paired_with_the_load(options: &Options) -> Result<(), String> {
+    let data = options.start.launch.data_dir.as_deref();
+    let file = data.ok_or("--load needs a home")?.join("pairing.json");
+    let session = Session {
+        origin: loaded::ORIGIN.into(),
+        token: "audit".into(),
+        label: "Workstation".into(),
+        environment_id: loaded::ENVIRONMENT.into(),
+        expires_at: String::new(),
+    };
+    hal_c2_mobile::pairing::save_unless_paired(&file, &session)
+        .map_err(|e| format!("--load: {e}; give it a --home-dir of its own"))
+}
+
 /// A picture without a window: the pairing screen when the phone has no
 /// environment, else the shell once its MC's first snapshot is in (what
-/// the cache kept, when the MC does not answer in time).
-fn render_to(app: App, options: &Options, out: &PathBuf) -> Result<(), String> {
+/// the cache kept, when the MC does not answer in time); or `--audit`'s
+/// report of that scene. The answer is the audit's, with the loader the
+/// shell shows.
+fn settle_and_output(engine: &Engine, options: &Options) -> Result<(bool, ObjectId), String> {
     ljos::render::set_fonts(Fonts::Bundled);
-    let engine = app.build_engine();
     // As the window's shell does: the `Window` Main.ljos's loader shows
     // gets a window of its own, where its popups find their overlay.
     // Before it is made: a `Window` made unhosted stays an item of the
     // loader for good.
-    ljos_controls::WindowSystem::of(&engine).set_host(|| {});
+    ljos_controls::WindowSystem::of(engine).set_host(|| {});
+    options.audit.watch(engine);
     let settle = if options.screenshot.is_some() {
         scripted_run::timetable(options.steps.len()).1.as_millis() as u64
     } else {
         options.settle_ms
     };
     let picture = Picture::new(options.size.0, options.size.1).settle(settle);
-    picture.install(&engine);
-    report_warnings(&engine);
+    picture.install(engine);
+    report_warnings(engine);
     let (woken, wakes) = mpsc::channel();
     // The pairing exchange answers through the platform's inbox (an
     // `ljos::task`), which a window drains each frame; here the wait
     // below drains it, woken as the side streams wake it.
     let answered = woken.clone();
-    Platform::of(&engine).set_waker(move || {
+    Platform::of(engine).set_waker(move || {
         let _ = answered.send(());
     });
     let mut pump = Pump::new(move || {
         let _ = woken.send(());
     });
-    let wired = hal_c2_shell::streams::wire(&engine, &mut pump);
-    let connection = Connection::spawn(&wired.mc);
-    start::start_shell(&engine, &options.start, connection.clone());
-    hal_c2_shell::controllers::threads::set_wake(&engine, wired.local_cache.waker());
-    hal_c2_shell::theme::set_application_font(&engine);
-    hal_c2_shell::runtime::open(&engine)?;
+    let wired = hal_c2_shell::streams::wire(engine, &mut pump);
+    let load = if options.load {
+        paired_with_the_load(options)?;
+        Some(Loaded::new(Load::Busy)?)
+    } else {
+        None
+    };
+    let mc: Rc<dyn Mc> = match &load {
+        Some(load) => load.clone(),
+        None => Connection::spawn(&wired.mc),
+    };
+    start::start_shell(engine, &options.start, mc.clone());
+    hal_c2_shell::controllers::threads::set_wake(engine, wired.local_cache.waker());
+    hal_c2_shell::theme::set_application_font(engine);
+    let loader = hal_c2_shell::runtime::open(engine)?;
     // The window a picture is of: what Main.ljos's ShellLoader shows.
-    let root = hal_c2_shell::runtime::window(&engine).ok_or_else(|| {
-        let why = hal_c2_shell::runtime::user_shell_failed(&engine).unwrap_or_default();
+    let root = hal_c2_shell::runtime::window(engine).ok_or_else(|| {
+        let why = hal_c2_shell::runtime::user_shell_failed(engine).unwrap_or_default();
         format!("no shell to draw: {why}")
     })?;
+    if let Some(load) = &load {
+        // A picture has no frame loop to drain the cache's stream, so each
+        // tick of the loaded clock does.
+        load.on_tick(hal_c2_shell::controllers::threads::drain);
+        load.start(engine);
+    }
     // A paired phone waits for its MC's first snapshot (or a `--url`
     // pairing to land); the pairing screen is all an unpaired one shows.
     // The shell starts with no MC of its own (the phone opens the one it
@@ -390,39 +469,50 @@ fn render_to(app: App, options: &Options, out: &PathBuf) -> Result<(), String> {
             .and_then(|error| error.as_str().map(str::to_owned))
             .unwrap_or_default()
     };
+    // Nothing wakes the wait for the MC of `--load`, which answers when asked.
+    let patience = match &load {
+        Some(_) => Duration::from_millis(20),
+        None => SNAPSHOT_TIMEOUT,
+    };
     let deadline = Instant::now() + SNAPSHOT_TIMEOUT;
     loop {
-        Platform::of(&engine).deliver(&engine);
-        pump.pump(&engine);
-        let pairing_busy = Bridge::of(&engine)
-            .published(&engine, "pairing")
+        Platform::of(engine).deliver(engine);
+        pump.pump(engine);
+        if let Some(load) = &load {
+            hal_c2_shell::controllers::threads::drain(engine);
+            load.deliver(engine);
+        }
+        let pairing_busy = Bridge::of(engine)
+            .published(engine, "pairing")
             .and_then(|pairing| pairing.get("phase").cloned())
             .and_then(|phase| phase.as_str().map(|p| p == "pairing"))
             .unwrap_or(false);
         // Paired or not: a device that keeps a session stays paired with
         // it when the link fails, and the picture would hide that.
         if !pairing_busy && options.start.url.is_some() {
-            let error = pairing_error(&engine);
+            let error = pairing_error(engine);
             if !error.is_empty() {
                 return Err(format!("pairing failed: {error}"));
             }
         }
         let waiting = pairing_busy
-            || options.start.url.is_some() && !paired(&engine)
-            || paired(&engine)
-                && (!store::with(&engine, |s| s.synchronized())
-                    || hal_c2_shell::controllers::threads::loading(&engine));
+            || options.start.url.is_some() && !paired(engine)
+            || paired(engine)
+                && (!store::with(engine, |s| s.synchronized())
+                    || hal_c2_shell::controllers::threads::loading(engine));
         if !waiting {
             break;
         }
         let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() || wakes.recv_timeout(left) == Err(mpsc::RecvTimeoutError::Disconnected) {
-            let status = connection.client().status();
+        if left.is_zero()
+            || wakes.recv_timeout(left.min(patience)) == Err(mpsc::RecvTimeoutError::Disconnected)
+        {
+            let status = mc.status();
             eprintln!(
                 "hal-c2-mobile: no snapshot yet ({:?} {}), so what the shell shows now",
                 status.phase, status.failure
             );
-            hal_c2_shell::controllers::threads::drain(&engine);
+            hal_c2_shell::controllers::threads::drain(engine);
             break;
         }
     }
@@ -432,40 +522,55 @@ fn render_to(app: App, options: &Options, out: &PathBuf) -> Result<(), String> {
             .map_err(|e| format!("the window's {side}: {e:?}"))?;
     }
     if options.screenshot.is_some() {
-        scripted_run::play(&engine, options.steps.clone());
+        scripted_run::play(engine, options.steps.clone());
     } else {
         for step in &options.steps {
-            scripted_run::run(&engine, step);
+            scripted_run::run(engine, step);
         }
         // What a step asked the MC for (thread.open's thread) is waited
         // for as the snapshot was, so the picture shows it.
         let deadline = Instant::now() + SNAPSHOT_TIMEOUT;
         loop {
-            Platform::of(&engine).deliver(&engine);
-            pump.pump(&engine);
-            if !hal_c2_shell::controllers::threads::loading(&engine) {
+            Platform::of(engine).deliver(engine);
+            pump.pump(engine);
+            if let Some(load) = &load {
+                hal_c2_shell::controllers::threads::drain(engine);
+                load.deliver(engine);
+            }
+            if !hal_c2_shell::controllers::threads::loading(engine) {
                 break;
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero()
-                || wakes.recv_timeout(left) == Err(mpsc::RecvTimeoutError::Disconnected)
+                || wakes.recv_timeout(left.min(patience))
+                    == Err(mpsc::RecvTimeoutError::Disconnected)
             {
                 eprintln!(
                     "hal-c2-mobile: a step's thread did not load, so what the shell shows now"
                 );
-                hal_c2_shell::controllers::threads::drain(&engine);
+                hal_c2_shell::controllers::threads::drain(engine);
                 break;
             }
         }
     }
-    let png = picture.png(&engine, root).map_err(|e| e.to_string())?;
-    store::flush(&engine);
+    let Some(out) = options.screenshot.as_ref().or(options.render.as_ref()) else {
+        scripted_run::reached(engine, &options.steps)?;
+        let failed = options.audit.report(engine, &picture, root)?;
+        store::flush(engine);
+        return Ok((failed, loader));
+    };
+    let png = picture.png(engine, root).map_err(|e| e.to_string())?;
+    store::flush(engine);
     if let Some(dir) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     std::fs::write(out, png).map_err(|e| format!("{}: {e}", out.display()))?;
     eprintln!("hal-c2-mobile: wrote {}", out.display());
-    Ok(())
+    // The picture shows the built-in shell saying so, as the window would.
+    if let Some(e) = design_audit::user_files_failed(engine) {
+        return Err(format!("{e} (the picture is of the built-in shell)"));
+    }
+    Ok((false, loader))
 }
 
 /// The window, until it closes.

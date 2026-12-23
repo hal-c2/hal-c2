@@ -151,6 +151,18 @@ Item {
                     value: true
                 }
             }
+            // The status above the composer counts the turn's subagents and opens
+            // their list; the conversation speaks only for an earlier turn's.
+            Binding {
+                target: centre.item as ThreadView
+                property: "agentsCounted"
+                value: turnAgents.summary.length > 0
+            }
+            Binding {
+                target: centre.item as ThreadView
+                property: "hasAgentsTab"
+                value: false
+            }
             // A thread with no conversation yet suggests what to ask, as the web phone did.
             Binding {
                 target: centre.item as ThreadView

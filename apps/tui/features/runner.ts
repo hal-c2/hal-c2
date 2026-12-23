@@ -17,6 +17,8 @@ import {
   type Pickle,
 } from "@cucumber/messages";
 
+// Before anything builds a renderable.
+import "./support/compactInspect.ts";
 import { matchStep, type StepContext } from "./steps.ts";
 
 const FEATURES_ROOT = NodePath.resolve(import.meta.dir, "../../../features");
@@ -152,7 +154,11 @@ for (const uri of featureFiles(selectedPatterns())) {
       const count = (seen.get(pickle.name) ?? 0) + 1;
       seen.set(pickle.name, count);
       const name = count > 1 ? `${pickle.name} (${count})` : pickle.name;
-      const run = () => runPickle(uri, pickle, locations);
+      const run = () => {
+        // Bun reports a scenario when it ends; this names one that never does.
+        if (process.env.CI) NodeFS.writeSync(1, `(start) ${uri}: ${name}\n`);
+        return runPickle(uri, pickle, locations);
+      };
       if (isBacklog(tags) && !includeBacklog) test.skip(name, run);
       else test(name, run, SCENARIO_TIMEOUT_MS);
     }

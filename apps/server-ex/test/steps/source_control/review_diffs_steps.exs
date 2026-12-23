@@ -614,6 +614,296 @@ defmodule HalC2.Steps.SourceControl.ReviewDiffs do
     context
   end
 
+  # --- git settings, nested repositories and odd files --------------------------------
+
+  step "the user set git to suppress blank context lines in {string}",
+       %{args: [_title]} = context do
+    git(context, ~w(config diff.suppressBlankEmpty true))
+    context
+  end
+
+  step "{string} changed a line that follows a blank line", %{args: [path]} = context do
+    body = "if (total) {\n\n  pay(total)\n}\n"
+    World.commit!(context.cwd, %{path => body}, "Add #{path}")
+    write(context, path, String.replace(body, "pay(total)", "pay(total + tax)"))
+    # Git, asked as the user would, writes the blank line empty.
+    assert git(context, ["diff", "--", path]) =~ " if (total) {\n\n-"
+    context
+  end
+
+  step "the user set git to show submodule changes as a log of their commits in {string}",
+       %{args: [_title]} = context do
+    git(context, ~w(config diff.submodule log))
+    context
+  end
+
+  step "the submodule {string} now points at another commit", %{args: [path]} = context do
+    module = nested(context, path)
+    old = commit(module, "One")
+
+    write(context, ".gitmodules", """
+    [submodule "#{path}"]
+    \tpath = #{path}
+    \turl = https://example.invalid/ui.git
+    """)
+
+    git(context, ["add", ".gitmodules", path])
+    git(context, ["commit", "-q", "-m", "Add the submodule"])
+    new = commit(module, "Two")
+    assert git(context, ["diff", "--", path]) =~ ~r/^Submodule #{Regex.escape(path)} /
+    Map.put(context, :submodule, {old, new})
+  end
+
+  step "{string} has an entry showing its old and new commit", %{args: [path]} = context do
+    {old, new} = context.submodule
+    assert %{"additions" => 1, "deletions" => 1} = stats(context, "working-tree")[path]
+
+    diff = source(context, "working-tree")["diff"]
+    assert diff =~ "diff --git a/#{path} b/#{path}\n"
+    assert diff =~ "--- a/#{path}\n+++ b/#{path}\n"
+    assert diff =~ "-Subproject commit #{old}\n+Subproject commit #{new}\n"
+    context
+  end
+
+  step "the user unstaged {string} with it still on disk and staged a near copy {string}",
+       %{args: [old, new]} = context do
+    body = Enum.map_join(1..20, &"line #{&1}\n")
+    World.commit!(context.cwd, %{old => body}, "Add #{old}")
+    git(context, ["rm", "-q", "--cached", old])
+    write(context, new, body <> "line 21\n")
+    git(context, ["add", new])
+    assert File.exists?(Path.join(context.cwd, old))
+    context
+  end
+
+  step "the user reviews the uncommitted changes", context do
+    review(context)
+  end
+
+  step "{string} is shown renamed to {string}, not {string} as a new file",
+       %{args: [old, new, new]} = context do
+    assert [%{"path" => ^new, "previousPath" => ^old, "additions" => 1, "deletions" => 0}] =
+             source(context, "working-tree")["files"]
+
+    diff = source(context, "working-tree")["diff"]
+    assert diff =~ "rename from #{old}\nrename to #{new}\n"
+    refute diff =~ "new file mode"
+    context
+  end
+
+  @bom "\uFEFF"
+
+  step ~r/^"(?<path>[^"]+)" (?<change>gained|lost) its UTF-8 byte-order mark and nothing else$/,
+       %{args: [path, change]} = context do
+    {old, new} =
+      case change do
+        "gained" -> {"note\n", @bom <> "note\n"}
+        "lost" -> {@bom <> "note\n", "note\n"}
+      end
+
+    World.commit!(context.cwd, %{path => old}, "Add #{path}")
+    write(context, path, new)
+    context
+  end
+
+  step "the user expands {string} in the working tree diff", %{args: [path]} = context do
+    expand(context, path)
+  end
+
+  step ~r/^the (?<side>old|new) side (?<starts>starts with|does not start with) the byte-order mark$/,
+       %{args: [side, starts]} = context do
+    {old, new} = contents(context)
+    text = if side == "old", do: old, else: new
+    assert text == if(starts == "starts with", do: @bom <> "note\n", else: "note\n")
+    context
+  end
+
+  step "the project contains ordinary tracked edits alongside an untracked nested repository with no commits yet",
+       context do
+    World.commit!(context.cwd, %{"src/cart.ts" => "one\ntwo\n"}, "Add the cart")
+    write(context, "src/cart.ts", "one\n2\nthree\n")
+    write(context, "src/new.ts", "new\n")
+    module = nested(context, "scaffold")
+    File.write!(Path.join(module, "main.ts"), "main\n")
+    context
+  end
+
+  step "the user opens the review diff or checks the Changes totals", context do
+    {status, context} = World.call(context, "vcs.refreshStatus", %{"cwd" => context.cwd})
+    context |> review() |> Map.put(:status, status)
+  end
+
+  step "the review diff and totals load cleanly for the project's tracked changes", context do
+    source = source(context, "working-tree")
+    assert source["truncated"] == false
+
+    # The other untracked files are not lost beside it.
+    assert %{
+             "src/cart.ts" => %{"additions" => 2, "deletions" => 1},
+             "src/new.ts" => %{"additions" => 1, "deletions" => 0}
+           } = files = stats(context, "working-tree")
+
+    assert map_size(files) == 2
+    assert source["diff"] =~ "+++ b/src/cart.ts\n"
+    # The branch's own totals count from "origin/main", which has no cart.
+    assert {:ok, %{"workingTree" => tree, "branchChanges" => branch}} = context.status
+    assert %{"insertions" => 3, "deletions" => 1} = tree
+    assert %{"baseRef" => "origin/main", "insertions" => 4, "deletions" => 0} = branch
+    context
+  end
+
+  step "the changes are too large for the diff to carry every file's patch", context do
+    line = String.duplicate("x", 99) <> "\n"
+    for i <- 1..4, do: write(context, "src/big#{i}.ts", String.duplicate(line, 400))
+    context
+  end
+
+  step "{string} is an untracked nested git repository with commits",
+       %{args: [path]} = context do
+    Map.put(context, :nested_head, context |> nested(path) |> commit("One"))
+  end
+
+  # As a client does when the diff it holds has a file's counts but not its patch.
+  step "the user opens {string} in the diff", %{args: [path]} = context do
+    context = review(context)
+    source = source(context, "working-tree")
+    assert source["truncated"] == true
+    refute source["diff"] =~ path
+    assert %{"previousPath" => previous} = stats(context, "working-tree")[path]
+
+    review(context, %{
+      "file" => %{"path" => path, "previousPath" => previous, "sourceKind" => "working-tree"}
+    })
+    |> Map.put(:opened, path)
+  end
+
+  step "its entry shows the repository's commit as a new subproject", context do
+    source = source(context, "working-tree")
+    assert source["truncated"] == false
+    assert [%{"path" => path, "additions" => 1, "deletions" => 0}] = source["files"]
+    assert path == context.opened
+    assert source["diff"] =~ "new file mode 160000\n"
+    assert source["diff"] =~ "+++ b/#{path}\n@@ -0,0 +1 @@\n"
+    assert source["diff"] =~ "+Subproject commit #{context.nested_head}"
+    context
+  end
+
+  step ~r/^a tracked file has the Git "ident" attribute and an expanded "\$Id: \.\.\. \$" keyword in the working tree$/,
+       context do
+    path = "src/version.ts"
+    committed = "// $Id$\none\ntwo\nthree\nfour\nfive\nsix\n"
+
+    World.commit!(
+      context.cwd,
+      %{".gitattributes" => "#{path} ident\n", path => committed},
+      "Add #{path}"
+    )
+
+    # Git expands the keyword as it checks the file out.
+    file = Path.join(context.cwd, path)
+    File.rm!(file)
+    git(context, ["checkout", "--", path])
+    assert File.read!(file) =~ ~r/^\/\/ \$Id: [0-9a-f]+ \$\none\n/
+    File.write!(file, String.replace(File.read!(file), "six", "6"))
+    Map.put(context, :ident, {path, committed})
+  end
+
+  step "the user expands unchanged lines beside that keyword in the review diff", context do
+    context = review(context)
+    {path, _} = context.ident
+    context |> Map.put(:diff, source(context, "working-tree")["diff"]) |> expand(path)
+  end
+
+  step "ident keywords are normalized at the working-tree boundary and the unchanged lines expand cleanly",
+       context do
+    {_path, committed} = context.ident
+    assert contents(context) == {committed, String.replace(committed, "six", "6")}
+
+    # The only change is the edited line; the keyword's is one of the unchanged lines above
+    # the hunk, the same on both sides.
+    changed = Regex.scan(~r/^[-+](?![-+]).*$/m, context.diff) |> List.flatten()
+    assert changed == ["-six", "+6"]
+    context
+  end
+
+  # A hole takes no room on disk; reading it would still give 300 MB.
+  step "a checkout has tracked edits and both small and oversized untracked files", context do
+    World.commit!(context.cwd, %{"src/cart.ts" => "one\ntwo\n"}, "Add the cart")
+    write(context, "src/cart.ts", "one\n2\n")
+    write(context, "small.txt", "small\n")
+    {:ok, file} = :file.open(Path.join(context.cwd, "huge.bin"), [:write, :raw])
+    {:ok, _} = :file.position(file, 300 * 1024 * 1024)
+    :ok = :file.truncate(file)
+    :ok = :file.close(file)
+    context
+  end
+
+  step "the user reviews changes", context do
+    review(context)
+  end
+
+  step "the ordinary changes appear with an omission notice for the oversized file", context do
+    source = source(context, "working-tree")
+    assert source["diff"] =~ "+++ b/src/cart.ts\n"
+    assert source["diff"] =~ "+++ b/small.txt\n"
+    refute source["diff"] =~ "huge.bin"
+    # What the clients' notice of an incomplete diff is drawn from: no counts, as they
+    # would not cover the file.
+    assert source["truncated"] == true
+    refute Map.has_key?(source, "files")
+    context
+  end
+
+  step "changes include an untracked file and a deleted file", context do
+    World.commit!(context.cwd, %{"src/zz-gone.ts" => "gone\n"}, "Add a file")
+    File.rm!(Path.join(context.cwd, "src/zz-gone.ts"))
+    write(context, "src/zz-new.ts", "new\n")
+    # Enough before them that the diff ends before either's patch.
+    line = String.duplicate("x", 99) <> "\n"
+    for i <- 1..4, do: write(context, "src/big#{i}.ts", String.duplicate(line, 400))
+    context
+  end
+
+  step "the user opens Changes before either patch loads", context do
+    context = review(context)
+    refute source(context, "working-tree")["diff"] =~ "src/zz-"
+    context
+  end
+
+  step "the files already show as added and deleted respectively", context do
+    files = stats(context, "working-tree")
+    assert %{"changeType" => "new", "additions" => 1} = files["src/zz-new.ts"]
+    assert %{"changeType" => "deleted", "deletions" => 1} = files["src/zz-gone.ts"]
+    context
+  end
+
+  # The full contents of both sides of a working tree change.
+  defp expand(context, path) do
+    {reply, context} =
+      World.call(context, "review.getDiffFileContents", %{
+        "cwd" => context.cwd,
+        "sourceKind" => "working-tree",
+        "changeType" => "change",
+        "oldPath" => path,
+        "newPath" => path
+      })
+
+    Map.put(context, :reply, reply)
+  end
+
+  # A repository of its own inside the checkout, without a commit.
+  defp nested(context, path) do
+    dir = Path.join(context.cwd, path)
+    File.mkdir_p!(dir)
+    World.git!(dir, ~w(init -q -b main))
+    dir
+  end
+
+  defp commit(dir, message) do
+    World.git!(dir, ["commit", "-q", "--allow-empty", "-m", message])
+    World.git!(dir, ~w(rev-parse HEAD))
+  end
+
   # A repository with one commit, in `place`.
   defp folder(context, "inside the MC's worktrees folder") do
     root =

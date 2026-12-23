@@ -35,6 +35,10 @@ Rectangle {
     readonly property bool applying: applyingRun.length > 0 && applyingRun === runKey
     // Why the last apply from here failed, until the run changes.
     property string refusal: ""
+    // On a phone or in a side panel the words wrap; with large text there, what stands
+    // beside the title goes under it.
+    readonly property bool narrow: width < 560 * Math.max(1, Theme.fontScale)
+    readonly property bool stacked: width < 360 * Theme.fontScale
 
     // Follows `threads` on the MC of the thread, which a header keeps while the
     // user moves between planner threads.
@@ -80,7 +84,7 @@ Rectangle {
         case "queued":
             return qsTr("Waiting for a free agent");
         case "running":
-            return header.work ? qsTr("The agent is working on it") : qsTr("The agent is running");
+            return header.work ? qsTr("The agent is working on it") : qsTr("The agent is working");
         case "failed":
             return qsTr("Failed");
         case "proposed":
@@ -144,13 +148,16 @@ Rectangle {
         anchors.rightMargin: 12
         spacing: 4
 
-        Row {
+        Grid {
             Layout.fillWidth: true
-            spacing: 8
+            columnSpacing: 8
+            rowSpacing: 4
 
             // Turns while the agent runs or an apply is under way, and breathes while
             // the run waits for a free agent.
             StatusIcon {
+                Layout.row: 0
+                Layout.column: 0
                 Layout.alignment: Align.VCenter
                 visible: header.status === "queued" || header.status === "running" || header.applying
                 agentState: header.status === "queued" ? "queued" : "working"
@@ -160,10 +167,13 @@ Rectangle {
             Text {
                 Layout.alignment: Align.VCenter
                 objectName: "plannerHeaderTitle"
+                Layout.row: 0
+                Layout.column: 1
                 Layout.fillWidth: true
                 text: header.work ? (header.task?.title ?? (header.run?.items ?? []).join(", ")) : (header.run?.label ?? "")
                 color: header.foreground
-                elide: Text.ElideRight
+                elide: header.narrow ? Text.ElideNone : Text.ElideRight
+                wrap: header.narrow ? Text.Wrap : Text.NoWrap
                 font.size: Theme.type.body.size
                 font.weight: Font.Medium
             }
@@ -171,6 +181,8 @@ Rectangle {
             Text {
                 Layout.alignment: Align.VCenter
                 objectName: "plannerHeaderTask"
+                Layout.row: header.stacked ? 1 : 0
+                Layout.column: header.stacked ? 1 : 2
                 visible: header.task !== null
                 text: header.task ? qsTr("%1 · %2% done").arg(header.taskStatus(header.task.status)).arg(header.task.derivedProgress ?? header.task.progress ?? 0) : ""
                 color: header.muted
@@ -180,6 +192,8 @@ Rectangle {
             ShellButton {
                 Layout.alignment: Align.VCenter
                 objectName: "plannerHeaderApply"
+                Layout.row: header.stacked ? 2 : 0
+                Layout.column: header.stacked ? 1 : 3
                 visible: header.status === "proposed"
                 primary: true
                 // Every proposed run has changes or a status update to apply.
@@ -202,7 +216,8 @@ Rectangle {
                 return [on, header.statusText()].filter(part => part.length > 0).join(" · ");
             }
             color: header.muted
-            elide: Text.ElideRight
+            elide: header.narrow ? Text.ElideNone : Text.ElideRight
+            wrap: header.narrow ? Text.Wrap : Text.NoWrap
             font.size: Theme.type.meta.size
         }
 

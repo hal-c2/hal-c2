@@ -38,6 +38,7 @@ defmodule HalC2.Store do
   require Logger
 
   alias Exqlite.Sqlite3
+  alias HalC2.Patch
 
   @schema_version 1
   @compress_over 1024
@@ -136,12 +137,17 @@ defmodule HalC2.Store do
   @type change ::
           {kind :: String.t(), entity :: String.t(), HalC2.Patch.t()}
           | {kind :: String.t(), entity :: String.t(), HalC2.Patch.t(), at :: integer}
+  @typedoc """
+  A stored change. `damaged: true` marks one whose row no reader can use: its patch is
+  the void one, whatever the row holds (`reduce_stream/6`, `readable/4`).
+  """
   @type event :: %{
-          seq: pos_integer,
-          kind: String.t(),
-          entity: String.t(),
-          patch: HalC2.Patch.t(),
-          at: integer
+          required(:seq) => pos_integer,
+          required(:kind) => String.t(),
+          required(:entity) => String.t(),
+          required(:patch) => HalC2.Patch.t(),
+          required(:at) => integer,
+          optional(:damaged) => true
         }
 
   # The shutdown is a minute, not the 5s default: a stop waits for the call in hand
@@ -478,6 +484,28 @@ defmodule HalC2.Store do
   end
 
   @doc """
+  The projects and threads whose stored sidebar row is not the one of their last event,
+  as `{behind, missing}`: those with a row made before it, and those with none. Read from
+  the indexes alone. A stream that stopped by itself wrote its row, so after a clean stop
+  there are none; an MC killed outright leaves those it had just committed to.
+  """
+  @spec stale_shell(String.t()) :: {[String.t()], [String.t()]}
+  def stale_shell(path) do
+    sql = """
+    SELECT s.id, h.seq FROM streams s LEFT JOIN shell h ON h.stream = s.key
+    WHERE s.kind IN ('project', 'thread')
+      AND COALESCE(h.seq, 0) < (SELECT MAX(e.seq) FROM events e WHERE e.stream = s.key)
+    """
+
+    with_query(path, sql, fn db, stmt ->
+      step_reduce(db, stmt, {[], []}, fn
+        [id, nil], {behind, missing} -> {behind, [id | missing]}
+        [id, _seq], {behind, missing} -> {[id | behind], missing}
+      end)
+    end)
+  end
+
+  @doc """
   Forgets what was derived from a stream's log: its snapshot, cold rows, sidebar row
   and indexed messages, so its next load derives them again. Only for a stream no
   process has loaded (`HalC2.Projection.Check.rebuild/2`).
@@ -499,7 +527,7 @@ defmodule HalC2.Store do
   @doc """
   Indexed messages whose folded text (`HalC2.TextFold`) contains every `LIKE` pattern in
   `patterns` (one per folded query word, escaped with `!`), newest first, as
-  `{stream_id, role, text, created_at}`. `patterns` is never empty.
+  `{stream_id, message_id, role, text, created_at}`. `patterns` is never empty.
   """
   def search_messages(path, patterns, limit) do
     patterns = List.wrap(patterns)
@@ -512,14 +540,14 @@ defmodule HalC2.Store do
     n = length(patterns) + 1
 
     sql = """
-    SELECT s.id, m.role, m.text, m.created_at FROM messages m
+    SELECT s.id, m.id, m.role, m.text, m.created_at FROM messages m
     JOIN streams s ON s.key = m.stream
     WHERE #{where} ORDER BY m.created_at DESC LIMIT ?#{n}
     """
 
     with_query(path, sql, patterns ++ [limit], fn db, stmt ->
       db
-      |> step_reduce(stmt, [], fn [id, role, text, at], acc -> [{id, role, text, at} | acc] end)
+      |> step_reduce(stmt, [], fn row, acc -> [List.to_tuple(row) | acc] end)
       |> Enum.reverse()
     end)
   end
@@ -726,6 +754,9 @@ defmodule HalC2.Store do
   Options: `:limit` caps how many events are read; `:kinds` reads only those entity
   kinds (`["thread", "project"]` is indexed for building the shell); `:entities` only
   the entities with those ids; `:through` stops after that `seq`.
+
+  An event whose stored patch is damaged comes with the void patch, `damaged: true`. That
+  is told from the row alone; whoever folds the events asks `readable/4` as well.
   """
   @spec reduce_stream(String.t(), String.t(), non_neg_integer, acc, (event, acc -> acc), keyword) ::
           acc
@@ -760,10 +791,24 @@ defmodule HalC2.Store do
 
     with_query(path, sql, args, fn db, stmt ->
       step_reduce(db, stmt, acc, fn [seq, kind, entity, patch, at], acc ->
-        patch = read_patch(patch, path, stream_id, seq, kind, entity)
-        fun.(%{seq: seq, kind: kind, entity: entity, patch: patch, at: at}, acc)
+        event = %{seq: seq, kind: kind, entity: entity, patch: nil, at: at}
+        fun.(read_patch(event, patch, path, stream_id), acc)
       end)
     end)
+  end
+
+  @doc """
+  `event`, read from the log at `path`, as it folds onto `entity`, what the events before
+  it made of its entity: itself, or damaged (the void patch) when it appends to
+  something that is not text. Its row can be whole and still not apply, when it or one
+  before it was changed on disk, so every fold of stored events asks this before
+  `HalC2.Patch.apply/2`, which stays strict. That way each voids the same rows.
+  """
+  @spec readable(event, HalC2.Patch.entity() | nil, String.t() | reference, String.t()) :: event
+  def readable(%{patch: patch} = event, entity, path, stream_id) do
+    if Patch.applies?(entity, patch),
+      do: event,
+      else: damaged(event, path, stream_id, "it appends to what is not text")
   end
 
   @doc """
@@ -788,7 +833,8 @@ defmodule HalC2.Store do
       with_query(path, tail_sql, [seq], fn db, stmt ->
         case Sqlite3.step(db, stmt) do
           {:row, [kind, entity, patch, at]} ->
-            {kind, entity, read_patch(patch, path, stream_id, seq, kind, entity), at}
+            event = %{seq: seq, kind: kind, entity: entity, patch: nil, at: at}
+            {kind, entity, read_patch(event, patch, path, stream_id).patch, at}
 
           :done ->
             nil
@@ -821,13 +867,21 @@ defmodule HalC2.Store do
     end)
   end
 
-  @doc "Whether a stream has a hot snapshot (`put_snapshot/5`), without reading it."
-  @spec hot_snapshot?(String.t() | reference, String.t()) :: boolean
-  def hot_snapshot?(path, stream_id) do
-    sql =
-      "SELECT 1 FROM hot_snapshots n JOIN streams s ON s.key = n.stream WHERE s.id = ?1"
+  @doc "The seq a stream's snapshot is of, 0 with none: a load reads the log after it."
+  @spec snapshot_seq(String.t() | reference, String.t()) :: non_neg_integer
+  def snapshot_seq(path, stream_id) do
+    sql = """
+    SELECT coalesce(h.seq, n.seq, 0) FROM streams s
+    LEFT JOIN hot_snapshots h ON h.stream = s.key
+    LEFT JOIN snapshots n ON n.stream = s.key WHERE s.id = ?1
+    """
 
-    with_query(path, sql, [stream_id], fn db, stmt -> Sqlite3.step(db, stmt) != :done end)
+    with_query(path, sql, [stream_id], fn db, stmt ->
+      case Sqlite3.step(db, stmt) do
+        {:row, [seq]} -> seq
+        :done -> 0
+      end
+    end)
   end
 
   @doc """
@@ -1766,7 +1820,11 @@ defmodule HalC2.Store do
   defp with_time({kind, entity, patch}, at), do: {kind, entity, patch, at}
   defp with_time({_, _, _, _} = change, _at), do: change
 
+  # A patch no reader could use is refused here, by the append it would damage the log with.
   defp encode_patch(patch) do
+    if not Patch.valid?(patch),
+      do: raise(ArgumentError, "a change of the wrong shape was not stored")
+
     json = IO.iodata_to_binary(JSON.encode_to_iodata!(patch))
 
     if byte_size(json) > @compress_over,
@@ -1774,32 +1832,41 @@ defmodule HalC2.Store do
       else: json
   end
 
-  # A stored patch that is not a JSON object (a torn or hand-edited row) reads as the
-  # void patch (`HalC2.StreamState.void?/1`), which every reader of the log already
-  # skips, and is logged: one bad row must not stop its stream loading, and with it
-  # the MC starting (upstream #36898). The row stays in the log as it was, so every
-  # replay across it reads it again (resumes, compaction, rollback, paging): it is
-  # logged once per database and seq for the MC's run, keyed in `:persistent_term`,
-  # since such rows are rare and the key is written once and never replaced.
-  defp read_patch(stored, path, stream_id, seq, kind, entity) do
+  # `event` with the patch its row holds. A row that holds none (torn or hand-edited)
+  # is damaged.
+  defp read_patch(event, stored, path, stream_id) do
     case decode_patch(stored) do
       {:ok, %{} = patch} ->
-        patch
+        if Patch.valid?(patch),
+          do: %{event | patch: patch},
+          else: damaged(event, path, stream_id, "not the shape of a patch")
 
       other ->
-        key = {__MODULE__, :unreadable, path, seq}
-
-        if :persistent_term.get(key, false) == false do
-          HalC2.PersistentTerm.put(key, true)
-
-          Logger.error(
-            "unreadable patch at seq #{seq} of stream #{stream_id} " <>
-              "(#{kind} #{entity}), read as changing nothing: #{unreadable(other)}"
-          )
-        end
-
-        %{"s" => nil}
+        damaged(event, path, stream_id, unreadable(other))
     end
+  end
+
+  # A damaged row reads as the void patch (`HalC2.StreamState.void?/1`), which every reader
+  # of the log already skips, and is logged: one bad row must not stop its stream loading,
+  # and with it the MC starting (upstream #36898). The row stays in the log as it was, so
+  # every replay across it reads it again (resumes, compaction, rollback, paging): it is
+  # logged once per database and seq for the MC's run, keyed in `:persistent_term`,
+  # since such rows are rare and the key is written once and never replaced.
+  defp damaged(%{seq: seq, kind: kind, entity: entity} = event, path, stream_id, why) do
+    # The file, which a path and a pinned read of it (`pin/1`) both name.
+    [[_, _, file] | _] = with_reader(path, &run_sql(&1, "PRAGMA database_list"))
+    key = {__MODULE__, :unreadable, file, seq}
+
+    if :persistent_term.get(key, false) == false do
+      HalC2.PersistentTerm.put(key, true)
+
+      Logger.error(
+        "unreadable patch at seq #{seq} of stream #{stream_id} " <>
+          "(#{kind} #{entity}), read as changing nothing: #{why}"
+      )
+    end
+
+    event |> Map.put(:patch, %{"s" => nil}) |> Map.put(:damaged, true)
   end
 
   defp decode_patch(<<0, compressed::binary>>) do

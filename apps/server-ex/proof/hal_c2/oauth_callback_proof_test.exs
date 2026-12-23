@@ -65,6 +65,8 @@ defmodule HalC2.OAuthCallbackProofTest do
       "HalC2.OAuthCallback.Coordinator.info/1" => "read-only metadata query; changes no state",
       "HalC2.OAuthCallback.Coordinator handle_call :info" =>
         "read-only metadata query; changes no state",
+      "HalC2.OAuthCallback.Coordinator handle_info {:EXIT, _, _}" =>
+        "a closed listening socket the coordinator owned; changes no state",
       "HalC2.OAuthCallback.Coordinator state :ref" =>
         "session identity; model tracks one session",
       "HalC2.OAuthCallback.Coordinator state :owner" =>
@@ -90,7 +92,7 @@ defmodule HalC2.OAuthCallbackProofTest do
       "HalC2.OAuthCallback.Listener state :path" => @http,
       "HalC2.OAuthCallback.Listener state :expected_state" => @http,
       "HalC2.OAuthCallback.Listener state :sockets" =>
-        "listening TCP sockets owned by the listener; closed on listener exit",
+        "listening TCP sockets, owned by a coordinator on the same MC, which closes them before it reports the listener gone",
       "HalC2.OAuthCallback.Listener state :workers" => @http
     },
     environment: %{

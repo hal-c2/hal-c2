@@ -108,6 +108,8 @@ mod server_updates_parity_prop;
 mod settings;
 mod settings_routes_parity_prop;
 mod shell_examples;
+mod shell_layouts;
+mod shell_layouts_prop;
 mod shell_runtime_parity;
 mod sidebar_row;
 mod simple_pages;

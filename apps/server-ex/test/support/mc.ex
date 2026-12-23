@@ -469,9 +469,15 @@ defmodule HalC2.Test.Mc do
 
   @doc """
   Runs a Mix task (`Mix.Tasks.HalC2.Pair`, say) in the MC's home as an operator
-  would and returns the lines it printed. A `Mix.raise` comes back as `{:error, message}`.
+  would and returns the lines it printed on standard output, dropping what it said on
+  standard error. A `Mix.raise` comes back as `{:error, message}`.
   """
   def run_task(task, args) do
+    {lines, _said} = ExUnit.CaptureIO.with_io(:stderr, fn -> task_lines(task, args) end)
+    lines
+  end
+
+  defp task_lines(task, args) do
     previous = Mix.shell()
     Mix.shell(Mix.Shell.Process)
 
@@ -982,7 +988,7 @@ defmodule HalC2.Test.Mc.World do
   import ExUnit.Assertions
   import HalC2.Test.Shell, only: [sh: 1]
 
-  alias HalC2.Test.Mc
+  alias HalC2.Test.{Mc, StateWait}
 
   @doc "Creates a project rooted at a fresh git repository; `title` is also its id."
   def create_project(context, title, fields \\ %{}) do
@@ -1657,6 +1663,7 @@ defmodule HalC2.Test.Mc.World do
 
     Mc.ensure(HalC2.PullRequests.Refreshes)
     Mc.ensure(HalC2.PullRequests.Held)
+    Mc.ensure(HalC2.PullRequests.Reads)
     Mc.ensure(HalC2.GitHub.Limits)
     HalC2.PullRequests.invalidate(%{})
     %{bin: bin, rules: rules, log: log}
@@ -3843,6 +3850,43 @@ defmodule HalC2.Test.Mc.World do
     path
   end
 
+  @doc """
+  Makes reading the last event of `stream` in an earlier install's log at `path` fail, as
+  a damaged database file does, until `mend_log/1`. An event that can be read but not
+  understood does not stop an import (`HalC2.Import.V2`).
+  """
+  def break_log(path, stream) do
+    alias Exqlite.Sqlite3
+    {:ok, db} = Sqlite3.open(path)
+
+    :ok =
+      Sqlite3.execute(db, """
+      ALTER TABLE orchestration_events RENAME TO whole_events;
+      CREATE VIEW orchestration_events AS
+        SELECT sequence, aggregate_kind, stream_id, event_type, occurred_at,
+          application_event_version,
+          CASE WHEN sequence = (SELECT MAX(sequence) FROM whole_events WHERE stream_id = '#{stream}')
+            THEN json('not json ' || sequence) ELSE payload_json END AS payload_json
+        FROM whole_events;
+      """)
+
+    :ok = Sqlite3.close(db)
+  end
+
+  @doc "Makes the log `break_log/2` broke readable again."
+  def mend_log(path) do
+    alias Exqlite.Sqlite3
+    {:ok, db} = Sqlite3.open(path)
+
+    :ok =
+      Sqlite3.execute(db, """
+      DROP VIEW orchestration_events;
+      ALTER TABLE whole_events RENAME TO orchestration_events;
+      """)
+
+    :ok = Sqlite3.close(db)
+  end
+
   # --- providers on fakes (added by W9) -------------------------------------------
 
   @fakes __DIR__
@@ -3854,8 +3898,8 @@ defmodule HalC2.Test.Mc.World do
   and Grok, OpenCode, Cursor and Pi on `fake_acp.py`. Each fake appends what it is
   sent to its log (`provider_log/2`). Starts the registries and the supervisor provider
   sessions run under, and the settings. `:claude_layout` / `:codex_layout` put the
-  executable where an installer would (`:native` for Claude's own, `:npm`), else a
-  plain `bin/`. Idempotent; everything is undone when the scenario ends.
+  executable where an installer would (`:native` for Claude's own, `:standalone` for
+  Codex's own, `:npm`), else a plain `bin/`. Idempotent; everything is undone when the scenario ends.
   """
   def fake_providers(context, opts \\ [])
   def fake_providers(%{fakes: %{}} = context, _opts), do: context
@@ -3966,6 +4010,9 @@ defmodule HalC2.Test.Mc.World do
         :npm ->
           Path.join([dir, "npm", "lib", "node_modules", "@openai", "codex", "bin", "codex.js"])
 
+        :standalone ->
+          Path.join([dir, "codex-home", "packages", "standalone", "current", "bin", name])
+
         _ ->
           Path.join([dir, "bin", name])
       end
@@ -3997,7 +4044,7 @@ defmodule HalC2.Test.Mc.World do
 
         link(real, Path.join([prefix, "bin", name]))
 
-      :native ->
+      _own_installer ->
         link(real, Path.join([dir, "bin", name]))
     end
   end
@@ -4027,6 +4074,7 @@ defmodule HalC2.Test.Mc.World do
           {HalC2.Claude.Provider, :health},
           {HalC2.ProviderUpdates, :claude_channel, "latest"},
           {HalC2.ProviderUpdates, :claude_channel, "stable"},
+          {HalC2.ProviderUpdates, :codex_channel, "latest"},
           {HalC2.ProviderUpdates, "codex"},
           {HalC2.ProviderUpdates, "claudeAgent"},
           # The update a scenario was offered, and how its last update went.
@@ -4206,6 +4254,26 @@ defmodule HalC2.Test.Mc.World do
       0 -> :ok
     end
   end
+
+  @doc """
+  Waits until `fun` returns a truthy value for the state of the thread's Claude runtime,
+  and returns it. For what only the runtime knows: `await_value/4` re-checks when the
+  thread's stream changes, which it need not do after that.
+  """
+  def await_claude(context, title, fun, timeout \\ 5_000) do
+    id = thread_id(context, title)
+
+    runtime = fn _ ->
+      with [{pid, _}] <- Registry.lookup(HalC2.Claude.Registry, id), do: pid, else: (_ -> nil)
+    end
+
+    context
+    |> await_value(title, runtime, timeout)
+    |> StateWait.until(fun, timeout)
+  end
+
+  @doc "Whether Claude said it started the prompt of the turn a runtime `state` is at."
+  def prompt_started?(state), do: match?(%{turn: %{prompt: %{started: true}}}, state)
 
   @doc "Waits for the thread's pending provider request (approval or question)."
   def await_request(context, title) do

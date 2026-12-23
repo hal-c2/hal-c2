@@ -131,6 +131,8 @@ defmodule HalC2.Application do
       HalC2.ThreadMove,
       {Registry, keys: :unique, name: HalC2.Vcs.Registry},
       HalC2.Workspace,
+      # Keeps the application icons it found for work log entries.
+      HalC2.Attachments.AppIcon,
       HalC2.WorktreeSetup,
       HalC2.Space.Presence,
       # Draws Mermaid diagrams for every client, and keeps what it drew.
@@ -148,6 +150,7 @@ defmodule HalC2.Application do
       HalC2.LocalServers,
       # What server configs find on the host, kept so a client's config does not wait on it.
       HalC2.HostDiscovery,
+      HalC2.LoginShell.Refresh,
       HalC2.Devices,
       HalC2.Diagnostics,
       HalC2.ProviderLog.Retention,
@@ -155,6 +158,7 @@ defmodule HalC2.Application do
       HalC2.GitHub.Limits,
       HalC2.SourceControl.BitbucketGate,
       HalC2.PullRequests.Held,
+      HalC2.PullRequests.Reads,
       HalC2.PullRequests.Branches,
       HalC2.PullRequests.Discovery,
       HalC2.PullRequests.Sync,
@@ -189,7 +193,11 @@ defmodule HalC2.Application do
       HalC2.Upgrade,
       HalC2.DesktopUpdate,
       HalC2.BackgroundPolicy,
+      # Holds off idle sleep while agents work.
+      HalC2.KeepAwake,
       HalC2.EnvironmentThemes,
+      # Before the checks at boot, so a login that changes under one is seen to.
+      HalC2.Codex.LoginWatch,
       HalC2.ProviderUsageLimits,
       HalC2.UsageLimitSources,
       HalC2.StorageCleanup,

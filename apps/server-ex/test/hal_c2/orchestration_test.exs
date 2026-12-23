@@ -3997,6 +3997,69 @@ defmodule HalC2.OrchestrationTest do
       %{log: log}
     end
 
+    # A signal to a command's process (`Diagnostics.signal/1`) that Codex then reports as its
+    # exit. Only the runtime whose command it is keeps the stop, and only for its end.
+    for {what, stops, runs} <- [
+          {"the user stopped does not wake Codex", [{"cmd-bg", :sent}], 1},
+          {"the user's stop did not reach wakes Codex", [{"cmd-bg", :sent}, {"cmd-bg", :failed}],
+           2},
+          {"that ended as the user stopped another wakes Codex", [{"cmd-other", :sent}], 2}
+        ] do
+      test "a background command #{what}" do
+        thread_id = launch("start the dev server in the background")
+        _ = await_run(thread_id, "completed")
+
+        for {command, stop} <- unquote(stops),
+            do: :ok = HalC2.Codex.ThreadRuntime.command_stop(command, stop)
+
+        assert end_background_command(thread_id) == unquote(runs)
+      end
+    end
+
+    # The signal may have reached one process of a command that went on.
+    test "a background command that ends long after the user's signal wakes Codex" do
+      thread_id = launch("start the dev server in the background")
+      _ = await_run(thread_id, "completed")
+      :ok = HalC2.Codex.ThreadRuntime.command_stop("cmd-bg", :sent)
+      [{pid, _}] = Registry.lookup(HalC2.Codex.Registry, thread_id)
+      :sys.replace_state(pid, &update_in(&1.stopped_commands["cmd-bg"], fn at -> at - 60_000 end))
+      assert end_background_command(thread_id) == 2
+    end
+
+    # A live upgrade brings a runtime that has no stops yet.
+    test "a runtime from before stops were kept takes one" do
+      thread_id = launch("start the dev server in the background")
+      _ = await_run(thread_id, "completed")
+      [{pid, _}] = Registry.lookup(HalC2.Codex.Registry, thread_id)
+      :sys.replace_state(pid, &Map.delete(&1, :stopped_commands))
+      :ok = HalC2.Codex.ThreadRuntime.command_stop("cmd-bg", :sent)
+      assert end_background_command(thread_id) == 1
+    end
+
+    # Codex reports the background command ended by SIGINT: how many runs the thread has
+    # once that is dealt with.
+    defp end_background_command(thread_id) do
+      start_supervised!(HalC2.Orchestration.Wake)
+
+      codex_says(thread_id, "item/completed", %{
+        "threadId" => "native-thread-1",
+        "turnId" => "native-turn-1",
+        "item" => %{
+          "type" => "commandExecution",
+          "id" => "cmd-bg",
+          "command" => "npm run dev",
+          "status" => "failed",
+          "aggregatedOutput" => "",
+          "exitCode" => 130
+        }
+      })
+
+      [{pid, _}] = Registry.lookup(HalC2.Codex.Registry, thread_id)
+      assert :sys.get_state(pid).background == %{}
+      :ok = HalC2.Orchestration.Wake.drain()
+      length(runs(HalC2.Streams.state(thread_id)))
+    end
+
     test "a command left running keeps its session until Codex reports it ended" do
       Application.put_env(:hal_c2, :idle_session_check_ms, nil)
       Application.put_env(:hal_c2, :session_idle_ms, 0)
@@ -5512,6 +5575,26 @@ defmodule HalC2.OrchestrationTest do
       assert HalC2.Attachments.path(upload)
     end
 
+    test "an answer whose second question cannot be claimed gives the first one's copies back" do
+      thread_id = launch("ask two")
+      request = await_request(thread_id)
+      upload = pending_upload()
+      before = attachment_files()
+      never = %{upload | "id" => "pending-00000000-0000-0000-0000-000000000000"}
+
+      assert {:error, "Attachment 'a.png' was not uploaded." <> _} =
+               Orchestration.dispatch(%{
+                 "type" => "runtime-request.respond",
+                 "threadId" => thread_id,
+                 "requestId" => request["id"],
+                 "answers" => %{"color" => "Red", "trim" => "Red"},
+                 "attachmentsByQuestionId" => %{"color" => [upload], "trim" => [never]}
+               })
+
+      assert attachment_files() == before
+      assert [%{"status" => "pending"}] = StreamState.list(current(thread_id), "runtime-request")
+    end
+
     test "dismissing a question tells Claude no and cancels the request" do
       thread_id = launch("ask me", "claudeAgent")
       request = await_request(thread_id)
@@ -5978,6 +6061,43 @@ defmodule HalC2.OrchestrationTest do
       assert {:ok, _} = rollback(thread_id, 1, %{"restoreFiles" => false})
       assert ["completed", "rolled_back"] = Enum.map(runs(current(thread_id)), & &1["status"])
       assert File.exists?("b.txt")
+    end
+
+    # hal-c2/hal-c2#3082: a restore reads where every other thread took its checkpoints.
+    test "another thread's damaged checkpoint rows do not stop a restore", %{work: work} do
+      thread_id = launch_in(work, "write a.txt", "codex")
+      await_statuses(thread_id, ["completed"])
+      {:ok, _} = send_message(thread_id, "msg-user-2", "write b.txt")
+      await_statuses(thread_id, ["completed", "completed"])
+
+      :ok = HalC2.Shell.subscribe(self())
+      scope = &{"checkpoint-scope", "scope-other", &1}
+
+      {:ok, last} =
+        HalC2.Streams.commit("thread-other", :thread, [
+          {"thread", "thread-other", %{"s" => %{"id" => "thread-other", "title" => "Other"}}},
+          scope.(%{"s" => %{"cwd" => Path.join(work, "elsewhere"), "name" => "root"}}),
+          scope.(%{"s" => %{"name" => "main"}}),
+          scope.(%{"a" => %{"name" => "!"}})
+        ])
+
+      assert_receive {:hal_c2_shell, {:rows, _, [{"thread-other", _}]}}, 1_000
+
+      # The first is no patch, and the second leaves the append no text to add to.
+      for patch <- [~s({"s":"text"}), ~s({"s":{"name":1}})] do
+        {:ok, db} = Exqlite.Sqlite3.open(HalC2.Store.path())
+        sql = "UPDATE events SET patch = '#{patch}' WHERE seq = #{last - 1}"
+        :ok = Exqlite.Sqlite3.execute(db, sql)
+        :ok = Exqlite.Sqlite3.close(db)
+
+        ExUnit.CaptureLog.capture_log(fn ->
+          extra = %{"commandId" => "cmd-rollback-#{patch}"}
+          send(self(), {:rolled_back, rollback(thread_id, 1, extra)})
+        end)
+
+        assert_received {:rolled_back, {:ok, _}}
+        refute File.exists?(Path.join(work, "b.txt"))
+      end
     end
 
     # More untracked repositories with no commit than a capture looks through: git
