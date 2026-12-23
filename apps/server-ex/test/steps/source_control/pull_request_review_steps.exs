@@ -139,6 +139,10 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
     read_activity(context)
   end
 
+  step "the user opens the review threads", context do
+    read_activity(context)
+  end
+
   step "that thread is listed among the outdated ones", context do
     outdated = for t <- context.activity["reviewThreads"], t["isOutdated"], do: t["id"]
     current = for t <- context.activity["reviewThreads"], not t["isOutdated"], do: t["id"]
@@ -1481,7 +1485,8 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
   end
 
   step "that comment is not listed", context do
-    refute Enum.any?(context.activity["comments"], &(&1["body"] == "added 1 commit"))
+    unlisted = context[:unlisted] || "added 1 commit"
+    refute Enum.any?(context.activity["comments"], &(&1["body"] == unlisted))
     context
   end
 

@@ -248,8 +248,8 @@ defmodule HalC2.PullRequests do
   `handle/2` as a plugin asks it (`HalC2.Plugins.Host.pull_requests/3`). A plugin also
   reads and reviews a Forgejo pull request: `detail`, `activity`, `routing` and
   `submitReview` answer it in the fields of GitHub's answers a reviewer uses
-  (`HalC2.PullRequests.Forgejo`). The review page does not ask them for Forgejo yet,
-  as they leave out most of what it shows.
+  (`HalC2.PullRequests.Forgejo`), whose `activity` has authors' standing in the
+  repository where the review page's (`Forgejo.conversation/1`) has reactions.
   """
   def plugin_handle(method, input) when method in ~w(detail activity routing submitReview) do
     if is_map(input) and ref_kind(input) == "forgejo",
@@ -1227,11 +1227,14 @@ defmodule HalC2.PullRequests do
         %{kind: "azure-devops"} = project, ctx ->
           Azure.checks(project, ctx.number)
 
+        %{kind: "forgejo"}, ctx ->
+          Forgejo.checks(ctx)
+
         _project, ctx ->
           with {:ok, detail, _head} <- GitHub.detail(ctx),
                do: {:ok, %{"state" => detail["state"], "checks" => detail["checks"]}}
       end,
-      ["github", "gitlab", "azure-devops"]
+      ["github", "gitlab", "azure-devops", "forgejo"]
     )
   end
 
@@ -1243,9 +1246,10 @@ defmodule HalC2.PullRequests do
         fn
           %{kind: "gitlab"} = project, ctx -> GitLab.activity(project, ctx.number)
           %{kind: "azure-devops"} = project, ctx -> Azure.activity(project, ctx.number)
+          %{kind: "forgejo"}, ctx -> Forgejo.conversation(ctx)
           _project, ctx -> GitHub.activity(ctx)
         end,
-        ["github", "gitlab", "azure-devops"]
+        ["github", "gitlab", "azure-devops", "forgejo"]
       )
 
   @doc """
@@ -1850,9 +1854,15 @@ defmodule HalC2.PullRequests do
   # Anyone who can read a pull request may react to it.
   def set_reaction(input) do
     host_refusal(input, "setReaction", :reactions) ||
-      change(input, "setReaction", fn _project, ctx ->
-        GitHub.react(ctx, input["subjectId"], input["content"], input["reacted"])
-      end)
+      change(
+        input,
+        "setReaction",
+        fn project, ctx ->
+          host = if project.kind == "forgejo", do: Forgejo, else: GitHub
+          host.react(ctx, input["subjectId"], input["content"], input["reacted"])
+        end,
+        ["github", "forgejo"]
+      )
   end
 
   @doc "Who a review may be asked of, only for someone who may ask."
