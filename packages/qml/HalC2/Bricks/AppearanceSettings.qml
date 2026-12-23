@@ -225,7 +225,7 @@ SettingsPage {
 
                     objectName: (tile.standard ? "theme:" : "use:") + tile.modelData.id
                     Layout.fillWidth: true
-                    implicitHeight: topPadding + contentItem.implicitHeight + bottomPadding
+                    implicitHeight: Math.max(24, topPadding + contentItem.implicitHeight + bottomPadding)
                     leftPadding: Theme.space.xs + Theme.space.xxs
                     rightPadding: Theme.space.xs
                     topPadding: Theme.space.xs
@@ -252,6 +252,7 @@ SettingsPage {
                         Label {
                             id: name
 
+                            anchors.verticalCenter: parent.verticalCenter
                             width: Math.min(implicitWidth, parent.width)
                             text: nameChoice.text
                             color: page.foreground

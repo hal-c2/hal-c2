@@ -2073,7 +2073,7 @@ impl Themes {
         self.view.halves()
     }
 
-    /// [{id, label, appearance, appearances, source, collection, swatch}]
+    /// [{id, label, appearance, appearances, source, collection, pictures}]
     pub fn available(&self) -> Vec<Json> {
         self.view.available()
     }
