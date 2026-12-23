@@ -317,6 +317,88 @@ Item {
             tryVerify(() => cut(loader.item).length === 0, 1000, cut(loader.item).join("; "));
         }
 
+        // `count` tasks above the plan's own, so its rows take scrolling to.
+        function addBefore(count) {
+            const others = [];
+            for (let n = 1; n <= count; n++)
+                others.push(Object.assign({}, test.plan.items[1], {
+                    id: "o" + n,
+                    title: "Before " + n
+                }));
+            plugin.watchers["plan"](Object.assign({}, test.plan, {
+                items: others.concat(test.plan.items)
+            }));
+        }
+
+        function test_what_heads_the_rows_stays_as_they_scroll_data() {
+            return [
+                {
+                    tag: "the timeline's dates",
+                    layout: "gantt",
+                    view: "plannerGantt",
+                    head: "plannerDates"
+                },
+                {
+                    tag: "the list's columns",
+                    layout: "list",
+                    view: "plannerList",
+                    head: "plannerColumns"
+                }
+            ];
+        }
+
+        function test_what_heads_the_rows_stays_as_they_scroll(data) {
+            openPage({
+                width: 640,
+                scale: 1
+            });
+            addBefore(40);
+            loader.item.edit({
+                layout: data.layout
+            });
+            tryVerify(() => find(data.view) !== null && find(data.view).contentHeight > find(data.view).height + 200);
+            const view = find(data.view);
+            for (const by of [0, 90, 200]) {
+                view.contentY = view.originY + by;
+                tryVerify(() => Math.abs(find(data.head).mapToItem(view, 0, 0).y) < 0.5, 1000, "scrolled by " + by + ", it is at " + find(data.head).mapToItem(view, 0, 0).y);
+            }
+        }
+
+        function test_a_proposal_shows_on_the_timeline_above_its_run_data() {
+            return widths().filter(row => row.width < 560 * row.scale);
+        }
+
+        // The bars a run proposes are seen before it is applied: a few rows of the
+        // timeline stay above the run, moved to the first bar it would change.
+        function test_a_proposal_shows_on_the_timeline_above_its_run(data) {
+            openPage(data);
+            addBefore(8);
+            find("plannerRunsToggle").clicked();
+            tryVerify(() => room("plannerRuns") >= 240);
+            verify(!find("plannerViewArea").visible, "no run is picked yet");
+
+            loader.item.pickedRun = "laptop|r1";
+            tryVerify(() => find("plannerViewArea").visible);
+            tryVerify(() => room("plannerRuns") >= 240);
+            const seen = () => {
+                const area = find("plannerViewArea");
+                const ghost = findChild(area, "plannerGhost:Rate limits for the public API");
+                if (ghost === null || !ghost.visible)
+                    return "no bar is proposed";
+                const end = ghost.mapToItem(area, ghost.width, ghost.height);
+                const top = ghost.mapToItem(area, 0, 0).y;
+                return end.x > 220 && end.x <= area.width && top >= 28 && end.y <= area.height ? "" : "the bar ends at " + Math.round(end.x) + ", " + Math.round(end.y) + " of " + area.width + " x " + area.height;
+            };
+            tryVerify(() => seen() === "", 1000, seen());
+            const area = find("plannerViewArea");
+            tryVerify(() => Math.abs(find("plannerDates").mapToItem(area, 0, 0).y) < 0.5);
+            verify(area.mapToItem(loader.item, 0, area.height).y <= find("plannerRuns").mapToItem(loader.item, 0, 0).y);
+            tryVerify(() => cut(loader.item).length === 0, 1000, cut(loader.item).join("; "));
+
+            find("plannerRunsToggle").clicked();
+            tryVerify(() => room("plannerViewArea") >= 240 && find("plannerZoom:quarter").visible);
+        }
+
         function test_what_the_page_asks_fits_data() {
             return widths().filter(row => row.width === test.width);
         }

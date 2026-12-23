@@ -90,6 +90,10 @@ Item {
     readonly property bool itemShown: selected !== null && (roomy || !runsOpen || front === "item")
     readonly property bool runsShown: runsOpen && (roomy || selected === null || front === "runs")
     readonly property bool viewShown: !narrow || !(itemShown || runsShown)
+    // On a narrow page a few rows of the timeline stay above the picked run, so the
+    // bars it proposes can be seen before they are applied.
+    readonly property bool previewShown: !viewShown && runsShown && working?.layout === "gantt" && Object.keys(ghosts).length > 0
+    readonly property int previewHeight: headerHeight + rowHeight * Math.min(4, rows.length)
     property string pickedRun: ""
     readonly property var runs: {
         const all = [];
@@ -134,6 +138,7 @@ Item {
     readonly property color successColor: Theme.palette.color("success", "#22c55e")
     readonly property color infoColor: Theme.palette.color("info", "#3b82f6")
     readonly property int rowHeight: 34
+    readonly property int headerHeight: 28
     readonly property int labelWidth: 220
 
     function follow() {
@@ -756,7 +761,7 @@ Item {
         id: pane
 
         anchors.fill: parent
-        contentHeight: Math.max(height, page.narrow ? top.implicitHeight + 280 : 0)
+        contentHeight: Math.max(height, page.narrow ? top.implicitHeight + 280 + (page.previewShown ? page.previewHeight : 0) : 0)
         interactive: contentHeight > height
         boundsBehavior: Flickable.StopAtBounds
 
@@ -1469,16 +1474,20 @@ Item {
             }
         }
 
-        RowLayout {
+        // The view with the panels beside it, or under it when narrow.
+        GridLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 0
+            columns: page.narrow ? 1 : 5
+            columnSpacing: 0
+            rowSpacing: 0
 
             Item {
                 objectName: "plannerViewArea"
                 Layout.fillWidth: true
-                Layout.fillHeight: true
-                visible: page.viewShown
+                Layout.fillHeight: !page.previewShown
+                Layout.preferredHeight: page.previewShown ? page.previewHeight : -1
+                visible: page.viewShown || page.previewShown
 
                 Loader {
                     anchors.fill: parent
@@ -2077,8 +2086,10 @@ Item {
 
             Rectangle {
                 Layout.preferredWidth: 1
-                Layout.fillHeight: true
-                visible: page.runsShown && !page.narrow
+                Layout.preferredHeight: 1
+                Layout.fillWidth: page.narrow
+                Layout.fillHeight: !page.narrow
+                visible: page.runsShown && (!page.narrow || page.previewShown)
                 color: page.border
             }
 
@@ -2379,7 +2390,6 @@ Item {
 
             readonly property string zoom: page.working?.zoom ?? "week"
             readonly property real dayWidth: zoom === "day" ? 36 : zoom === "month" ? 4 : zoom === "quarter" ? 1.5 : 14
-            readonly property int headerHeight: 28
             // The first day drawn, a Monday, and the last.
             readonly property int rangeStart: {
                 let first = page.day(page.today);
@@ -2444,7 +2454,7 @@ Item {
             }
 
             function rowY(index) {
-                return originY + headerHeight + index * page.rowHeight + page.rowHeight / 2;
+                return originY + page.headerHeight + index * page.rowHeight + page.rowHeight / 2;
             }
 
             function keep() {
@@ -2466,6 +2476,32 @@ Item {
                 }
                 leftDay = Math.max(first, page.day(page.today) - 28) - 7;
                 keep();
+            }
+
+            // Brings the first bar the picked run proposes into the few rows shown above it.
+            function reveal() {
+                const index = page.previewShown ? page.rows.findIndex(row => row.kind === "item" && page.ghosts[row.item.id] !== undefined) : -1;
+                const bar = index < 0 ? null : edges(Object.assign({}, page.rows[index].item, page.ghosts[page.rows[index].item.id]));
+                if (bar === null || height <= 0 || visibleWidth <= 0)
+                    return;
+                const top = index * page.rowHeight;
+                const room = height - page.headerHeight;
+                const at = contentY - originY;
+                contentY = originY + Math.max(top + page.rowHeight - room, Math.min(top, at));
+                if (bar.end > contentX + width || bar.end < contentX + page.labelWidth)
+                    contentX = Math.max(0, Math.min(contentWidth - width, bar.end + 12 - width));
+            }
+
+            Connections {
+                target: page
+
+                function onPickedRunChanged() {
+                    Qt.callLater(gantt.reveal);
+                }
+
+                function onPreviewShownChanged() {
+                    Qt.callLater(gantt.reveal);
+                }
             }
 
             // The day at the start of tick `n` of the zoom.
@@ -2505,6 +2541,7 @@ Item {
             onDayWidthChanged: keep()
             onRangeStartChanged: keep()
             onWidthChanged: place()
+            onHeightChanged: Qt.callLater(gantt.reveal)
             onCountChanged: place()
             Component.onCompleted: place()
 
@@ -2512,10 +2549,15 @@ Item {
             ScrollBar.horizontal: ScrollBar {}
 
             header: Rectangle {
+                id: dates
+
+                objectName: "plannerDates"
                 z: 5
                 width: gantt.contentWidth
-                height: gantt.headerHeight
+                height: page.headerHeight
                 color: page.surface
+                // Ljós scrolls an OverlayHeader with the rows; this keeps it at the top.
+                transform: Translate { y: gantt.contentY - dates.y }
 
                 Repeater {
                     // Ticks for what is in view only; they move as it scrolls.
@@ -2534,7 +2576,7 @@ Item {
 
                         x: page.labelWidth + (day - gantt.rangeStart) * gantt.dayWidth
                         width: 1
-                        height: gantt.headerHeight
+                        height: page.headerHeight
 
                         Rectangle {
                             width: 1
@@ -2582,9 +2624,9 @@ Item {
                 parent: gantt.contentItem
                 z: 0
                 x: gantt.contentX + page.labelWidth
-                y: gantt.contentY + gantt.headerHeight
+                y: gantt.contentY + page.headerHeight
                 width: Math.max(0, gantt.visibleWidth)
-                height: gantt.height - gantt.headerHeight
+                height: gantt.height - page.headerHeight
                 clip: true
                 visible: gantt.zoom === "day" || gantt.zoom === "week"
 
@@ -2613,9 +2655,9 @@ Item {
                 parent: gantt.contentItem
                 z: 2
                 x: gantt.contentX + page.labelWidth
-                y: gantt.contentY + gantt.headerHeight
+                y: gantt.contentY + page.headerHeight
                 width: Math.max(0, gantt.visibleWidth)
-                height: gantt.height - gantt.headerHeight
+                height: gantt.height - page.headerHeight
                 clip: true
 
                 Rectangle {
@@ -3203,10 +3245,15 @@ Item {
             ScrollBar.horizontal: ScrollBar { objectName: "plannerListScroll" }
 
             header: Rectangle {
+                id: columns
+
+                objectName: "plannerColumns"
                 z: 5
                 width: list.rowWidth
                 height: 30
                 color: page.surface
+                // Ljós scrolls an OverlayHeader with the rows; this keeps it at the top.
+                transform: Translate { y: list.contentY - columns.y }
 
                 Row {
                     x: 12
