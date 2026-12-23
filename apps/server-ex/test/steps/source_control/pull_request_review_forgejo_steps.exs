@@ -199,9 +199,9 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewForgejo do
     Map.put(context, :checks, checks)
   end
 
-  step ~r/^the check is reported as (?<state>passing|failing|pending)$/,
+  step ~r/^the check is reported as (?<state>passing|failing|pending|neutral)$/,
        %{args: [state]} = context do
-    status = %{"passing" => "success", "failing" => "failure", "pending" => "pending"}[state]
+    status = %{"passing" => "success", "failing" => "failure"}[state] || state
     assert [%{"name" => "ci / build", "status" => ^status}] = context.checks
     context
   end

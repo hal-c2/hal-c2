@@ -3522,6 +3522,8 @@ Feature: Reviewing a pull request
     Then the user is told "Forgejo did not return a comment ID for this review."
 
   # Legacy: apps/server/src/pullRequest/forgejoPullRequestJson.ts (forgejoChecks)
+  # A warning read as pending there. Upstream #16668 made it neutral, as its job is over
+  # (features/mc/orchestration/pull-request-wakes.feature).
   @mc @priority-low
   Scenario Outline: A Forgejo commit status is read as a check state
     Given a commit status on Forgejo that is "<status>"
@@ -3534,13 +3536,7 @@ Feature: Reviewing a pull request
       | failure | failing |
       | error   | failing |
       | pending | pending |
-
-    # Contradicts "A Forgejo job that did not run does not keep the watch waiting"
-    # (features/mc/orchestration/pull-request-wakes.feature), where a warning is neutral.
-    @backlog
-    Examples: A warning, which the pull request watch reads as neutral
-      | status  | state   |
-      | warning | pending |
+      | warning | neutral |
 
   # Legacy: apps/server/src/pullRequest/forgejoPullRequestJson.ts (forgejoReviewThread)
   @mc @priority-low
