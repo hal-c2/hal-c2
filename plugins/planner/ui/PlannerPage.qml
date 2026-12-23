@@ -81,6 +81,15 @@ Item {
     property string keyRow: ""
     readonly property var selected: items.find(item => item.key === selectedKey) ?? null
     property bool runsOpen: false
+    // A phone or a side panel: a panel takes the view's place, and text wraps.
+    readonly property bool narrow: width < 560 * Math.max(1, Theme.fontScale)
+    // Room for the picked task and the runs side by side; without it only `front` shows.
+    readonly property bool roomy: !narrow && width >= labelWidth + 340 + 360
+    // The panel opened last, "item" or "runs".
+    property string front: "item"
+    readonly property bool itemShown: selected !== null && (roomy || !runsOpen || front === "item")
+    readonly property bool runsShown: runsOpen && (roomy || selected === null || front === "runs")
+    readonly property bool viewShown: !narrow || !(itemShown || runsShown)
     property string pickedRun: ""
     readonly property var runs: {
         const all = [];
@@ -563,6 +572,13 @@ Item {
 
     function select(item) {
         page.selectedKey = item ? item.key : "";
+        if (item)
+            page.front = "item";
+    }
+
+    function showRuns() {
+        page.front = "runs";
+        page.runsOpen = true;
     }
 
     // A row of the timeline or the list pressed: its task opens, its group folds.
@@ -641,7 +657,7 @@ Item {
         page.ask("run", { action: action, itemIds: itemIds }, environment, (result, error) => {
             if (!error && result?.run?.id) {
                 page.pickedRun = environment + "|" + result.run.id;
-                page.runsOpen = true;
+                page.showRuns();
             }
         });
     }
@@ -734,12 +750,29 @@ Item {
             commit(text.trim())
     }
 
-    ColumnLayout {
+    // A bar that wrapped may leave too little under it on a phone or in a short
+    // window: the page scrolls then, and is as tall as the window otherwise.
+    Flickable {
+        id: pane
+
         anchors.fill: parent
+        contentHeight: Math.max(height, page.narrow ? top.implicitHeight + 280 : 0)
+        interactive: contentHeight > height
+        boundsBehavior: Flickable.StopAtBounds
+
+        ScrollBar.vertical: ScrollBar {}
+    }
+
+    ColumnLayout {
+        parent: pane.contentItem
+        width: pane.width
+        height: pane.contentHeight
         spacing: 0
 
         // The views, adding to the plan, its actions and the runs.
         Rectangle {
+            id: top
+
             Layout.fillWidth: true
             implicitHeight: bar.implicitHeight + 16
             color: page.surface
@@ -763,9 +796,13 @@ Item {
                 anchors.rightMargin: 16
                 spacing: 8
 
-                RowLayout {
+                // The views, and what acts on the plan: beside them, or under them and
+                // wrapping where that would leave the views too little.
+                GridLayout {
                     Layout.fillWidth: true
-                    spacing: 4
+                    columns: bar.width < planButtons.wanted + 240 * Math.max(1, Theme.fontScale) ? 1 : 2
+                    columnSpacing: 4
+                    rowSpacing: 8
 
                     Flow {
                         Layout.fillWidth: true
@@ -781,14 +818,21 @@ Item {
                                 readonly property bool current: page.working?.key === modelData.key
 
                                 objectName: "plannerView:" + modelData.name
-                                implicitWidth: tabText.implicitWidth + 24
+                                implicitWidth: Math.min(tabText.implicitWidth + 24, bar.width)
                                 implicitHeight: 28
                                 hoverEnabled: true
                                 Accessible.role: Accessible.PageTab
                                 Accessible.name: tabText.text
                                 Keys.onReturnPressed: clicked()
                                 Keys.onEnterPressed: clicked()
-                                onClicked: page.viewKey = tab.modelData.key
+                                onClicked: {
+                                    page.viewKey = tab.modelData.key;
+                                    // Where a panel took the view's place, the view comes back.
+                                    if (!page.viewShown) {
+                                        page.select(null);
+                                        page.runsOpen = false;
+                                    }
+                                }
                                 background: Rectangle {
                                     radius: Math.min(Theme.radius, 8)
                                     color: tab.current ? Theme.palette.color("accentSurface", "#27272a") : tab.hovered || tab.visualFocus ? Theme.palette.color("sidebarRowHover", "#1f1f23") : "transparent"
@@ -803,6 +847,8 @@ Item {
                                     id: tabText
 
                                     anchors.centerIn: parent
+                                    width: Math.min(implicitWidth, tab.width - 24)
+                                    elide: Text.ElideRight
                                     text: (tab.current && page.changed ? "• " : "") + tab.modelData.name + (page.several ? " (" + page.environmentLabel(tab.modelData.environment) + ")" : "")
                                     color: page.foreground
                                     font.pixelSize: Theme.type.meta.size
@@ -822,84 +868,106 @@ Item {
                         }
                     }
 
-                    ShellButton {
-                        objectName: "plannerAddTask"
-                        enabled: page.plan !== null
-                        iconName: "plus"
-                        text: qsTr("Task")
-                        Accessible.name: qsTr("Add task")
-                        onClicked: page.add("task")
-                    }
+                    Flow {
+                        id: planButtons
 
-                    ShellButton {
-                        objectName: "plannerAddMilestone"
-                        enabled: page.plan !== null
-                        iconName: "plus"
-                        text: qsTr("Milestone")
-                        Accessible.name: qsTr("Add milestone")
-                        onClicked: page.add("milestone")
-                    }
+                        // The width of all of them on one line.
+                        readonly property real wanted: Array.from(children).filter(child => child.visible).reduce((sum, child) => sum + child.width + spacing, -spacing)
 
-                    ShellButton {
-                        id: actionsButton
+                        Layout.fillWidth: parent.columns === 1
+                        Layout.preferredWidth: wanted
+                        spacing: 4
 
-                        objectName: "plannerActions"
-                        enabled: page.actions.some(action => action.scope === "plan")
-                        chevron: true
-                        text: qsTr("Actions")
-                        onClicked: actionsMenu.open()
+                        ShellButton {
+                            objectName: "plannerAddTask"
+                            enabled: page.plan !== null
+                            iconName: "plus"
+                            text: qsTr("Task")
+                            Accessible.name: qsTr("Add task")
+                            onClicked: page.add("task")
+                        }
 
-                        ShellMenu {
-                            id: actionsMenu
+                        ShellButton {
+                            objectName: "plannerAddMilestone"
+                            enabled: page.plan !== null
+                            iconName: "plus"
+                            text: qsTr("Milestone")
+                            Accessible.name: qsTr("Add milestone")
+                            onClicked: page.add("milestone")
+                        }
 
-                            y: parent.height + 4
+                        ShellButton {
+                            id: actionsButton
 
-                            Instantiator {
-                                model: page.actions.filter(action => action.scope === "plan")
+                            objectName: "plannerActions"
+                            enabled: page.actions.some(action => action.scope === "plan")
+                            chevron: true
+                            text: qsTr("Actions")
+                            onClicked: actionsMenu.open()
 
-                                delegate: ShellMenuItem {
-                                    required property var modelData
+                            ShellMenu {
+                                id: actionsMenu
 
-                                    objectName: "plannerAction:" + modelData.id
-                                    text: modelData.label
-                                    // One the MC cannot run, such as one left without a prompt, says why.
-                                    enabled: !modelData.problem
-                                    detail: modelData.problem ?? (modelData.apply === "apply" ? qsTr("applies its changes") : "")
-                                    onTriggered: page.runAction(modelData.id, [])
+                                y: parent.height + 4
+
+                                Instantiator {
+                                    model: page.actions.filter(action => action.scope === "plan")
+
+                                    delegate: ShellMenuItem {
+                                        required property var modelData
+
+                                        objectName: "plannerAction:" + modelData.id
+                                        text: modelData.label
+                                        // One the MC cannot run, such as one left without a prompt, says why.
+                                        enabled: !modelData.problem
+                                        detail: modelData.problem ?? (modelData.apply === "apply" ? qsTr("applies its changes") : "")
+                                        onTriggered: page.runAction(modelData.id, [])
+                                    }
+
+                                    onObjectAdded: (index, object) => actionsMenu.insertItem(index, object)
+                                    onObjectRemoved: (index, object) => actionsMenu.removeItem(object)
                                 }
-
-                                onObjectAdded: (index, object) => actionsMenu.insertItem(index, object)
-                                onObjectRemoved: (index, object) => actionsMenu.removeItem(object)
                             }
                         }
-                    }
 
-                    StatusIcon {
-                        visible: page.looking
-                        name: "circle-dashed"
-                        motion: "spin"
-                        size: Theme.icon.sm
-                        color: page.muted
-                    }
+                        Item {
+                            width: Theme.icon.sm
+                            height: actionsButton.height
+                            visible: page.looking
 
-                    ShellButton {
-                        objectName: "plannerSync"
-                        subtle: true
-                        visible: (page.plan?.sync?.repositories ?? []).length > 0 || (page.plan?.sync?.board ?? "").length > 0
-                        enabled: page.busy === 0
-                        text: page.looking ? qsTr("Looking…") : qsTr("Look now")
-                        toolTip: qsTr("Look at GitHub now")
-                        onClicked: {
-                            page.looking = true;
-                            page.ask("sync", {}, page.environment, () => page.looking = false);
+                            StatusIcon {
+                                anchors.centerIn: parent
+                                name: "circle-dashed"
+                                motion: "spin"
+                                size: Theme.icon.sm
+                                color: page.muted
+                            }
                         }
-                    }
 
-                    ShellButton {
-                        objectName: "plannerRunsToggle"
-                        subtle: !page.runsOpen
-                        text: page.waiting > 0 ? qsTr("Runs (%1 waiting)").arg(page.waiting) : qsTr("Runs")
-                        onClicked: page.runsOpen = !page.runsOpen
+                        ShellButton {
+                            objectName: "plannerSync"
+                            subtle: true
+                            visible: (page.plan?.sync?.repositories ?? []).length > 0 || (page.plan?.sync?.board ?? "").length > 0
+                            enabled: page.busy === 0
+                            text: page.looking ? qsTr("Looking…") : qsTr("Look now")
+                            toolTip: qsTr("Look at GitHub now")
+                            onClicked: {
+                                page.looking = true;
+                                page.ask("sync", {}, page.environment, () => page.looking = false);
+                            }
+                        }
+
+                        ShellButton {
+                            objectName: "plannerRunsToggle"
+                            subtle: !page.runsShown
+                            text: page.waiting > 0 ? qsTr("Runs (%1 waiting)").arg(page.waiting) : qsTr("Runs")
+                            onClicked: {
+                                if (page.runsShown)
+                                    page.runsOpen = false;
+                                else
+                                    page.showRuns();
+                            }
+                        }
                     }
                 }
 
@@ -909,7 +977,7 @@ Item {
                 // visible turns true (hal-c2/ljos-ui#237).
                 Loader {
                     Layout.fillWidth: true
-                    active: page.working !== null
+                    active: page.working !== null && page.viewShown
                     visible: active
 
                     sourceComponent: Flow {
@@ -920,7 +988,7 @@ Item {
 
                             objectName: "plannerLayout"
                             outline: true
-                            implicitWidth: 120
+                            implicitWidth: 120 * Math.max(1, Theme.fontScale)
                             model: [qsTr("Gantt"), qsTr("Board"), qsTr("List")]
                             currentIndex: values.indexOf(page.working?.layout ?? "gantt")
                             Accessible.name: qsTr("Layout")
@@ -932,7 +1000,7 @@ Item {
 
                             objectName: "plannerGroupBy"
                             outline: true
-                            implicitWidth: 150
+                            implicitWidth: 150 * Math.max(1, Theme.fontScale)
                             model: [qsTr("No grouping"), qsTr("By status"), qsTr("By project"), qsTr("By label"), qsTr("By owner"), qsTr("By parent"), qsTr("By milestone")]
                             currentIndex: values.indexOf(page.working?.groupBy ?? "none")
                             Accessible.name: qsTr("Group by")
@@ -944,16 +1012,18 @@ Item {
 
                             objectName: "plannerSortBy"
                             outline: true
-                            implicitWidth: 140
+                            implicitWidth: 140 * Math.max(1, Theme.fontScale)
                             model: [qsTr("Manual order"), qsTr("By start"), qsTr("By due date"), qsTr("By title"), qsTr("By status"), qsTr("By progress")]
                             currentIndex: values.indexOf(page.working?.sortBy ?? "manual")
                             Accessible.name: qsTr("Sort by")
                             onActivated: index => page.edit({ sortBy: values[index] })
                         }
 
-                        Row {
+                        GridLayout {
                             visible: page.working?.layout === "gantt"
-                            spacing: 0
+                            columns: page.width < 240 * Theme.fontScale ? 2 : 4
+                            columnSpacing: 0
+                            rowSpacing: 0
 
                             Repeater {
                                 model: [
@@ -1256,14 +1326,22 @@ Item {
                     }
                 }
 
-                // How the plan is going, GitHub and Slack.
-                RowLayout {
+                // How the plan is going, GitHub and Slack; the update on lines of its own
+                // when narrow.
+                GridLayout {
+                    id: going
+
+                    readonly property bool under: page.narrow && page.latest !== null
+
                     Layout.fillWidth: true
                     visible: page.plan !== null
-                    spacing: 8
+                    columnSpacing: 8
+                    rowSpacing: 4
 
                     Chip {
                         objectName: "plannerHealth"
+                        Layout.row: 0
+                        Layout.column: 0
                         visible: page.latest !== null
                         text: page.healthLabel(page.latest?.health)
                         tone: page.healthTone(page.latest?.health)
@@ -1271,21 +1349,29 @@ Item {
 
                     Text {
                         objectName: "plannerUpdate"
+                        Layout.row: going.under ? 1 : 0
+                        Layout.column: going.under ? 0 : 1
+                        Layout.columnSpan: going.under ? 4 : 1
                         Layout.fillWidth: true
                         text: page.latest ? page.latest.text + "  ·  " + page.time(page.latest.at) : qsTr("No status update yet")
                         color: page.latest ? page.foreground : page.muted
-                        elide: Text.ElideRight
+                        elide: page.narrow ? Text.ElideNone : Text.ElideRight
+                        wrapMode: page.narrow ? Text.Wrap : Text.NoWrap
                         font.pixelSize: Theme.type.meta.size
                     }
 
                     Chip {
                         objectName: "plannerUpdateSlack"
+                        Layout.row: 0
+                        Layout.column: 2
                         visible: page.latest?.slack !== undefined && page.latest?.slack !== null
                         text: qsTr("Slack")
                     }
 
                     ShellButton {
                         objectName: "plannerPostUpdate"
+                        Layout.row: 0
+                        Layout.column: 3
                         subtle: true
                         text: qsTr("Post update")
                         onClicked: poster.open()
@@ -1310,7 +1396,8 @@ Item {
                         return parts.join("  ·  ");
                     }
                     color: page.muted
-                    elide: Text.ElideRight
+                    elide: page.narrow ? Text.ElideNone : Text.ElideRight
+                    wrapMode: page.narrow ? Text.Wrap : Text.NoWrap
                     font.pixelSize: Theme.type.caption.size
                 }
 
@@ -1357,7 +1444,8 @@ Item {
                             Layout.fillWidth: true
                             text: note.modelData.text + (note.modelData.by ? "  — " + String(note.modelData.by).replace(/^slack:/, "") + (String(note.modelData.by).startsWith("slack:") ? qsTr(" in Slack") : "") : "")
                             color: page.foreground
-                            elide: Text.ElideRight
+                            elide: page.narrow ? Text.ElideNone : Text.ElideRight
+                            wrapMode: page.narrow ? Text.Wrap : Text.NoWrap
                             font.pixelSize: Theme.type.meta.size
                         }
 
@@ -1387,8 +1475,10 @@ Item {
             spacing: 0
 
             Item {
+                objectName: "plannerViewArea"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                visible: page.viewShown
 
                 Loader {
                     anchors.fill: parent
@@ -1424,7 +1514,7 @@ Item {
             Rectangle {
                 Layout.preferredWidth: 1
                 Layout.fillHeight: true
-                visible: itemPanel.visible
+                visible: page.itemShown && !page.narrow
                 color: page.border
             }
 
@@ -1435,9 +1525,10 @@ Item {
                 readonly property var item: page.selected
 
                 objectName: "plannerItem"
+                Layout.fillWidth: page.narrow
                 Layout.preferredWidth: 340
                 Layout.fillHeight: true
-                visible: item !== null
+                visible: page.itemShown
                 clip: true
                 contentHeight: itemColumn.implicitHeight + 32
                 boundsBehavior: Flickable.StopAtBounds
@@ -1449,6 +1540,9 @@ Item {
 
                     readonly property var item: itemPanel.item
                     readonly property var others: page.items.filter(each => each.id !== itemColumn.item?.id)
+
+                    // Large text leaves the words of a link no room beside its buttons.
+                    readonly property bool folded: width < 300 * Theme.fontScale
 
                     x: 16
                     y: 16
@@ -1757,13 +1851,16 @@ Item {
                         text: qsTr("Links")
                     }
 
-                    RowLayout {
+                    GridLayout {
                         Layout.fillWidth: true
                         visible: itemColumn.item?.issue !== null && itemColumn.item?.issue !== undefined
-                        spacing: 6
+                        columns: itemColumn.folded ? 2 : 3
+                        columnSpacing: 6
+                        rowSpacing: 6
 
                         Line {
                             objectName: "plannerItemIssue"
+                            Layout.columnSpan: itemColumn.folded ? 2 : 1
                             text: itemColumn.item?.issue ? qsTr("Issue %1#%2 · %3").arg(itemColumn.item.issue.repository).arg(itemColumn.item.issue.number).arg(itemColumn.item.issue.state ?? "") : ""
                         }
 
@@ -1783,19 +1880,22 @@ Item {
                     Repeater {
                         model: itemColumn.item?.pullRequests ?? []
 
-                        delegate: RowLayout {
+                        delegate: GridLayout {
                             id: pull
 
                             required property var modelData
 
                             objectName: "plannerItemPullRequest:" + modelData.number
                             Layout.fillWidth: true
-                            spacing: 6
+                            columns: itemColumn.folded ? 2 : 3
+                            columnSpacing: 6
+                            rowSpacing: 6
 
                             Line {
                                 text: qsTr("PR %1#%2 %3 · %4").arg(pull.modelData.repository).arg(pull.modelData.number).arg(pull.modelData.title ?? "").arg(pull.modelData.state ?? "")
                                 elide: Text.ElideRight
                                 wrapMode: Text.NoWrap
+                                Layout.columnSpan: itemColumn.folded ? 2 : 1
                             }
 
                             ShellButton {
@@ -1815,15 +1915,18 @@ Item {
                     Repeater {
                         model: itemColumn.item?.threads ?? []
 
-                        delegate: RowLayout {
+                        delegate: GridLayout {
                             id: linked
 
                             required property string modelData
 
                             Layout.fillWidth: true
-                            spacing: 6
+                            columns: itemColumn.folded ? 2 : 3
+                            columnSpacing: 6
+                            rowSpacing: 6
 
                             Line {
+                                Layout.columnSpan: itemColumn.folded ? 2 : 1
                                 text: {
                                     const run = page.runs.find(run => run.threadId === linked.modelData);
                                     return run ? qsTr("%1 thread · %2").arg(run.label).arg(page.runStatusLabel(run.status)) : qsTr("Thread");
@@ -1975,7 +2078,7 @@ Item {
             Rectangle {
                 Layout.preferredWidth: 1
                 Layout.fillHeight: true
-                visible: runsPanel.visible
+                visible: page.runsShown && !page.narrow
                 color: page.border
             }
 
@@ -1984,9 +2087,10 @@ Item {
                 id: runsPanel
 
                 objectName: "plannerRuns"
+                Layout.fillWidth: page.narrow
                 Layout.preferredWidth: 360
                 Layout.fillHeight: true
-                visible: page.runsOpen
+                visible: page.runsShown
                 clip: true
                 contentHeight: runsColumn.implicitHeight + 32
                 boundsBehavior: Flickable.StopAtBounds
@@ -2065,7 +2169,8 @@ Item {
                                         return entry.modelData.label + where + (titles.length > 0 ? " · " + titles.join(", ") : "");
                                     }
                                     color: page.foreground
-                                    elide: Text.ElideRight
+                                    elide: page.narrow ? Text.ElideNone : Text.ElideRight
+                                    wrapMode: page.narrow ? Text.Wrap : Text.NoWrap
                                     font.pixelSize: Theme.type.meta.size
                                 }
 
@@ -3259,7 +3364,7 @@ Item {
         anchors.centerIn: Overlay.overlay
         modal: true
         padding: Theme.space.lg
-        width: 320
+        width: Math.min(320, Overlay.overlay ? Overlay.overlay.width - 32 : 320)
         Overlay.modal: ShellScrim {}
 
         ColumnLayout {
@@ -3322,7 +3427,7 @@ Item {
         anchors.centerIn: Overlay.overlay
         modal: true
         padding: Theme.space.lg
-        width: 380
+        width: Math.min(380, Overlay.overlay ? Overlay.overlay.width - 32 : 380)
         height: Math.min(implicitHeight, Overlay.overlay ? Overlay.overlay.height - 48 : implicitHeight)
         onOpened: {
             poster.health = page.latest?.health ?? "on-track";
@@ -3355,7 +3460,8 @@ Item {
                     font.weight: Font.DemiBold
                 }
 
-                Row {
+                Flow {
+                    Layout.fillWidth: true
                     spacing: 6
 
                     Repeater {
