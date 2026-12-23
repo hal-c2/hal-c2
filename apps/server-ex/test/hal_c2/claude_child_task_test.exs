@@ -314,6 +314,7 @@ defmodule HalC2.ClaudeChildTaskTest do
     test "ends the task when the thread is stopped", %{context: context} do
       says(context, [activity("running"), activity("idle"), notice("survey")])
       assert_held(context)
+      ended = Process.monitor(runtime_pid(context))
 
       assert {:ok, _} =
                HalC2.Orchestration.dispatch(%{
@@ -323,8 +324,8 @@ defmodule HalC2.ClaudeChildTaskTest do
 
       await_task_end(context)
       assert subagents(context) == [{"completed", "survey completed (exit code 0)"}]
-      assert %{notices: [], work: work} = runtime(context)
-      assert work == %{}
+      # Nothing runs or is held in it any more, so the finished child's process ends too.
+      assert_receive {:DOWN, ^ended, :process, _, {:shutdown, :released}}, HalC2.Test.Wait.ms()
     end
 
     test "ends the task when the CLI crashes", %{context: context} do
