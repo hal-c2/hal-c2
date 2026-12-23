@@ -381,12 +381,13 @@ defmodule HalC2.Steps.Providers.Codex do
     context
   end
 
-  step "the turn fails saying Codex exited unexpectedly", context do
+  step "the turn fails saying Codex was terminated by SIGKILL", context do
     state = World.await_runs(context, @thread, ["failed"])
 
     assert Enum.any?(
              StreamState.list(state, "provider-session"),
-             &(&1["lastError"] == "Codex exited unexpectedly")
+             &(&1["lastError"] ==
+                 "Codex was terminated by SIGKILL. Retry the turn; if it keeps failing, check the provider and server logs.")
            )
 
     context

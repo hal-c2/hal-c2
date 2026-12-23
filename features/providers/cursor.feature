@@ -69,6 +69,7 @@
 #   https://github.com/pingdotgg/t3code/pull/24872
 #   https://github.com/pingdotgg/t3code/pull/24505
 #   apps/server-ex/lib/hal_c2/orchestration/applied_model.ex (the model a run's provider ran)
+#   https://github.com/hal-c2/hal-c2/issues/3706 (a process that died mid-turn lost its exit code, signal and last words)
 
 @plugin-cursor @mc
 Feature: Cursor
@@ -920,6 +921,19 @@ Feature: Cursor
     Given a Cursor thread started in the project folder and was later moved into a worktree
     When the user sends a follow-up in that thread
     Then Cursor resumes the session from its original session directory
+
+  # hal-c2#3706: the turn named an exit code but neither a signal nor what Cursor printed.
+  Scenario Outline: A Cursor process that dies mid-turn says how it ended
+    Given Cursor is in the middle of a turn
+    When the Cursor process <ends>
+    Then the turn's failure is "Cursor <says>"
+    And the MC's log gives the same reason on one line
+
+    Examples:
+      | ends                                                    | says                                   |
+      | is killed with SIGABRT                                  | was terminated by SIGABRT              |
+      | exits with code 3                                       | exited with code 3                     |
+      | prints "bad key sk-test-12345678" and exits with code 1 | exited with code 1: bad key [redacted] |
 
   # Upstream #34843: Cursor shell commands buffered stdout and stderr until the command exited.
   @backlog @shared
