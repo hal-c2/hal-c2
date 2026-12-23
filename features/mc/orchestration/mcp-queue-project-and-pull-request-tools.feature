@@ -154,14 +154,14 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
       | with a limit of 100 | 100   |
 
   @mc
-  Scenario Outline: A page size outside 1 to 100 is refused
+  Scenario Outline: A page size below 1 is refused
     When the agent of "caller" lists the projects with a limit of <limit>
     Then the tool refuses the input as invalid
 
     Examples:
       | limit |
       | 0     |
-      | 101   |
+      | -1    |
 
   @mc
   Scenario: Creating a project
@@ -322,7 +322,7 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
     And the thread is not changed
 
   # Upstream #27994: one call links several pull requests to a thread.
-  @backlog @mc
+  @mc
   Scenario: An agent links several pull requests in one call
     Given "caller" already links pull request 12
     When the agent of "caller" links pull requests 12, 13 and 14 and one address that is not a pull request in one call
@@ -330,7 +330,7 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
     And the work log of "caller" says 2 pull requests were linked
 
   # Upstream #27925: one call unlinks every linked pull request in the given states.
-  @backlog @mc
+  @mc
   Scenario: An agent unlinks every pull request in the given states in one call
     Given "caller" links merged pull request 10, closed pull request 11, open pull request 12 and pull request 13 that has never been synced
     When the agent of "caller" unlinks its pull requests that are merged or closed
@@ -340,7 +340,7 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
 
   # Upstream #30375: the pull request tools looked the thread up on their own and gave no hint for
   # a bare id, as #22452 gave the thread tools.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A pull request tool given a bare thread id suggests the full id
     Given thread "mcp:4f1c" exists
     When the agent of "caller" <calls> for thread "4f1c"
@@ -448,21 +448,22 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
 
   # Upstream #36360: a successful Claude or Pi handoff completes the old run and starts its continuation.
   # Upstream #24545: a handoff that worked marked the old run as interrupted by the provider.
-  @backlog @mc @shared
+  @backlog-tui @backlog-desktop @backlog-mobile @mc @shared
   Scenario: A handoff that worked does not show the old run as interrupted
     When the agent of "caller" hands off to a worktree on new branch "feature/x" with a continuation prompt
     And the continuation starts in the worktree
     Then the thread does not show the run before the handoff as interrupted
+
   # Upstream #27588: an agent's clone took the two-minute deadline of a clone a client waits on,
   # and its failure did not say it had timed out.
-  @backlog @mc
+  @mc
   Scenario: An agent's clone is not cut off after two minutes
     Given the agent of "caller" clones a repository that takes five minutes to transfer
     Then the clone keeps running until git finishes
     And a clone that does time out fails saying it timed out
 
   # Upstream #29149: a null model selection options value is treated as omitted.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A project model accepts null options
     When an agent updates the project's default model with null options
     Then the update succeeds as if the options were omitted
@@ -476,7 +477,7 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
 
   # Upstream #30976: MCP list tools rejected a limit above their hidden maximum with a schema error
   # instead of clamping it to the maximum like hal_c2_thread_read does.
-  @backlog @mc
+  @mc
   Scenario: MCP list tools clamp oversized limit arguments instead of failing
     When an agent calls "hal_c2_project_list", "hal_c2_queue_list", or "hal_c2_preview_list" with a limit above its maximum
     Then the MC clamps the limit to the tool's upper bound and returns results instead of failing argument validation

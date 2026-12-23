@@ -1179,6 +1179,20 @@ defmodule HalC2.WorktreeSetupTest do
   end
 
   # An interactive zsh runs `#` as a command unless told otherwise before it reads the line.
+  test "a script's lines come without any escape sequence" do
+    lines = fn data -> elem(HalC2.WorktreeSetup.script_lines("", data), 0) end
+
+    # DEC's cursor save and restore, a curly underline and its colour with colons.
+    assert lines.("\e7Installing\e8\n") == ["Installing"]
+    assert lines.("\e[4:3m\e[58:2::255:0:0m40%\e[59m\e[4:0m\n") == ["40%"]
+
+    # Private parameters, intermediate bytes, a character set, a title and a DCS string.
+    assert lines.("\e[>4;2m\e[2 q\e#8\e(B\e]0;npm\aone\eP1$r0m\e\\ two\n") == ["one two"]
+
+    # What only looks like one stays.
+    assert lines.("[4:3m 7 of 8\n") == ["[4:3m 7 of 8"]
+  end
+
   test "a script may end in a comment in every shell" do
     for shell <- ~w(/bin/sh /bin/bash /bin/zsh), File.exists?(shell) do
       line = HalC2.WorktreeSetup.wrap_script("(exit 4)\n# done", shell, "END_")

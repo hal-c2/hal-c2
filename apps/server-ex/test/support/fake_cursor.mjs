@@ -44,6 +44,14 @@ const log = (entry) =>
 process.on("unhandledRejection", (cause) => {
   log({ event: "unhandled-rejection-swallowed", message: String(cause?.message ?? cause) });
 });
+// Dies mid-turn as test/support/fake_death.py's fakes do, for a step that asks it to.
+if (process.env.FAKE_DEATH) {
+  process.on("SIGUSR2", () => {
+    const death = JSON.parse(fs.readFileSync(process.env.FAKE_DEATH, "utf8"));
+    fs.writeSync(2, `${death.says ?? ""}\n`);
+    process.exit(death.code);
+  });
+}
 log({ event: "launch", mode, env: { CURSOR_API_KEY: process.env.CURSOR_API_KEY ?? null } });
 
 const authError = () => Object.assign(new Error("Unauthorized"), { auth: true });

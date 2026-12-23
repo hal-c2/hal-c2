@@ -1542,9 +1542,18 @@ Rectangle {
                             objectName: "cliproxyapiUsageChart"
                             visible: page.usageChartDays.length > 0
                             width: parent.width
-                            implicitHeight: 130
+                            implicitHeight: 160
                             dark: Look.dark
                             palette: ["#38bdf8", "#f87171"]
+
+                            // The default margins, 145px of them, leave this chart no plot.
+                            Charts.PlotArea {
+                                top: "32"
+                                bottom: "4"
+                                left: "4"
+                                right: "8"
+                                containLabel: true
+                            }
 
                             Charts.Legend {
                                 top: "4"

@@ -49,6 +49,60 @@ defmodule HalC2.AcpStderrPropTest do
     end
   end
 
+  # What a terminal acts on and a reader never sees.
+  defp control do
+    oneof([
+      "\e[31m",
+      "\e[0m",
+      "\e[38;5;1m",
+      "\e[2K",
+      "\u009B1m",
+      "\e]0;a title\a",
+      "\e]8;;http://x\e\\",
+      "\eP1$r\e\\",
+      "\e(B",
+      "\e7",
+      "\0",
+      "\b",
+      "\a",
+      "\x7F",
+      "\u0085",
+      "\u200F",
+      "\u202E",
+      "\u2066"
+    ])
+  end
+
+  # `text` with control sequences put in at any place, inside a word or a key too.
+  defp laced(text) do
+    let parts <- for(char <- String.graphemes(text), do: {weighted_control(), char}) do
+      Enum.map_join(parts, fn {control, char} -> control <> char end)
+    end
+  end
+
+  defp weighted_control, do: frequency([{9, ""}, {1, control()}])
+
+  property "escape sequences and control characters neither show nor hide a secret" do
+    forall {before, {secret, body}, rest} <- {filler(), secret(), filler()} do
+      text = "#{before} #{secret} #{rest}"
+
+      forall laced <- laced(text) do
+        shown = Stderr.sanitize(laced)
+
+        (shown == Stderr.sanitize(text) and not String.contains?(shown, body) and
+           not (shown =~ ~r/[^\P{Cc}\n\t]|[\x{200F}\x{202E}\x{2066}]/u))
+        |> when_fail(IO.inspect({laced, shown}, label: "laced, shown"))
+      end
+    end
+  end
+
+  property "whatever a program printed, no control character shows" do
+    forall parts <- list(oneof([control(), "\e", "\e]0;", utf8(), binary(), filler()])) do
+      shown = parts |> Enum.join() |> Stderr.sanitize()
+      String.valid?(shown) and not (shown =~ ~r/[^\P{Cc}\n\t]|[\x{200F}\x{202E}\x{2066}]/u)
+    end
+  end
+
   property "redacting keeps the text around a secret whole" do
     forall {before, {secret, body}, rest} <- {filler(), secret(), filler()} do
       shown = Stderr.redact("#{before} #{secret} #{rest}")

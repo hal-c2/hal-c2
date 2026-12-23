@@ -259,14 +259,26 @@ pub fn device_target_of(id: &str) -> Option<(String, String)> {
 }
 
 /// A tab's title; a device tab is named for its device once the devices
-/// (`devices`) know it.
-fn title_of(engine: &Engine, devices: Option<ObjectId>, id: &str) -> String {
+/// (`devices`) know it, a review tab by the page `pull_requests` has for it.
+fn title_of(
+    engine: &Engine,
+    devices: Option<ObjectId>,
+    pull_requests: Option<ObjectId>,
+    id: &str,
+) -> String {
     match kind_of(id) {
         "device" => devices.map_or_else(
             || "Device".into(),
             |devices| ThreadDevices::title_of(engine, devices, id),
         ),
-        "pull-request" => format!("PR #{}", reviewed_of(&id[REVIEW_TAB.len()..]).2),
+        "pull-request" => {
+            let key = &id[REVIEW_TAB.len()..];
+            let (host, repository, number) = reviewed_of(key);
+            let url = pull_requests
+                .and_then(|obj| ThreadPullRequests::read(engine, obj, |p| p.url_of(key)))
+                .unwrap_or_else(|| pull_requests::page_of(&host, &repository, number.into()));
+            format!("PR {}{number}", pull_requests::sigil(&url))
+        }
         "diff" => "Diff".into(),
         "agents" => "Agents".into(),
         "terminal" => "Terminal".into(),
@@ -2261,12 +2273,13 @@ impl RightPanel {
                     r.set_online(online);
                     r.set_pull_request(environment, &project, &host, &repository, number.into());
                 });
+                let key = &active[REVIEW_TAB.len()..];
+                let url = self
+                    .pull_requests
+                    .and_then(|obj| ThreadPullRequests::read(engine, obj, |p| p.url_of(key)))
+                    .unwrap_or_default();
+                PullRequestReview::update(engine, review, |r| r.set_page(&url));
                 if let Some(links) = self.thread_links {
-                    let key = &active[REVIEW_TAB.len()..];
-                    let url = self
-                        .pull_requests
-                        .and_then(|obj| ThreadPullRequests::read(engine, obj, |p| p.url_of(key)))
-                        .unwrap_or_default();
                     let thread_id = store::with(engine, |s| {
                         s.thread_row(&self.thread)
                             .map(|row| text(row, "id").to_owned())
@@ -2338,7 +2351,7 @@ impl RightPanel {
                 .cloned()
                 .unwrap_or_else(|| match kind_of(id) {
                     "browser" => browser_title(&self.browser_tab(engine, id)),
-                    _ => title_of(engine, self.devices, id),
+                    _ => title_of(engine, self.devices, self.pull_requests, id),
                 });
             json!({
                 "id": id,

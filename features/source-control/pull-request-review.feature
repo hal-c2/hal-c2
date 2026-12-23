@@ -481,7 +481,7 @@ Feature: Reviewing a pull request
     Then the files arrive in slices and every file's line counts are known
 
   # Upstream #22374: GitLab merge requests showed no added and removed lines.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A GitLab merge request shows its line counts
     Given GitLab merge request 5 adds 12 lines and removes 4 across 3 files
     When the user opens merge request 5
@@ -654,6 +654,16 @@ Feature: Reviewing a pull request
     When the user copies the pull request number
     Then the clipboard holds "#42"
     And the user sees a "success" toast "PR number copied"
+
+  # hal-c2 #3476: GitLab writes a merge request `!42`, not `#42`.
+  @desktop @mobile @backlog-mobile @priority-low
+  Scenario: A GitLab merge request's number is copied as GitLab writes it
+    Given pull request 42 is a merge request on GitLab
+    And the user opened pull request 42
+    When the user copies the pull request number
+    Then the clipboard holds "!42"
+    And the review tab is titled "PR !42"
+    And the review page shows "!42 · Open · octocat · feature/tax › main"
 
   @desktop @mobile @backlog-mobile
   Scenario: The pull request number cannot be copied
@@ -2231,7 +2241,7 @@ Feature: Reviewing a pull request
     And a conversation with several comments on one file is listed under that file once
 
   # Upstream #30425: GitLab comments on a whole file or on an image never became conversations.
-  @backlog @mc @shared @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
   Scenario Outline: A GitLab comment on <target> is a conversation
     Given a GitLab merge request has an unresolved comment on <target> of "src/cart.ts"
     When the user reads the merge request
@@ -2923,7 +2933,7 @@ Feature: Reviewing a pull request
     When the user reads its checks
     Then the pipeline is reported as neutral
 
-  @backlog @mc
+  @mc
   Scenario Outline: Each host's merge check is read as mergeable, conflicting or not yet known
     Given a <host> pull request whose host says <answer>
     When the user opens it
@@ -3164,7 +3174,7 @@ Feature: Reviewing a pull request
     Then "alice" appears with a review
     And "bob" does not
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A locked GitLab merge request is still open
     Given a GitLab merge request whose discussion is locked
     When the user lists it
@@ -3177,13 +3187,13 @@ Feature: Reviewing a pull request
     Then GitHub receives the comments, the summary and the verdict in one request
     And nobody else sees any of them before that request is accepted
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A GitLab review is posted piece by piece with the approval last
     Given the user wrote 3 line comments and a summary for a GitLab merge request
     When the user submits the review with the verdict "approve"
     Then the line comments are posted first, then the summary, then the approval
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A GitLab review that fails part-way is never an approval
     Given the user wrote 3 line comments and a summary for a GitLab merge request
     And GitLab refuses the second line comment
@@ -3194,7 +3204,7 @@ Feature: Reviewing a pull request
 
   # Upstream #30549: GitLab merge requests can be reviewed with "Request changes", sent before the
   # comments so an older server refuses it before anything is posted.
-  @backlog @mc @shared @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
   Scenario: A GitLab review can request changes
     Given the user wrote 3 line comments and a summary for a GitLab merge request
     When the user submits the review with the verdict "request changes"
@@ -3202,15 +3212,24 @@ Feature: Reviewing a pull request
     And the merge request reads "Changes requested"
 
   # Upstream #30549: GitLab refuses a mutation with its reasons in the answer, which now reach the user.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A GitLab server that refuses to request changes says why and posts nothing
     Given the user wrote 3 line comments for a GitLab merge request on a server older than GitLab 18.9
     When the user submits the review with the verdict "request changes"
     Then the user is told GitLab's reason
     And none of the line comments is posted
 
+  # GitLab announces such a request and then answers "Reviewer not found": the MC took that for
+  # a refusal, so each try asked again and none posted the comments.
+  @mc @priority-low
+  Scenario: Changes can be requested on a GitLab merge request whose one reviewer is somebody else
+    Given the user wrote 3 line comments and a summary for a GitLab merge request
+    And GitLab takes one reviewer, and somebody else is it
+    When the user submits the review with the verdict "request changes"
+    Then changes are requested once, and the comments and summary are posted
+
   # Upstream #30549: a reviewer requesting changes outranks an approval, as on GitHub.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A GitLab reviewer requesting changes outranks an approval
     Given a GitLab merge request approved by "mona" on which "hubot" requested changes
     When the user reads its review state
@@ -3227,7 +3246,7 @@ Feature: Reviewing a pull request
     And a new comment after the hidden ones in a long thread still wakes the thread watching it
 
   # Upstream #30423: a GitLab thread on a line a later push changed still showed as current.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A GitLab thread on code that has since changed is outdated
     Given a GitLab merge request has a thread on a line that a later push changed
     When the user reads the review threads
@@ -3235,7 +3254,7 @@ Feature: Reviewing a pull request
     And a thread whose position matches the latest diff is current
 
   # Upstream #30423: without what to compare, a thread stays current, as before.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A GitLab thread stays current when the merge request's diff cannot be read
     Given the detail of a GitLab merge request cannot be read
     When the user reads its review threads
@@ -3287,14 +3306,14 @@ Feature: Reviewing a pull request
       | true         | comments on a pull request   | GitLab    |
       | 42           | edits a comment              | GitLab    |
 
-  @backlog @mc
+  @mc
   Scenario: A very large page of a diff is returned whole and not kept in memory
     Given a page of the diff of pull request 42 is larger than the MC keeps
     When a client reads that page twice
     Then both answers carry the whole page
     And the host is asked both times
 
-  @backlog @mc
+  @mc
   Scenario: Ticking off a file does not make the MC read the diff again
     Given the diff of pull request 42 was read a moment ago
     When the user marks "src/cart.ts" viewed
@@ -3556,7 +3575,7 @@ Feature: Reviewing a pull request
     And the conversation says it was cut short
 
   # Legacy: apps/server/src/pullRequest/GitLabPullRequestCli.ts (getDiffRefs: GitLabDiffRefsUnavailableError)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A GitLab merge request with no diff revisions cannot take line comments
     Given a GitLab merge request that reports no diff revisions
     When the user submits a review with a line comment on it
@@ -3564,7 +3583,7 @@ Feature: Reviewing a pull request
     And nothing is posted
 
   # Upstream #15886: merge request changes load on GitLab before 15.7.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A merge request on an older GitLab shows its changes
     Given a GitLab server older than 15.7
     When the user opens a merge request's code
@@ -3806,7 +3825,7 @@ Feature: Reviewing a pull request
     When the user opens the code of a stop's excerpt
     Then the diff opens at the excerpt's lines
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A watched GitLab merge request is seen to move when its head does
     Given the user is watching a GitLab merge request
     When a new commit is pushed to its source branch
@@ -3819,14 +3838,14 @@ Feature: Reviewing a pull request
     When the user chooses to fix the findings from its review
     Then the comment handed to the thread ends with "..." after a whole character
   # Upstream #30535: a review comment on a GitLab merge request could cover only one line.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A review comment on a GitLab merge request covers a range of lines
     Given the user drafted a review comment on lines 12 to 15 of "src/cart.ts" in merge request 5
     When the user submits the review
     Then GitLab shows the comment on lines 12 to 15
   # Upstream #30575: a GitLab thread on the merge request itself, not on a line, could not be
   # resolved, and the review dropped it.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A GitLab thread on the merge request as a whole can be resolved and reopened
     Given merge request 7 has an unresolved thread on no file or line
     When the user reads the review threads
